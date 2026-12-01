@@ -750,3 +750,34 @@ fn sqlite_is_reported_as_file_access() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn new_treats_help_as_help_and_never_makes_a_folder_named_after_an_option() {
+    let dir = scratch("new-options");
+    for args in [
+        &["new", "--help"][..],
+        &["new", "-h"],
+        &["new", "--lib", "--help"],
+        &["new", "app", "--help"],
+    ] {
+        let output = guion(&dir, args);
+        assert!(output.status.success(), "{args:?}: {}", text(&output));
+        assert!(
+            text(&output).contains("usage: guion new <directory>"),
+            "{args:?}: {}",
+            text(&output)
+        );
+    }
+    for args in [&["new", "--lb", "app"][..], &["new", "--lib", "--name"]] {
+        let output = guion(&dir, args);
+        assert!(!output.status.success(), "{args:?}: {}", text(&output));
+        assert!(
+            text(&output).contains("unknown option") && text(&output).contains("usage: guion new"),
+            "{args:?}: {}",
+            text(&output)
+        );
+    }
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    assert!(left.is_empty(), "guion new created {left:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
