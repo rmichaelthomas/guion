@@ -1,41 +1,14 @@
 fn main() -> Unit:
     let n = 500000
     var xs: List[Int] = []
+    var keys: List[Int] = []
     var i = 0
     while i < n:
-        set xs = list_push(xs, (i * 7919) % 100003)
+        let x = (i * 7919) % 100003
+        set xs = list_push(xs, x)
+        set keys = list_push(keys, 0 - x % 1000)
         set i = i + 1
-    var src = xs
-    var width = 1
-    while width < n:
-        var dst: List[Int] = []
-        var lo = 0
-        while lo < n:
-            var mid = lo + width
-            if mid > n:
-                set mid = n
-            var hi = lo + 2 * width
-            if hi > n:
-                set hi = n
-            var a = lo
-            var b = mid
-            while a < mid and b < hi:
-                if src[a] % 1000 >= src[b] % 1000:
-                    set dst = list_push(dst, src[a])
-                    set a = a + 1
-                else:
-                    set dst = list_push(dst, src[b])
-                    set b = b + 1
-            while a < mid:
-                set dst = list_push(dst, src[a])
-                set a = a + 1
-            while b < hi:
-                set dst = list_push(dst, src[b])
-                set b = b + 1
-            set lo = hi
-        set src = dst
-        set width = width * 2
-    let ys = src
+    let ys = list_take(xs, list_argsort(keys))
     var check = 0
     var j = 0
     while j < n:

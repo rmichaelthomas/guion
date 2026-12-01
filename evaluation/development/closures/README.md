@@ -9,7 +9,7 @@ is the 7-trial run.
 ## Machine and versions
 
 - Apple M1 Pro, 16 GB, macOS-27.0.1-arm64.
-- Guion: `guion 0.10.0 (artifact format 91, timezone data 2026c)`, `target/release/guion` built
+- Guion: `guion 0.10.0 (artifact format 92, timezone data 2026c)`, `target/release/guion` built
   from this tree with `cargo build --release -p guion-cli`.
 - CPython: 3.14.7 (`uv python find 3.14.7`; the path and version string are in `results.json`).
 
@@ -42,10 +42,13 @@ Each workload directory holds three lanes that print the same output:
 | `sort_by` | 500,000 Ints, `sort_by` with a non-capturing two-parameter comparator literal |
 | `parallel_map` | 64 items, a named worker of 1,000,000 loop steps each, 8 workers |
 
-The `loop` lane of the sort workloads is a bottom-up merge sort written in Guion (the language
-has no loop-level sort to call), so for those two rows it measures a hand-written sort, not a
-plain loop. Lists are built with `list_push` in every lane of the list workloads, so list
-construction is in every time.
+The `loop` lane of the two sort workloads uses the list toolkit (artifact format 92): it builds the
+list and a key list in one `while` loop, then `list_take(xs, list_argsort(keys))`, which is the
+stable key sort. It used to be a hand-written bottom-up merge sort of 60 lines, because the language
+had no list sort to call; that version took 1.817 s (`sort_by_key`) and 0.865 s (`sort_by`) in the
+first run. The `parallel_map` closure lane builds its inputs with `list_range(1, 65)` instead of a
+`list_push` loop. Lists in the other lanes are built with `list_push`, so list construction is in
+every time.
 
 ## Results
 
@@ -53,30 +56,35 @@ Median seconds per lane, and the median of paired per-trial ratios with the 95% 
 
 | workload | closure (s) | loop (s) | CPython (s) | closure / loop | closure / CPython |
 |---|---|---|---|---|---|
-| map_fold | 1.052 | 0.227 | 0.249 | 4.65 (4.61-4.71) | 4.22 (4.18-4.24) |
-| filter | 0.922 | 0.209 | 0.194 | 4.38 (4.36-4.41) | 4.75 (4.74-4.78) |
-| any_all | 2.203 | 0.405 | 0.360 | 5.43 (5.42-5.52) | 6.13 (6.06-6.21) |
-| call_fn | 0.909 | 0.029 | 0.284 | 30.83 (30.10-31.01) | 3.19 (3.11-3.36) |
-| sort_by_key | 0.457 | 1.817 | 0.352 | 0.25 (0.25-0.25) | 1.29 (1.27-1.33) |
-| sort_by | 1.926 | 0.865 | 0.612 | 2.22 (2.22-2.23) | 3.15 (3.12-3.16) |
-| parallel_map | 0.063 | 0.390 | 2.514 | 0.16 (0.16-0.16) | 0.03 (0.02-0.03) |
+| map_fold | 0.165 | 0.226 | 0.248 | 0.73 (0.73-0.73) | 0.67 (0.67-0.68) |
+| filter | 0.153 | 0.208 | 0.195 | 0.74 (0.73-0.74) | 0.79 (0.78-0.79) |
+| any_all | 0.290 | 0.407 | 0.362 | 0.71 (0.70-0.72) | 0.80 (0.80-0.81) |
+| call_fn | 0.575 | 0.030 | 0.278 | 19.45 (19.17-19.64) | 2.07 (2.02-2.10) |
+| sort_by_key | 0.361 | 0.271 | 0.361 | 1.33 (1.32-1.35) | 1.00 (0.99-1.02) |
+| sort_by | 1.009 | 0.126 | 0.624 | 7.84 (7.74-8.12) | 1.59 (1.58-1.67) |
+| parallel_map | 0.063 | 0.390 | 2.528 | 0.16 (0.16-0.16) | 0.03 (0.02-0.03) |
 
 Readings:
 
-- The list workloads (`map_fold`, `filter`, `any_all`) run 4.4 to 6.1 times slower than CPython
-  and 4.4 to 5.4 times slower than the Guion loop lane.
-- `call_fn` is the extreme: the closure lane is 31 times slower than the loop lane (0.909 s against
-  0.029 s) and 3.2 times slower than CPython.
-- `sort_by` with a comparator is 3.2 times slower than CPython and 2.2 times slower than a
-  hand-written merge sort.
-- `sort_by` with a key function (0.457 s) takes a quarter of the time of the hand-written merge sort
-  (the key runs once per item) but is 1.29 times slower than CPython's `sorted(key=...)`.
-- `parallel_map` is already 0.03 of CPython's time; the worker body is compiled, and only the
-  dispatch is on the VM.
-- In the three list workloads the `loop` lane's `main` also runs on the interpreter (see below),
-  because `list_push` into a growing list is kept there. So the loop lane in those rows is
-  interpreted `while` loops, not machine code. In `call_fn` there is no list, `main` is machine
-  code, and the gap is largest.
+- The list workloads (`map_fold`, `filter`, `any_all`) run at 0.67 to 0.80 of CPython's time and at
+  0.71 to 0.74 of the Guion loop lane. This is after the cheap entry into machine code and the
+  batched list operations (`c1c4f77`); the first run of this kit (4.2 to 6.1 times CPython) is in
+  the history of this file.
+- `call_fn` is still the extreme: the closure lane is 19 times slower than the loop lane (0.575 s
+  against 0.030 s) and 2.1 times slower than CPython. A function value called in a `while` loop
+  from `main` still enters machine code once per call.
+- `sort_by` with a key function is level with CPython's `sorted(key=...)` (1.00) and 1.33 times
+  the key-sort loop lane (below).
+- `sort_by` with a comparator is 1.6 times slower than CPython. Its loop lane is not a comparator
+  sort any more: it builds the key list `0 - x % 1000` and orders it with `list_argsort` and
+  `list_take`, so it compares a comparator sort with a key sort, and the 7.8 ratio is
+  that difference, not the cost of calling the comparator alone.
+- `parallel_map` is 0.03 of CPython's time; the worker body is compiled, and only the dispatch is
+  on the VM.
+- In the three list workloads the `loop` lane's `main` runs on the interpreter (see below), because
+  `list_push` into a growing list keeps it there, so the loop lane in those rows is interpreted
+  `while` loops, not machine code. In `call_fn` there is no list, `main` is machine code, and the gap
+  is largest.
 
 ## `guion inspect --speed` for each closure lane
 
@@ -101,8 +109,14 @@ sort_by_key   main: interpreter, unsupported_types_or_control_flow (blocked near
 sort_by       main: interpreter, unsupported_types_or_control_flow (blocked near line 8)
               lambda@8:26#0: machine code
 parallel_map  work: machine code
-              main: interpreter, unsupported_types_or_control_flow (blocked near line 15)
+              main: interpreter, unsupported_types_or_control_flow (blocked near line 10)
 ```
+
+The two sort `loop` lanes (`main` is the only function): `main: interpreter,
+unsupported_types_or_control_flow (blocked near line 11)`. Line 11 is the
+`list_take(xs, list_argsort(keys))` line; `list_argsort` has no machine code (its comparisons
+charge the step budget, so it runs once, in the interpreter) and the `list_push` loops above it
+would keep `main` there anyway. `parallel_map/loop.gu` has `work` and `main` as machine code.
 
 The "blocked near line" for the list workloads is the `list_push` assignment that builds the list; in
 `call_fn` it is the line that makes the function value (not checked further).
