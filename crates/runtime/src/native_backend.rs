@@ -1577,6 +1577,18 @@ pub(crate) struct NativeScratch {
     output: Vec<i64>,
 }
 
+/// The largest trace buffer a pooled entry keeps, in words: room for a call depth limit of 2048
+/// (two words per frame and one for the depth), eight times the default of 128. An entry whose
+/// buffer grew past this because of an unusually deep limit is dropped, not pooled.
+pub(crate) const NATIVE_TRACE_WORDS_KEPT: usize = 2048 * 2 + 1;
+
+impl NativeScratch {
+    /// True when the trace buffer is larger than a pooled entry should hold on to.
+    pub(crate) fn is_oversized(&self) -> bool {
+        self.trace.capacity() > NATIVE_TRACE_WORDS_KEPT
+    }
+}
+
 /// What a call returned, before any decoding.
 #[derive(Clone, Copy)]
 pub(crate) struct RawOutcome {

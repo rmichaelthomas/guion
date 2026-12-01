@@ -926,11 +926,6 @@ struct NativeEntry {
     words: Vec<i64>,
 }
 
-// SAFETY: a pooled entry is reset before it is kept: it holds no handle, no pointer to an
-// instance or budget, and no value. The raw pointers inside a live arena are only set while a
-// call on one thread uses it, and `take_native_entry` binds them again.
-unsafe impl Send for NativeEntry {}
-
 const NATIVE_ENTRY_POOL_LIMIT: usize = 16;
 
 thread_local! {
@@ -969,7 +964,7 @@ fn take_native_entry(
 
 /// Clears everything the call stored and keeps the entry for the next call on this thread.
 fn release_native_entry(mut entry: Box<NativeEntry>) {
-    if entry.arena.is_oversized() {
+    if entry.arena.is_oversized() || entry.scratch.is_oversized() || entry.words.capacity() > 1024 {
         return;
     }
     entry.arena.reset();
@@ -5723,6 +5718,9 @@ impl Instance {
         accumulator: Option<&Value>,
         item: &Value,
     ) -> Result<Value, RuntimeError> {
+        // An earlier element that fell back to the interpreter may have printed since the arena
+        // was bound; native `print` checks the output limit against this base.
+        entry.arena.initial_output_bytes = self.program_output_bytes();
         let general = |this: &mut Self| {
             let mut args = Vec::with_capacity(1 + usize::from(accumulator.is_some()));
             args.extend(accumulator.cloned());

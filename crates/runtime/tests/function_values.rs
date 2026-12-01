@@ -1073,3 +1073,28 @@ fn a_function_that_prints_and_then_overflows_replays_without_repeating_output() 
     let out = same(source);
     assert!(out.starts_with("2\n3037000500\n3\n["), "{out}");
 }
+
+#[test]
+fn the_output_limit_is_checked_against_output_a_vm_fallback_printed_mid_batch() {
+    // Element two overflows 64 bits, so the VM finishes it and prints 3037000500 itself. The
+    // elements after it run in machine code and must count those bytes against the output
+    // limit, so the limit trips at the same element as in the VM, before the later division
+    // by zero would be reached.
+    let source = "fn noisy(x: Int) -> Int:\n    print(x)\n    return x * x / (x - 5)\n\nfn main() -> Unit:\n    print(map_list([2, 3037000500, 3, 4, 5, 6], noisy))\n";
+    let mut limit_errors = 0;
+    for limit in 1..=24 {
+        let result = both_with(
+            source,
+            HostPolicy {
+                output_limit_bytes: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "limit {limit}");
+        if matches!(&result.vm, Err((code, _, _)) if code == "R_OUTPUT_LIMIT") {
+            limit_errors += 1;
+        }
+    }
+    assert!(limit_errors > 10);
+    assert!(both(source).native_calls > 0);
+}
