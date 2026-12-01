@@ -870,19 +870,19 @@ fn programs_with_function_values_give_identical_output_with_machine_code_on_and_
     let output = native.take_output();
     assert_eq!(output, vm.take_output());
     assert_eq!(output, "499500\n19800\n30\n[5, 6, 7]\nfalse\ntrue\n");
-    // A function that calls a function value compiles; one that makes a function value in a loop
-    // (`via_values`) or runs a higher-order operation (`main`) stays in the interpreter.
+    // A function that calls a function value compiles, and so does one that makes a function
+    // value in a loop (`via_values`); `main` prints lists, so it stays in the interpreter.
     let compiled = native.native_function_names();
-    assert!(
-        compiled.iter().any(|compiled| compiled == "apply_twice"),
-        "`apply_twice` calls a function value and compiles: {compiled:?}"
-    );
-    for name in ["via_values", "main"] {
+    for name in ["apply_twice", "via_values"] {
         assert!(
-            !compiled.iter().any(|compiled| compiled == name),
-            "`{name}` uses function values and must not be compiled: {compiled:?}"
+            compiled.iter().any(|compiled| compiled == name),
+            "`{name}` uses function values and compiles: {compiled:?}"
         );
     }
+    assert!(
+        !compiled.iter().any(|compiled| compiled == "main"),
+        "`main` prints lists and must not be compiled: {compiled:?}"
+    );
     assert_eq!(native.native_deoptimizations(), 0);
 }
 
@@ -1556,4 +1556,50 @@ fn step_limits_through_an_unresolved_function_value_call_match_the_vm() {
         }
     }
     assert!(stopped > 10);
+}
+
+// ---- Function values that capture nothing are words ----
+
+#[test]
+fn making_a_named_function_value_in_a_loop_is_machine_code() {
+    let source = format!(
+        "{NATIVE_HO_PREAMBLE}fn twice(x: Int) -> Int:\n    return x * 2\n\nfn run(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let f = twice\n        let g = fn(x: Int) -> Int: x + 7\n        set total = total + f(i) + g(i) + fold_list([i, 1, 2], 0, add)\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(run(5000))\n"
+    );
+    let (out, names) = same_compiled(&source);
+    assert_compiled(&names, &["run"]);
+    let expected: i64 = (0..5000).map(|i| i * 2 + i + 7 + i + 3).sum();
+    assert_eq!(out.trim(), expected.to_string());
+    assert_eq!(native_deopts(&source), 0);
+    // The step and allocation limits stop it where the interpreter stops.
+    for limit in (300..4_000).step_by(211) {
+        let result = both_with(
+            &source,
+            HostPolicy {
+                instruction_limit: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "step limit {limit}");
+    }
+    for limit in [100_000, 20_000, 6_000, 1_500, 600] {
+        let result = both_with(
+            &source,
+            HostPolicy {
+                allocation_limit_bytes: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "allocation limit {limit}");
+    }
+}
+
+#[test]
+fn a_plain_function_value_crosses_between_the_interpreter_and_machine_code_unchanged() {
+    let source = format!(
+        "{NATIVE_HO_PREAMBLE}fn pick(flag: Bool) -> fn(Int) -> Int:\n    if flag:\n        return sq\n    return fn(x: Int) -> Int: x + 100\n\nfn named(flag: Bool) -> fn(Int) -> Int:\n    let f = sq\n    if flag:\n        return f\n    return f\n\nfn pass_through(f: fn(Int) -> Int) -> fn(Int) -> Int:\n    return f\n\nfn call_it(f: fn(Int) -> Int, x: Int) -> Int:\n    return f(x) + f(x + 1)\n\nfn main() -> Unit:\n    let a = pick(true)\n    let b = pick(false)\n    let c = named(true)\n    let d = pass_through(a)\n    print(a(7))\n    print(b(7))\n    print(c(7))\n    print(d(7))\n    print(call_it(pass_through(c), 3))\n    print(call_it(sq, 4))\n    print(map_list([1, 2, 3], pass_through(sq)))\n    print(len(map_list([1, 2, 3], named(false))))\n"
+    );
+    let (out, names) = same_compiled(&source);
+    assert_compiled(&names, &["pick", "named", "pass_through", "call_it"]);
+    assert_eq!(out, "49\n107\n49\n49\n25\n41\n[1, 4, 9]\n3\n");
+    assert_eq!(native_deopts(&source), 0);
 }

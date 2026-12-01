@@ -134,6 +134,28 @@ pub(crate) const NATIVE_TAGGED_OPTION_SOME: i64 = 3;
 pub(crate) const NATIVE_TAGGED_OPTION_NONE: i64 = 4;
 pub(crate) const NATIVE_CONSTANT_HANDLE_BASE: i64 = 1_i64 << 60;
 
+/// A function value that captures nothing is not an arena handle: it is this word plus the
+/// function's index, so making one allocates nothing and it needs no arena to be read. Arena
+/// handles, constant handles and tagged values are all below it, and a function index is far
+/// below the bit it sets.
+pub(crate) const NATIVE_FN_IMMEDIATE_BASE: i64 = 1_i64 << 62;
+
+/// The word machine code holds for the function value `Value::Function(index)`.
+pub(crate) fn native_fn_immediate(index: usize) -> Option<i64> {
+    let index = i64::try_from(index)
+        .ok()
+        .filter(|index| *index < (1 << 40))?;
+    Some(NATIVE_FN_IMMEDIATE_BASE | index)
+}
+
+/// The function a word made by `native_fn_immediate` names; `None` for any other word.
+pub(crate) fn native_fn_immediate_index(word: i64) -> Option<usize> {
+    if word & NATIVE_FN_IMMEDIATE_BASE == 0 || word < 0 {
+        return None;
+    }
+    usize::try_from(word & !NATIVE_FN_IMMEDIATE_BASE).ok()
+}
+
 fn native_constant_handles(artifact: &Artifact) -> Vec<Vec<Option<i64>>> {
     let mut next = 0_i64;
     artifact
@@ -1780,7 +1802,7 @@ impl NativeBackend {
                 Op::Unwrap | Op::GetError | Op::MakeOk | Op::MakeErr | Op::MakeSome | Op::MakeNone
             ) || matches!(
                 &instruction.op,
-                Op::CallFn(_) | Op::MakeFn(_) | Op::MakeClosure(_, _)
+                Op::CallFn(_) | Op::MakeClosure(_, _)
             ) || matches!(&instruction.op, Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some()) || matches!(&instruction.op, Op::WriteTextAtomic);
             direct_operation_requires_capture
                 || tagged_value_requires_capture
@@ -3140,12 +3162,14 @@ impl NativeBackend {
                             .jump(blocks[block_for_ip[*target]], &block_args);
                         continue;
                     }
-                    Op::MakeFn(_) | Op::MakeClosure(_, _) => {
-                        let (target, captured) = match &instruction.op {
-                            Op::MakeFn(target) => (*target, 0),
-                            Op::MakeClosure(target, captured) => (*target, *captured),
-                            _ => unreachable!(),
-                        };
+                    Op::MakeFn(target) => {
+                        let word = native_fn_immediate(*target)
+                            .ok_or_else(|| "function index is too large".to_owned())?;
+                        let value = builder.ins().iconst(types::I64, word);
+                        stack.push(value);
+                    }
+                    Op::MakeClosure(target, captured) => {
+                        let (target, captured) = (*target, *captured);
                         let mut values = Vec::with_capacity(captured);
                         for _ in 0..captured {
                             values.push(stack.pop().ok_or_else(|| "stack underflow".to_owned())?);
@@ -7272,8 +7296,9 @@ fn native_arena_allocation_sites(artifact: &Artifact) -> Vec<Vec<bool>> {
                                 })
                             }
                             Op::MakeTypedMap(_) | Op::MapKeys | Op::MapSet => true,
-                            // A function value is an arena handle.
-                            Op::MakeFn(_) | Op::MakeClosure(_, _) => true,
+                            // A closure is an arena handle; a function that captures nothing is
+                            // a word.
+                            Op::MakeClosure(_, _) => true,
                             Op::Array(_, _) | Op::List(_) | Op::HigherOrder(_) => {
                                 result_is_handle(ip)
                             }

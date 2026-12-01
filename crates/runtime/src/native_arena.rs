@@ -540,6 +540,10 @@ impl NativeListArena {
     }
 
     pub(crate) fn store_value(&mut self, value: Value) -> Option<i64> {
+        // A function that captures nothing is a word, not an entry.
+        if let Value::Function(index) = &value {
+            return native_backend::native_fn_immediate(*index);
+        }
         if let Value::Array(array) = &value {
             // The macro expands once per element type; the cast is a no-op only for u8.
             #[allow(clippy::unnecessary_cast)]
@@ -1317,6 +1321,9 @@ impl NativeListArena {
     }
 
     pub(crate) fn materialize_native_value(&self, handle: i64) -> Option<Value> {
+        if let Some(index) = native_backend::native_fn_immediate_index(handle) {
+            return Some(Value::Function(index));
+        }
         if let Some(value) = self.constant_value(handle) {
             return Some(value.clone());
         }

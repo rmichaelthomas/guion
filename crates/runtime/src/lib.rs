@@ -7300,11 +7300,15 @@ fn native_higher_order_run(
     else {
         return DECLINED;
     };
-    let (target, captured): (usize, Option<Shared<Vec<Value>>>) = match arena.value(function) {
-        Some(Value::Function(index)) => (*index, None),
-        Some(Value::Closure(index, values)) => (*index, Some(values.clone())),
-        _ => return DECLINED,
-    };
+    let (target, captured): (usize, Option<Shared<Vec<Value>>>) =
+        match native_backend::native_fn_immediate_index(function) {
+            Some(index) => (index, None),
+            None => match arena.value(function) {
+                Some(Value::Function(index)) => (*index, None),
+                Some(Value::Closure(index, values)) => (*index, Some(values.clone())),
+                _ => return DECLINED,
+            },
+        };
     let fold = kind == HigherOrderKind::FoldList;
     let held = captured.as_ref().map_or(0, |values| values.len());
     let Some(callee) = artifact.functions.get(target) else {
@@ -7519,11 +7523,15 @@ unsafe extern "C" fn native_resolve_function(
     let Some(context) = arena.runtime_context.as_ref() else {
         return 0;
     };
-    let (index, captured): (usize, &[Value]) = match arena.value(handle) {
-        Some(Value::Function(index)) => (*index, &[]),
-        Some(Value::Closure(index, values)) => (*index, values.as_slice()),
-        _ => return 0,
-    };
+    let (index, captured): (usize, &[Value]) =
+        match native_backend::native_fn_immediate_index(handle) {
+            Some(index) => (index, &[]),
+            None => match arena.value(handle) {
+                Some(Value::Function(index)) => (*index, &[]),
+                Some(Value::Closure(index, values)) => (*index, values.as_slice()),
+                _ => return 0,
+            },
+        };
     let Some(callee) = context.artifact.functions.get(index) else {
         return 0;
     };
