@@ -1275,6 +1275,139 @@ fn update_from_registry(
 }
 
 pub fn update_paths(project: &Path, approve_capabilities: bool) -> Result<String, String> {
+    update_sources(project, approve_capabilities, None)
+}
+
+/// Locked path dependencies whose source no longer hashes to the identity in `guion.lock`: the copy
+/// in `.guion/packages` was taken from an older version of that source. A source that is not present
+/// (a deployed project that ships only its `.guion/packages`) or that lies inside `.guion` (a path
+/// inside a URL package's archive, extracted when it was installed) has nothing to compare and is
+/// skipped. An unchanged source is only hashed, never copied.
+pub fn stale_path_dependencies(project: &Path) -> Result<Vec<String>, String> {
+    let project = fs::canonicalize(project)
+        .map_err(|error| format!("cannot resolve project {}: {error}", project.display()))?;
+    let lock = read_lock(&project)?;
+    let vendored = project.join(".guion");
+    let mut stale = Vec::new();
+    for (name, package) in &lock.native {
+        if package.get("source_kind").and_then(toml::Value::as_str) != Some("path") {
+            continue;
+        }
+        let (Some(source), Some(locked)) = (
+            package.get("source").and_then(toml::Value::as_str),
+            package.get("sha256").and_then(toml::Value::as_str),
+        ) else {
+            continue;
+        };
+        let Ok(source) = fs::canonicalize(project.join(source)) else {
+            continue;
+        };
+        if source.starts_with(&vendored) || !project_manifest_path(&source).is_file() {
+            continue;
+        }
+        if content_sha256(&source)? != locked {
+            stale.push(name.clone());
+        }
+    }
+    Ok(stale)
+}
+
+/// Makes sure a run, test, check or build never uses a stale copy of a path dependency. Each direct
+/// path dependency whose locked graph reaches a stale package is reinstalled from its source, as
+/// `guion update` would, and the lock is rewritten; widened capabilities still need
+/// `guion update --approve-capabilities`. When `refusal` names a mode that must not change the
+/// package tree (a sealed run, a replay), a stale package is an error instead. Returns one line per
+/// refreshed dependency; nothing is copied when every source is unchanged.
+pub fn refresh_stale_path_dependencies(
+    project: &Path,
+    refusal: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let stale = stale_path_dependencies(project)?;
+    if stale.is_empty() {
+        return Ok(Vec::new());
+    }
+    let named = stale
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let noun = if stale.len() == 1 {
+        "path dependency"
+    } else {
+        "path dependencies"
+    };
+    if let Some(mode) = refusal {
+        return Err(format!(
+            "{noun} {named} changed since {} vendored into .guion/packages; {mode} does not refresh packages, so run `guion update` first",
+            if stale.len() == 1 { "it was" } else { "they were" }
+        ));
+    }
+    let project = fs::canonicalize(project)
+        .map_err(|error| format!("cannot resolve project {}: {error}", project.display()))?;
+    let lock = read_lock(&project)?;
+    let stale: BTreeSet<String> = stale.into_iter().collect();
+    let reaches_stale = |root: &str| {
+        let mut pending = vec![root.to_owned()];
+        let mut seen = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if stale.contains(&name) {
+                return true;
+            }
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            if let Some(dependencies) = lock
+                .native
+                .get(&name)
+                .and_then(|package| package.get("dependencies"))
+                .and_then(toml::Value::as_table)
+            {
+                pending.extend(dependencies.keys().cloned());
+            }
+        }
+        false
+    };
+    let manifest_path = project_manifest_path(&project);
+    let manifest: toml::Value = toml::from_str(
+        &fs::read_to_string(&manifest_path)
+            .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?,
+    )
+    .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
+    let selected: BTreeSet<String> = manifest
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .map(|dependencies| {
+            dependencies
+                .iter()
+                .filter(|(_, dependency)| dependency.get("path").is_some())
+                .map(|(name, _)| name.clone())
+                .filter(|name| reaches_stale(name))
+                .collect()
+        })
+        .unwrap_or_default();
+    if selected.is_empty() {
+        return Err(format!(
+            "{noun} {named} changed since it was vendored into .guion/packages, and no path dependency in guion.toml reaches it; run `guion update`"
+        ));
+    }
+    update_sources(&project, false, Some(&selected)).map_err(|error| {
+        format!("{noun} {named} changed since it was vendored, and refreshing it failed: {error}")
+    })?;
+    Ok(stale
+        .iter()
+        .map(|name| {
+            format!("refreshed path dependency `{name}`: its source changed since it was vendored")
+        })
+        .collect())
+}
+
+/// `guion update`, or with `only` the named path dependencies alone (no URL or registry dependency is
+/// touched), in one transaction that is rolled back as a whole on failure.
+fn update_sources(
+    project: &Path,
+    approve_capabilities: bool,
+    only: Option<&BTreeSet<String>>,
+) -> Result<String, String> {
     let project = fs::canonicalize(project)
         .map_err(|error| format!("cannot resolve project {}: {error}", project.display()))?;
     let manifest_path = project_manifest_path(&project);
@@ -1285,6 +1418,9 @@ pub fn update_paths(project: &Path, approve_capabilities: bool) -> Result<String
     let mut sources = Vec::new();
     if let Some(dependencies) = manifest.get("dependencies").and_then(toml::Value::as_table) {
         for (name, dependency) in dependencies {
+            if only.is_some_and(|only| !only.contains(name)) {
+                continue;
+            }
             let version = requirement_version(dependency)?;
             let path = dependency.get("path").and_then(toml::Value::as_str);
             let url = dependency.get("url").and_then(toml::Value::as_str);
@@ -1786,6 +1922,7 @@ pub fn sync_locked_offline(project: &Path) -> Result<String, String> {
     let project = fs::canonicalize(project)
         .map_err(|error| format!("cannot resolve project {}: {error}", project.display()))?;
     let roots = load_locked_roots(&project)?;
+    refresh_stale_path_dependencies(&project, Some("`guion sync --locked`"))?;
     let lock_path = project_lock_path(&project);
     let previous_format = if lock_path.is_file() {
         let text = fs::read_to_string(&lock_path)

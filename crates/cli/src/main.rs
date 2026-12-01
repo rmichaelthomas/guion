@@ -185,7 +185,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         #[cfg(not(feature = "python-interop"))]
         {
             if !args.iter().any(|argument| argument == "--offline") {
-                return Err("native sync requires `guion sync --locked --offline`".into());
+                return Err("`guion sync` needs `--locked` in this build: `guion sync --locked` installs what guion.lock pins and `guion sync --locked --offline` checks the installed packages against it; to refresh dependencies from their sources, including edited path dependencies, run `guion update`".into());
             }
             let project = args
                 .iter()
@@ -777,6 +777,22 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         return Err(format!("usage: guion {command} <source.gu>"));
     };
     let (source_path, project_root) = resolve_target(path)?;
+    // A path dependency edited since it was copied into .guion/packages is refreshed before the
+    // project compiles, so a run never uses the old copy; a sealed run or a replay refuses instead.
+    if matches!(command, "check" | "test" | "run" | "build")
+        && project_manifest_path(&project_root).is_file()
+    {
+        let refusal = if sealed {
+            Some("`guion run --sealed`")
+        } else if tape_replay.is_some() {
+            Some("a replay")
+        } else {
+            None
+        };
+        for line in native_packages::refresh_stale_path_dependencies(&project_root, refusal)? {
+            eprintln!("{line}");
+        }
+    }
     let path = source_path.to_string_lossy().into_owned();
     if path.ends_with(".gut") {
         return Err(format!(
