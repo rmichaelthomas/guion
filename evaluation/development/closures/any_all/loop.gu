@@ -1,0 +1,31 @@
+fn main() -> Unit:
+    let n = 500000
+    var xs: List[Int] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, (i * 7919) % 1000)
+        set i = i + 1
+    let k = 5000
+    var total = 0
+    var r = 0
+    while r < 10:
+        var found = false
+        var j = 0
+        while j < n:
+            if xs[j] > k + r:
+                set found = true
+                break
+            set j = j + 1
+        if found:
+            set total = total + 1
+        var every = true
+        var m = 0
+        while m < n:
+            if xs[m] < 0 - r:
+                set every = false
+                break
+            set m = m + 1
+        if every:
+            set total = total + 10
+        set r = r + 1
+    print(total)
