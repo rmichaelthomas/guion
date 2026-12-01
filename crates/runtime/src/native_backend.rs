@@ -20,7 +20,7 @@ use cranelift_codegen::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
-use guion_model::{Artifact, Function, Op, Type, Value};
+use guion_model::{Artifact, Function, HigherOrderKind, Op, Type, Value};
 use std::fmt;
 
 pub(crate) const NATIVE_INLINE_LIST_ITEMS: usize = 8;
@@ -111,9 +111,9 @@ pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 43] = [
     "list_3",
 ];
 
-const NATIVE_BRIDGE_TAG_INT: i64 = 1;
-const NATIVE_BRIDGE_TAG_FLOAT: i64 = 2;
-const NATIVE_BRIDGE_TAG_BOOL: i64 = 3;
+pub(crate) const NATIVE_BRIDGE_TAG_INT: i64 = 1;
+pub(crate) const NATIVE_BRIDGE_TAG_FLOAT: i64 = 2;
+pub(crate) const NATIVE_BRIDGE_TAG_BOOL: i64 = 3;
 const NATIVE_BRIDGE_TAG_HANDLE: i64 = 4;
 const NATIVE_BRIDGE_TAG_NATIVE_RECORD_BASE: i64 = -1024;
 
@@ -651,6 +651,7 @@ pub(crate) struct NativeSymbols {
     pub(crate) flush_tick: *const u8,
     pub(crate) make_function: *const u8,
     pub(crate) resolve_function: *const u8,
+    pub(crate) higher_order: *const u8,
 }
 
 /// What machine code reads of an array: its flat element count and where the elements start.
@@ -727,8 +728,10 @@ pub(crate) struct NativeBackend {
     flush_tick: FuncId,
     make_function: FuncId,
     resolve_function: FuncId,
+    higher_order: FuncId,
     /// Whether a function value may enter each function through a table lookup.
     indirect_callable: Vec<bool>,
+    effect_free: Vec<bool>,
     /// Functions that print, or reach a print through calls: their loop backedges write out output
     /// that has been held back too long.
     flush_tick_functions: Vec<bool>,
@@ -775,6 +778,7 @@ struct NativeFunctionRejectionProfile {
 pub(crate) struct NativeCode {
     functions: Vec<Option<usize>>,
     indirect_callable: Vec<bool>,
+    effect_free: Vec<bool>,
     result_words: Vec<usize>,
     max_result_words: usize,
     vm_call_stays_in_vm: Vec<bool>,
@@ -900,6 +904,7 @@ impl NativeBackend {
         builder.symbol("guion_flush_tick", symbols.flush_tick);
         builder.symbol("guion_make_function", symbols.make_function);
         builder.symbol("guion_resolve_function", symbols.resolve_function);
+        builder.symbol("guion_higher_order", symbols.higher_order);
         let mut module = JITModule::new(builder);
         let pointer_type = module.target_config().pointer_type();
         if pointer_type != types::I64 {
@@ -1257,6 +1262,29 @@ impl NativeBackend {
                 &resolve_function_signature,
             )
             .ok()?;
+        // arena, kind, list, initial, function, depth, types, site, released fuel, output words
+        let mut higher_order_signature = Signature::new(module.target_config().default_call_conv);
+        higher_order_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        for _ in 0..8 {
+            higher_order_signature
+                .params
+                .push(AbiParam::new(types::I64));
+        }
+        higher_order_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        higher_order_signature
+            .returns
+            .push(AbiParam::new(types::I64));
+        let higher_order_id = module
+            .declare_function(
+                "guion_higher_order",
+                Linkage::Import,
+                &higher_order_signature,
+            )
+            .ok()?;
         let mut backend = Self {
             module,
             reserve_fuel: reserve_fuel_id,
@@ -1285,6 +1313,8 @@ impl NativeBackend {
             flush_tick: flush_tick_id,
             make_function: make_function_id,
             resolve_function: resolve_function_id,
+            higher_order: higher_order_id,
+            effect_free: effect_free_functions(artifact),
             indirect_callable: vec![false; artifact.functions.len()],
             flush_tick_functions: functions_reaching_native_arena_allocations(
                 artifact,
@@ -1514,6 +1544,7 @@ impl NativeBackend {
                 .map(|function| function.map(|pointer| pointer as usize))
                 .collect(),
             indirect_callable: self.indirect_callable.clone(),
+            effect_free: self.effect_free.clone(),
             result_words: self.result_words.clone(),
             max_result_words: self.max_result_words,
             vm_call_stays_in_vm: self.vm_call_stays_in_vm.clone(),
@@ -1526,6 +1557,16 @@ impl NativeCode {
         self.functions
             .get(function_index)
             .is_some_and(Option::is_some)
+    }
+
+    /// Whether running a function twice, the second time after the first was abandoned, has no
+    /// effect beyond its result: it prints nothing, reads nothing from outside, and calls only
+    /// such functions.
+    pub(crate) fn effect_free(&self, function_index: usize) -> bool {
+        self.effect_free
+            .get(function_index)
+            .copied()
+            .unwrap_or(false)
     }
 
     /// The address of the machine code a function value may call into, if the function has any.
@@ -1740,7 +1781,7 @@ impl NativeBackend {
             ) || matches!(
                 &instruction.op,
                 Op::CallFn(_) | Op::MakeFn(_) | Op::MakeClosure(_, _)
-            ) || matches!(&instruction.op, Op::WriteTextAtomic);
+            ) || matches!(&instruction.op, Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some()) || matches!(&instruction.op, Op::WriteTextAtomic);
             direct_operation_requires_capture
                 || tagged_value_requires_capture
                 || record_requires_direct_call
@@ -1849,6 +1890,9 @@ impl NativeBackend {
         let flush_tick = self
             .module
             .declare_func_in_func(self.flush_tick, &mut context.func);
+        let higher_order = self
+            .module
+            .declare_func_in_func(self.higher_order, &mut context.func);
         let make_function = self
             .module
             .declare_func_in_func(self.make_function, &mut context.func);
@@ -3177,6 +3221,147 @@ impl NativeBackend {
                         builder.seal_block(created);
                         stack.push(handle);
                     }
+                    Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some() => {
+                        let code = native_higher_order_code(*kind)
+                            .ok_or_else(|| "unsupported higher-order operation".to_owned())?;
+                        let fold = *kind == HigherOrderKind::FoldList;
+                        let function_value =
+                            stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let initial = if fold {
+                            stack.pop().ok_or_else(|| "stack underflow".to_owned())?
+                        } else {
+                            builder.ins().iconst(types::I64, 0)
+                        };
+                        let list = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let input_types = stack_types[ip]
+                            .as_ref()
+                            .ok_or_else(|| "missing higher-order input types".to_owned())?;
+                        let list_position = input_types
+                            .len()
+                            .checked_sub(if fold { 3 } else { 2 })
+                            .ok_or_else(|| "higher-order stack underflow".to_owned())?;
+                        let Some(Type::List(item_type)) = input_types.get(list_position) else {
+                            return Err("missing higher-order list type".to_owned());
+                        };
+                        let result_type = stack_types
+                            .get(ip + 1)
+                            .and_then(Option::as_ref)
+                            .and_then(|types| types.last())
+                            .ok_or_else(|| "missing higher-order result type".to_owned())?;
+                        // The element type, and what the result carries: the accumulator, the
+                        // elements a map produces, or a Bool.
+                        let carried = match (kind, result_type) {
+                            (HigherOrderKind::MapList, Type::List(item)) => (**item).clone(),
+                            (HigherOrderKind::TryMapList, Type::List(item)) => match &**item {
+                                Type::Result(ok, _) => (**ok).clone(),
+                                _ => return Err("unexpected higher-order result".to_owned()),
+                            },
+                            (HigherOrderKind::FilterList, _) => (**item_type).clone(),
+                            (_, other) => other.clone(),
+                        };
+                        let types_word =
+                            native_bridge_tag(item_type) | (native_bridge_tag(&carried) << 8);
+                        let out_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            16,
+                            3,
+                        ));
+                        let out_address = builder.ins().stack_addr(ptr, out_slot, 0);
+                        // The elements run against the budget itself, so the fuel this function
+                        // reserved and has not used is handed back first, as the interpreter
+                        // does before it runs guest code. The helper takes it only once it is
+                        // sure to run them; this instruction counts as executed from then on.
+                        let completed_instructions = block_instruction_counts[block_for_ip[ip]];
+                        let completed_steps =
+                            step_count_after(&mut builder, steps_var, completed_instructions);
+                        let released_fuel =
+                            fuel_count_after(&mut builder, fuel_var, completed_instructions);
+                        let site_value = builder
+                            .ins()
+                            .iconst(types::I64, ((index as i64) << 32) | ip as i64);
+                        let kind_value = builder.ins().iconst(types::I64, code);
+                        let types_value = builder.ins().iconst(types::I64, types_word);
+                        let call = builder.ins().call(
+                            higher_order,
+                            &[
+                                arena_pointer,
+                                kind_value,
+                                list,
+                                initial,
+                                function_value,
+                                depth_value,
+                                types_value,
+                                site_value,
+                                released_fuel,
+                                out_address,
+                            ],
+                        );
+                        let status = builder.inst_results(call)[0];
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        let finished = builder.ins().icmp(IntCC::Equal, status, zero);
+                        let done = builder.create_block();
+                        let not_done = builder.create_block();
+                        builder.ins().brif(finished, done, &[], not_done, &[]);
+                        builder.switch_to_block(not_done);
+                        let one = builder.ins().iconst(types::I64, 1);
+                        let declined = builder.ins().icmp(IntCC::Equal, status, one);
+                        let decline = builder.create_block();
+                        let raised = builder.create_block();
+                        builder.ins().brif(declined, decline, &[], raised, &[]);
+                        // Nothing ran: the VM makes the whole operation, with every error it
+                        // would give.
+                        builder.switch_to_block(decline);
+                        let local_tags =
+                            continuation_local_tags(function, &type_states, ip, records);
+                        let stack_tags = continuation_stack_tags(
+                            &type_states,
+                            ip,
+                            instruction_stack.len(),
+                            records,
+                        );
+                        emit_native_capture_exit(
+                            &mut builder,
+                            continuation_codegen,
+                            ip,
+                            block_instruction_offsets[ip],
+                            &local_tags,
+                            &instruction_stack,
+                            &stack_tags,
+                        );
+                        builder.seal_block(decline);
+                        // The helper ran the operation and it failed: the error is in the arena,
+                        // and this instruction counts as executed.
+                        builder.switch_to_block(raised);
+                        let nested_steps =
+                            builder
+                                .ins()
+                                .load(types::I64, MemFlagsData::new(), out_address, 8);
+                        let spent = builder.ins().iadd(completed_steps, nested_steps);
+                        builder.def_var(steps_var, spent);
+                        let no_fuel = builder.ins().iconst(types::I64, 0);
+                        builder.def_var(fuel_var, no_fuel);
+                        let exit_args = step_exit_args(&mut builder, steps_var, ip, 0);
+                        builder.ins().jump(fallback, &exit_args);
+                        builder.seal_block(raised);
+                        builder.seal_block(not_done);
+                        builder.switch_to_block(done);
+                        builder.seal_block(done);
+                        // The elements ran their own steps against the budget; they count as
+                        // this function's, so an abandoned run gives them back.
+                        let nested_steps =
+                            builder
+                                .ins()
+                                .load(types::I64, MemFlagsData::new(), out_address, 8);
+                        let spent = builder.ins().iadd(completed_steps, nested_steps);
+                        builder.def_var(steps_var, spent);
+                        let no_fuel = builder.ins().iconst(types::I64, 0);
+                        builder.def_var(fuel_var, no_fuel);
+                        let result =
+                            builder
+                                .ins()
+                                .load(types::I64, MemFlagsData::new(), out_address, 0);
+                        stack.push(result);
+                    }
                     Op::Call(_, _) | Op::CallFn(_) => {
                         let (static_target, argc): (Option<usize>, &usize) = match &instruction.op {
                             Op::Call(target, argc) => (Some(*target), argc),
@@ -3186,6 +3371,7 @@ impl NativeBackend {
                         let completed_instructions = block_instruction_counts[block_for_ip[ip]];
                         let steps =
                             step_count_after(&mut builder, steps_var, completed_instructions);
+                        let fuel_before_call = builder.use_var(fuel_var);
                         let remaining_fuel =
                             fuel_count_after(&mut builder, fuel_var, completed_instructions);
                         builder.def_var(fuel_var, remaining_fuel);
@@ -3253,6 +3439,9 @@ impl NativeBackend {
                                 // No machine code for the target, or a value the table does not
                                 // know: the VM makes the call, with every error it would give.
                                 builder.switch_to_block(unresolved);
+                                // The VM runs this instruction itself, so the fuel is still
+                                // the function's: the exit counts the instructions before it.
+                                builder.def_var(fuel_var, fuel_before_call);
                                 let local_tags =
                                     continuation_local_tags(function, &type_states, ip, records);
                                 let stack_tags = continuation_stack_tags(
@@ -4794,7 +4983,7 @@ impl NativeBackend {
                     return Err("missing function terminator".into());
                 }
                 if let Some(next_block) = leader_indices[ip + 1] {
-                    if !matches!(instruction.op, Op::Call(_, _) | Op::CallFn(_)) {
+                    if !ends_block_with_a_call(&instruction.op) {
                         let completed_instructions = block_instruction_counts[block_for_ip[ip]];
                         let block_steps =
                             step_count_after(&mut builder, steps_var, completed_instructions);
@@ -6076,7 +6265,11 @@ fn infer_native_types(
                 if matches!(&ty, Type::List(item) if is_native_item(item))
                     && !matches!(
                         function.code.get(ip.wrapping_sub(1))?.op,
-                        Op::GetField(_, _) | Op::MakeList(_) | Op::MakeTypedList(_) | Op::ListSet
+                        Op::GetField(_, _)
+                            | Op::MakeList(_)
+                            | Op::MakeTypedList(_)
+                            | Op::ListSet
+                            | Op::HigherOrder(_)
                     )
                 {
                     return None;
@@ -6678,6 +6871,64 @@ fn infer_native_types(
                 state.stack.truncate(start);
                 state.stack.push(*result);
             }
+            Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some() => {
+                // The function value is on top, over the fold's initial value and the list.
+                let Type::Fn(parameters, result) = state.stack.pop()? else {
+                    return None;
+                };
+                if !native_fn_type_ok(&Type::Fn(parameters.clone(), result.clone())) {
+                    return None;
+                }
+                let initial = if *kind == HigherOrderKind::FoldList {
+                    Some(state.stack.pop()?)
+                } else {
+                    None
+                };
+                let Type::List(item) = state.stack.pop()? else {
+                    return None;
+                };
+                let item = *item;
+                if !is_native_item(&item) {
+                    return None;
+                }
+                let produced = match kind {
+                    HigherOrderKind::MapList => {
+                        if parameters != [item.clone()] || !is_native_item(&result) {
+                            return None;
+                        }
+                        Type::List(result)
+                    }
+                    HigherOrderKind::TryMapList => {
+                        if parameters != [item.clone()] || !is_native_item(&result) {
+                            return None;
+                        }
+                        Type::List(Box::new(Type::Result(result, Box::new(Type::TaskError))))
+                    }
+                    HigherOrderKind::FilterList => {
+                        if parameters != [item.clone()] || *result != Type::Bool {
+                            return None;
+                        }
+                        Type::List(Box::new(item))
+                    }
+                    HigherOrderKind::AnyList | HigherOrderKind::AllList => {
+                        if parameters != [item.clone()] || *result != Type::Bool {
+                            return None;
+                        }
+                        Type::Bool
+                    }
+                    _ => {
+                        let accumulator = initial?;
+                        if !is_native_item(&accumulator)
+                            || parameters != [accumulator.clone(), item.clone()]
+                            || *result != accumulator
+                        {
+                            return None;
+                        }
+                        accumulator
+                    }
+                };
+                state.stack.push(produced);
+            }
             Op::Return => {
                 if state.stack.pop()? != function.result || !state.stack.is_empty() {
                     return None;
@@ -7023,7 +7274,9 @@ fn native_arena_allocation_sites(artifact: &Artifact) -> Vec<Vec<bool>> {
                             Op::MakeTypedMap(_) | Op::MapKeys | Op::MapSet => true,
                             // A function value is an arena handle.
                             Op::MakeFn(_) | Op::MakeClosure(_, _) => true,
-                            Op::Array(_, _) | Op::List(_) => result_is_handle(ip),
+                            Op::Array(_, _) | Op::List(_) | Op::HigherOrder(_) => {
+                                result_is_handle(ip)
+                            }
                             Op::GetField(_, _) | Op::Add => result_is_handle(ip),
                             // Indexing a list hands back a handle the list already holds;
                             // only a map lookup goes through the bridge and allocates one.
@@ -7490,6 +7743,108 @@ pub(crate) const NATIVE_MAX_CAPTURED: usize = 8;
 const NATIVE_MAX_FN_PARAMETERS: usize = 12;
 
 /// The four-bit code of a type a function value passes through machine code, or `None`.
+/// The number machine code passes the host to say which higher-order operation it asks for, for
+/// the operations that run the function once per element of a list.
+pub(crate) fn native_higher_order_code(kind: HigherOrderKind) -> Option<i64> {
+    match kind {
+        HigherOrderKind::MapList => Some(0),
+        HigherOrderKind::FilterList => Some(1),
+        HigherOrderKind::FoldList => Some(2),
+        HigherOrderKind::AnyList => Some(3),
+        HigherOrderKind::AllList => Some(4),
+        HigherOrderKind::TryMapList => Some(5),
+        _ => None,
+    }
+}
+
+pub(crate) fn native_higher_order_kind(code: i64) -> Option<HigherOrderKind> {
+    match code {
+        0 => Some(HigherOrderKind::MapList),
+        1 => Some(HigherOrderKind::FilterList),
+        2 => Some(HigherOrderKind::FoldList),
+        3 => Some(HigherOrderKind::AnyList),
+        4 => Some(HigherOrderKind::AllList),
+        5 => Some(HigherOrderKind::TryMapList),
+        _ => None,
+    }
+}
+
+/// The functions that have no effect beyond their result, and call only such functions: made
+/// of arithmetic, comparisons, local variables, records, lists and options, with no output, no
+/// input, no time, no function values to call and no higher-order operation. A higher-order
+/// helper that has run some elements of such a function and then gives up can have the
+/// interpreter run the whole operation again, with nothing to undo but the steps and the
+/// allocation it charged.
+fn effect_free_functions(artifact: &Artifact) -> Vec<bool> {
+    let mut free = vec![true; artifact.functions.len()];
+    loop {
+        let mut changed = false;
+        for (index, function) in artifact.functions.iter().enumerate() {
+            if !free[index] {
+                continue;
+            }
+            let pure = function
+                .code
+                .iter()
+                .all(|instruction| match &instruction.op {
+                    Op::Call(target, _) => free.get(*target).copied().unwrap_or(false),
+                    Op::Const(_)
+                    | Op::Load(_)
+                    | Op::Store(_)
+                    | Op::Pop
+                    | Op::Add
+                    | Op::Subtract
+                    | Op::Multiply
+                    | Op::Negate
+                    | Op::Not
+                    | Op::Equal
+                    | Op::NotEqual
+                    | Op::Less
+                    | Op::LessEqual
+                    | Op::Greater
+                    | Op::GreaterEqual
+                    | Op::Jump(_)
+                    | Op::JumpIfFalse(_)
+                    | Op::Return
+                    | Op::Length
+                    | Op::Index
+                    | Op::MakeList(_)
+                    | Op::MakeTypedList(_)
+                    | Op::Divide
+                    | Op::FloatSqrt
+                    | Op::IntegerDivide
+                    | Op::FloorDivide
+                    | Op::Remainder
+                    | Op::MakeRecord(_, _)
+                    | Op::GetField(_, _)
+                    | Op::Assert
+                    | Op::MakeNone
+                    | Op::MakeSome
+                    | Op::IsSome
+                    | Op::ListGetOption
+                    | Op::ListPush
+                    | Op::ListPushLocal(_)
+                    | Op::ListSet
+                    | Op::ListSetLocal(_)
+                    | Op::Math(_)
+                    | Op::IntToFloat
+                    | Op::FloatToInt
+                    | Op::Float64Bits
+                    | Op::MakeFn(_)
+                    | Op::MakeClosure(_, _) => true,
+                    _ => false,
+                });
+            if !pure {
+                free[index] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            return free;
+        }
+    }
+}
+
 pub(crate) fn native_fn_type_code(ty: &Type) -> Option<i64> {
     match ty {
         Type::Int => Some(1),
@@ -7742,6 +8097,14 @@ fn stack_depths(function: &Function) -> Option<Vec<Option<usize>>> {
             Op::MakeFn(_) => (0, 1),
             Op::MakeClosure(_, captured) => (*captured, 1),
             Op::CallFn(argc) => (*argc + 1, 1),
+            Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some() => (
+                if *kind == HigherOrderKind::FoldList {
+                    3
+                } else {
+                    2
+                },
+                1,
+            ),
             Op::Jump(_) => (0, 0),
             _ => return None,
         };
@@ -7776,6 +8139,17 @@ fn stack_depths(function: &Function) -> Option<Vec<Option<usize>>> {
     Some(depths)
 }
 
+/// Operations that run other guest code against the budget: a call, a call through a function
+/// value, or a higher-order operation. Each ends its block; the fuel the function reserved is
+/// settled before it, and what follows reserves afresh.
+fn ends_block_with_a_call(op: &Op) -> bool {
+    match op {
+        Op::Call(_, _) | Op::CallFn(_) => true,
+        Op::HigherOrder(kind) => native_higher_order_code(*kind).is_some(),
+        _ => false,
+    }
+}
+
 fn bytecode_block_layout(
     function: &Function,
     depths: &[Option<usize>],
@@ -7801,8 +8175,9 @@ fn bytecode_block_layout(
                 *leaders.get_mut(*target)? = true;
                 *leaders.get_mut(ip.checked_add(1)?)? = true;
             }
-            Op::Call(_, _) | Op::CallFn(_)
-                if ip + 1 < instruction_count && depths[ip + 1].is_some() =>
+            op if ends_block_with_a_call(op)
+                && ip + 1 < instruction_count
+                && depths[ip + 1].is_some() =>
             {
                 leaders[ip + 1] = true;
             }
@@ -7891,7 +8266,7 @@ fn fuel_reservation_requirements(
                 add_successor(*target)?;
                 add_successor(last_ip.checked_add(1)?)?;
             }
-            Op::Call(_, _) | Op::CallFn(_) => {
+            op if ends_block_with_a_call(op) => {
                 add_successor(last_ip.checked_add(1)?)?;
                 // The callee spends from the same fuel the caller reserved, so what follows
                 // a call is checked afresh instead of relying on the reservation made before it.

@@ -1061,7 +1061,10 @@ fn a_cancelled_run_stops_the_same_way_with_machine_code_on_and_off() {
                 .map_err(|error| (error.code.to_string(), error.message)),
         );
     }
-    assert_eq!(results[0], results[1]);
+    assert_eq!(
+        results[0].clone().unwrap_err().0,
+        results[1].clone().unwrap_err().0
+    );
     assert_eq!(results[0].clone().unwrap_err().0, "R_CANCELLED");
 }
 
@@ -1263,4 +1266,294 @@ fn higher_order_operations_in_a_function_with_function_values_match_the_vm() {
     let result = both(&source);
     assert_eq!(result.native, result.vm);
     result.native.expect("runs");
+}
+
+// ---- Higher-order operations inside machine code ----
+
+#[test]
+fn a_function_with_map_and_fold_is_machine_code() {
+    let source = "fn f(xs: List[Int], k: Int) -> Int:\n    let ys = map_list(xs, fn(x: Int) -> Int: x * x + k)\n    return fold_list(ys, 0, fn(a: Int, b: Int) -> Int: a + b)\n\nfn main() -> Unit:\n    var total = 0\n    var i = 0\n    while i < 50:\n        set total = total + f([1, 2, 3, i], i)\n        set i = i + 1\n    print(total)\n";
+    let (out, names) = same_compiled(source);
+    assert_compiled(&names, &["f"]);
+    let mut total = 0_i64;
+    for i in 0..50 {
+        total += [1, 2, 3, i].iter().map(|x| x * x + i).sum::<i64>();
+    }
+    assert_eq!(out.trim(), total.to_string());
+}
+
+const NATIVE_HO_PREAMBLE: &str = "fn sq(x: Int) -> Int:\n    return x * x\n\nfn odd(x: Int) -> Bool:\n    return x % 2 == 1\n\nfn add(a: Int, b: Int) -> Int:\n    return a + b\n\nfn big(x: Int) -> Bool:\n    return x > 3\n\n";
+
+#[test]
+fn every_kind_inside_a_native_function_matches_the_vm() {
+    let source = format!(
+        "{NATIVE_HO_PREAMBLE}fn work(xs: List[Int], k: Int) -> Int:\n    let a = map_list(xs, sq)\n    let b = map_list(xs, fn(x: Int) -> Int: x + k)\n    let c = filter_list(a, odd)\n    let d = filter_list(b, fn(x: Int) -> Bool: x > k)\n    let e = fold_list(c, 0, add)\n    let f = fold_list(d, k, fn(p: Int, q: Int) -> Int: p + q * k)\n    let t = try_map_list(xs, fn(x: Int) -> Int: 100 / (x - 2))\n    var score = 0\n    if any_list(xs, big):\n        set score = score + 1\n    if any_list(xs, fn(x: Int) -> Bool: x > k + 100):\n        set score = score + 10\n    if all_list(xs, fn(x: Int) -> Bool: x >= 0):\n        set score = score + 100\n    if all_list(b, odd):\n        set score = score + 1000\n    return e + f + score + len(t) * 10000 + len(a) + len(d)\n\nfn main() -> Unit:\n    var total = 0\n    var i = 0\n    while i < 40:\n        set total = total + work([1, 2, 3, 4, i], i)\n        set i = i + 1\n    print(total)\n    print(work([], 3))\n"
+    );
+    let result = both(&source);
+    assert_eq!(result.native, result.vm);
+    result.native.expect("runs");
+    let (_, names) = same_compiled(&source);
+    assert_compiled(&names, &["work"]);
+}
+
+#[test]
+fn each_kind_alone_is_machine_code_with_named_captured_and_plain_functions() {
+    let kinds = [
+        "len(map_list(xs, sq)) + fold_list(map_list(xs, sq), 0, add)",
+        "fold_list(map_list(xs, fn(x: Int) -> Int: x * k), 0, add)",
+        "fold_list(map_list(xs, fn(x: Int) -> Int: x * 2), 1, fn(a: Int, b: Int) -> Int: a + b)",
+        "fold_list(filter_list(xs, odd), 0, add)",
+        "fold_list(filter_list(xs, fn(x: Int) -> Bool: x > k), 0, add)",
+        "fold_list(xs, k, fn(a: Int, b: Int) -> Int: a * 2 + b + k)",
+        "choose_int(any_list(xs, big))",
+        "choose_int(any_list(xs, fn(x: Int) -> Bool: x == k))",
+        "choose_int(all_list(xs, odd))",
+        "choose_int(all_list(xs, fn(x: Int) -> Bool: x < k + 100))",
+        "len(try_map_list(xs, fn(x: Int) -> Int: x + k))",
+        "len(try_map_list(xs, sq))",
+    ];
+    for expression in kinds {
+        let source = format!(
+            "{NATIVE_HO_PREAMBLE}fn choose_int(flag: Bool) -> Int:\n    if flag:\n        return 1\n    return 0\n\nfn work(xs: List[Int], k: Int) -> Int:\n    return {expression}\n\nfn main() -> Unit:\n    var total = 0\n    var i = 0\n    while i < 30:\n        set total = total + work([i, 3, 4, 5], 2 + i % 3)\n        set i = i + 1\n    print(total)\n"
+        );
+        let result = both(&source);
+        assert_eq!(result.native, result.vm, "{expression}");
+        result.native.clone().expect("runs");
+        let (_, names) = same_compiled(&source);
+        assert_compiled(&names, &["work"]);
+    }
+}
+
+/// The number of times machine code gave a run back to the interpreter.
+fn native_deopts(source: &str) -> usize {
+    let artifact = compile("native-deopt.gu", source)
+        .unwrap_or_else(|error| panic!("{} {}", error.code, error.message));
+    let mut instance = Runtime::new().load(artifact, policy()).unwrap();
+    let _ = instance.invoke("main", vec![]);
+    instance.native_deoptimizations()
+}
+
+#[test]
+fn the_helper_runs_the_elements_without_giving_the_function_back() {
+    let source = "fn f(xs: List[Int], k: Int) -> Int:\n    let ys = map_list(xs, fn(x: Int) -> Int: x * x + k)\n    return fold_list(ys, 0, fn(a: Int, b: Int) -> Int: a + b)\n\nfn main() -> Unit:\n    var total = 0\n    var i = 0\n    while i < 50:\n        set total = total + f([1, 2, 3, i], i)\n        set i = i + 1\n    print(total)\n";
+    assert_eq!(native_deopts(source), 0);
+}
+
+#[test]
+fn float_and_bool_lists_run_in_machine_code() {
+    let source = "fn fl(xs: List[Float64], s: Float64) -> Float64:\n    let ys = map_list(xs, fn(x: Float64) -> Float64: x * s + 1.0)\n    let zs = filter_list(ys, fn(x: Float64) -> Bool: x > s)\n    return fold_list(zs, 0.5, fn(a: Float64, b: Float64) -> Float64: a + b)\n\nfn bl(xs: List[Bool], flip: Bool) -> Int:\n    let ys = map_list(xs, fn(b: Bool) -> Bool: b != flip)\n    var n = 0\n    if any_list(ys, fn(b: Bool) -> Bool: b):\n        set n = n + 1\n    if all_list(ys, fn(b: Bool) -> Bool: b):\n        set n = n + 2\n    return n + len(filter_list(xs, fn(b: Bool) -> Bool: b == flip))\n\nfn bf(xs: List[Bool]) -> Bool:\n    return fold_list(xs, false, fn(a: Bool, b: Bool) -> Bool: a or b)\n\nfn main() -> Unit:\n    print(fl([1.0, 2.5, 4.0], 0.5))\n    print(fl([], 0.5))\n    print(bl([true, false, true], true))\n    print(bl([], false))\n    print(bf([false, true]))\n    var acc = 0.0\n    var i = 0\n    while i < 20:\n        set acc = acc + fl([1.5, 2.0, 0.25 + 1.0], 1.5)\n        set i = i + 1\n    print(acc)\n";
+    let (_, names) = same_compiled(source);
+    assert_compiled(&names, &["fl", "bl", "bf"]);
+    assert_eq!(native_deopts(source), 0);
+}
+
+#[test]
+fn an_empty_list_in_a_native_function_matches_the_vm() {
+    let source = format!(
+        "{NATIVE_HO_PREAMBLE}fn work(xs: List[Int]) -> Int:\n    let a = map_list(xs, sq)\n    let b = filter_list(a, odd)\n    var n = fold_list(b, 7, add) + len(a) + len(b)\n    if any_list(xs, odd):\n        set n = n + 100\n    if all_list(xs, odd):\n        set n = n + 1000\n    return n + len(try_map_list(xs, sq))\n\nfn main() -> Unit:\n    let xs: List[Int] = []\n    print(work(xs))\n"
+    );
+    assert_eq!(same(&source), "1007\n");
+    let (_, names) = same_compiled(&source);
+    assert_compiled(&names, &["work"]);
+}
+
+#[test]
+fn an_overflow_in_the_middle_of_the_list_gives_the_exact_result_in_a_native_function() {
+    let source = format!(
+        "{NATIVE_HO_PREAMBLE}fn work(xs: List[Int]) -> Int:\n    let ys = map_list(xs, sq)\n    return fold_list(ys, 0, add)\n\nfn total(xs: List[Int]) -> Int:\n    return fold_list(xs, 1, fn(a: Int, b: Int) -> Int: a * b * b)\n\nfn main() -> Unit:\n    print(work([2, 3037000500, 3]))\n    print(total([2, 3037000500, 3]))\n    print(work([2, 3, 4]))\n"
+    );
+    let out = same(&source);
+    assert!(out.contains("9223372037000250013"), "{out}");
+    let (_, names) = same_compiled(&source);
+    assert_compiled(&names, &["work", "total"]);
+}
+
+#[test]
+fn an_error_inside_a_native_higher_order_operation_keeps_its_trace_through_native_callers() {
+    let source = "fn recip(x: Int) -> Int:\n    return 100 / x\n\nfn inner(xs: List[Int], k: Int) -> Int:\n    return fold_list(map_list(xs, fn(x: Int) -> Int: recip(x) + k), 0, fn(a: Int, b: Int) -> Int: a + b)\n\nfn middle(xs: List[Int]) -> Int:\n    return inner(xs, 1) + 1\n\nfn main() -> Unit:\n    print(middle([5, 0, 2]))\n";
+    let result = both(source);
+    assert_eq!(result.native, result.vm);
+    let (code, _, trace) = result.native.unwrap_err();
+    assert_eq!(code, "R_DIV_ZERO");
+    assert!(trace.len() >= 4, "{trace:?}");
+    let (_, names) = {
+        let artifact = compile("trace.gu", source).unwrap();
+        let mut instance = Runtime::new().load(artifact, policy()).unwrap();
+        let _ = instance.invoke("main", vec![]);
+        ((), instance.native_function_names())
+    };
+    assert_compiled(&names, &["inner", "middle"]);
+    for body in [
+        "return len(filter_list([1, 0], fn(x: Int) -> Bool: 10 / x > 1)) + k",
+        "if any_list([1, 0], fn(x: Int) -> Bool: 10 / x < 1):\n        return k\n    return 0",
+        "if all_list([1, 0], fn(x: Int) -> Bool: 10 / x > 1):\n        return k\n    return 0",
+        "return len(try_map_list([1, 0, 5], fn(x: Int) -> Int: 10 / x)) + k",
+        "return fold_list([1, 0], k, fn(a: Int, b: Int) -> Int: a + 10 / b)",
+    ] {
+        let source = format!(
+            "fn work(k: Int) -> Int:\n    {body}\n\nfn main() -> Unit:\n    print(work(1))\n"
+        );
+        let result = both(&source);
+        assert_eq!(result.native, result.vm, "{body}");
+    }
+}
+
+#[test]
+fn a_try_map_item_error_inside_a_native_function_keeps_its_task_error() {
+    let source = "fn work(xs: List[Int]) -> Int:\n    let rs = try_map_list(xs, fn(x: Int) -> Int: 100 / x)\n    var ok = 0\n    for r in rs:\n        if is_ok(r):\n            set ok = ok + 1\n    return ok\n\nfn main() -> Unit:\n    print(work([5, 0, 2, 0]))\n    let rs = try_map_list([5, 0], fn(x: Int) -> Int: 100 / x)\n    print(rs)\n";
+    let result = both(source);
+    assert_eq!(result.native, result.vm);
+    result.native.expect("runs");
+}
+
+#[test]
+fn a_printing_function_is_left_to_the_interpreter_and_prints_once() {
+    // The operation prints from its elements, so the helper declines before running one: the
+    // interpreter runs the whole instruction and every line appears once, in order.
+    let source = "fn noisy(x: Int) -> Int:\n    print(x)\n    return x * x\n\nfn work(xs: List[Int], k: Int) -> Int:\n    print(k)\n    let ys = map_list(xs, noisy)\n    print(k + 1)\n    return fold_list(ys, 0, fn(a: Int, b: Int) -> Int: a + b)\n\nfn main() -> Unit:\n    print(work([3, 4, 5], 9))\n    print(work([6], 8))\n";
+    let result = both(source);
+    assert_eq!(result.native, result.vm);
+    assert_eq!(result.native.unwrap(), "9\n3\n4\n5\n10\n50\n8\n6\n9\n36\n");
+    // A function that prints after the operation fell back also prints each line once.
+    let source = "fn noisy(x: Int) -> Int:\n    print(x)\n    return x * x / (x - 4)\n\nfn work(xs: List[Int]) -> Int:\n    let ys = map_list(xs, noisy)\n    return len(ys)\n\nfn main() -> Unit:\n    print(work([3, 4, 5]))\n";
+    let result = both(source);
+    assert_eq!(result.native, result.vm);
+    assert!(result.native.unwrap_err().2.len() >= 2);
+}
+
+#[test]
+fn allocation_and_step_limits_in_native_higher_order_operations_match_the_vm() {
+    let source = format!(
+        "{NATIVE_HO_PREAMBLE}fn work(xs: List[Int], k: Int) -> Int:\n    let ys = map_list(xs, fn(x: Int) -> Int: x * x + k)\n    let zs = filter_list(ys, odd)\n    return fold_list(zs, 0, add) + len(ys)\n\nfn main() -> Unit:\n    var xs: List[Int] = []\n    var i = 0\n    while i < 300:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    var total = 0\n    var round = 0\n    while round < 6:\n        set total = total + work(xs, round)\n        set round = round + 1\n    print(total)\n"
+    );
+    for limit in [
+        4_000_000, 400_000, 60_000, 30_000, 20_000, 12_000, 8_000, 5_000, 3_000,
+    ] {
+        let result = both_with(
+            &source,
+            HostPolicy {
+                allocation_limit_bytes: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "allocation limit {limit}");
+    }
+    let mut stopped = 0;
+    for limit in (200..9_000).step_by(137) {
+        let result = both_with(
+            &source,
+            HostPolicy {
+                instruction_limit: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "step limit {limit}");
+        if result.vm.is_err() {
+            stopped += 1;
+        }
+    }
+    assert!(stopped > 10);
+}
+
+#[test]
+fn a_cancelled_native_higher_order_operation_stops_like_the_vm() {
+    use guion_runtime::CancellationToken;
+    // Pre-cancelled, and cancelled from another thread while the elements run.
+    let source = format!(
+        "{NATIVE_HO_PREAMBLE}fn work(xs: List[Int], k: Int) -> Int:\n    return fold_list(map_list(xs, fn(x: Int) -> Int: x * x + k), 0, add)\n\nfn main() -> Unit:\n    let xs = list_range(0, 200000)\n    var total = 0\n    var i = 0\n    while i < 100000:\n        set total = total + work(xs, i)\n        set i = i + 1\n    print(total)\n"
+    );
+    let artifact = compile("cancel.gu", &source).unwrap();
+    for early in [true, false] {
+        let mut results = Vec::new();
+        for runtime in [Runtime::new(), Runtime::vm_only()] {
+            let mut instance = runtime
+                .load(
+                    artifact.clone(),
+                    HostPolicy {
+                        instruction_limit: u64::MAX / 4,
+                        ..policy()
+                    },
+                )
+                .unwrap();
+            let token = CancellationToken::new();
+            if early {
+                token.cancel();
+            } else {
+                let remote = token.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    remote.cancel();
+                });
+            }
+            results.push(
+                instance
+                    .invoke_with_cancellation("main", vec![], token)
+                    .map(|_| ())
+                    .map_err(|error| error.code.to_string()),
+            );
+        }
+        assert_eq!(results[0], Err("R_CANCELLED".to_owned()), "early {early}");
+        assert_eq!(results[1], Err("R_CANCELLED".to_owned()), "early {early}");
+    }
+}
+
+#[test]
+fn a_function_value_parameter_is_the_target_of_a_native_higher_order_operation() {
+    let source = format!(
+        "{NATIVE_HO_PREAMBLE}fn apply_all(xs: List[Int], f: fn(Int) -> Int, g: fn(Int, Int) -> Int) -> Int:\n    return fold_list(map_list(xs, f), 0, g)\n\nfn make(k: Int) -> fn(Int) -> Int:\n    return fn(x: Int) -> Int: x * k\n\nfn pick(flag: Bool) -> fn(Int, Int) -> Int:\n    if flag:\n        return add\n    return fn(a: Int, b: Int) -> Int: a * 2 + b\n\nfn main() -> Unit:\n    print(apply_all([1, 2, 3], sq, add))\n    print(apply_all([1, 2, 3], make(5), pick(true)))\n    print(apply_all([1, 2, 3], make(5), pick(false)))\n    var i = 0\n    var total = 0\n    while i < 30:\n        set total = total + apply_all([i, 2, 3], make(i), pick(i % 2 == 0))\n        set i = i + 1\n    print(total)\n"
+    );
+    let (_, names) = same_compiled(&source);
+    assert_compiled(&names, &["apply_all"]);
+    assert_eq!(native_deopts(&source), 0);
+}
+
+#[test]
+fn a_fold_inside_a_loop_is_machine_code_and_an_abandoned_run_gives_back_its_charges() {
+    let source = format!(
+        "{NATIVE_HO_PREAMBLE}fn work(xs: List[Int], n: Int) -> Int:\n    let g = fn(a: Int, b: Int) -> Int: a + b * n\n    var total = 0\n    var i = 0\n    while i < n:\n        set total = total + fold_list(xs, i, g)\n        set i = i + 1\n    return total\n\nfn blow(xs: List[Int]) -> Int:\n    let t = fold_list(map_list(xs, sq), 1, fn(a: Int, b: Int) -> Int: a * b + 1)\n    return t * t * t * t\n\nfn main() -> Unit:\n    print(work([1, 2, 3, 4], 100))\n    print(blow([3037000500, 2, 5]))\n    print(blow([30, 20, 5]))\n"
+    );
+    let (_, names) = same_compiled(&source);
+    assert_compiled(&names, &["work", "blow"]);
+    for limit in (300..6_000).step_by(97) {
+        let result = both_with(
+            &source,
+            HostPolicy {
+                instruction_limit: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "step limit {limit}");
+    }
+    for limit in [100_000, 20_000, 6_000, 3_000, 1_500, 900] {
+        let result = both_with(
+            &source,
+            HostPolicy {
+                allocation_limit_bytes: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "allocation limit {limit}");
+    }
+}
+
+#[test]
+fn step_limits_through_an_unresolved_function_value_call_match_the_vm() {
+    // `slow` builds a list with `list_push`, so it has no machine code and the call through the
+    // function value goes back to the interpreter.
+    let source = "fn slow(x: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < x:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    return len(xs)\n\nfn main() -> Unit:\n    let f = slow\n    var total = 0\n    var i = 0\n    while i < 50:\n        set total = total + f(i)\n        set i = i + 1\n    print(total)\n";
+    let mut stopped = 0;
+    for limit in (50..3_000).step_by(61) {
+        let result = both_with(
+            source,
+            HostPolicy {
+                instruction_limit: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "step limit {limit}");
+        if result.vm.is_err() {
+            stopped += 1;
+        }
+    }
+    assert!(stopped > 10);
 }

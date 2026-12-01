@@ -111,6 +111,10 @@ pub(crate) struct NativeListArena {
     pub(crate) native_vm_continuations: Vec<NativeVmContinuationFrame>,
     pub(crate) runtime_context: Option<NativeRuntimeContext>,
     pub(crate) host_error: Option<RuntimeError>,
+    /// Set with `host_error` when the error was raised by a helper that ran guest code (a
+    /// higher-order operation): the error already holds the trace up to that instruction, and the
+    /// frames of the machine-code functions above it are added when it leaves the call.
+    pub(crate) host_error_adds_native_trace: bool,
     pub(crate) budget: *const Budget,
     pub(crate) profile: Option<Arc<RuntimeProfileCounters>>,
     pub(crate) max_collection_items: usize,
@@ -245,6 +249,7 @@ impl NativeListArena {
             native_vm_continuations: Vec::new(),
             runtime_context: None,
             host_error: None,
+            host_error_adds_native_trace: false,
             budget,
             profile,
             max_collection_items,
@@ -293,6 +298,7 @@ impl NativeListArena {
             native_vm_continuations,
             runtime_context,
             host_error,
+            host_error_adds_native_trace,
             budget: budget_field,
             profile: profile_field,
             max_collection_items: max_items_field,
@@ -335,6 +341,7 @@ impl NativeListArena {
         native_vm_continuations.clear();
         *runtime_context = None;
         *host_error = None;
+        *host_error_adds_native_trace = false;
         *budget_field = std::ptr::null();
         *profile_field = None;
         *max_items_field = 0;
@@ -1202,11 +1209,15 @@ impl NativeListArena {
                     .collect::<Option<Vec<_>>>()?;
                 self.store_native_text_list_charged(texts, false)
             }
-            Type::Record(_) => {
+            Type::Record(_) | Type::Result(_, _) => {
                 let mut encoded = Vec::new();
                 encoded.try_reserve_exact(items.len()).ok()?;
                 for value in items {
-                    if !matches!(value, Value::Record(_, _)) {
+                    let fits = match item {
+                        Type::Record(_) => matches!(value, Value::Record(_, _)),
+                        _ => matches!(value, Value::ResultOk(_) | Value::ResultErr(_)),
+                    };
+                    if !fits {
                         return None;
                     }
                     encoded.push(self.encode_native_value(value)?);

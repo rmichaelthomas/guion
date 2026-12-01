@@ -869,6 +869,17 @@ impl HigherOrderList {
     }
 }
 
+/// One higher-order operation with its operands popped.
+struct HigherOrderRun {
+    kind: HigherOrderKind,
+    target: usize,
+    captured: Option<Shared<Vec<Value>>>,
+    initial: Option<Value>,
+    list: HigherOrderList,
+    depth: usize,
+    span: Span,
+}
+
 /// One higher-order operation, for `higher_order_batch`.
 struct HigherOrderBatch<'a> {
     kind: HigherOrderKind,
@@ -1799,123 +1810,18 @@ impl Instance {
                         ));
                     }
                 };
-                charge_allocation(
-                    budget.as_ref(),
-                    size_of::<Vec<Value>>()
-                        .saturating_add(list.len().saturating_mul(size_of::<Value>())),
-                    instruction.span,
-                )?;
-                let call = |this: &mut Self, args: Vec<Value>| -> Result<Value, RuntimeError> {
-                    let args = match &captured {
-                        Some(values) => {
-                            let mut with_captured = values.as_ref().clone();
-                            with_captured.extend(args);
-                            with_captured
-                        }
-                        None => args,
-                    };
-                    this.invoke_inner(target, args, depth + 1, budget.clone())
-                        .map_err(|mut error| {
-                            error.trace.push(instruction.span);
-                            error
-                        })
-                };
-                let wrong_type = |message: &str| {
-                    RuntimeError::new("R_TYPE_INVALID", message.to_owned(), instruction.span)
-                };
-                let batched = self.higher_order_batch(
-                    HigherOrderBatch {
+                let result = self.run_higher_order(
+                    HigherOrderRun {
                         kind,
                         target,
-                        captured: captured.as_ref().map(|values| values.as_ref().as_slice()),
-                        initial: initial.as_ref(),
-                        list: &list,
+                        captured,
+                        initial,
+                        list,
                         depth,
-                        budget,
                         span: instruction.span,
                     },
-                    &call,
+                    budget,
                 )?;
-                let result = if let Some(done) = batched {
-                    done
-                } else {
-                    let items = list.into_values();
-                    match kind {
-                        HigherOrderKind::MapList => {
-                            let mut mapped = Vec::with_capacity(items.len());
-                            for item in items {
-                                mapped.push(call(self, vec![item])?);
-                            }
-                            Value::from_list_items(mapped)
-                        }
-                        HigherOrderKind::TryMapList => {
-                            // Each call is its own boundary: a fault in one item becomes that
-                            // item's `Err(TaskError)` and the rest still run. Cancellation is not a
-                            // fault and still stops the whole call.
-                            let mut outcomes = Vec::with_capacity(items.len());
-                            for (index, item) in items.into_iter().enumerate() {
-                                match call(self, vec![item]) {
-                                    Ok(value) => outcomes.push(Value::ResultOk(Box::new(value))),
-                                    Err(error) if error.code == "R_CANCELLED" => return Err(error),
-                                    Err(error) => {
-                                        let mut trace = error.trace;
-                                        trace.push(instruction.span);
-                                        outcomes.push(Value::ResultErr(Box::new(
-                                            Value::TaskError(Box::new(TaskErrorValue {
-                                                index: BigInt::from_usize(index),
-                                                code: error.code,
-                                                message: error.message,
-                                                trace,
-                                            })),
-                                        )));
-                                    }
-                                }
-                            }
-                            Value::List(Shared::new(outcomes))
-                        }
-                        HigherOrderKind::FilterList => {
-                            let mut kept = Vec::new();
-                            for item in items {
-                                match call(self, vec![item.clone()])? {
-                                    Value::Bool(true) => kept.push(item),
-                                    Value::Bool(false) => {}
-                                    _ => {
-                                        return Err(wrong_type(
-                                            "filter_list function must return Bool",
-                                        ))
-                                    }
-                                }
-                            }
-                            Value::from_list_items(kept)
-                        }
-                        HigherOrderKind::AnyList | HigherOrderKind::AllList => {
-                            let any = kind == HigherOrderKind::AnyList;
-                            let mut answer = !any;
-                            for item in items {
-                                match call(self, vec![item])? {
-                                    Value::Bool(flag) => {
-                                        if flag == any {
-                                            answer = any;
-                                            break;
-                                        }
-                                    }
-                                    _ => return Err(wrong_type("the function must return Bool")),
-                                }
-                            }
-                            Value::Bool(answer)
-                        }
-                        _ => {
-                            let mut accumulator = initial.expect("fold_list has an initial value");
-                            for item in items {
-                                accumulator = call(self, vec![accumulator, item])?;
-                            }
-                            accumulator
-                        }
-                    }
-                };
-                if let Some(error) = value_limit_error(&result, &self.policy, instruction.span) {
-                    return Err(error);
-                }
                 push_stack!(result);
             }
             Op::ParallelMap(target) => {
@@ -4402,6 +4308,7 @@ impl Instance {
                     charge_record: native_charge_record as *const () as *const u8,
                     make_function: native_make_function as *const () as *const u8,
                     resolve_function: native_resolve_function as *const () as *const u8,
+                    higher_order: native_higher_order as *const () as *const u8,
                     charge_value_clone: native_charge_value_clone as *const () as *const u8,
                     make_tagged_value: native_make_tagged_value as *const () as *const u8,
                     math: native_math as *const () as *const u8,
@@ -5509,6 +5416,138 @@ impl Instance {
         Ok(None)
     }
 
+    /// One higher-order operation over a list: the allocation charge, the elements (batched
+    /// through machine code when the target has it), and the result limits. The interpreter's
+    /// instruction and machine code's `HigherOrder` helper both run exactly this.
+    fn run_higher_order(
+        &mut self,
+        run: HigherOrderRun,
+        budget: &Arc<Budget>,
+    ) -> Result<Value, RuntimeError> {
+        let HigherOrderRun {
+            kind,
+            target,
+            captured,
+            initial,
+            list,
+            depth,
+            span,
+        } = run;
+        charge_allocation(
+            budget.as_ref(),
+            size_of::<Vec<Value>>().saturating_add(list.len().saturating_mul(size_of::<Value>())),
+            span,
+        )?;
+        let call = |this: &mut Self, args: Vec<Value>| -> Result<Value, RuntimeError> {
+            let args = match &captured {
+                Some(values) => {
+                    let mut with_captured = values.as_ref().clone();
+                    with_captured.extend(args);
+                    with_captured
+                }
+                None => args,
+            };
+            this.invoke_inner(target, args, depth + 1, budget.clone())
+                .map_err(|mut error| {
+                    error.trace.push(span);
+                    error
+                })
+        };
+        let wrong_type =
+            |message: &str| RuntimeError::new("R_TYPE_INVALID", message.to_owned(), span);
+        let batched = self.higher_order_batch(
+            HigherOrderBatch {
+                kind,
+                target,
+                captured: captured.as_ref().map(|values| values.as_ref().as_slice()),
+                initial: initial.as_ref(),
+                list: &list,
+                depth,
+                budget,
+                span,
+            },
+            &call,
+        )?;
+        let result = if let Some(done) = batched {
+            done
+        } else {
+            let items = list.into_values();
+            match kind {
+                HigherOrderKind::MapList => {
+                    let mut mapped = Vec::with_capacity(items.len());
+                    for item in items {
+                        mapped.push(call(self, vec![item])?);
+                    }
+                    Value::from_list_items(mapped)
+                }
+                HigherOrderKind::TryMapList => {
+                    // Each call is its own boundary: a fault in one item becomes that
+                    // item's `Err(TaskError)` and the rest still run. Cancellation is not a
+                    // fault and still stops the whole call.
+                    let mut outcomes = Vec::with_capacity(items.len());
+                    for (index, item) in items.into_iter().enumerate() {
+                        match call(self, vec![item]) {
+                            Ok(value) => outcomes.push(Value::ResultOk(Box::new(value))),
+                            Err(error) if error.code == "R_CANCELLED" => return Err(error),
+                            Err(error) => {
+                                let mut trace = error.trace;
+                                trace.push(span);
+                                outcomes.push(Value::ResultErr(Box::new(Value::TaskError(
+                                    Box::new(TaskErrorValue {
+                                        index: BigInt::from_usize(index),
+                                        code: error.code,
+                                        message: error.message,
+                                        trace,
+                                    }),
+                                ))));
+                            }
+                        }
+                    }
+                    Value::List(Shared::new(outcomes))
+                }
+                HigherOrderKind::FilterList => {
+                    let mut kept = Vec::new();
+                    for item in items {
+                        match call(self, vec![item.clone()])? {
+                            Value::Bool(true) => kept.push(item),
+                            Value::Bool(false) => {}
+                            _ => return Err(wrong_type("filter_list function must return Bool")),
+                        }
+                    }
+                    Value::from_list_items(kept)
+                }
+                HigherOrderKind::AnyList | HigherOrderKind::AllList => {
+                    let any = kind == HigherOrderKind::AnyList;
+                    let mut answer = !any;
+                    for item in items {
+                        match call(self, vec![item])? {
+                            Value::Bool(flag) => {
+                                if flag == any {
+                                    answer = any;
+                                    break;
+                                }
+                            }
+                            _ => return Err(wrong_type("the function must return Bool")),
+                        }
+                    }
+                    Value::Bool(answer)
+                }
+                _ => {
+                    let mut accumulator = initial.expect("fold_list has an initial value");
+                    for item in items {
+                        accumulator = call(self, vec![accumulator, item])?;
+                    }
+                    accumulator
+                }
+            }
+        };
+
+        if let Some(error) = value_limit_error(&result, &self.policy, span) {
+            return Err(error);
+        }
+        Ok(result)
+    }
+
     /// Runs a higher-order operation over a whole list by entering machine code once per
     /// element with raw words, reusing one arena and one set of buffers. `Ok(None)` means the
     /// operation does not qualify (no machine code for the target, or a type that is not a
@@ -5845,7 +5884,22 @@ impl Instance {
         let fault_frame = artifact.functions.get(outcome.fault_function).unwrap_or(f);
         match outcome.status {
             1 => {
-                if let Some(error) = native_arena.host_error.take() {
+                if let Some(mut error) = native_arena.host_error.take() {
+                    if std::mem::take(&mut native_arena.host_error_adds_native_trace) {
+                        // A higher-order helper raised it; the machine-code functions above
+                        // that instruction are in the call trace, innermost last.
+                        for (function_index, instruction_index) in outcome.trace.iter().rev() {
+                            if let Some(span) = self
+                                .artifact
+                                .functions
+                                .get(*function_index)
+                                .and_then(|function| function.code.get(*instruction_index))
+                                .map(|instruction| instruction.span)
+                            {
+                                error.trace.push(span);
+                            }
+                        }
+                    }
                     return Err(error);
                 }
                 self.native_deoptimizations.fetch_add(1, Ordering::Relaxed);
@@ -7151,6 +7205,246 @@ native_list_set_entry!(native_list_set_bool_copy, NATIVE_LIST_BOOL_KIND, true);
 native_list_set_entry!(native_list_set_float_local, NATIVE_LIST_FLOAT_KIND, false);
 native_list_set_entry!(native_list_set_int_local, NATIVE_LIST_INT_KIND, false);
 native_list_set_entry!(native_list_set_bool_local, NATIVE_LIST_BOOL_KIND, false);
+
+/// Runs a higher-order operation over a list for machine code: the same code the interpreter
+/// runs, with the list and the function value read from the arena. `site` names the
+/// instruction (function index in the high half, instruction index in the low half) and `types`
+/// the element type in its low byte and, in the next, the type the result carries (the
+/// accumulator, what a map produces); both are scalar bridge tags.
+///
+/// Returns 0 with the result word and the steps the elements used in `out`. Returns 1 when
+/// nothing ran, or when what ran has been given back, and the interpreter then runs the whole
+/// instruction. Returns 2 when the operation failed: the error is in the arena (see
+/// `host_error_adds_native_trace`).
+///
+/// The elements run only when the target and everything it calls is effect free (see
+/// `native_backend::effect_free_functions`), so giving up after some of them have run leaves
+/// nothing to replay but the steps and allocation they were charged, and those are handed back.
+unsafe extern "C" fn native_higher_order(
+    arena: *mut NativeListArena,
+    kind: i64,
+    list: i64,
+    initial: i64,
+    function: i64,
+    depth: i64,
+    types: i64,
+    site: i64,
+    released: i64,
+    out: *mut i64,
+) -> i64 {
+    if arena.is_null() || out.is_null() {
+        return 1;
+    }
+    // SAFETY: the arena belongs to the native invocation making this call, and `out` has room
+    // for two words.
+    let arena = unsafe { &mut *arena };
+    let out = unsafe { std::slice::from_raw_parts_mut(out, 2) };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        native_higher_order_run(
+            arena, kind, list, initial, function, depth, types, site, released, out,
+        )
+    }))
+    .unwrap_or(1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn native_higher_order_run(
+    arena: &mut NativeListArena,
+    kind: i64,
+    list: i64,
+    initial: i64,
+    function: i64,
+    depth: i64,
+    types: i64,
+    site: i64,
+    released: i64,
+    out: &mut [i64],
+) -> i64 {
+    const DECLINED: i64 = 1;
+    const RAISED: i64 = 2;
+    let (Some(kind), Ok(depth)) = (
+        native_backend::native_higher_order_kind(kind),
+        usize::try_from(depth),
+    ) else {
+        return DECLINED;
+    };
+    let scalar_type = |tag: i64| match tag {
+        native_backend::NATIVE_BRIDGE_TAG_INT => Some(Type::Int),
+        native_backend::NATIVE_BRIDGE_TAG_FLOAT => Some(Type::Float64),
+        native_backend::NATIVE_BRIDGE_TAG_BOOL => Some(Type::Bool),
+        _ => None,
+    };
+    let (Some(item_type), Some(carried_type)) =
+        (scalar_type(types & 0xFF), scalar_type((types >> 8) & 0xFF))
+    else {
+        return DECLINED;
+    };
+    let Some(context) = arena.runtime_context.as_ref() else {
+        return DECLINED;
+    };
+    let budget = Arc::clone(&context.budget);
+    let artifact = Arc::clone(&context.artifact);
+    let instance_pointer = context.instance;
+    // A worker shares its budget with its siblings, so what the elements used cannot be told
+    // from what they used; its operations run in the interpreter.
+    if instance_pointer.is_null() || budget.local_cancellation.is_some() {
+        return DECLINED;
+    }
+    let function_index = usize::try_from(site >> 32).ok();
+    let instruction_index = usize::try_from(site & 0xFFFF_FFFF).ok();
+    let Some(span) = function_index
+        .zip(instruction_index)
+        .and_then(|(function, instruction)| artifact.functions.get(function)?.code.get(instruction))
+        .filter(|instruction| matches!(instruction.op, Op::HigherOrder(op) if op == kind))
+        .map(|instruction| instruction.span)
+    else {
+        return DECLINED;
+    };
+    let (target, captured): (usize, Option<Shared<Vec<Value>>>) = match arena.value(function) {
+        Some(Value::Function(index)) => (*index, None),
+        Some(Value::Closure(index, values)) => (*index, Some(values.clone())),
+        _ => return DECLINED,
+    };
+    let fold = kind == HigherOrderKind::FoldList;
+    let held = captured.as_ref().map_or(0, |values| values.len());
+    let Some(callee) = artifact.functions.get(target) else {
+        return DECLINED;
+    };
+    let wanted = held + if fold { 2 } else { 1 };
+    let boolean = matches!(
+        kind,
+        HigherOrderKind::FilterList | HigherOrderKind::AnyList | HigherOrderKind::AllList
+    );
+    let shape_ok = callee.parameters.len() == wanted
+        && if fold {
+            callee.parameters[held] == carried_type
+                && callee.parameters[held + 1] == item_type
+                && callee.result == carried_type
+        } else {
+            callee.parameters[held] == item_type
+                && callee.result
+                    == if boolean {
+                        Type::Bool
+                    } else {
+                        carried_type.clone()
+                    }
+        };
+    if !shape_ok {
+        return DECLINED;
+    }
+    // SAFETY: the instance outlives the arena attached to it.
+    let instance = unsafe { &mut *instance_pointer };
+    if !instance
+        .native_code
+        .as_ref()
+        .is_some_and(|code| code.effect_free(target))
+    {
+        return DECLINED;
+    }
+    let items = match item_type {
+        Type::Float64 => {
+            let Some(descriptor) = arena.float_list(list) else {
+                return DECLINED;
+            };
+            // SAFETY: a descriptor's data holds `len` words while the arena lives.
+            let words = unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) };
+            let Some(values) = words
+                .iter()
+                .map(|bits| Float64::new(f64::from_bits(*bits)))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return DECLINED;
+            };
+            if values.is_empty() {
+                HigherOrderList::Values(Shared::new(Vec::new()))
+            } else {
+                HigherOrderList::Floats(Shared::new(values))
+            }
+        }
+        _ => {
+            let Some(descriptor) = arena.int_list(list) else {
+                return DECLINED;
+            };
+            // SAFETY: a descriptor's data holds `len` words while the arena lives.
+            let words = unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) };
+            HigherOrderList::Values(Shared::new(
+                words
+                    .iter()
+                    .map(|word| {
+                        if item_type == Type::Bool {
+                            Value::Bool(*word != 0)
+                        } else {
+                            Value::Int(BigInt::from_i64(*word))
+                        }
+                    })
+                    .collect(),
+            ))
+        }
+    };
+    let initial = if fold {
+        let tag = types >> 8 & 0xFF;
+        match arena.decode_bridge_value(initial, tag) {
+            Some(value) => Some(value),
+            None => return DECLINED,
+        }
+    } else {
+        None
+    };
+    // Committed to running the elements: the fuel the function reserved goes back to the budget
+    // they draw from.
+    let released = u64::try_from(released).unwrap_or(0);
+    budget.refund(released);
+    let allocation_before = budget.allocation.remaining();
+    let steps_before = budget.remaining.load(Ordering::Relaxed);
+    let outcome = instance.run_higher_order(
+        HigherOrderRun {
+            kind,
+            target,
+            captured,
+            initial,
+            list: items,
+            depth,
+            span,
+        },
+        &budget,
+    );
+    let steps = steps_before.saturating_sub(budget.remaining.load(Ordering::Relaxed));
+    let allocated = allocation_before.saturating_sub(budget.allocation.remaining());
+    let value = match outcome {
+        Ok(value) => value,
+        Err(error) => {
+            arena.host_error = Some(error);
+            arena.host_error_adds_native_trace = true;
+            out[1] = i64::try_from(steps).unwrap_or(i64::MAX);
+            return RAISED;
+        }
+    };
+    let word = match (&value, kind) {
+        (Value::Bool(flag), HigherOrderKind::AnyList | HigherOrderKind::AllList) => {
+            Some(i64::from(*flag))
+        }
+        (_, HigherOrderKind::FoldList) => scalar_word(&value, &carried_type),
+        (_, HigherOrderKind::FilterList) => arena.store_native_list_field(&value, &item_type),
+        (_, HigherOrderKind::MapList) => arena.store_native_list_field(&value, &carried_type),
+        (_, HigherOrderKind::TryMapList) => arena.store_native_list_field(
+            &value,
+            &Type::Result(Box::new(carried_type.clone()), Box::new(Type::TaskError)),
+        ),
+        _ => None,
+    };
+    let Some(word) = word else {
+        // A result machine code cannot hold (an Int past 64 bits): give back what the elements
+        // were charged and let the interpreter run the operation.
+        budget.refund(steps);
+        budget.refund_allocation(allocated);
+        budget.reserve(released);
+        return DECLINED;
+    };
+    arena.charged_bytes = arena.charged_bytes.saturating_add(allocated);
+    out[0] = word;
+    out[1] = i64::try_from(steps).unwrap_or(i64::MAX);
+    0
+}
 
 /// Makes the function value `MakeFn` or `MakeClosure` makes, as a handle in the arena. The
 /// captured values are `count` words with `tags` saying whether each is an Int, a Float64 or a
