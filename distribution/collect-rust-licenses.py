@@ -18,6 +18,11 @@ PREFIXES = ("license", "licence", "copying", "notice")
 SPDX_LICENSE_TEXTS = {
     "Apache-2.0 WITH LLVM-exception": ROOT / "distribution/licenses/Apache-2.0_WITH_LLVM-exception.txt",
 }
+# Packages that ship no license file of their own. The text comes from the same upstream repository
+# and copyright holder; see distribution/licenses/UPSTREAM-NOTICES.md.
+PACKAGE_LICENSE_TEXTS = {
+    ("alloc-stdlib", "0.3.0"): ROOT / "distribution/licenses/alloc-stdlib-LICENSE.txt",
+}
 
 
 def main(destination, target):
@@ -68,7 +73,9 @@ def main(destination, target):
         files = sorted(set(files), key=lambda path: str(path).lower())
         fallback = None
         if not files:
-            fallback = SPDX_LICENSE_TEXTS.get(package.get("license"))
+            fallback = PACKAGE_LICENSE_TEXTS.get(
+                (package["name"], package["version"])
+            ) or SPDX_LICENSE_TEXTS.get(package.get("license"))
             if fallback is None or not fallback.is_file():
                 missing.append(f"{package['name']} {package['version']} ({package.get('license') or 'unknown license'})")
                 continue
@@ -86,7 +93,7 @@ def main(destination, target):
         license = package.get("license") or "see copied license file"
         inventory.append(f"- {package['name']} {package['version']} — `{license}`")
         if fallback is not None:
-            inventory.append(f"  - License text supplied from the bundled canonical SPDX text: `{fallback.relative_to(ROOT).as_posix()}`")
+            inventory.append(f"  - License text supplied from the bundled file: `{fallback.relative_to(ROOT).as_posix()}`")
         for path in copied:
             inventory.append(f"  - `{path}`")
     if missing:

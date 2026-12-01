@@ -2,6 +2,13 @@
 
 Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview.2, were published before this release. 0.2.0 is the first release with a written [stability policy](docs/stability-policy.md).
 
+## Unreleased
+
+No artifact format change.
+
+- `http_get` and the other HTTP calls decode a response sent with `Content-Encoding: br`, `gzip`, `x-gzip` or `deflate`, as they already did zstd. The client still sends no `Accept-Encoding`; some hosts compress anyway (random.colorado.edu answers a CURBy pulse in whatever encoding its cache holds, brotli included), and before this a brotli body failed as `R_HTTP_ENCODING` "not valid UTF-8". Every encoding is bounded by the response byte limit while it decodes (`R_HTTP_LIMIT`), and invalid, truncated or trailing data is `R_HTTP_ENCODING` naming the encoding. Stacked encodings and any other encoding are now `R_HTTP_ENCODING`; before, a response in an encoding other than zstd was handed to the program undecoded. An empty body passes through whatever its header says. Brotli uses the pure-Rust, decode-only `brotli-decompressor` 6.4.1 (native runtime only); gzip and deflate use `flate2`, already in the runtime. `language/examples/curby_pulse.gu` fetches a CURBy pulse by index.
+- A path dependency edited after it was copied into `.guion/packages` is no longer used stale. `guion check`, `test`, `run` and `build` compare each path dependency's source hash with `guion.lock` and reinstall a changed one (as `guion update` does, rewriting the lock and saying so on standard error); an unchanged one is only hashed. `guion run --sealed`, `guion run --replay` and `guion sync --locked` refuse a changed one with an error that says to run `guion update`. `guion update` alone was already enough to refresh one; no `rm -rf .guion/packages` is needed. Without the python-interop feature, plain `guion sync` now says what to run instead.
+
 ## 0.10.0 — 2026-11-27
 
 Artifact format 91 (older artifacts still load; a program that uses the new `std:fs` or `std:toml` functions below needs this runtime). Nothing is removed, renamed or newly reserved.

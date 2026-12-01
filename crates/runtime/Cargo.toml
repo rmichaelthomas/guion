@@ -22,6 +22,7 @@ reqwest.workspace = true
 tokio.workspace = true
 sha2.workspace = true
 flate2.workspace = true
+brotli-decompressor.workspace = true
 ruzstd.workspace = true
 tar.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }

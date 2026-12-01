@@ -119,33 +119,98 @@ pub(crate) fn request_headers(
     Ok(result)
 }
 
-/// The client advertises no `Accept-Encoding`, yet some hosts answer with `Content-Encoding: zstd`
-/// anyway (their cache stores the compressed copy). A response in that one encoding is decoded here,
-/// so the program sees the body the host meant. The decoded size is held to the same response limit
-/// as the wire size, so a small frame cannot expand past it. Every concatenated frame is decoded (skippable frames are skipped) and the limit covers their total; bytes after the last frame are `R_HTTP_ENCODING`. A frame that carries a content checksum is verified against it (mismatch is `R_HTTP_ENCODING`). `content-encoding` and `content-length`
-/// are dropped from the headers because they no longer describe the body.
+/// The client advertises no `Accept-Encoding`, yet some hosts answer with a compressed body anyway
+/// (their cache stores the compressed copy). A response sent with `Content-Encoding` `zstd`, `br`,
+/// `gzip` (or `x-gzip`) or `deflate` is decoded here, so the program sees the body the host meant.
+/// The header value is matched case-insensitively after trimming; `identity` tokens are ignored, and a
+/// response with no `content-encoding`, only `identity`, or an empty body is passed through unchanged.
+///
+/// Every encoding gets the same checks:
+/// - The decoded size is held to the same response limit as the wire size (`R_HTTP_LIMIT`). Decoding
+///   is streamed and stops one byte past the limit, so a small body cannot expand in memory first.
+/// - Data that is not valid for its encoding, a stream cut short, or bytes after the end of the
+///   stream are `R_HTTP_ENCODING`, with a message naming the encoding. Checksums the format carries
+///   are verified: gzip CRC-32 and length, zlib Adler-32, and the zstd content checksum when a frame
+///   has one.
+/// - On success `content-encoding` and `content-length` are dropped from the headers, because they no
+///   longer describe the body.
+///
+/// zstd: every concatenated frame is decoded (skippable frames are skipped) and the limit covers their
+/// total. gzip: every concatenated member is decoded. deflate: the zlib format RFC 9110 names, or a raw
+/// deflate stream when the body has no zlib header (some servers send one). br: RFC 7932 brotli; the
+/// non-standard large-window variant is refused.
+///
+/// Stacked encodings (`gzip, br`) are refused with `R_HTTP_ENCODING`, and so is any encoding not
+/// listed above: compressed bytes never reach the program as if they were the body.
 fn decode_content_encoding(
     mut headers: BTreeMap<String, String>,
     body: Vec<u8>,
     limit: usize,
 ) -> Result<(BTreeMap<String, String>, Vec<u8>), HttpErrorValue> {
-    let is_zstd = headers
-        .get("content-encoding")
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("zstd"));
-    if !is_zstd {
+    let Some(value) = headers.get("content-encoding") else {
+        return Ok((headers, body));
+    };
+    let codings: Vec<String> = value
+        .split(',')
+        .map(|token| token.trim().to_ascii_lowercase())
+        .filter(|token| !token.is_empty() && token != "identity")
+        .collect();
+    if codings.is_empty() || body.is_empty() {
         return Ok((headers, body));
     }
-    let encoding_error = || {
-        http_error(
+    if codings.len() > 1 {
+        return Err(http_error(
             "R_HTTP_ENCODING",
-            "HTTP response body is not valid zstd data",
-        )
+            format!(
+                "HTTP response uses stacked content encodings `{}`; only one encoding is decoded",
+                codings.join(", ")
+            ),
+        ));
+    }
+    let decoded = match codings[0].as_str() {
+        "zstd" => decode_zstd(&body, limit)?,
+        "br" => decode_brotli(&body, limit)?,
+        "gzip" | "x-gzip" => decode_gzip(&body, limit)?,
+        "deflate" => decode_deflate(&body, limit)?,
+        other => {
+            return Err(http_error(
+                "R_HTTP_ENCODING",
+                format!(
+                    "HTTP response uses content encoding `{other}`, which is not decoded (zstd, br, gzip and deflate are)"
+                ),
+            ));
+        }
     };
+    headers.remove("content-encoding");
+    headers.remove("content-length");
+    Ok((headers, decoded))
+}
+
+fn response_limit_error() -> HttpErrorValue {
+    http_error(
+        "R_HTTP_LIMIT",
+        "HTTP response exceeds the configured byte limit",
+    )
+}
+
+fn invalid_encoding(name: &str) -> HttpErrorValue {
+    http_error(
+        "R_HTTP_ENCODING",
+        format!("HTTP response body is not valid {name} data"),
+    )
+}
+
+/// Output is decoded through a buffer of this size and appended, so the decoded body never holds more
+/// than one block past the limit before the check runs.
+const DECODE_BLOCK: usize = 64 * 1024;
+
+fn decode_zstd(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
+    let encoding_error = || invalid_encoding("zstd");
     // A body is one or more concatenated frames (RFC 8878 section 3.1), possibly with skippable frames
     // in between; every frame is decoded, the limit applies to the total, and anything after the last
     // frame that is not a frame is the same decode error as a corrupt frame.
     use std::io::Read as _;
-    let mut rest: &[u8] = body.as_slice();
+    let mut rest: &[u8] = body;
     let mut decoded = Vec::new();
     let mut frames = 0usize;
     while !rest.is_empty() || frames == 0 {
@@ -164,10 +229,7 @@ fn decode_content_encoding(
             .read_to_end(&mut decoded)
             .map_err(|_| encoding_error())?;
         if decoded.len() > limit {
-            return Err(http_error(
-                "R_HTTP_LIMIT",
-                "HTTP response exceeds the configured byte limit",
-            ));
+            return Err(response_limit_error());
         }
         // The decoder reads the frame's content checksum but does not compare it. The frame has been
         // read to its end here (the output fit the limit), so the checksum calculated while decoding
@@ -185,9 +247,113 @@ fn decode_content_encoding(
         rest = remaining;
         frames += 1;
     }
-    headers.remove("content-encoding");
-    headers.remove("content-length");
-    Ok((headers, decoded))
+    Ok(decoded)
+}
+
+/// RFC 7932 brotli, one stream. The decoder is driven one output block at a time; it must report the
+/// end of the stream with every input byte consumed.
+fn decode_brotli(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
+    use brotli_decompressor::{BrotliDecompressStream, BrotliResult, BrotliState, StandardAlloc};
+    let mut state = BrotliState::new(
+        StandardAlloc::default(),
+        StandardAlloc::default(),
+        StandardAlloc::default(),
+    );
+    // HTTP `br` is RFC 7932, whose window is at most 16 MiB; the large-window extension is not.
+    state.large_window = false;
+    let mut available_in = body.len();
+    let mut input_offset = 0usize;
+    let mut block = vec![0u8; DECODE_BLOCK];
+    let mut decoded = Vec::new();
+    let mut total_out = 0usize;
+    loop {
+        let mut available_out = block.len();
+        let mut output_offset = 0usize;
+        let result = BrotliDecompressStream(
+            &mut available_in,
+            &mut input_offset,
+            body,
+            &mut available_out,
+            &mut output_offset,
+            &mut block,
+            &mut total_out,
+            &mut state,
+        );
+        decoded.extend_from_slice(&block[..output_offset]);
+        if decoded.len() > limit {
+            return Err(response_limit_error());
+        }
+        match result {
+            BrotliResult::ResultSuccess => break,
+            BrotliResult::NeedsMoreOutput => continue,
+            // All the input was given at once, so needing more means the stream was cut short.
+            BrotliResult::NeedsMoreInput | BrotliResult::ResultFailure => {
+                return Err(invalid_encoding("brotli"));
+            }
+        }
+    }
+    if available_in != 0 {
+        return Err(invalid_encoding("brotli"));
+    }
+    Ok(decoded)
+}
+
+/// One or more gzip members (RFC 1952), each checked against its CRC-32 and length trailer.
+fn decode_gzip(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
+    use std::io::Read as _;
+    let mut decoded = Vec::new();
+    flate2::bufread::MultiGzDecoder::new(body)
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut decoded)
+        .map_err(|_| invalid_encoding("gzip"))?;
+    if decoded.len() > limit {
+        return Err(response_limit_error());
+    }
+    Ok(decoded)
+}
+
+/// HTTP `deflate` is the zlib format (RFC 9110 section 8.4.1.2, RFC 1950). Some servers send a raw
+/// deflate stream (RFC 1951) instead, so a body without a valid zlib header is read as raw deflate.
+fn decode_deflate(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
+    let zlib_header = body.len() >= 2
+        && body[0] & 0x0F == 8
+        && body[0] >> 4 <= 7
+        && (u16::from(body[0]) << 8 | u16::from(body[1])) % 31 == 0;
+    inflate(body, zlib_header, limit)
+}
+
+/// Inflates a whole zlib (`zlib_header`) or raw deflate stream. The stream must end (for zlib, after
+/// its Adler-32 is checked) with every input byte consumed.
+fn inflate(body: &[u8], zlib_header: bool, limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
+    use flate2::{Decompress, FlushDecompress, Status};
+    let mut inflater = Decompress::new(zlib_header);
+    let mut block = vec![0u8; DECODE_BLOCK];
+    let mut decoded = Vec::new();
+    loop {
+        let consumed = inflater.total_in() as usize;
+        let before_out = inflater.total_out();
+        let status = inflater
+            .decompress(&body[consumed..], &mut block, FlushDecompress::None)
+            .map_err(|_| invalid_encoding("deflate"))?;
+        let produced = (inflater.total_out() - before_out) as usize;
+        decoded.extend_from_slice(&block[..produced]);
+        if decoded.len() > limit {
+            return Err(response_limit_error());
+        }
+        match status {
+            Status::StreamEnd => break,
+            Status::Ok | Status::BufError => {
+                // No input taken and no output made: the stream is cut short.
+                if produced == 0 && inflater.total_in() as usize == consumed {
+                    return Err(invalid_encoding("deflate"));
+                }
+            }
+        }
+    }
+    if inflater.total_in() as usize != body.len() {
+        return Err(invalid_encoding("deflate"));
+    }
+    Ok(decoded)
 }
 
 /// When `data` starts with a skippable zstd frame (magic 0x184D2A50 to 0x184D2A5F, little endian, then a
