@@ -658,6 +658,8 @@ pub(crate) struct NativeSymbols {
     pub(crate) list_set_float_local: *const u8,
     pub(crate) list_set_int_local: *const u8,
     pub(crate) list_set_bool_local: *const u8,
+    pub(crate) list_push: *const u8,
+    pub(crate) list_argsort: *const u8,
     pub(crate) charge_record: *const u8,
     pub(crate) charge_value_clone: *const u8,
     pub(crate) make_tagged_value: *const u8,
@@ -734,6 +736,8 @@ pub(crate) struct NativeBackend {
     list_set_float_local: FuncId,
     list_set_int_local: FuncId,
     list_set_bool_local: FuncId,
+    list_push: FuncId,
+    list_argsort: FuncId,
     charge_record: FuncId,
     charge_value_clone: FuncId,
     make_tagged_value: FuncId,
@@ -895,6 +899,8 @@ impl NativeBackend {
         builder.symbol("guion_list_set_float_local", symbols.list_set_float_local);
         builder.symbol("guion_list_set_int_local", symbols.list_set_int_local);
         builder.symbol("guion_list_set_bool_local", symbols.list_set_bool_local);
+        builder.symbol("guion_list_push", symbols.list_push);
+        builder.symbol("guion_list_argsort", symbols.list_argsort);
         builder.symbol("guion_charge_record", symbols.charge_record);
         builder.symbol("guion_charge_value_clone", symbols.charge_value_clone);
         builder.symbol("guion_make_tagged_value", symbols.make_tagged_value);
@@ -1013,6 +1019,37 @@ impl NativeBackend {
                 "guion_list_set_bool_local",
                 Linkage::Import,
                 &list_set_signature,
+            )
+            .ok()?;
+        let mut list_push_signature = Signature::new(module.target_config().default_call_conv);
+        list_push_signature.params.push(AbiParam::new(pointer_type));
+        list_push_signature.params.push(AbiParam::new(pointer_type));
+        list_push_signature.params.push(AbiParam::new(types::I64));
+        list_push_signature.params.push(AbiParam::new(types::I64));
+        list_push_signature.returns.push(AbiParam::new(types::I64));
+        let list_push_id = module
+            .declare_function("guion_list_push", Linkage::Import, &list_push_signature)
+            .ok()?;
+        let mut list_argsort_signature = Signature::new(module.target_config().default_call_conv);
+        list_argsort_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        for _ in 0..4 {
+            list_argsort_signature
+                .params
+                .push(AbiParam::new(types::I64));
+        }
+        list_argsort_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        list_argsort_signature
+            .returns
+            .push(AbiParam::new(types::I64));
+        let list_argsort_id = module
+            .declare_function(
+                "guion_list_argsort",
+                Linkage::Import,
+                &list_argsort_signature,
             )
             .ok()?;
         let mut charge_record_signature = Signature::new(module.target_config().default_call_conv);
@@ -1319,6 +1356,8 @@ impl NativeBackend {
             list_set_float_local: list_set_float_local_id,
             list_set_int_local: list_set_int_local_id,
             list_set_bool_local: list_set_bool_local_id,
+            list_push: list_push_id,
+            list_argsort: list_argsort_id,
             charge_record: charge_record_id,
             charge_value_clone: charge_value_clone_id,
             make_tagged_value: make_tagged_value_id,
@@ -1344,9 +1383,9 @@ impl NativeBackend {
             ),
             reaches_arena_allocation: functions_reaching_native_arena_allocations(
                 artifact,
-                &native_arena_allocation_sites(artifact),
+                &native_arena_allocation_sites_with(artifact, true),
             ),
-            arena_allocation_sites: native_arena_allocation_sites(artifact),
+            arena_allocation_sites: native_arena_allocation_sites_with(artifact, true),
             constant_handles: native_constant_handles(artifact),
             functions: vec![None; artifact.functions.len()],
             result_words: artifact
@@ -1803,7 +1842,8 @@ impl NativeBackend {
             ) || matches!(
                 &instruction.op,
                 Op::CallFn(_) | Op::MakeClosure(_, _)
-            ) || matches!(&instruction.op, Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some()) || matches!(&instruction.op, Op::WriteTextAtomic);
+            ) || matches!(&instruction.op, Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some()) || matches!(&instruction.op, Op::WriteTextAtomic)
+                || matches!(&instruction.op, Op::List(guion_model::ListFunction::Argsort));
             direct_operation_requires_capture
                 || tagged_value_requires_capture
                 || record_requires_direct_call
@@ -1871,6 +1911,12 @@ impl NativeBackend {
                 .module
                 .declare_func_in_func(self.list_set_bool_local, &mut context.func),
         };
+        let list_push = self
+            .module
+            .declare_func_in_func(self.list_push, &mut context.func);
+        let list_argsort = self
+            .module
+            .declare_func_in_func(self.list_argsort, &mut context.func);
         let charge_record = self
             .module
             .declare_func_in_func(self.charge_record, &mut context.func);
@@ -3102,9 +3148,19 @@ impl NativeBackend {
                                 continuation_local_tags(function, &type_states, *target, records);
                             if let Some(Some(locals)) = type_states.locals_at_ip.get(*target) {
                                 for slot in &roots {
-                                    if matches!(&locals[*slot], Some(Type::List(item)) if **item == Type::Text)
-                                    {
-                                        tags[*slot] = crate::NATIVE_SAFEPOINT_TEXT_LIST_TAG;
+                                    match &locals[*slot] {
+                                        Some(Type::List(item)) if **item == Type::Text => {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_TEXT_LIST_TAG;
+                                        }
+                                        Some(Type::List(item)) if **item == Type::Float64 => {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_FLOAT_LIST_TAG;
+                                        }
+                                        Some(Type::List(item))
+                                            if matches!(**item, Type::Int | Type::Bool) =>
+                                        {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_INT_LIST_TAG;
+                                        }
+                                        _ => {}
                                     }
                                 }
                             }
@@ -3244,6 +3300,110 @@ impl NativeBackend {
                         builder.switch_to_block(created);
                         builder.seal_block(created);
                         stack.push(handle);
+                    }
+                    Op::List(guion_model::ListFunction::Argsort) => {
+                        let list = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let input_types = stack_types[ip]
+                            .as_ref()
+                            .ok_or_else(|| "missing argsort input type".to_owned())?;
+                        let Some(Type::List(item_type)) = input_types.last() else {
+                            return Err("missing argsort list type".to_owned());
+                        };
+                        let item_kind = native_list_kind(item_type)
+                            .ok_or_else(|| "unsupported argsort item".to_owned())?;
+                        let out_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            16,
+                            3,
+                        ));
+                        let out_address = builder.ins().stack_addr(ptr, out_slot, 0);
+                        // The comparisons cost steps from the budget itself, so the fuel this
+                        // function reserved and has not used is handed back first, as before a
+                        // higher-order operation. The helper takes it only once it is sure to
+                        // sort; this instruction counts as executed from then on.
+                        let completed_instructions = block_instruction_counts[block_for_ip[ip]];
+                        let completed_steps =
+                            step_count_after(&mut builder, steps_var, completed_instructions);
+                        let released_fuel =
+                            fuel_count_after(&mut builder, fuel_var, completed_instructions);
+                        let site_value = builder
+                            .ins()
+                            .iconst(types::I64, ((index as i64) << 32) | ip as i64);
+                        let kind_value = builder.ins().iconst(types::I64, item_kind);
+                        let call = builder.ins().call(
+                            list_argsort,
+                            &[
+                                arena_pointer,
+                                list,
+                                kind_value,
+                                site_value,
+                                released_fuel,
+                                out_address,
+                            ],
+                        );
+                        let status = builder.inst_results(call)[0];
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        let finished = builder.ins().icmp(IntCC::Equal, status, zero);
+                        let done = builder.create_block();
+                        let not_done = builder.create_block();
+                        builder.ins().brif(finished, done, &[], not_done, &[]);
+                        builder.switch_to_block(not_done);
+                        let one = builder.ins().iconst(types::I64, 1);
+                        let declined = builder.ins().icmp(IntCC::Equal, status, one);
+                        let decline = builder.create_block();
+                        let raised = builder.create_block();
+                        builder.ins().brif(declined, decline, &[], raised, &[]);
+                        builder.seal_block(not_done);
+                        // Nothing ran: the VM makes the whole operation, with every error it
+                        // would give.
+                        builder.switch_to_block(decline);
+                        let local_tags =
+                            continuation_local_tags(function, &type_states, ip, records);
+                        let stack_tags = continuation_stack_tags(
+                            &type_states,
+                            ip,
+                            instruction_stack.len(),
+                            records,
+                        );
+                        emit_native_capture_exit(
+                            &mut builder,
+                            continuation_codegen,
+                            ip,
+                            block_instruction_offsets[ip],
+                            &local_tags,
+                            &instruction_stack,
+                            &stack_tags,
+                        );
+                        builder.seal_block(decline);
+                        // The sort failed: the error is in the arena, and this instruction
+                        // counts as executed.
+                        builder.switch_to_block(raised);
+                        let nested_steps =
+                            builder
+                                .ins()
+                                .load(types::I64, MemFlagsData::new(), out_address, 8);
+                        let spent = builder.ins().iadd(completed_steps, nested_steps);
+                        builder.def_var(steps_var, spent);
+                        let no_fuel = builder.ins().iconst(types::I64, 0);
+                        builder.def_var(fuel_var, no_fuel);
+                        let exit_args = step_exit_args(&mut builder, steps_var, ip, 0);
+                        builder.ins().jump(fallback, &exit_args);
+                        builder.seal_block(raised);
+                        builder.switch_to_block(done);
+                        builder.seal_block(done);
+                        let nested_steps =
+                            builder
+                                .ins()
+                                .load(types::I64, MemFlagsData::new(), out_address, 8);
+                        let spent = builder.ins().iadd(completed_steps, nested_steps);
+                        builder.def_var(steps_var, spent);
+                        let no_fuel = builder.ins().iconst(types::I64, 0);
+                        builder.def_var(fuel_var, no_fuel);
+                        let result =
+                            builder
+                                .ins()
+                                .load(types::I64, MemFlagsData::new(), out_address, 0);
+                        stack.push(result);
                     }
                     Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some() => {
                         let code = native_higher_order_code(*kind)
@@ -4198,6 +4358,35 @@ impl NativeBackend {
                             .brif(succeeded, success, &[], fallback, &exit_args);
                         builder.switch_to_block(success);
                         builder.def_var(local_vars[*slot], updated);
+                        builder.seal_block(success);
+                    }
+                    Op::ListPushLocal(slot) => {
+                        let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let list_handle = builder.use_var(local_vars[*slot]);
+                        let item_type = stack_types[ip]
+                            .as_ref()
+                            .and_then(|types| types.last())
+                            .ok_or_else(|| "missing list push item type".to_owned())?;
+                        let kind = native_list_kind(item_type)
+                            .ok_or_else(|| "unsupported native list item".to_owned())?;
+                        let kind_value = builder.ins().iconst(types::I64, kind);
+                        let result = builder
+                            .ins()
+                            .call(list_push, &[arena_pointer, list_handle, value, kind_value]);
+                        let pushed = builder.inst_results(result)[0];
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        let succeeded = builder.ins().icmp(IntCC::NotEqual, pushed, zero);
+                        let success = builder.create_block();
+                        let exit_args = step_exit_args(
+                            &mut builder,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip] + 1,
+                        );
+                        builder
+                            .ins()
+                            .brif(succeeded, success, &[], fallback, &exit_args);
+                        builder.switch_to_block(success);
                         builder.seal_block(success);
                     }
                     Op::ListSet => {
@@ -6159,6 +6348,264 @@ fn is_text_appender(function: &Function) -> bool {
     })
 }
 
+/// What `list_local_is_exclusive` and its helpers need to know about one function.
+struct ListFlow<'a> {
+    function: &'a Function,
+    functions: &'a [Function],
+    depths: Vec<Option<usize>>,
+    /// Whether some jump lands on each instruction.
+    jump_targets: Vec<bool>,
+    /// Stores that copy one list local into another where nothing can update either list after
+    /// the copy (see `list_alias_stores`).
+    alias_stores: Vec<bool>,
+}
+
+impl<'a> ListFlow<'a> {
+    fn new(function: &'a Function, functions: &'a [Function]) -> Option<Self> {
+        let depths = stack_depths(function)?;
+        let mut jump_targets = vec![false; function.code.len()];
+        for instruction in &function.code {
+            if let Op::Jump(target) | Op::JumpIfFalse(target) = instruction.op {
+                *jump_targets.get_mut(target)? = true;
+            }
+        }
+        let mut flow = Self {
+            function,
+            functions,
+            depths,
+            jump_targets,
+            alias_stores: vec![false; function.code.len()],
+        };
+        flow.alias_stores = flow.list_alias_stores();
+        Some(flow)
+    }
+
+    /// Whether code that starts at `start` can reach an in-place update of a list local.
+    fn reaches_list_update(&self, start: usize) -> bool {
+        let mut seen = vec![false; self.function.code.len()];
+        let mut pending = vec![start];
+        while let Some(ip) = pending.pop() {
+            let Some(instruction) = self.function.code.get(ip) else {
+                continue;
+            };
+            if std::mem::replace(&mut seen[ip], true) {
+                continue;
+            }
+            match &instruction.op {
+                Op::ListSetLocal(_) | Op::ListPushLocal(_) | Op::JsonPushLocal(_) => return true,
+                Op::Return => {}
+                Op::Jump(target) => pending.push(*target),
+                Op::JumpIfFalse(target) => {
+                    pending.push(*target);
+                    pending.push(ip + 1);
+                }
+                _ => pending.push(ip + 1),
+            }
+        }
+        false
+    }
+
+    /// The `Load` / `Store` pairs that give a list a second name (the hidden local of a `for`
+    /// loop, or `let ys = xs`) and are harmless because the function updates no list in place
+    /// anywhere after the copy, and everything the second name is used for only reads. The two
+    /// names then stay the same list for as long as either exists, whoever holds it.
+    fn list_alias_stores(&self) -> Vec<bool> {
+        let code = &self.function.code;
+        let mut candidates: Vec<bool> = (0..code.len())
+            .map(|ip| {
+                ip > 0
+                    && !self.jump_targets[ip]
+                    && matches!(code[ip].op, Op::Store(_))
+                    && matches!(code[ip - 1].op, Op::Load(_))
+                    && !self.reaches_list_update(ip + 1)
+            })
+            .collect();
+        // Keep a copy only while every use of the new name reads; one copy dropped can make
+        // another (a copy of that copy) unprovable, so repeat until nothing changes.
+        loop {
+            let mut changed = false;
+            for ip in 0..code.len() {
+                if !candidates[ip] {
+                    continue;
+                }
+                let Op::Store(target) = code[ip].op else {
+                    continue;
+                };
+                let reads_only = code.iter().enumerate().all(|(at, instruction)| {
+                    !matches!(instruction.op, Op::Load(slot) if slot == target)
+                        || self.load_is_read_only(at, &[], &candidates).is_ok()
+                });
+                if !reads_only {
+                    candidates[ip] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return candidates;
+            }
+        }
+    }
+
+    /// Whether the list the `Load` at `ip` leaves on the stack is consumed by an operation that
+    /// only reads it. The scan follows straight-line code; a branch or a join before the
+    /// consumer is reported as not provable.
+    fn load_is_read_only(&self, ip: usize, calls: &[usize], aliases: &[bool]) -> Result<(), usize> {
+        let position = self.depths.get(ip).copied().flatten().ok_or(ip)?;
+        let mut at = ip + 1;
+        loop {
+            let instruction = self.function.code.get(at).ok_or(at)?;
+            if self.jump_targets[at] {
+                return Err(at);
+            }
+            let before = self.depths.get(at).copied().flatten().ok_or(at)?;
+            let (pops, _) = stack_effect(&instruction.op).ok_or(at)?;
+            if before.checked_sub(pops).ok_or(at)? > position {
+                // Does not touch the list: carry on.
+                if matches!(
+                    instruction.op,
+                    Op::Jump(_) | Op::JumpIfFalse(_) | Op::Return
+                ) {
+                    return Err(at);
+                }
+                at += 1;
+                continue;
+            }
+            return match &instruction.op {
+                Op::Length | Op::Index | Op::List(_) | Op::Equal | Op::NotEqual => Ok(()),
+                Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some() => Ok(()),
+                Op::Store(_) if aliases.get(at).copied().unwrap_or(false) => Ok(()),
+                Op::Call(target, argc) => {
+                    let argument = position + argc - before;
+                    if calls.contains(target)
+                        || !self.functions.get(*target).is_some_and(|callee| {
+                            callee.parameters.len() == *argc
+                                && list_parameter_is_read_only(
+                                    callee,
+                                    self.functions,
+                                    argument,
+                                    &[calls, &[*target][..]].concat(),
+                                )
+                        })
+                    {
+                        return Err(at);
+                    }
+                    Ok(())
+                }
+                _ => Err(at),
+            };
+        }
+    }
+}
+
+/// Whether a list pushed to or updated in place by `local` stays the only holder of its buffer
+/// for the whole function, so that appending in place and charging as the interpreter does for a
+/// list with one owner agree. The interpreter counts holders as it runs; machine code cannot, so
+/// it accepts only functions where the count is one at every append because of how the function
+/// is written:
+///
+/// - the local is not a parameter, and every store into it is a list made right there (`[]` of a
+///   known item type or a literal with items), at an instruction no jump lands on;
+/// - every load of it is consumed by an operation that reads the list and keeps no reference to
+///   it: its length, an index, a list-toolkit function, a higher-order operation, a comparison,
+///   a call whose callee only reads that parameter (never storing it, passing it on to anything
+///   that keeps it, or updating it), or a copy into another local after which nothing in the
+///   function updates a list in place.
+///
+/// `Err` holds the first instruction that breaks this, for the report of why a function is not in
+/// machine code. Aliasing that can be followed by an update (`let ys = xs` and then a push),
+/// passing the list to a call that may keep it, storing it in a record or list, capturing it in a
+/// closure and returning it all end up here, and those functions stay in the interpreter, where
+/// the holder count is exact.
+fn list_local_is_exclusive(flow: &ListFlow<'_>, local: usize) -> Result<(), usize> {
+    if local < flow.function.parameters.len() {
+        return Err(0);
+    }
+    for (ip, instruction) in flow.function.code.iter().enumerate() {
+        match &instruction.op {
+            Op::Store(slot) if *slot == local => {
+                let made_here = ip > 0
+                    && !flow.jump_targets[ip]
+                    && match &flow.function.code[ip - 1].op {
+                        Op::MakeTypedList(item) => {
+                            matches!(item, Type::Int | Type::Float64 | Type::Bool | Type::Text)
+                        }
+                        // A literal of floats is packed storage; an empty one is not the same
+                        // value as `[]` of floats, and the types of its items are not known here.
+                        Op::MakeList(count) => *count > 0,
+                        _ => false,
+                    };
+                if !made_here {
+                    return Err(ip);
+                }
+            }
+            Op::Load(slot) if *slot == local => {
+                flow.load_is_read_only(ip, &[], &flow.alias_stores)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether `callee` only reads its list parameter number `parameter`.
+fn list_parameter_is_read_only(
+    callee: &Function,
+    functions: &[Function],
+    parameter: usize,
+    calls: &[usize],
+) -> bool {
+    let Some(flow) = ListFlow::new(callee, functions) else {
+        return false;
+    };
+    callee
+        .code
+        .iter()
+        .enumerate()
+        .all(|(ip, instruction)| match &instruction.op {
+            Op::Store(slot) | Op::ListSetLocal(slot) | Op::ListPushLocal(slot)
+                if *slot == parameter =>
+            {
+                false
+            }
+            Op::Load(slot) if *slot == parameter => flow
+                .load_is_read_only(ip, calls, &flow.alias_stores)
+                .is_ok(),
+            _ => true,
+        })
+}
+
+/// The reason a function that pushes to a list local cannot run in machine code, if any: the
+/// instruction where ownership of the list stops being provable.
+fn list_push_ownership_blocker(function: &Function, functions: &[Function]) -> Option<usize> {
+    let pushed: Vec<(usize, usize)> = function
+        .code
+        .iter()
+        .enumerate()
+        .filter_map(|(ip, instruction)| match instruction.op {
+            Op::ListPushLocal(slot) => Some((ip, slot)),
+            _ => None,
+        })
+        .collect();
+    let (first_push, _) = *pushed.first()?;
+    let Some(flow) = ListFlow::new(function, functions) else {
+        return Some(first_push);
+    };
+    for (ip, local) in pushed {
+        if let Err(blocker) = list_local_is_exclusive(&flow, local) {
+            return Some(if blocker == 0 { ip } else { blocker });
+        }
+    }
+    None
+}
+
+/// The stores that copy a list local into another that the analysis proved harmless.
+fn list_alias_store_set(function: &Function, functions: &[Function]) -> Vec<bool> {
+    ListFlow::new(function, functions).map_or_else(
+        || vec![false; function.code.len()],
+        |flow| flow.alias_stores,
+    )
+}
+
 fn infer_native_types(
     function: &Function,
     functions: &[Function],
@@ -6201,6 +6648,10 @@ fn infer_native_types(
             *blocking_ip = Some(ip);
             return None;
         }
+    }
+    if let Some(blocker) = list_push_ownership_blocker(function, functions) {
+        *blocking_ip = Some(blocker);
+        return None;
     }
     if let Some(first_update) = function
         .code
@@ -6281,6 +6732,7 @@ fn infer_native_types(
     {
         return None;
     }
+    let alias_stores = list_alias_store_set(function, functions);
     let mut initial = TypeState {
         stack: Vec::new(),
         locals: vec![None; function.local_count],
@@ -6351,6 +6803,7 @@ fn infer_native_types(
             Op::Store(slot) => {
                 let ty = state.stack.pop()?;
                 if matches!(&ty, Type::List(item) if is_native_item(item))
+                    && !alias_stores.get(ip).copied().unwrap_or(false)
                     && !matches!(
                         function.code.get(ip.wrapping_sub(1))?.op,
                         Op::GetField(_, _)
@@ -6358,6 +6811,7 @@ fn infer_native_types(
                             | Op::MakeTypedList(_)
                             | Op::ListSet
                             | Op::HigherOrder(_)
+                            | Op::List(_)
                     )
                 {
                     return None;
@@ -6663,7 +7117,7 @@ fn infer_native_types(
             }
             Op::List(function) => {
                 use guion_model::ListFunction as L;
-                if !native_list_function(*function) {
+                if !native_list_function(*function) && *function != L::Argsort {
                     return None;
                 }
                 // Lists of `Int`, `Float64` and `Text` have native descriptors the bridge can
@@ -6723,7 +7177,13 @@ fn infer_native_types(
                         }
                         Type::List(Box::new(pop_list(&mut state.stack)?))
                     }
-                    L::Argsort => return None,
+                    L::Argsort => {
+                        let item = pop_list(&mut state.stack)?;
+                        if !matches!(item, Type::Int | Type::Float64) {
+                            return None;
+                        }
+                        Type::List(Box::new(Type::Int))
+                    }
                 };
                 state.stack.push(result);
             }
@@ -7045,7 +7505,15 @@ fn infer_native_types(
                     return None;
                 }
             }
-            Op::ListPushLocal(_) => return None,
+            Op::ListPushLocal(slot) => {
+                let value = state.stack.pop()?;
+                let list_type = state.locals.get(*slot)?.as_ref()?;
+                if !matches!(list_type, Type::List(item) if **item == value
+                    && matches!(value, Type::Int | Type::Float64 | Type::Bool | Type::Text))
+                {
+                    return None;
+                }
+            }
             _ => return None,
         }
 
@@ -7325,6 +7793,15 @@ fn functions_reaching_native_host_callbacks(artifact: &Artifact) -> Vec<bool> {
 /// operations, plus bridged operations whose result is a handle (a record that is not a block
 /// of scalars, a handle-typed field, a map, concatenated text, a handle-typed index result).
 fn native_arena_allocation_sites(artifact: &Artifact) -> Vec<Vec<bool>> {
+    native_arena_allocation_sites_with(artifact, false)
+}
+
+/// The allocation sites a loop safepoint cares about: the sites above, and with `lists` every
+/// instruction that makes a list of its own (a literal, a copy, a higher-order or toolkit result),
+/// whose descriptor and buffer stay in the arena until a safepoint retires them. Functions that
+/// cannot be given safepoints are not held to these (they have always kept such lists for the
+/// call), so only the sites above decide whether a loop is refused.
+fn native_arena_allocation_sites_with(artifact: &Artifact, lists: bool) -> Vec<Vec<bool>> {
     artifact
         .functions
         .iter()
@@ -7353,6 +7830,21 @@ fn native_arena_allocation_sites(artifact: &Artifact) -> Vec<Vec<bool>> {
                 .map(|(ip, instruction)| {
                     let op = &instruction.op;
                     instruction_may_allocate_native_arena_value(op)
+                        || (lists
+                            && matches!(
+                                op,
+                                Op::MakeList(_)
+                                    | Op::MakeTypedList(_)
+                                    | Op::ListSet
+                                    | Op::List(_)
+                                    | Op::HigherOrder(_)
+                            )
+                            && type_states
+                                .as_ref()
+                                .and_then(|states| states.stack_at_ip.get(ip + 1))
+                                .and_then(Option::as_ref)
+                                .and_then(|stack| stack.last())
+                                .is_some_and(|ty| matches!(ty, Type::List(_))))
                         || match op {
                             Op::MakeRecord(record_index, _) => {
                                 artifact.records.get(*record_index).is_some_and(|record| {
@@ -7464,6 +7956,7 @@ fn safepoint_type_ok(ty: &Type) -> bool {
         | Type::HttpError
         | Type::NativeResource(_) => true,
         Type::Map(_) => true,
+        Type::Fn(_, _) => true,
         Type::Option(inner) => safepoint_type_ok(inner),
         Type::Result(ok, error) => safepoint_type_ok(ok) && safepoint_type_ok(error),
         _ => false,
@@ -7490,6 +7983,9 @@ fn loop_safepoint_roots(
         match ty {
             Type::Int | Type::Float64 | Type::Bool | Type::Unit => {}
             Type::List(item) if **item == Type::Text => roots.push(*slot),
+            Type::List(item) if matches!(**item, Type::Int | Type::Float64 | Type::Bool) => {
+                roots.push(*slot)
+            }
             ty if safepoint_type_ok(ty)
                 && continuation_tag(ty, records) == NATIVE_BRIDGE_TAG_HANDLE =>
             {
@@ -7505,13 +8001,50 @@ fn loop_safepoint_roots(
 /// Functions whose allocating loops can retire arena handles at each backedge:
 /// nothing else calls them, every backedge is an unconditional `Jump` with an empty
 /// operand stack, and every live local can be evacuated.
+///
+/// Without the `native-value-bridge` feature only loops whose allocations are lists and closures
+/// get safepoints: a loop that builds text, JSON, file or map values stays in the interpreter,
+/// which frees them as it goes. Lists and closures are read back from the arena as plain
+/// descriptors, so retiring the dead ones is exact (see `NativeListArena::reclaim_dead_handles`).
 fn loop_safepoint_functions(artifact: &Artifact) -> Vec<bool> {
-    if !cfg!(feature = "native-value-bridge") {
-        return vec![false; artifact.functions.len()];
-    }
+    let lists_only = !cfg!(feature = "native-value-bridge");
     let recursive = recursive_functions(&artifact.functions);
-    let sites = native_arena_allocation_sites(artifact);
+    let sites = native_arena_allocation_sites_with(artifact, true);
     let reaches_allocation = functions_reaching_native_arena_allocations(artifact, &sites);
+    // The sites that are neither a list nor a closure, and the functions that reach one.
+    let heavy_sites: Vec<Vec<bool>> = if lists_only {
+        let all = native_arena_allocation_sites_with(artifact, false);
+        artifact
+            .functions
+            .iter()
+            .zip(all)
+            .map(|(function, sites)| {
+                function
+                    .code
+                    .iter()
+                    .zip(sites)
+                    .map(|(instruction, site)| {
+                        site && !matches!(instruction.op, Op::MakeClosure(_, _))
+                            && !matches!(
+                                instruction.op,
+                                Op::MakeList(_)
+                                    | Op::MakeTypedList(_)
+                                    | Op::ListSet
+                                    | Op::List(_)
+                                    | Op::HigherOrder(_)
+                            )
+                    })
+                    .collect()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let reaches_heavy = if lists_only {
+        functions_reaching_native_arena_allocations(artifact, &heavy_sites)
+    } else {
+        Vec::new()
+    };
     let mut has_caller = vec![false; artifact.functions.len()];
     for (caller, function) in artifact.functions.iter().enumerate() {
         for instruction in &function.code {
@@ -7537,6 +8070,16 @@ fn loop_safepoint_functions(artifact: &Artifact) -> Vec<bool> {
                     &reaches_allocation,
                 )
                 .is_none()
+            {
+                return false;
+            }
+            if lists_only
+                && function_loop_backedge_with_arena_allocation(
+                    function,
+                    &heavy_sites[index],
+                    &reaches_heavy,
+                )
+                .is_some()
             {
                 return false;
             }
@@ -7645,10 +8188,9 @@ fn native_eligibility_report(
         .iter()
         .map(|function| {
             function.code.iter().any(|instruction| {
-                matches!(
-                    instruction.op,
-                    Op::ListSetLocal(_) | Op::ListPushLocal(_) | Op::JsonPushLocal(_)
-                )
+                // A callee that appends to a list local of its own (`ListPushLocal`) is proven
+                // to own it (see `list_local_is_exclusive`), so calling it is safe.
+                matches!(instruction.op, Op::ListSetLocal(_) | Op::JsonPushLocal(_))
             })
         })
         .collect();
@@ -8104,6 +8646,93 @@ fn native_print_kind(value_type: &Type) -> Option<i64> {
     }
 }
 
+/// How many operands an instruction takes from the stack and how many it leaves.
+fn stack_effect(op: &Op) -> Option<(usize, usize)> {
+    Some(match op {
+        Op::Const(_) | Op::Load(_) | Op::Args => (0, 1),
+        Op::Store(_) | Op::Pop | Op::JumpIfFalse(_) | Op::Print | Op::PrintErr | Op::Return => {
+            (1, 0)
+        }
+        Op::Negate
+        | Op::Not
+        | Op::Assert
+        | Op::FloatSqrt
+        | Op::IntToFloat
+        | Op::FloatToInt
+        | Op::RandomSeed
+        | Op::RandomAdvance
+        | Op::RandomBits
+        | Op::RandomUnitFloat
+        | Op::TextChars
+        | Op::JsonTryText
+        | Op::JsonTryInt
+        | Op::JsonParse
+        | Op::JsonStringify
+        | Op::FileNextLine
+        | Op::IsOk
+        | Op::IsSome
+        | Op::Unwrap
+        | Op::GetError
+        | Op::MakeOk
+        | Op::MakeErr
+        | Op::MakeSome => (1, 1),
+        Op::JsonTryGet | Op::RandomBelow => (2, 1),
+        Op::Math(function) => (function.arity(), 1),
+        Op::MakeNone => (0, 1),
+        Op::TextSlice | Op::TextFind | Op::TextReplace => (3, 1),
+        Op::TextSplit | Op::TextJoin => (2, 1),
+        Op::TextTrim => (1, 1),
+        Op::Length | Op::GetField(_, _) => (1, 1),
+        Op::Array(function, _) => (function.arity(), 1),
+        Op::List(function) => (function.arity(), 1),
+        Op::Index => (2, 1),
+        Op::MakeRecord(_, count) => (*count, 1),
+        Op::MakeList(count) => (*count, 1),
+        Op::MakeTypedList(_) | Op::MakeTypedMap(_) | Op::JsonArray | Op::JsonObject => (0, 1),
+        Op::JsonInt => (1, 1),
+        Op::JsonText => (1, 1),
+        Op::FileOpenLines | Op::FileClose => (1, 1),
+        Op::TextCollapseWhitespace => (1, 1),
+        Op::TimeParseTimestamp => (1, 1),
+        Op::TimeFormatUtc => (1, 1),
+        Op::MapKeys => (1, 1),
+        Op::JsonIndex => (2, 1),
+        Op::JsonGet => (2, 1),
+        Op::JsonSetLocal(_) => (2, 0),
+        Op::MapSet => (3, 1),
+        Op::MapHas => (2, 1),
+        Op::WriteTextAtomic => (2, 1),
+        Op::ListSetLocal(_) => (2, 0),
+        Op::ListPushLocal(_) | Op::JsonPushLocal(_) => (1, 0),
+        Op::ListSet => (3, 1),
+        Op::Add
+        | Op::Subtract
+        | Op::Multiply
+        | Op::Equal
+        | Op::NotEqual
+        | Op::Less
+        | Op::LessEqual
+        | Op::Greater
+        | Op::GreaterEqual
+        | Op::Divide => (2, 1),
+        Op::IntegerDivide | Op::FloorDivide | Op::Remainder => (2, 1),
+        Op::Call(_, argc) => (*argc, 1),
+        Op::MakeFn(_) => (0, 1),
+        Op::MakeClosure(_, captured) => (*captured, 1),
+        Op::CallFn(argc) => (*argc + 1, 1),
+        Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some() => (
+            if *kind == HigherOrderKind::FoldList {
+                3
+            } else {
+                2
+            },
+            1,
+        ),
+        Op::Jump(_) => (0, 0),
+        _ => return None,
+    })
+}
+
 fn stack_depths(function: &Function) -> Option<Vec<Option<usize>>> {
     if function.code.is_empty() {
         return None;
@@ -8114,89 +8743,7 @@ fn stack_depths(function: &Function) -> Option<Vec<Option<usize>>> {
     while let Some(ip) = pending.pop_front() {
         let depth = depths[ip]?;
         let op = &function.code[ip].op;
-        let (pops, pushes) = match op {
-            Op::Const(_) | Op::Load(_) | Op::Args => (0, 1),
-            Op::Store(_) | Op::Pop | Op::JumpIfFalse(_) | Op::Print | Op::PrintErr | Op::Return => {
-                (1, 0)
-            }
-            Op::Negate
-            | Op::Not
-            | Op::Assert
-            | Op::FloatSqrt
-            | Op::IntToFloat
-            | Op::FloatToInt
-            | Op::RandomSeed
-            | Op::RandomAdvance
-            | Op::RandomBits
-            | Op::RandomUnitFloat
-            | Op::TextChars
-            | Op::JsonTryText
-            | Op::JsonTryInt
-            | Op::JsonParse
-            | Op::JsonStringify
-            | Op::FileNextLine
-            | Op::IsOk
-            | Op::IsSome
-            | Op::Unwrap
-            | Op::GetError
-            | Op::MakeOk
-            | Op::MakeErr
-            | Op::MakeSome => (1, 1),
-            Op::JsonTryGet | Op::RandomBelow => (2, 1),
-            Op::Math(function) => (function.arity(), 1),
-            Op::MakeNone => (0, 1),
-            Op::TextSlice | Op::TextFind | Op::TextReplace => (3, 1),
-            Op::TextSplit | Op::TextJoin => (2, 1),
-            Op::TextTrim => (1, 1),
-            Op::Length | Op::GetField(_, _) => (1, 1),
-            Op::Array(function, _) => (function.arity(), 1),
-            Op::List(function) => (function.arity(), 1),
-            Op::Index => (2, 1),
-            Op::MakeRecord(_, count) => (*count, 1),
-            Op::MakeList(count) => (*count, 1),
-            Op::MakeTypedList(_) | Op::MakeTypedMap(_) | Op::JsonArray | Op::JsonObject => (0, 1),
-            Op::JsonInt => (1, 1),
-            Op::JsonText => (1, 1),
-            Op::FileOpenLines | Op::FileClose => (1, 1),
-            Op::TextCollapseWhitespace => (1, 1),
-            Op::TimeParseTimestamp => (1, 1),
-            Op::TimeFormatUtc => (1, 1),
-            Op::MapKeys => (1, 1),
-            Op::JsonIndex => (2, 1),
-            Op::JsonGet => (2, 1),
-            Op::JsonSetLocal(_) => (2, 0),
-            Op::MapSet => (3, 1),
-            Op::MapHas => (2, 1),
-            Op::WriteTextAtomic => (2, 1),
-            Op::ListSetLocal(_) => (2, 0),
-            Op::ListPushLocal(_) | Op::JsonPushLocal(_) => (1, 0),
-            Op::ListSet => (3, 1),
-            Op::Add
-            | Op::Subtract
-            | Op::Multiply
-            | Op::Equal
-            | Op::NotEqual
-            | Op::Less
-            | Op::LessEqual
-            | Op::Greater
-            | Op::GreaterEqual
-            | Op::Divide => (2, 1),
-            Op::IntegerDivide | Op::FloorDivide | Op::Remainder => (2, 1),
-            Op::Call(_, argc) => (*argc, 1),
-            Op::MakeFn(_) => (0, 1),
-            Op::MakeClosure(_, captured) => (*captured, 1),
-            Op::CallFn(argc) => (*argc + 1, 1),
-            Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some() => (
-                if *kind == HigherOrderKind::FoldList {
-                    3
-                } else {
-                    2
-                },
-                1,
-            ),
-            Op::Jump(_) => (0, 0),
-            _ => return None,
-        };
+        let (pops, pushes) = stack_effect(op)?;
         if depth < pops {
             return None;
         }
@@ -8235,6 +8782,7 @@ fn ends_block_with_a_call(op: &Op) -> bool {
     match op {
         Op::Call(_, _) | Op::CallFn(_) => true,
         Op::HigherOrder(kind) => native_higher_order_code(*kind).is_some(),
+        Op::List(guion_model::ListFunction::Argsort) => true,
         _ => false,
     }
 }

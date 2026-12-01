@@ -317,13 +317,13 @@ fn main() -> Unit:
 }
 
 #[test]
-fn argsort_keeps_a_function_in_the_interpreter_and_still_runs() {
-    let source = "fn order(xs: List[Int]) -> List[Int]:\n    return list_argsort(xs)\n\nfn main() -> Unit:\n    print(order([3, 1, 2]))\n";
+fn argsort_is_machine_code_and_charges_its_comparisons() {
+    let source = "fn order(xs: List[Int]) -> Int:\n    let o = list_argsort(xs)\n    return o[0] * 100 + o[len(o) - 1]\n\nfn main() -> Unit:\n    print(order([3, 1, 2]))\n    print(order([5, 5, 1, 9, 9, 0]))\n";
     let artifact = compile("list-toolkit.gu", source).expect("compiles");
-    let mut native = Runtime::new().load(artifact, policy()).expect("loads");
+    let mut native = Runtime::new().load(artifact, policy()).expect("runs");
     native.invoke("main", vec![]).expect("runs");
-    assert_eq!(native.take_output(), "[1, 2, 0]\n");
-    assert!(!native
+    assert_eq!(native.take_output(), "100\n504\n");
+    assert!(native
         .native_function_names()
         .iter()
         .any(|name| name == "order"));

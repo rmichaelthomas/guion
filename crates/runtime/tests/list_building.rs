@@ -8,7 +8,7 @@
 mod sort_support;
 
 use guion_compiler::compile;
-use guion_runtime::{HostPolicy, Runtime};
+use guion_runtime::{CancellationToken, HostPolicy, Runtime};
 use sort_support::{both_with, policy};
 
 /// Runs `source` with machine code on and off, checks the two agree, and returns the output and
@@ -96,4 +96,183 @@ fn a_bridged_list_operation_beside_a_task_that_allocates_matches_the_vm() {
             assert_eq!(native.0, vm.0, "allocation limit {limit}");
         }
     }
+}
+
+// ---- Push-building in machine code ----
+
+const BUILDERS: &str = "fn ints(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, (i * 7919) % 1000)\n        set i = i + 1\n    var total = 0\n    var j = 0\n    while j < len(xs):\n        set total = total + xs[j]\n        set j = j + 1\n    return total + len(xs)\n\nfn floats(n: Int) -> Float64:\n    var xs: List[Float64] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, int_to_float(i) * 0.5)\n        set i = i + 1\n    var total = 0.0\n    var j = 0\n    while j < len(xs):\n        set total = total + xs[j]\n        set j = j + 1\n    return total\n\nfn bools(n: Int) -> Int:\n    var xs: List[Bool] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i % 3 == 0)\n        set i = i + 1\n    var count = 0\n    var j = 0\n    while j < len(xs):\n        if xs[j]:\n            set count = count + 1\n        set j = j + 1\n    return count\n\nfn words(n: Int) -> Int:\n    var xs: List[Text] = []\n    var i = 0\n    while i < n:\n        if i % 3 == 0:\n            set xs = list_push(xs, \"ab\")\n        else:\n            set xs = list_push(xs, \"cde\")\n        set i = i + 1\n    var total = 0\n    var j = 0\n    while j < len(xs):\n        set total = total + len(xs[j])\n        set j = j + 1\n    return total\n\n";
+
+#[test]
+fn push_built_int_float_bool_and_text_lists_are_machine_code() {
+    let source = format!(
+        "{BUILDERS}fn main() -> Unit:\n    print(ints(0))\n    print(ints(3))\n    print(ints(10))\n    print(ints(5000))\n    print(floats(0))\n    print(floats(9))\n    print(floats(3000))\n    print(bools(0))\n    print(bools(100))\n    print(words(0))\n    print(words(7))\n    print(words(2000))\n"
+    );
+    let (out, names) = same_compiled(&source);
+    assert_compiled(&names, &["ints", "floats", "bools", "words"]);
+    assert!(out.starts_with("0\n"), "{out}");
+}
+
+#[test]
+fn push_building_charges_like_the_interpreter_at_every_limit() {
+    let source = format!(
+        "{BUILDERS}fn main() -> Unit:\n    var round = 0\n    var total = 0\n    while round < 20:\n        set total = total + ints(round * 3) + bools(round)\n        set total = total + len(words(round))\n        set round = round + 1\n    print(total)\n    print(floats(40))\n"
+    );
+    let _ = source;
+    let source = format!(
+        "{BUILDERS}fn main() -> Unit:\n    var round = 0\n    var total = 0\n    while round < 20:\n        set total = total + ints(round * 3) + bools(round) + words(round)\n        set round = round + 1\n    print(total)\n    print(floats(40))\n"
+    );
+    let (out, names) = same_compiled(&source);
+    assert_compiled(&names, &["ints", "bools", "words", "floats"]);
+    assert!(!out.is_empty());
+    sweep_limits(
+        &source,
+        200..9_000,
+        53,
+        &[
+            200_000, 40_000, 12_000, 6_000, 3_500, 2_000, 1_200, 800, 500, 300, 200,
+        ],
+    );
+}
+
+// ---- Ownership: who else holds the list ----
+
+#[test]
+fn an_alias_keeps_the_function_in_the_interpreter_and_both_observe_the_update() {
+    // `let ys = xs` makes two holders; pushing to one must leave the other as it was, and the
+    // push after the alias is charged as a copy by the interpreter. Machine code does not take
+    // the function, so the results and charges are the interpreter's own.
+    let source = "fn aliased(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    let ys = xs\n    set xs = list_push(xs, 99)\n    set xs = list_set(xs, 0, 7)\n    return len(ys) * 1000 + len(xs) + ys[0] * 100000 + xs[0]\n\nfn main() -> Unit:\n    print(aliased(5))\n    print(aliased(0 + 12))\n";
+    let (out, names) = same_compiled(source);
+    assert_eq!(out, "5013\n12020\n");
+    assert!(!names.iter().any(|name| name == "aliased"), "{names:?}");
+    sweep_limits(source, 100..2_000, 37, &[100_000, 5_000, 2_500, 1_200, 700]);
+}
+
+#[test]
+fn a_built_list_passed_to_a_reader_stays_in_machine_code() {
+    let source = "fn total(xs: List[Int]) -> Int:\n    var sum = 0\n    var i = 0\n    while i < len(xs):\n        set sum = sum + xs[i]\n        set i = i + 1\n    return sum\n\nfn count_over(xs: List[Int], limit: Int) -> Int:\n    return len(filter_list(xs, fn(x: Int) -> Bool: x > limit))\n\nfn run(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i * 3 % 17)\n        set i = i + 1\n    let first = total(xs)\n    set xs = list_push(xs, 1000)\n    return first * 10000 + total(xs) + count_over(xs, 8)\n\nfn main() -> Unit:\n    print(run(0))\n    print(run(40))\n    print(run(400))\n";
+    let (out, names) = same_compiled(source);
+    assert_compiled(&names, &["total", "run"]);
+    assert!(!out.is_empty());
+    sweep_limits(
+        source,
+        100..6_000,
+        211,
+        &[200_000, 20_000, 6_000, 2_500, 900],
+    );
+}
+
+#[test]
+fn a_callee_that_updates_its_own_copy_leaves_the_callers_list_alone() {
+    // The callee pushes to its parameter, so the caller holds the list too: the interpreter
+    // copies. The callee cannot be proven the only owner, so neither function is machine code.
+    let source = "fn grown(xs: List[Int]) -> Int:\n    var ys = xs\n    set ys = list_push(ys, 42)\n    return len(ys)\n\nfn bump(xs: List[Int]) -> Int:\n    var mine = xs\n    set mine = list_set(mine, 0, 99)\n    return mine[0] + len(xs)\n\nfn run(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    return grown(xs) * 1000 + bump(xs) * 10 + len(xs) + xs[0]\n\nfn main() -> Unit:\n    print(run(3))\n    print(run(30))\n";
+    let (out, names) = same_compiled(source);
+    assert_eq!(out, "5023\n32320\n");
+    assert!(!names.iter().any(|name| name == "grown"), "{names:?}");
+    sweep_limits(source, 100..2_000, 101, &[100_000, 3_000, 1_500, 800, 400]);
+}
+
+#[test]
+fn a_list_stored_or_captured_is_not_owned() {
+    let source = "record Box:\n    items: List[Int]\n    n: Int\n\nfn boxed(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    let b = Box(xs, n)\n    set xs = list_push(xs, 77)\n    return len(b.items) * 100 + len(xs)\n\nfn captured(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    let f = fn(x: Int) -> Int: x + len(xs)\n    set xs = list_push(xs, 5)\n    return f(1) * 100 + len(xs)\n\nfn nested(n: Int) -> Int:\n    var xs: List[Int] = []\n    var rows: List[List[Int]] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set rows = list_push(rows, xs)\n        set i = i + 1\n    return len(rows) * 1000 + len(rows[n - 1])\n\nfn main() -> Unit:\n    print(boxed(4))\n    print(captured(6))\n    print(nested(5))\n";
+    let (out, names) = same_compiled(source);
+    assert_eq!(out, "405\n707\n5005\n");
+    for name in ["boxed", "captured", "nested"] {
+        assert!(!names.iter().any(|candidate| candidate == name), "{name}");
+    }
+    sweep_limits(source, 100..2_000, 97, &[100_000, 3_000, 1_500, 800, 400]);
+}
+
+// ---- list_set on a built list, argsort, cancellation ----
+
+#[test]
+fn list_set_on_a_push_built_list_updates_in_place_with_the_interpreters_charges() {
+    let source = "fn sieve(n: Int) -> Int:\n    var marks: List[Bool] = []\n    var i = 0\n    while i < n:\n        set marks = list_push(marks, true)\n        set i = i + 1\n    var step = 2\n    while step * step < n:\n        if marks[step]:\n            var j = step * step\n            while j < n:\n                set marks = list_set(marks, j, false)\n                set j = j + step\n        set step = step + 1\n    var count = 0\n    var k = 2\n    while k < n:\n        if marks[k]:\n            set count = count + 1\n        set k = k + 1\n    return count\n\nfn scaled(n: Int) -> Float64:\n    var xs: List[Float64] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, int_to_float(i))\n        set i = i + 1\n    var j = 0\n    while j < n:\n        set xs = list_set(xs, j, xs[j] * 1.5)\n        set j = j + 1\n    return list_sum(xs)\n\nfn main() -> Unit:\n    print(sieve(10))\n    print(sieve(2000))\n    print(scaled(0))\n    print(scaled(100))\n";
+    let (out, names) = same_compiled(source);
+    assert_eq!(out, "4\n303\n0\n7425\n");
+    assert_compiled(&names, &["sieve", "scaled"]);
+    sweep_limits(
+        source,
+        200..30_000,
+        997,
+        &[400_000, 60_000, 20_000, 9_000, 4_000, 2_000, 900],
+    );
+}
+
+#[test]
+fn argsort_orders_stably_and_charges_one_step_per_comparison() {
+    let source = "fn order(xs: List[Int]) -> Int:\n    let o = list_argsort(xs)\n    var code = 0\n    var i = 0\n    while i < len(o):\n        set code = (code * 31 + o[i]) % 1000003\n        set i = i + 1\n    return code\n\nfn order_f(xs: List[Float64]) -> Int:\n    let o = list_argsort(xs)\n    return o[0] * 1000 + o[len(o) - 1]\n\nfn make(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, (i * 7919) % 41)\n        set i = i + 1\n    return order(xs)\n\nfn main() -> Unit:\n    print(order([]))\n    print(order([5, 5, 1, 9, 9, 0]))\n    print(order_f([2.5, -1.0, 2.5, 0.0]))\n    print(make(20))\n    print(make(33))\n    print(make(300))\n";
+    let (out, names) = same_compiled(source);
+    assert_compiled(&names, &["order", "order_f", "make"]);
+    assert_eq!(out.lines().count(), 6, "{out}");
+    // Every step limit between "nothing" and "enough" stops both tiers at the same comparison.
+    sweep_limits(
+        source,
+        5..3_000,
+        13,
+        &[100_000, 8_000, 3_000, 1_500, 700, 300],
+    );
+    // The comparison counts of the insertion sort (up to 32 items) and the merge sort (past it)
+    // are charged to the same budget: a limit that cuts the sort short gives the same error.
+    for limit in 40..140 {
+        let result = both_with(
+            source,
+            HostPolicy {
+                instruction_limit: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "step limit {limit}");
+    }
+}
+
+#[test]
+fn a_cancelled_building_loop_stops_with_the_same_error() {
+    let source = "fn main() -> Unit:\n    var total = 0\n    var round = 0\n    while round < 100000000:\n        var xs: List[Int] = []\n        var i = 0\n        while i < 1000:\n            set xs = list_push(xs, i)\n            set i = i + 1\n        set total = total + len(xs)\n        set round = round + 1\n    print(total)\n";
+    let artifact = compile("cancel.gu", source).unwrap();
+    for runtime in [Runtime::new(), Runtime::vm_only()] {
+        let mut instance = runtime
+            .load(
+                artifact.clone(),
+                HostPolicy {
+                    instruction_limit: u64::MAX / 2,
+                    ..policy()
+                },
+            )
+            .unwrap();
+        let token = CancellationToken::new();
+        let canceller = token.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            canceller.cancel();
+        });
+        let started = std::time::Instant::now();
+        let error = instance
+            .invoke_with_cancellation("main", vec![], token)
+            .unwrap_err();
+        handle.join().unwrap();
+        assert_eq!(error.code, "R_CANCELLED");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+}
+
+#[test]
+fn for_loops_over_built_and_passed_lists_are_machine_code() {
+    // `for x in xs` copies the list into a hidden local; with no update of any list after the
+    // copy the two names are the same list for good, so the function is still provably safe.
+    let source = "fn total(xs: List[Int]) -> Int:\n    var sum = 0\n    for x in xs:\n        set sum = sum + x\n    return sum\n\nfn built(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i * i % 11)\n        set i = i + 1\n    var sum = 0\n    for x in xs:\n        set sum = sum + x\n    return sum + total(xs)\n\nfn growing(n: Int) -> Int:\n    var xs: List[Int] = [1]\n    var sum = 0\n    for round in range(0, n):\n        for x in xs:\n            set sum = sum + x\n        set xs = list_push(xs, round)\n    return sum + len(xs)\n\nfn main() -> Unit:\n    print(built(0))\n    print(built(25))\n    print(growing(6))\n    print(total([4, 5, 6]))\n";
+    let (out, names) = same_compiled(source);
+    assert_compiled(&names, &["total", "built"]);
+    assert!(
+        !names.iter().any(|name| name == "growing"),
+        "an update after the copy keeps it in the interpreter: {names:?}"
+    );
+    assert!(!out.is_empty());
+    sweep_limits(
+        source,
+        100..4_000,
+        131,
+        &[100_000, 8_000, 3_000, 1_500, 700],
+    );
 }

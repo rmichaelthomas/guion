@@ -4414,6 +4414,8 @@ impl Instance {
                     list_set_float_local: native_list_set_float_local as *const () as *const u8,
                     list_set_int_local: native_list_set_int_local as *const () as *const u8,
                     list_set_bool_local: native_list_set_bool_local as *const () as *const u8,
+                    list_push: native_list_push as *const () as *const u8,
+                    list_argsort: native_list_argsort as *const () as *const u8,
                     charge_record: native_charge_record as *const () as *const u8,
                     make_function: native_make_function as *const () as *const u8,
                     resolve_function: native_resolve_function as *const () as *const u8,
@@ -7402,6 +7404,178 @@ native_list_set_entry!(native_list_set_float_local, NATIVE_LIST_FLOAT_KIND, fals
 native_list_set_entry!(native_list_set_int_local, NATIVE_LIST_INT_KIND, false);
 native_list_set_entry!(native_list_set_bool_local, NATIVE_LIST_BOOL_KIND, false);
 
+/// `set xs = list_push(xs, value)` on a list local machine code owns: appends in place and
+/// charges what the interpreter charges (`Op::ListPushLocal`): nothing while the list's buffer has
+/// room, and a fresh buffer of twice the capacity (at least four) when it is full. The buffer here
+/// is a `Vec` grown by the same rule as the interpreter's, so a list that was built the same way
+/// has the same capacity in both tiers.
+///
+/// Returns 1 when the value was appended. Returns 0 when nothing was changed, and the function
+/// runs again in the interpreter, which raises whatever error applies: a list that is not owned,
+/// a full list, a value outside the limits, or an allocation the budget refuses.
+unsafe extern "C" fn native_list_push(
+    arena: *mut NativeListArena,
+    list: *mut std::ffi::c_void,
+    value: i64,
+    kind: i64,
+) -> i64 {
+    if arena.is_null() || list.is_null() {
+        return 0;
+    }
+    let arena = unsafe { &mut *arena };
+    let Some(limits) = arena.runtime_context.as_ref().map(|context| {
+        (
+            context.limits.max_integer_digits,
+            context.limits.max_text_bytes,
+        )
+    }) else {
+        return 0;
+    };
+    let max_items = arena.max_collection_items;
+    // The bytes the interpreter charges for this push: a new buffer when the list is full, none
+    // otherwise. `element` is the size of an item in the interpreter's representation.
+    let growth = |len: usize, capacity: usize, vec_bytes: usize, element: usize| {
+        if capacity == len {
+            let grown = capacity.saturating_mul(2).max(len.saturating_add(1)).max(4);
+            vec_bytes.saturating_add(grown.saturating_mul(element))
+        } else {
+            0
+        }
+    };
+    match kind {
+        NATIVE_LIST_INT_KIND | NATIVE_LIST_BOOL_KIND => {
+            if kind == NATIVE_LIST_BOOL_KIND && value != 0 && value != 1 {
+                return 0;
+            }
+            if kind == NATIVE_LIST_INT_KIND
+                && limits.0 < 19
+                && BigInt::from_i64(value).exceeds_digits(limits.0)
+            {
+                return 0;
+            }
+            let descriptor = unsafe { &mut *(list.cast::<NativeIntList>()) };
+            if !descriptor.owned || descriptor.len >= max_items {
+                return 0;
+            }
+            let len = descriptor.len;
+            let capacity = if descriptor.inline_storage {
+                len
+            } else {
+                match arena.int_storage.get(descriptor.storage_id) {
+                    Some(storage) if storage.len() == len => storage.capacity(),
+                    _ => return 0,
+                }
+            };
+            let bytes = growth(len, capacity, size_of::<Vec<Value>>(), size_of::<Value>());
+            if bytes != 0 && !arena.charge(bytes) {
+                return 0;
+            }
+            if descriptor.inline_storage {
+                if arena.int_storage.try_reserve(1).is_err() {
+                    return 0;
+                }
+                let mut moved = Vec::with_capacity(len);
+                moved.extend_from_slice(&descriptor.inline[..len]);
+                descriptor.storage_id = arena.int_storage.len();
+                descriptor.inline_storage = false;
+                arena.int_storage.push(moved);
+            }
+            let storage = &mut arena.int_storage[descriptor.storage_id];
+            storage.push(value);
+            descriptor.data = storage.as_mut_ptr();
+            descriptor.len = storage.len();
+            1
+        }
+        NATIVE_LIST_FLOAT_KIND => {
+            let Some(item) = Float64::new(f64::from_bits(value as u64)) else {
+                return 0;
+            };
+            let descriptor = unsafe { &mut *(list.cast::<NativeFloatList>()) };
+            if !descriptor.owned || descriptor.len >= max_items {
+                return 0;
+            }
+            let len = descriptor.len;
+            let capacity = if descriptor.inline_storage {
+                len
+            } else {
+                match arena.float_storage.get(descriptor.storage_id) {
+                    Some(storage) if storage.len() == len => storage.capacity(),
+                    _ => return 0,
+                }
+            };
+            let bytes = growth(
+                len,
+                capacity,
+                size_of::<Vec<Float64>>(),
+                size_of::<Float64>(),
+            );
+            if bytes != 0 && !arena.charge(bytes) {
+                return 0;
+            }
+            if descriptor.inline_storage {
+                if arena.float_storage.try_reserve(1).is_err() {
+                    return 0;
+                }
+                let mut moved = Vec::with_capacity(len);
+                moved.extend(descriptor.inline[..len].iter().map(|bits| {
+                    Float64::new(f64::from_bits(*bits)).expect("a stored Float64 is finite")
+                }));
+                descriptor.storage_id = arena.float_storage.len();
+                descriptor.inline_storage = false;
+                arena.float_storage.push(moved);
+            }
+            let storage = &mut arena.float_storage[descriptor.storage_id];
+            storage.push(item);
+            descriptor.data = storage.as_mut_ptr().cast::<u64>();
+            descriptor.len = storage.len();
+            1
+        }
+        NATIVE_LIST_HANDLE_KIND => {
+            // A Text item: the handle must name a text within the limit.
+            let within = arena
+                .constant_value(value)
+                .or_else(|| arena.value(value))
+                .is_some_and(|item| matches!(item, Value::Text(text) if text.len() <= limits.1));
+            if !within {
+                return 0;
+            }
+            let descriptor = unsafe { &mut *(list.cast::<NativeHandleList>()) };
+            if !descriptor.owned || descriptor.len >= max_items {
+                return 0;
+            }
+            let len = descriptor.len;
+            let capacity = if descriptor.inline_storage {
+                len
+            } else {
+                match arena.handle_storage.get(descriptor.storage_id) {
+                    Some(storage) if storage.len() == len => storage.capacity(),
+                    _ => return 0,
+                }
+            };
+            let bytes = growth(len, capacity, size_of::<Vec<Value>>(), size_of::<Value>());
+            if bytes != 0 && !arena.charge(bytes) {
+                return 0;
+            }
+            if descriptor.inline_storage {
+                if arena.handle_storage.try_reserve(1).is_err() {
+                    return 0;
+                }
+                let mut moved = Vec::with_capacity(len);
+                moved.extend_from_slice(&descriptor.inline[..len]);
+                descriptor.storage_id = arena.handle_storage.len();
+                descriptor.inline_storage = false;
+                arena.handle_storage.push(moved);
+            }
+            let storage = &mut arena.handle_storage[descriptor.storage_id];
+            storage.push(value);
+            descriptor.data = storage.as_mut_ptr();
+            descriptor.len = storage.len();
+            1
+        }
+        _ => 0,
+    }
+}
+
 /// Runs a higher-order operation over a list for machine code: the same code the interpreter
 /// runs, with the list and the function value read from the arena. `site` names the
 /// instruction (function index in the high half, instruction index in the low half) and `types`
@@ -7703,8 +7877,8 @@ fn native_higher_order_run(
             Some(i64::from(*flag))
         }
         (_, HigherOrderKind::FoldList) => scalar_word(&value, &carried_type),
-        (_, HigherOrderKind::FilterList) => arena.store_native_list_field(&value, &item_type),
-        (_, HigherOrderKind::MapList) => arena.store_native_list_field(&value, &carried_type),
+        (_, HigherOrderKind::FilterList) => arena.store_native_list_owned(&value, &item_type),
+        (_, HigherOrderKind::MapList) => arena.store_native_list_owned(&value, &carried_type),
         (_, HigherOrderKind::TryMapList) => arena.store_native_list_field(
             &value,
             &Type::Result(Box::new(carried_type.clone()), Box::new(Type::TaskError)),
@@ -7736,6 +7910,208 @@ fn native_higher_order_run(
     };
     out[0] = word;
     0
+}
+
+/// `list_argsort` for machine code: the order a stable sort gives a `List[Int]` or `List[Float64]`,
+/// as a list of positions. Its comparisons cost steps from the budget one by one, as the
+/// interpreter's do, so the fuel the function reserved is handed back first (`released`) and the
+/// steps the sort used are returned for the function to count.
+///
+/// Returns 0 with the new list's handle and the steps used in `out`. Returns 1 when nothing ran
+/// (the interpreter then runs the instruction and raises whatever error applies). Returns 2 when
+/// the sort failed (the step limit, a cancellation): the error is in the arena and `out` holds the
+/// steps used.
+unsafe extern "C" fn native_list_argsort(
+    arena: *mut NativeListArena,
+    list: i64,
+    item_kind: i64,
+    site: i64,
+    released: i64,
+    out: *mut i64,
+) -> i64 {
+    const DECLINED: i64 = 1;
+    const RAISED: i64 = 2;
+    if arena.is_null() || out.is_null() {
+        return DECLINED;
+    }
+    // SAFETY: the arena belongs to the native invocation making this call, and `out` has room
+    // for two words.
+    let arena = unsafe { &mut *arena };
+    let out = unsafe { std::slice::from_raw_parts_mut(out, 2) };
+    let committed = std::cell::Cell::new(false);
+    let steps_before = std::cell::Cell::new(0_u64);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        native_list_argsort_run(
+            arena,
+            list,
+            item_kind,
+            site,
+            released,
+            out,
+            &committed,
+            &steps_before,
+        )
+    }));
+    match result {
+        Ok(status) => status,
+        Err(_) => {
+            if !committed.get() {
+                return DECLINED;
+            }
+            // The fuel is back in the budget and the sort may have used some: raise an error
+            // rather than hand the same fuel back twice.
+            let span = native_higher_order_span(arena, site).unwrap_or_default();
+            arena.host_error = Some(RuntimeError::new(
+                "R_NATIVE_BRIDGE",
+                "native value bridge failed while executing a verified operation",
+                span,
+            ));
+            arena.host_error_adds_native_trace = true;
+            let left = arena
+                .runtime_context
+                .as_ref()
+                .map_or(steps_before.get(), |context| {
+                    context.budget.remaining.load(Ordering::Relaxed)
+                });
+            out[1] = i64::try_from(steps_before.get().saturating_sub(left)).unwrap_or(i64::MAX);
+            RAISED
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn native_list_argsort_run(
+    arena: &mut NativeListArena,
+    list: i64,
+    item_kind: i64,
+    site: i64,
+    released: i64,
+    out: &mut [i64],
+    committed: &std::cell::Cell<bool>,
+    steps_before: &std::cell::Cell<u64>,
+) -> i64 {
+    const DECLINED: i64 = 1;
+    const RAISED: i64 = 2;
+    let Some(context) = arena.runtime_context.as_ref() else {
+        return DECLINED;
+    };
+    let budget = Arc::clone(&context.budget);
+    let artifact = Arc::clone(&context.artifact);
+    let max_items = context.limits.max_collection_items;
+    // Workers share a budget with their siblings, so what the sort used cannot be told from what
+    // they used; the sort runs in the interpreter there, and so will the next ones.
+    if context.instance.is_null() {
+        return DECLINED;
+    }
+    if budget.local_cancellation.is_some() {
+        arena.decline_persists = true;
+        return DECLINED;
+    }
+    let function_index = usize::try_from(site >> 32).ok();
+    let instruction_index = usize::try_from(site & 0xFFFF_FFFF).ok();
+    let Some(span) = function_index
+        .zip(instruction_index)
+        .and_then(|(function, instruction)| artifact.functions.get(function)?.code.get(instruction))
+        .filter(|instruction| {
+            matches!(instruction.op, Op::List(guion_model::ListFunction::Argsort))
+        })
+        .map(|instruction| instruction.span)
+    else {
+        return DECLINED;
+    };
+    let ints: Option<Vec<i64>>;
+    let floats: Option<Vec<Float64>>;
+    if item_kind == NATIVE_LIST_FLOAT_KIND {
+        let Some(descriptor) = arena.float_list(list) else {
+            arena.decline_persists = true;
+            return DECLINED;
+        };
+        // SAFETY: a descriptor's data holds `len` words while the arena lives.
+        let words = unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) };
+        let Some(values) = words
+            .iter()
+            .map(|bits| Float64::new(f64::from_bits(*bits)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return DECLINED;
+        };
+        floats = Some(values);
+        ints = None;
+    } else {
+        let Some(descriptor) = arena.int_list(list) else {
+            arena.decline_persists = true;
+            return DECLINED;
+        };
+        // SAFETY: a descriptor's data holds `len` words while the arena lives.
+        let words = unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) };
+        ints = Some(words.to_vec());
+        floats = None;
+    }
+    let length = ints
+        .as_ref()
+        .map(Vec::len)
+        .or_else(|| floats.as_ref().map(Vec::len))
+        .unwrap_or(0);
+    if length > max_items {
+        return DECLINED;
+    }
+    // The order, its merge scratch and the visited marks, and the result list, as the
+    // interpreter charges them before it sorts.
+    let bytes = size_of::<Vec<usize>>()
+        .saturating_mul(2)
+        .saturating_add(length.saturating_mul(size_of::<usize>().saturating_mul(2)))
+        .saturating_add(size_of::<Vec<Value>>())
+        .saturating_add(length.saturating_mul(size_of::<Value>()));
+    if !arena.charge(bytes) {
+        return DECLINED;
+    }
+    // Committed to sorting: the fuel the function reserved goes back to the budget the
+    // comparisons draw from.
+    let released = u64::try_from(released).unwrap_or(0);
+    budget.refund(released);
+    let before = budget.remaining.load(Ordering::Relaxed);
+    steps_before.set(before);
+    committed.set(true);
+    let order = match (&ints, &floats) {
+        (Some(items), _) => guion_vm_core::ordering::stable_sort_order(
+            length,
+            |left, right| items[left].cmp(&items[right]),
+            &budget,
+            span,
+        ),
+        (_, Some(items)) => guion_vm_core::ordering::stable_sort_order(
+            length,
+            |left, right| guion_model::sort_order_f64(items[left].get(), items[right].get()),
+            &budget,
+            span,
+        ),
+        _ => return DECLINED,
+    };
+    let steps = before.saturating_sub(budget.remaining.load(Ordering::Relaxed));
+    out[1] = i64::try_from(steps).unwrap_or(i64::MAX);
+    let order = match order {
+        Ok(order) => order,
+        Err(error) => {
+            arena.host_error = Some(error);
+            arena.host_error_adds_native_trace = true;
+            return RAISED;
+        }
+    };
+    let words: Vec<i64> = order.into_iter().map(|index| index as i64).collect();
+    match arena.store_owned_int_words(words) {
+        Some(handle) => {
+            out[0] = handle;
+            0
+        }
+        None => {
+            // The handle table is full: hand everything back, as a run that never was.
+            budget.refund(steps);
+            arena.charged_bytes = arena.charged_bytes.saturating_sub(bytes);
+            budget.refund_allocation(bytes);
+            budget.reserve(released);
+            DECLINED
+        }
+    }
 }
 
 /// Makes the function value `MakeFn` or `MakeClosure` makes, as a handle in the arena. The
@@ -8296,7 +8672,7 @@ unsafe extern "C" fn native_loop_safepoint(
         return 0;
     }
     let arena = unsafe { &mut *arena };
-    if arena.retained_entries() < arena.reclaim_floor {
+    if !arena.reclaim_due() {
         return 0;
     }
     let roots: &mut [[i64; 3]] = if triples.is_null() || count <= 0 {

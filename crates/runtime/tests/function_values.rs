@@ -1251,8 +1251,8 @@ fn a_cancelled_run_through_function_values_stops_like_the_vm() {
 
 #[test]
 fn a_target_without_machine_code_is_called_through_the_vm_with_the_right_answer() {
-    // `slow` builds a list with `list_push`, which keeps it in the interpreter.
-    let source = "fn slow(x: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < x:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    return len(xs)\n\nfn main() -> Unit:\n    let f = slow\n    var total = 0\n    var i = 0\n    while i < 50:\n        set total = total + f(i)\n        set i = i + 1\n    print(total)\n";
+    // `slow` holds its list in a second local, which keeps it in the interpreter.
+    let source = "fn slow(x: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < x:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    let ys = xs\n    set xs = list_push(xs, 1)\n    return len(ys)\n\nfn main() -> Unit:\n    let f = slow\n    var total = 0\n    var i = 0\n    while i < 50:\n        set total = total + f(i)\n        set i = i + 1\n    print(total)\n";
     let (out, names) = same_compiled(source);
     assert!(!names.iter().any(|name| name == "slow"), "{names:?}");
     assert_eq!(out, "1225\n");

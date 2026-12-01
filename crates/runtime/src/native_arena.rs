@@ -57,6 +57,19 @@ impl<T> AddressedBoxes<T> {
         }
     }
 
+    /// Takes the descriptor at `address` out, if this holds it.
+    pub(crate) fn remove_address(&mut self, address: usize) -> Option<Box<T>> {
+        if !self.addresses.contains(&address) {
+            return None;
+        }
+        let position = self
+            .items
+            .iter()
+            .position(|item| (&**item as *const T) as usize == address)?;
+        self.addresses.remove(&address);
+        Some(self.items.swap_remove(position))
+    }
+
     pub(crate) fn last_mut(&mut self) -> Option<&mut Box<T>> {
         self.items.last_mut()
     }
@@ -142,6 +155,8 @@ pub(crate) struct NativeListArena {
     /// Loop backedges left before the next look at held output (see `flush_tick`).
     pub(crate) flush_ticks_left: u32,
     pub(crate) reclaim_floor: usize,
+    /// What `charged_bytes` was when the arena was last reclaimed.
+    pub(crate) charged_at_reclaim: usize,
     pub(crate) reclamations: u64,
 }
 
@@ -162,6 +177,14 @@ pub(crate) const LIST_ITEMS_TRACKED_AT_ENTRY: usize = 4096;
 pub(crate) const COPY_DOMINATED_ENTRY_LIMIT: u8 = 8;
 /// Safepoint root kind for a `List[Text]` local stored as a native handle list.
 pub(crate) const NATIVE_SAFEPOINT_TEXT_LIST_TAG: i64 = 5;
+/// Safepoint root kinds for a `List[Int]`/`List[Bool]` and a `List[Float64]` local: the
+/// descriptor and its buffer are kept as they are, so a large live list is not copied.
+pub(crate) const NATIVE_SAFEPOINT_INT_LIST_TAG: i64 = 6;
+pub(crate) const NATIVE_SAFEPOINT_FLOAT_LIST_TAG: i64 = 7;
+/// Bytes charged since the last safepoint reclamation that make the next safepoint look at the
+/// arena even when few entries have piled up: a few large dead lists are as much to give back as
+/// many small ones.
+const NATIVE_ARENA_RECLAIM_CHARGED_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) struct NativeVmContinuationFrame {
     pub(crate) function_index: usize,
@@ -272,6 +295,7 @@ impl NativeListArena {
             last_flush: None,
             flush_ticks_left: FLUSH_TICK_BACKEDGES,
             reclaim_floor: NATIVE_ARENA_RECLAIM_MIN_ENTRIES,
+            charged_at_reclaim: 0,
             reclamations: 0,
         }
     }
@@ -322,6 +346,7 @@ impl NativeListArena {
             last_flush,
             flush_ticks_left,
             reclaim_floor,
+            charged_at_reclaim,
             reclamations,
         } = self;
         float_lists.clear();
@@ -366,6 +391,7 @@ impl NativeListArena {
         *last_flush = None;
         *flush_ticks_left = FLUSH_TICK_BACKEDGES;
         *reclaim_floor = NATIVE_ARENA_RECLAIM_MIN_ENTRIES;
+        *charged_at_reclaim = 0;
         *reclamations = 0;
     }
 
@@ -402,6 +428,7 @@ impl NativeListArena {
             && self.last_flush.is_none()
             && self.flush_ticks_left == FLUSH_TICK_BACKEDGES
             && self.reclamations == 0
+            && self.charged_at_reclaim == 0
             && self.reclaim_floor == NATIVE_ARENA_RECLAIM_MIN_ENTRIES
     }
 
@@ -441,6 +468,84 @@ impl NativeListArena {
             )
     }
 
+    /// Whether enough has piled up since the last reclamation for a safepoint to retire handles.
+    pub(crate) fn reclaim_due(&self) -> bool {
+        self.retained_entries() >= self.reclaim_floor
+            || self.charged_bytes.saturating_sub(self.charged_at_reclaim)
+                >= NATIVE_ARENA_RECLAIM_CHARGED_BYTES
+    }
+
+    /// Takes an Int or Bool list out of the arena with its buffer, if it has one.
+    fn take_int_list(&mut self, handle: i64) -> Option<(Box<NativeIntList>, Option<Vec<i64>>)> {
+        let mut list = self
+            .int_lists
+            .remove_address(usize::try_from(handle).ok()?)?;
+        let storage = if list.inline_storage {
+            None
+        } else {
+            match self.int_storage.get_mut(list.storage_id) {
+                Some(storage) => Some(std::mem::take(storage)),
+                None => {
+                    // Not a list this arena made; put it back untouched.
+                    self.int_lists.push(list);
+                    return None;
+                }
+            }
+        };
+        // The data pointer of an inline list points into its own descriptor, which does not move.
+        let _ = &mut list;
+        Some((list, storage))
+    }
+
+    fn take_float_list(
+        &mut self,
+        handle: i64,
+    ) -> Option<(Box<NativeFloatList>, Option<Vec<Float64>>)> {
+        let list = self
+            .float_lists
+            .remove_address(usize::try_from(handle).ok()?)?;
+        let storage = if list.inline_storage {
+            None
+        } else {
+            match self.float_storage.get_mut(list.storage_id) {
+                Some(storage) => Some(std::mem::take(storage)),
+                None => {
+                    self.float_lists.push(list);
+                    return None;
+                }
+            }
+        };
+        Some((list, storage))
+    }
+
+    /// Puts lists taken by `take_int_list` and `take_float_list` back into an emptied arena.
+    fn restore_lists(
+        &mut self,
+        ints: Vec<(Box<NativeIntList>, Option<Vec<i64>>)>,
+        floats: Vec<(Box<NativeFloatList>, Option<Vec<Float64>>)>,
+    ) {
+        for (mut list, storage) in ints {
+            if let Some(storage) = storage {
+                list.storage_id = self.int_storage.len();
+                self.int_storage.push(storage);
+                if let Some(stored) = self.int_storage.last_mut() {
+                    list.data = stored.as_mut_ptr();
+                }
+            }
+            self.int_lists.push(list);
+        }
+        for (mut list, storage) in floats {
+            if let Some(storage) = storage {
+                list.storage_id = self.float_storage.len();
+                self.float_storage.push(storage);
+                if let Some(stored) = self.float_storage.last_mut() {
+                    list.data = stored.as_mut_ptr().cast::<u64>();
+                }
+            }
+            self.float_lists.push(list);
+        }
+    }
+
     pub(crate) fn discard_arena_handles(&mut self) {
         self.float_lists.clear();
         self.array_views.clear();
@@ -467,9 +572,34 @@ impl NativeListArena {
     /// words are rewritten in place. If any root cannot be evacuated the arena
     /// is left untouched. Guest allocation charges are cumulative and unchanged.
     pub(crate) fn reclaim_dead_handles(&mut self, roots: &mut [[i64; 3]]) -> bool {
-        let retained = self.retained_entries();
-        if retained < self.reclaim_floor || !self.native_vm_continuations.is_empty() {
+        if !self.reclaim_due() || !self.native_vm_continuations.is_empty() {
             return false;
+        }
+        // Int, Bool and Float64 lists are kept as they are: the descriptor and the buffer move
+        // out of the arena and back, so the handle word stays valid and nothing is copied.
+        let mut kept_ints = Vec::new();
+        let mut kept_floats = Vec::new();
+        for root in roots.iter() {
+            if root[2] >= NATIVE_CONSTANT_HANDLE_BASE {
+                continue;
+            }
+            match root[1] {
+                NATIVE_SAFEPOINT_INT_LIST_TAG => match self.take_int_list(root[2]) {
+                    Some(list) => kept_ints.push(list),
+                    None => {
+                        self.restore_lists(kept_ints, kept_floats);
+                        return false;
+                    }
+                },
+                NATIVE_SAFEPOINT_FLOAT_LIST_TAG => match self.take_float_list(root[2]) {
+                    Some(list) => kept_floats.push(list),
+                    None => {
+                        self.restore_lists(kept_ints, kept_floats);
+                        return false;
+                    }
+                },
+                _ => {}
+            }
         }
         let mut live = Vec::with_capacity(roots.len());
         for root in roots.iter() {
@@ -481,10 +611,14 @@ impl NativeListArena {
             }
             match self.materialize_native_value(root[2]) {
                 Some(value) => live.push(Some(value)),
-                None => return false,
+                None => {
+                    self.restore_lists(kept_ints, kept_floats);
+                    return false;
+                }
             }
         }
         self.discard_arena_handles();
+        self.restore_lists(kept_ints, kept_floats);
         for (root, value) in roots.iter_mut().zip(live) {
             let Some(value) = value else { continue };
             let stored = if root[1] == NATIVE_SAFEPOINT_TEXT_LIST_TAG {
@@ -518,6 +652,7 @@ impl NativeListArena {
             }
         }
         self.reclamations = self.reclamations.saturating_add(1);
+        self.charged_at_reclaim = self.charged_bytes;
         self.reclaim_floor = self
             .retained_entries()
             .saturating_mul(2)
@@ -1150,6 +1285,49 @@ impl NativeListArena {
     /// Item types without a descriptor encoding return `None`, and the VM replays the read.
     /// The caller has already charged for the list.
     pub(crate) fn store_native_list_field(&mut self, list: &Value, item: &Type) -> Option<i64> {
+        self.store_native_list(list, item, false)
+    }
+
+    /// Stores a list of words as an Int list the arena owns. The caller has charged for it.
+    pub(crate) fn store_owned_int_words(&mut self, words: Vec<i64>) -> Option<i64> {
+        self.int_lists.try_reserve(1).ok()?;
+        if words.len() <= NATIVE_INLINE_LIST_ITEMS {
+            let mut descriptor = Box::new(NativeIntList {
+                data: std::ptr::null_mut(),
+                len: words.len(),
+                storage_id: usize::MAX,
+                owned: true,
+                inline_storage: true,
+                inline: [0; NATIVE_INLINE_LIST_ITEMS],
+            });
+            descriptor.inline[..words.len()].copy_from_slice(&words);
+            descriptor.data = descriptor.inline.as_mut_ptr();
+            self.int_lists.push(descriptor);
+        } else {
+            self.int_storage.try_reserve(1).ok()?;
+            let storage_id = self.int_storage.len();
+            self.int_storage.push(words);
+            let storage = self.int_storage.last_mut()?;
+            self.int_lists.push(Box::new(NativeIntList {
+                data: storage.as_mut_ptr(),
+                len: storage.len(),
+                storage_id,
+                owned: true,
+                inline_storage: false,
+                inline: [0; NATIVE_INLINE_LIST_ITEMS],
+            }));
+        }
+        let descriptor = self.int_lists.last_mut()?;
+        i64::try_from((&mut **descriptor as *mut NativeIntList) as usize).ok()
+    }
+
+    /// Stores a list the operation that made it holds the only reference to, so an update of a
+    /// local that holds it is made in place, as it is for a list the interpreter holds once.
+    pub(crate) fn store_native_list_owned(&mut self, list: &Value, item: &Type) -> Option<i64> {
+        self.store_native_list(list, item, true)
+    }
+
+    fn store_native_list(&mut self, list: &Value, item: &Type, owned: bool) -> Option<i64> {
         let items: Vec<Value> = match list {
             Value::List(items) => items.as_ref().clone(),
             Value::Float64List(items) => items.iter().copied().map(Value::Float64).collect(),
@@ -1176,7 +1354,7 @@ impl NativeListArena {
                     data: storage.as_mut_ptr().cast::<u64>(),
                     len: storage.len(),
                     storage_id,
-                    owned: false,
+                    owned,
                     inline_storage: false,
                     inline: [0; NATIVE_INLINE_LIST_ITEMS],
                 });
@@ -1202,7 +1380,7 @@ impl NativeListArena {
                     data: storage.as_mut_ptr(),
                     len: storage.len(),
                     storage_id,
-                    owned: false,
+                    owned,
                     inline_storage: false,
                     inline: [0; NATIVE_INLINE_LIST_ITEMS],
                 });
@@ -1593,7 +1771,7 @@ impl NativeListArena {
                         if result_tag != 4 {
                             return None;
                         }
-                        self.store_native_list_field(&value, &item)
+                        self.store_native_list_owned(&value, &item)
                     }
                     value => self.encode_bridge_value(value, result_tag),
                 };
