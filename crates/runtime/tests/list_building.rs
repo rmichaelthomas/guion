@@ -276,3 +276,14 @@ fn for_loops_over_built_and_passed_lists_are_machine_code() {
         &[100_000, 8_000, 3_000, 1_500, 700],
     );
 }
+
+#[test]
+fn lists_made_each_round_are_reclaimed_while_other_values_stay_live() {
+    // The loop makes a new list and a closure every round while a list, a function value and a
+    // closure made before it stay live; enough charge piles up for the safepoints to retire the
+    // dead ones, and everything live reads the same afterwards.
+    let source = "fn double(x: Int) -> Int:\n    return x * 2\n\nfn main() -> Unit:\n    var keep: List[Int] = []\n    var i = 0\n    while i < 600:\n        set keep = list_push(keep, i)\n        set i = i + 1\n    let floats = [1.5, 2.5, 3.5]\n    let words = [\"a\", \"bb\", \"ccc\"]\n    let f = double\n    let k = 7\n    let g = fn(x: Int) -> Int: x + k\n    var total = 0\n    var round = 0\n    while round < 800:\n        let ys = map_list(keep, fn(x: Int) -> Int: x + round)\n        let zs = filter_list(ys, fn(y: Int) -> Bool: y % 5 == 0)\n        set total = total + len(zs) + f(round) + g(round) + len(words[round % 3]) + keep[round % 600]\n        set round = round + 1\n    print(total)\n    print(list_sum(keep))\n    print(floats[1])\n    print(words[2])\n";
+    let (out, names) = same_compiled(source);
+    assert_compiled(&names, &["main"]);
+    assert!(out.ends_with("2.5\nccc\n"), "{out}");
+}

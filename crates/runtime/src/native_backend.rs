@@ -7982,7 +7982,17 @@ fn loop_safepoint_roots(
         let ty = locals.get(*slot)?.as_ref()?;
         match ty {
             Type::Int | Type::Float64 | Type::Bool | Type::Unit => {}
-            Type::List(item) if **item == Type::Text => roots.push(*slot),
+            // A text list is stored again from its items, which gives it the capacity of its
+            // length; one the function appends to keeps the capacity the appends gave it, which
+            // later appends are charged by, so it cannot be one of the roots.
+            Type::List(item)
+                if **item == Type::Text
+                    && !function.code.iter().any(
+                        |instruction| matches!(instruction.op, Op::ListPushLocal(pushed) if pushed == *slot),
+                    ) =>
+            {
+                roots.push(*slot)
+            }
             Type::List(item) if matches!(**item, Type::Int | Type::Float64 | Type::Bool) => {
                 roots.push(*slot)
             }
@@ -7994,7 +8004,6 @@ fn loop_safepoint_roots(
             _ => return None,
         }
     }
-    let _ = function;
     Some(roots)
 }
 

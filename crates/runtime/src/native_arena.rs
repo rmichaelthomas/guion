@@ -1328,9 +1328,15 @@ impl NativeListArena {
     }
 
     fn store_native_list(&mut self, list: &Value, item: &Type, owned: bool) -> Option<i64> {
-        let items: Vec<Value> = match list {
-            Value::List(items) => items.as_ref().clone(),
-            Value::Float64List(items) => items.iter().copied().map(Value::Float64).collect(),
+        let items: std::borrow::Cow<'_, [Value]> = match list {
+            Value::List(items) => std::borrow::Cow::Borrowed(items.as_slice()),
+            Value::Float64List(items) => std::borrow::Cow::Owned(
+                items
+                    .iter()
+                    .copied()
+                    .map(Value::Float64)
+                    .collect::<Vec<_>>(),
+            ),
             _ => return None,
         };
         if items.len() > self.max_collection_items {
@@ -1401,7 +1407,7 @@ impl NativeListArena {
             Type::Record(_) | Type::Result(_, _) => {
                 let mut encoded = Vec::new();
                 encoded.try_reserve_exact(items.len()).ok()?;
-                for value in items {
+                for value in items.into_owned() {
                     let fits = match item {
                         Type::Record(_) => matches!(value, Value::Record(_, _)),
                         _ => matches!(value, Value::ResultOk(_) | Value::ResultErr(_)),
