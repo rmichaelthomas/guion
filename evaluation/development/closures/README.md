@@ -56,13 +56,13 @@ Median seconds per lane, and the median of paired per-trial ratios with the 95% 
 
 | workload | closure (s) | loop (s) | CPython (s) | closure / loop | closure / CPython |
 |---|---|---|---|---|---|
-| map_fold | 0.174 | 0.237 | 0.259 | 0.73 (0.73-0.74) | 0.67 (0.67-0.68) |
-| filter | 0.162 | 0.217 | 0.201 | 0.75 (0.74-0.75) | 0.81 (0.80-0.81) |
-| any_all | 0.305 | 0.422 | 0.372 | 0.72 (0.72-0.72) | 0.82 (0.82-0.82) |
-| call_fn | 0.068 | 0.031 | 0.277 | 2.18 (2.09-2.22) | 0.24 (0.24-0.25) |
-| sort_by_key | 0.414 | 0.299 | 0.429 | 1.38 (1.37-1.39) | 0.97 (0.96-0.98) |
-| sort_by | 1.094 | 0.140 | 0.701 | 7.79 (7.45-7.99) | 1.54 (1.52-1.59) |
-| parallel_map | 0.071 | 0.400 | 2.585 | 0.18 (0.18-0.18) | 0.03 (0.03-0.03) |
+| map_fold | 0.168 | 0.233 | 0.252 | 0.72 (0.72-0.73) | 0.67 (0.67-0.67) |
+| filter | 0.159 | 0.214 | 0.199 | 0.75 (0.74-0.75) | 0.80 (0.79-0.80) |
+| any_all | 0.293 | 0.413 | 0.369 | 0.71 (0.71-0.71) | 0.79 (0.79-0.80) |
+| call_fn | 0.068 | 0.031 | 0.278 | 2.21 (2.17-2.25) | 0.25 (0.24-0.25) |
+| sort_by_key | 0.340 | 0.293 | 0.421 | 1.16 (1.15-1.17) | 0.80 (0.79-0.83) |
+| sort_by | 0.398 | 0.139 | 0.695 | 2.86 (2.80-2.90) | 0.57 (0.56-0.58) |
+| parallel_map | 0.070 | 0.399 | 2.564 | 0.18 (0.17-0.18) | 0.03 (0.03-0.03) |
 
 Readings:
 
@@ -74,12 +74,13 @@ Readings:
   CPython to 0.24): `main` and the literal are both machine code, and a call through the function
   value is an indirect call inside machine code (`20d8271`). What is left over the loop lane is the
   lookup of the target at run time and the pass through the arena.
-- `sort_by` with a key function is level with CPython's `sorted(key=...)` (0.97) and 1.38 times
-  the key-sort loop lane (below).
-- `sort_by` with a comparator is 1.5 times slower than CPython. Its loop lane is not a comparator
-  sort any more: it builds the key list `0 - x % 1000` and orders it with `list_argsort` and
-  `list_take`, so it compares a comparator sort with a key sort, and the 7.8 ratio is
-  that difference, not the cost of calling the comparator alone.
+- `sort_by` with a key function runs at 0.80 of CPython's `sorted(key=...)` and 1.16 times the
+  key-sort loop lane (below). It was 0.97 and 1.38 before the sorts called the key through machine
+  code with raw words (0.414 s before, 0.340 s now).
+- `sort_by` with a comparator runs at 0.57 of CPython's time (it was 1.54: 1.094 s, now 0.398 s).
+  Its loop lane is not a comparator sort: it builds the key list `0 - x % 1000` and orders it with
+  `list_argsort` and `list_take`, so it compares a comparator sort with a key sort, and the 2.86
+  ratio is that difference, not the cost of calling the comparator alone.
 - `parallel_map` is 0.03 of CPython's time; the worker body is compiled, and only the dispatch is
   on the VM.
 - The three list workloads did not move with the last two commits (`9489057`, `b63a39a`): their
