@@ -1516,7 +1516,7 @@ impl NativeListArena {
                 // The charge is taken straight from the budget, as the interpreter does, and
                 // counted so a replay in the interpreter can give it back.
                 let budget = Arc::clone(&runtime.budget);
-                let before = budget.allocation.remaining();
+                let tally = budget.begin_tally();
                 let mut charge = |bytes: usize| {
                     if budget.allocate(bytes) {
                         Ok(())
@@ -1532,10 +1532,8 @@ impl NativeListArena {
                     &mut charge,
                     &mut release,
                 );
-                let after = budget.allocation.remaining();
-                self.charged_bytes = self
-                    .charged_bytes
-                    .saturating_add(before.saturating_sub(after));
+                self.charged_bytes = self.charged_bytes.saturating_add(tally.charged());
+                drop(tally);
                 // Any error (an index outside the array, the limit) leaves machine code, and
                 // the interpreter runs the same instruction and raises it.
                 let value = outcome.ok()?;
@@ -1572,7 +1570,7 @@ impl NativeListArena {
                 }
                 // The charge is taken straight from the budget, as the interpreter does, and
                 // counted so a replay in the interpreter can give it back.
-                let before = runtime.budget.allocation.remaining();
+                let tally = runtime.budget.begin_tally();
                 let outcome = guion_vm_core::apply_list_function(
                     function,
                     operands,
@@ -1580,10 +1578,8 @@ impl NativeListArena {
                     runtime.budget.as_ref(),
                     guion_model::Span::default(),
                 );
-                let after = runtime.budget.allocation.remaining();
-                self.charged_bytes = self
-                    .charged_bytes
-                    .saturating_add(before.saturating_sub(after));
+                self.charged_bytes = self.charged_bytes.saturating_add(tally.charged());
+                drop(tally);
                 // Any error (an index outside the list, a limit) leaves machine code, and the
                 // interpreter runs the same instruction and raises it.
                 let value = outcome.ok()?;
@@ -2633,7 +2629,7 @@ impl NativeListArena {
                 // These bridged host operations do not access guest locals. Avoid
                 // allocating a frame-sized local vector for each native callback.
                 let mut locals = Vec::new();
-                let allocations_before = runtime.budget.allocation.remaining();
+                let tally = runtime.budget.begin_tally();
                 // This native invocation is synchronous. NativeCode is held through a
                 // cloned Arc, so the callback is the only Instance access while JIT
                 // code is running.
@@ -2650,10 +2646,8 @@ impl NativeListArena {
                         },
                     )
                 };
-                let allocations_after = runtime.budget.allocation.remaining();
-                self.charged_bytes = self
-                    .charged_bytes
-                    .saturating_add(allocations_before.saturating_sub(allocations_after));
+                self.charged_bytes = self.charged_bytes.saturating_add(tally.charged());
+                drop(tally);
                 if let Err(error) = result {
                     self.host_error = Some(error);
                     return None;
@@ -2752,17 +2746,15 @@ impl NativeListArena {
                 }
                 match parsed {
                     Ok(value) => {
-                        let allocations_before = runtime.budget.allocation.remaining();
+                        let tally = runtime.budget.begin_tally();
                         let parsed = finish_shared_json(
                             value,
                             &runtime.limits,
                             runtime.budget.as_ref(),
                             span,
                         );
-                        let allocations_after = runtime.budget.allocation.remaining();
-                        self.charged_bytes = self
-                            .charged_bytes
-                            .saturating_add(allocations_before.saturating_sub(allocations_after));
+                        self.charged_bytes = self.charged_bytes.saturating_add(tally.charged());
+                        drop(tally);
                         match parsed {
                             Ok(Value::Json(value)) => {
                                 (native_backend::NATIVE_TAGGED_RESULT_OK, Value::Json(value))
