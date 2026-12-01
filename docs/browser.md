@@ -106,6 +106,7 @@ The pure cryptography of `std:crypto` and `std:encoding` runs in the browser VM,
 | Encoding | `dagcbor_encode`, `hex_encode`/`hex_decode`, `base64_*`, `bytes_xor_key` |
 | Bit operations | `int_and`, `int_or`, `int_xor`, `int_shift_left`, `int_shift_right` (64-bit; `R_INTEGER_RANGE` and `R_SHIFT_RANGE` as natively) |
 | Text case | `text_lower`, `text_upper` (Unicode default case mapping) |
+| List toolkit | `list_slice`, `list_concat` (and `+` on lists), `list_reverse`, `list_contains`, `list_index_of`, `list_count`, `list_range`, `list_range_step`, `list_sum`, `list_min`, `list_max`, `list_argsort`, `list_take` (artifact format 92; the same results and errors as natively) |
 | Integer radix | `int_to_text_radix`, `text_parse_int_radix` (radix 2 to 36, any size of `Int`) |
 | HMAC | `crypto_hmac_sha256`, `crypto_verify_hmac_sha256` |
 | Numbers and errors | `text_parse_int`, `text_parse_float`, the `file_error_*` and `http_error_*` accessors, `task_code`, `task_index`, `task_message` (a `TaskError` comes from `try_map_list`) |
