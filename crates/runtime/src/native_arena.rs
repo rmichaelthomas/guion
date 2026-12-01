@@ -115,6 +115,9 @@ pub(crate) struct NativeListArena {
     /// higher-order operation): the error already holds the trace up to that instruction, and the
     /// frames of the machine-code functions above it are added when it leaves the call.
     pub(crate) host_error_adds_native_trace: bool,
+    /// Set by a helper that declined for a reason that will hold on every later call (see
+    /// `native_higher_order`), so the instance can keep the function out of machine code.
+    pub(crate) decline_persists: bool,
     pub(crate) budget: *const Budget,
     pub(crate) profile: Option<Arc<RuntimeProfileCounters>>,
     pub(crate) max_collection_items: usize,
@@ -250,6 +253,7 @@ impl NativeListArena {
             runtime_context: None,
             host_error: None,
             host_error_adds_native_trace: false,
+            decline_persists: false,
             budget,
             profile,
             max_collection_items,
@@ -299,6 +303,7 @@ impl NativeListArena {
             runtime_context,
             host_error,
             host_error_adds_native_trace,
+            decline_persists,
             budget: budget_field,
             profile: profile_field,
             max_collection_items: max_items_field,
@@ -342,6 +347,7 @@ impl NativeListArena {
         *runtime_context = None;
         *host_error = None;
         *host_error_adds_native_trace = false;
+        *decline_persists = false;
         *budget_field = std::ptr::null();
         *profile_field = None;
         *max_items_field = 0;
@@ -388,6 +394,7 @@ impl NativeListArena {
             && self.pending_stderr.is_empty()
             && self.pending_print_bytes.is_empty()
             && self.host_error.is_none()
+            && !self.decline_persists
             && self.native_vm_continuations.is_empty()
             && self.committed_output_bytes == 0
             && self.flushed_stdout == 0

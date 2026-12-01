@@ -1603,3 +1603,108 @@ fn a_plain_function_value_crosses_between_the_interpreter_and_machine_code_uncha
     assert_eq!(out, "49\n107\n49\n49\n25\n41\n[1, 4, 9]\n3\n");
     assert_eq!(native_deopts(&source), 0);
 }
+
+// ---- The helper's declines, overflow and charges ----
+
+#[test]
+fn a_decline_that_will_recur_is_remembered_and_the_function_runs_in_the_interpreter() {
+    // The target prints, so the helper declines on every call. After the first the function is
+    // started in the interpreter, so the machine code is not entered and left 300 times.
+    let source = "fn noisy(x: Int) -> Int:\n    if x == 99:\n        print(x)\n    return x * 2\n\nfn work(xs: List[Int]) -> Int:\n    let ys = map_list(xs, noisy)\n    return len(ys)\n\nfn main() -> Unit:\n    var total = 0\n    var i = 0\n    while i < 300:\n        set total = total + work([1, 2, 99])\n        set i = i + 1\n    print(total)\n";
+    let result = both(source);
+    assert_eq!(result.native, result.vm);
+    assert_eq!(result.native.unwrap().lines().count(), 301);
+    assert!(
+        native_deopts(source) <= 3,
+        "deopts: {}",
+        native_deopts(source)
+    );
+    // A step limit and an allocation limit stop at the same place as in the interpreter.
+    for limit in (300..4_000).step_by(211) {
+        let result = both_with(
+            source,
+            HostPolicy {
+                instruction_limit: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "step limit {limit}");
+    }
+    for limit in [200_000, 20_000, 8_000, 3_000, 1_200] {
+        let result = both_with(
+            source,
+            HostPolicy {
+                allocation_limit_bytes: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "allocation limit {limit}");
+    }
+}
+
+#[test]
+fn a_factorial_fold_past_64_bits_resumes_the_interpreter_with_the_result() {
+    let source = format!(
+        "{NATIVE_HO_PREAMBLE}fn fact(xs: List[Int]) -> Int:\n    let r = fold_list(xs, 1, fn(a: Int, b: Int) -> Int: a * b)\n    return r + len(xs)\n\nfn grow(xs: List[Int]) -> Int:\n    let ys = map_list(xs, fn(x: Int) -> Int: x * x * x * x)\n    return fold_list(ys, 0, add)\n\nfn main() -> Unit:\n    var i = 0\n    var last = 0\n    while i < 40:\n        set last = fact([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 + i, 22, 23])\n        set i = i + 1\n    print(last)\n    print(fact([3, 4]))\n    print(grow([100000, 3, 4000000000]))\n    print(grow([2, 3]))\n"
+    );
+    let result = both(&source);
+    assert_eq!(result.native, result.vm);
+    let out = result.native.expect("runs");
+    assert!(
+        out.contains("256000000000000000100000000000000000081"),
+        "{out}"
+    );
+    let (_, names) = same_compiled(&source);
+    assert_compiled(&names, &["fact", "grow"]);
+    // Steps and allocation, charged where the interpreter charges them.
+    for limit in (200..12_000).step_by(131) {
+        let result = both_with(
+            &source,
+            HostPolicy {
+                instruction_limit: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "step limit {limit}");
+    }
+    for limit in [
+        400_000, 60_000, 20_000, 9_000, 6_000, 4_000, 2_500, 1_500, 900,
+    ] {
+        let result = both_with(
+            &source,
+            HostPolicy {
+                allocation_limit_bytes: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "allocation limit {limit}");
+    }
+}
+
+#[test]
+fn a_native_fold_past_64_bits_beside_a_task_that_allocates_matches_the_vm() {
+    // The task charges the shared allocation pool while the parent folds. What the fold's
+    // elements charged is counted from the parent's own charges, not from the pool.
+    let source = format!(
+        "{NATIVE_HO_PREAMBLE}fn churn(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    return len(xs)\n\nfn fact(xs: List[Int], k: Int) -> Int:\n    let r = fold_list(xs, 1, fn(a: Int, b: Int) -> Int: a * b + k)\n    return r - r + len(xs)\n\nfn main() -> Unit:\n    var total = 0\n    together:\n        let t = start(churn, 4000)\n        var i = 0\n        while i < 300:\n            set total = total + fact([2, 3037000500, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], i)\n            set i = i + 1\n        let r = wait(t)\n        if is_ok(r):\n            set total = total + unwrap(r)\n    print(total)\n"
+    );
+    let generous = HostPolicy {
+        allocation_limit_bytes: 400_000_000,
+        ..policy()
+    };
+    for _ in 0..5 {
+        let result = both_with(&source, generous.clone());
+        assert_eq!(result.native, result.vm);
+        assert_eq!(result.native.expect("runs"), "13000\n");
+    }
+    let (_, names) = same_compiled(&source);
+    assert_compiled(&names, &["fact"]);
+    // A limit nothing fits under stops both runs with the same error.
+    let tiny = HostPolicy {
+        allocation_limit_bytes: 300,
+        ..policy()
+    };
+    let result = both_with(&source, tiny);
+    assert_eq!(result.native, result.vm);
+    assert!(matches!(&result.vm, Err((code, _, _)) if code == "R_ALLOCATION_LIMIT"));
+}

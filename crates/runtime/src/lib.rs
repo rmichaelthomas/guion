@@ -807,6 +807,7 @@ impl Runtime {
             native_deoptimization_sites: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
             native_compilations: Arc::new(AtomicUsize::new(0)),
             native_entry_copy_dominated: Vec::new(),
+            native_declined: Vec::new(),
             readers: stdlib_data::FileReaderRegistry::new(usize::MAX, policy.max_file_bytes),
             sockets: net_ops::SocketTable::default(),
             databases: stdlib_services::DatabaseRegistry::with_roots(
@@ -1119,6 +1120,10 @@ pub struct Instance {
     native_compilations: Arc<AtomicUsize>,
     /// Per function, how many native entries copied far more list items than they used.
     native_entry_copy_dominated: Vec<u8>,
+    /// Functions kept out of machine code in this instance because a higher-order operation in
+    /// them (or in what they call) will decline on every call; running them in the interpreter
+    /// gives the same results without paying for the entry and the exit each time.
+    native_declined: Vec<bool>,
     policy: HostPolicy,
     readers: stdlib_data::FileReaderRegistry,
     databases: stdlib_services::DatabaseRegistry,
@@ -4815,6 +4820,7 @@ impl Instance {
             .sum::<usize>();
         let large_entry = entry_list_items >= LIST_ITEMS_TRACKED_AT_ENTRY;
         if !allow_native
+            || self.native_declined.get(index).copied().unwrap_or(false)
             || (large_entry
                 && self
                     .native_entry_copy_dominated
@@ -6027,6 +6033,17 @@ impl Instance {
                     }
                     return Err(error);
                 }
+                if std::mem::take(&mut native_arena.decline_persists) {
+                    // A helper declined for a reason that holds on every call. Later calls into
+                    // this function and the one holding the instruction start in the VM.
+                    let wanted = artifact.functions.len();
+                    self.native_declined.resize(wanted, false);
+                    for declined in [index, outcome.fault_function] {
+                        if let Some(slot) = self.native_declined.get_mut(declined) {
+                            *slot = true;
+                        }
+                    }
+                }
                 self.native_deoptimizations.fetch_add(1, Ordering::Relaxed);
                 *self
                     .native_deoptimization_sites
@@ -6561,6 +6578,7 @@ impl Instance {
                         native_deoptimizations: native_deoptimizations.clone(),
                         native_deoptimization_sites: native_deoptimization_sites.clone(),
                         native_entry_copy_dominated: Vec::new(),
+                        native_declined: Vec::new(),
                         native_compilations: native_compilations.clone(),
                         policy: item_policy,
                         http: http.clone(),
@@ -7391,13 +7409,18 @@ native_list_set_entry!(native_list_set_bool_local, NATIVE_LIST_BOOL_KIND, false)
 /// accumulator, what a map produces); both are scalar bridge tags.
 ///
 /// Returns 0 with the result word and the steps the elements used in `out`. Returns 1 when
-/// nothing ran, or when what ran has been given back, and the interpreter then runs the whole
-/// instruction. Returns 2 when the operation failed: the error is in the arena (see
-/// `host_error_adds_native_trace`).
+/// nothing ran, and the interpreter then runs the whole instruction. Returns 2 when the
+/// operation failed: the error is in the arena (see `host_error_adds_native_trace`). Returns 3
+/// when the elements ran and the result is not a machine word (an Int past 64 bits): `out`
+/// holds a handle to the result in the arena and the steps the elements used, and the
+/// interpreter carries on after the instruction with that result, so nothing is run twice and
+/// nothing is handed back.
 ///
 /// The elements run only when the target and everything it calls is effect free (see
-/// `native_backend::effect_free_functions`), so giving up after some of them have run leaves
-/// nothing to replay but the steps and allocation they were charged, and those are handed back.
+/// `native_backend::effect_free_functions`). A decline for a reason that holds on every later
+/// call (effects in the target, a list that is not an int or float list, a worker budget) also
+/// sets `decline_persists` on the arena, and the instance then starts the function in the
+/// interpreter.
 unsafe extern "C" fn native_higher_order(
     arena: *mut NativeListArena,
     kind: i64,
@@ -7417,12 +7440,68 @@ unsafe extern "C" fn native_higher_order(
     // for two words.
     let arena = unsafe { &mut *arena };
     let out = unsafe { std::slice::from_raw_parts_mut(out, 2) };
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let progress = std::cell::Cell::new(HigherOrderProgress::default());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         native_higher_order_run(
-            arena, kind, list, initial, function, depth, types, site, released, out,
+            arena, kind, list, initial, function, depth, types, site, released, out, &progress,
         )
-    }))
-    .unwrap_or(1)
+    }));
+    match result {
+        Ok(status) => status,
+        Err(_) => {
+            let progress = progress.get();
+            if !progress.committed {
+                // Nothing was taken from the budget yet: the interpreter runs the instruction.
+                return 1;
+            }
+            // The fuel the function reserved has already gone back to the budget, and the
+            // elements may have used some of it. Declining now would hand the same fuel back a
+            // second time and run the elements again, so a panic after that point is raised as
+            // an error, and the steps the elements used so far are counted for the function.
+            let span = native_higher_order_span(arena, site).unwrap_or_default();
+            arena.host_error = Some(RuntimeError::new(
+                "R_NATIVE_BRIDGE",
+                "native value bridge failed while executing a verified operation",
+                span,
+            ));
+            arena.host_error_adds_native_trace = true;
+            let left = arena
+                .runtime_context
+                .as_ref()
+                .map_or(progress.steps_before, |context| {
+                    context.budget.remaining.load(Ordering::Relaxed)
+                });
+            out[1] = i64::try_from(progress.steps_before.saturating_sub(left)).unwrap_or(i64::MAX);
+            2
+        }
+    }
+}
+
+/// What `native_higher_order_run` has done to the budget, kept outside it so a panic can be
+/// told from before and after the point of no return.
+#[derive(Clone, Copy, Default)]
+struct HigherOrderProgress {
+    /// The fuel the function reserved has been handed back to the budget.
+    committed: bool,
+    /// The budget's instruction count when the elements started.
+    steps_before: u64,
+}
+
+/// The span of the instruction `site` names (function index in the high half, instruction index
+/// in the low half).
+fn native_higher_order_span(arena: &NativeListArena, site: i64) -> Option<Span> {
+    let context = arena.runtime_context.as_ref()?;
+    let function = usize::try_from(site >> 32).ok()?;
+    let instruction = usize::try_from(site & 0xFFFF_FFFF).ok()?;
+    Some(
+        context
+            .artifact
+            .functions
+            .get(function)?
+            .code
+            .get(instruction)?
+            .span,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7437,9 +7516,11 @@ fn native_higher_order_run(
     site: i64,
     released: i64,
     out: &mut [i64],
+    progress: &std::cell::Cell<HigherOrderProgress>,
 ) -> i64 {
     const DECLINED: i64 = 1;
     const RAISED: i64 = 2;
+    const OVERFLOWED: i64 = 3;
     let (Some(kind), Ok(depth)) = (
         native_backend::native_higher_order_kind(kind),
         usize::try_from(depth),
@@ -7464,8 +7545,12 @@ fn native_higher_order_run(
     let artifact = Arc::clone(&context.artifact);
     let instance_pointer = context.instance;
     // A worker shares its budget with its siblings, so what the elements used cannot be told
-    // from what they used; its operations run in the interpreter.
-    if instance_pointer.is_null() || budget.local_cancellation.is_some() {
+    // from what they used; its operations run in the interpreter, and so will the next ones.
+    if instance_pointer.is_null() {
+        return DECLINED;
+    }
+    if budget.local_cancellation.is_some() {
+        arena.decline_persists = true;
         return DECLINED;
     }
     let function_index = usize::try_from(site >> 32).ok();
@@ -7521,11 +7606,15 @@ fn native_higher_order_run(
         .as_ref()
         .is_some_and(|code| code.effect_free(target))
     {
+        // What a target does does not change from call to call.
+        arena.decline_persists = true;
         return DECLINED;
     }
     let items = match item_type {
         Type::Float64 => {
             let Some(descriptor) = arena.float_list(list) else {
+                // The list reaches this instruction as the same kind of handle every time.
+                arena.decline_persists = true;
                 return DECLINED;
             };
             // SAFETY: a descriptor's data holds `len` words while the arena lives.
@@ -7545,6 +7634,7 @@ fn native_higher_order_run(
         }
         _ => {
             let Some(descriptor) = arena.int_list(list) else {
+                arena.decline_persists = true;
                 return DECLINED;
             };
             // SAFETY: a descriptor's data holds `len` words while the arena lives.
@@ -7576,8 +7666,16 @@ fn native_higher_order_run(
     // they draw from.
     let released = u64::try_from(released).unwrap_or(0);
     budget.refund(released);
-    let allocation_before = budget.allocation.remaining();
     let steps_before = budget.remaining.load(Ordering::Relaxed);
+    // From here a panic cannot be a decline: the fuel is no longer the function's to give back.
+    progress.set(HigherOrderProgress {
+        committed: true,
+        steps_before,
+    });
+    // Counts what this thread charges while the elements run. The difference of the pool before
+    // and after would include what other threads charge to a pool shared inside `together:`,
+    // and what a refill from live memory adds back.
+    let tally = budget.begin_tally();
     let outcome = instance.run_higher_order(
         HigherOrderRun {
             kind,
@@ -7591,7 +7689,6 @@ fn native_higher_order_run(
         &budget,
     );
     let steps = steps_before.saturating_sub(budget.remaining.load(Ordering::Relaxed));
-    let allocated = allocation_before.saturating_sub(budget.allocation.remaining());
     let value = match outcome {
         Ok(value) => value,
         Err(error) => {
@@ -7614,17 +7711,30 @@ fn native_higher_order_run(
         ),
         _ => None,
     };
-    let Some(word) = word else {
-        // A result machine code cannot hold (an Int past 64 bits): give back what the elements
-        // were charged and let the interpreter run the operation.
-        budget.refund(steps);
-        budget.refund_allocation(allocated);
-        budget.reserve(released);
-        return DECLINED;
-    };
+    let allocated = tally.charged();
+    // What the elements charged is counted for the function, so an abandoned run gives it back.
     arena.charged_bytes = arena.charged_bytes.saturating_add(allocated);
-    out[0] = word;
     out[1] = i64::try_from(steps).unwrap_or(i64::MAX);
+    let Some(word) = word else {
+        // A result machine code cannot hold (an Int past 64 bits): the elements have run and
+        // been charged exactly as in the interpreter, so it carries on after the instruction
+        // with the result held in the arena. Steps and charges stay as they are.
+        return match arena.store_value(value) {
+            Some(handle) => {
+                out[0] = handle;
+                OVERFLOWED
+            }
+            None => {
+                // The handle table is full: hand everything back, as a run that never was.
+                budget.refund(steps);
+                budget.refund_allocation(allocated);
+                arena.charged_bytes = arena.charged_bytes.saturating_sub(allocated);
+                budget.reserve(released);
+                DECLINED
+            }
+        };
+    };
+    out[0] = word;
     0
 }
 

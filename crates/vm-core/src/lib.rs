@@ -5350,6 +5350,40 @@ pub struct AllocationPool {
     limit: usize,
     /// Parallel operations currently sharing this pool with worker threads.
     sharers: AtomicUsize,
+    /// Charge tallies in progress (see `Budget::begin_tally`).
+    tallies: AtomicUsize,
+}
+
+thread_local! {
+    /// The net bytes this thread has charged to any pool while a tally was running.
+    static CHARGE_TALLY: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn tally_add(bytes: i64) {
+    CHARGE_TALLY.with(|tally| tally.set(tally.get().wrapping_add(bytes)));
+}
+
+/// Counts what the current thread charges to a budget between its creation and `charged`.
+/// Unlike a before/after reading of the pool, it leaves out what other threads charge to the
+/// same pool meanwhile and what a refill from live memory adds back.
+pub struct ChargeTally<'a> {
+    pool: &'a AllocationPool,
+    start: i64,
+}
+
+impl ChargeTally<'_> {
+    /// The net bytes this thread has charged since the tally began.
+    pub fn charged(&self) -> usize {
+        let now = CHARGE_TALLY.with(|tally| tally.get());
+        usize::try_from(now.wrapping_sub(self.start)).unwrap_or(0)
+    }
+}
+
+impl Drop for ChargeTally<'_> {
+    fn drop(&mut self) {
+        self.pool.tallies.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 static LIVE_MEMORY_PROBE: std::sync::OnceLock<fn() -> usize> = std::sync::OnceLock::new();
@@ -5374,6 +5408,7 @@ impl AllocationPool {
             remaining: AtomicUsize::new(limit),
             limit,
             sharers: AtomicUsize::new(0),
+            tallies: AtomicUsize::new(0),
         }
     }
 
@@ -5644,6 +5679,9 @@ impl Budget {
         }
         let allocated = self.allocation.take(bytes, self.allocation_floor);
         if allocated {
+            if self.allocation.tallies.load(Ordering::Relaxed) != 0 {
+                tally_add(bytes as i64);
+            }
             if let Some(profile) = &self.runtime_profile {
                 profile.record_allocation_charge(bytes);
             }
@@ -5651,9 +5689,21 @@ impl Budget {
         allocated
     }
 
+    /// Starts counting the bytes this thread charges to the allocation pool.
+    pub fn begin_tally(&self) -> ChargeTally<'_> {
+        self.allocation.tallies.fetch_add(1, Ordering::Relaxed);
+        ChargeTally {
+            pool: &self.allocation,
+            start: CHARGE_TALLY.with(|tally| tally.get()),
+        }
+    }
+
     #[inline]
     pub fn refund_allocation(&self, bytes: usize) {
         self.allocation.give_back(bytes);
+        if self.allocation.tallies.load(Ordering::Relaxed) != 0 {
+            tally_add(-(bytes as i64));
+        }
         if let Some(profile) = &self.runtime_profile {
             profile.record_allocation_refund(bytes);
         }
@@ -8505,6 +8555,40 @@ mod tests {
         assert_eq!(taken, 60);
         assert_eq!(pool.remaining(), 0);
         assert!(!pool.take(1, 0));
+    }
+
+    #[test]
+    fn a_charge_tally_counts_this_threads_charges_not_the_pools_difference() {
+        let budget = Arc::new(Budget::new(10, 10_000, CancellationToken::new(), None));
+        budget.allocation.begin_sharing();
+        let tally = budget.begin_tally();
+        assert!(budget.allocate(100));
+        assert!(budget.allocate(50));
+        budget.refund_allocation(30);
+        // Another thread charging the same pool while the tally runs is not counted.
+        let other = {
+            let budget = Arc::clone(&budget);
+            std::thread::spawn(move || {
+                for _ in 0..200 {
+                    assert!(budget.allocate(7));
+                }
+            })
+        };
+        other.join().unwrap();
+        assert_eq!(tally.charged(), 120);
+        assert_eq!(budget.allocation.remaining(), 10_000 - 120 - 1_400);
+        // A tally started inside another counts its own span.
+        let inner = budget.begin_tally();
+        assert!(budget.allocate(9));
+        assert_eq!(inner.charged(), 9);
+        drop(inner);
+        assert_eq!(tally.charged(), 129);
+        drop(tally);
+        budget.allocation.end_sharing();
+        // With no tally running nothing is counted, and a new one starts from zero.
+        assert!(budget.allocate(5));
+        let fresh = budget.begin_tally();
+        assert_eq!(fresh.charged(), 0);
     }
 
     #[test]

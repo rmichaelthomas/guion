@@ -3330,8 +3330,17 @@ impl NativeBackend {
                         let one = builder.ins().iconst(types::I64, 1);
                         let declined = builder.ins().icmp(IntCC::Equal, status, one);
                         let decline = builder.create_block();
+                        let not_declined = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(declined, decline, &[], not_declined, &[]);
+                        builder.switch_to_block(not_declined);
+                        let two = builder.ins().iconst(types::I64, 2);
+                        let failed = builder.ins().icmp(IntCC::Equal, status, two);
                         let raised = builder.create_block();
-                        builder.ins().brif(declined, decline, &[], raised, &[]);
+                        let overflowed = builder.create_block();
+                        builder.ins().brif(failed, raised, &[], overflowed, &[]);
+                        builder.seal_block(not_declined);
                         // Nothing ran: the VM makes the whole operation, with every error it
                         // would give.
                         builder.switch_to_block(decline);
@@ -3367,6 +3376,61 @@ impl NativeBackend {
                         let exit_args = step_exit_args(&mut builder, steps_var, ip, 0);
                         builder.ins().jump(fallback, &exit_args);
                         builder.seal_block(raised);
+                        // The elements ran and the result is not a machine word. It is in the
+                        // arena, and the interpreter carries on after this instruction with it
+                        // on the stack. The steps the elements used count for this function and
+                        // nothing is given back.
+                        builder.switch_to_block(overflowed);
+                        let nested_steps =
+                            builder
+                                .ins()
+                                .load(types::I64, MemFlagsData::new(), out_address, 8);
+                        let spent = builder.ins().iadd(completed_steps, nested_steps);
+                        builder.def_var(steps_var, spent);
+                        let no_fuel = builder.ins().iconst(types::I64, 0);
+                        builder.def_var(fuel_var, no_fuel);
+                        let result_handle =
+                            builder
+                                .ins()
+                                .load(types::I64, MemFlagsData::new(), out_address, 0);
+                        let resume_ip = ip + 1;
+                        let resume_locals =
+                            continuation_local_tags(function, &type_states, resume_ip, records);
+                        let mut resume_stack = stack.clone();
+                        let mut resume_tags =
+                            continuation_stack_tags(&type_states, ip, resume_stack.len(), records);
+                        resume_stack.push(result_handle);
+                        resume_tags.push(NATIVE_BRIDGE_TAG_HANDLE);
+                        let captured = emit_native_continuation_capture(
+                            &mut builder,
+                            continuation_codegen.pointer_type,
+                            continuation_codegen.capture,
+                            continuation_codegen.arena,
+                            continuation_codegen.function_index,
+                            resume_ip,
+                            continuation_codegen.depth,
+                            continuation_codegen.local_vars,
+                            continuation_codegen.live_locals_at_ip,
+                            continuation_codegen.capture_int2,
+                            continuation_codegen.capture_fixed,
+                            &resume_locals,
+                            &resume_stack,
+                            &resume_tags,
+                            -1,
+                        );
+                        let zero_status = builder.ins().iconst(types::I32, 0);
+                        let captured = builder.ins().icmp(IntCC::NotEqual, captured, zero_status);
+                        let fault_ip = builder.ins().iconst(types::I64, ip as i64);
+                        let none_completed = builder.ins().iconst(types::I64, 0);
+                        let fallback_args = step_exit_args(&mut builder, steps_var, ip, 0);
+                        builder.ins().brif(
+                            captured,
+                            continuation_codegen.continuation_exit,
+                            &[BlockArg::Value(fault_ip), BlockArg::Value(none_completed)],
+                            continuation_codegen.fallback,
+                            &fallback_args,
+                        );
+                        builder.seal_block(overflowed);
                         builder.seal_block(not_done);
                         builder.switch_to_block(done);
                         builder.seal_block(done);
