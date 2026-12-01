@@ -23,6 +23,14 @@ fn is_mac(target: &str) -> bool {
     target == MAC_TARGET || target == MAC_X86_64_TARGET
 }
 const LLVM_EXCEPTION_LICENSE: &str = "distribution/licenses/Apache-2.0_WITH_LLVM-exception.txt";
+/// Crates that ship no license file of their own, with the upstream text bundled for them; the same
+/// table is in `distribution/collect-rust-licenses.py`, and the sources are in
+/// `distribution/licenses/UPSTREAM-NOTICES.md`.
+const PACKAGE_LICENSE_TEXTS: &[(&str, &str, &str)] = &[(
+    "alloc-stdlib",
+    "0.3.0",
+    "distribution/licenses/alloc-stdlib-LICENSE.txt",
+)];
 const RELEASE_DOCS: &[&str] = &[
     "getting-started.md",
     "architecture.md",
@@ -246,8 +254,15 @@ fn collect_licenses(root: &Path, target: &str, stage: &Path) -> Result<usize, St
         }
         candidates.sort();
         candidates.dedup();
+        let bundled = PACKAGE_LICENSE_TEXTS
+            .iter()
+            .find(|(crate_name, crate_version, _)| *crate_name == name && *crate_version == version)
+            .map(|(_, _, path)| root.join(path))
+            .filter(|path| path.is_file());
         if candidates.is_empty() {
-            if license == "Apache-2.0 WITH LLVM-exception"
+            if let Some(bundled) = bundled {
+                candidates.push(bundled);
+            } else if license == "Apache-2.0 WITH LLVM-exception"
                 && root.join(LLVM_EXCEPTION_LICENSE).is_file()
             {
                 candidates.push(root.join(LLVM_EXCEPTION_LICENSE));
