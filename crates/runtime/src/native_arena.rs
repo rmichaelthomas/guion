@@ -267,6 +267,141 @@ impl NativeListArena {
         }
     }
 
+    /// Returns the arena to the state `new` builds, keeping the allocations it already owns.
+    /// Every field is named, so a field added to the struct must be handled here too. Nothing a
+    /// previous call stored (values, handles, pending output, errors, charges) survives.
+    pub(crate) fn reset(&mut self) {
+        let Self {
+            float_lists,
+            array_views,
+            float_storage,
+            int_lists,
+            inline_int_lists,
+            int_storage,
+            handle_lists,
+            handle_storage,
+            native_records,
+            native_record_types,
+            native_record_fields,
+            native_record_indices,
+            values,
+            constant_values,
+            inline_tagged_base: _,
+            inline_tagged_value_len,
+            tagged_values,
+            tagged_chunk_starts,
+            native_vm_continuations,
+            runtime_context,
+            host_error,
+            budget: budget_field,
+            profile: profile_field,
+            max_collection_items: max_items_field,
+            charged_bytes,
+            output_limit_bytes: output_limit_field,
+            initial_output_bytes: initial_output_field,
+            committed_output_bytes,
+            pending_output,
+            pending_print_bytes,
+            pending_stderr,
+            pending_stderr_bytes,
+            flushed_stdout,
+            flushed_stderr,
+            flushed_stdout_text,
+            flushed_stderr_text,
+            last_flush,
+            flush_ticks_left,
+            reclaim_floor,
+            reclamations,
+        } = self;
+        float_lists.clear();
+        array_views.clear();
+        float_storage.clear();
+        int_lists.clear();
+        inline_int_lists.clear();
+        int_storage.clear();
+        handle_lists.clear();
+        handle_storage.clear();
+        native_records.clear();
+        native_record_types.clear();
+        native_record_fields.clear();
+        native_record_indices.clear();
+        values.clear();
+        if !constant_values.is_empty() {
+            *constant_values = Arc::new(Vec::new());
+        }
+        *inline_tagged_value_len = 0;
+        tagged_values.clear();
+        tagged_chunk_starts.clear();
+        native_vm_continuations.clear();
+        *runtime_context = None;
+        *host_error = None;
+        *budget_field = std::ptr::null();
+        *profile_field = None;
+        *max_items_field = 0;
+        *charged_bytes = 0;
+        *output_limit_field = 0;
+        *initial_output_field = 0;
+        *committed_output_bytes = 0;
+        pending_output.clear();
+        pending_print_bytes.clear();
+        pending_stderr.clear();
+        *pending_stderr_bytes = 0;
+        *flushed_stdout = 0;
+        *flushed_stderr = 0;
+        flushed_stdout_text.clear();
+        flushed_stderr_text.clear();
+        *last_flush = None;
+        *flush_ticks_left = FLUSH_TICK_BACKEDGES;
+        *reclaim_floor = NATIVE_ARENA_RECLAIM_MIN_ENTRIES;
+        *reclamations = 0;
+    }
+
+    /// Sets the per-call limits of an arena that was just reset (or is pristine).
+    pub(crate) fn bind(
+        &mut self,
+        budget: *const Budget,
+        max_collection_items: usize,
+        output_limit_bytes: usize,
+        initial_output_bytes: usize,
+        profile: Option<Arc<RuntimeProfileCounters>>,
+    ) {
+        self.budget = budget;
+        self.max_collection_items = max_collection_items;
+        self.output_limit_bytes = output_limit_bytes;
+        self.initial_output_bytes = initial_output_bytes;
+        self.profile = profile;
+    }
+
+    /// True when a call left nothing in the arena: no handles, charges, output or errors. A
+    /// pristine arena needs no reset before the next call.
+    pub(crate) fn is_pristine(&self) -> bool {
+        self.retained_entries() == 0
+            && self.charged_bytes == 0
+            && self.pending_output.is_empty()
+            && self.pending_stderr.is_empty()
+            && self.pending_print_bytes.is_empty()
+            && self.host_error.is_none()
+            && self.native_vm_continuations.is_empty()
+            && self.committed_output_bytes == 0
+            && self.flushed_stdout == 0
+            && self.flushed_stderr == 0
+            && self.last_flush.is_none()
+            && self.flush_ticks_left == FLUSH_TICK_BACKEDGES
+            && self.reclamations == 0
+            && self.reclaim_floor == NATIVE_ARENA_RECLAIM_MIN_ENTRIES
+    }
+
+    /// True when the arena has grown enough that keeping it for reuse would hold memory.
+    pub(crate) fn is_oversized(&self) -> bool {
+        self.retained_entries() > 1024
+            || self.pending_output.capacity() > 64 * 1024
+            || self.flushed_stdout_text.capacity() > 64 * 1024
+            || self.flushed_stderr_text.capacity() > 64 * 1024
+            || self.float_storage.capacity() > 1024
+            || self.int_storage.capacity() > 1024
+            || self.handle_storage.capacity() > 1024
+    }
+
     pub(crate) fn charge(&mut self, bytes: usize) -> bool {
         if self.budget.is_null() || !unsafe { (*self.budget).allocate(bytes) } {
             return false;
@@ -2881,7 +3016,12 @@ impl NativeListArena {
             return true;
         }
         match instance.commit_native_output(self) {
-            Ok(()) => true,
+            Ok(()) => {
+                // The clock is read here, where `due` consults it, and not on the final commit
+                // of a call (nothing runs after that one).
+                self.last_flush = Some(std::time::Instant::now());
+                true
+            }
             Err(error) => {
                 self.host_error = Some(error);
                 false

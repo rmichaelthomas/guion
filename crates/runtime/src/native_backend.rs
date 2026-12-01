@@ -1450,7 +1450,12 @@ impl NativeCode {
             .unwrap_or(false)
     }
 
-    pub(crate) fn invoke(
+    /// Calls the compiled function through `scratch`'s reused trace and output buffers and
+    /// refunds the fuel it did not use. The trace buffer is filled with -1 once, when it is
+    /// sized: native code writes a frame before it descends into it and puts the depth back when a
+    /// call succeeds, so a frame the decoder reads was written by this call.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn invoke_raw(
         &self,
         index: usize,
         args: &[i64],
@@ -1458,39 +1463,66 @@ impl NativeCode {
         depth: usize,
         depth_limit: usize,
         arena: &mut NativeListArena,
-    ) -> Option<NativeOutcome> {
+        scratch: &mut NativeScratch,
+    ) -> Option<RawOutcome> {
         let pointer = *self.functions.get(index)?.as_ref()?;
         // SAFETY: the parent Instance retains the JITModule that owns this address
         // until parallel_map has joined every worker. Generated functions are
         // reentrant: invocation state is passed through these arguments.
         let function: NativeFunction = unsafe { std::mem::transmute(pointer as *const u8) };
         let trace_words = depth_limit.checked_mul(2)?.checked_add(1)?;
-        let mut trace_buffer = Vec::new();
-        trace_buffer.try_reserve_exact(trace_words).ok()?;
-        trace_buffer.resize(trace_words, -1_i64);
-        *trace_buffer.last_mut()? = depth.min(i64::MAX as usize) as i64;
-        let result_words = *self.result_words.get(index)?;
+        if scratch.trace.len() != trace_words {
+            scratch.trace.clear();
+            scratch.trace.try_reserve_exact(trace_words).ok()?;
+            scratch.trace.resize(trace_words, -1_i64);
+        }
+        *scratch.trace.last_mut()? = depth.min(i64::MAX as usize) as i64;
         let metadata_start = self.max_result_words;
-        let mut output = vec![0_i64; metadata_start.checked_add(5)?];
+        let output_words = metadata_start.checked_add(5)?;
+        scratch.output.clear();
+        scratch.output.resize(output_words, 0_i64);
         // `args` and `output` are live, properly aligned arrays for this call.
         let status = unsafe {
             function(
                 args.as_ptr(),
-                output.as_mut_ptr(),
+                scratch.output.as_mut_ptr(),
                 budget,
                 depth.min(i64::MAX as usize) as i64,
                 depth_limit.min(i64::MAX as usize) as i64,
-                trace_buffer.as_mut_ptr(),
+                scratch.trace.as_mut_ptr(),
                 arena as *mut NativeListArena as *mut std::ffi::c_void,
             )
         };
+        let output = &scratch.output;
         let unused_fuel = output[metadata_start + 4].max(0) as u64;
         if unused_fuel > 0 && !budget.is_null() {
             // SAFETY: the caller passes a pointer to the live Budget for the whole call.
             unsafe { (*(budget as *const guion_vm_core::Budget)).refund(unused_fuel) };
         }
-        let trace_depth = usize::try_from(*trace_buffer.last()?).ok()?;
-        let trace = trace_buffer
+        Some(RawOutcome {
+            status,
+            value: output[0],
+            steps: output[metadata_start].max(0) as u64,
+            fault_ip: output[metadata_start + 1].max(0) as usize,
+            fault_function: output[metadata_start + 2].max(0) as usize,
+            calls: output[metadata_start + 3].max(0) as usize,
+        })
+    }
+
+    /// The full outcome of a call `invoke_raw` made: the trace and, when asked, the result words.
+    pub(crate) fn outcome(
+        &self,
+        index: usize,
+        raw: RawOutcome,
+        depth: usize,
+        arena: &mut NativeListArena,
+        scratch: &mut NativeScratch,
+        want_result_values: bool,
+    ) -> Option<NativeOutcome> {
+        let result_words = *self.result_words.get(index)?;
+        let trace_depth = usize::try_from(*scratch.trace.last()?).ok()?;
+        let trace = scratch
+            .trace
             .as_slice()
             .as_chunks::<2>()
             .0
@@ -1500,19 +1532,45 @@ impl NativeCode {
             .take_while(|frame| frame[0] >= 0 && frame[1] >= 0)
             .map(|frame| (frame[0] as usize, frame[1] as usize))
             .collect();
+        if raw.status != 0 {
+            // A failed call can leave frames of its own behind; the next call starts clean.
+            scratch.trace.fill(-1);
+        }
         Some(NativeOutcome {
-            status,
-            value: output[0],
-            result_values: output[..result_words].to_vec(),
-            steps: output[metadata_start].max(0) as u64,
-            fault_ip: output[metadata_start + 1].max(0) as usize,
-            fault_function: output[metadata_start + 2].max(0) as usize,
-            calls: output[metadata_start + 3].max(0) as usize,
+            status: raw.status,
+            value: raw.value,
+            result_values: if want_result_values {
+                scratch.output[..result_words].to_vec()
+            } else {
+                Vec::new()
+            },
+            steps: raw.steps,
+            fault_ip: raw.fault_ip,
+            fault_function: raw.fault_function,
+            calls: raw.calls,
             trace,
             allocations: arena.charged_bytes,
             continuations: std::mem::take(&mut arena.native_vm_continuations),
         })
     }
+}
+
+/// Buffers a caller reuses across calls into machine code.
+#[derive(Default)]
+pub(crate) struct NativeScratch {
+    trace: Vec<i64>,
+    output: Vec<i64>,
+}
+
+/// What a call returned, before any decoding.
+#[derive(Clone, Copy)]
+pub(crate) struct RawOutcome {
+    pub status: i32,
+    pub value: i64,
+    pub steps: u64,
+    pub fault_ip: usize,
+    pub fault_function: usize,
+    pub calls: usize,
 }
 
 impl NativeBackend {

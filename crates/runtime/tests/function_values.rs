@@ -904,3 +904,172 @@ fn a_format_66_artifact_with_function_values_still_loads_and_runs_at_format_67()
     let out = run_artifact(reread, policy(), Runtime::vm_only()).unwrap();
     assert_eq!(out, "42\n");
 }
+
+// Higher-order operations over a list enter machine code once per operation when the target has
+// machine code and scalar types. Every program here must give the same result, error, message and
+// trace with machine code on and off.
+
+struct Both {
+    native: RunResult,
+    vm: RunResult,
+    native_calls: usize,
+}
+
+fn both_with(source: &str, policy: HostPolicy) -> Both {
+    let artifact = compile("batch.gu", source)
+        .unwrap_or_else(|error| panic!("{} {}", error.code, error.message));
+    let mut instance = Runtime::new()
+        .load(artifact.clone(), policy.clone())
+        .expect("native runtime loads");
+    let native = match instance.invoke("main", vec![]) {
+        Ok(_) => Ok(instance.take_output()),
+        Err(error) => Err((
+            error.code.to_string(),
+            error.message,
+            error
+                .trace
+                .iter()
+                .map(|span| (span.line, span.column))
+                .collect(),
+        )),
+    };
+    let native_calls = instance.native_calls();
+    let vm = run_artifact(artifact, policy, Runtime::vm_only());
+    Both {
+        native,
+        vm,
+        native_calls,
+    }
+}
+
+fn both(source: &str) -> Both {
+    both_with(source, policy())
+}
+
+fn same(source: &str) -> String {
+    let result = both(source);
+    assert_eq!(result.native, result.vm);
+    result
+        .native
+        .unwrap_or_else(|(code, message, _)| panic!("{code}: {message}"))
+}
+
+const BATCH_PREAMBLE: &str = "fn sq(x: Int) -> Int:\n    return x * x\n\nfn odd(x: Int) -> Bool:\n    return x % 2 == 1\n\nfn add(a: Int, b: Int) -> Int:\n    return a + b\n\nfn big(x: Int) -> Bool:\n    return x > 3\n\nfn build(n: Int) -> List[Int]:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    return xs\n\n";
+
+#[test]
+fn batched_map_filter_fold_any_all_match_the_vm_for_named_functions_and_literals() {
+    let source = format!(
+        "{BATCH_PREAMBLE}fn main() -> Unit:\n    let xs = build(40)\n    let k = 3\n    let flag = true\n    print(map_list(xs, sq))\n    print(map_list(xs, fn(x: Int) -> Int: x * 2))\n    print(map_list(xs, fn(x: Int) -> Int: x * k))\n    print(filter_list(xs, odd))\n    print(filter_list(xs, fn(x: Int) -> Bool: x > k and flag))\n    print(fold_list(xs, 0, add))\n    print(fold_list(xs, 100, fn(a: Int, b: Int) -> Int: a + b * k))\n    print(any_list(xs, big))\n    print(any_list(xs, fn(x: Int) -> Bool: x > 1000))\n    print(all_list(xs, fn(x: Int) -> Bool: x >= 0))\n    print(all_list(xs, fn(x: Int) -> Bool: x < k))\n"
+    );
+    let result = both(&source);
+    assert_eq!(result.native, result.vm);
+    result.native.expect("runs");
+    assert!(result.native_calls > 0);
+}
+
+#[test]
+fn batched_operations_handle_float_and_bool_elements() {
+    let source = "fn main() -> Unit:\n    let scale = 0.5\n    let fs = [1.0, 2.5, 4.0]\n    print(map_list(fs, fn(x: Float64) -> Float64: x * scale))\n    print(filter_list(fs, fn(x: Float64) -> Bool: x > scale + 1.0))\n    print(fold_list(fs, 0.0, fn(a: Float64, b: Float64) -> Float64: a + b))\n    let bs = [true, false, true]\n    print(map_list(bs, fn(b: Bool) -> Bool: not b))\n    print(any_list(bs, fn(b: Bool) -> Bool: b))\n";
+    let out = same(source);
+    assert!(out.contains("0.5"));
+}
+
+#[test]
+fn an_empty_list_gives_the_same_result_for_every_operation() {
+    let source = format!(
+        "{BATCH_PREAMBLE}fn main() -> Unit:\n    let xs: List[Int] = []\n    print(map_list(xs, sq))\n    print(filter_list(xs, odd))\n    print(fold_list(xs, 7, add))\n    print(any_list(xs, odd))\n    print(all_list(xs, odd))\n"
+    );
+    assert_eq!(same(&source), "[]\n[]\n7\nfalse\ntrue\n");
+}
+
+#[test]
+fn an_int_overflow_inside_the_function_gives_the_exact_vm_result() {
+    // 3037000500 squared passes 64 bits: the machine code gives up on that element and the VM
+    // finishes it with an exact integer; the neighbours stay on the fast path.
+    let source = format!(
+        "{BATCH_PREAMBLE}fn main() -> Unit:\n    let xs = [2, 3037000500, 3]\n    let ys = map_list(xs, sq)\n    print(ys)\n    print(fold_list(ys, 0, add))\n    print(fold_list(xs, 1, fn(a: Int, b: Int) -> Int: a * b * b))\n    print(filter_list(map_list(xs, fn(x: Int) -> Int: x * x * x), fn(x: Int) -> Bool: x > 100))\n"
+    );
+    let out = same(&source);
+    assert!(out.contains("9223372037000250000"), "{out}");
+}
+
+#[test]
+fn an_error_inside_the_function_keeps_its_message_and_trace() {
+    let source = "fn recip(x: Int) -> Int:\n    return 100 / x\n\nfn main() -> Unit:\n    let k = 1\n    print(map_list([5, 0, 2], fn(x: Int) -> Int: recip(x) + k))\n";
+    let result = both(source);
+    assert_eq!(result.native, result.vm);
+    let (code, _, trace) = result.native.unwrap_err();
+    assert_eq!(code, "R_DIV_ZERO");
+    assert!(!trace.is_empty());
+    for operation in [
+        "fold_list([1, 0], 0, fn(a: Int, b: Int) -> Int: a + 10 / b)",
+        "filter_list([1, 0], fn(x: Int) -> Bool: 10 / x > 1)",
+        "any_list([1, 0], fn(x: Int) -> Bool: 10 / x < 1)",
+        "all_list([1, 0], fn(x: Int) -> Bool: 10 / x > 1)",
+    ] {
+        let result = both(&format!("fn main() -> Unit:\n    print({operation})\n"));
+        assert_eq!(result.native, result.vm, "{operation}");
+        assert_eq!(result.native.unwrap_err().0, "R_DIV_ZERO");
+    }
+}
+
+#[test]
+fn try_map_list_turns_failing_items_into_per_item_errors_identically() {
+    let source = "fn main() -> Unit:\n    let k = 100\n    let rs = try_map_list([5, 0, 2, 0], fn(x: Int) -> Int: k / x)\n    print(len(rs))\n    print(rs)\n";
+    let result = both(source);
+    assert_eq!(result.native, result.vm);
+    let out = result.native.expect("runs");
+    assert!(out.contains("R_DIV_ZERO"), "{out}");
+}
+
+#[test]
+fn the_allocation_limit_is_charged_the_same_with_and_without_batching() {
+    let source = format!(
+        "{BATCH_PREAMBLE}fn main() -> Unit:\n    let xs = build(2000)\n    print(len(map_list(xs, sq)))\n"
+    );
+    for limit in [2_000_000, 1_000_000, 200_000, 60_000, 30_000, 16_000, 8_000] {
+        let result = both_with(
+            &source,
+            HostPolicy {
+                allocation_limit_bytes: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "limit {limit}");
+    }
+}
+
+#[test]
+fn a_cancelled_run_stops_the_same_way_with_machine_code_on_and_off() {
+    use guion_runtime::CancellationToken;
+    let source =
+        format!("{BATCH_PREAMBLE}fn main() -> Unit:\n    print(len(map_list(build(1000), sq)))\n");
+    let artifact = compile("batch.gu", &source).unwrap();
+    let mut results = Vec::new();
+    for runtime in [Runtime::new(), Runtime::vm_only()] {
+        let mut instance = runtime.load(artifact.clone(), policy()).unwrap();
+        let token = CancellationToken::new();
+        token.cancel();
+        results.push(
+            instance
+                .invoke_with_cancellation("main", vec![], token)
+                .map(|_| ())
+                .map_err(|error| (error.code.to_string(), error.message)),
+        );
+    }
+    assert_eq!(results[0], results[1]);
+    assert_eq!(results[0].clone().unwrap_err().0, "R_CANCELLED");
+}
+
+#[test]
+fn a_function_that_prints_keeps_its_output_order_under_batching() {
+    let source = "fn loud(x: Int) -> Int:\n    print(x)\n    return x + 1\n\nfn main() -> Unit:\n    print(map_list([1, 2, 3], loud))\n    print(fold_list([1, 2], 0, fn(a: Int, b: Int) -> Int: a + loud(b)))\n";
+    assert_eq!(same(source), "1\n2\n3\n[2, 3, 4]\n1\n2\n5\n");
+}
+
+#[test]
+fn a_function_that_prints_and_then_overflows_replays_without_repeating_output() {
+    let source = "fn loud(x: Int) -> Int:\n    print(x)\n    return x * x\n\nfn main() -> Unit:\n    print(map_list([2, 3037000500, 3], loud))\n";
+    let out = same(source);
+    assert!(out.starts_with("2\n3037000500\n3\n["), "{out}");
+}

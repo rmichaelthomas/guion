@@ -64,10 +64,10 @@ pub use entropy::{EntropySource, ENTROPY_MAX_BYTES};
 use native_backend::{
     decode_inline_native_record, encode_inline_native_record, native_inline_record,
     native_record_has_native_layout, native_record_words, NativeArrayView, NativeBackend,
-    NativeCode, NativeFloatList, NativeHandleList, NativeIntList, NativeRecord, NativeSymbols,
-    NativeTaggedValue, NATIVE_CONSTANT_HANDLE_BASE, NATIVE_INLINE_LIST_ITEMS,
-    NATIVE_TAGGED_OPTION_NONE, NATIVE_TAGGED_OPTION_SOME, NATIVE_TAGGED_RESULT_ERR,
-    NATIVE_TAGGED_RESULT_OK,
+    NativeCode, NativeFloatList, NativeHandleList, NativeIntList, NativeOutcome, NativeRecord,
+    NativeScratch, NativeSymbols, NativeTaggedValue, NATIVE_CONSTANT_HANDLE_BASE,
+    NATIVE_INLINE_LIST_ITEMS, NATIVE_TAGGED_OPTION_NONE, NATIVE_TAGGED_OPTION_SOME,
+    NATIVE_TAGGED_RESULT_ERR, NATIVE_TAGGED_RESULT_OK,
 };
 pub use tape::TapeMode;
 
@@ -838,6 +838,161 @@ impl Runtime {
             processes: background::ProcessTable::default(),
         })
     }
+}
+
+/// The list a higher-order operation walks, as the VM holds it.
+enum HigherOrderList {
+    Values(Shared<Vec<Value>>),
+    Floats(Shared<Vec<Float64>>),
+}
+
+impl HigherOrderList {
+    fn len(&self) -> usize {
+        match self {
+            Self::Values(values) => values.len(),
+            Self::Floats(values) => values.len(),
+        }
+    }
+
+    fn get(&self, index: usize) -> Value {
+        match self {
+            Self::Values(values) => values[index].clone(),
+            Self::Floats(values) => Value::Float64(values[index]),
+        }
+    }
+
+    fn into_values(self) -> Vec<Value> {
+        match self {
+            Self::Values(values) => values.as_ref().clone(),
+            Self::Floats(values) => values.iter().copied().map(Value::Float64).collect(),
+        }
+    }
+}
+
+/// One higher-order operation, for `higher_order_batch`.
+struct HigherOrderBatch<'a> {
+    kind: HigherOrderKind,
+    target: usize,
+    captured: Option<&'a [Value]>,
+    initial: Option<&'a Value>,
+    list: &'a HigherOrderList,
+    depth: usize,
+    budget: &'a Arc<Budget>,
+    span: Span,
+}
+
+/// What a batch holds fixed across its elements.
+struct BatchTarget {
+    native: Arc<NativeCode>,
+    index: usize,
+    call_depth: usize,
+    captured_words: Vec<i64>,
+    captured_values: Vec<Value>,
+    accumulator: Option<Type>,
+    element: Type,
+    result: Type,
+}
+
+type HigherOrderCall<'a> = &'a dyn Fn(&mut Instance, Vec<Value>) -> Result<Value, RuntimeError>;
+
+fn is_scalar_type(ty: &Type) -> bool {
+    matches!(ty, Type::Int | Type::Float64 | Type::Bool)
+}
+
+/// The raw word native code reads for `value` as a parameter of type `ty`.
+fn scalar_word(value: &Value, ty: &Type) -> Option<i64> {
+    match (value, ty) {
+        (Value::Int(integer), Type::Int) => integer.to_i64(),
+        (Value::Float64(float), Type::Float64) => Some(float.get().to_bits() as i64),
+        (Value::Bool(flag), Type::Bool) => Some(i64::from(*flag)),
+        _ => None,
+    }
+}
+
+/// The value native code returned as a raw word of type `ty`.
+fn scalar_value(word: i64, ty: &Type) -> Value {
+    match ty {
+        Type::Int => Value::Int(BigInt::from_i64(word)),
+        Type::Float64 => Value::Float64(Float64::new(f64::from_bits(word as u64)).unwrap()),
+        _ => Value::Bool(word != 0),
+    }
+}
+
+/// An arena and call buffers a thread keeps between calls from the interpreter into machine
+/// code, so a call does not build and free them.
+struct NativeEntry {
+    arena: NativeListArena,
+    scratch: NativeScratch,
+    words: Vec<i64>,
+}
+
+// SAFETY: a pooled entry is reset before it is kept: it holds no handle, no pointer to an
+// instance or budget, and no value. The raw pointers inside a live arena are only set while a
+// call on one thread uses it, and `take_native_entry` binds them again.
+unsafe impl Send for NativeEntry {}
+
+const NATIVE_ENTRY_POOL_LIMIT: usize = 16;
+
+thread_local! {
+    #[allow(clippy::vec_box)]
+    static NATIVE_ENTRIES: std::cell::RefCell<Vec<Box<NativeEntry>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn take_native_entry(
+    budget: *const Budget,
+    max_collection_items: usize,
+    output_limit_bytes: usize,
+    initial_output_bytes: usize,
+    profile: Option<Arc<RuntimeProfileCounters>>,
+) -> Box<NativeEntry> {
+    let mut entry = NATIVE_ENTRIES
+        .try_with(|pool| pool.borrow_mut().pop())
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| {
+            Box::new(NativeEntry {
+                arena: NativeListArena::new(budget, 0, 0, 0, None),
+                scratch: NativeScratch::default(),
+                words: Vec::new(),
+            })
+        });
+    entry.arena.bind(
+        budget,
+        max_collection_items,
+        output_limit_bytes,
+        initial_output_bytes,
+        profile,
+    );
+    entry
+}
+
+/// Clears everything the call stored and keeps the entry for the next call on this thread.
+fn release_native_entry(mut entry: Box<NativeEntry>) {
+    if entry.arena.is_oversized() {
+        return;
+    }
+    entry.arena.reset();
+    entry.words.clear();
+    let _ = NATIVE_ENTRIES.try_with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if pool.len() < NATIVE_ENTRY_POOL_LIMIT {
+            pool.push(entry);
+        }
+    });
+}
+
+/// Encodes arguments that are all Int (fitting 64 bits), Float64 or Bool into raw words. False
+/// when any argument needs the general encoding; `words` is then unspecified.
+fn fill_scalar_arguments(args: &[Value], parameters: &[Type], words: &mut Vec<i64>) -> bool {
+    words.clear();
+    for (value, ty) in args.iter().zip(parameters) {
+        match scalar_word(value, ty) {
+            Some(word) => words.push(word),
+            None => return false,
+        }
+    }
+    args.len() == parameters.len()
 }
 
 #[derive(Debug)]
@@ -1635,11 +1790,9 @@ impl Instance {
                 } else {
                     None
                 };
-                let items: Vec<Value> = match pop!() {
-                    Value::List(values) => values.as_ref().clone(),
-                    Value::Float64List(values) => {
-                        values.iter().copied().map(Value::Float64).collect()
-                    }
+                let list = match pop!() {
+                    Value::List(values) => HigherOrderList::Values(values),
+                    Value::Float64List(values) => HigherOrderList::Floats(values),
                     _ => {
                         return Err(RuntimeError::new(
                             "R_TYPE_INVALID",
@@ -1651,7 +1804,7 @@ impl Instance {
                 charge_allocation(
                     budget.as_ref(),
                     size_of::<Vec<Value>>()
-                        .saturating_add(items.len().saturating_mul(size_of::<Value>())),
+                        .saturating_add(list.len().saturating_mul(size_of::<Value>())),
                     instruction.span,
                 )?;
                 let call = |this: &mut Self, args: Vec<Value>| -> Result<Value, RuntimeError> {
@@ -1672,74 +1825,94 @@ impl Instance {
                 let wrong_type = |message: &str| {
                     RuntimeError::new("R_TYPE_INVALID", message.to_owned(), instruction.span)
                 };
-                let result = match kind {
-                    HigherOrderKind::MapList => {
-                        let mut mapped = Vec::with_capacity(items.len());
-                        for item in items {
-                            mapped.push(call(self, vec![item])?);
-                        }
-                        Value::from_list_items(mapped)
-                    }
-                    HigherOrderKind::TryMapList => {
-                        // Each call is its own boundary: a fault in one item becomes that
-                        // item's `Err(TaskError)` and the rest still run. Cancellation is not a
-                        // fault and still stops the whole call.
-                        let mut outcomes = Vec::with_capacity(items.len());
-                        for (index, item) in items.into_iter().enumerate() {
-                            match call(self, vec![item]) {
-                                Ok(value) => outcomes.push(Value::ResultOk(Box::new(value))),
-                                Err(error) if error.code == "R_CANCELLED" => return Err(error),
-                                Err(error) => {
-                                    let mut trace = error.trace;
-                                    trace.push(instruction.span);
-                                    outcomes.push(Value::ResultErr(Box::new(Value::TaskError(
-                                        Box::new(TaskErrorValue {
-                                            index: BigInt::from_usize(index),
-                                            code: error.code,
-                                            message: error.message,
-                                            trace,
-                                        }),
-                                    ))));
-                                }
+                let batched = self.higher_order_batch(
+                    HigherOrderBatch {
+                        kind,
+                        target,
+                        captured: captured.as_ref().map(|values| values.as_ref().as_slice()),
+                        initial: initial.as_ref(),
+                        list: &list,
+                        depth,
+                        budget,
+                        span: instruction.span,
+                    },
+                    &call,
+                )?;
+                let result = if let Some(done) = batched {
+                    done
+                } else {
+                    let items = list.into_values();
+                    match kind {
+                        HigherOrderKind::MapList => {
+                            let mut mapped = Vec::with_capacity(items.len());
+                            for item in items {
+                                mapped.push(call(self, vec![item])?);
                             }
+                            Value::from_list_items(mapped)
                         }
-                        Value::List(Shared::new(outcomes))
-                    }
-                    HigherOrderKind::FilterList => {
-                        let mut kept = Vec::new();
-                        for item in items {
-                            match call(self, vec![item.clone()])? {
-                                Value::Bool(true) => kept.push(item),
-                                Value::Bool(false) => {}
-                                _ => {
-                                    return Err(wrong_type("filter_list function must return Bool"))
-                                }
-                            }
-                        }
-                        Value::from_list_items(kept)
-                    }
-                    HigherOrderKind::AnyList | HigherOrderKind::AllList => {
-                        let any = kind == HigherOrderKind::AnyList;
-                        let mut answer = !any;
-                        for item in items {
-                            match call(self, vec![item])? {
-                                Value::Bool(flag) => {
-                                    if flag == any {
-                                        answer = any;
-                                        break;
+                        HigherOrderKind::TryMapList => {
+                            // Each call is its own boundary: a fault in one item becomes that
+                            // item's `Err(TaskError)` and the rest still run. Cancellation is not a
+                            // fault and still stops the whole call.
+                            let mut outcomes = Vec::with_capacity(items.len());
+                            for (index, item) in items.into_iter().enumerate() {
+                                match call(self, vec![item]) {
+                                    Ok(value) => outcomes.push(Value::ResultOk(Box::new(value))),
+                                    Err(error) if error.code == "R_CANCELLED" => return Err(error),
+                                    Err(error) => {
+                                        let mut trace = error.trace;
+                                        trace.push(instruction.span);
+                                        outcomes.push(Value::ResultErr(Box::new(
+                                            Value::TaskError(Box::new(TaskErrorValue {
+                                                index: BigInt::from_usize(index),
+                                                code: error.code,
+                                                message: error.message,
+                                                trace,
+                                            })),
+                                        )));
                                     }
                                 }
-                                _ => return Err(wrong_type("the function must return Bool")),
                             }
+                            Value::List(Shared::new(outcomes))
                         }
-                        Value::Bool(answer)
-                    }
-                    _ => {
-                        let mut accumulator = initial.expect("fold_list has an initial value");
-                        for item in items {
-                            accumulator = call(self, vec![accumulator, item])?;
+                        HigherOrderKind::FilterList => {
+                            let mut kept = Vec::new();
+                            for item in items {
+                                match call(self, vec![item.clone()])? {
+                                    Value::Bool(true) => kept.push(item),
+                                    Value::Bool(false) => {}
+                                    _ => {
+                                        return Err(wrong_type(
+                                            "filter_list function must return Bool",
+                                        ))
+                                    }
+                                }
+                            }
+                            Value::from_list_items(kept)
                         }
-                        accumulator
+                        HigherOrderKind::AnyList | HigherOrderKind::AllList => {
+                            let any = kind == HigherOrderKind::AnyList;
+                            let mut answer = !any;
+                            for item in items {
+                                match call(self, vec![item])? {
+                                    Value::Bool(flag) => {
+                                        if flag == any {
+                                            answer = any;
+                                            break;
+                                        }
+                                    }
+                                    _ => return Err(wrong_type("the function must return Bool")),
+                                }
+                            }
+                            Value::Bool(answer)
+                        }
+                        _ => {
+                            let mut accumulator = initial.expect("fold_list has an initial value");
+                            for item in items {
+                                accumulator = call(self, vec![accumulator, item])?;
+                            }
+                            accumulator
+                        }
                     }
                 };
                 if let Some(error) = value_limit_error(&result, &self.policy, instruction.span) {
@@ -4528,7 +4701,6 @@ impl Instance {
         let output = std::mem::take(&mut arena.pending_output);
         let errors = std::mem::take(&mut arena.pending_stderr);
         arena.pending_stderr_bytes = 0;
-        arena.last_flush = Some(std::time::Instant::now());
         // Bytes of each stream written before this flush: kept text is only extended while it holds
         // every one of them, so it is always a prefix of what was written.
         let stdout_before = arena.flushed_stdout;
@@ -4628,7 +4800,6 @@ impl Instance {
         allow_native: bool,
     ) -> Result<FrameStart, RuntimeError> {
         let artifact = Arc::clone(&self.artifact);
-        let f = &artifact.functions[index];
         check_call_depth(&artifact, &self.policy.vm_limits(), index, depth)?;
         // Entering native code copies every list argument into a fresh arena. A small
         // function called from a VM loop with the same large list would pay that copy on
@@ -4656,288 +4827,351 @@ impl Instance {
                 &artifact, index, args, depth, call_site,
             )));
         }
-        let mut native_arena = NativeListArena::new(
+        let mut entry = take_native_entry(
             Arc::as_ptr(&budget),
             self.policy.max_collection_items,
             self.policy.output_limit_bytes,
             self.program_output_bytes(),
             budget.runtime_profile.clone(),
         );
-        native_arena.attach_runtime_context(
+        entry.arena.attach_runtime_context(
             self as *mut Instance,
             Arc::clone(&artifact),
             Arc::clone(&self.native_constants),
             budget.clone(),
             self.policy.vm_limits(),
         );
+        let entered = self.enter_native_code(
+            index,
+            &args,
+            depth,
+            &budget,
+            call_site,
+            large_entry,
+            entry_list_items,
+            &mut entry,
+        );
+        release_native_entry(entry);
+        if let Some(frame) = entered? {
+            return Ok(frame);
+        }
+        Ok(FrameStart::Vm(new_vm_frame(
+            &artifact, index, args, depth, call_site,
+        )))
+    }
+
+    /// Tries to run `index` in machine code. `Ok(None)` means it did not run there (or it
+    /// deoptimized with nothing to resume) and the caller starts a VM frame from the beginning.
+    #[allow(clippy::too_many_arguments)]
+    fn enter_native_code(
+        &mut self,
+        index: usize,
+        args: &[Value],
+        depth: usize,
+        budget: &Arc<Budget>,
+        call_site: Option<Span>,
+        large_entry: bool,
+        entry_list_items: usize,
+        entry: &mut NativeEntry,
+    ) -> Result<Option<FrameStart>, RuntimeError> {
+        let artifact = Arc::clone(&self.artifact);
+        let f = &artifact.functions[index];
+        let NativeEntry {
+            arena: native_arena,
+            scratch,
+            words,
+        } = entry;
         let mut native_record_fields: Vec<Box<[i64]>> = Vec::new();
         let mut native_records: Vec<Box<NativeRecord>> = Vec::new();
-        let native_args = args
-            .iter()
-            .zip(&f.parameters)
-            .map(|(value, ty)| match (value, ty) {
-                (Value::Int(integer), Type::Int) => integer.to_i64(),
-                (Value::Float64(float), Type::Float64) => Some(float.get().to_bits() as i64),
-                // Native code reads a Bool parameter as a raw 0 or 1. Without this arm the
-                // value fell through to the handle table below, and a handle is never 0, so a
-                // `false` entering from a VM caller arrived as true.
-                (Value::Bool(flag), Type::Bool) => Some(i64::from(*flag)),
-                (Value::Float64List(items), Type::List(item)) if **item == Type::Float64 => {
-                    let storage_id = native_arena.float_storage.len();
-                    native_arena.float_storage.push(items.as_ref().clone());
-                    native_arena.float_lists.push(Box::new(NativeFloatList {
-                        data: native_arena
-                            .float_storage
-                            .last_mut()?
-                            .as_mut_ptr()
-                            .cast::<u64>(),
-                        len: items.len(),
-                        storage_id,
-                        owned: false,
-                        inline_storage: false,
-                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
-                    }));
-                    Some((&**native_arena.float_lists.last()? as *const NativeFloatList) as i64)
-                }
-                (Value::List(items), Type::List(item)) if **item == Type::Float64 => {
-                    let values: Vec<f64> = items
-                        .iter()
-                        .map(|value| match value {
-                            Value::Float64(value) => Some(value.get()),
-                            _ => None,
-                        })
-                        .collect::<Option<_>>()?;
-                    let storage_id = native_arena.float_storage.len();
-                    native_arena.float_storage.push(
-                        values
-                            .into_iter()
-                            .map(Float64::new)
-                            .collect::<Option<Vec<_>>>()?,
-                    );
-                    native_arena.float_lists.push(Box::new(NativeFloatList {
-                        data: native_arena
-                            .float_storage
-                            .last_mut()?
-                            .as_mut_ptr()
-                            .cast::<u64>(),
-                        len: items.len(),
-                        storage_id,
-                        owned: false,
-                        inline_storage: false,
-                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
-                    }));
-                    Some((&**native_arena.float_lists.last()? as *const NativeFloatList) as i64)
-                }
-                (Value::List(items), Type::List(item)) if **item == Type::Int => {
-                    let values: Vec<i64> = items
-                        .iter()
-                        .map(|value| match value {
-                            Value::Int(value) => value.to_i64(),
-                            _ => None,
-                        })
-                        .collect::<Option<_>>()?;
-                    let storage_id = native_arena.int_storage.len();
-                    native_arena.int_storage.push(values);
-                    native_arena.int_lists.push(Box::new(NativeIntList {
-                        data: native_arena.int_storage.last_mut()?.as_mut_ptr(),
-                        len: items.len(),
-                        storage_id,
-                        owned: false,
-                        inline_storage: false,
-                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
-                    }));
-                    Some((&**native_arena.int_lists.last()? as *const NativeIntList) as i64)
-                }
-                (Value::List(items), Type::List(item)) if **item == Type::Bool => {
-                    let values: Vec<i64> = items
-                        .iter()
-                        .map(|value| match value {
-                            Value::Bool(value) => Some(i64::from(*value)),
-                            _ => None,
-                        })
-                        .collect::<Option<_>>()?;
-                    let storage_id = native_arena.int_storage.len();
-                    native_arena.int_storage.push(values);
-                    native_arena.int_lists.push(Box::new(NativeIntList {
-                        data: native_arena.int_storage.last_mut()?.as_mut_ptr(),
-                        len: items.len(),
-                        storage_id,
-                        owned: false,
-                        inline_storage: false,
-                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
-                    }));
-                    Some((&**native_arena.int_lists.last()? as *const NativeIntList) as i64)
-                }
-                (Value::Record(name, fields), Type::Record(expected)) if name == expected => {
-                    let definition = self
-                        .artifact
-                        .records
-                        .iter()
-                        .find(|record| record.name == *name)?;
-                    if fields.len() != definition.fields.len() {
-                        return None;
+        let scalar_arguments = fill_scalar_arguments(args, &f.parameters, words);
+        let encoded_arguments = if scalar_arguments {
+            Some(Vec::new())
+        } else {
+            args.iter()
+                .zip(&f.parameters)
+                .map(|(value, ty)| match (value, ty) {
+                    (Value::Int(integer), Type::Int) => integer.to_i64(),
+                    (Value::Float64(float), Type::Float64) => Some(float.get().to_bits() as i64),
+                    // Native code reads a Bool parameter as a raw 0 or 1. Without this arm the
+                    // value fell through to the handle table below, and a handle is never 0, so a
+                    // `false` entering from a VM caller arrived as true.
+                    (Value::Bool(flag), Type::Bool) => Some(i64::from(*flag)),
+                    (Value::Float64List(items), Type::List(item)) if **item == Type::Float64 => {
+                        let storage_id = native_arena.float_storage.len();
+                        native_arena.float_storage.push(items.as_ref().clone());
+                        native_arena.float_lists.push(Box::new(NativeFloatList {
+                            data: native_arena
+                                .float_storage
+                                .last_mut()?
+                                .as_mut_ptr()
+                                .cast::<u64>(),
+                            len: items.len(),
+                            storage_id,
+                            owned: false,
+                            inline_storage: false,
+                            inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                        }));
+                        Some((&**native_arena.float_lists.last()? as *const NativeFloatList) as i64)
                     }
-                    let Some(words) = native_record_words(definition, &self.artifact.records)
-                    else {
-                        return native_arena.store_value(value.clone());
-                    };
-                    let mut encoded_fields = Vec::with_capacity(words);
-                    for (value, field) in fields.iter().zip(&definition.fields) {
-                        if let Some(nested) =
-                            native_inline_record(&field.ty, &self.artifact.records)
-                        {
-                            encode_inline_native_record(
-                                value,
-                                nested,
-                                &self.artifact.records,
-                                &mut encoded_fields,
-                            )?;
-                            continue;
+                    (Value::List(items), Type::List(item)) if **item == Type::Float64 => {
+                        let values: Vec<f64> = items
+                            .iter()
+                            .map(|value| match value {
+                                Value::Float64(value) => Some(value.get()),
+                                _ => None,
+                            })
+                            .collect::<Option<_>>()?;
+                        let storage_id = native_arena.float_storage.len();
+                        native_arena.float_storage.push(
+                            values
+                                .into_iter()
+                                .map(Float64::new)
+                                .collect::<Option<Vec<_>>>()?,
+                        );
+                        native_arena.float_lists.push(Box::new(NativeFloatList {
+                            data: native_arena
+                                .float_storage
+                                .last_mut()?
+                                .as_mut_ptr()
+                                .cast::<u64>(),
+                            len: items.len(),
+                            storage_id,
+                            owned: false,
+                            inline_storage: false,
+                            inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                        }));
+                        Some((&**native_arena.float_lists.last()? as *const NativeFloatList) as i64)
+                    }
+                    (Value::List(items), Type::List(item)) if **item == Type::Int => {
+                        let values: Vec<i64> = items
+                            .iter()
+                            .map(|value| match value {
+                                Value::Int(value) => value.to_i64(),
+                                _ => None,
+                            })
+                            .collect::<Option<_>>()?;
+                        let storage_id = native_arena.int_storage.len();
+                        native_arena.int_storage.push(values);
+                        native_arena.int_lists.push(Box::new(NativeIntList {
+                            data: native_arena.int_storage.last_mut()?.as_mut_ptr(),
+                            len: items.len(),
+                            storage_id,
+                            owned: false,
+                            inline_storage: false,
+                            inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                        }));
+                        Some((&**native_arena.int_lists.last()? as *const NativeIntList) as i64)
+                    }
+                    (Value::List(items), Type::List(item)) if **item == Type::Bool => {
+                        let values: Vec<i64> = items
+                            .iter()
+                            .map(|value| match value {
+                                Value::Bool(value) => Some(i64::from(*value)),
+                                _ => None,
+                            })
+                            .collect::<Option<_>>()?;
+                        let storage_id = native_arena.int_storage.len();
+                        native_arena.int_storage.push(values);
+                        native_arena.int_lists.push(Box::new(NativeIntList {
+                            data: native_arena.int_storage.last_mut()?.as_mut_ptr(),
+                            len: items.len(),
+                            storage_id,
+                            owned: false,
+                            inline_storage: false,
+                            inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                        }));
+                        Some((&**native_arena.int_lists.last()? as *const NativeIntList) as i64)
+                    }
+                    (Value::Record(name, fields), Type::Record(expected)) if name == expected => {
+                        let definition = self
+                            .artifact
+                            .records
+                            .iter()
+                            .find(|record| record.name == *name)?;
+                        if fields.len() != definition.fields.len() {
+                            return None;
                         }
-                        let encoded = match (value, &field.ty) {
-                            (Value::Int(integer), Type::Int) => integer.to_i64()?,
-                            (Value::Float64(float), Type::Float64) => float.get().to_bits() as i64,
-                            (Value::Bool(value), Type::Bool) => i64::from(*value),
-                            (Value::Float64List(items), Type::List(item))
-                                if **item == Type::Float64 =>
-                            {
-                                let storage_id = native_arena.float_storage.len();
-                                native_arena.float_storage.push(items.as_ref().clone());
-                                native_arena.float_lists.push(Box::new(NativeFloatList {
-                                    data: native_arena
-                                        .float_storage
-                                        .last_mut()?
-                                        .as_mut_ptr()
-                                        .cast::<u64>(),
-                                    len: items.len(),
-                                    storage_id,
-                                    owned: false,
-                                    inline_storage: false,
-                                    inline: [0; NATIVE_INLINE_LIST_ITEMS],
-                                }));
-                                (&**native_arena.float_lists.last()? as *const NativeFloatList)
-                                    as i64
-                            }
-                            (Value::List(items), Type::List(item)) if **item == Type::Float64 => {
-                                let values: Vec<f64> = items
-                                    .iter()
-                                    .map(|value| match value {
-                                        Value::Float64(value) => Some(value.get()),
-                                        _ => None,
-                                    })
-                                    .collect::<Option<_>>()?;
-                                let storage_id = native_arena.float_storage.len();
-                                native_arena.float_storage.push(
-                                    values
-                                        .into_iter()
-                                        .map(Float64::new)
-                                        .collect::<Option<Vec<_>>>()?,
-                                );
-                                native_arena.float_lists.push(Box::new(NativeFloatList {
-                                    data: native_arena
-                                        .float_storage
-                                        .last_mut()?
-                                        .as_mut_ptr()
-                                        .cast::<u64>(),
-                                    len: items.len(),
-                                    storage_id,
-                                    owned: false,
-                                    inline_storage: false,
-                                    inline: [0; NATIVE_INLINE_LIST_ITEMS],
-                                }));
-                                (&**native_arena.float_lists.last()? as *const NativeFloatList)
-                                    as i64
-                            }
-                            (Value::List(items), Type::List(item)) if **item == Type::Int => {
-                                let values: Vec<i64> = items
-                                    .iter()
-                                    .map(|value| match value {
-                                        Value::Int(value) => value.to_i64(),
-                                        _ => None,
-                                    })
-                                    .collect::<Option<_>>()?;
-                                let storage_id = native_arena.int_storage.len();
-                                native_arena.int_storage.push(values);
-                                native_arena.int_lists.push(Box::new(NativeIntList {
-                                    data: native_arena.int_storage.last_mut()?.as_mut_ptr(),
-                                    len: items.len(),
-                                    storage_id,
-                                    owned: false,
-                                    inline_storage: false,
-                                    inline: [0; NATIVE_INLINE_LIST_ITEMS],
-                                }));
-                                (&**native_arena.int_lists.last()? as *const NativeIntList) as i64
-                            }
-                            (Value::List(items), Type::List(item)) if **item == Type::Bool => {
-                                let values: Vec<i64> = items
-                                    .iter()
-                                    .map(|value| match value {
-                                        Value::Bool(value) => Some(i64::from(*value)),
-                                        _ => None,
-                                    })
-                                    .collect::<Option<_>>()?;
-                                let storage_id = native_arena.int_storage.len();
-                                native_arena.int_storage.push(values);
-                                native_arena.int_lists.push(Box::new(NativeIntList {
-                                    data: native_arena.int_storage.last_mut()?.as_mut_ptr(),
-                                    len: items.len(),
-                                    storage_id,
-                                    owned: false,
-                                    inline_storage: false,
-                                    inline: [0; NATIVE_INLINE_LIST_ITEMS],
-                                }));
-                                (&**native_arena.int_lists.last()? as *const NativeIntList) as i64
-                            }
-                            _ => return None,
+                        let Some(words) = native_record_words(definition, &self.artifact.records)
+                        else {
+                            return native_arena.store_value(value.clone());
                         };
-                        encoded_fields.push(encoded);
+                        let mut encoded_fields = Vec::with_capacity(words);
+                        for (value, field) in fields.iter().zip(&definition.fields) {
+                            if let Some(nested) =
+                                native_inline_record(&field.ty, &self.artifact.records)
+                            {
+                                encode_inline_native_record(
+                                    value,
+                                    nested,
+                                    &self.artifact.records,
+                                    &mut encoded_fields,
+                                )?;
+                                continue;
+                            }
+                            let encoded = match (value, &field.ty) {
+                                (Value::Int(integer), Type::Int) => integer.to_i64()?,
+                                (Value::Float64(float), Type::Float64) => {
+                                    float.get().to_bits() as i64
+                                }
+                                (Value::Bool(value), Type::Bool) => i64::from(*value),
+                                (Value::Float64List(items), Type::List(item))
+                                    if **item == Type::Float64 =>
+                                {
+                                    let storage_id = native_arena.float_storage.len();
+                                    native_arena.float_storage.push(items.as_ref().clone());
+                                    native_arena.float_lists.push(Box::new(NativeFloatList {
+                                        data: native_arena
+                                            .float_storage
+                                            .last_mut()?
+                                            .as_mut_ptr()
+                                            .cast::<u64>(),
+                                        len: items.len(),
+                                        storage_id,
+                                        owned: false,
+                                        inline_storage: false,
+                                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                                    }));
+                                    (&**native_arena.float_lists.last()? as *const NativeFloatList)
+                                        as i64
+                                }
+                                (Value::List(items), Type::List(item))
+                                    if **item == Type::Float64 =>
+                                {
+                                    let values: Vec<f64> = items
+                                        .iter()
+                                        .map(|value| match value {
+                                            Value::Float64(value) => Some(value.get()),
+                                            _ => None,
+                                        })
+                                        .collect::<Option<_>>()?;
+                                    let storage_id = native_arena.float_storage.len();
+                                    native_arena.float_storage.push(
+                                        values
+                                            .into_iter()
+                                            .map(Float64::new)
+                                            .collect::<Option<Vec<_>>>()?,
+                                    );
+                                    native_arena.float_lists.push(Box::new(NativeFloatList {
+                                        data: native_arena
+                                            .float_storage
+                                            .last_mut()?
+                                            .as_mut_ptr()
+                                            .cast::<u64>(),
+                                        len: items.len(),
+                                        storage_id,
+                                        owned: false,
+                                        inline_storage: false,
+                                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                                    }));
+                                    (&**native_arena.float_lists.last()? as *const NativeFloatList)
+                                        as i64
+                                }
+                                (Value::List(items), Type::List(item)) if **item == Type::Int => {
+                                    let values: Vec<i64> = items
+                                        .iter()
+                                        .map(|value| match value {
+                                            Value::Int(value) => value.to_i64(),
+                                            _ => None,
+                                        })
+                                        .collect::<Option<_>>()?;
+                                    let storage_id = native_arena.int_storage.len();
+                                    native_arena.int_storage.push(values);
+                                    native_arena.int_lists.push(Box::new(NativeIntList {
+                                        data: native_arena.int_storage.last_mut()?.as_mut_ptr(),
+                                        len: items.len(),
+                                        storage_id,
+                                        owned: false,
+                                        inline_storage: false,
+                                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                                    }));
+                                    (&**native_arena.int_lists.last()? as *const NativeIntList)
+                                        as i64
+                                }
+                                (Value::List(items), Type::List(item)) if **item == Type::Bool => {
+                                    let values: Vec<i64> = items
+                                        .iter()
+                                        .map(|value| match value {
+                                            Value::Bool(value) => Some(i64::from(*value)),
+                                            _ => None,
+                                        })
+                                        .collect::<Option<_>>()?;
+                                    let storage_id = native_arena.int_storage.len();
+                                    native_arena.int_storage.push(values);
+                                    native_arena.int_lists.push(Box::new(NativeIntList {
+                                        data: native_arena.int_storage.last_mut()?.as_mut_ptr(),
+                                        len: items.len(),
+                                        storage_id,
+                                        owned: false,
+                                        inline_storage: false,
+                                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                                    }));
+                                    (&**native_arena.int_lists.last()? as *const NativeIntList)
+                                        as i64
+                                }
+                                _ => return None,
+                            };
+                            encoded_fields.push(encoded);
+                        }
+                        let fields = encoded_fields.into_boxed_slice();
+                        let field_count = fields.len();
+                        // Take the pointer after the Box has moved into its owner; one taken
+                        // before would be invalidated by the move's retag.
+                        native_record_fields.push(fields);
+                        let descriptor = Box::new(NativeRecord {
+                            fields: native_record_fields.last()?.as_ptr(),
+                            len: field_count,
+                        });
+                        native_records.push(descriptor);
+                        Some((&**native_records.last()? as *const NativeRecord) as i64)
                     }
-                    let fields = encoded_fields.into_boxed_slice();
-                    let field_count = fields.len();
-                    // Take the pointer after the Box has moved into its owner; one taken
-                    // before would be invalidated by the move's retag.
-                    native_record_fields.push(fields);
-                    let descriptor = Box::new(NativeRecord {
-                        fields: native_record_fields.last()?.as_ptr(),
-                        len: field_count,
-                    });
-                    native_records.push(descriptor);
-                    Some((&**native_records.last()? as *const NativeRecord) as i64)
-                }
-                (Value::OptionSome(_) | Value::OptionNone, Type::Option(_))
-                | (Value::ResultOk(_) | Value::ResultErr(_), Type::Result(_, _)) => {
-                    native_arena.encode_native_value(value.clone())
-                }
-                // Native list indexing dereferences a list descriptor, so a plain
-                // `values` index here would be read as an address. Text lists get a
-                // real handle list (the caller already owns and paid for the value);
-                // other list shapes have no entry encoding and stay in the VM.
-                (Value::List(items), Type::List(item)) if **item == Type::Text => {
-                    let texts = items
-                        .iter()
-                        .map(|value| match value {
-                            Value::Text(text) => Some(SharedText::clone(text)),
-                            _ => None,
-                        })
-                        .collect::<Option<Vec<_>>>()?;
-                    native_arena.store_native_text_list_charged(texts, false)
-                }
-                (_, Type::List(_)) => None,
-                _ => native_arena.store_value(value.clone()),
-            })
-            .collect::<Option<Vec<_>>>();
-        if let Some(native_args) = native_args {
+                    (Value::OptionSome(_) | Value::OptionNone, Type::Option(_))
+                    | (Value::ResultOk(_) | Value::ResultErr(_), Type::Result(_, _)) => {
+                        native_arena.encode_native_value(value.clone())
+                    }
+                    // Native list indexing dereferences a list descriptor, so a plain
+                    // `values` index here would be read as an address. Text lists get a
+                    // real handle list (the caller already owns and paid for the value);
+                    // other list shapes have no entry encoding and stay in the VM.
+                    (Value::List(items), Type::List(item)) if **item == Type::Text => {
+                        let texts = items
+                            .iter()
+                            .map(|value| match value {
+                                Value::Text(text) => Some(SharedText::clone(text)),
+                                _ => None,
+                            })
+                            .collect::<Option<Vec<_>>>()?;
+                        native_arena.store_native_text_list_charged(texts, false)
+                    }
+                    (_, Type::List(_)) => None,
+                    _ => native_arena.store_value(value.clone()),
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        if let Some(encoded_arguments) = encoded_arguments {
+            if !scalar_arguments {
+                *words = encoded_arguments;
+            }
+            let native_args: &[i64] = words;
             let native_code = self.native_code.clone();
             let call_depth_limit = self.policy.call_depth_limit;
             let fuel_before = budget.remaining.load(Ordering::Relaxed);
-            if let Some(mut outcome) = native_code.as_ref().and_then(|native| {
-                native.invoke(
+            if let Some(outcome) = native_code.as_ref().and_then(|native| {
+                let raw = native.invoke_raw(
                     index,
-                    &native_args,
-                    Arc::as_ptr(&budget) as *const std::ffi::c_void,
+                    native_args,
+                    Arc::as_ptr(budget) as *const std::ffi::c_void,
                     depth,
                     call_depth_limit,
-                    &mut native_arena,
+                    native_arena,
+                    scratch,
+                )?;
+                native.outcome(
+                    index,
+                    raw,
+                    depth,
+                    native_arena,
+                    scratch,
+                    matches!(f.result, Type::Record(_)),
                 )
             }) {
                 self.native_calls
@@ -4959,13 +5193,8 @@ impl Instance {
                 // A native failure ends the program, so what it printed first must still reach
                 // the output, as it does in the VM. A plain deoptimization replays instead.
                 if outcome.status >= 2 || native_arena.host_error.is_some() {
-                    self.commit_native_output(&mut native_arena)?;
+                    self.commit_native_output(native_arena)?;
                 }
-                let fault_frame = self
-                    .artifact
-                    .functions
-                    .get(outcome.fault_function)
-                    .unwrap_or(f);
                 match outcome.status {
                     0 => {
                         let value = match &f.result {
@@ -5259,150 +5488,493 @@ impl Instance {
                                     )
                                 })?,
                         };
-                        self.commit_native_output(&mut native_arena)?;
-                        return Ok(FrameStart::Returned(value));
-                    }
-                    1 => {
-                        if let Some(error) = native_arena.host_error.take() {
-                            return Err(error);
-                        }
-                        self.native_deoptimizations.fetch_add(1, Ordering::Relaxed);
-                        *self
-                            .native_deoptimization_sites
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .entry((outcome.fault_function, outcome.fault_ip))
-                            .or_default() += 1;
-                        if !outcome.continuations.is_empty() {
-                            self.commit_native_output(&mut native_arena)?;
-                            if let Some(deepest) = outcome.continuations.last_mut() {
-                                deepest.call_site = call_site;
-                            }
-                            let frames = outcome
-                                .continuations
-                                .into_iter()
-                                .rev()
-                                .map(|frame| VmFrame {
-                                    function_index: frame.function_index,
-                                    depth: frame.depth,
-                                    call_site: frame.call_site,
-                                    locals: frame.locals,
-                                    stack: frame.stack,
-                                    ip: frame.ip,
-                                })
-                                .collect();
-                            return Ok(FrameStart::VmFrames(frames));
-                        }
-                        // The VM runs the function again from its start. Whatever native code
-                        // already wrote while it ran (see `NativeListArena::flush_if_due`) is not
-                        // written a second time.
-                        self.replay_skip_stdout.expect(
-                            &native_arena.flushed_stdout_text,
-                            native_arena.flushed_stdout,
-                        );
-                        self.replay_skip_stderr.expect(
-                            &native_arena.flushed_stderr_text,
-                            native_arena.flushed_stderr,
-                        );
-                        budget.refund(outcome.steps);
-                        budget.refund_allocation(outcome.allocations);
-                    }
-                    2 => {
-                        let span = fault_frame
-                            .code
-                            .get(outcome.fault_ip)
-                            .map(|i| i.span)
-                            .unwrap_or_default();
-                        return Err(native_runtime_error(
-                            &self.artifact,
-                            &outcome.trace,
-                            "R_DIV_ZERO",
-                            "integer division by zero",
-                            span,
-                        ));
-                    }
-                    3 => {
-                        let span = fault_frame
-                            .code
-                            .get(outcome.fault_ip)
-                            .map(|i| i.span)
-                            .unwrap_or_default();
-                        let step_error = guion_vm_core::step_limit_error(&budget, span);
-                        let mut error = native_runtime_error(
-                            &self.artifact,
-                            &outcome.trace,
-                            step_error.code,
-                            step_error.message,
-                            span,
-                        );
-                        error.step_usage = step_error.step_usage;
-                        return Err(error);
-                    }
-                    4 => {
-                        let span = fault_frame
-                            .code
-                            .get(outcome.fault_ip)
-                            .map(|i| i.span)
-                            .unwrap_or_default();
-                        return Err(native_runtime_error(
-                            &self.artifact,
-                            &outcome.trace,
-                            "R_FLOAT_NONFINITE",
-                            "Float64 operation produced a non-finite value",
-                            span,
-                        ));
-                    }
-                    5 => {
-                        let span = fault_frame.code.first().map(|i| i.span).unwrap_or_default();
-                        return Err(native_runtime_error(
-                            &self.artifact,
-                            &outcome.trace,
-                            "R_CALL_DEPTH",
-                            format!("call depth exceeds {}", self.policy.call_depth_limit),
-                            span,
-                        ));
-                    }
-                    6 => {
-                        let span = fault_frame
-                            .code
-                            .get(outcome.fault_ip)
-                            .map(|i| i.span)
-                            .unwrap_or_default();
-                        return Err(native_runtime_error(
-                            &self.artifact,
-                            &outcome.trace,
-                            "R_CANCELLED",
-                            "invocation was cancelled",
-                            span,
-                        ));
-                    }
-                    7 => {
-                        let span = fault_frame
-                            .code
-                            .get(outcome.fault_ip)
-                            .map(|i| i.span)
-                            .unwrap_or_default();
-                        return Err(native_runtime_error(
-                            &self.artifact,
-                            &outcome.trace,
-                            "R_MATH_DOMAIN",
-                            "sqrt requires a non-negative value",
-                            span,
-                        ));
+                        self.commit_native_output(native_arena)?;
+                        return Ok(Some(FrameStart::Returned(value)));
                     }
                     _ => {
-                        return Err(RuntimeError::new(
-                            "R_NATIVE_INVALID",
-                            "native function returned an invalid status",
-                            f.code.first().map(|i| i.span).unwrap_or_default(),
-                        ));
+                        return self.native_failure(
+                            index,
+                            outcome,
+                            native_arena,
+                            call_site,
+                            budget,
+                        );
                     }
                 }
             }
         }
-        Ok(FrameStart::Vm(new_vm_frame(
-            &artifact, index, args, depth, call_site,
-        )))
+        Ok(None)
+    }
+
+    /// Runs a higher-order operation over a whole list by entering machine code once per
+    /// element with raw words, reusing one arena and one set of buffers. `Ok(None)` means the
+    /// operation does not qualify (no machine code for the target, or a type that is not a
+    /// scalar) and nothing has run. Any element the fast call cannot finish (an argument that
+    /// does not fit a word, a deoptimization, a fault) goes through the same code the per-element
+    /// path uses, so its value, error and trace are the ones the VM gives.
+    fn higher_order_batch(
+        &mut self,
+        op: HigherOrderBatch<'_>,
+        call: HigherOrderCall<'_>,
+    ) -> Result<Option<Value>, RuntimeError> {
+        let HigherOrderBatch {
+            kind,
+            target,
+            captured,
+            initial,
+            list,
+            depth,
+            budget,
+            span,
+        } = op;
+        let Some(native) = self.native_code.clone() else {
+            return Ok(None);
+        };
+        if !native.has_function(target) || list.len() == 0 {
+            return Ok(None);
+        }
+        let artifact = Arc::clone(&self.artifact);
+        let Some(function) = artifact.functions.get(target) else {
+            return Ok(None);
+        };
+        let captured = captured.unwrap_or(&[]);
+        let fold = kind == HigherOrderKind::FoldList;
+        let wanted = captured.len() + if fold { 2 } else { 1 };
+        if function.parameters.len() != wanted {
+            return Ok(None);
+        }
+        let (captured_types, rest) = function.parameters.split_at(captured.len());
+        let (accumulator, element) = if fold {
+            (Some(rest[0].clone()), rest[1].clone())
+        } else {
+            (None, rest[0].clone())
+        };
+        let result_ok = match kind {
+            HigherOrderKind::FilterList | HigherOrderKind::AnyList | HigherOrderKind::AllList => {
+                function.result == Type::Bool
+            }
+            HigherOrderKind::FoldList => accumulator.as_ref() == Some(&function.result),
+            _ => is_scalar_type(&function.result),
+        };
+        if !result_ok
+            || !is_scalar_type(&element)
+            || !accumulator.as_ref().is_none_or(is_scalar_type)
+            || !captured_types.iter().all(is_scalar_type)
+            || (matches!(list, HigherOrderList::Floats(_)) && element != Type::Float64)
+            || (fold && initial.is_none())
+        {
+            return Ok(None);
+        }
+        let Some(captured_words) = captured
+            .iter()
+            .zip(captured_types)
+            .map(|(value, ty)| scalar_word(value, ty))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        if check_call_depth(&artifact, &self.policy.vm_limits(), target, depth + 1).is_err() {
+            return Ok(None);
+        }
+        let batch = BatchTarget {
+            native,
+            index: target,
+            call_depth: depth + 1,
+            captured_words,
+            captured_values: captured.to_vec(),
+            accumulator,
+            element,
+            result: function.result.clone(),
+        };
+        let mut entry = take_native_entry(
+            Arc::as_ptr(budget),
+            self.policy.max_collection_items,
+            self.policy.output_limit_bytes,
+            self.program_output_bytes(),
+            budget.runtime_profile.clone(),
+        );
+        self.attach_entry(&mut entry, budget);
+        let outcome = self.batch_loop(kind, &batch, initial, list, &mut entry, budget, span, call);
+        release_native_entry(entry);
+        outcome.map(Some)
+    }
+
+    fn attach_entry(&mut self, entry: &mut NativeEntry, budget: &Arc<Budget>) {
+        entry.arena.attach_runtime_context(
+            self as *mut Instance,
+            Arc::clone(&self.artifact),
+            Arc::clone(&self.native_constants),
+            budget.clone(),
+            self.policy.vm_limits(),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn batch_loop(
+        &mut self,
+        kind: HigherOrderKind,
+        batch: &BatchTarget,
+        initial: Option<&Value>,
+        list: &HigherOrderList,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+        call: HigherOrderCall<'_>,
+    ) -> Result<Value, RuntimeError> {
+        let count = list.len();
+        let wrong_type =
+            |message: &str| RuntimeError::new("R_TYPE_INVALID", message.to_owned(), span);
+        match kind {
+            HigherOrderKind::MapList => {
+                let mut mapped = Vec::with_capacity(count);
+                for index in 0..count {
+                    let item = list.get(index);
+                    mapped.push(self.batch_step(batch, entry, budget, span, call, None, &item)?);
+                }
+                Ok(Value::from_list_items(mapped))
+            }
+            HigherOrderKind::TryMapList => {
+                let mut outcomes = Vec::with_capacity(count);
+                for index in 0..count {
+                    let item = list.get(index);
+                    match self.batch_step(batch, entry, budget, span, call, None, &item) {
+                        Ok(value) => outcomes.push(Value::ResultOk(Box::new(value))),
+                        Err(error) if error.code == "R_CANCELLED" => return Err(error),
+                        Err(error) => {
+                            let mut trace = error.trace;
+                            trace.push(span);
+                            outcomes.push(Value::ResultErr(Box::new(Value::TaskError(Box::new(
+                                TaskErrorValue {
+                                    index: BigInt::from_usize(index),
+                                    code: error.code,
+                                    message: error.message,
+                                    trace,
+                                },
+                            )))));
+                        }
+                    }
+                }
+                Ok(Value::List(Shared::new(outcomes)))
+            }
+            HigherOrderKind::FilterList => {
+                let mut kept = Vec::new();
+                for index in 0..count {
+                    let item = list.get(index);
+                    match self.batch_step(batch, entry, budget, span, call, None, &item)? {
+                        Value::Bool(true) => kept.push(item),
+                        Value::Bool(false) => {}
+                        _ => return Err(wrong_type("filter_list function must return Bool")),
+                    }
+                }
+                Ok(Value::from_list_items(kept))
+            }
+            HigherOrderKind::AnyList | HigherOrderKind::AllList => {
+                let any = kind == HigherOrderKind::AnyList;
+                let mut answer = !any;
+                for index in 0..count {
+                    let item = list.get(index);
+                    match self.batch_step(batch, entry, budget, span, call, None, &item)? {
+                        Value::Bool(flag) => {
+                            if flag == any {
+                                answer = any;
+                                break;
+                            }
+                        }
+                        _ => return Err(wrong_type("the function must return Bool")),
+                    }
+                }
+                Ok(Value::Bool(answer))
+            }
+            _ => {
+                let mut accumulator = initial.expect("fold_list has an initial value").clone();
+                for index in 0..count {
+                    let item = list.get(index);
+                    accumulator = self.batch_step(
+                        batch,
+                        entry,
+                        budget,
+                        span,
+                        call,
+                        Some(&accumulator),
+                        &item,
+                    )?;
+                }
+                Ok(accumulator)
+            }
+        }
+    }
+
+    /// One element: the compiled function called with raw words. The result and every error
+    /// match what `invoke_inner` followed by the operation's span would give.
+    #[allow(clippy::too_many_arguments)]
+    fn batch_step(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+        call: HigherOrderCall<'_>,
+        accumulator: Option<&Value>,
+        item: &Value,
+    ) -> Result<Value, RuntimeError> {
+        let general = |this: &mut Self| {
+            let mut args = Vec::with_capacity(1 + usize::from(accumulator.is_some()));
+            args.extend(accumulator.cloned());
+            args.push(item.clone());
+            call(this, args)
+        };
+        let NativeEntry {
+            arena,
+            scratch,
+            words,
+        } = &mut *entry;
+        words.clear();
+        words.extend_from_slice(&batch.captured_words);
+        if let (Some(value), Some(ty)) = (accumulator, &batch.accumulator) {
+            match scalar_word(value, ty) {
+                Some(word) => words.push(word),
+                None => return general(self),
+            }
+        }
+        match scalar_word(item, &batch.element) {
+            Some(word) => words.push(word),
+            None => return general(self),
+        }
+        let depth_limit = self.policy.call_depth_limit;
+        let Some(raw) = batch.native.invoke_raw(
+            batch.index,
+            words,
+            Arc::as_ptr(budget) as *const std::ffi::c_void,
+            batch.call_depth,
+            depth_limit,
+            arena,
+            scratch,
+        ) else {
+            return general(self);
+        };
+        self.native_calls.fetch_add(raw.calls, Ordering::Relaxed);
+        let push_span = |mut error: RuntimeError| {
+            error.trace.push(span);
+            error
+        };
+        if raw.status == 0 {
+            if !arena.is_pristine() {
+                let committed = self.commit_native_output(arena);
+                arena.reset();
+                arena.bind(
+                    Arc::as_ptr(budget),
+                    self.policy.max_collection_items,
+                    self.policy.output_limit_bytes,
+                    self.program_output_bytes(),
+                    budget.runtime_profile.clone(),
+                );
+                self.attach_entry(entry, budget);
+                committed.map_err(push_span)?;
+            }
+            return Ok(scalar_value(raw.value, &batch.result));
+        }
+        let Some(outcome) =
+            batch
+                .native
+                .outcome(batch.index, raw, batch.call_depth, arena, scratch, false)
+        else {
+            return general(self);
+        };
+        if outcome.status >= 2 || arena.host_error.is_some() {
+            if let Err(error) = self.commit_native_output(arena) {
+                return Err(push_span(error));
+            }
+        }
+        let failure = self.native_failure(batch.index, outcome, arena, None, budget);
+        arena.reset();
+        arena.bind(
+            Arc::as_ptr(budget),
+            self.policy.max_collection_items,
+            self.policy.output_limit_bytes,
+            self.program_output_bytes(),
+            budget.runtime_profile.clone(),
+        );
+        self.attach_entry(entry, budget);
+        let frame = match failure {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                let mut args = batch.captured_values.clone();
+                args.extend(accumulator.cloned());
+                args.push(item.clone());
+                let artifact = Arc::clone(&self.artifact);
+                FrameStart::Vm(new_vm_frame(
+                    &artifact,
+                    batch.index,
+                    args,
+                    batch.call_depth,
+                    None,
+                ))
+            }
+            Err(error) => return Err(push_span(error)),
+        };
+        match frame {
+            FrameStart::Returned(value) => Ok(value),
+            FrameStart::Vm(frame) => self
+                .run_guest_frames(frame, budget.clone())
+                .map_err(push_span),
+            FrameStart::VmFrames(frames) => self
+                .run_guest_frame_stack(frames, budget.clone())
+                .map_err(push_span),
+        }
+    }
+
+    /// What follows a native call that did not return a value: a deoptimization (the VM resumes
+    /// from the captured frames or runs the function again from its start) or a fault. `Ok(None)`
+    /// means the caller runs the function in the VM from its first instruction.
+    fn native_failure(
+        &mut self,
+        index: usize,
+        mut outcome: NativeOutcome,
+        native_arena: &mut NativeListArena,
+        call_site: Option<Span>,
+        budget: &Arc<Budget>,
+    ) -> Result<Option<FrameStart>, RuntimeError> {
+        let artifact = Arc::clone(&self.artifact);
+        let f = &artifact.functions[index];
+        let fault_frame = artifact.functions.get(outcome.fault_function).unwrap_or(f);
+        match outcome.status {
+            1 => {
+                if let Some(error) = native_arena.host_error.take() {
+                    return Err(error);
+                }
+                self.native_deoptimizations.fetch_add(1, Ordering::Relaxed);
+                *self
+                    .native_deoptimization_sites
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .entry((outcome.fault_function, outcome.fault_ip))
+                    .or_default() += 1;
+                if !outcome.continuations.is_empty() {
+                    self.commit_native_output(native_arena)?;
+                    if let Some(deepest) = outcome.continuations.last_mut() {
+                        deepest.call_site = call_site;
+                    }
+                    let frames = outcome
+                        .continuations
+                        .into_iter()
+                        .rev()
+                        .map(|frame| VmFrame {
+                            function_index: frame.function_index,
+                            depth: frame.depth,
+                            call_site: frame.call_site,
+                            locals: frame.locals,
+                            stack: frame.stack,
+                            ip: frame.ip,
+                        })
+                        .collect();
+                    return Ok(Some(FrameStart::VmFrames(frames)));
+                }
+                // The VM runs the function again from its start. Whatever native code
+                // already wrote while it ran (see `NativeListArena::flush_if_due`) is not
+                // written a second time.
+                self.replay_skip_stdout.expect(
+                    &native_arena.flushed_stdout_text,
+                    native_arena.flushed_stdout,
+                );
+                self.replay_skip_stderr.expect(
+                    &native_arena.flushed_stderr_text,
+                    native_arena.flushed_stderr,
+                );
+                budget.refund(outcome.steps);
+                budget.refund_allocation(outcome.allocations);
+            }
+            2 => {
+                let span = fault_frame
+                    .code
+                    .get(outcome.fault_ip)
+                    .map(|i| i.span)
+                    .unwrap_or_default();
+                return Err(native_runtime_error(
+                    &self.artifact,
+                    &outcome.trace,
+                    "R_DIV_ZERO",
+                    "integer division by zero",
+                    span,
+                ));
+            }
+            3 => {
+                let span = fault_frame
+                    .code
+                    .get(outcome.fault_ip)
+                    .map(|i| i.span)
+                    .unwrap_or_default();
+                let step_error = guion_vm_core::step_limit_error(budget, span);
+                let mut error = native_runtime_error(
+                    &self.artifact,
+                    &outcome.trace,
+                    step_error.code,
+                    step_error.message,
+                    span,
+                );
+                error.step_usage = step_error.step_usage;
+                return Err(error);
+            }
+            4 => {
+                let span = fault_frame
+                    .code
+                    .get(outcome.fault_ip)
+                    .map(|i| i.span)
+                    .unwrap_or_default();
+                return Err(native_runtime_error(
+                    &self.artifact,
+                    &outcome.trace,
+                    "R_FLOAT_NONFINITE",
+                    "Float64 operation produced a non-finite value",
+                    span,
+                ));
+            }
+            5 => {
+                let span = fault_frame.code.first().map(|i| i.span).unwrap_or_default();
+                return Err(native_runtime_error(
+                    &self.artifact,
+                    &outcome.trace,
+                    "R_CALL_DEPTH",
+                    format!("call depth exceeds {}", self.policy.call_depth_limit),
+                    span,
+                ));
+            }
+            6 => {
+                let span = fault_frame
+                    .code
+                    .get(outcome.fault_ip)
+                    .map(|i| i.span)
+                    .unwrap_or_default();
+                return Err(native_runtime_error(
+                    &self.artifact,
+                    &outcome.trace,
+                    "R_CANCELLED",
+                    "invocation was cancelled",
+                    span,
+                ));
+            }
+            7 => {
+                let span = fault_frame
+                    .code
+                    .get(outcome.fault_ip)
+                    .map(|i| i.span)
+                    .unwrap_or_default();
+                return Err(native_runtime_error(
+                    &self.artifact,
+                    &outcome.trace,
+                    "R_MATH_DOMAIN",
+                    "sqrt requires a non-negative value",
+                    span,
+                ));
+            }
+            _ => {
+                return Err(RuntimeError::new(
+                    "R_NATIVE_INVALID",
+                    "native function returned an invalid status",
+                    f.code.first().map(|i| i.span).unwrap_or_default(),
+                ));
+            }
+        }
+        Ok(None)
     }
 
     fn run_guest_frames(
