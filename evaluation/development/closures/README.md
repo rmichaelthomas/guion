@@ -56,53 +56,57 @@ Median seconds per lane, and the median of paired per-trial ratios with the 95% 
 
 | workload | closure (s) | loop (s) | CPython (s) | closure / loop | closure / CPython |
 |---|---|---|---|---|---|
-| map_fold | 0.165 | 0.226 | 0.248 | 0.73 (0.73-0.73) | 0.67 (0.67-0.68) |
-| filter | 0.153 | 0.208 | 0.195 | 0.74 (0.73-0.74) | 0.79 (0.78-0.79) |
-| any_all | 0.290 | 0.407 | 0.362 | 0.71 (0.70-0.72) | 0.80 (0.80-0.81) |
-| call_fn | 0.575 | 0.030 | 0.278 | 19.45 (19.17-19.64) | 2.07 (2.02-2.10) |
-| sort_by_key | 0.361 | 0.271 | 0.361 | 1.33 (1.32-1.35) | 1.00 (0.99-1.02) |
-| sort_by | 1.009 | 0.126 | 0.624 | 7.84 (7.74-8.12) | 1.59 (1.58-1.67) |
-| parallel_map | 0.063 | 0.390 | 2.528 | 0.16 (0.16-0.16) | 0.03 (0.02-0.03) |
+| map_fold | 0.174 | 0.237 | 0.259 | 0.73 (0.73-0.74) | 0.67 (0.67-0.68) |
+| filter | 0.162 | 0.217 | 0.201 | 0.75 (0.74-0.75) | 0.81 (0.80-0.81) |
+| any_all | 0.305 | 0.422 | 0.372 | 0.72 (0.72-0.72) | 0.82 (0.82-0.82) |
+| call_fn | 0.068 | 0.031 | 0.277 | 2.18 (2.09-2.22) | 0.24 (0.24-0.25) |
+| sort_by_key | 0.414 | 0.299 | 0.429 | 1.38 (1.37-1.39) | 0.97 (0.96-0.98) |
+| sort_by | 1.094 | 0.140 | 0.701 | 7.79 (7.45-7.99) | 1.54 (1.52-1.59) |
+| parallel_map | 0.071 | 0.400 | 2.585 | 0.18 (0.18-0.18) | 0.03 (0.03-0.03) |
 
 Readings:
 
-- The list workloads (`map_fold`, `filter`, `any_all`) run at 0.67 to 0.80 of CPython's time and at
-  0.71 to 0.74 of the Guion loop lane. This is after the cheap entry into machine code and the
+- The list workloads (`map_fold`, `filter`, `any_all`) run at 0.67 to 0.82 of CPython's time and at
+  0.72 to 0.75 of the Guion loop lane. This is after the cheap entry into machine code and the
   batched list operations (`c1c4f77`); the first run of this kit (4.2 to 6.1 times CPython) is in
   the history of this file.
-- `call_fn` is still the extreme: the closure lane is 19 times slower than the loop lane (0.575 s
-  against 0.030 s) and 2.1 times slower than CPython. A function value called in a `while` loop
-  from `main` still enters machine code once per call.
-- `sort_by` with a key function is level with CPython's `sorted(key=...)` (1.00) and 1.33 times
+- `call_fn` went from 0.575 s to 0.068 s (from 19 times the loop lane to 2.2, and from 2.1 times
+  CPython to 0.24): `main` and the literal are both machine code, and a call through the function
+  value is an indirect call inside machine code (`20d8271`). What is left over the loop lane is the
+  lookup of the target at run time and the pass through the arena.
+- `sort_by` with a key function is level with CPython's `sorted(key=...)` (0.97) and 1.38 times
   the key-sort loop lane (below).
-- `sort_by` with a comparator is 1.6 times slower than CPython. Its loop lane is not a comparator
+- `sort_by` with a comparator is 1.5 times slower than CPython. Its loop lane is not a comparator
   sort any more: it builds the key list `0 - x % 1000` and orders it with `list_argsort` and
   `list_take`, so it compares a comparator sort with a key sort, and the 7.8 ratio is
   that difference, not the cost of calling the comparator alone.
 - `parallel_map` is 0.03 of CPython's time; the worker body is compiled, and only the dispatch is
   on the VM.
-- In the three list workloads the `loop` lane's `main` runs on the interpreter (see below), because
-  `list_push` into a growing list keeps it there, so the loop lane in those rows is interpreted
-  `while` loops, not machine code. In `call_fn` there is no list, `main` is machine code, and the gap
-  is largest.
+- The three list workloads did not move with the last two commits (`9489057`, `b63a39a`): their
+  `main` still runs on the interpreter (see below), so the higher-order operation is still the
+  interpreter's batched one, and the `loop` lane in those rows is interpreted `while` loops, not
+  machine code.
 
 ## `guion inspect --speed` for each closure lane
 
-Every function literal compiles to machine code. `main`, which makes the function values and runs
-the higher-order operation, stays on the interpreter in every case. (The `main` of
-`map_fold/loop.gu` and the other list `loop.gu` files is also interpreted; `call_fn/loop.gu`'s is
-machine code.)
+Every function literal compiles to machine code. `main` is machine code only in `call_fn`. In the
+list workloads it is blocked by `native_loop_value_arena_retention` at the `map_list` or
+`filter_list` line: a loop that makes a new list on every round is not compiled, because machine
+code keeps every list it makes in its arena until the function returns (the interpreter frees them
+as the loop goes). A higher-order operation that returns a scalar (`fold_list`, `any_list`,
+`all_list`) in a loop does not block, and neither does a function value that captures nothing, made in the loop (a literal that
+captures a value is an arena entry and still blocks one).
 
 ```
-map_fold      main: interpreter, unsupported_types_or_control_flow (blocked near line 6)
+map_fold      main: interpreter, native_loop_value_arena_retention (blocked near line 11)
               lambda@12:31#0: machine code
               lambda@13:46#1: machine code
-filter        main: interpreter, unsupported_types_or_control_flow (blocked near line 6)
+filter        main: interpreter, native_loop_value_arena_retention (blocked near line 11)
               lambda@12:34#0: machine code
-any_all       main: interpreter, unsupported_types_or_control_flow (blocked near line 6)
+any_all       main: interpreter, native_loop_value_arena_retention (blocked near line 11)
               lambda@12:25#0: machine code
               lambda@14:25#1: machine code
-call_fn       main: interpreter, unsupported_types_or_control_flow (blocked near line 3)
+call_fn       main: machine code
               lambda@3:13#0: machine code
 sort_by_key   main: interpreter, unsupported_types_or_control_flow (blocked near line 8)
               lambda@8:26#0: machine code
@@ -117,9 +121,6 @@ unsupported_types_or_control_flow (blocked near line 11)`. Line 11 is the
 `list_take(xs, list_argsort(keys))` line; `list_argsort` has no machine code (its comparisons
 charge the step budget, so it runs once, in the interpreter) and the `list_push` loops above it
 would keep `main` there anyway. `parallel_map/loop.gu` has `work` and `main` as machine code.
-
-The "blocked near line" for the list workloads is the `list_push` assignment that builds the list; in
-`call_fn` it is the line that makes the function value (not checked further).
 
 ## Where the time goes (`map_fold`, closure lane)
 
