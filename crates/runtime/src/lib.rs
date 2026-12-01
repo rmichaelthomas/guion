@@ -4400,6 +4400,8 @@ impl Instance {
                     list_set_int_local: native_list_set_int_local as *const () as *const u8,
                     list_set_bool_local: native_list_set_bool_local as *const () as *const u8,
                     charge_record: native_charge_record as *const () as *const u8,
+                    make_function: native_make_function as *const () as *const u8,
+                    resolve_function: native_resolve_function as *const () as *const u8,
                     charge_value_clone: native_charge_value_clone as *const () as *const u8,
                     make_tagged_value: native_make_tagged_value as *const () as *const u8,
                     math: native_math as *const () as *const u8,
@@ -7149,6 +7151,128 @@ native_list_set_entry!(native_list_set_bool_copy, NATIVE_LIST_BOOL_KIND, true);
 native_list_set_entry!(native_list_set_float_local, NATIVE_LIST_FLOAT_KIND, false);
 native_list_set_entry!(native_list_set_int_local, NATIVE_LIST_INT_KIND, false);
 native_list_set_entry!(native_list_set_bool_local, NATIVE_LIST_BOOL_KIND, false);
+
+/// Makes the function value `MakeFn` or `MakeClosure` makes, as a handle in the arena. The
+/// captured values are `count` words with `tags` saying whether each is an Int, a Float64 or a
+/// Bool. Returns 0 when the value cannot be made here, and the VM then makes it.
+unsafe extern "C" fn native_make_function(
+    arena: *mut NativeListArena,
+    target: i64,
+    count: i64,
+    words: *const i64,
+    tags: *const i64,
+) -> i64 {
+    let (Ok(target), Ok(count)) = (usize::try_from(target), usize::try_from(count)) else {
+        return 0;
+    };
+    if arena.is_null() || count > native_backend::NATIVE_MAX_CAPTURED {
+        return 0;
+    }
+    // SAFETY: generated code passes `count` words and tags it has just written.
+    let (words, tags) = unsafe {
+        if count == 0 {
+            (&[][..], &[][..])
+        } else {
+            (
+                std::slice::from_raw_parts(words, count),
+                std::slice::from_raw_parts(tags, count),
+            )
+        }
+    };
+    let mut captured = Vec::with_capacity(count);
+    for (word, tag) in words.iter().zip(tags) {
+        captured.push(match tag {
+            1 => Value::Int(BigInt::from_i64(*word)),
+            2 => match Float64::new(f64::from_bits(*word as u64)) {
+                Some(value) => Value::Float64(value),
+                None => return 0,
+            },
+            3 => Value::Bool(*word != 0),
+            _ => return 0,
+        });
+    }
+    let value = if count == 0 {
+        Value::Function(target)
+    } else {
+        Value::Closure(target, Shared::new(captured))
+    };
+    // SAFETY: the arena belongs to the native invocation making this call.
+    unsafe { &mut *arena }.store_value(value).unwrap_or(0)
+}
+
+/// Looks up the function value behind `handle` for a call with `argc` arguments whose types are
+/// `signature` (see `native_fn_signature_word`). On success it writes the captured values to the
+/// front of `args`, the number of them and the function index to `meta`, and returns the address
+/// of the function's machine code. It returns 0 for anything the VM must handle: a value that is
+/// not a function of this program, a wrong arity or type, a captured value that is not a machine
+/// word, a target without machine code.
+unsafe extern "C" fn native_resolve_function(
+    arena: *mut NativeListArena,
+    handle: i64,
+    argc: i64,
+    signature: i64,
+    args: *mut i64,
+    meta: *mut i64,
+) -> i64 {
+    let Ok(argc) = usize::try_from(argc) else {
+        return 0;
+    };
+    if arena.is_null() || args.is_null() || meta.is_null() {
+        return 0;
+    }
+    // SAFETY: the arena belongs to the native invocation making this call.
+    let arena = unsafe { &*arena };
+    let Some(context) = arena.runtime_context.as_ref() else {
+        return 0;
+    };
+    let (index, captured): (usize, &[Value]) = match arena.value(handle) {
+        Some(Value::Function(index)) => (*index, &[]),
+        Some(Value::Closure(index, values)) => (*index, values.as_slice()),
+        _ => return 0,
+    };
+    let Some(callee) = context.artifact.functions.get(index) else {
+        return 0;
+    };
+    let held = captured.len();
+    if held > native_backend::NATIVE_MAX_CAPTURED || callee.parameters.len() != held + argc {
+        return 0;
+    }
+    let code = |ty: &Type| native_backend::native_fn_type_code(ty).unwrap_or(0);
+    let types_match = callee.parameters[held..]
+        .iter()
+        .enumerate()
+        .all(|(position, ty)| code(ty) == (signature >> (position * 4)) & 0xF)
+        && code(&callee.result) == (signature >> 48) & 0xF;
+    if !types_match {
+        return 0;
+    }
+    for (position, (value, ty)) in captured.iter().zip(&callee.parameters).enumerate() {
+        let word = match (value, ty) {
+            (Value::Int(value), Type::Int) => match value.to_i64() {
+                Some(word) => word,
+                None => return 0,
+            },
+            (Value::Float64(value), Type::Float64) => value.get().to_bits() as i64,
+            (Value::Bool(value), Type::Bool) => i64::from(*value),
+            _ => return 0,
+        };
+        // SAFETY: the array has room for `NATIVE_MAX_CAPTURED` captured values.
+        unsafe { *args.add(position) = word };
+    }
+    // SAFETY: the instance outlives the arena attached to it.
+    let entry = unsafe { context.instance.as_ref() }
+        .and_then(|instance| instance.native_code.as_ref())
+        .and_then(|code| code.indirect_entry(index));
+    let Some(entry) = entry else {
+        return 0;
+    };
+    // SAFETY: `meta` points at two words.
+    unsafe {
+        *meta = held as i64;
+        *meta.add(1) = index as i64;
+    }
+    entry as i64
+}
 
 unsafe extern "C" fn native_charge_record(arena: *mut NativeListArena, bytes: i64) -> i32 {
     if arena.is_null() || bytes < 0 {

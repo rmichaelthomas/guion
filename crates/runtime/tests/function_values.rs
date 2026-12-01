@@ -870,10 +870,14 @@ fn programs_with_function_values_give_identical_output_with_machine_code_on_and_
     let output = native.take_output();
     assert_eq!(output, vm.take_output());
     assert_eq!(output, "499500\n19800\n30\n[5, 6, 7]\nfalse\ntrue\n");
-    // Functions that form or call function values stay in the interpreter; the plain loop
-    // still compiles.
+    // A function that calls a function value compiles; one that makes a function value in a loop
+    // (`via_values`) or runs a higher-order operation (`main`) stays in the interpreter.
     let compiled = native.native_function_names();
-    for name in ["via_values", "apply_twice", "main"] {
+    assert!(
+        compiled.iter().any(|compiled| compiled == "apply_twice"),
+        "`apply_twice` calls a function value and compiles: {compiled:?}"
+    );
+    for name in ["via_values", "main"] {
         assert!(
             !compiled.iter().any(|compiled| compiled == name),
             "`{name}` uses function values and must not be compiled: {compiled:?}"
@@ -1097,4 +1101,166 @@ fn the_output_limit_is_checked_against_output_a_vm_fallback_printed_mid_batch() 
     }
     assert!(limit_errors > 10);
     assert!(both(source).native_calls > 0);
+}
+
+// ---- Function values inside machine code ----
+
+/// Runs `source` with machine code on and off, checks the two agree, and returns the output and
+/// the names of the functions that had machine code.
+fn same_compiled(source: &str) -> (String, Vec<String>) {
+    let artifact = compile("native-fn.gu", source)
+        .unwrap_or_else(|error| panic!("{} {}", error.code, error.message));
+    let mut instance = Runtime::new()
+        .load(artifact.clone(), policy())
+        .expect("native runtime loads");
+    instance.invoke("main", vec![]).expect("native run");
+    let output = instance.take_output();
+    let names = instance.native_function_names();
+    let mut vm = Runtime::vm_only().load(artifact, policy()).unwrap();
+    vm.invoke("main", vec![]).expect("VM run");
+    assert_eq!(output, vm.take_output());
+    (output, names)
+}
+
+fn assert_compiled(names: &[String], expected: &[&str]) {
+    for name in expected {
+        assert!(
+            names.iter().any(|candidate| candidate == name),
+            "`{name}` should have machine code: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn a_local_function_value_called_in_a_loop_is_machine_code_with_and_without_captures() {
+    let source = "fn main() -> Unit:\n    let k = 5\n    let f = fn(x: Int) -> Int: x * 3 + k\n    let g = fn(x: Int) -> Int: x + 1\n    var total = 0\n    var i = 0\n    while i < 3000:\n        set total = (total + f(i) + g(i)) % 1000003\n        set i = i + 1\n    print(total)\n";
+    let (out, names) = same_compiled(source);
+    assert_compiled(&names, &["main", "lambda@3:13#0", "lambda@4:13#1"]);
+    assert_eq!(out.trim().parse::<i64>().unwrap(), {
+        let mut total = 0_i64;
+        for i in 0..3000 {
+            total = (total + i * 3 + 5 + i + 1) % 1_000_003;
+        }
+        total
+    });
+}
+
+#[test]
+fn a_function_value_passed_as_a_parameter_and_called_is_machine_code() {
+    let source = "fn apply(f: fn(Int) -> Int, x: Int) -> Int:\n    return f(f(x))\n\nfn run(n: Int, k: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        set total = total + apply(fn(x: Int) -> Int: x * 2 + k, i)\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(run(10, 3))\n";
+    let (out, names) = same_compiled(source);
+    assert_compiled(&names, &["apply"]);
+    assert_eq!(
+        out,
+        "225\n".replace("225", &{
+            let mut total = 0;
+            for i in 0..10 {
+                total += (i * 2 + 3) * 2 + 3;
+            }
+            total.to_string()
+        })
+    );
+}
+
+#[test]
+fn a_returned_function_value_round_trips_through_the_bridge() {
+    let source = "fn make(k: Int, flag: Bool, scale: Float64) -> fn(Int) -> Int:\n    if flag:\n        return fn(x: Int) -> Int: x + k\n    return fn(x: Int) -> Int: x * k\n\nfn main() -> Unit:\n    let a = make(4, true, 1.5)\n    let b = make(4, false, 1.5)\n    print(a(10))\n    print(b(10))\n";
+    let (out, names) = same_compiled(source);
+    assert_compiled(&names, &["make"]);
+    assert_eq!(out, "14\n40\n");
+}
+
+#[test]
+fn captured_ints_floats_and_bools_reach_the_callee() {
+    let source = "fn main() -> Unit:\n    let n = 7\n    let s = 0.5\n    let up = true\n    let f = fn(x: Float64) -> Float64: x * s + 1.0\n    let g = fn(i: Int) -> Bool: up and i > n\n    var acc = 0.0\n    var j = 0\n    while j < 20:\n        set acc = acc + f(1.0)\n        if g(j):\n            set j = j + 2\n        else:\n            set j = j + 1\n    print(acc)\n    print(j)\n";
+    let (_, names) = same_compiled(source);
+    assert_compiled(&names, &["main"]);
+}
+
+#[test]
+fn an_overflow_in_the_callee_gives_the_exact_result_through_a_function_value() {
+    let source = "fn main() -> Unit:\n    let f = fn(x: Int) -> Int: x * x\n    var total = 0\n    var x = 3037000490\n    var i = 0\n    while i < 30:\n        set total = total + f(x)\n        set x = x + 1\n        set i = i + 1\n    print(total)\n";
+    let (out, names) = same_compiled(source);
+    assert_compiled(&names, &["main", "lambda@2:13#0"]);
+    assert!(out.trim().len() > 19, "{out}");
+}
+
+#[test]
+fn an_error_through_a_function_value_keeps_its_code_message_and_trace() {
+    let source = "fn main() -> Unit:\n    let k = 100\n    let f = fn(x: Int) -> Int: k / x\n    var i = 3\n    var total = 0\n    while i >= 0:\n        set total = total + f(i)\n        set i = i - 1\n    print(total)\n";
+    let result = both(source);
+    assert_eq!(result.native, result.vm);
+    let (code, _, trace) = result.native.unwrap_err();
+    assert_eq!(code, "R_DIV_ZERO");
+    assert!(trace.len() >= 2);
+}
+
+#[test]
+fn a_deopt_in_the_middle_of_a_function_value_loop_finishes_in_the_vm() {
+    // The product leaves 64 bits halfway through the loop; the rest runs in the interpreter.
+    let source = "fn main() -> Unit:\n    let f = fn(a: Int, b: Int) -> Int: a * b\n    var acc = 1\n    var i = 1\n    while i < 40:\n        set acc = f(acc, i + 1)\n        set i = i + 1\n    print(acc)\n";
+    let (out, names) = same_compiled(source);
+    assert_compiled(&names, &["main"]);
+    assert_eq!(
+        out.trim(),
+        "815915283247897734345611269596115894272000000000"
+    );
+}
+
+#[test]
+fn the_allocation_limit_through_function_values_matches_the_vm() {
+    let source = "fn main() -> Unit:\n    let f = fn(a: Text, b: Int) -> Text: a + \"ab\"\n    var s = \"\"\n    var i = 0\n    while i < 400:\n        set s = f(s, i)\n        set i = i + 1\n    print(len(s))\n";
+    for limit in [4_000_000, 400_000, 100_000, 40_000, 10_000, 4_000] {
+        let result = both_with(
+            source,
+            HostPolicy {
+                allocation_limit_bytes: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "limit {limit}");
+    }
+}
+
+#[test]
+fn a_cancelled_run_through_function_values_stops_like_the_vm() {
+    use guion_runtime::CancellationToken;
+    let source = "fn main() -> Unit:\n    let f = fn(x: Int) -> Int: x + 1\n    var i = 0\n    while i < 100000000:\n        set i = f(i)\n    print(i)\n";
+    let artifact = compile("cancel.gu", source).unwrap();
+    let mut results = Vec::new();
+    for runtime in [Runtime::new(), Runtime::vm_only()] {
+        let mut instance = runtime.load(artifact.clone(), policy()).unwrap();
+        let token = CancellationToken::new();
+        token.cancel();
+        results.push(
+            instance
+                .invoke_with_cancellation("main", vec![], token)
+                .map(|_| ())
+                .map_err(|error| (error.code.to_string(), error.message)),
+        );
+    }
+    assert_eq!(
+        results[0].clone().unwrap_err().0,
+        results[1].clone().unwrap_err().0
+    );
+    assert_eq!(results[0].clone().unwrap_err().0, "R_CANCELLED");
+}
+
+#[test]
+fn a_target_without_machine_code_is_called_through_the_vm_with_the_right_answer() {
+    // `slow` builds a list with `list_push`, which keeps it in the interpreter.
+    let source = "fn slow(x: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < x:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    return len(xs)\n\nfn main() -> Unit:\n    let f = slow\n    var total = 0\n    var i = 0\n    while i < 50:\n        set total = total + f(i)\n        set i = i + 1\n    print(total)\n";
+    let (out, names) = same_compiled(source);
+    assert!(!names.iter().any(|name| name == "slow"), "{names:?}");
+    assert_eq!(out, "1225\n");
+}
+
+#[test]
+fn higher_order_operations_in_a_function_with_function_values_match_the_vm() {
+    let source = format!(
+        "{BATCH_PREAMBLE}fn work(xs: List[Int], k: Int) -> Int:\n    let ys = map_list(xs, fn(x: Int) -> Int: x * k)\n    let zs = filter_list(ys, fn(x: Int) -> Bool: x % 2 == 0)\n    let total = fold_list(zs, 0, add)\n    if any_list(zs, big) and all_list(xs, fn(x: Int) -> Bool: x >= 0):\n        return total\n    return 0 - total\n\nfn main() -> Unit:\n    print(work(build(20), 3))\n    print(try_map_list([5, 0, 2], fn(x: Int) -> Int: 10 / x))\n"
+    );
+    let result = both(&source);
+    assert_eq!(result.native, result.vm);
+    result.native.expect("runs");
 }

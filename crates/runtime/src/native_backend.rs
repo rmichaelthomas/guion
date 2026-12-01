@@ -649,6 +649,8 @@ pub(crate) struct NativeSymbols {
     pub(crate) count_guest_branch: *const u8,
     pub(crate) loop_safepoint: *const u8,
     pub(crate) flush_tick: *const u8,
+    pub(crate) make_function: *const u8,
+    pub(crate) resolve_function: *const u8,
 }
 
 /// What machine code reads of an array: its flat element count and where the elements start.
@@ -723,6 +725,10 @@ pub(crate) struct NativeBackend {
     loop_safepoint: FuncId,
     loop_safepoint_functions: Vec<bool>,
     flush_tick: FuncId,
+    make_function: FuncId,
+    resolve_function: FuncId,
+    /// Whether a function value may enter each function through a table lookup.
+    indirect_callable: Vec<bool>,
     /// Functions that print, or reach a print through calls: their loop backedges write out output
     /// that has been held back too long.
     flush_tick_functions: Vec<bool>,
@@ -768,6 +774,7 @@ struct NativeFunctionRejectionProfile {
 #[derive(Debug)]
 pub(crate) struct NativeCode {
     functions: Vec<Option<usize>>,
+    indirect_callable: Vec<bool>,
     result_words: Vec<usize>,
     max_result_words: usize,
     vm_call_stays_in_vm: Vec<bool>,
@@ -891,6 +898,8 @@ impl NativeBackend {
         }
         builder.symbol("guion_loop_safepoint", symbols.loop_safepoint);
         builder.symbol("guion_flush_tick", symbols.flush_tick);
+        builder.symbol("guion_make_function", symbols.make_function);
+        builder.symbol("guion_resolve_function", symbols.resolve_function);
         let mut module = JITModule::new(builder);
         let pointer_type = module.target_config().pointer_type();
         if pointer_type != types::I64 {
@@ -1203,6 +1212,51 @@ impl NativeBackend {
         } else {
             None
         };
+        let mut make_function_signature = Signature::new(module.target_config().default_call_conv);
+        make_function_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        for _ in 0..4 {
+            make_function_signature
+                .params
+                .push(AbiParam::new(types::I64));
+        }
+        make_function_signature
+            .returns
+            .push(AbiParam::new(types::I64));
+        let make_function_id = module
+            .declare_function(
+                "guion_make_function",
+                Linkage::Import,
+                &make_function_signature,
+            )
+            .ok()?;
+        let mut resolve_function_signature =
+            Signature::new(module.target_config().default_call_conv);
+        resolve_function_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        for _ in 0..3 {
+            resolve_function_signature
+                .params
+                .push(AbiParam::new(types::I64));
+        }
+        resolve_function_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        resolve_function_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        resolve_function_signature
+            .returns
+            .push(AbiParam::new(types::I64));
+        let resolve_function_id = module
+            .declare_function(
+                "guion_resolve_function",
+                Linkage::Import,
+                &resolve_function_signature,
+            )
+            .ok()?;
         let mut backend = Self {
             module,
             reserve_fuel: reserve_fuel_id,
@@ -1229,6 +1283,9 @@ impl NativeBackend {
             loop_safepoint: loop_safepoint_id,
             loop_safepoint_functions: loop_safepoint_functions(artifact),
             flush_tick: flush_tick_id,
+            make_function: make_function_id,
+            resolve_function: resolve_function_id,
+            indirect_callable: vec![false; artifact.functions.len()],
             flush_tick_functions: functions_reaching_native_arena_allocations(
                 artifact,
                 &print_sites(artifact),
@@ -1337,6 +1394,18 @@ impl NativeBackend {
                 backend.functions[index] = Some(backend.module.get_finalized_function(function_id));
             }
         }
+        // A function value enters a function through a table lookup, which cannot see whether the
+        // function updates a list in place; direct calls to such functions stay in the VM, and so
+        // do these.
+        for (index, function) in artifact.functions.iter().enumerate() {
+            backend.indirect_callable[index] = backend.functions[index].is_some()
+                && !function.code.iter().any(|instruction| {
+                    matches!(
+                        instruction.op,
+                        Op::ListSetLocal(_) | Op::ListPushLocal(_) | Op::JsonPushLocal(_)
+                    )
+                });
+        }
         if backend.functions.iter().any(Option::is_some) {
             backend.function_rejection_profiles =
                 rejection_profiles.into_iter().flatten().collect();
@@ -1444,6 +1513,7 @@ impl NativeBackend {
                 .iter()
                 .map(|function| function.map(|pointer| pointer as usize))
                 .collect(),
+            indirect_callable: self.indirect_callable.clone(),
             result_words: self.result_words.clone(),
             max_result_words: self.max_result_words,
             vm_call_stays_in_vm: self.vm_call_stays_in_vm.clone(),
@@ -1456,6 +1526,14 @@ impl NativeCode {
         self.functions
             .get(function_index)
             .is_some_and(Option::is_some)
+    }
+
+    /// The address of the machine code a function value may call into, if the function has any.
+    pub(crate) fn indirect_entry(&self, function_index: usize) -> Option<usize> {
+        if !self.indirect_callable.get(function_index).copied()? {
+            return None;
+        }
+        *self.functions.get(function_index)?
     }
 
     pub(crate) fn vm_call_stays_in_vm(&self, function_index: usize) -> bool {
@@ -1659,6 +1737,9 @@ impl NativeBackend {
             let tagged_value_requires_capture = matches!(
                 &instruction.op,
                 Op::Unwrap | Op::GetError | Op::MakeOk | Op::MakeErr | Op::MakeSome | Op::MakeNone
+            ) || matches!(
+                &instruction.op,
+                Op::CallFn(_) | Op::MakeFn(_) | Op::MakeClosure(_, _)
             ) || matches!(&instruction.op, Op::WriteTextAtomic);
             direct_operation_requires_capture
                 || tagged_value_requires_capture
@@ -1768,6 +1849,12 @@ impl NativeBackend {
         let flush_tick = self
             .module
             .declare_func_in_func(self.flush_tick, &mut context.func);
+        let make_function = self
+            .module
+            .declare_func_in_func(self.make_function, &mut context.func);
+        let resolve_function = self
+            .module
+            .declare_func_in_func(self.resolve_function, &mut context.func);
         let count_guest_branch = count_guest_branch.map(|function_id| {
             self.module
                 .declare_func_in_func(function_id, &mut context.func)
@@ -3009,42 +3096,233 @@ impl NativeBackend {
                             .jump(blocks[block_for_ip[*target]], &block_args);
                         continue;
                     }
-                    Op::Call(target, argc) => {
+                    Op::MakeFn(_) | Op::MakeClosure(_, _) => {
+                        let (target, captured) = match &instruction.op {
+                            Op::MakeFn(target) => (*target, 0),
+                            Op::MakeClosure(target, captured) => (*target, *captured),
+                            _ => unreachable!(),
+                        };
+                        let mut values = Vec::with_capacity(captured);
+                        for _ in 0..captured {
+                            values.push(stack.pop().ok_or_else(|| "stack underflow".to_owned())?);
+                        }
+                        values.reverse();
+                        let capture_types = stack_types[ip]
+                            .as_ref()
+                            .and_then(|types| types.get(types.len().checked_sub(captured)?..))
+                            .ok_or_else(|| "missing closure capture types".to_owned())?;
+                        let words_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            (NATIVE_MAX_CAPTURED * 16) as u32,
+                            3,
+                        ));
+                        let words_address = builder.ins().stack_addr(ptr, words_slot, 0);
+                        for (position, (value, ty)) in values.iter().zip(capture_types).enumerate()
+                        {
+                            builder.ins().store(
+                                MemFlagsData::new(),
+                                *value,
+                                words_address,
+                                (position * 8) as i32,
+                            );
+                            let tag = builder.ins().iconst(types::I64, native_bridge_tag(ty));
+                            builder.ins().store(
+                                MemFlagsData::new(),
+                                tag,
+                                words_address,
+                                (NATIVE_MAX_CAPTURED * 8 + position * 8) as i32,
+                            );
+                        }
+                        let tags_address = builder
+                            .ins()
+                            .iadd_imm_s(words_address, (NATIVE_MAX_CAPTURED * 8) as i64);
+                        let target_value = builder.ins().iconst(types::I64, target as i64);
+                        let count_value = builder.ins().iconst(types::I64, captured as i64);
+                        let made = builder.ins().call(
+                            make_function,
+                            &[
+                                arena_pointer,
+                                target_value,
+                                count_value,
+                                words_address,
+                                tags_address,
+                            ],
+                        );
+                        let handle = builder.inst_results(made)[0];
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        let made_ok = builder.ins().icmp(IntCC::NotEqual, handle, zero);
+                        let created = builder.create_block();
+                        let failed = builder.create_block();
+                        builder.ins().brif(made_ok, created, &[], failed, &[]);
+                        builder.switch_to_block(failed);
+                        let local_tags =
+                            continuation_local_tags(function, &type_states, ip, records);
+                        let stack_tags = continuation_stack_tags(
+                            &type_states,
+                            ip,
+                            instruction_stack.len(),
+                            records,
+                        );
+                        emit_native_capture_exit(
+                            &mut builder,
+                            continuation_codegen,
+                            ip,
+                            block_instruction_offsets[ip],
+                            &local_tags,
+                            &instruction_stack,
+                            &stack_tags,
+                        );
+                        builder.seal_block(failed);
+                        builder.switch_to_block(created);
+                        builder.seal_block(created);
+                        stack.push(handle);
+                    }
+                    Op::Call(_, _) | Op::CallFn(_) => {
+                        let (static_target, argc): (Option<usize>, &usize) = match &instruction.op {
+                            Op::Call(target, argc) => (Some(*target), argc),
+                            Op::CallFn(argc) => (None, argc),
+                            _ => unreachable!(),
+                        };
                         let completed_instructions = block_instruction_counts[block_for_ip[ip]];
                         let steps =
                             step_count_after(&mut builder, steps_var, completed_instructions);
                         let remaining_fuel =
                             fuel_count_after(&mut builder, fuel_var, completed_instructions);
                         builder.def_var(fuel_var, remaining_fuel);
-                        let _function_id = function_ids
-                            .get(*target)
-                            .and_then(|function_id| *function_id)
-                            .ok_or_else(|| "callee is not native".to_owned())?;
+                        if let Some(target) = static_target {
+                            function_ids
+                                .get(target)
+                                .and_then(|function_id| *function_id)
+                                .ok_or_else(|| "callee is not native".to_owned())?;
+                        }
+                        // The function value is on top of the stack, over its arguments.
+                        let function_value = if static_target.is_none() {
+                            Some(stack.pop().ok_or_else(|| "stack underflow".to_owned())?)
+                        } else {
+                            None
+                        };
                         let mut call_args = Vec::with_capacity(*argc);
                         for _ in 0..*argc {
                             call_args
                                 .push(stack.pop().ok_or_else(|| "stack underflow".to_owned())?);
                         }
                         call_args.reverse();
-                        let args_slot = builder.create_sized_stack_slot(StackSlotData::new(
-                            StackSlotKind::ExplicitSlot,
-                            ((*argc).max(1).saturating_mul(8)) as u32,
-                            3,
-                        ));
+                        // A call through a function value: the target is read from the value at
+                        // run time, and its captured values come first in the argument array.
+                        let value_call = match function_value {
+                            None => None,
+                            Some(function_value) => {
+                                let Some(Type::Fn(parameters, result)) =
+                                    stack_types[ip].as_ref().and_then(|types| types.last())
+                                else {
+                                    return Err("missing function value type".to_owned());
+                                };
+                                let signature = native_fn_signature_word(parameters, result)
+                                    .ok_or_else(|| "unsupported function value type".to_owned())?;
+                                let args_slot =
+                                    builder.create_sized_stack_slot(StackSlotData::new(
+                                        StackSlotKind::ExplicitSlot,
+                                        ((NATIVE_MAX_CAPTURED + *argc).max(1) * 8) as u32,
+                                        3,
+                                    ));
+                                let meta_slot = builder.create_sized_stack_slot(
+                                    StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3),
+                                );
+                                let args_address = builder.ins().stack_addr(ptr, args_slot, 0);
+                                let meta_address = builder.ins().stack_addr(ptr, meta_slot, 0);
+                                let argument_count = builder.ins().iconst(types::I64, *argc as i64);
+                                let signature = builder.ins().iconst(types::I64, signature);
+                                let resolved = builder.ins().call(
+                                    resolve_function,
+                                    &[
+                                        arena_pointer,
+                                        function_value,
+                                        argument_count,
+                                        signature,
+                                        args_address,
+                                        meta_address,
+                                    ],
+                                );
+                                let entry_address = builder.inst_results(resolved)[0];
+                                let zero = builder.ins().iconst(types::I64, 0);
+                                let found =
+                                    builder.ins().icmp(IntCC::NotEqual, entry_address, zero);
+                                let resolved_ok = builder.create_block();
+                                let unresolved = builder.create_block();
+                                builder.ins().brif(found, resolved_ok, &[], unresolved, &[]);
+                                // No machine code for the target, or a value the table does not
+                                // know: the VM makes the call, with every error it would give.
+                                builder.switch_to_block(unresolved);
+                                let local_tags =
+                                    continuation_local_tags(function, &type_states, ip, records);
+                                let stack_tags = continuation_stack_tags(
+                                    &type_states,
+                                    ip,
+                                    instruction_stack.len(),
+                                    records,
+                                );
+                                emit_native_capture_exit(
+                                    &mut builder,
+                                    continuation_codegen,
+                                    ip,
+                                    block_instruction_offsets[ip],
+                                    &local_tags,
+                                    &instruction_stack,
+                                    &stack_tags,
+                                );
+                                builder.seal_block(unresolved);
+                                builder.switch_to_block(resolved_ok);
+                                builder.seal_block(resolved_ok);
+                                let captured_count = builder.ins().load(
+                                    types::I64,
+                                    MemFlagsData::new(),
+                                    meta_address,
+                                    0,
+                                );
+                                let target_index = builder.ins().load(
+                                    types::I64,
+                                    MemFlagsData::new(),
+                                    meta_address,
+                                    8,
+                                );
+                                let captured_bytes = builder.ins().ishl_imm_s(captured_count, 3);
+                                let arguments_start =
+                                    builder.ins().iadd(args_address, captured_bytes);
+                                for (argument_index, argument) in call_args.iter().enumerate() {
+                                    builder.ins().store(
+                                        MemFlagsData::new(),
+                                        *argument,
+                                        arguments_start,
+                                        (argument_index * 8) as i32,
+                                    );
+                                }
+                                Some((args_address, entry_address, target_index, result))
+                            }
+                        };
                         let output_slot = builder.create_sized_stack_slot(StackSlotData::new(
                             StackSlotKind::ExplicitSlot,
                             ((max_result_words + 5) * 8) as u32,
                             3,
                         ));
-                        let args_address = builder.ins().stack_addr(ptr, args_slot, 0);
-                        for (argument_index, argument) in call_args.iter().enumerate() {
-                            builder.ins().store(
-                                MemFlagsData::new(),
-                                *argument,
-                                args_address,
-                                (argument_index * 8) as i32,
-                            );
-                        }
+                        let args_address = if let Some((args_address, _, _, _)) = value_call {
+                            args_address
+                        } else {
+                            let args_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                                StackSlotKind::ExplicitSlot,
+                                ((*argc).max(1).saturating_mul(8)) as u32,
+                                3,
+                            ));
+                            let args_address = builder.ins().stack_addr(ptr, args_slot, 0);
+                            for (argument_index, argument) in call_args.iter().enumerate() {
+                                builder.ins().store(
+                                    MemFlagsData::new(),
+                                    *argument,
+                                    args_address,
+                                    (argument_index * 8) as i32,
+                                );
+                            }
+                            args_address
+                        };
                         let child_output = builder.ins().stack_addr(ptr, output_slot, 0);
                         let child_metadata = builder.ins().iadd_imm_s(
                             child_output,
@@ -3084,32 +3362,58 @@ impl NativeBackend {
                         store_output(&mut builder, output_pointer, 5, unused_fuel);
                         let target_span = builder.ins().iconst(types::I64, 0);
                         let calls = builder.use_var(native_calls_var);
-                        emit_exit(
+                        let exit_target = match (static_target, value_call) {
+                            (Some(target), _) => builder.ins().iconst(types::I64, target as i64),
+                            (None, Some((_, _, target_index, _))) => target_index,
+                            (None, None) => return Err("missing function value call".to_owned()),
+                        };
+                        emit_exit_dynamic(
                             &mut builder,
                             output_pointer,
                             5,
                             steps,
                             target_span,
-                            *target,
+                            exit_target,
                             calls,
                         );
                         builder.switch_to_block(allowed_depth);
-                        let callee = native_function_refs[*target]
-                            .ok_or_else(|| "callee is not native".to_owned())?;
                         let handed_fuel = builder.use_var(fuel_var);
                         store_output(&mut builder, child_metadata, 5, handed_fuel);
-                        let result = builder.ins().call(
-                            callee,
-                            &[
-                                args_address,
-                                child_output,
-                                budget_pointer,
-                                child_depth,
-                                depth_limit,
-                                trace_pointer,
-                                arena_pointer,
-                            ],
-                        );
+                        let call_arguments = [
+                            args_address,
+                            child_output,
+                            budget_pointer,
+                            child_depth,
+                            depth_limit,
+                            trace_pointer,
+                            arena_pointer,
+                        ];
+                        let result = match (static_target, value_call) {
+                            (Some(target), _) => {
+                                let callee = native_function_refs[target]
+                                    .ok_or_else(|| "callee is not native".to_owned())?;
+                                builder.ins().call(callee, &call_arguments)
+                            }
+                            (None, Some((_, entry_address, _, _))) => {
+                                let mut entry_signature =
+                                    Signature::new(self.module.target_config().default_call_conv);
+                                for _ in 0..3 {
+                                    entry_signature.params.push(AbiParam::new(ptr));
+                                }
+                                entry_signature.params.push(AbiParam::new(types::I64));
+                                entry_signature.params.push(AbiParam::new(types::I64));
+                                entry_signature.params.push(AbiParam::new(ptr));
+                                entry_signature.params.push(AbiParam::new(ptr));
+                                entry_signature.returns.push(AbiParam::new(types::I32));
+                                let entry_signature = builder.import_signature(entry_signature);
+                                builder.ins().call_indirect(
+                                    entry_signature,
+                                    entry_address,
+                                    &call_arguments,
+                                )
+                            }
+                            (None, None) => return Err("missing function value call".to_owned()),
+                        };
                         let status = builder.inst_results(result)[0];
                         let returned_fuel = builder.ins().load(
                             types::I64,
@@ -3193,7 +3497,11 @@ impl NativeBackend {
                         let parent_calls = builder.use_var(native_calls_var);
                         let total_calls = builder.ins().iadd(parent_calls, child_calls);
                         builder.def_var(native_calls_var, total_calls);
-                        let callee_result = &all_functions[*target].result;
+                        let callee_result = match (static_target, value_call) {
+                            (Some(target), _) => &all_functions[target].result,
+                            (None, Some((_, _, _, result))) => &**result,
+                            (None, None) => return Err("missing function value call".to_owned()),
+                        };
                         // Only records with a plain numeric layout come back as a field block; any
                         // other record (for example one holding Text) returns a single handle.
                         let callee_record = match callee_result {
@@ -4486,7 +4794,7 @@ impl NativeBackend {
                     return Err("missing function terminator".into());
                 }
                 if let Some(next_block) = leader_indices[ip + 1] {
-                    if !matches!(instruction.op, Op::Call(_, _)) {
+                    if !matches!(instruction.op, Op::Call(_, _) | Op::CallFn(_)) {
                         let completed_instructions = block_instruction_counts[block_for_ip[ip]];
                         let block_steps =
                             step_count_after(&mut builder, steps_var, completed_instructions);
@@ -5359,11 +5667,32 @@ fn emit_exit(
     function_index: usize,
     calls: cranelift_codegen::ir::Value,
 ) {
-    store_output(builder, output, 1, steps);
-    store_output(builder, output, 2, fault_ip);
     let function_index = builder
         .ins()
         .iconst(types::I64, function_index.min(i64::MAX as usize) as i64);
+    emit_exit_dynamic(
+        builder,
+        output,
+        status,
+        steps,
+        fault_ip,
+        function_index,
+        calls,
+    );
+}
+
+/// `emit_exit` with the function index known only at run time.
+fn emit_exit_dynamic(
+    builder: &mut FunctionBuilder<'_>,
+    output: cranelift_codegen::ir::Value,
+    status: i32,
+    steps: cranelift_codegen::ir::Value,
+    fault_ip: cranelift_codegen::ir::Value,
+    function_index: cranelift_codegen::ir::Value,
+    calls: cranelift_codegen::ir::Value,
+) {
+    store_output(builder, output, 1, steps);
+    store_output(builder, output, 2, fault_ip);
     store_output(builder, output, 3, function_index);
     store_output(builder, output, 4, calls);
     let status = builder.ins().iconst(types::I32, i64::from(status));
@@ -5485,24 +5814,29 @@ fn recursive_functions(functions: &[Function]) -> Vec<bool> {
     fn visit(
         index: usize,
         functions: &[Function],
+        value_targets: &[usize],
         states: &mut [u8],
         path: &mut Vec<usize>,
         recursive: &mut [bool],
     ) {
         states[index] = 1;
         path.push(index);
-        for target in functions[index].code.iter().filter_map(|instruction| {
-            if let Op::Call(target, _) = &instruction.op {
-                Some(*target)
-            } else {
-                None
-            }
-        }) {
+        // A call through a function value can reach any function a function value is made from.
+        let calls: Vec<usize> = functions[index]
+            .code
+            .iter()
+            .flat_map(|instruction| match &instruction.op {
+                Op::Call(target, _) => vec![*target],
+                Op::CallFn(_) => value_targets.to_vec(),
+                _ => Vec::new(),
+            })
+            .collect();
+        for target in calls {
             if target >= functions.len() {
                 continue;
             }
             match states[target] {
-                0 => visit(target, functions, states, path, recursive),
+                0 => visit(target, functions, value_targets, states, path, recursive),
                 1 => {
                     if let Some(start) = path.iter().position(|candidate| *candidate == target) {
                         for member in &path[start..] {
@@ -5517,12 +5851,20 @@ fn recursive_functions(functions: &[Function]) -> Vec<bool> {
         states[index] = 2;
     }
 
+    let value_targets = function_value_targets(functions);
     let mut states = vec![0; functions.len()];
     let mut recursive = vec![false; functions.len()];
     let mut path = Vec::new();
     for index in 0..functions.len() {
         if states[index] == 0 {
-            visit(index, functions, &mut states, &mut path, &mut recursive);
+            visit(
+                index,
+                functions,
+                &value_targets,
+                &mut states,
+                &mut path,
+                &mut recursive,
+            );
         }
     }
     recursive
@@ -5638,6 +5980,7 @@ fn infer_native_types(
     };
     let is_native_parameter = |ty: &Type| {
         is_native_item(ty)
+            || native_fn_type_ok(ty)
             || matches!(
                 ty,
                 Type::Text
@@ -6289,6 +6632,52 @@ fn infer_native_types(
                 state.stack.truncate(start);
                 state.stack.push(callee.result.clone());
             }
+            Op::MakeFn(target) => {
+                let callee = functions.get(*target)?;
+                let ty = Type::Fn(callee.parameters.clone(), Box::new(callee.result.clone()));
+                if !native_fn_type_ok(&ty) {
+                    return None;
+                }
+                state.stack.push(ty);
+            }
+            Op::MakeClosure(target, captured) => {
+                let callee = functions.get(*target)?;
+                if *captured == 0
+                    || *captured > NATIVE_MAX_CAPTURED
+                    || *captured > callee.parameters.len()
+                {
+                    return None;
+                }
+                let start = state.stack.len().checked_sub(*captured)?;
+                if state.stack[start..] != callee.parameters[..*captured]
+                    || !callee.parameters[..*captured].iter().all(is_native_item)
+                {
+                    return None;
+                }
+                let ty = Type::Fn(
+                    callee.parameters[*captured..].to_vec(),
+                    Box::new(callee.result.clone()),
+                );
+                if !native_fn_type_ok(&ty) {
+                    return None;
+                }
+                state.stack.truncate(start);
+                state.stack.push(ty);
+            }
+            Op::CallFn(argc) => {
+                // The function value is on top, over its arguments.
+                let Type::Fn(parameters, result) = state.stack.pop()? else {
+                    return None;
+                };
+                let start = state.stack.len().checked_sub(*argc)?;
+                if state.stack[start..] != parameters[..]
+                    || !native_fn_type_ok(&Type::Fn(parameters, result.clone()))
+                {
+                    return None;
+                }
+                state.stack.truncate(start);
+                state.stack.push(*result);
+            }
             Op::Return => {
                 if state.stack.pop()? != function.result || !state.stack.is_empty() {
                     return None;
@@ -6548,6 +6937,7 @@ fn function_requires_native_value_bridge(function: &Function) -> bool {
 }
 
 fn functions_reaching_native_host_callbacks(artifact: &Artifact) -> Vec<bool> {
+    let value_targets = function_value_targets(&artifact.functions);
     let mut reaches_callback = vec![false; artifact.functions.len()];
     let mut callers = vec![Vec::new(); artifact.functions.len()];
     let mut pending = VecDeque::new();
@@ -6565,10 +6955,18 @@ fn functions_reaching_native_host_callbacks(artifact: &Artifact) -> Vec<bool> {
                 reaches_callback[caller] = true;
                 pending.push_back(caller);
             }
-            if let Op::Call(target, _) = &instruction.op {
-                if let Some(target_callers) = callers.get_mut(*target) {
-                    target_callers.push(caller);
+            match &instruction.op {
+                Op::Call(target, _) => {
+                    if let Some(target_callers) = callers.get_mut(*target) {
+                        target_callers.push(caller);
+                    }
                 }
+                Op::CallFn(_) => {
+                    for target in &value_targets {
+                        callers[*target].push(caller);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -6623,6 +7021,8 @@ fn native_arena_allocation_sites(artifact: &Artifact) -> Vec<Vec<bool>> {
                                 })
                             }
                             Op::MakeTypedMap(_) | Op::MapKeys | Op::MapSet => true,
+                            // A function value is an arena handle.
+                            Op::MakeFn(_) | Op::MakeClosure(_, _) => true,
                             Op::Array(_, _) | Op::List(_) => result_is_handle(ip),
                             Op::GetField(_, _) | Op::Add => result_is_handle(ip),
                             // Indexing a list hands back a handle the list already holds;
@@ -6665,6 +7065,7 @@ fn functions_reaching_native_arena_allocations(
     artifact: &Artifact,
     sites: &[Vec<bool>],
 ) -> Vec<bool> {
+    let value_targets = function_value_targets(&artifact.functions);
     let mut reaches_allocation = vec![false; artifact.functions.len()];
     let mut callers = vec![Vec::new(); artifact.functions.len()];
     let mut pending = VecDeque::new();
@@ -6674,10 +7075,18 @@ fn functions_reaching_native_arena_allocations(
             pending.push_back(caller);
         }
         for instruction in &function.code {
-            if let Op::Call(target, _) = &instruction.op {
-                if let Some(target_callers) = callers.get_mut(*target) {
-                    target_callers.push(caller);
+            match &instruction.op {
+                Op::Call(target, _) => {
+                    if let Some(target_callers) = callers.get_mut(*target) {
+                        target_callers.push(caller);
+                    }
                 }
+                Op::CallFn(_) => {
+                    for target in &value_targets {
+                        callers[*target].push(caller);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -6690,6 +7099,12 @@ fn functions_reaching_native_arena_allocations(
             }
         }
     }
+    // The entry after the last function: whether a call through a function value can reach an
+    // allocation, that is, whether any function a function value is made from does.
+    let value_call_allocates = value_targets
+        .iter()
+        .any(|target| reaches_allocation[*target]);
+    reaches_allocation.push(value_call_allocates);
     reaches_allocation
 }
 
@@ -7050,6 +7465,10 @@ fn loop_backedge_allocates_arena_values(
                     .get(*callee)
                     .copied()
                     .unwrap_or(false),
+                Op::CallFn(_) => reaches_native_arena_allocation
+                    .last()
+                    .copied()
+                    .unwrap_or(false),
                 _ => sites.get(target + offset).copied().unwrap_or(false),
             })
     })
@@ -7065,11 +7484,69 @@ fn function_loop_backedge_with_arena_allocation(
     })
 }
 
+/// The most captured values a function value made in machine code carries.
+pub(crate) const NATIVE_MAX_CAPTURED: usize = 8;
+/// The most parameters a function value called through machine code takes.
+const NATIVE_MAX_FN_PARAMETERS: usize = 12;
+
+/// The four-bit code of a type a function value passes through machine code, or `None`.
+pub(crate) fn native_fn_type_code(ty: &Type) -> Option<i64> {
+    match ty {
+        Type::Int => Some(1),
+        Type::Float64 => Some(2),
+        Type::Bool => Some(3),
+        Type::Text => Some(4),
+        Type::Unit => Some(5),
+        _ => None,
+    }
+}
+
+/// Packs the parameter types of a function value and its result type into one word: four bits per
+/// parameter, then the result's code at bit 48.
+pub(crate) fn native_fn_signature_word(parameters: &[Type], result: &Type) -> Option<i64> {
+    if parameters.len() > NATIVE_MAX_FN_PARAMETERS {
+        return None;
+    }
+    let mut word = 0_i64;
+    for (index, ty) in parameters.iter().enumerate() {
+        if *ty == Type::Unit {
+            return None;
+        }
+        word |= native_fn_type_code(ty)? << (index * 4);
+    }
+    Some(word | (native_fn_type_code(result)? << 48))
+}
+
+/// A function-value type machine code can pass around: scalar and Text parameters and a scalar,
+/// Text or Unit result.
+fn native_fn_type_ok(ty: &Type) -> bool {
+    matches!(ty, Type::Fn(parameters, result)
+        if native_fn_signature_word(parameters, result).is_some())
+}
+
+/// Every function some `MakeFn` or `MakeClosure` names: the only functions a function value can
+/// call.
+fn function_value_targets(functions: &[Function]) -> Vec<usize> {
+    let mut targets: Vec<usize> = functions
+        .iter()
+        .flat_map(|function| function.code.iter())
+        .filter_map(|instruction| match &instruction.op {
+            Op::MakeFn(target) | Op::MakeClosure(target, _) => Some(*target),
+            _ => None,
+        })
+        .collect();
+    targets.sort_unstable();
+    targets.dedup();
+    targets.retain(|target| *target < functions.len());
+    targets
+}
+
 fn native_result_types(
     result: &Type,
     records: &[guion_model::RecordDefinition],
 ) -> Option<Vec<Type>> {
     match result {
+        Type::Fn(_, _) if native_fn_type_ok(result) => Some(vec![result.clone()]),
         // Unit is one word holding zero.
         Type::Int | Type::Float64 | Type::Bool | Type::Unit => Some(vec![result.clone()]),
         Type::Record(name) => {
@@ -7262,6 +7739,9 @@ fn stack_depths(function: &Function) -> Option<Vec<Option<usize>>> {
             | Op::Divide => (2, 1),
             Op::IntegerDivide | Op::FloorDivide | Op::Remainder => (2, 1),
             Op::Call(_, argc) => (*argc, 1),
+            Op::MakeFn(_) => (0, 1),
+            Op::MakeClosure(_, captured) => (*captured, 1),
+            Op::CallFn(argc) => (*argc + 1, 1),
             Op::Jump(_) => (0, 0),
             _ => return None,
         };
@@ -7321,7 +7801,9 @@ fn bytecode_block_layout(
                 *leaders.get_mut(*target)? = true;
                 *leaders.get_mut(ip.checked_add(1)?)? = true;
             }
-            Op::Call(_, _) if ip + 1 < instruction_count && depths[ip + 1].is_some() => {
+            Op::Call(_, _) | Op::CallFn(_)
+                if ip + 1 < instruction_count && depths[ip + 1].is_some() =>
+            {
                 leaders[ip + 1] = true;
             }
             Op::JsonSetLocal(_) if ip + 1 < instruction_count && depths[ip + 1].is_some() => {
@@ -7409,7 +7891,7 @@ fn fuel_reservation_requirements(
                 add_successor(*target)?;
                 add_successor(last_ip.checked_add(1)?)?;
             }
-            Op::Call(_, _) => {
+            Op::Call(_, _) | Op::CallFn(_) => {
                 add_successor(last_ip.checked_add(1)?)?;
                 // The callee spends from the same fuel the caller reserved, so what follows
                 // a call is checked afresh instead of relying on the reservation made before it.
