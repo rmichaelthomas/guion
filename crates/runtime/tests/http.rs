@@ -1052,3 +1052,315 @@ fn a_truncated_skippable_zstd_frame_is_an_encoding_error() {
         "{error:?}"
     );
 }
+
+// ---- brotli, gzip and deflate response bodies ----
+
+fn encoded_response(encoding: &str, body: &[u8]) -> Vec<u8> {
+    let mut response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: {encoding}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    response.extend_from_slice(body);
+    response
+}
+
+fn fetch_encoded(encoding: &str, body: &[u8], cap: usize) -> Value {
+    fetch_text_with_cap(&serve_raw_once(encoded_response(encoding, body)), cap)
+}
+
+fn assert_text(value: Value, expected: &str) {
+    assert_eq!(
+        value,
+        Value::ResultOk(Box::new(Value::Text(expected.into()))),
+        "{expected:?}"
+    );
+}
+
+fn assert_error(value: Value, code: &str, message: &str) {
+    let debug = format!("{value:?}");
+    assert!(debug.contains(code), "{code}: {debug}");
+    assert!(debug.contains(message), "{message}: {debug}");
+}
+
+/// `brotli.compress(b"hello")` (Python brotli 1.2.0).
+const BR_HELLO: [u8; 9] = [0x0B, 0x02, 0x80, 0x68, 0x65, 0x6C, 0x6C, 0x6F, 0x03];
+/// `brotli.compress(b"a" * 1000)`: 11 bytes on the wire, 1000 decoded.
+const BR_1000_A: [u8; 11] = [
+    0x1B, 0xE7, 0x03, 0xF8, 0x25, 0xC2, 0xA2, 0xB1, 0x40, 0x20, 0x34,
+];
+/// `brotli.compress(b"\0" * (64 * 1024 * 1024))`: 106 bytes on the wire, 64 MiB decoded.
+const BR_64_MIB_ZEROS: [u8; 106] = [
+    0xCB, 0xFF, 0xFF, 0x3F, 0xF8, 0x27, 0x00, 0xE2, 0xB1, 0x40, 0x20, 0xF7, 0xFE, 0x8F, 0xFF, 0xFF,
+    0x7F, 0xF0, 0x4F, 0x00, 0xC4, 0x61, 0x11, 0x80, 0xEE, 0xFD, 0x1F, 0xFF, 0xFF, 0xFF, 0xE0, 0x9F,
+    0x00, 0x88, 0xC3, 0x02, 0x00, 0xDD, 0xFB, 0x3F, 0xFE, 0xFF, 0xFF, 0xC1, 0x3F, 0x01, 0x10, 0x87,
+    0x05, 0x00, 0xBA, 0xF7, 0x7F, 0xFC, 0xFF, 0xFF, 0x83, 0x7F, 0x02, 0x20, 0x0E, 0x0B, 0x00, 0x74,
+    0xEF, 0xFF, 0xF8, 0xFF, 0xFF, 0x07, 0xFF, 0x04, 0x40, 0x1C, 0x16, 0x00, 0xE8, 0xDE, 0xFF, 0xF1,
+    0xFF, 0xFF, 0x0F, 0xFE, 0x09, 0x80, 0x38, 0x2C, 0x00, 0xD0, 0xBD, 0xFF, 0xE3, 0xFF, 0xFF, 0x1F,
+    0xFC, 0x13, 0x00, 0x71, 0x58, 0x00, 0xA0, 0x7B, 0xFF, 0x37,
+];
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn zlib(data: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn raw_deflate(data: &[u8]) -> Vec<u8> {
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+fn br_gzip_and_deflate_bodies_decode_to_the_original_text() {
+    assert_text(fetch_encoded("br", &BR_HELLO, 64), "hello");
+    assert_text(fetch_encoded("gzip", &gzip(b"hello"), 64), "hello");
+    assert_text(fetch_encoded("x-gzip", &gzip(b"hello"), 64), "hello");
+    assert_text(fetch_encoded("deflate", &zlib(b"hello"), 64), "hello");
+    // Some servers send raw deflate (no zlib header) as `deflate`.
+    assert_text(
+        fetch_encoded("deflate", &raw_deflate(b"hello"), 64),
+        "hello",
+    );
+}
+
+#[test]
+fn the_content_encoding_value_is_matched_case_insensitively_after_trimming() {
+    assert_text(fetch_encoded("  BR ", &BR_HELLO, 64), "hello");
+    assert_text(fetch_encoded("GZip", &gzip(b"hello"), 64), "hello");
+    assert_text(fetch_encoded("Deflate", &zlib(b"hello"), 64), "hello");
+}
+
+#[test]
+fn identity_is_passed_through_unchanged() {
+    assert_text(fetch_encoded("identity", b"hello", 64), "hello");
+}
+
+#[test]
+fn gzip_bodies_of_several_members_decode_every_member() {
+    let mut body = gzip(b"hello");
+    body.extend_from_slice(&gzip(b" world"));
+    assert_text(fetch_encoded("gzip", &body, 64), "hello world");
+}
+
+#[test]
+fn a_corrupt_body_is_an_encoding_error_naming_the_encoding() {
+    assert_error(
+        fetch_encoded("br", &[0x0B, 0x02, 0x80, 0xFF, 0xFF], 64),
+        "R_HTTP_ENCODING",
+        "not valid brotli data",
+    );
+    assert_error(
+        fetch_encoded("br", b"definitely not brotli", 64),
+        "R_HTTP_ENCODING",
+        "not valid brotli data",
+    );
+    let mut bad_gzip = gzip(b"hello");
+    let crc = bad_gzip.len() - 8;
+    bad_gzip[crc] ^= 0xFF;
+    assert_error(
+        fetch_encoded("gzip", &bad_gzip, 64),
+        "R_HTTP_ENCODING",
+        "not valid gzip data",
+    );
+    assert_error(
+        fetch_encoded("gzip", b"not gzip at all", 64),
+        "R_HTTP_ENCODING",
+        "not valid gzip data",
+    );
+    let mut bad_zlib = zlib(b"hello");
+    let adler = bad_zlib.len() - 1;
+    bad_zlib[adler] ^= 0xFF;
+    assert_error(
+        fetch_encoded("deflate", &bad_zlib, 64),
+        "R_HTTP_ENCODING",
+        "not valid deflate data",
+    );
+    assert_error(
+        fetch_encoded("deflate", &[0xFF, 0xFF, 0xFF, 0xFF], 64),
+        "R_HTTP_ENCODING",
+        "not valid deflate data",
+    );
+}
+
+#[test]
+fn a_body_cut_short_is_an_encoding_error() {
+    let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+        ("br", BR_HELLO[..BR_HELLO.len() - 1].to_vec(), "brotli"),
+        ("gzip", gzip(b"hello")[..10].to_vec(), "gzip"),
+        (
+            "gzip",
+            {
+                let g = gzip(b"hello");
+                g[..g.len() - 4].to_vec()
+            },
+            "gzip",
+        ),
+        (
+            "deflate",
+            {
+                let z = zlib(b"hello");
+                z[..z.len() - 2].to_vec()
+            },
+            "deflate",
+        ),
+        (
+            "deflate",
+            {
+                let d = raw_deflate(b"hello world");
+                d[..d.len() - 1].to_vec()
+            },
+            "deflate",
+        ),
+    ];
+    for (encoding, body, name) in cases {
+        assert_error(
+            fetch_encoded(encoding, &body, 64),
+            "R_HTTP_ENCODING",
+            &format!("not valid {name} data"),
+        );
+    }
+}
+
+#[test]
+fn bytes_after_the_end_of_the_stream_are_an_encoding_error() {
+    let mut br = BR_HELLO.to_vec();
+    br.extend_from_slice(b"junk");
+    let mut gz = gzip(b"hello");
+    gz.extend_from_slice(b"junk");
+    let mut zl = zlib(b"hello");
+    zl.extend_from_slice(b"junk");
+    for (encoding, body, name) in [
+        ("br", br, "brotli"),
+        ("gzip", gz, "gzip"),
+        ("deflate", zl, "deflate"),
+    ] {
+        assert_error(
+            fetch_encoded(encoding, &body, 64),
+            "R_HTTP_ENCODING",
+            &format!("not valid {name} data"),
+        );
+    }
+}
+
+#[test]
+fn decoding_is_bounded_by_the_response_byte_limit_for_every_encoding() {
+    let a1000 = "a".repeat(1000);
+    assert_text(fetch_encoded("br", &BR_1000_A, 1000), &a1000);
+    assert_error(
+        fetch_encoded("br", &BR_1000_A, 999),
+        "R_HTTP_LIMIT",
+        "byte limit",
+    );
+    assert_text(fetch_encoded("gzip", &gzip(a1000.as_bytes()), 1000), &a1000);
+    assert_error(
+        fetch_encoded("gzip", &gzip(a1000.as_bytes()), 999),
+        "R_HTTP_LIMIT",
+        "byte limit",
+    );
+    assert_text(
+        fetch_encoded("deflate", &zlib(a1000.as_bytes()), 1000),
+        &a1000,
+    );
+    assert_error(
+        fetch_encoded("deflate", &zlib(a1000.as_bytes()), 999),
+        "R_HTTP_LIMIT",
+        "byte limit",
+    );
+    assert_error(
+        fetch_encoded("deflate", &raw_deflate(a1000.as_bytes()), 999),
+        "R_HTTP_LIMIT",
+        "byte limit",
+    );
+}
+
+#[test]
+fn a_small_body_that_expands_far_past_the_limit_is_refused() {
+    // 106 bytes of brotli and about 64 KiB of gzip that would each decode to 64 MiB of zeros.
+    assert_error(
+        fetch_encoded("br", &BR_64_MIB_ZEROS, 1024 * 1024),
+        "R_HTTP_LIMIT",
+        "byte limit",
+    );
+    let zeros = vec![0u8; 64 * 1024 * 1024];
+    let gz = gzip(&zeros);
+    let zl = zlib(&zeros);
+    drop(zeros);
+    assert_error(
+        fetch_encoded("gzip", &gz, 1024 * 1024),
+        "R_HTTP_LIMIT",
+        "byte limit",
+    );
+    assert_error(
+        fetch_encoded("deflate", &zl, 1024 * 1024),
+        "R_HTTP_LIMIT",
+        "byte limit",
+    );
+}
+
+#[test]
+fn unknown_and_stacked_encodings_are_refused_not_passed_through() {
+    assert_error(
+        fetch_encoded("compress", b"\x1f\x9d\x90hello", 64),
+        "R_HTTP_ENCODING",
+        "content encoding `compress`, which is not decoded",
+    );
+    let stacked = gzip(&BR_HELLO);
+    assert_error(
+        fetch_encoded("br, gzip", &stacked, 64),
+        "R_HTTP_ENCODING",
+        "stacked content encodings `br, gzip`",
+    );
+}
+
+fn fetch_envelope(response: Vec<u8>) -> serde_json::Value {
+    let url = serve_raw_once(response);
+    let source = format!(
+        "fn response() -> Result[Json, HttpError]:\n    let headers: Map[Text, Text] = {{}}\n    return http_request(\"GET\", {url:?}, headers, \"\")\n\nfn main() -> Int:\n    return 0\n"
+    );
+    let artifact = compile("http-encoded-headers.gu", &source).unwrap();
+    let policy =
+        HostPolicy::default().with_network_hosts(["127.0.0.1"], Duration::from_secs(2), 1024);
+    let mut instance = Runtime::new().load(artifact, policy).unwrap();
+    let Value::ResultOk(response) = instance.invoke("response", vec![]).unwrap() else {
+        panic!("expected a successful HTTP response");
+    };
+    let Value::Json(response) = *response else {
+        panic!("expected a JSON response envelope");
+    };
+    response.to_serde()
+}
+
+#[test]
+fn decoded_responses_drop_content_encoding_and_content_length() {
+    let bodies: Vec<(&str, Vec<u8>)> = vec![
+        ("br", BR_HELLO.to_vec()),
+        ("gzip", gzip(b"hello")),
+        ("deflate", zlib(b"hello")),
+        ("zstd", ZSTD_HELLO.to_vec()),
+    ];
+    for (encoding, body) in bodies {
+        let response = fetch_envelope(encoded_response(encoding, &body));
+        assert_eq!(response["body"], "hello", "{encoding}");
+        assert_eq!(
+            response["headers"]["content-type"], "text/plain",
+            "{encoding}"
+        );
+        assert!(
+            response["headers"].get("content-encoding").is_none(),
+            "{encoding}: {response}"
+        );
+        assert!(
+            response["headers"].get("content-length").is_none(),
+            "{encoding}: {response}"
+        );
+    }
+}

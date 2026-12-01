@@ -1,0 +1,29 @@
+# Fetches one CURBy-RNG pulse by index from random.colorado.edu and prints the index the pulse
+# names. The host may compress the answer (zstd or brotli) even though nothing asks for it;
+# http_get decodes it.
+#
+#   guion run language/examples/curby_pulse.gu --allow-http-host random.colorado.edu -- 1000
+
+fn curby_rng_chain() -> Text:
+    return "bafyriqci6f3st2mg7gq733ho4zvvth32zpy2mtiylixwmhoz6d627eo3jfpmbxepe54u2zdvymonq5sp3armtm4rodxsynsirr5g3xsbd3q4s"
+
+fn main() -> Int:
+    let given = args()
+    if len(given) != 1:
+        print("usage: curby_pulse.gu INDEX")
+        return 2
+    let url = "https://random.colorado.edu/api/chains/" + curby_rng_chain() + "/pulses/" + given[0]
+    let response = http_get(url)
+    if not is_ok(response):
+        let problem = error(response)
+        print(http_error_code(problem))
+        print(http_error_message(problem))
+        return 1
+    let parsed = json_parse(unwrap(response))
+    if not is_ok(parsed):
+        print("the answer is not JSON")
+        return 1
+    let content = json_get(json_get(unwrap(parsed), "data"), "content")
+    let index = json_as_int(json_get(content, "index"))
+    print(index)
+    return 0

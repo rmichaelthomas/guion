@@ -13,6 +13,7 @@ The exact Rust dependency graph is recorded in [`Cargo.lock`](Cargo.lock). Relea
 - `flate2` 1.1.10 (MIT OR Apache-2.0), with its `miniz_oxide` 0.9.1 backend (MIT OR Zlib OR Apache-2.0), which in turn uses `adler2` 2.0.1 (0BSD OR MIT OR Apache-2.0), `simd-adler32` 0.3.10 (MIT) and `crc32fast` 1.5.2 (MIT OR Apache-2.0).
 - `tar` 0.4.46 (MIT OR Apache-2.0), with `filetime` 0.2.29 (MIT OR Apache-2.0).
 - `ruzstd` 0.9.1 (MIT), a zstd decoder with no dependencies and no C code, built with default features off except `hash`, which verifies the zstd content checksum and pulls in `twox-hash` 2.1.4 (MIT, no dependencies, XXH64 only). The native runtime uses it to read a `Content-Encoding: zstd` HTTP response body; the browser VM does not link it.
+- `brotli-decompressor` 6.4.1 (BSD-3-Clause OR MIT), a decode-only brotli decoder in Rust with no C code, built with default features off except `std`, which pulls in `alloc-stdlib` 0.3.0 and `alloc-no-stdlib` 3.0.0 (both BSD-3-Clause). The native runtime uses it to read a `Content-Encoding: br` HTTP response body; the browser VM does not link it. `Content-Encoding: gzip` and `deflate` bodies are read with `flate2`, listed above.
 
 ### Cryptography
 
