@@ -584,3 +584,72 @@ fn resolve_local_is_unsupported_in_the_browser() {
         Outcome::Error("R_HOST_UNSUPPORTED".to_owned())
     );
 }
+
+#[test]
+fn browser_list_toolkit_matches_native() {
+    agree(
+        "list-toolkit",
+        r#"import "std:text"
+
+fn show(xs: List[Int]) -> Text:
+    var out = "["
+    for x in xs:
+        set out = out + int_to_text(x) + ","
+    return out + "]"
+
+fn show_option(value: Option[Int]) -> Text:
+    if is_some(value):
+        return "some " + int_to_text(unwrap(value))
+    return "none"
+
+fn show_float_option(value: Option[Float64]) -> Text:
+    if is_some(value):
+        return "some " + float_to_text(unwrap(value))
+    return "none"
+
+fn yes(value: Bool) -> Text:
+    if value:
+        return "true"
+    return "false"
+
+fn transcript() -> Text:
+    let xs = [5, 3, 9, 3]
+    let empty: List[Int] = []
+    let fs = [2.5, -1.5, 4.0]
+    let words = ["b", "a", "b"]
+    return show(list_slice(xs, 1, 3)) + "|" + show(xs + [7]) + "|" + show(list_concat(xs, empty)) + "|" + show(list_reverse(xs)) + "|" + yes(list_contains(xs, 9)) + yes(list_contains(words, "z")) + "|" + show_option(list_index_of(xs, 3)) + "|" + show_option(list_index_of(xs, 4)) + "|" + int_to_text(list_count(xs, 3)) + "|" + show(list_range(0, 4)) + "|" + show(list_range_step(10, 0, -4)) + "|" + int_to_text(list_sum(xs)) + "|" + float_to_text(list_sum(fs)) + "|" + show_option(list_min(xs)) + "|" + show_option(list_max(empty)) + "|" + show_float_option(list_min(fs)) + "|" + show_float_option(list_max(fs)) + "|" + show(list_argsort(xs)) + "|" + show(list_argsort(words)) + "|" + show(list_take(xs, list_argsort(xs))) + "|" + show(sort(xs))
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &[
+            "[3,9,]|[5,3,9,3,7,]|[5,3,9,3,]|[3,9,3,5,]|truefalse|some 1|none|2|[0,1,2,3,]|[10,6,2,]|20|",
+            "|some 3|none|some -1.5|some 4|[1,3,0,2,]|[1,0,2,]|[3,3,5,9,]|[3,3,5,9,]",
+        ],
+    );
+}
+
+#[test]
+fn browser_list_toolkit_errors_match_native() {
+    for (name, call) in [
+        ("slice-order", "list_slice([1, 2, 3], 2, 1)"),
+        ("slice-range", "list_slice([1, 2, 3], 0, 9)"),
+        ("take-index", "list_take([1, 2, 3], [3])"),
+        ("range-step", "list_range_step(0, 4, 0)"),
+        ("range-limit", "list_range(0, 100000000)"),
+    ] {
+        let source = format!("fn main() -> Int:\n    return len({call})\n");
+        let artifact = gub_project(name, &source);
+        let native_run = native(&artifact, "main");
+        let browser_run = browser(&artifact, "main");
+        assert!(
+            matches!(native_run, Outcome::Error(_)),
+            "{name}: expected an error, got {native_run:?}"
+        );
+        assert_eq!(
+            browser_run, native_run,
+            "{name}: browser differs from native"
+        );
+    }
+}

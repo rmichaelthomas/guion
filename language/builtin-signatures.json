@@ -2344,6 +2344,120 @@
       "operation": "SortNatural"
     },
     {
+      "name": "list_slice",
+      "parameters": [
+        "List[$T]",
+        "Int",
+        "Int"
+      ],
+      "result": "List[$T]",
+      "operation": "ListSlice"
+    },
+    {
+      "name": "list_concat",
+      "parameters": [
+        "List[$T]",
+        "List[$T]"
+      ],
+      "result": "List[$T]",
+      "operation": "ListConcat"
+    },
+    {
+      "name": "list_reverse",
+      "parameters": [
+        "List[$T]"
+      ],
+      "result": "List[$T]",
+      "operation": "ListReverse"
+    },
+    {
+      "name": "list_contains",
+      "parameters": [
+        "List[$T]",
+        "$T"
+      ],
+      "result": "Bool",
+      "operation": "ListContains"
+    },
+    {
+      "name": "list_index_of",
+      "parameters": [
+        "List[$T]",
+        "$T"
+      ],
+      "result": "Option[Int]",
+      "operation": "ListIndexOf"
+    },
+    {
+      "name": "list_count",
+      "parameters": [
+        "List[$T]",
+        "$T"
+      ],
+      "result": "Int",
+      "operation": "ListCount"
+    },
+    {
+      "name": "list_range",
+      "parameters": [
+        "Int",
+        "Int"
+      ],
+      "result": "List[Int]",
+      "operation": "ListRange"
+    },
+    {
+      "name": "list_range_step",
+      "parameters": [
+        "Int",
+        "Int",
+        "Int"
+      ],
+      "result": "List[Int]",
+      "operation": "ListRangeStep"
+    },
+    {
+      "name": "list_sum",
+      "parameters": [
+        "List[$T]"
+      ],
+      "result": "$T",
+      "operation": "ListSum"
+    },
+    {
+      "name": "list_min",
+      "parameters": [
+        "List[$T]"
+      ],
+      "result": "Option[$T]",
+      "operation": "ListMin"
+    },
+    {
+      "name": "list_max",
+      "parameters": [
+        "List[$T]"
+      ],
+      "result": "Option[$T]",
+      "operation": "ListMax"
+    },
+    {
+      "name": "list_argsort",
+      "parameters": [
+        "List[$T]"
+      ],
+      "result": "List[Int]",
+      "operation": "ListArgsort"
+    },
+    {
+      "name": "list_take",
+      "parameters": [
+        "List[$T]",
+        "List[Int]"
+      ],
+      "result": "List[$T]",
+      "operation": "ListTake"
+    },
+    {
       "name": "map_list",
       "parameters": [
         "List[$T]",

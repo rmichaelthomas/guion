@@ -907,6 +907,96 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                 }
                 state.stack.push(result);
             }
+            Op::List(function) => {
+                use guion_model::ListFunction as L;
+                let name = function.builtin_name();
+                let list_item = |ty: Type| match ty {
+                    Type::List(item) => Ok(*item),
+                    _ => Err(format!("{name} requires a List at instruction {pc}")),
+                };
+                let result = match function {
+                    L::Slice => {
+                        if pop_type(&mut state.stack, pc)? != Type::Int
+                            || pop_type(&mut state.stack, pc)? != Type::Int
+                        {
+                            return Err(format!("{name} bounds must be Int at instruction {pc}"));
+                        }
+                        Type::List(Box::new(list_item(pop_type(&mut state.stack, pc)?)?))
+                    }
+                    L::Concat => {
+                        let right = pop_type(&mut state.stack, pc)?;
+                        let left = pop_type(&mut state.stack, pc)?;
+                        list_item(left.clone())?;
+                        if left != right {
+                            return Err(format!(
+                                "{name} requires two lists of the same type at instruction {pc}"
+                            ));
+                        }
+                        left
+                    }
+                    L::Reverse => Type::List(Box::new(list_item(pop_type(&mut state.stack, pc)?)?)),
+                    L::Contains | L::IndexOf | L::Count => {
+                        let value = pop_type(&mut state.stack, pc)?;
+                        let item = list_item(pop_type(&mut state.stack, pc)?)?;
+                        if item != value {
+                            return Err(format!(
+                                "{name} value type differs from list item at instruction {pc}"
+                            ));
+                        }
+                        match function {
+                            L::Contains => Type::Bool,
+                            L::IndexOf => Type::Option(Box::new(Type::Int)),
+                            _ => Type::Int,
+                        }
+                    }
+                    L::Range | L::RangeStep => {
+                        for _ in 0..function.arity() {
+                            if pop_type(&mut state.stack, pc)? != Type::Int {
+                                return Err(format!(
+                                    "{name} operands must be Int at instruction {pc}"
+                                ));
+                            }
+                        }
+                        Type::List(Box::new(Type::Int))
+                    }
+                    L::Sum | L::SumFloat | L::Min | L::Max => {
+                        let item = list_item(pop_type(&mut state.stack, pc)?)?;
+                        let wanted = match function {
+                            L::Sum => matches!(item, Type::Int),
+                            L::SumFloat => matches!(item, Type::Float64),
+                            _ => matches!(item, Type::Int | Type::Float64),
+                        };
+                        if !wanted {
+                            return Err(format!(
+                                "{name} requires a List of Int or Float64 at instruction {pc}"
+                            ));
+                        }
+                        if matches!(function, L::Sum | L::SumFloat) {
+                            item
+                        } else {
+                            Type::Option(Box::new(item))
+                        }
+                    }
+                    L::Argsort => {
+                        let item = list_item(pop_type(&mut state.stack, pc)?)?;
+                        if !is_sort_key_type(&item) {
+                            return Err(format!(
+                                "{name} requires a List of Text, Int or Float64 at instruction {pc}"
+                            ));
+                        }
+                        Type::List(Box::new(Type::Int))
+                    }
+                    L::Take => {
+                        if pop_type(&mut state.stack, pc)? != Type::List(Box::new(Type::Int)) {
+                            return Err(format!(
+                                "{name} indices must be List[Int] at instruction {pc}"
+                            ));
+                        }
+                        Type::List(Box::new(list_item(pop_type(&mut state.stack, pc)?)?))
+                    }
+                };
+                state.stack.push(result);
+            }
             Op::Math(function) => {
                 for _ in 0..function.arity() {
                     if pop_type(&mut state.stack, pc)? != Type::Float64 {

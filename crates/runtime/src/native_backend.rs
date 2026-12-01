@@ -63,8 +63,9 @@ pub(crate) const NATIVE_BRIDGE_TEXT_LENGTH: i64 = 40;
 pub(crate) const NATIVE_BRIDGE_MAKE_RECORD: i64 = 14;
 pub(crate) const NATIVE_BRIDGE_GET_FIELD: i64 = 15;
 pub(crate) const NATIVE_BRIDGE_ARRAY: i64 = 41;
+pub(crate) const NATIVE_BRIDGE_LIST: i64 = 42;
 
-pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 40] = [
+pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 43] = [
     "json_parse",
     "json_try_text",
     "json_try_get",
@@ -105,6 +106,9 @@ pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 40] = [
     "array_1",
     "array_2",
     "array_3",
+    "list_1",
+    "list_2",
+    "list_3",
 ];
 
 const NATIVE_BRIDGE_TAG_INT: i64 = 1;
@@ -207,8 +211,16 @@ pub(crate) fn native_bridge_operation(op: &Op) -> Option<i64> {
         Op::MakeRecord(_, _) => Some(NATIVE_BRIDGE_MAKE_RECORD),
         Op::GetField(_, _) => Some(NATIVE_BRIDGE_GET_FIELD),
         Op::Array(function, _) if native_array_function(*function) => Some(NATIVE_BRIDGE_ARRAY),
+        Op::List(function) if native_list_function(*function) => Some(NATIVE_BRIDGE_LIST),
         _ => None,
     }
+}
+
+/// The list functions machine code runs through the runtime: every one but `list_argsort`,
+/// whose comparisons charge the step budget and so must run once, in the interpreter. They work
+/// on lists of `Int`, `Float64` and `Text`, which the type check in `type_states` enforces.
+pub(crate) fn native_list_function(function: guion_model::ListFunction) -> bool {
+    !matches!(function, guion_model::ListFunction::Argsort)
 }
 
 /// The array functions machine code runs through the runtime: those whose operands and result
@@ -283,6 +295,8 @@ fn native_direct_operation_index(op: &Op) -> Option<usize> {
         {
             Some(36 + function.arity())
         }
+        // Slots 40..=42 hold list functions of arity 1 to 3.
+        Op::List(function) if native_list_function(*function) => Some(39 + function.arity()),
         _ => None,
     }
 }
@@ -376,6 +390,7 @@ fn native_direct_argument_count(op: &Op) -> Option<usize> {
         Op::TextSplit | Op::TextJoin => Some(2),
         Op::TextTrim | Op::Length => Some(1),
         Op::Array(function, _) => Some(function.arity()),
+        Op::List(function) => Some(function.arity()),
         _ => None,
     }
 }
@@ -4311,6 +4326,7 @@ impl NativeBackend {
                     | Op::FileNextLine
                     | Op::Args
                     | Op::Array(_, _)
+                    | Op::List(_)
                     | Op::MakeTypedMap(_)
                     | Op::JsonArray
                     | Op::MapKeys
@@ -6009,6 +6025,72 @@ fn infer_native_types(
                 }
                 state.stack.push(result);
             }
+            Op::List(function) => {
+                use guion_model::ListFunction as L;
+                if !native_list_function(*function) {
+                    return None;
+                }
+                // Lists of `Int`, `Float64` and `Text` have native descriptors the bridge can
+                // read and write; anything else keeps the function in the interpreter.
+                let native_item = |ty: &Type| matches!(ty, Type::Int | Type::Float64 | Type::Text);
+                let pop_list = |stack: &mut Vec<Type>| match stack.pop()? {
+                    Type::List(item) if native_item(&item) => Some(*item),
+                    _ => None,
+                };
+                let result = match function {
+                    L::Slice => {
+                        if state.stack.pop()? != Type::Int || state.stack.pop()? != Type::Int {
+                            return None;
+                        }
+                        Type::List(Box::new(pop_list(&mut state.stack)?))
+                    }
+                    L::Concat => {
+                        let right = pop_list(&mut state.stack)?;
+                        if pop_list(&mut state.stack)? != right {
+                            return None;
+                        }
+                        Type::List(Box::new(right))
+                    }
+                    L::Reverse => Type::List(Box::new(pop_list(&mut state.stack)?)),
+                    L::Contains | L::IndexOf | L::Count => {
+                        let value = state.stack.pop()?;
+                        if pop_list(&mut state.stack)? != value {
+                            return None;
+                        }
+                        match function {
+                            L::Contains => Type::Bool,
+                            L::IndexOf => Type::Option(Box::new(Type::Int)),
+                            _ => Type::Int,
+                        }
+                    }
+                    L::Range | L::RangeStep => {
+                        for _ in 0..function.arity() {
+                            if state.stack.pop()? != Type::Int {
+                                return None;
+                            }
+                        }
+                        Type::List(Box::new(Type::Int))
+                    }
+                    L::Sum | L::SumFloat | L::Min | L::Max => {
+                        let item = pop_list(&mut state.stack)?;
+                        match (function, &item) {
+                            (L::Sum, Type::Int) | (L::SumFloat, Type::Float64) => item,
+                            (L::Min | L::Max, Type::Int | Type::Float64) => {
+                                Type::Option(Box::new(item))
+                            }
+                            _ => return None,
+                        }
+                    }
+                    L::Take => {
+                        if pop_list(&mut state.stack)? != Type::Int {
+                            return None;
+                        }
+                        Type::List(Box::new(pop_list(&mut state.stack)?))
+                    }
+                    L::Argsort => return None,
+                };
+                state.stack.push(result);
+            }
             Op::TextSlice => {
                 if state.stack.pop()? != Type::Int
                     || state.stack.pop()? != Type::Int
@@ -6432,6 +6514,7 @@ fn instruction_requires_native_value_bridge(instruction: &guion_model::Instructi
         | Op::TextTrim
         | Op::TextJoin
         | Op::Array(_, _)
+        | Op::List(_)
         | Op::Length => false,
         Op::JsonSetLocal(_) => false,
         Op::JsonPushLocal(_) => false,
@@ -6528,7 +6611,7 @@ fn native_arena_allocation_sites(artifact: &Artifact) -> Vec<Vec<bool>> {
                                 })
                             }
                             Op::MakeTypedMap(_) | Op::MapKeys | Op::MapSet => true,
-                            Op::Array(_, _) => result_is_handle(ip),
+                            Op::Array(_, _) | Op::List(_) => result_is_handle(ip),
                             Op::GetField(_, _) | Op::Add => result_is_handle(ip),
                             // Indexing a list hands back a handle the list already holds;
                             // only a map lookup goes through the bridge and allocates one.
@@ -7134,6 +7217,7 @@ fn stack_depths(function: &Function) -> Option<Vec<Option<usize>>> {
             Op::TextTrim => (1, 1),
             Op::Length | Op::GetField(_, _) => (1, 1),
             Op::Array(function, _) => (function.arity(), 1),
+            Op::List(function) => (function.arity(), 1),
             Op::Index => (2, 1),
             Op::MakeRecord(_, count) => (*count, 1),
             Op::MakeList(count) => (*count, 1),
@@ -7354,6 +7438,24 @@ fn fuel_reservation_requirements(
 mod direct_operation_slot_tests {
     use super::*;
     use guion_model::{ArrayFunction, ElementType};
+
+    #[test]
+    fn list_direct_operation_slots_stay_inside_the_table() {
+        for function in guion_model::ListFunction::ALL {
+            let slot = native_direct_operation_index(&Op::List(function));
+            assert_eq!(
+                slot.is_some(),
+                native_list_function(function),
+                "{function:?}"
+            );
+            if let Some(slot) = slot {
+                assert!(
+                    (40..NATIVE_DIRECT_OPERATION_NAMES.len()).contains(&slot),
+                    "{function:?} slot {slot}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn array_direct_operation_slots_stay_inside_the_table() {

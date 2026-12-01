@@ -28,7 +28,9 @@ pub mod array;
 mod array_compute;
 pub mod json_decode;
 mod json_host;
+mod list_host;
 pub use json_host::run_json_instruction;
+pub use list_host::{apply_list_function, run_list_instruction};
 mod text_host;
 pub use text_host::{run_radix_instruction, run_text_case_instruction};
 pub mod compress;
@@ -5156,6 +5158,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::TextReplace => "TextReplace",
         Op::TextTrim => "TextTrim",
         Op::Math(function) => function.op_name(),
+        Op::List(function) => function.op_name(),
         Op::Array(function, _) => function.op_name(),
         Op::Codec(function) => function.op_name(),
         Op::Crypto(function) => function.op_name(),
@@ -6650,6 +6653,9 @@ impl VmHost for PortableHost {
         }
         let limits = self.limits;
         if run_text_case_instruction(&mut context, &limits)? {
+            return Ok(());
+        }
+        if run_list_instruction(&mut context, &limits)? {
             return Ok(());
         }
         if run_radix_instruction(&mut context, &limits)? {

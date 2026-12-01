@@ -4387,6 +4387,141 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
+    /// The list toolkit whose element type comes from the list (`list_slice`, `list_concat`,
+    /// `list_reverse`, `list_contains`, `list_index_of`, `list_count`, `list_sum`, `list_min`,
+    /// `list_max`, `list_argsort` and `list_take`). `list_range` and `list_range_step` have
+    /// fixed types and come from the catalog.
+    fn list_toolkit_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<Type>, Diagnostic> {
+        use guion_model::ListFunction as L;
+        let function = match name {
+            "list_slice" => L::Slice,
+            "list_concat" => L::Concat,
+            "list_reverse" => L::Reverse,
+            "list_contains" => L::Contains,
+            "list_index_of" => L::IndexOf,
+            "list_count" => L::Count,
+            "list_sum" => L::Sum,
+            "list_min" => L::Min,
+            "list_max" => L::Max,
+            "list_argsort" => L::Argsort,
+            "list_take" => L::Take,
+            _ => return Ok(None),
+        };
+        if args.len() != function.arity() {
+            return Err(diagnostic(
+                "E_CALL_ARITY",
+                format!(
+                    "builtin `{name}` expects {} arguments, got {}",
+                    function.arity(),
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        let list_type = self.expr(&args[0])?;
+        let Type::List(item) = &list_type else {
+            return Err(diagnostic(
+                "E_TYPE_ARGUMENT",
+                format!("{name} first argument must be a List"),
+                args[0].span(),
+            ));
+        };
+        let item = item.as_ref().clone();
+        let mut function = function;
+        let result = match function {
+            L::Slice => {
+                for bound in &args[1..] {
+                    if self.expr_with_expected(bound, Some(&Type::Int))? != Type::Int {
+                        return Err(diagnostic(
+                            "E_TYPE_ARGUMENT",
+                            "list_slice bounds must be Int",
+                            bound.span(),
+                        ));
+                    }
+                }
+                list_type.clone()
+            }
+            L::Concat => {
+                if self.expr_with_expected(&args[1], Some(&list_type))? != list_type {
+                    return Err(diagnostic(
+                        "E_TYPE_ARGUMENT",
+                        "list_concat requires two lists of the same type",
+                        args[1].span(),
+                    ));
+                }
+                list_type.clone()
+            }
+            L::Reverse => list_type.clone(),
+            L::Contains | L::IndexOf | L::Count => {
+                if self.type_has_fn(&item) {
+                    return Err(diagnostic(
+                        "E_FN_COMPARE",
+                        "function values cannot be compared",
+                        args[0].span(),
+                    ));
+                }
+                if self.expr_with_expected(&args[1], Some(&item))? != item {
+                    return Err(diagnostic(
+                        "E_TYPE_ARGUMENT",
+                        format!("{name} value must match the List item type"),
+                        args[1].span(),
+                    ));
+                }
+                match function {
+                    L::Contains => Type::Bool,
+                    L::IndexOf => Type::Option(Box::new(Type::Int)),
+                    _ => Type::Int,
+                }
+            }
+            L::Sum | L::Min | L::Max => {
+                if !matches!(item, Type::Int | Type::Float64) {
+                    return Err(diagnostic(
+                        "E_TYPE_ARGUMENT",
+                        format!("{name} requires a List of Int or Float64"),
+                        args[0].span(),
+                    ));
+                }
+                if function == L::Sum {
+                    if item == Type::Float64 {
+                        function = L::SumFloat;
+                    }
+                    item
+                } else {
+                    Type::Option(Box::new(item))
+                }
+            }
+            L::Argsort => {
+                if !matches!(item, Type::Text | Type::Int | Type::Float64) {
+                    return Err(diagnostic(
+                        "E_SORT_KEY",
+                        "list_argsort requires a List of Text, Int or Float64, as sort does",
+                        args[0].span(),
+                    ));
+                }
+                Type::List(Box::new(Type::Int))
+            }
+            L::Take => {
+                let indices = Type::List(Box::new(Type::Int));
+                if self.expr_with_expected(&args[1], Some(&indices))? != indices {
+                    return Err(diagnostic(
+                        "E_TYPE_ARGUMENT",
+                        "list_take indices must be a List[Int]",
+                        args[1].span(),
+                    ));
+                }
+                list_type.clone()
+            }
+            L::Range | L::RangeStep | L::SumFloat => unreachable!("not chosen by name here"),
+        };
+        self.emit(Op::List(function), span);
+        Ok(Some(result))
+    }
+
     fn catalog_fixed_builtin(
         &mut self,
         name: &str,
@@ -5079,6 +5214,9 @@ impl<'a> FnCompiler<'a> {
                     "+" if lt == Type::Int && rt == Type::Int => Some(Op::Add),
                     "+" if lt == Type::Text && rt == Type::Text => Some(Op::Add),
                     "+" if lt == Type::Float64 && rt == Type::Float64 => Some(Op::Add),
+                    "+" if lt == rt && matches!(lt, Type::List(_)) => {
+                        Some(Op::List(guion_model::ListFunction::Concat))
+                    }
                     "-" if lt == Type::Int && rt == Type::Int => Some(Op::Subtract),
                     "-" if lt == Type::Float64 && rt == Type::Float64 => Some(Op::Subtract),
                     "*" if lt == Type::Int && rt == Type::Int => Some(Op::Multiply),
@@ -5162,7 +5300,7 @@ impl<'a> FnCompiler<'a> {
             Expr::Call(name, _, _, s) if name == "range" && !self.visible_functions.contains_key(name) => {
                 Err(diagnostic(
                     "E_RANGE_CONTEXT",
-                    "`range(...)` is only valid as the sequence of a `for` loop: `for i in range(3):`; to get a list use a `while` loop",
+                    "`range(...)` is only valid as the sequence of a `for` loop: `for i in range(3):`; to get a list of Ints use `list_range(start, end)` or `list_range_step(start, end, step)`",
                     *s,
                 ))
             }
@@ -5989,6 +6127,9 @@ impl<'a> FnCompiler<'a> {
                         }
                     };
                     return Ok(Type::List(Box::new(item_type)));
+                }
+                if let Some(result) = self.list_toolkit_call(name, args, *s)? {
+                    return Ok(result);
                 }
                 if name == "list_get" || name == "map_get" {
                     if args.len() != 2 {

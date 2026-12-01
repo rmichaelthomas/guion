@@ -359,6 +359,9 @@ fn parse_instruction(
         "ArraySetLocal" => {
             Op::ArraySetLocal(required_usize(object.get("local"), "ArraySetLocal.local")?)
         }
+        other if guion_model::ListFunction::from_op_name(other).is_some() => {
+            Op::List(guion_model::ListFunction::from_op_name(other).expect("checked by the guard"))
+        }
         other if other.starts_with("Array") && other.contains('.') => {
             let (function, element) = ArrayFunction::parse_instruction_name(other)
                 .ok_or_else(|| format!("unsupported IR opcode `{other}` at instruction {pc}"))?;

@@ -1394,6 +1394,37 @@ impl NativeListArena {
         self.constant_value(handle).or_else(|| self.value(handle))
     }
 
+    /// Reads a list operand of the machine-code tier: the VM value and the item type of the
+    /// descriptor the handle points at. `None` when the handle is not a descriptor this knows.
+    pub(crate) fn decode_bridge_list(&self, handle: i64) -> Option<(Value, guion_model::Type)> {
+        if let Some(list) = self.int_list(handle) {
+            let items = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+            let values = items
+                .iter()
+                .map(|item| Value::Int(BigInt::from_i64(*item)))
+                .collect();
+            return Some((Value::List(Shared::new(values)), guion_model::Type::Int));
+        }
+        if let Some(list) = self.float_list(handle) {
+            let items = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+            let values = items
+                .iter()
+                .map(|bits| Float64::new(f64::from_bits(*bits)))
+                .collect::<Option<Vec<_>>>()?;
+            let value = if values.is_empty() {
+                Value::List(Shared::new(Vec::new()))
+            } else {
+                Value::Float64List(Shared::new(values))
+            };
+            return Some((value, guion_model::Type::Float64));
+        }
+        if self.handle_list(handle).is_some() {
+            let value = self.materialize_native_value(handle)?;
+            return Some((value, guion_model::Type::Text));
+        }
+        None
+    }
+
     pub(crate) fn decode_bridge_arguments(
         &self,
         arguments: &[i64],
@@ -1484,6 +1515,67 @@ impl NativeListArena {
                 // the interpreter runs the same instruction and raises it.
                 let value = outcome.ok()?;
                 return self.encode_bridge_value(value, result_tag);
+            }
+            Op::List(function) => {
+                let function = *function;
+                if arguments.len() != function.arity()
+                    || !native_backend::native_list_function(function)
+                {
+                    return None;
+                }
+                // The element kind of the result is the kind of the first list operand, found
+                // from the descriptor that handle points at; `list_range` makes `Int`s.
+                let mut kind = guion_model::Type::Int;
+                let mut operands = Vec::with_capacity(arguments.len());
+                for (slot, argument) in arguments.iter().enumerate() {
+                    let operand = if argument_tags[slot] == 4
+                        && !matches!(
+                            (function, slot),
+                            (guion_model::ListFunction::Contains, 1)
+                                | (guion_model::ListFunction::IndexOf, 1)
+                                | (guion_model::ListFunction::Count, 1)
+                        ) {
+                        let (value, item) = self.decode_bridge_list(*argument)?;
+                        if slot == 0 {
+                            kind = item;
+                        }
+                        value
+                    } else {
+                        self.decode_bridge_value(*argument, argument_tags[slot])?
+                    };
+                    operands.push(operand);
+                }
+                // The charge is taken straight from the budget, as the interpreter does, and
+                // counted so a replay in the interpreter can give it back.
+                let before = runtime.budget.allocation.remaining();
+                let outcome = guion_vm_core::apply_list_function(
+                    function,
+                    operands,
+                    &runtime.limits,
+                    runtime.budget.as_ref(),
+                    guion_model::Span::default(),
+                );
+                let after = runtime.budget.allocation.remaining();
+                self.charged_bytes = self
+                    .charged_bytes
+                    .saturating_add(before.saturating_sub(after));
+                // Any error (an index outside the list, a limit) leaves machine code, and the
+                // interpreter runs the same instruction and raises it.
+                let value = outcome.ok()?;
+                return match value {
+                    Value::List(_) | Value::Float64List(_) => {
+                        let item = match function {
+                            guion_model::ListFunction::Range
+                            | guion_model::ListFunction::RangeStep => guion_model::Type::Int,
+                            _ => kind,
+                        };
+                        if result_tag != 4 {
+                            return None;
+                        }
+                        self.store_native_list_field(&value, &item)
+                    }
+                    value => self.encode_bridge_value(value, result_tag),
+                };
             }
             Op::Index => {
                 if arguments.len() != 2 || argument_tags != [4, 4] {

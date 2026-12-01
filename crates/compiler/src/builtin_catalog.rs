@@ -189,6 +189,9 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
             (_, None) => None,
         };
     }
+    if let Some(function) = guion_model::ListFunction::from_op_name(name) {
+        return Some(Op::List(function));
+    }
     Some(match name {
         "MakeSome" => Op::MakeSome,
         "MakeOk" => Op::MakeOk,
