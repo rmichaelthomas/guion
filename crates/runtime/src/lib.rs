@@ -1789,13 +1789,7 @@ impl Instance {
                 }
                 let (target, captured) = match pop!() {
                     Value::Function(index) => (index, None),
-                    Value::Closure(..) => {
-                        return Err(RuntimeError::new(
-                            "R_FN_CLOSURE",
-                            "try_parallel_map takes a named function, not a function that captures values",
-                            span,
-                        ));
-                    }
+                    Value::Closure(index, values) => (index, Some(values)),
                     _ => {
                         return Err(RuntimeError::new(
                             "R_FN_INVALID",
@@ -4673,15 +4667,9 @@ impl Instance {
         } else {
             None
         };
-        let (index, captured): (usize, CapturedValues) = match stack.pop() {
+        let (index, captured) = match stack.pop() {
             Some(Value::Function(index)) => (index, None),
-            Some(Value::Closure(..)) => {
-                return Err(RuntimeError::new(
-                    "R_FN_CLOSURE",
-                    "sorts and parallel_map take a named function, not a function that captures values",
-                    span,
-                ));
-            }
+            Some(Value::Closure(index, values)) => (index, Some(values)),
             _ => return Err(invalid()),
         };
         let held = captured.as_ref().map_or(0, |values| values.len());

@@ -4172,29 +4172,55 @@ impl<'a> FnCompiler<'a> {
         Ok(())
     }
 
-    /// `sort_by`, `sort_by_key`, `sort_by_int_key`, `merge_sorted_by_int_key` and `parallel_map`
-    /// take a named function or a function value that captures nothing. A function literal
-    /// written in the argument that uses a local variable is visible in the source, so it is
-    /// refused here at check time instead of as `R_FN_CLOSURE` when the call runs.
-    fn reject_capturing_literal(&self, arg: &Expr, operation: &str) -> Result<(), Diagnostic> {
+    /// The outside variables a function literal written in the argument uses, with the literal's
+    /// span; empty for anything else.
+    fn literal_captures(&self, arg: &Expr) -> (Vec<String>, Span) {
         let Expr::Lambda(params, _, body, span) = arg else {
-            return Ok(());
+            return (Vec::new(), arg.span());
         };
         let mut mentioned = Vec::new();
         let mut bound: Vec<String> = params.iter().map(|(name, _, _)| name.clone()).collect();
         mentioned_in_block(body, &mut mentioned, &mut bound);
-        let captured: Vec<&String> = mentioned
-            .iter()
-            .filter(|name| !bound.contains(name) && self.locals.contains_key(*name))
+        let captured = mentioned
+            .into_iter()
+            .filter(|name| !bound.contains(name) && self.locals.contains_key(name))
             .collect();
+        (captured, *span)
+    }
+
+    /// `start` takes a named function or a function value that captures nothing. A function
+    /// literal written in the argument that uses a local variable is visible in the source, so
+    /// it is refused here at check time instead of as `R_FN_CLOSURE` when the call runs.
+    fn reject_capturing_literal(&self, arg: &Expr, operation: &str) -> Result<(), Diagnostic> {
+        let (captured, span) = self.literal_captures(arg);
         if let Some(name) = captured.first() {
             return Err(diagnostic(
                 "E_FN_CLOSURE",
                 format!(
                     "{operation} takes a named function or a function literal that uses no outside variables; this one uses `{name}`"
                 ),
-                *span,
+                span,
             ));
+        }
+        Ok(())
+    }
+
+    /// `parallel_map` and `try_parallel_map` send what a function literal captures to worker
+    /// threads, so a captured native resource, task or channel is refused here. (A closure
+    /// passed through a variable is checked when the call runs.)
+    fn reject_unsendable_captures(&self, arg: &Expr, operation: &str) -> Result<(), Diagnostic> {
+        let (captured, span) = self.literal_captures(arg);
+        for name in &captured {
+            let ty = &self.locals[name].ty;
+            if type_contains_native_resource(ty) || self.type_has_task(ty) {
+                return Err(diagnostic(
+                    "E_FN_CLOSURE",
+                    format!(
+                        "{operation} sends what its function captures to worker threads; `{name}` has type {ty:?}, which cannot be sent"
+                    ),
+                    span,
+                ));
+            }
         }
         Ok(())
     }
@@ -5621,7 +5647,7 @@ impl<'a> FnCompiler<'a> {
                             ))
                         }
                     };
-                    self.reject_capturing_literal(&args[1], "parallel_map")?;
+                    self.reject_unsendable_captures(&args[1], "parallel_map")?;
                     let worker = self.function_argument(
                         &args[1],
                         (
@@ -5811,7 +5837,7 @@ impl<'a> FnCompiler<'a> {
                             ))
                         }
                     };
-                    self.reject_capturing_literal(&args[1], "try_parallel_map")?;
+                    self.reject_unsendable_captures(&args[1], "try_parallel_map")?;
                     let worker = self.function_argument(
                         &args[1],
                         (
@@ -5872,7 +5898,6 @@ impl<'a> FnCompiler<'a> {
                             ))
                         }
                     };
-                    self.reject_capturing_literal(&args[1], "sort_by")?;
                     let comparator = self.function_argument(
                         &args[1],
                         (
@@ -6053,7 +6078,6 @@ impl<'a> FnCompiler<'a> {
                             ))
                         }
                     };
-                    self.reject_capturing_literal(&args[1], "sort_by_int_key")?;
                     let key = self.function_argument(
                         &args[1],
                         (
@@ -6102,7 +6126,6 @@ impl<'a> FnCompiler<'a> {
                             ))
                         }
                     };
-                    self.reject_capturing_literal(&args[1], "merge_sorted_by_int_key")?;
                     let key = self.function_argument(
                         &args[1],
                         (

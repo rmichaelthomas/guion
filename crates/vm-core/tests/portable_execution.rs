@@ -176,13 +176,13 @@ fn higher_order_builtins_and_sorts_match_the_native_runtime() {
 }
 
 #[test]
-fn a_closure_cannot_be_a_sort_key_and_parallel_map_stays_unsupported() {
-    let closure = "fn main() -> Int:\n    let k = 2\n    let key = fn(x: Int) -> Int: x * k\n    return sort_by_int_key([3, 1], key)[0]\n";
+fn a_closure_is_a_sort_key_and_parallel_map_stays_unsupported() {
+    let closure = "fn main() -> Int:\n    let k = 2\n    let key = fn(x: Int) -> Int: (x * k) % 5\n    let cmp = fn(a: Int, b: Int) -> Int: key(a) - key(b)\n    return sort_by_int_key([3, 1], key)[0] * 100 + sort_by([3, 1], cmp)[0] * 10 + merge_sorted_by_int_key([[1], [3]], key)[0]\n";
     let mut host = PortableHost::new(artifact_from_source("c.gu", closure), VmLimits::default());
-    let error = host
+    let run = host
         .invoke("main", vec![], 10_000)
-        .expect_err("closure key");
-    assert_eq!(error.code, "R_FN_CLOSURE");
+        .expect("closure sort keys run in the portable VM");
+    assert_eq!(run.return_value, int(333));
 
     let parallel = "fn double(x: Int) -> Int:\n    return x * 2\n\nfn main() -> Int:\n    let r = parallel_map([1, 2], double, 2)\n    return 0\n";
     let mut host = PortableHost::new(artifact_from_source("p.gu", parallel), VmLimits::default());

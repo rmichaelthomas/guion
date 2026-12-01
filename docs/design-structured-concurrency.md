@@ -141,8 +141,7 @@ together:
 
 - `start(f, argument) -> Task[T]` starts `f(argument)` in the background. It's
   only allowed inside a `together:` block (`E_START_OUTSIDE_TOGETHER`). `f`
-  follows the same rules as `parallel_map` functions: a named function, or a
-  function value that captures nothing.
+  is a named function, or a function value that captures nothing.
 - `wait(task) -> Result[T, TaskError]` waits for the task and gives its result.
   A fault in the task is an `Err`. It doesn't stop siblings.
 - `wait_within(task, ms) -> Result[T, TaskError]` gives up after `ms` with

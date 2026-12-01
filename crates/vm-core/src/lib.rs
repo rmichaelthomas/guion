@@ -6693,10 +6693,16 @@ impl VmHost for PortableHost {
             | Op::ParallelMap(_) => {}
             Op::HigherOrder(kind) => return self.portable_higher_order(kind, context),
             Op::SortNatural => return self.portable_sort_natural(context),
-            Op::SortByKey(target) => return self.portable_sort_keyed(target, false, context),
-            Op::SortByIntKey(target) => return self.portable_sort_keyed(target, true, context),
-            Op::SortBy(target) => return self.portable_sort_by(target, context),
-            Op::MergeSortedByIntKey(target) => return self.portable_merge_sorted(target, context),
+            Op::SortByKey(target) => {
+                return self.portable_sort_keyed(target, None, false, context);
+            }
+            Op::SortByIntKey(target) => {
+                return self.portable_sort_keyed(target, None, true, context);
+            }
+            Op::SortBy(target) => return self.portable_sort_by(target, None, context),
+            Op::MergeSortedByIntKey(target) => {
+                return self.portable_merge_sorted(target, None, context);
+            }
             _ => {}
         }
         if matches!(
@@ -6770,12 +6776,11 @@ impl PortableHost {
         })
     }
 
-    /// A named function (or, with `allow_closure`, a closure) of `arity` parameters.
+    /// A named function or a closure of `arity` parameters besides its captured values.
     fn pop_function(
         &self,
         context: &mut HostOpContext<'_>,
         arity: usize,
-        allow_closure: bool,
     ) -> Result<(usize, Captured), RuntimeError> {
         let span = context.instruction.span;
         let invalid = || {
@@ -6787,14 +6792,7 @@ impl PortableHost {
         };
         let (index, captured) = match Self::pop_value(context)? {
             Value::Function(index) => (index, None),
-            Value::Closure(index, values) if allow_closure => (index, Some(values)),
-            Value::Closure(..) => {
-                return Err(RuntimeError::new(
-                    "R_FN_CLOSURE",
-                    "sorts and parallel_map take a named function, not a function that captures values",
-                    span,
-                ));
-            }
+            Value::Closure(index, values) => (index, Some(values)),
             _ => return Err(invalid()),
         };
         let held = captured.as_ref().map_or(0, |values| values.len());
@@ -6840,21 +6838,26 @@ impl PortableHost {
         let span = context.instruction.span;
         match kind {
             Kind::SortBy => {
-                let (target, _) = self.pop_function(&mut context, 2, false)?;
-                return self.portable_sort_by(target, context);
+                let (target, captured) = self.pop_function(&mut context, 2)?;
+                return self.portable_sort_by(target, captured, context);
             }
             Kind::SortByKey | Kind::SortByIntKey => {
-                let (target, _) = self.pop_function(&mut context, 1, false)?;
-                return self.portable_sort_keyed(target, kind == Kind::SortByIntKey, context);
+                let (target, captured) = self.pop_function(&mut context, 1)?;
+                return self.portable_sort_keyed(
+                    target,
+                    captured,
+                    kind == Kind::SortByIntKey,
+                    context,
+                );
             }
             Kind::MergeSortedByIntKey => {
-                let (target, _) = self.pop_function(&mut context, 1, false)?;
-                return self.portable_merge_sorted(target, context);
+                let (target, captured) = self.pop_function(&mut context, 1)?;
+                return self.portable_merge_sorted(target, captured, context);
             }
             _ => {}
         }
         let wanted = if kind == Kind::FoldList { 2 } else { 1 };
-        let (target, captured) = self.pop_function(&mut context, wanted, true)?;
+        let (target, captured) = self.pop_function(&mut context, wanted)?;
         let initial = if kind == Kind::FoldList {
             Some(Self::pop_value(&mut context)?)
         } else {
@@ -7023,6 +7026,7 @@ impl PortableHost {
     fn portable_sort_keyed(
         &mut self,
         target: usize,
+        captured: Captured,
         int_only: bool,
         mut context: HostOpContext<'_>,
     ) -> Result<(), RuntimeError> {
@@ -7043,7 +7047,7 @@ impl PortableHost {
         charge_allocation(&budget, ordering::sort_allocation(&values, key_bytes), span)?;
         let mut keys: Vec<ordering::SortKey> = Vec::with_capacity(length);
         for value in &values {
-            let key = self.call_with(target, &None, vec![value.clone()], &context)?;
+            let key = self.call_with(target, &captured, vec![value.clone()], &context)?;
             let key = if int_only {
                 match key {
                     Value::Int(key) => ordering::SortKey::Int(key),
@@ -7091,6 +7095,7 @@ impl PortableHost {
     fn portable_sort_by(
         &mut self,
         target: usize,
+        captured: Captured,
         mut context: HostOpContext<'_>,
     ) -> Result<(), RuntimeError> {
         let span = context.instruction.span;
@@ -7107,7 +7112,12 @@ impl PortableHost {
         charge_allocation(&budget, allocation, span)?;
         let compare =
             |this: &mut Self, left: &Value, right: &Value| -> Result<BigInt, RuntimeError> {
-                match this.call_with(target, &None, vec![left.clone(), right.clone()], &context)? {
+                match this.call_with(
+                    target,
+                    &captured,
+                    vec![left.clone(), right.clone()],
+                    &context,
+                )? {
                     Value::Int(ordering) => Ok(ordering),
                     _ => Err(RuntimeError::new(
                         "R_TYPE_INVALID",
@@ -7175,6 +7185,7 @@ impl PortableHost {
     fn portable_merge_sorted(
         &mut self,
         target: usize,
+        captured: Captured,
         mut context: HostOpContext<'_>,
     ) -> Result<(), RuntimeError> {
         let span = context.instruction.span;
@@ -7224,7 +7235,7 @@ impl PortableHost {
         for feed in &feeds {
             let mut feed_keys = Vec::with_capacity(feed.len());
             for value in feed {
-                match self.call_with(target, &None, vec![value.clone()], &context)? {
+                match self.call_with(target, &captured, vec![value.clone()], &context)? {
                     Value::Int(key) => feed_keys.push(key),
                     _ => {
                         return Err(RuntimeError::new(
