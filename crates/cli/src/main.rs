@@ -262,6 +262,29 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
     }
+    if command == "new" {
+        // Anything after `new` that looks like an option is never a directory name: `--help` and
+        // `-h` print the usage, and any other option (a mistyped `--lib`, say) is refused, so
+        // neither creates a folder named after it.
+        const NEW_USAGE: &str = "usage: guion new <directory> | guion new --lib <directory>";
+        let name_index = if args.get(1).is_some_and(|argument| argument == "--lib") {
+            2
+        } else {
+            1
+        };
+        if args[1..]
+            .iter()
+            .any(|argument| argument == "--help" || argument == "-h")
+        {
+            println!("{NEW_USAGE}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        if let Some(option) = args.get(name_index).filter(|name| name.starts_with('-')) {
+            return Err(format!(
+                "unknown option `{option}` for guion new\n{NEW_USAGE}"
+            ));
+        }
+    }
     if command == "new" && args.get(1).is_some_and(|argument| argument == "--lib") {
         let Some(name) = args.get(2) else {
             return Err("usage: guion new --lib <directory>".into());
