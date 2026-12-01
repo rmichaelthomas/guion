@@ -904,6 +904,100 @@ struct BatchTarget {
     result: Type,
 }
 
+/// The values a closure captured, or none for a named function.
+type CapturedValues = Option<Shared<Vec<Value>>>;
+
+/// A function value called many times by one operation: a sort's key or comparator, or a
+/// parallel worker. Each call goes through machine code with raw words when the target
+/// qualifies, and otherwise through `invoke_inner` as a single call would. Results, errors and
+/// traces are the same either way.
+struct TargetCaller {
+    target: usize,
+    captured: Option<Shared<Vec<Value>>>,
+    call_depth: usize,
+    batch: Option<(BatchTarget, Box<NativeEntry>)>,
+}
+
+impl TargetCaller {
+    /// `args` is how many arguments follow the captured values. `result_ok` says which result
+    /// types the raw path may return.
+    fn open(
+        instance: &mut Instance,
+        target: usize,
+        captured: Option<Shared<Vec<Value>>>,
+        args: usize,
+        call_depth: usize,
+        budget: &Arc<Budget>,
+        result_ok: &dyn Fn(&Type, Option<&Type>) -> bool,
+    ) -> Self {
+        let batch = instance.open_batch(
+            target,
+            captured.as_ref().map_or(&[], |values| values.as_slice()),
+            args,
+            call_depth,
+            budget,
+            result_ok,
+        );
+        Self {
+            target,
+            captured,
+            call_depth,
+            batch,
+        }
+    }
+
+    /// One call with `first` (when the target takes two arguments) and `item`.
+    fn call(
+        &mut self,
+        instance: &mut Instance,
+        budget: &Arc<Budget>,
+        span: Span,
+        first: Option<&Value>,
+        item: &Value,
+    ) -> Result<Value, RuntimeError> {
+        let Self {
+            target,
+            captured,
+            call_depth,
+            batch,
+        } = self;
+        let general = |this: &mut Instance, args: Vec<Value>| -> Result<Value, RuntimeError> {
+            let args = match captured.as_ref() {
+                Some(values) => {
+                    let mut with_captured = values.as_ref().clone();
+                    with_captured.extend(args);
+                    with_captured
+                }
+                None => args,
+            };
+            this.invoke_inner(*target, args, *call_depth, budget.clone())
+                .map_err(|mut error| {
+                    error.trace.push(span);
+                    error
+                })
+        };
+        match batch {
+            Some((batch, entry)) => {
+                instance.batch_step(batch, entry, budget, span, &general, first, item)
+            }
+            None => {
+                let mut args = Vec::with_capacity(2);
+                args.extend(first.cloned());
+                args.push(item.clone());
+                general(instance, args)
+            }
+        }
+    }
+}
+
+impl Drop for TargetCaller {
+    fn drop(&mut self) {
+        if let Some((_, entry)) = self.batch.take() {
+            release_native_entry(entry);
+        }
+    }
+}
+
 type HigherOrderCall<'a> = &'a dyn Fn(&mut Instance, Vec<Value>) -> Result<Value, RuntimeError>;
 
 fn is_scalar_type(ty: &Type) -> bool {
@@ -1551,9 +1645,14 @@ impl Instance {
         // The sorts and `parallel_map` that take a function value on the stack run as the
         // operations that carry a function index; the other higher-order builtins have their
         // own arms below.
-        let static_form = match &instruction.op {
-            Op::HigherOrder(kind) => self.static_higher_order(*kind, stack, instruction.span)?,
-            _ => None,
+        let (static_form, static_captured) = match &instruction.op {
+            Op::HigherOrder(kind) => {
+                match self.static_higher_order(*kind, stack, instruction.span)? {
+                    Some((op, captured)) => (Some(op), captured),
+                    None => (None, None),
+                }
+            }
+            _ => (None, None),
         };
         match *static_form.as_ref().unwrap_or(&instruction.op) {
             Op::HigherOrder(HigherOrderKind::StartTask) => {
@@ -1688,8 +1787,8 @@ impl Instance {
                         span,
                     ));
                 }
-                let target = match pop!() {
-                    Value::Function(index) => index,
+                let (target, captured) = match pop!() {
+                    Value::Function(index) => (index, None),
                     Value::Closure(..) => {
                         return Err(RuntimeError::new(
                             "R_FN_CLOSURE",
@@ -1737,6 +1836,7 @@ impl Instance {
                     ParallelRun {
                         limit,
                         try_limits: Some(deadlines),
+                        captured,
                     },
                     depth + 1,
                     budget.clone(),
@@ -1875,6 +1975,7 @@ impl Instance {
                     ParallelRun {
                         limit,
                         try_limits: None,
+                        captured: static_captured,
                     },
                     depth + 1,
                     budget.clone(),
@@ -1924,28 +2025,34 @@ impl Instance {
                             .fold(0usize, usize::saturating_add),
                     );
                 charge_allocation(budget.as_ref(), allocation, instruction.span)?;
+                let mut caller = TargetCaller::open(
+                    self,
+                    target,
+                    static_captured,
+                    2,
+                    depth + 1,
+                    budget,
+                    &|result, _| *result == Type::Int,
+                );
                 if values.len() <= 32 {
                     for index in 1..values.len() {
                         let value = values[index].clone();
                         let mut position = index;
                         while position > 0 {
-                            let ordering = match self.invoke_inner(
-                                target,
-                                vec![value.clone(), values[position - 1].clone()],
-                                depth + 1,
-                                budget.clone(),
-                            ) {
-                                Ok(Value::Int(ordering)) => ordering,
-                                Ok(_) => {
+                            let ordering = match caller.call(
+                                self,
+                                budget,
+                                instruction.span,
+                                Some(&value),
+                                &values[position - 1],
+                            )? {
+                                Value::Int(ordering) => ordering,
+                                _ => {
                                     return Err(RuntimeError::new(
                                         "R_TYPE_INVALID",
                                         "sort comparator must return Int",
                                         instruction.span,
                                     ));
-                                }
-                                Err(mut error) => {
-                                    error.trace.push(instruction.span);
-                                    return Err(error);
                                 }
                             };
                             if ordering.is_negative() {
@@ -1978,11 +2085,10 @@ impl Instance {
                             let (mut left, mut right) = (run_start, middle);
                             while left < middle && right < run_end {
                                 let take_left = self.sort_by_left_before_or_equal(
-                                    target,
+                                    &mut caller,
                                     &values[order[left]],
                                     &values[order[right]],
-                                    depth,
-                                    budget.clone(),
+                                    budget,
                                     instruction.span,
                                 )?;
                                 if take_left {
@@ -2042,23 +2148,28 @@ impl Instance {
                 )?;
 
                 let mut keys = Vec::with_capacity(length);
+                let mut caller = TargetCaller::open(
+                    self,
+                    target,
+                    static_captured,
+                    1,
+                    depth + 1,
+                    budget,
+                    &|result, _| *result == Type::Int,
+                );
                 for value in &values {
-                    match self.invoke_inner(target, vec![value.clone()], depth + 1, budget.clone())
-                    {
-                        Ok(Value::Int(key)) => keys.push(key),
-                        Ok(_) => {
+                    match caller.call(self, budget, instruction.span, None, value)? {
+                        Value::Int(key) => keys.push(key),
+                        _ => {
                             return Err(RuntimeError::new(
                                 "R_TYPE_INVALID",
                                 "sort_by_int_key key function must return Int",
                                 instruction.span,
                             ));
                         }
-                        Err(mut error) => {
-                            error.trace.push(instruction.span);
-                            return Err(error);
-                        }
                     }
                 }
+                drop(caller);
 
                 let order = stable_sort_order(
                     length,
@@ -2093,19 +2204,17 @@ impl Instance {
                 // The key function runs once per item, in input order; the comparisons below
                 // read the saved keys and never call it again.
                 let mut keys: Vec<SortKey> = Vec::with_capacity(length);
+                let mut caller = TargetCaller::open(
+                    self,
+                    target,
+                    static_captured,
+                    1,
+                    depth + 1,
+                    budget,
+                    &|result, _| matches!(result, Type::Int | Type::Float64),
+                );
                 for value in &values {
-                    let key = match self.invoke_inner(
-                        target,
-                        vec![value.clone()],
-                        depth + 1,
-                        budget.clone(),
-                    ) {
-                        Ok(key) => key,
-                        Err(mut error) => {
-                            error.trace.push(instruction.span);
-                            return Err(error);
-                        }
-                    };
+                    let key = caller.call(self, budget, instruction.span, None, value)?;
                     let Some(key) = SortKey::from_value(&key) else {
                         return Err(RuntimeError::new(
                             "R_TYPE_INVALID",
@@ -2124,6 +2233,7 @@ impl Instance {
                     }
                     keys.push(key);
                 }
+                drop(caller);
 
                 let order = stable_sort_order(
                     length,
@@ -2275,26 +2385,26 @@ impl Instance {
                 )?;
 
                 let mut keys = Vec::with_capacity(feeds.len());
+                let mut caller = TargetCaller::open(
+                    self,
+                    target,
+                    static_captured,
+                    1,
+                    depth + 1,
+                    budget,
+                    &|result, _| *result == Type::Int,
+                );
                 for feed in &feeds {
                     let mut feed_keys = Vec::with_capacity(feed.len());
                     for value in feed.iter() {
-                        match self.invoke_inner(
-                            target,
-                            vec![value.clone()],
-                            depth + 1,
-                            budget.clone(),
-                        ) {
-                            Ok(Value::Int(key)) => feed_keys.push(key),
-                            Ok(_) => {
+                        match caller.call(self, budget, instruction.span, None, value)? {
+                            Value::Int(key) => feed_keys.push(key),
+                            _ => {
                                 return Err(RuntimeError::new(
                                     "R_TYPE_INVALID",
                                     "merge_sorted_by_int_key key function must return Int",
                                     instruction.span,
                                 ));
-                            }
-                            Err(mut error) => {
-                                error.trace.push(instruction.span);
-                                return Err(error);
                             }
                         }
                     }
@@ -4535,13 +4645,14 @@ impl Instance {
     /// Resolve a sort or `parallel_map` whose function is a value on the stack into the
     /// operation that carries the function's index, popping the value. The other higher-order
     /// builtins return `None` and keep their arm. A value that names no function of this
-    /// artifact, or one of the wrong arity, is `R_FN_INVALID`.
+    /// artifact, or one of the wrong arity, is `R_FN_INVALID`. A closure's captured values come
+    /// back beside the operation and go before the arguments of every call.
     fn static_higher_order(
         &self,
         kind: HigherOrderKind,
         stack: &mut Vec<Value>,
         span: Span,
-    ) -> Result<Option<Op>, RuntimeError> {
+    ) -> Result<Option<(Op, CapturedValues)>, RuntimeError> {
         let invalid = || {
             RuntimeError::new(
                 "R_FN_INVALID",
@@ -4562,8 +4673,8 @@ impl Instance {
         } else {
             None
         };
-        let index = match stack.pop() {
-            Some(Value::Function(index)) => index,
+        let (index, captured): (usize, CapturedValues) = match stack.pop() {
+            Some(Value::Function(index)) => (index, None),
             Some(Value::Closure(..)) => {
                 return Err(RuntimeError::new(
                     "R_FN_CLOSURE",
@@ -4573,18 +4684,19 @@ impl Instance {
             }
             _ => return Err(invalid()),
         };
+        let held = captured.as_ref().map_or(0, |values| values.len());
         if self
             .artifact
             .functions
             .get(index)
-            .is_none_or(|callee| callee.parameters.len() != arity)
+            .is_none_or(|callee| callee.parameters.len() != arity + held)
         {
             return Err(invalid());
         }
         if let Some(limit) = limit {
             stack.push(limit);
         }
-        Ok(Some(build(index)))
+        Ok(Some((build(index), captured)))
     }
 
     fn invoke_inner(
@@ -4671,30 +4783,20 @@ impl Instance {
 
     fn sort_by_left_before_or_equal(
         &mut self,
-        comparator: usize,
+        caller: &mut TargetCaller,
         left: &Value,
         right: &Value,
-        depth: usize,
-        budget: Arc<Budget>,
+        budget: &Arc<Budget>,
         span: Span,
     ) -> Result<bool, RuntimeError> {
-        let ordering = match self.invoke_inner(
-            comparator,
-            vec![left.clone(), right.clone()],
-            depth + 1,
-            budget,
-        ) {
-            Ok(Value::Int(ordering)) => ordering,
-            Ok(_) => {
+        let ordering = match caller.call(self, budget, span, Some(left), right)? {
+            Value::Int(ordering) => ordering,
+            _ => {
                 return Err(RuntimeError::new(
                     "R_TYPE_INVALID",
                     "sort comparator must return Int",
                     span,
                 ));
-            }
-            Err(mut error) => {
-                error.trace.push(span);
-                return Err(error);
             }
         };
         Ok(ordering.is_negative() || ordering.is_zero())
@@ -5569,59 +5671,96 @@ impl Instance {
             budget,
             span,
         } = op;
-        let Some(native) = self.native_code.clone() else {
-            return Ok(None);
-        };
-        if !native.has_function(target) || list.len() == 0 {
+        if list.len() == 0 {
             return Ok(None);
         }
-        let artifact = Arc::clone(&self.artifact);
-        let Some(function) = artifact.functions.get(target) else {
-            return Ok(None);
-        };
         let captured = captured.unwrap_or(&[]);
         let fold = kind == HigherOrderKind::FoldList;
-        let wanted = captured.len() + if fold { 2 } else { 1 };
-        if function.parameters.len() != wanted {
-            return Ok(None);
-        }
-        let (captured_types, rest) = function.parameters.split_at(captured.len());
-        let (accumulator, element) = if fold {
-            (Some(rest[0].clone()), rest[1].clone())
-        } else {
-            (None, rest[0].clone())
-        };
-        let result_ok = match kind {
-            HigherOrderKind::FilterList | HigherOrderKind::AnyList | HigherOrderKind::AllList => {
-                function.result == Type::Bool
-            }
-            HigherOrderKind::FoldList => accumulator.as_ref() == Some(&function.result),
-            _ => is_scalar_type(&function.result),
-        };
-        if !result_ok
-            || !is_scalar_type(&element)
-            || !accumulator.as_ref().is_none_or(is_scalar_type)
-            || !captured_types.iter().all(is_scalar_type)
-            || (matches!(list, HigherOrderList::Floats(_)) && element != Type::Float64)
+        if (matches!(list, HigherOrderList::Floats(_))
+            && !self.is_float_element_target(target, captured.len() + usize::from(fold)))
             || (fold && initial.is_none())
         {
             return Ok(None);
         }
-        let Some(captured_words) = captured
+        let result_ok = |result: &Type, accumulator: Option<&Type>| match kind {
+            HigherOrderKind::FilterList | HigherOrderKind::AnyList | HigherOrderKind::AllList => {
+                *result == Type::Bool
+            }
+            HigherOrderKind::FoldList => accumulator == Some(result),
+            _ => is_scalar_type(result),
+        };
+        let Some((batch, mut entry)) = self.open_batch(
+            target,
+            captured,
+            if fold { 2 } else { 1 },
+            depth + 1,
+            budget,
+            &result_ok,
+        ) else {
+            return Ok(None);
+        };
+        let outcome = self.batch_loop(kind, &batch, initial, list, &mut entry, budget, span, call);
+        release_native_entry(entry);
+        outcome.map(Some)
+    }
+
+    /// Whether the last parameter of `target` (after `before` others) is a Float64, which a
+    /// packed Float64 list requires.
+    fn is_float_element_target(&self, target: usize, before: usize) -> bool {
+        self.artifact
+            .functions
+            .get(target)
+            .and_then(|function| function.parameters.get(before))
+            .is_some_and(|ty| *ty == Type::Float64)
+    }
+
+    /// The fixed part of a batch of calls to `target` (its captured values first, then `args`
+    /// arguments) through machine code, and a pooled entry to run it in. `None` means the call
+    /// does not qualify (no machine code for the target, a type that is not a scalar, a call
+    /// depth the machine code would refuse), and nothing has run.
+    fn open_batch(
+        &mut self,
+        target: usize,
+        captured: &[Value],
+        args: usize,
+        call_depth: usize,
+        budget: &Arc<Budget>,
+        result_ok: &dyn Fn(&Type, Option<&Type>) -> bool,
+    ) -> Option<(BatchTarget, Box<NativeEntry>)> {
+        let native = self.native_code.clone()?;
+        if !native.has_function(target) {
+            return None;
+        }
+        let artifact = Arc::clone(&self.artifact);
+        let function = artifact.functions.get(target)?;
+        if function.parameters.len() != captured.len() + args {
+            return None;
+        }
+        let (captured_types, rest) = function.parameters.split_at(captured.len());
+        let (accumulator, element) = if args == 2 {
+            (Some(rest[0].clone()), rest[1].clone())
+        } else {
+            (None, rest[0].clone())
+        };
+        if !result_ok(&function.result, accumulator.as_ref())
+            || !is_scalar_type(&element)
+            || !accumulator.as_ref().is_none_or(is_scalar_type)
+            || !captured_types.iter().all(is_scalar_type)
+        {
+            return None;
+        }
+        let captured_words = captured
             .iter()
             .zip(captured_types)
             .map(|(value, ty)| scalar_word(value, ty))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(None);
-        };
-        if check_call_depth(&artifact, &self.policy.vm_limits(), target, depth + 1).is_err() {
-            return Ok(None);
+            .collect::<Option<Vec<_>>>()?;
+        if check_call_depth(&artifact, &self.policy.vm_limits(), target, call_depth).is_err() {
+            return None;
         }
         let batch = BatchTarget {
             native,
             index: target,
-            call_depth: depth + 1,
+            call_depth,
             captured_words,
             captured_values: captured.to_vec(),
             accumulator,
@@ -5636,9 +5775,7 @@ impl Instance {
             budget.runtime_profile.clone(),
         );
         self.attach_entry(&mut entry, budget);
-        let outcome = self.batch_loop(kind, &batch, initial, list, &mut entry, budget, span, call);
-        release_native_entry(entry);
-        outcome.map(Some)
+        Some((batch, entry))
     }
 
     fn attach_entry(&mut self, entry: &mut NativeEntry, budget: &Arc<Budget>) {
@@ -6213,8 +6350,23 @@ impl Instance {
         budget: Arc<Budget>,
         span: Span,
     ) -> Result<ParallelOutcome, RuntimeError> {
-        let ParallelRun { limit, try_limits } = run;
+        let ParallelRun {
+            limit,
+            try_limits,
+            captured,
+        } = run;
+        let held = captured.as_ref().map_or(0, |values| values.len());
         let try_mode = try_limits.is_some();
+        if captured
+            .as_ref()
+            .is_some_and(|values| values.iter().any(value_cannot_cross_threads))
+        {
+            return Err(RuntimeError::new(
+                "R_FN_CLOSURE",
+                "a parallel worker cannot capture a native resource, task or channel; it cannot be sent to a worker thread",
+                span,
+            ));
+        }
         if values.len() > self.policy.max_collection_items {
             return Err(RuntimeError::new(
                 "R_COLLECTION_LIMIT",
@@ -6238,7 +6390,7 @@ impl Instance {
         }
         let expected = self.artifact.functions[function]
             .parameters
-            .first()
+            .get(held)
             .ok_or_else(|| {
                 RuntimeError::new(
                     "R_ARTIFACT_INVALID",
@@ -6246,7 +6398,7 @@ impl Instance {
                     span,
                 )
             })?;
-        if self.artifact.functions[function].parameters.len() != 1
+        if self.artifact.functions[function].parameters.len() != 1 + held
             || values
                 .iter()
                 .any(|value| !value_matches(value, expected, &self.artifact.records))
@@ -6277,6 +6429,9 @@ impl Instance {
         // Workers read the inputs and the artifact's constants, so their reference counts
         // must be atomic before any worker starts.
         values.share_across_threads();
+        if let Some(captured) = &captured {
+            captured.share_across_threads();
+        }
         self.artifact.share_across_threads();
         self.registers.share_across_threads();
         let next = Arc::new(AtomicUsize::new(worker_count));
@@ -6332,6 +6487,7 @@ impl Instance {
             let native_constants = native_constants.clone();
             let policy = policy.clone();
             let values = values.clone();
+            let captured = captured.clone();
             let budget = worker_budget.clone();
             let tape = tape.clone();
             let parent_lane = parent_lane.clone();
@@ -6451,12 +6607,24 @@ impl Instance {
                         channels: Arc::clone(&channels),
                         processes: background::ProcessTable::default(),
                     };
-                    let result = worker.invoke_inner(
+                    // Through machine code with raw words when the worker qualifies. The call adds
+                    // the operation's span to a fault; the caller adds it once, so it comes off.
+                    let mut caller = TargetCaller::open(
+                        &mut worker,
                         function,
-                        vec![values[index].clone()],
+                        captured.clone(),
+                        1,
                         depth,
-                        budget.clone(),
+                        &budget,
+                        &|result, _| is_scalar_type(result),
                     );
+                    let result = caller
+                        .call(&mut worker, &budget, span, None, &values[index])
+                        .map_err(|mut error| {
+                            error.trace.pop();
+                            error
+                        });
+                    drop(caller);
                     let mut output = worker.output;
                     let mut errors = worker.program_stderr;
                     let mut result = result;
@@ -6640,6 +6808,26 @@ impl Instance {
     }
 }
 
+/// Whether a value holds a native resource, task or channel, which a worker thread cannot be
+/// given. Lists and maps hold one type, so their first element stands for the rest.
+fn value_cannot_cross_threads(value: &Value) -> bool {
+    match value {
+        Value::NativeResource(_) | Value::Task(_) | Value::Channel(_) => true,
+        Value::Record(_, fields) | Value::Closure(_, fields) => {
+            fields.iter().any(value_cannot_cross_threads)
+        }
+        Value::List(items) => items.first().is_some_and(value_cannot_cross_threads),
+        Value::Map(map) => map
+            .iter_unordered()
+            .next()
+            .is_some_and(|(_, value)| value_cannot_cross_threads(value)),
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+            value_cannot_cross_threads(inner)
+        }
+        _ => false,
+    }
+}
+
 /// What a `parallel_map` family call produced: one combined result (`parallel_map`) or one result
 /// per item (`try_parallel_map`).
 enum ParallelOutcome {
@@ -6652,6 +6840,8 @@ enum ParallelOutcome {
 struct ParallelRun {
     limit: usize,
     try_limits: Option<TryLimits>,
+    /// The values a closure worker captured, passed before the item.
+    captured: Option<Shared<Vec<Value>>>,
 }
 
 /// Time limits of `try_parallel_map`, in milliseconds; 0 means none.
