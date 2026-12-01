@@ -8667,12 +8667,15 @@ unsafe extern "C" fn native_loop_safepoint(
     arena: *mut NativeListArena,
     triples: *mut [i64; 3],
     count: i64,
+    depth: i64,
 ) -> i32 {
     if arena.is_null() {
         return 0;
     }
     let arena = unsafe { &mut *arena };
-    if !arena.reclaim_due() {
+    // Below the frame that entered machine code, the arena holds handles of frames whose roots
+    // this safepoint does not know, so nothing may be retired.
+    if usize::try_from(depth).ok() != Some(arena.entry_depth) || !arena.reclaim_due() {
         return 0;
     }
     let roots: &mut [[i64; 3]] = if triples.is_null() || count <= 0 {

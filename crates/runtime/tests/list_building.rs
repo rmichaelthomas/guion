@@ -287,3 +287,60 @@ fn lists_made_each_round_are_reclaimed_while_other_values_stay_live() {
     assert_compiled(&names, &["main"]);
     assert!(out.ends_with("2.5\nccc\n"), "{out}");
 }
+
+// ---- A function reached as a function value shares its caller's arena ----
+
+const CHURN: &str = "fn churn(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let t = [i, i + 1]\n        set total = total + len(t)\n        set i = i + 1\n    return total\n\n";
+
+#[test]
+fn a_function_called_through_a_function_value_does_not_free_its_callers_lists() {
+    // `churn` is made into a value and called by `run`, whose `keep` lives in the same arena.
+    // Reclaiming dead handles inside `churn` knows only `churn`'s own locals; it used to free
+    // `keep` and crash.
+    let source = format!(
+        "{CHURN}fn run(f: fn(Int) -> Int, keep: List[Int]) -> Int:\n    let a = f(60000)\n    return a + keep[0] + len(keep)\n\nfn main() -> Unit:\n    print(run(churn, [7, 8, 9]))\n"
+    );
+    let result = both_with(&source, policy());
+    assert_eq!(result.native, result.vm);
+    assert_eq!(result.native.unwrap(), "120010\n");
+}
+
+#[test]
+fn a_capturing_closure_that_loops_does_not_free_its_callers_lists() {
+    let source = format!(
+        "{CHURN}fn run(f: fn(Int) -> Int, keep: List[Int]) -> Int:\n    let a = f(60000)\n    return a + keep[0] + len(keep)\n\nfn main() -> Unit:\n    let k = 5\n    print(run(fn(n: Int) -> Int: churn(n) + k, [7, 8, 9]))\n"
+    );
+    let result = both_with(&source, policy());
+    assert_eq!(result.native, result.vm);
+    assert_eq!(result.native.unwrap(), "120015\n");
+}
+
+#[test]
+fn a_nested_function_with_a_loop_never_retires_handles_it_cannot_see() {
+    // The callee has callers, and a text list of the caller is live across the call.
+    let source = format!(
+        "{CHURN}fn run(keep: List[Text]) -> Int:\n    let a = churn(60000)\n    return a + len(keep) + len(keep[1])\n\nfn main() -> Unit:\n    print(run([\"a\", \"bb\", \"c\"]))\n"
+    );
+    let result = both_with(&source, policy());
+    assert_eq!(result.native, result.vm);
+    assert_eq!(result.native.unwrap(), "120005\n");
+}
+
+#[test]
+fn a_text_list_pushed_to_after_a_safepoint_charges_like_the_interpreter() {
+    // A five-item literal comes back from a reclamation with room for five, not eight, so the
+    // next push is charged for a new buffer exactly when the interpreter charges it.
+    let source = "fn main() -> Unit:\n    var names = [\"a\", \"b\", \"c\", \"d\", \"e\"]\n    var total = 0\n    var i = 0\n    while i < 30000:\n        let t = [i, i + 1]\n        set total = total + len(t)\n        set i = i + 1\n    set names = list_push(names, \"f\")\n    set names = list_push(names, \"g\")\n    print(total + len(names))\n";
+    let baseline = both_with(source, policy());
+    assert_eq!(baseline.native, baseline.vm);
+    for limit in (400_000..=3_000_000).step_by(200_000) {
+        let result = both_with(
+            source,
+            HostPolicy {
+                allocation_limit_bytes: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "allocation limit {limit}");
+    }
+}

@@ -158,6 +158,9 @@ pub(crate) struct NativeListArena {
     /// What `charged_bytes` was when the arena was last reclaimed.
     pub(crate) charged_at_reclaim: usize,
     pub(crate) reclamations: u64,
+    /// The call depth machine code was entered at. A function running deeper shares this arena
+    /// with the frames above it, whose handles it cannot see.
+    pub(crate) entry_depth: usize,
 }
 
 const NATIVE_INLINE_TAGGED_VALUES: usize = 8;
@@ -297,6 +300,7 @@ impl NativeListArena {
             reclaim_floor: NATIVE_ARENA_RECLAIM_MIN_ENTRIES,
             charged_at_reclaim: 0,
             reclamations: 0,
+            entry_depth: 0,
         }
     }
 
@@ -348,6 +352,7 @@ impl NativeListArena {
             reclaim_floor,
             charged_at_reclaim,
             reclamations,
+            entry_depth,
         } = self;
         float_lists.clear();
         array_views.clear();
@@ -393,6 +398,7 @@ impl NativeListArena {
         *reclaim_floor = NATIVE_ARENA_RECLAIM_MIN_ENTRIES;
         *charged_at_reclaim = 0;
         *reclamations = 0;
+        *entry_depth = 0;
     }
 
     /// Sets the per-call limits of an arena that was just reset (or is pristine).
@@ -579,8 +585,18 @@ impl NativeListArena {
         // out of the arena and back, so the handle word stays valid and nothing is copied.
         let mut kept_ints = Vec::new();
         let mut kept_floats = Vec::new();
+        // Two roots can name one list (`let ys = xs`, the hidden local of a `for`): it is taken
+        // once, and both words stay valid because the handle does not change.
+        let mut seen = std::collections::HashSet::new();
         for root in roots.iter() {
             if root[2] >= NATIVE_CONSTANT_HANDLE_BASE {
+                continue;
+            }
+            if matches!(
+                root[1],
+                NATIVE_SAFEPOINT_INT_LIST_TAG | NATIVE_SAFEPOINT_FLOAT_LIST_TAG
+            ) && !seen.insert((root[1], root[2]))
+            {
                 continue;
             }
             match root[1] {
@@ -1523,10 +1539,12 @@ impl NativeListArena {
         }
         if let Some(list) = self.handle_list(handle) {
             let encoded = unsafe { std::slice::from_raw_parts(list.data, list.len) };
-            let values = encoded
-                .iter()
-                .map(|value| self.materialize_native_value(*value))
-                .collect::<Option<Vec<_>>>()?;
+            // Exactly as many slots as items, as the VM's list has: the capacity decides when
+            // the next push is charged for a new buffer.
+            let mut values = Vec::with_capacity(encoded.len());
+            for value in encoded {
+                values.push(self.materialize_native_value(*value)?);
+            }
             return Some(Value::List(Shared::new(values)));
         }
         let Some(tagged) = self.tagged_value(handle) else {

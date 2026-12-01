@@ -1248,6 +1248,9 @@ impl NativeBackend {
             .params
             .push(AbiParam::new(types::I64));
         loop_safepoint_signature
+            .params
+            .push(AbiParam::new(types::I64));
+        loop_safepoint_signature
             .returns
             .push(AbiParam::new(types::I32));
         let mut flush_tick_signature = Signature::new(module.target_config().default_call_conv);
@@ -1674,6 +1677,7 @@ impl NativeCode {
         *scratch.trace.last_mut()? = depth.min(i64::MAX as usize) as i64;
         let metadata_start = self.max_result_words;
         let output_words = metadata_start.checked_add(5)?;
+        arena.entry_depth = depth;
         scratch.output.clear();
         scratch.output.resize(output_words, 0_i64);
         // `args` and `output` are live, properly aligned arrays for this call.
@@ -3176,9 +3180,10 @@ impl NativeBackend {
                                 &tags,
                             );
                             let count = builder.ins().iconst(types::I64, roots.len() as i64);
-                            let call = builder
-                                .ins()
-                                .call(loop_safepoint, &[arena_pointer, triples, count]);
+                            let call = builder.ins().call(
+                                loop_safepoint,
+                                &[arena_pointer, triples, count, depth_value],
+                            );
                             let failed = builder.inst_results(call)[0];
                             let zero = builder.ins().iconst(types::I32, 0);
                             let succeeded = builder.ins().icmp(IntCC::Equal, failed, zero);
@@ -8057,6 +8062,13 @@ fn loop_safepoint_functions(artifact: &Artifact) -> Vec<bool> {
     let mut has_caller = vec![false; artifact.functions.len()];
     for (caller, function) in artifact.functions.iter().enumerate() {
         for instruction in &function.code {
+            // A function made into a value is called from inside another function's machine
+            // code, on that function's arena.
+            if let Op::MakeFn(target) | Op::MakeClosure(target, _) = &instruction.op {
+                if let Some(called) = has_caller.get_mut(*target) {
+                    *called = true;
+                }
+            }
             if let Op::Call(target, _) = &instruction.op {
                 if *target != caller {
                     if let Some(called) = has_caller.get_mut(*target) {

@@ -90,3 +90,15 @@ fn lists_built_inside_the_loop_and_closures_made_each_round_are_given_back() {
         "fn main() -> Unit:\n    var total = 0\n    var round = 0\n    while round < 1000:\n        var ys: List[Int] = []\n        var j = 0\n        while j < 16000:\n            set ys = list_push(ys, j + round)\n            set j = j + 1\n        let part = list_slice(ys, 100, 200)\n        let f = fn(x: Int) -> Int: x + round\n        set total = total + len(ys) + list_sum(part) + f(1)\n        set round = round + 1\n    print(total)\n",
     );
 }
+
+#[test]
+fn a_for_loop_over_a_list_used_afterwards_with_a_list_making_body_stays_bounded() {
+    // The hidden local of the `for` and `xs` are two live roots with one handle.
+    let out = bounded(
+        "fn main() -> Unit:\n    var xs: List[Int] = []\n    var i = 0\n    while i < 40000:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    var total = 0\n    for x in xs:\n        let t = [x, x + 1, x + 2]\n        set total = total + len(t)\n    print(total + len(xs) + xs[0])\n",
+    );
+    assert_eq!(
+        out,
+        "160000\n".replace("160000", &(120_000 + 40_000).to_string())
+    );
+}
