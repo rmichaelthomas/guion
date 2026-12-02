@@ -7008,10 +7008,9 @@ fn infer_native_types(
                     return None;
                 }
                 let field_type = definition.fields.get(*field_index)?.ty.clone();
-                // Arrays stay in locals of the function that made them.
-                if matches!(field_type, Type::Array(_)) {
-                    return None;
-                }
+                // An Array field of a record the arena holds as a value is read through the
+                // bridge as a view of the array the record already owns; a record of words has
+                // no such field (its layout excludes arrays).
                 state.stack.push(field_type);
             }
             Op::MakeRecord(record_index, count) => {
@@ -8978,6 +8977,9 @@ fn native_result_types(
                 Some(vec![result.clone()])
             }
         }
+        // An array comes back as the handle of its view; the interpreter takes the array the
+        // view holds, so nothing is copied or charged on the way out.
+        Type::Array(_) => Some(vec![result.clone()]),
         // A list of words or of Text comes back as the handle of a list the function made.
         Type::List(item)
             if matches!(

@@ -28,3 +28,24 @@ fn an_array_passed_to_machine_code_is_still_the_callers_afterwards() {
     let source = "fn first(a: Array[i64]) -> Int:\n    return array_get(a, 0) + array_size(a)\n\nfn main() -> Unit:\n    let sink = [1, 2]\n    var a = array_i64_range(0, 6, 1)\n    var i = 0\n    while i < 4:\n        print(first(a))\n        set a = array_set(a, 0, i * 10)\n        print(a)\n        list_push(sink, i)\n        set i = i + 1\n";
     same("array-kept", source, true).unwrap();
 }
+
+const COLUMN: &str = "record Col:\n    name: Text\n    kind: Text\n    ints: Array[i64]\n    floats: Array[f64]\n    flags: Array[bool]\n    names: List[Text]\n\nfn col(n: Int) -> Col:\n    return Col(\"c\", \"f64\", array_i64_range(0, n, 1), array_f64_linspace(0.0, 1.0, n), array_bool_zeros([n]), [\"a\", \"b\"])\n\n";
+
+#[test]
+fn array_fields_of_a_record_the_arena_holds_are_read_in_machine_code() {
+    let source = format!(
+        "{COLUMN}fn floats_of(c: Col) -> Array[f64]:\n    return c.floats\n\nfn size_of_col(c: Col) -> Int:\n    return array_size(c.ints) + array_size(floats_of(c))\n\nfn total(c: Col) -> Float64:\n    let f = c.floats\n    return array_sum(f) + array_mean(c.floats) + int_to_float(array_sum(c.ints))\n\nfn pick(c: Col, i: Int) -> Float64:\n    return array_get(c.floats, i) + int_to_float(array_get(c.ints, i))\n\nfn main() -> Unit:\n    let sink = [1, 2]\n    let c = col(9)\n    var i = 0\n    while i < 4:\n        print(size_of_col(c))\n        print(total(c))\n        print(pick(c, i * 2))\n        list_push(sink, i)\n        set i = i + 1\n    print(pick(c, 9))\n"
+    );
+    let error = same("array-fields", &source, false).unwrap_err();
+    assert!(error.contains("R_ARRAY_INDEX"), "{error}");
+    let ok = source.replace("    print(pick(c, 9))\n", "    print(c)\n");
+    same("array-fields-ok", &ok, true).unwrap();
+}
+
+#[test]
+fn arrays_returned_from_machine_code_are_the_same_values_and_charges() {
+    let source = format!(
+        "{COLUMN}fn same_array(a: Array[f64]) -> Array[f64]:\n    return a\n\nfn ints_of(c: Col) -> Array[i64]:\n    return c.ints\n\nfn flags_of(c: Col) -> Array[bool]:\n    return c.flags\n\nfn chained(c: Col) -> Float64:\n    let a = same_array(c.floats)\n    let b = same_array(same_array(a))\n    return array_sum(b) + int_to_float(array_sum(ints_of(c)) + array_size(flags_of(c)))\n\nfn main() -> Unit:\n    let sink = [1, 2]\n    let c = col(11)\n    var i = 0\n    while i < 3:\n        print(ints_of(c))\n        print(same_array(c.floats))\n        print(flags_of(c))\n        print(chained(c))\n        list_push(sink, i)\n        set i = i + 1\n    print(array_equal(ints_of(c), c.ints))\n"
+    );
+    same("array-results", &source, true).unwrap();
+}

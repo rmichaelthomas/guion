@@ -1,0 +1,42 @@
+{
+ "machine": "Apple M1 Pro",
+ "rows": 1000000,
+ "unit": "milliseconds, best of the timed rounds, three runs each (identical every time)",
+ "before_ms": {
+  "column_year": 13,
+  "year_per_element_utc_datetime": 141,
+  "four_parts": 43,
+  "closure": 34,
+  "named": 32,
+  "apply": 187,
+  "vector": 0.34
+ },
+ "after_ms": {
+  "column_year": 13,
+  "year_per_element_utc_datetime": 141,
+  "four_parts": 44,
+  "closure": 35,
+  "named": 32,
+  "apply": 188,
+  "vector": 0.33
+ },
+ "decision": "timestamp parts stay on array arithmetic: one utc_datetime call per element through map_list costs 141 ms for the year of 1,000,000 rows against 13 ms for column_year",
+ "machine_code_after": [
+  "column_valid: interpreter, unsupported_types_or_control_flow (blocked near line 186)",
+  "column_ints: machine code",
+  "column_floats: machine code",
+  "part: interpreter, unsupported_types_or_control_flow (blocked near line 37)",
+  "column_year: interpreter, callee_requires_vm (blocked near line 63)",
+  "spread_f64: interpreter, unsupported_types_or_control_flow (blocked near line 35)",
+  "floats_of: interpreter, unsupported_types_or_control_flow (blocked near line 49)",
+  "ints_of: interpreter, unsupported_types_or_control_flow (blocked near line 57)",
+  "map_f64s: interpreter, unsupported_types_or_control_flow (blocked near line 84)",
+  "column_map_f64: interpreter, callee_requires_vm (blocked near line 132)",
+  "row_lists_f64: interpreter, unsupported_types_or_control_flow (blocked near line 233)",
+  "apply_f64s: interpreter, unsupported_types_or_control_flow (blocked near line 250)",
+  "frame_apply_f64: interpreter, unsupported_types_or_control_flow (blocked near line 291)"
+ ],
+ "machine_code_functions_before": 90,
+ "machine_code_functions_after": 94,
+ "note": "programs: programs_map/map.gu and programs_map/timestamps.gu, run with the frames package from this tree. before = release build at 2134f98b, after = this commit."
+}
