@@ -8,7 +8,7 @@ use std::path::Path;
 
 pub use resources::{
     CsvError, CsvRow, FileReaderHandle, FileReaderRegistry, ReaderError, ReaderErrorKind,
-    SourceLine,
+    SourceLine, FILE_WRITER_BUFFER_BYTES,
 };
 
 pub use guion_vm_core::data::*;

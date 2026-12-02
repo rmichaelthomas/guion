@@ -4112,6 +4112,91 @@ impl Instance {
                 self.finish_effect(effect, EffectOutcome::Returned);
                 push_stack!(Value::ResultOk(Box::new(Value::Text(text.into()))));
             }
+            Op::FileOpenWriter => {
+                let path = match pop!() {
+                    Value::Text(path) => path,
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            "file writer path must be Text",
+                            instruction.span,
+                        ));
+                    }
+                };
+                let resolved = match host_file_path(&self.policy, &path, true, instruction.span) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        push_stack!(file_error_result(error));
+                        return Ok(());
+                    }
+                };
+                charge_allocation(
+                    budget.as_ref(),
+                    stdlib_data::FILE_WRITER_BUFFER_BYTES,
+                    instruction.span,
+                )?;
+                let effect = self.begin_effect(EffectKind::FileWrite, path.as_ref());
+                match self.readers.open_writer(resolved) {
+                    Ok(handle) => {
+                        self.finish_effect(effect, EffectOutcome::Returned);
+                        let (owner, id) = handle.parts();
+                        push_stack!(Value::ResultOk(Box::new(Value::NativeResource(Box::new(
+                            NativeResourceValue::new("FileWriter", owner, id),
+                        )))));
+                    }
+                    Err(error) => {
+                        self.finish_effect(effect, EffectOutcome::ReturnedError);
+                        push_stack!(file_error_result(RuntimeError::new(
+                            writer_error_code(error.kind),
+                            format!("cannot write `{path}`: {}", error.message),
+                            instruction.span
+                        )));
+                    }
+                }
+            }
+            Op::FileWrite => {
+                let content = match pop!() {
+                    Value::Text(content) => content,
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            "file_write content must be Text",
+                            instruction.span,
+                        ));
+                    }
+                };
+                let value = pop!();
+                let handle = runtime_writer_handle(&value, instruction.span)?;
+                match self
+                    .readers
+                    .write(handle, &content, self.policy.max_file_bytes)
+                {
+                    Ok(()) => push_stack!(Value::ResultOk(Box::new(Value::Unit))),
+                    Err(error) => {
+                        let error = RuntimeError::new(
+                            writer_error_code(error.kind),
+                            error.message,
+                            instruction.span,
+                        );
+                        if error.code == "R_FILE_LIMIT" {
+                            return Err(error);
+                        }
+                        push_stack!(file_error_result(error));
+                    }
+                }
+            }
+            Op::FileCloseWriter => {
+                let value = pop!();
+                let handle = runtime_writer_handle(&value, instruction.span)?;
+                match self.readers.close_writer(handle) {
+                    Ok(()) => push_stack!(Value::ResultOk(Box::new(Value::Unit))),
+                    Err(error) => push_stack!(file_error_result(RuntimeError::new(
+                        writer_error_code(error.kind),
+                        error.message,
+                        instruction.span,
+                    ))),
+                }
+            }
             Op::WriteText => {
                 let content = match pop!() {
                     Value::Text(content) => content,
@@ -10349,6 +10434,41 @@ fn runtime_reader_handle(
         ));
     }
     Ok(stdlib_data::FileReaderHandle::from_parts(owner, id))
+}
+
+fn runtime_writer_handle(
+    value: &Value,
+    span: Span,
+) -> Result<stdlib_data::FileReaderHandle, RuntimeError> {
+    let Value::NativeResource(resource) = value else {
+        return Err(RuntimeError::new(
+            "R_TYPE_INVALID",
+            "file writer operation requires FileWriter",
+            span,
+        ));
+    };
+    let (kind, owner, id) = resource.parts();
+    if kind != "FileWriter" {
+        return Err(RuntimeError::new(
+            "R_TYPE_INVALID",
+            "resource is not a FileWriter",
+            span,
+        ));
+    }
+    Ok(stdlib_data::FileReaderHandle::from_parts(owner, id))
+}
+
+fn writer_error_code(kind: stdlib_data::ReaderErrorKind) -> &'static str {
+    match kind {
+        stdlib_data::ReaderErrorKind::Limit => "R_FILE_LIMIT",
+        stdlib_data::ReaderErrorKind::ForeignOwner => "R_RESOURCE_OWNER",
+        stdlib_data::ReaderErrorKind::Closed => "R_RESOURCE_CLOSED",
+        stdlib_data::ReaderErrorKind::Stale => "R_RESOURCE_STALE",
+        stdlib_data::ReaderErrorKind::Mode => "R_RESOURCE_MODE",
+        stdlib_data::ReaderErrorKind::InvalidUtf8 | stdlib_data::ReaderErrorKind::Io => {
+            "R_FILE_WRITE"
+        }
+    }
 }
 
 fn runtime_sql_values(

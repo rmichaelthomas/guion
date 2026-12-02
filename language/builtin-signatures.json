@@ -1446,6 +1446,14 @@
       "operation": "FileClose"
     },
     {
+      "name": "file_close_writer",
+      "parameters": [
+        "FileWriter"
+      ],
+      "result": "Result[Unit, FileError]",
+      "operation": "FileCloseWriter"
+    },
+    {
       "name": "file_error_code",
       "parameters": [
         "FileError"
@@ -1492,6 +1500,23 @@
       ],
       "result": "Result[FileReader, FileError]",
       "operation": "FileOpenLines"
+    },
+    {
+      "name": "file_open_writer",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Result[FileWriter, FileError]",
+      "operation": "FileOpenWriter"
+    },
+    {
+      "name": "file_write",
+      "parameters": [
+        "FileWriter",
+        "Text"
+      ],
+      "result": "Result[Unit, FileError]",
+      "operation": "FileWrite"
     },
     {
       "name": "float64_bits",

@@ -336,7 +336,7 @@ fn list_instructions_are_rejected_below_format_92() {
         &main_of("print(list_reverse([1, 2]))\nprint([1] + [2])"),
     )
     .expect("compiles");
-    assert_eq!(artifact.format_version, 93);
+    assert_eq!(artifact.format_version, 94);
     let mut old = artifact.clone();
     old.format_version = 91;
     let error = old.to_bytes().expect_err("a 91 artifact cannot hold them");

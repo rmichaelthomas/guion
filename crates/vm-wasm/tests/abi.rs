@@ -192,6 +192,14 @@ fn failures_report_clear_errors() {
         "{error}"
     );
 
+    // File writers are native-only: the browser has no files to write.
+    let writer = gub("fn main() -> Int:\n    let writer = file_open_writer(\"x\")\n    return 0\n");
+    let error = run_artifact(&writer, 100).unwrap_err();
+    assert!(
+        error.contains("R_HOST_UNSUPPORTED") && error.contains("FileOpenWriter"),
+        "{error}"
+    );
+
     assert!(run_artifact(b"not an artifact", 32).is_err());
     assert!(run_artifact(&gub(HELLO), MAX_BROWSER_STEPS + 1).is_err());
     assert!(run_artifact(&vec![0; MAX_ARTIFACT_BYTES + 1], 32).is_err());

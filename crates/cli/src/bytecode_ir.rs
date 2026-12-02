@@ -458,6 +458,9 @@ fn parse_instruction(
         "TextParseIntRadix" => Op::TextParseIntRadix,
         "JsonKeys" => Op::JsonKeys,
         "JsonKeysInOrder" => Op::JsonKeysInOrder,
+        "FileOpenWriter" => Op::FileOpenWriter,
+        "FileWrite" => Op::FileWrite,
+        "FileCloseWriter" => Op::FileCloseWriter,
         "JsonStringifyPretty" => Op::JsonStringifyPretty,
         "StdinReadLine" => Op::StdinReadLine,
         "StdinReadAll" => Op::StdinReadAll,
@@ -608,7 +611,7 @@ fn parse_type(input: &str) -> Result<Type, String> {
         "JsonError" => Ok(Type::JsonError),
         "FileError" => Ok(Type::FileError),
         "HttpError" => Ok(Type::HttpError),
-        "FileReader" | "Db" | "Transaction" | "TomlDocument" => {
+        "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument" => {
             Ok(Type::NativeResource(input.trim().to_owned()))
         }
         "TaskError" => Ok(Type::TaskError),

@@ -405,7 +405,12 @@ fn format_90_artifact_using_disk_usage_is_rejected() {
     assert!(!output.status.success());
     let text = format!("{}{}", stdout(&output), stderr(&output));
     assert!(text.contains("E_ARTIFACT_VERSION"), "{text}");
-    assert!(text.contains("require artifact format 91"), "{text}");
+    // A program that imports `std:fs` carries every wrapper, so the first gated function the
+    // reader meets (the file writers, format 94, or these) names the format.
+    assert!(
+        text.contains("require artifact format 91") || text.contains("require artifact format 94"),
+        "{text}"
+    );
 }
 
 #[test]

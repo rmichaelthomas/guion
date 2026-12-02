@@ -290,7 +290,7 @@ fn artifact_type_known(ty: &Type, record_names: &HashSet<guion_model::RecordName
         Type::Record(name) => record_names.contains(name.as_str()),
         Type::NativeResource(name) => matches!(
             name.as_str(),
-            "FileReader" | "Db" | "Transaction" | "TomlDocument"
+            "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument"
         ),
         Type::List(item) | Type::Map(item) | Type::IntMap(item) | Type::Option(item) => {
             artifact_type_known(item, record_names)
@@ -2562,6 +2562,39 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                 state
                     .stack
                     .push(Type::Result(Box::new(result), Box::new(Type::FileError)));
+            }
+            Op::FileOpenWriter => {
+                if pop_type(&mut state.stack, pc)? != Type::Text {
+                    return Err(format!("file writer path must be Text at instruction {pc}"));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::NativeResource("FileWriter".into())),
+                    Box::new(Type::FileError),
+                ));
+            }
+            Op::FileWrite => {
+                if pop_type(&mut state.stack, pc)? != Type::Text
+                    || pop_type(&mut state.stack, pc)? != Type::NativeResource("FileWriter".into())
+                {
+                    return Err(format!(
+                        "file_write requires a FileWriter and Text at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::Unit),
+                    Box::new(Type::FileError),
+                ));
+            }
+            Op::FileCloseWriter => {
+                if pop_type(&mut state.stack, pc)? != Type::NativeResource("FileWriter".into()) {
+                    return Err(format!(
+                        "file_close_writer requires a FileWriter at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::Unit),
+                    Box::new(Type::FileError),
+                ));
             }
             Op::CsvReadColumns => {
                 if pop_type(&mut state.stack, pc)? != Type::Map(Box::new(Type::Text))

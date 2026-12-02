@@ -25,6 +25,24 @@ pub fn fs_next_line(reader: FileReader) -> Result[Option[SourceLine], FileError]
 pub fn fs_close_reader(reader: FileReader) -> Result[Unit, FileError]:
     return file_close(reader)
 
+# Opens `path` for writing, creating it or emptying it, and returns a writer for streaming text into
+# it a piece at a time. Needs the file-write grant. Text is buffered, so a file can be larger than
+# any single Text the program holds; each fs_write is limited by `max_file_bytes` as a whole-file
+# write is (R_FILE_LIMIT), the file as a whole is not, as a file read line by line is not, and the
+# writer's buffer (64 KiB) is charged to the allocation budget when it opens. Close it with fs_close_writer, which writes
+# out what is buffered and reports any error; a writer left open when the program ends is flushed
+# and closed without a report.
+pub fn fs_open_writer(path: Text) -> Result[FileWriter, FileError]:
+    return file_open_writer(path)
+
+# Appends `text` to the writer's file, in order after everything written before it.
+pub fn fs_write(writer: FileWriter, text: Text) -> Result[Unit, FileError]:
+    return file_write(writer, text)
+
+# Writes out what is buffered and closes the writer; a later call on it is R_RESOURCE_CLOSED.
+pub fn fs_close_writer(writer: FileWriter) -> Result[Unit, FileError]:
+    return file_close_writer(writer)
+
 pub fn fs_exists(path: Text) -> Result[Bool, FileError]:
     return native_fs_exists(path)
 

@@ -3221,7 +3221,12 @@ fn inspection_report(
                         direct_effects[function_index].insert("filesystem.read".into());
                     }
                 }
-                Op::WriteText | Op::WriteTextAtomic | Op::WriteBytes => {
+                Op::WriteText
+                | Op::WriteTextAtomic
+                | Op::WriteBytes
+                | Op::FileOpenWriter
+                | Op::FileWrite
+                | Op::FileCloseWriter => {
                     direct_effects[function_index].insert("filesystem.write".into());
                 }
                 Op::Net(_) | Op::Tls(_) => {

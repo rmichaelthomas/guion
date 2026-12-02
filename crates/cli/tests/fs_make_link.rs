@@ -257,8 +257,12 @@ fn format_90_artifact_using_make_link_is_rejected() {
     let text = format!("{}{}", stdout(&output), stderr(&output));
     assert!(text.contains("E_ARTIFACT_VERSION"), "{text}");
     // A program that imports `std:fs` carries every wrapper, so the first gated function the
-    // reader meets names the format; the exact `fs_make_link` message is pinned in the model.
-    assert!(text.contains("artifact format 91"), "{text}");
+    // reader meets names the format (the file writers, format 94, come first in the artifact);
+    // the exact `fs_make_link` message is pinned in the model.
+    assert!(
+        text.contains("artifact format 91") || text.contains("artifact format 94"),
+        "{text}"
+    );
 }
 
 #[test]

@@ -98,7 +98,7 @@ pub(crate) fn concrete_type(spec: &str) -> Option<Type> {
         "JsonError" => Some(Type::JsonError),
         "FileError" => Some(Type::FileError),
         "HttpError" => Some(Type::HttpError),
-        "FileReader" | "Db" | "Transaction" | "TomlDocument" => {
+        "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument" => {
             Some(Type::NativeResource(spec.to_owned()))
         }
         "Unit" => Some(Type::Unit),
@@ -321,6 +321,9 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         "TextParseIntRadix" => Op::TextParseIntRadix,
         "JsonKeys" => Op::JsonKeys,
         "JsonKeysInOrder" => Op::JsonKeysInOrder,
+        "FileOpenWriter" => Op::FileOpenWriter,
+        "FileWrite" => Op::FileWrite,
+        "FileCloseWriter" => Op::FileCloseWriter,
         "JsonStringifyPretty" => Op::JsonStringifyPretty,
         "StdinReadLine" => Op::StdinReadLine,
         "StdinReadAll" => Op::StdinReadAll,

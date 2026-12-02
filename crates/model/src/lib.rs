@@ -1616,6 +1616,13 @@ mod tests {
     }
 
     #[test]
+    fn file_writer_instructions_are_gated_on_format_94() {
+        assert_gated(Op::FileOpenWriter, 94);
+        assert_gated(Op::FileWrite, 94);
+        assert_gated(Op::FileCloseWriter, 94);
+    }
+
+    #[test]
     fn radix_instructions_are_gated_on_format_90() {
         assert_gated(Op::IntToTextRadix, 90);
         assert_gated(Op::TextParseIntRadix, 90);
@@ -5105,6 +5112,9 @@ pub enum Op {
     TextUpper,
     JsonKeys,
     JsonKeysInOrder,
+    FileOpenWriter,
+    FileWrite,
+    FileCloseWriter,
     JsonStringifyPretty,
     IntToTextRadix,
     TextParseIntRadix,
@@ -5314,7 +5324,7 @@ impl Artifact {
         artifact_uses_int_map(self)
     }
 
-    pub const CURRENT_VERSION: u32 = 93;
+    pub const CURRENT_VERSION: u32 = 94;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -5710,6 +5720,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 94 && artifact_uses_file_writer(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "file writers require artifact format 94",
             ));
         }
         if self.format_version < 93 && artifact_uses_json_keys_in_order(self) {
@@ -6193,6 +6209,9 @@ impl Artifact {
                     Op::TomlGetTextList => w.u8(231),
                     Op::TomlKeys => w.u8(232),
                     Op::JsonKeysInOrder => w.u8(234),
+                    Op::FileOpenWriter => w.u8(235),
+                    Op::FileWrite => w.u8(236),
+                    Op::FileCloseWriter => w.u8(237),
                     Op::RandomBytes => w.u8(201),
                     Op::SqliteBeginRead => w.u8(202),
                     Op::LogAppend => w.u8(203),
@@ -6902,6 +6921,15 @@ impl Artifact {
                         return Err(ArtifactError::new(
                             "E_ARTIFACT_VERSION",
                             LIST_FUNCTIONS_REQUIRE_92,
+                        ));
+                    }
+                    235 if format_version >= 94 => Op::FileOpenWriter,
+                    236 if format_version >= 94 => Op::FileWrite,
+                    237 if format_version >= 94 => Op::FileCloseWriter,
+                    235..=237 => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_VERSION",
+                            "file writers require artifact format 94",
                         ));
                     }
                     234 if format_version >= 93 => Op::JsonKeysInOrder,
@@ -7794,6 +7822,17 @@ fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
     })
 }
 
+fn artifact_uses_file_writer(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::FileOpenWriter | Op::FileWrite | Op::FileCloseWriter
+            )
+        })
+    })
+}
+
 fn artifact_uses_json_keys_in_order(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function
@@ -8489,6 +8528,9 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                         | Op::FileOpenLines
                         | Op::FileNextLine
                         | Op::FileClose
+                        | Op::FileOpenWriter
+                        | Op::FileWrite
+                        | Op::FileCloseWriter
                         | Op::CsvOpen
                         | Op::CsvNext
                         | Op::CsvReadColumns
