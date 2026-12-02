@@ -136,13 +136,13 @@ fn a_list_of_records_made_in_machine_code_keeps_its_items() {
         "{POINT}fn pick(n: Int) -> Int:\n    var total = 0\n    var prev = [P(100, 100), P(200, 200)]\n    var i = 0\n    while i < n:\n        let cur = [P(i, 1), P(i + 5, 2)]\n        set total = total * 3 + prev[0].x * 1000 + prev[1].x + cur[0].y\n        set prev = cur\n        set i = i + 1\n    return total % 1000000007\n\nfn main() -> Unit:\n    print(pick(10))\n"
     );
     assert_eq!(
-        same("list-of-records-live", &source, false).unwrap(),
+        same("list-of-records-live", &source, true).unwrap(),
         "977236238\n"
     );
     let source = format!(
         "{POINT}fn pick(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let xs = [P(i, 2), P(3, i)]\n        let p = xs[i % 2]\n        set total = total + p.x * 7 + p.y + xs[1].x\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(pick(10))\n"
     );
-    assert_eq!(same("list-of-records", &source, false).unwrap(), "310\n");
+    assert_eq!(same("list-of-records", &source, true).unwrap(), "310\n");
 }
 
 #[test]
@@ -339,4 +339,57 @@ fn a_long_loop_that_makes_records_in_options_matches_the_interpreter() {
         let vm = run(false, &source, with_allocation(limit)).0;
         assert_eq!(machine, vm, "allocation limit {limit}");
     }
+}
+
+// List literals and pushes of records of scalars ----------------------------------------------------
+
+#[test]
+fn list_literals_of_records_hold_copies_while_the_constructor_runs_again() {
+    // The reproducer: the constructor runs again while the list it fed is live, the items come
+    // from locals, parameters and a nested constructor, and the list is returned and compared.
+    let source = format!(
+        "{MIXED}fn make(i: Int) -> Mixed:\n    return Mixed(i, int_to_float(i) * 0.5, i % 2 == 0, Inner(i * 3, i % 3 == 0), i % 7)\n\nfn pair(m: Mixed, k: Int) -> List[Mixed]:\n    let later = make(k)\n    return [m, later, make(k + 1), m]\n\nfn run(n: Int) -> Int:\n    var held = pair(make(0), 0)\n    var older = held\n    var total = 0\n    var i = 1\n    while i < n:\n        set older = held\n        set held = pair(make(i), i)\n        total = (total * 5 + older[0].a + older[1].inner.n + older[2].z + len(held)) % 1000003\n        if older[0] == older[3]:\n            set total = total + 1\n        if older[1] != held[1]:\n            set total = total + 2\n        set i = i + 1\n    return total * 1000 + held[2].a\n\nfn main() -> Unit:\n    print(run(40))\n    print(pair(make(5), 6))\n"
+    ).replace("        total = (", "        set total = (");
+    let output = same("list-literal-records", &source, true).unwrap();
+    assert!(output.contains("Mixed"), "{output}");
+}
+
+#[test]
+fn records_pushed_to_a_list_in_machine_code_match_the_interpreter() {
+    let source = format!(
+        "{POINT}fn build(n: Int) -> List[P]:\n    var xs: List[P] = []\n    var i = 0\n    while i < n:\n        let p = P(i, i * i)\n        set xs = list_push(xs, p)\n        set xs = list_push(xs, P(p.y, p.x))\n        set i = i + 1\n    return xs\n\nfn sum(xs: List[P]) -> Int:\n    var total = 0\n    var i = 0\n    while i < len(xs):\n        set total = total + xs[i].x * 3 + xs[i].y\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    let xs = build(30)\n    print(sum(xs))\n    print(xs[59])\n    print(len(build(0)))\n"
+    );
+    same("push-records", &source, true).unwrap();
+}
+
+#[test]
+fn a_list_of_records_survives_a_long_allocating_loop() {
+    // Enough iterations to reach reclaim points while lists of records are live.
+    let source = format!(
+        "{POINT}fn run(n: Int) -> Int:\n    var keep = [P(1, 2), P(3, 4)]\n    var acc: List[P] = []\n    var sum = 0\n    var i = 0\n    while i < n:\n        let cur = [P(i % 100, 1), P(i % 7, 2)]\n        set sum = (sum * 3 + keep[0].x + keep[1].y + cur[1].x) % 1000003\n        if i % 1000 == 0:\n            set keep = cur\n            set acc = list_push(acc, cur[0])\n        set i = i + 1\n    return sum * 1000 + len(acc) + acc[len(acc) - 1].x\n\nfn main() -> Unit:\n    print(run(200000))\n"
+    );
+    let (machine, calls) = run(true, &source, policy());
+    let (vm, _) = run(false, &source, policy());
+    assert_eq!(machine, vm);
+    assert!(vm.is_ok(), "{vm:?}");
+    assert!(calls > 0);
+    for limit in [20_000, 400_000, 3_000_000] {
+        let machine = run(true, &source, with_allocation(limit)).0;
+        let vm = run(false, &source, with_allocation(limit)).0;
+        assert_eq!(machine, vm, "allocation limit {limit}");
+    }
+}
+
+#[test]
+fn a_list_literal_of_records_with_an_int_beyond_64_bits_stays_correct() {
+    let source = format!(
+        "{POINT}fn pick(i: Int) -> Int:\n    let xs = [P(i * 9223372036854775807, i), P(1, 2)]\n    return xs[0].x % 1000 + xs[1].y\n\nfn main() -> Unit:\n    print(pick(5))\n    print([P(3 * 9223372036854775807, 1)])\n"
+    );
+    same("list-beyond64", &source, false).unwrap();
+}
+
+#[test]
+fn a_list_of_records_with_a_list_field_still_matches() {
+    let source = "record Row:\n    id: Int\n    cells: List[Int]\n\nfn rows(i: Int) -> List[Row]:\n    return [Row(i, [i, i + 1]), Row(i + 1, [i * 2])]\n\nfn run(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let rs = rows(i)\n        set total = total + rs[0].cells[1] + rs[1].cells[0] + rs[1].id\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(run(20))\n";
+    same("rows-in-list", source, false).unwrap();
 }

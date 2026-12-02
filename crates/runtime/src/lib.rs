@@ -5825,7 +5825,11 @@ impl Instance {
                             Type::List(item)
                                 if matches!(
                                     **item,
-                                    Type::Int | Type::Float64 | Type::Bool | Type::Text
+                                    Type::Int
+                                        | Type::Float64
+                                        | Type::Bool
+                                        | Type::Text
+                                        | Type::Record(_)
                                 ) =>
                             {
                                 native_arena
@@ -8086,6 +8090,9 @@ const NATIVE_LIST_FLOAT_KIND: i64 = 1;
 const NATIVE_LIST_INT_KIND: i64 = 2;
 const NATIVE_LIST_BOOL_KIND: i64 = 3;
 const NATIVE_LIST_HANDLE_KIND: i64 = 4;
+/// In `native_list_push`, a kind from here up says the item is a record of scalars, of the record
+/// type numbered `kind - NATIVE_LIST_RECORD_KIND`.
+const NATIVE_LIST_RECORD_KIND: i64 = 5;
 
 unsafe extern "C" fn native_make_list(
     arena: *mut NativeListArena,
@@ -8108,6 +8115,33 @@ unsafe extern "C" fn native_make_list(
         &[][..]
     } else {
         unsafe { std::slice::from_raw_parts(values, count) }
+    };
+    // `typed_empty` of 2 or more says the items are descriptors of records of scalars, of the
+    // record type numbered `typed_empty - 2`. The descriptors point at words in generated code's
+    // frame, which the next run of the same code overwrites, so the list keeps the arena's own
+    // copy of each (nothing is charged: the records were charged when they were made).
+    let record_items;
+    let (encoded, typed_empty) = if typed_empty >= 2 {
+        if item_kind != NATIVE_LIST_HANDLE_KIND || count == 0 {
+            return std::ptr::null_mut();
+        }
+        let Ok(record_index) = usize::try_from(typed_empty - 2) else {
+            return std::ptr::null_mut();
+        };
+        let mut copies = Vec::new();
+        if copies.try_reserve_exact(count).is_err() {
+            return std::ptr::null_mut();
+        }
+        for pointer in encoded {
+            match arena.store_native_record_copy(*pointer, record_index) {
+                Some(handle) => copies.push(handle),
+                None => return std::ptr::null_mut(),
+            }
+        }
+        record_items = copies;
+        (&record_items[..], 0)
+    } else {
+        (encoded, typed_empty)
     };
     if item_kind == NATIVE_LIST_FLOAT_KIND {
         if encoded
@@ -8596,15 +8630,29 @@ unsafe extern "C" fn native_list_push(
             descriptor.len = storage.len();
             1
         }
-        NATIVE_LIST_HANDLE_KIND => {
-            // A Text item: the handle must name a text within the limit.
-            let within = arena
-                .constant_value(value)
-                .or_else(|| arena.value(value))
-                .is_some_and(|item| matches!(item, Value::Text(text) if text.len() <= limits.1));
-            if !within {
-                return 0;
-            }
+        NATIVE_LIST_HANDLE_KIND | NATIVE_LIST_RECORD_KIND.. => {
+            // A record of scalars: the list keeps the arena's copy of its words as the item.
+            let value = if kind >= NATIVE_LIST_RECORD_KIND {
+                let Ok(record_index) = usize::try_from(kind - NATIVE_LIST_RECORD_KIND) else {
+                    return 0;
+                };
+                match arena.store_native_record_copy(value, record_index) {
+                    Some(handle) => handle,
+                    None => return 0,
+                }
+            } else {
+                // A Text item: the handle must name a text within the limit.
+                let within = arena
+                    .constant_value(value)
+                    .or_else(|| arena.value(value))
+                    .is_some_and(
+                        |item| matches!(item, Value::Text(text) if text.len() <= limits.1),
+                    );
+                if !within {
+                    return 0;
+                }
+                value
+            };
             let descriptor = unsafe { &mut *(list.cast::<NativeHandleList>()) };
             if !descriptor.owned || descriptor.len >= max_items {
                 return 0;

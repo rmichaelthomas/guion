@@ -2372,7 +2372,17 @@ impl NativeBackend {
                             i64::try_from(*count).map_err(|_| "list is too long".to_owned())?,
                         );
                         let kind_value = builder.ins().iconst(types::I64, item_kind);
-                        let not_typed_empty = builder.ins().iconst(types::I64, 0);
+                        // Items that are records of scalars are copied into the arena, so the
+                        // list holds handles and not the addresses of this frame's words.
+                        let not_typed_empty = builder.ins().iconst(
+                            types::I64,
+                            match scalar_record_index(first, records) {
+                                Some(record_index) => i64::try_from(record_index)
+                                    .map_err(|_| "record index overflow".to_owned())?
+                                    .saturating_add(2),
+                                None => 0,
+                            },
+                        );
                         let result = builder.ins().call(
                             make_list,
                             &[
@@ -4484,8 +4494,14 @@ impl NativeBackend {
                             .as_ref()
                             .and_then(|types| types.last())
                             .ok_or_else(|| "missing list push item type".to_owned())?;
-                        let kind = native_list_kind(item_type)
-                            .ok_or_else(|| "unsupported native list item".to_owned())?;
+                        let kind = match scalar_record_index(item_type, records) {
+                            // 5 and up: a record of scalars, copied into the arena by the push.
+                            Some(record_index) => i64::try_from(record_index)
+                                .map_err(|_| "record index overflow".to_owned())?
+                                .saturating_add(5),
+                            None => native_list_kind(item_type)
+                                .ok_or_else(|| "unsupported native list item".to_owned())?,
+                        };
                         let kind_value = builder.ins().iconst(types::I64, kind);
                         let result = builder
                             .ins()
@@ -6664,7 +6680,14 @@ fn list_local_is_exclusive(
                     && !flow.jump_targets[ip]
                     && match &flow.function.code[ip - 1].op {
                         Op::MakeTypedList(item) => {
-                            matches!(item, Type::Int | Type::Float64 | Type::Bool | Type::Text)
+                            matches!(
+                                item,
+                                Type::Int
+                                    | Type::Float64
+                                    | Type::Bool
+                                    | Type::Text
+                                    | Type::Record(_)
+                            )
                         }
                         // A literal of floats is packed storage; an empty one is not the same
                         // value as `[]` of floats, and the types of its items are not known here.
@@ -6706,7 +6729,7 @@ fn function_returns_fresh_lists(functions: &[Function], index: usize, visiting: 
         return false;
     };
     if !matches!(&function.result, Type::List(item)
-        if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text))
+        if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Record(_)))
         || visiting.contains(&index)
     {
         return false;
@@ -7251,10 +7274,13 @@ fn infer_native_types(
                     return None;
                 }
                 // A native-layout record is a descriptor over words in a stack slot that the
-                // next run of the same code overwrites; a list would keep that address.
-                if matches!(&item_type, Type::Record(name) if records.iter().any(|record| {
-                    record.name == *name && native_record_has_native_layout(record, records)
-                })) {
+                // next run of the same code overwrites. A record of scalars is copied into the
+                // arena for the list; one with a list field has no such copy, so it stays out.
+                if scalar_record_index(&item_type, records).is_none()
+                    && matches!(&item_type, Type::Record(name) if records.iter().any(|record| {
+                        record.name == *name && native_record_has_native_layout(record, records)
+                    }))
+                {
                     return None;
                 }
                 state.stack.truncate(start);
@@ -7801,7 +7827,8 @@ fn infer_native_types(
                 let value = state.stack.pop()?;
                 let list_type = state.locals.get(*slot)?.as_ref()?;
                 if !matches!(list_type, Type::List(item) if **item == value
-                    && matches!(value, Type::Int | Type::Float64 | Type::Bool | Type::Text))
+                    && (matches!(value, Type::Int | Type::Float64 | Type::Bool | Type::Text)
+                        || scalar_record_index(&value, records).is_some()))
                 {
                     return None;
                 }
@@ -8952,7 +8979,10 @@ fn native_result_types(
         }
         // A list of words or of Text comes back as the handle of a list the function made.
         Type::List(item)
-            if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text) =>
+            if matches!(
+                **item,
+                Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Record(_)
+            ) =>
         {
             Some(vec![result.clone()])
         }
@@ -8991,6 +9021,16 @@ fn native_value_clone_uses_helper(ty: &Type) -> bool {
             | Type::HttpError
             | Type::NativeResource(_)
     )
+}
+
+/// The index of the record type, when `ty` is a record whose fields are all scalars or such
+/// records (and no list), the layout whose descriptors are copied into the arena to be kept.
+fn scalar_record_index(ty: &Type, records: &[guion_model::RecordDefinition]) -> Option<usize> {
+    let Type::Record(name) = ty else {
+        return None;
+    };
+    native_inline_record(ty, records)?;
+    records.iter().position(|record| record.name == *name)
 }
 
 fn native_list_kind(item_type: &Type) -> Option<i64> {

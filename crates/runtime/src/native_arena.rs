@@ -2052,7 +2052,7 @@ impl NativeListArena {
                 }
                 Some(Value::List(Shared::new(values)))
             }
-            guion_model::Type::Text => {
+            guion_model::Type::Text | guion_model::Type::Record(_) => {
                 let list = self.handle_list(handle)?;
                 // SAFETY: a descriptor's data holds `len` handles while the arena lives.
                 let encoded = unsafe { std::slice::from_raw_parts(list.data, list.len) };
