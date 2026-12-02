@@ -220,8 +220,8 @@ when the block ends.
 - **The browser playground.** It has no threads. `together:` and
   `try_parallel_map` report a clear "not available in the playground" error
   there, recorded as a known issue.
-- **Machine code.** Functions that use `together:` run on the VM, as closures
-  do today. `parallel_map` is unchanged.
+- **Machine code.** Functions that use `together:` run on the VM.
+  `parallel_map` is unchanged.
 - **The self-hosted compiler.** It's frozen and isn't updated for this.
 
 ## How `guion inspect` reports it
