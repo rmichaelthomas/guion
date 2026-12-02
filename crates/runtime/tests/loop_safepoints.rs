@@ -92,7 +92,7 @@ fn a_closure_called_after_the_loop_still_sees_its_captures() {
 
 #[test]
 fn an_error_partway_through_a_reclaiming_callee_loop_matches() {
-    let source = "fn churn(items: List[Text], n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let t = \"v\" + int_to_text(i)\n        set total = total + len(t) + len(items[i % 5000])\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    let items = [\"a\", \"b\", \"c\"]\n    let keep = \"kept\"\n    print(keep)\n    print(churn(items, 9000))\n";
+    let source = "fn churn(items: List[Text], n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let t = \"v\" + int_to_text(i)\n        set total = total + len(t) + len(items[(i / 7000) * 5])\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    let items = [\"a\", \"b\", \"c\"]\n    let keep = \"kept\"\n    print(keep)\n    print(churn(items, 9000))\n";
     let output = check("error-partway", source, "churn", false);
     assert!(
         output.contains("index") || output.contains("R_"),
@@ -140,4 +140,22 @@ fn case_mapping_and_number_text_charge_as_the_interpreter_does() {
 fn timestamps_parsed_in_a_callee_loop_match() {
     let source = "import \"std:time\"\n\nfn parse_many(n: Int, text: Text) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let parsed = parse_timestamp_with(text, \"%Y-%m-%d %H:%M:%S\")\n        match parsed:\n            Ok(t):\n                set total = total + 1\n            Err(e):\n                set total = total - 1\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    let value = \"2024-03-15 12:30:45\"\n    print(parse_many(120, value))\n    print(parse_many(10, \"not a time\"))\n    print(value)\n    print(parse_timestamp_with(\"15 Mar 2024 01:02:03.25 +02:00\", \"%d %b %Y %H:%M:%S.%f %z\"))\n    print(parse_timestamp_with(\"2024-13-01\", \"%Y-%m-%d\"))\n";
     check("timestamps", source, "parse_timestamp_with", false);
+}
+
+#[test]
+fn a_callee_carries_maps_json_and_closures_across_reclamation() {
+    let source = "fn churn(n: Int, f: fn(Int) -> Int) -> Int:\n    let doc = json_text(\"kept-json\")\n    let tags = [\"p\", \"q\"]\n    var total = 0\n    var i = 0\n    while i < n:\n        let t = \"k\" + int_to_text(i)\n        set total = total + f(len(t)) + len(json_stringify(doc)) + len(tags[i % 2])\n        set i = i + 1\n    return total + f(2) + len(json_stringify(doc))\n\nfn work() -> Int:\n    let scale = 3\n    let names = [\"x\", \"yy\"]\n    let a = churn(6000, fn(x: Int) -> Int: x * scale + len(names[1]))\n    return a + len(names[0])\n\nfn main() -> Unit:\n    print(work())\n";
+    check("maps-json-closures", source, "churn", true);
+}
+
+#[test]
+fn a_callee_reached_through_a_function_value_reclaims_for_itself() {
+    let source = "fn churn(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        set total = total + len(\"z\" + int_to_text(i))\n        set i = i + 1\n    return total\n\nfn via(f: fn(Int) -> Int, n: Int, tag: Text) -> Int:\n    let words = [tag, tag + tag]\n    let t = f(n)\n    return t + len(words[1]) + len(tag)\n\nfn work() -> Int:\n    let a = via(churn, 7000, \"hold\")\n    let b = via(churn, 3000, \"again\")\n    return a + b\n\nfn main() -> Unit:\n    print(work())\n";
+    check("function-value", source, "churn", true);
+}
+
+#[test]
+fn a_caller_that_appends_to_its_text_list_while_its_callee_reclaims() {
+    let source = "fn churn(n: Int, seed: Text) -> Text:\n    var last = seed\n    var i = 0\n    while i < n:\n        set last = seed + int_to_text(i)\n        set i = i + 1\n    return last\n\nfn collect(rounds: Int) -> List[Text]:\n    var out: List[Text] = []\n    var r = 0\n    while r < rounds:\n        set out = list_push(out, churn(3000, \"r\" + int_to_text(r) + \"-\"))\n        set r = r + 1\n    return out\n\nfn work() -> Int:\n    let first = collect(6)\n    let second = collect(3)\n    print(first)\n    print(second)\n    return len(first) + len(second[2])\n\nfn main() -> Unit:\n    print(work())\n";
+    check("caller-appends", source, "churn", true);
 }

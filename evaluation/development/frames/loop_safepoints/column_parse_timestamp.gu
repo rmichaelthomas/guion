@@ -1,0 +1,25 @@
+import "pkg:frames/src/lib.gu"
+
+fn pad(n: Int) -> Text:
+    if n < 10:
+        return "0" + int_to_text(n)
+    return int_to_text(n)
+
+fn make_texts(count: Int) -> List[Text]:
+    var out: List[Text] = []
+    var k = 0
+    while k < count:
+        set out = list_push(out, "2024-03-" + pad(k % 28 + 1) + " " + pad(k % 24) + ":" + pad(k % 60) + ":" + pad((k * 7) % 60) + "." + int_to_text(k))
+        set k = k + 1
+    return out
+
+fn main() -> Unit:
+    let count = 100000
+    let texts = make_texts(count)
+    let column = column_text("stamp", texts)
+    let warm = unwrap(column_parse_timestamp(column, "%Y-%m-%d %H:%M:%S.%f"))
+    let start = unix_time_ms()
+    let parsed = unwrap(column_parse_timestamp(column, "%Y-%m-%d %H:%M:%S.%f"))
+    let elapsed = unix_time_ms() - start
+    print(column_len(parsed))
+    print("column_parse_timestamp ms for 100000 distinct values: " + int_to_text(elapsed))

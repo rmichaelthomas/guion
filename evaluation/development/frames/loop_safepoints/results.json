@@ -1,0 +1,47 @@
+{
+  "machine": "Apple M1 Pro, macOS 27.0.1 (arm64)",
+  "guion": "guion 0.10.0 (artifact format 93), release builds; before is commit f6b1d256, after is the loop-safepoint commit on feat/native-loop-safepoints",
+  "python": "CPython 3.14.7",
+  "parse_timestamp_with": {
+    "program": "parse_timestamp_with.gu",
+    "what": "200,000 calls of std:time parse_timestamp_with in a loop, format %Y-%m-%d %H:%M:%S, 1,000 distinct values, after a 1,000-call warm-up",
+    "before_guion_ms_three_runs": [2025, 2028, 2020],
+    "after_guion_ms_three_runs": [1022, 1013, 1013],
+    "before_ns_per_call": 10120,
+    "after_ns_per_call": 5070,
+    "cpython_strptime": {
+      "program": "strptime_bench.py",
+      "what": "datetime.datetime.strptime, same 200,000 values and format, median of five runs",
+      "median_ms": 600.8,
+      "ns_per_call": 3004
+    },
+    "guion_over_cpython_before": 3.37,
+    "guion_over_cpython_after": 1.69,
+    "speed_report_before": "parse_timestamp_with: interpreter, native_loop_value_arena_retention",
+    "speed_report_after": "parse_timestamp_with: machine code (the loop is a safepoint; int_to_text, text_lower and text_upper are bridged operations now)"
+  },
+  "column_parse_timestamp": {
+    "program": "column_parse_timestamp.gu",
+    "what": "frames column_parse_timestamp over 100,000 distinct texts (%Y-%m-%d %H:%M:%S.%f), second call of two",
+    "before_ms_two_runs": [1298, 1292],
+    "after_ms_two_runs": [642, 645],
+    "note": "the column function itself stays on the interpreter (callee_requires_vm); each parse_timestamp_with call it makes now enters machine code"
+  },
+  "where_the_remaining_time_goes": "a 4-second sample of the after run (parse_timestamp_with only): execute_native_operation 25 percent, text_find 12, bridge_handle_argument 8, native_charge_value_clone 7, native_direct_operation_impl 7, allocator 10, native_loop_safepoint 3, reclaim_since under 1. The safepoints are not the cost; the per-operation bridge into the runtime is (one call, with a clone of the runtime context, for each text_chars, text_slice, text_find, concatenation and index of the function's roughly 150 operations per call).",
+  "frames_functions_speed_report": {
+    "before": {
+      "parse_timestamp_with": "interpreter, native_loop_value_arena_retention",
+      "json_cells": "interpreter, native_loop_value_arena_retention",
+      "frame_write_jsonl": "interpreter, native_loop_value_arena_retention",
+      "column_timestamp_texts": "interpreter, native_loop_value_arena_retention",
+      "float_cell": "interpreter, native_loop_value_arena_retention"
+    },
+    "after": {
+      "parse_timestamp_with": "machine code",
+      "json_cells": "interpreter, callee_requires_vm: the loop itself can be a safepoint now, but it calls column_cell_text and column_timestamp_texts, which call float_cell (a Float64 int_to_text) and present_timestamps (array filters) that have no machine code",
+      "frame_write_jsonl": "interpreter, native_loop_value_arena_retention: native type inference cannot follow the function (write_text, nested List[List[Text]] pushes, StdError results)",
+      "column_timestamp_texts": "interpreter, callee_requires_vm",
+      "float_cell": "interpreter, native_loop_value_arena_retention: native type inference cannot follow the function (a Float64 number-to-text conversion)"
+    }
+  }
+}
