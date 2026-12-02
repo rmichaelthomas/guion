@@ -1470,9 +1470,25 @@ impl NativeBackend {
         native_signature.params.push(AbiParam::new(pointer_type));
         native_signature.returns.push(AbiParam::new(types::I32));
         let mut function_ids = vec![None; artifact.functions.len()];
-        for (index, _function) in artifact.functions.iter().enumerate() {
+        // A function that is exactly `Load 0..n; <host operation>; Return` is run by the
+        // interpreter without cloning its arguments when a call instruction reaches it, and with
+        // the ordinary body (clones charged) when it is entered any other way: through a function
+        // value, by a higher-order operation, or by the host. Direct native calls enter a second
+        // copy of such a function that charges no clone; every other entry uses the first.
+        let mut direct_ids = vec![None; artifact.functions.len()];
+        for (index, function) in artifact.functions.iter().enumerate() {
             if !eligible[index] {
                 continue;
+            }
+            if guion_vm_core::forwarded_host_operation(function).is_some() {
+                direct_ids[index] = backend
+                    .module
+                    .declare_function(
+                        &format!("guion_native_{index}_direct"),
+                        Linkage::Local,
+                        &native_signature,
+                    )
+                    .ok();
             }
             function_ids[index] = backend
                 .module
@@ -1494,14 +1510,31 @@ impl NativeBackend {
         }
         for (index, function) in artifact.functions.iter().enumerate() {
             if function_ids[index].is_some() {
-                match backend.compile_function(
-                    index,
-                    function,
-                    &function_ids,
-                    &artifact.functions,
-                    &artifact.records,
-                    backend.max_result_words,
-                ) {
+                let compiled = backend
+                    .compile_function(
+                        index,
+                        function,
+                        (&function_ids, &direct_ids),
+                        false,
+                        &artifact.functions,
+                        &artifact.records,
+                        backend.max_result_words,
+                    )
+                    .and_then(|profile| {
+                        if direct_ids[index].is_some() {
+                            backend.compile_function(
+                                index,
+                                function,
+                                (&function_ids, &direct_ids),
+                                true,
+                                &artifact.functions,
+                                &artifact.records,
+                                backend.max_result_words,
+                            )?;
+                        }
+                        Ok(profile)
+                    });
+                match compiled {
                     Ok(profile) => {
                         backend.bytecode_instructions += profile.bytecode_instructions;
                         backend.bytecode_blocks += profile.bytecode_blocks;
@@ -1864,11 +1897,13 @@ pub(crate) struct RawOutcome {
 }
 
 impl NativeBackend {
+    #[allow(clippy::too_many_arguments)]
     fn compile_function(
         &mut self,
         index: usize,
         function: &Function,
-        function_ids: &[Option<FuncId>],
+        (function_ids, direct_ids): (&[Option<FuncId>], &[Option<FuncId>]),
+        direct_entry: bool,
         all_functions: &[Function],
         records: &[guion_model::RecordDefinition],
         max_result_words: usize,
@@ -1958,7 +1993,12 @@ impl NativeBackend {
         signature.params.push(AbiParam::new(ptr)); // shared trace buffer
         signature.params.push(AbiParam::new(ptr)); // invocation-local list arena
         signature.returns.push(AbiParam::new(types::I32));
-        let function_id = function_ids[index].ok_or_else(|| "function is not native".to_owned())?;
+        let function_id = if direct_entry {
+            direct_ids[index]
+        } else {
+            function_ids[index]
+        }
+        .ok_or_else(|| "function is not native".to_owned())?;
 
         let mut context = Context::new();
         context.func = cranelift_codegen::ir::Function::with_name_signature(
@@ -2059,6 +2099,15 @@ impl NativeBackend {
                 .declare_func_in_func(function_id, &mut context.func)
         });
         let native_function_refs: Vec<_> = function_ids
+            .iter()
+            .map(|function_id| {
+                function_id.map(|function_id| {
+                    self.module
+                        .declare_func_in_func(function_id, &mut context.func)
+                })
+            })
+            .collect();
+        let direct_function_refs: Vec<_> = direct_ids
             .iter()
             .map(|function_id| {
                 function_id.map(|function_id| {
@@ -2481,14 +2530,10 @@ impl NativeBackend {
                     }
                     Op::Load(slot) => {
                         let value = builder.use_var(local_vars[*slot]);
-                        // The interpreter runs a call to `Load 0..n; MakeSome; Return` (the
-                        // `Some(p)` constructor) without cloning the arguments, so it charges
-                        // nothing for these loads.
-                        let forwarded = ip < function.parameters.len()
-                            && matches!(
-                                guion_vm_core::forwarded_host_operation(function),
-                                Some(Op::MakeSome)
-                            );
+                        // The interpreter runs a call instruction to `Load 0..n; <host op>;
+                        // Return` without cloning the arguments, so the copy of such a function
+                        // that direct calls enter charges nothing for these loads.
+                        let forwarded = direct_entry && ip < function.parameters.len();
                         let loaded_type = stack_types
                             .get(ip + 1)
                             .and_then(Option::as_ref)
@@ -4008,7 +4053,8 @@ impl NativeBackend {
                         ];
                         let result = match (static_target, value_call) {
                             (Some(target), _) => {
-                                let callee = native_function_refs[target]
+                                let callee = direct_function_refs[target]
+                                    .or(native_function_refs[target])
                                     .ok_or_else(|| "callee is not native".to_owned())?;
                                 builder.ins().call(callee, &call_arguments)
                             }

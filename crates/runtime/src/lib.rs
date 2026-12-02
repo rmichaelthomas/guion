@@ -8633,14 +8633,18 @@ unsafe extern "C" fn native_list_push(
         }
         NATIVE_LIST_HANDLE_KIND | NATIVE_LIST_RECORD_KIND.. => {
             // A record of scalars: the list keeps the arena's copy of its words as the item.
-            let value = if kind >= NATIVE_LIST_RECORD_KIND {
+            // (The copy is made once the push is known to succeed, so a refused push leaves
+            // nothing behind in the arena.)
+            let record_index = if kind >= NATIVE_LIST_RECORD_KIND {
                 let Ok(record_index) = usize::try_from(kind - NATIVE_LIST_RECORD_KIND) else {
                     return 0;
                 };
-                match arena.store_native_record_copy(value, record_index) {
-                    Some(handle) => handle,
-                    None => return 0,
-                }
+                Some(record_index)
+            } else {
+                None
+            };
+            let value = if record_index.is_some() {
+                value
             } else {
                 // A Text item: the handle must name a text within the limit.
                 let within = arena
@@ -8671,6 +8675,13 @@ unsafe extern "C" fn native_list_push(
             if bytes != 0 && !arena.charge(bytes) {
                 return 0;
             }
+            let value = match record_index {
+                Some(record_index) => match arena.store_native_record_copy(value, record_index) {
+                    Some(handle) => handle,
+                    None => return 0,
+                },
+                None => value,
+            };
             if descriptor.inline_storage {
                 if arena.handle_storage.try_reserve(1).is_err() {
                     return 0;
