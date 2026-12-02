@@ -8800,6 +8800,14 @@ pub(crate) fn native_fn_type_code(ty: &Type) -> Option<i64> {
         Type::Bool => Some(3),
         Type::Text => Some(4),
         Type::Unit => Some(5),
+        // A list is a descriptor handle in one word, passed and returned as a direct call does.
+        Type::List(item) => match **item {
+            Type::Int => Some(6),
+            Type::Float64 => Some(7),
+            Type::Bool => Some(8),
+            Type::Text => Some(9),
+            _ => None,
+        },
         _ => None,
     }
 }

@@ -96,6 +96,42 @@ impl<T> std::ops::Deref for AddressedBoxes<T> {
     }
 }
 
+/// The lengths of an arena's backing stores, to put back what a staged list added.
+#[derive(Clone, Copy)]
+struct StagedMarks {
+    values: usize,
+    int_storage: usize,
+    float_storage: usize,
+    handle_storage: usize,
+}
+
+impl StagedMarks {
+    fn of(arena: &NativeListArena) -> Self {
+        Self {
+            values: arena.values.len(),
+            int_storage: arena.int_storage.len(),
+            float_storage: arena.float_storage.len(),
+            handle_storage: arena.handle_storage.len(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StagedKind {
+    Floats,
+    Ints,
+    Handles,
+}
+
+/// A list argument in the arena for the length of one call (see `stage_list_argument`).
+#[derive(Clone, Copy)]
+pub(crate) struct StagedList {
+    kind: StagedKind,
+    address: usize,
+    before: StagedMarks,
+    after: StagedMarks,
+}
+
 pub(crate) struct NativeListArena {
     pub(crate) float_lists: AddressedBoxes<NativeFloatList>,
     /// Arrays held by native code; an array's handle is the address of its descriptor.
@@ -166,6 +202,20 @@ pub(crate) struct NativeListArena {
     /// The call depth machine code was entered at. A function running deeper shares this arena
     /// with the frames above it, whose handles it cannot see.
     pub(crate) entry_depth: usize,
+    /// How many entries the arena holds that a batch of calls put there for all of its calls (the
+    /// captured values of the function it calls), which a call that leaves nothing behind
+    /// leaves in place.
+    pub(crate) baseline_entries: usize,
+    /// Whether those entries are still the ones the batch staged: a reset or a reclamation of
+    /// handles ends that.
+    pub(crate) baseline_valid: bool,
+    /// Descriptors taken out of the arena after a call, kept so the next element's list does not
+    /// allocate one (see `stage_small_list`).
+    // A descriptor points into its own inline storage, so it stays boxed.
+    #[allow(clippy::vec_box)]
+    spare_float_lists: Vec<Box<NativeFloatList>>,
+    #[allow(clippy::vec_box)]
+    spare_int_lists: Vec<Box<NativeIntList>>,
 }
 
 const NATIVE_INLINE_TAGGED_VALUES: usize = 8;
@@ -307,6 +357,10 @@ impl NativeListArena {
             charged_at_reclaim: 0,
             reclamations: 0,
             entry_depth: 0,
+            baseline_entries: 0,
+            baseline_valid: false,
+            spare_float_lists: Vec::new(),
+            spare_int_lists: Vec::new(),
         }
     }
 
@@ -360,6 +414,10 @@ impl NativeListArena {
             charged_at_reclaim,
             reclamations,
             entry_depth,
+            baseline_entries,
+            baseline_valid,
+            spare_float_lists: _,
+            spare_int_lists: _,
         } = self;
         float_lists.clear();
         boxed_float_lists.clear();
@@ -407,6 +465,8 @@ impl NativeListArena {
         *charged_at_reclaim = 0;
         *reclamations = 0;
         *entry_depth = 0;
+        *baseline_entries = 0;
+        *baseline_valid = false;
     }
 
     /// Sets the per-call limits of an arena that was just reset (or is pristine).
@@ -427,8 +487,20 @@ impl NativeListArena {
 
     /// True when a call left nothing in the arena: no handles, charges, output or errors. A
     /// pristine arena needs no reset before the next call.
+    #[inline]
     pub(crate) fn is_pristine(&self) -> bool {
-        self.retained_entries() == 0
+        self.pristine_with(0)
+    }
+
+    /// `is_pristine` for a batch that holds entries for all of its calls: those stay.
+    #[inline]
+    pub(crate) fn is_pristine_over_baseline(&self) -> bool {
+        self.baseline_valid && self.pristine_with(self.baseline_entries)
+    }
+
+    #[inline(always)]
+    fn pristine_with(&self, entries: usize) -> bool {
+        self.retained_entries() == entries
             && self.charged_bytes == 0
             && self.pending_output.is_empty()
             && self.pending_stderr.is_empty()
@@ -459,6 +531,19 @@ impl NativeListArena {
             && self.native_records.is_empty()
             && self.inline_tagged_value_len == 0
             && self.tagged_values.is_empty()
+            && self.host_error.is_none()
+            && !self.decline_persists
+            && self.native_vm_continuations.is_empty()
+    }
+
+    /// `is_pristine_after_effect_free_call` for a batch that holds entries for all of its calls:
+    /// those stay; anything else, or a reclamation that moved them, does not.
+    #[inline]
+    pub(crate) fn is_pristine_over_baseline_after_effect_free_call(&self) -> bool {
+        self.baseline_valid
+            && self.reclamations == 0
+            && self.retained_entries() == self.baseline_entries
+            && self.charged_bytes == 0
             && self.host_error.is_none()
             && !self.decline_persists
             && self.native_vm_continuations.is_empty()
@@ -666,6 +751,7 @@ impl NativeListArena {
             .filter(|address| self.boxed_float_lists.contains(address))
             .collect();
         self.discard_arena_handles();
+        self.baseline_valid = false;
         self.boxed_float_lists.extend(boxed);
         self.restore_lists(kept_ints, kept_floats);
         for (root, value) in roots.iter_mut().zip(live) {
@@ -1580,6 +1666,186 @@ impl NativeListArena {
             }
             _ => None,
         }
+    }
+
+    /// Stores `list` (the interpreter's list of `item`) as a list argument for one call: the
+    /// descriptor handle native code reads a list parameter through, and what to remove when the
+    /// call is over. The descriptor is not owned, so the callee copies before it appends, and the
+    /// copy is the callee's alone: it cannot change or keep the caller's list. `None` when the
+    /// list has no native encoding (an item past 64 bits, a type with no descriptor, more items
+    /// than a collection holds); nothing is left behind then.
+    pub(crate) fn stage_list_argument(
+        &mut self,
+        list: &Value,
+        item: &Type,
+    ) -> Option<(i64, StagedList)> {
+        let kind = match item {
+            Type::Float64 => StagedKind::Floats,
+            Type::Int | Type::Bool => StagedKind::Ints,
+            Type::Text => StagedKind::Handles,
+            _ => return None,
+        };
+        if let Some(staged) = self.stage_small_list(list, item, kind) {
+            return Some(staged);
+        }
+        let before = StagedMarks::of(self);
+        let handle = self.store_native_list(list, item, false)?;
+        let staged = StagedList {
+            kind,
+            address: usize::try_from(handle).ok()?,
+            before,
+            after: StagedMarks::of(self),
+        };
+        Some((handle, staged))
+    }
+
+    /// `stage_list_argument` for a list that fits a descriptor's own storage and has exactly its
+    /// items' room (as such a list made by machine code does): no buffer of its own, and the
+    /// descriptor comes from the ones earlier calls gave back. `None` leaves the general path to it.
+    fn stage_small_list(
+        &mut self,
+        list: &Value,
+        item: &Type,
+        kind: StagedKind,
+    ) -> Option<(i64, StagedList)> {
+        let address = match (item, list) {
+            (Type::Float64, Value::Float64List(items))
+                if items.len() <= NATIVE_INLINE_LIST_ITEMS
+                    && items.capacity() == items.len()
+                    && items.len() <= self.max_collection_items =>
+            {
+                self.float_lists.try_reserve(1).ok()?;
+                let mut descriptor = self.spare_float_lists.pop().unwrap_or_else(|| {
+                    Box::new(NativeFloatList {
+                        data: std::ptr::null_mut(),
+                        len: 0,
+                        storage_id: usize::MAX,
+                        owned: false,
+                        inline_storage: true,
+                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                    })
+                });
+                descriptor.len = items.len();
+                descriptor.storage_id = usize::MAX;
+                descriptor.owned = false;
+                descriptor.inline_storage = true;
+                for (slot, value) in descriptor.inline.iter_mut().zip(items.iter()) {
+                    *slot = value.get().to_bits();
+                }
+                descriptor.data = descriptor.inline.as_mut_ptr();
+                self.float_lists.push(descriptor);
+                let stored = self.float_lists.last_mut()?;
+                (&mut **stored as *mut NativeFloatList) as usize
+            }
+            (Type::Int | Type::Bool, Value::List(items))
+                if items.len() <= NATIVE_INLINE_LIST_ITEMS
+                    && items.capacity() == items.len()
+                    && items.len() <= self.max_collection_items =>
+            {
+                let mut words = [0_i64; NATIVE_INLINE_LIST_ITEMS];
+                for (slot, value) in words.iter_mut().zip(items.iter()) {
+                    *slot = match (value, item) {
+                        (Value::Int(value), Type::Int) => value.to_i64()?,
+                        (Value::Bool(flag), Type::Bool) => i64::from(*flag),
+                        _ => return None,
+                    };
+                }
+                self.int_lists.try_reserve(1).ok()?;
+                let mut descriptor = self.spare_int_lists.pop().unwrap_or_else(|| {
+                    Box::new(NativeIntList {
+                        data: std::ptr::null_mut(),
+                        len: 0,
+                        storage_id: usize::MAX,
+                        owned: false,
+                        inline_storage: true,
+                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                    })
+                });
+                descriptor.len = items.len();
+                descriptor.storage_id = usize::MAX;
+                descriptor.owned = false;
+                descriptor.inline_storage = true;
+                descriptor.inline = words;
+                descriptor.data = descriptor.inline.as_mut_ptr();
+                self.int_lists.push(descriptor);
+                let stored = self.int_lists.last_mut()?;
+                (&mut **stored as *mut NativeIntList) as usize
+            }
+            _ => return None,
+        };
+        let marks = StagedMarks::of(self);
+        Some((
+            i64::try_from(address).ok()?,
+            StagedList {
+                kind,
+                address,
+                before: marks,
+                after: marks,
+            },
+        ))
+    }
+
+    /// Takes a list staged by `stage_list_argument` back out, so an arena that the call left
+    /// alone is as it was. What a call added after the staged list stays for the arena's reset.
+    pub(crate) fn unstage_list_argument(&mut self, staged: &StagedList) {
+        match staged.kind {
+            StagedKind::Floats => {
+                if let Some(descriptor) = self.float_lists.remove_address(staged.address) {
+                    if self.spare_float_lists.len() < 4 {
+                        self.spare_float_lists.push(descriptor);
+                    }
+                }
+                if !self.boxed_float_lists.is_empty() {
+                    self.boxed_float_lists.remove(&staged.address);
+                }
+                if self.float_storage.len() == staged.after.float_storage {
+                    self.float_storage.truncate(staged.before.float_storage);
+                }
+            }
+            StagedKind::Ints => {
+                if let Some(descriptor) = self.int_lists.remove_address(staged.address) {
+                    if self.spare_int_lists.len() < 4 {
+                        self.spare_int_lists.push(descriptor);
+                    }
+                }
+                if self.int_storage.len() == staged.after.int_storage {
+                    self.int_storage.truncate(staged.before.int_storage);
+                }
+            }
+            StagedKind::Handles => {
+                self.handle_lists.remove_address(staged.address);
+                if self.handle_storage.len() == staged.after.handle_storage {
+                    self.handle_storage.truncate(staged.before.handle_storage);
+                }
+                if self.values.len() == staged.after.values {
+                    self.values.truncate(staged.before.values);
+                }
+            }
+        }
+    }
+
+    /// Stores a value a batch of calls passes to every call as a captured parameter of type `ty`
+    /// (a list of Int, Float64, Bool or Text, or a function value) and returns the word
+    /// native code reads it as. The entry stays until the arena is reset; `set_baseline` says the
+    /// batch's entries are all in. `None` for a value that does not fit the type or has no
+    /// encoding.
+    pub(crate) fn stage_capture(&mut self, value: &Value, ty: &Type) -> Option<i64> {
+        match (ty, value) {
+            (Type::List(item), Value::List(_) | Value::Float64List(_)) => self
+                .stage_list_argument(value, item)
+                .map(|(handle, _)| handle),
+            (Type::Fn(_, _), Value::Function(_) | Value::Closure(_, _)) => {
+                self.store_value(value.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Records that the entries the arena holds now are the ones a batch of calls keeps for all
+    /// of them.
+    pub(crate) fn set_baseline(&mut self) {
+        self.baseline_entries = self.retained_entries();
+        self.baseline_valid = true;
     }
 
     pub(crate) fn store_native_text_list(&mut self, items: Vec<SharedText>) -> Option<i64> {

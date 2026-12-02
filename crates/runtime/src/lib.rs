@@ -1010,11 +1010,35 @@ struct BatchTarget {
     native: Arc<NativeCode>,
     index: usize,
     call_depth: usize,
+    /// The words the captured values are passed as, when they are all scalars.
     captured_words: Vec<i64>,
+    /// The same when some are held in the arena (`staged_captures`): they are passed by handle, and
+    /// a new arena (after a reset) holds them under new ones.
+    staged_words: std::cell::RefCell<Vec<i64>>,
+    captured_types: Vec<Type>,
+    /// Some captured value is not a scalar: it is held in the arena for the batch.
+    staged_captures: bool,
+    /// The captured values could not be put back after a reset; the rest of the batch goes
+    /// through the interpreter.
+    degraded: std::cell::Cell<bool>,
     captured_values: Vec<Value>,
     accumulator: Option<Type>,
+    /// The item type when each element is a list: it is staged in the arena for the call.
+    element_list: Option<Type>,
     element: Type,
     result: Type,
+}
+
+impl BatchTarget {
+    /// Adds the words the captured values are passed as.
+    #[inline(always)]
+    fn extend_captured(&self, words: &mut Vec<i64>) {
+        if self.staged_captures {
+            words.extend_from_slice(&self.staged_words.borrow());
+        } else {
+            words.extend_from_slice(&self.captured_words);
+        }
+    }
 }
 
 /// The values a closure captured, or none for a named function.
@@ -1050,6 +1074,7 @@ impl TargetCaller {
             call_depth,
             budget,
             result_ok,
+            false,
         );
         Self {
             target,
@@ -1113,11 +1138,32 @@ impl Drop for TargetCaller {
 
 type HigherOrderCall<'a> = &'a dyn Fn(&mut Instance, Vec<Value>) -> Result<Value, RuntimeError>;
 
+/// The item type of a list whose items native code reads through a list descriptor (an Int, Bool,
+/// Float64 or Text list).
+fn listed_item_type(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::List(item)
+            if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text) =>
+        {
+            Some(item)
+        }
+        _ => None,
+    }
+}
+
+/// A type a batch of calls may hold in the arena as a captured value: a scalar, a list native
+/// code reads through a descriptor or a function value (a function that takes an array has no
+/// machine code, so an array is never captured by one that has).
+fn captured_type_ok(ty: &Type) -> bool {
+    is_scalar_type(ty) || listed_item_type(ty).is_some() || matches!(ty, Type::Fn(_, _))
+}
+
 fn is_scalar_type(ty: &Type) -> bool {
     matches!(ty, Type::Int | Type::Float64 | Type::Bool)
 }
 
 /// The raw word native code reads for `value` as a parameter of type `ty`.
+#[inline(always)]
 fn scalar_word(value: &Value, ty: &Type) -> Option<i64> {
     match (value, ty) {
         (Value::Int(integer), Type::Int) => integer.to_i64(),
@@ -1128,6 +1174,7 @@ fn scalar_word(value: &Value, ty: &Type) -> Option<i64> {
 }
 
 /// The value native code returned as a raw word of type `ty`.
+#[inline(always)]
 fn scalar_value(word: i64, ty: &Type) -> Value {
     match ty {
         Type::Int => Value::Int(BigInt::from_i64(word)),
@@ -5826,6 +5873,7 @@ impl Instance {
             depth + 1,
             budget,
             &result_ok,
+            true,
         ) else {
             return Ok(None);
         };
@@ -5866,6 +5914,7 @@ impl Instance {
             run.depth + 1,
             budget,
             &result_ok,
+            false,
         )
     }
 
@@ -6037,6 +6086,7 @@ impl Instance {
     /// arguments) through machine code, and a pooled entry to run it in. `None` means the call
     /// does not qualify (no machine code for the target, a type that is not a scalar, a call
     /// depth the machine code would refuse), and nothing has run.
+    #[allow(clippy::too_many_arguments)]
     fn open_batch(
         &mut self,
         target: usize,
@@ -6045,6 +6095,7 @@ impl Instance {
         call_depth: usize,
         budget: &Arc<Budget>,
         result_ok: &dyn Fn(&Type, Option<&Type>) -> bool,
+        element_lists: bool,
     ) -> Option<(BatchTarget, Box<NativeEntry>)> {
         let native = self.native_code.clone()?;
         if !native.has_function(target) {
@@ -6061,18 +6112,29 @@ impl Instance {
         } else {
             (None, rest[0].clone())
         };
+        let element_list = element_lists
+            .then(|| listed_item_type(&element))
+            .flatten()
+            .cloned();
         if !result_ok(&function.result, accumulator.as_ref())
-            || !is_scalar_type(&element)
+            || !(is_scalar_type(&element) || element_list.is_some())
             || !accumulator.as_ref().is_none_or(is_scalar_type)
-            || !captured_types.iter().all(is_scalar_type)
+            || !captured_types.iter().all(captured_type_ok)
         {
             return None;
         }
-        let captured_words = captured
-            .iter()
-            .zip(captured_types)
-            .map(|(value, ty)| scalar_word(value, ty))
-            .collect::<Option<Vec<_>>>()?;
+        // A scalar is a word; a list, an array or a function value is held in the arena (see
+        // `stage_captures`), and its word is made once the entry exists.
+        let staged_captures = !captured_types.iter().all(is_scalar_type);
+        let captured_words = if staged_captures {
+            Vec::new()
+        } else {
+            captured
+                .iter()
+                .zip(captured_types)
+                .map(|(value, ty)| scalar_word(value, ty))
+                .collect::<Option<Vec<_>>>()?
+        };
         if check_call_depth(&artifact, &self.policy.vm_limits(), target, call_depth).is_err() {
             return None;
         }
@@ -6084,8 +6146,13 @@ impl Instance {
             index: target,
             call_depth,
             captured_words,
+            staged_words: std::cell::RefCell::new(Vec::new()),
+            captured_types: captured_types.to_vec(),
+            staged_captures,
+            degraded: std::cell::Cell::new(false),
             captured_values: captured.to_vec(),
             accumulator,
+            element_list,
             element,
             result: function.result.clone(),
         };
@@ -6097,6 +6164,10 @@ impl Instance {
             budget.runtime_profile.clone(),
         );
         self.attach_entry(&mut entry, budget);
+        if batch.staged_captures && !Self::stage_captures(&batch, &mut entry) {
+            release_native_entry(entry);
+            return None;
+        }
         Some((batch, entry))
     }
 
@@ -6218,6 +6289,9 @@ impl Instance {
         accumulator: Option<&Value>,
         item: &Value,
     ) -> Result<Value, RuntimeError> {
+        if batch.staged_captures || batch.element_list.is_some() {
+            return self.batch_step_held(batch, entry, budget, span, call, accumulator, item);
+        }
         let general = |this: &mut Self| {
             let mut args = Vec::with_capacity(1 + usize::from(accumulator.is_some()));
             args.extend(accumulator.cloned());
@@ -6242,7 +6316,76 @@ impl Instance {
             args.push(item.clone());
             args
         };
-        let stepped = self.batch_invoke(batch, entry, budget, span, &general, &vm_args, false);
+        let stepped =
+            self.batch_invoke(batch, entry, budget, span, &general, &vm_args, false, None);
+        self.flush_batch_calls(batch);
+        match stepped? {
+            Stepped::Word(word) => Ok(scalar_value(word, &batch.result)),
+            Stepped::Value(value) => Ok(value),
+        }
+    }
+
+    /// `batch_step` for a batch whose elements are lists, or whose target takes captured values held
+    /// in the arena.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn batch_step_held(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+        call: HigherOrderCall<'_>,
+        accumulator: Option<&Value>,
+        item: &Value,
+    ) -> Result<Value, RuntimeError> {
+        let general = |this: &mut Self| {
+            let mut args = Vec::with_capacity(1 + usize::from(accumulator.is_some()));
+            args.extend(accumulator.cloned());
+            args.push(item.clone());
+            call(this, args)
+        };
+        if batch.staged_captures && !self.ensure_captures(batch, entry, budget, span)? {
+            return general(self);
+        }
+        entry.words.clear();
+        batch.extend_captured(&mut entry.words);
+        if let (Some(value), Some(ty)) = (accumulator, &batch.accumulator) {
+            match scalar_word(value, ty) {
+                Some(word) => entry.words.push(word),
+                None => return general(self),
+            }
+        }
+        let mut staged = None;
+        match &batch.element_list {
+            Some(inner) => match entry.arena.stage_list_argument(item, inner) {
+                Some((handle, list)) => {
+                    entry.words.push(handle);
+                    staged = Some(list);
+                }
+                None => return general(self),
+            },
+            None => match scalar_word(item, &batch.element) {
+                Some(word) => entry.words.push(word),
+                None => return general(self),
+            },
+        }
+        let vm_args = || {
+            let mut args = batch.captured_values.clone();
+            args.extend(accumulator.cloned());
+            args.push(item.clone());
+            args
+        };
+        let stepped = self.batch_invoke(
+            batch,
+            entry,
+            budget,
+            span,
+            &general,
+            &vm_args,
+            false,
+            staged.as_ref(),
+        );
         self.flush_batch_calls(batch);
         match stepped? {
             Stepped::Word(word) => Ok(scalar_value(word, &batch.result)),
@@ -6257,11 +6400,74 @@ impl Instance {
         }
     }
 
+    /// Holds the captured values that are not scalars in the entry's arena, for every call of the
+    /// batch, and makes their words. False when one has no encoding (nothing is left staged).
+    fn stage_captures(batch: &BatchTarget, entry: &mut NativeEntry) -> bool {
+        let mut words = Vec::with_capacity(batch.captured_values.len());
+        for (value, ty) in batch.captured_values.iter().zip(&batch.captured_types) {
+            let word = match scalar_word(value, ty) {
+                Some(word) => word,
+                None => match entry.arena.stage_capture(value, ty) {
+                    Some(word) => word,
+                    None => return false,
+                },
+            };
+            words.push(word);
+        }
+        entry.arena.set_baseline();
+        for (slot, word) in entry.words.iter_mut().zip(&words) {
+            *slot = *word;
+        }
+        *batch.staged_words.borrow_mut() = words;
+        true
+    }
+
+    /// Before a call: the captured values are in the arena as the call expects. A reset (a call
+    /// that left something behind) or a reclamation of handles ends that, and they are put back
+    /// here; false means they cannot be, and the call goes through the interpreter.
+    fn ensure_captures(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+    ) -> Result<bool, RuntimeError> {
+        if !batch.staged_captures {
+            return Ok(true);
+        }
+        if batch.degraded.get() {
+            return Ok(false);
+        }
+        if entry.arena.baseline_valid {
+            return Ok(true);
+        }
+        let committed = self.commit_native_output(&mut entry.arena);
+        entry.arena.reset();
+        entry.arena.bind(
+            Arc::as_ptr(budget),
+            self.policy.max_collection_items,
+            self.policy.output_limit_bytes,
+            self.program_output_bytes(),
+            budget.runtime_profile.clone(),
+        );
+        self.attach_entry(entry, budget);
+        committed.map_err(|mut error| {
+            error.trace.push(span);
+            error
+        })?;
+        if Self::stage_captures(batch, entry) {
+            Ok(true)
+        } else {
+            batch.degraded.set(true);
+            Ok(false)
+        }
+    }
+
     /// The words a batch's calls start with: the captured values, then the accumulator (a fold's,
     /// filled in per call) and the item (the same).
     fn prepare_raw_words(batch: &BatchTarget, entry: &mut NativeEntry) {
         entry.words.clear();
-        entry.words.extend_from_slice(&batch.captured_words);
+        batch.extend_captured(&mut entry.words);
         if batch.accumulator.is_some() {
             entry.words.push(0);
         }
@@ -6274,6 +6480,63 @@ impl Instance {
     #[allow(clippy::too_many_arguments)]
     #[inline]
     fn batch_step_words(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+        call: HigherOrderCall<'_>,
+        accumulator: Option<&Slot>,
+        item: i64,
+    ) -> Result<Slot, RuntimeError> {
+        if batch.staged_captures {
+            return self.batch_step_words_captured(
+                batch,
+                entry,
+                budget,
+                span,
+                call,
+                accumulator,
+                item,
+            );
+        }
+        self.batch_step_words_held(batch, entry, budget, span, call, accumulator, item)
+    }
+
+    /// `batch_step_words` for a batch whose target takes captured values that are held in the arena:
+    /// they are put back first if a reset or a reclamation took them.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn batch_step_words_captured(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+        call: HigherOrderCall<'_>,
+        accumulator: Option<&Slot>,
+        item: i64,
+    ) -> Result<Slot, RuntimeError> {
+        if !self.ensure_captures(batch, entry, budget, span)? {
+            let handed = batch.fuel.take();
+            return self.batch_step_words_slow(
+                batch,
+                entry,
+                budget,
+                span,
+                call,
+                accumulator,
+                item,
+                handed,
+                None,
+            );
+        }
+        self.batch_step_words_held(batch, entry, budget, span, call, accumulator, item)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn batch_step_words_held(
         &mut self,
         batch: &BatchTarget,
         entry: &mut NativeEntry,
@@ -6316,10 +6579,11 @@ impl Instance {
         );
         if let Some(raw) = raw {
             if raw.status == 0
-                && if batch.effect_free {
-                    arena.is_pristine_after_effect_free_call()
-                } else {
-                    arena.is_pristine()
+                && match (batch.effect_free, batch.staged_captures) {
+                    (true, false) => arena.is_pristine_after_effect_free_call(),
+                    (true, true) => arena.is_pristine_over_baseline_after_effect_free_call(),
+                    (false, false) => arena.is_pristine(),
+                    (false, true) => arena.is_pristine_over_baseline(),
                 }
             {
                 batch.fuel.amount.set(raw.unused_fuel);
@@ -6416,6 +6680,7 @@ impl Instance {
     /// interpreter's call for the same arguments; `vm_args` the full argument list (captured
     /// values first) for resuming the function in the interpreter.
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn batch_invoke(
         &mut self,
         batch: &BatchTarget,
@@ -6425,6 +6690,7 @@ impl Instance {
         general: &dyn Fn(&mut Self) -> Result<Value, RuntimeError>,
         vm_args: &dyn Fn() -> Vec<Value>,
         carry_fuel: bool,
+        staged: Option<&native_arena::StagedList>,
     ) -> Result<Stepped, RuntimeError> {
         // An earlier element that fell back to the interpreter may have printed since the arena
         // was bound; native `print` checks the output limit against this base.
@@ -6454,8 +6720,18 @@ impl Instance {
             if handed > 0 {
                 budget.refund(handed);
             }
+            if let Some(list) = staged {
+                arena.unstage_list_argument(list);
+            }
             return general(self).map(Stepped::Value);
         };
+        // A call that finished left the list it was given in the arena; one that did not keeps it
+        // for the outcome, and the arena's reset takes it.
+        if raw.status == 0 {
+            if let Some(list) = staged {
+                arena.unstage_list_argument(list);
+            }
+        }
         self.batch_settle(
             batch, entry, budget, span, general, vm_args, carry_fuel, raw,
         )
@@ -6489,7 +6765,11 @@ impl Instance {
             if carry_fuel {
                 batch.fuel.amount.set(raw.unused_fuel);
             }
-            if !arena.is_pristine() {
+            if !(if batch.staged_captures {
+                arena.is_pristine_over_baseline()
+            } else {
+                arena.is_pristine()
+            }) {
                 let committed = self.commit_native_output(arena);
                 arena.reset();
                 arena.bind(
