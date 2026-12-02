@@ -1,0 +1,60 @@
+//! The text operations machine code asks the runtime for (length, find, slice, equality,
+//! concatenation, scalars, number-to-text of an Int or a Float64) give the interpreter's results
+//! and charges: every program runs with machine code on and off and must agree on output, error,
+//! trace, and the smallest instruction and allocation limits (and the run one below each).
+
+mod sort_support;
+
+use sort_support::{build_artifact, policy, same_tiers};
+
+fn native_names(source: &str) -> Vec<String> {
+    let mut instance = guion_runtime::Runtime::new()
+        .load(build_artifact(source), policy())
+        .expect("loads");
+    let _ = instance.invoke("main", vec![]);
+    instance.native_function_names()
+}
+
+fn check(label: &str, source: &str, callee: &str) -> String {
+    let names = native_names(source);
+    assert!(
+        names.iter().any(|name| name.contains(callee)),
+        "{label}: {callee} did not run as machine code: {names:?}\n{source}"
+    );
+    match same_tiers(label, source, true) {
+        Ok(output) => output,
+        Err(error) => error,
+    }
+}
+
+#[test]
+fn ascii_and_non_ascii_slices_and_finds_agree() {
+    let source = "fn probe(n: Int, words: List[Text]) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let w = words[i % len(words)]\n        let a = text_slice(w, 0, len(w))\n        let b = text_slice(w, 1, len(w))\n        let c = text_slice(w, 0, 2)\n        set total = total + len(a) + len(b) + len(c) + text_find(w, \"l\", 0) + text_find(w, \"é\", 1)\n        if a == w and b != w:\n            set total = total + 1\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    let words = [\"hello\", \"héllo\", \"ll\", \"日本語ll\", \"\", \"x\"]\n    print(probe(30, words))\n    print(probe(0, words))\n";
+    check("slices", source, "probe");
+}
+
+#[test]
+fn an_out_of_range_slice_and_find_raise_the_same_errors() {
+    let source = "fn bad(w: Text, n: Int) -> Text:\n    var out = \"\"\n    var i = 0\n    while i < n:\n        set out = text_slice(w, 0, i)\n        set i = i + 1\n    return out\n\nfn main() -> Unit:\n    print(bad(\"abcd\", 4))\n    print(bad(\"abcd\", 9))\n";
+    check("slice-error", source, "bad");
+    let source = "fn bad(w: Text, from: Int) -> Int:\n    return text_find(w, \"b\", from)\n\nfn main() -> Unit:\n    print(bad(\"abcd\", 1))\n    print(bad(\"abcd\", 9))\n";
+    let _ = same_tiers("find-error", source, true);
+}
+
+#[test]
+fn text_chars_of_ascii_and_wide_text_agree() {
+    let source = "fn spell(n: Int, t: Text) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let cs = text_chars(t + int_to_text(i))\n        set total = total + len(cs) + len(cs[0])\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(spell(40, \"abc\"))\n    print(spell(40, \"日本\"))\n    print(text_chars(\"aé日\"))\n";
+    check("chars", source, "spell");
+}
+
+#[test]
+fn float_text_in_machine_code_matches_the_interpreter() {
+    let source = "fn show(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let x = int_to_float(i) * 0.37 - 1.5\n        let t = float_to_text(x)\n        set total = total + len(t)\n        if text_find(t, \".\", 0) >= 0:\n            set total = total + 1\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(show(120))\n    print(float_to_text(1.0e20))\n    print(float_to_text(0.00001234))\n    print(float_to_text(-0.0))\n    print(float_to_text(123456789.125))\n";
+    check("float-text", source, "show");
+}
+
+#[test]
+fn concatenation_over_the_text_limit_raises_the_same_error() {
+    let source = "fn grow(n: Int) -> Int:\n    var t = \"x\"\n    var i = 0\n    while i < n:\n        set t = t + t\n        set i = i + 1\n    return len(t)\n\nfn main() -> Unit:\n    print(grow(10))\n    print(grow(40))\n";
+    let _ = same_tiers("concat-limit", source, false);
+}

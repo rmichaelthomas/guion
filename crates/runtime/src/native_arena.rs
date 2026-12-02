@@ -2489,6 +2489,7 @@ impl NativeListArena {
         true
     }
 
+    #[inline]
     pub(crate) fn bridge_handle_argument<'a>(
         &'a self,
         arguments: &[i64],
@@ -2562,7 +2563,136 @@ impl NativeListArena {
         });
     }
 
+    /// The operations of text-heavy loops (`text_length`, `text_find`, `text_slice`, text
+    /// equality and concatenation), answered without entering the large general dispatcher.
+    /// `Some(result)` is the final answer. `None` means this path does not apply (a non-ASCII
+    /// slice, a failed check) and the general dispatcher runs the operation, which raises or
+    /// declines it exactly as before: nothing here changes the arena before it succeeds.
+    #[inline]
+    fn execute_hot_text_operation(&mut self, request: &NativeOperationRequest<'_>) -> Option<i64> {
+        let arguments = request.arguments;
+        let tags = request.argument_tags;
+        if arguments.len() != tags.len() {
+            return None;
+        }
+        // SAFETY: as in `execute_native_operation_general`.
+        let runtime: &NativeRuntimeContext =
+            unsafe { &*(self.runtime_context.as_ref()? as *const NativeRuntimeContext) };
+        match request.operation {
+            native_backend::NATIVE_BRIDGE_TEXT_LENGTH => {
+                if tags != [4] || request.result_tag != 1 {
+                    return None;
+                }
+                let Value::Text(text) = self.bridge_handle_argument(arguments, tags, 0)? else {
+                    return None;
+                };
+                i64::try_from(text.char_count()).ok()
+            }
+            native_backend::NATIVE_BRIDGE_TEXT_FIND => {
+                if tags != [4, 4, 1] || request.result_tag != 1 {
+                    return None;
+                }
+                let Value::Text(text) = self.bridge_handle_argument(arguments, tags, 0)? else {
+                    return None;
+                };
+                let Value::Text(needle) = self.bridge_handle_argument(arguments, tags, 1)? else {
+                    return None;
+                };
+                let from = usize::try_from(arguments[2]).ok()?;
+                match guion_vm_core::text_find_scalar(text, needle, from)? {
+                    Some(index) => i64::try_from(index).ok(),
+                    None => Some(-1),
+                }
+            }
+            native_backend::NATIVE_BRIDGE_TEXT_EQUAL => {
+                if tags != [4, 4] || request.result_tag != 3 {
+                    return None;
+                }
+                let function_index = usize::try_from(request.function_index).ok()?;
+                let instruction_index = usize::try_from(request.instruction_index).ok()?;
+                let op = &runtime
+                    .artifact
+                    .functions
+                    .get(function_index)?
+                    .code
+                    .get(instruction_index)?
+                    .op;
+                if !matches!(op, Op::Equal | Op::NotEqual) {
+                    return None;
+                }
+                let Value::Text(left) = self.bridge_handle_argument(arguments, tags, 0)? else {
+                    return None;
+                };
+                let Value::Text(right) = self.bridge_handle_argument(arguments, tags, 1)? else {
+                    return None;
+                };
+                Some(i64::from((left == right) == matches!(op, Op::Equal)))
+            }
+            native_backend::NATIVE_BRIDGE_TEXT_CONCAT => {
+                if tags != [4, 4] || request.result_tag != 4 {
+                    return None;
+                }
+                let Value::Text(left) = self.bridge_handle_argument(arguments, tags, 0)? else {
+                    return None;
+                };
+                let Value::Text(right) = self.bridge_handle_argument(arguments, tags, 1)? else {
+                    return None;
+                };
+                let text_bytes = left.len().saturating_add(right.len());
+                if text_bytes > runtime.limits.max_text_bytes {
+                    return None;
+                }
+                let mut text = String::with_capacity(text_bytes);
+                text.push_str(left);
+                text.push_str(right);
+                if !self.charge(size_of::<String>().saturating_add(text_bytes)) {
+                    return None;
+                }
+                self.store_value(Value::Text(text.into()))
+            }
+            native_backend::NATIVE_BRIDGE_TEXT_SLICE => {
+                if tags != [4, 1, 1] || request.result_tag != 4 {
+                    return None;
+                }
+                let Value::Text(text) = self.bridge_handle_argument(arguments, tags, 0)? else {
+                    return None;
+                };
+                let text = SharedText::clone(text);
+                let start = usize::try_from(arguments[1]).ok()?;
+                let end = usize::try_from(arguments[2]).ok()?;
+                // Only ASCII text, where a scalar index is a byte index; the general path
+                // walks the scalars of anything else.
+                if start > end || end > text.len() || text.char_count() != text.len() {
+                    return None;
+                }
+                self.values.try_reserve(1).ok()?;
+                let value = if start == 0 && end == text.len() {
+                    Value::Text(text)
+                } else {
+                    let sliced = SharedText::from(&text[start..end]);
+                    if !self.charge(size_of::<String>().saturating_add(sliced.len())) {
+                        return None;
+                    }
+                    Value::Text(sliced)
+                };
+                self.store_value(value)
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn execute_native_operation(
+        &mut self,
+        request: NativeOperationRequest<'_>,
+    ) -> Option<i64> {
+        if let Some(result) = self.execute_hot_text_operation(&request) {
+            return Some(result);
+        }
+        self.execute_native_operation_general(request)
+    }
+
+    #[inline(never)]
+    fn execute_native_operation_general(
         &mut self,
         request: NativeOperationRequest<'_>,
     ) -> Option<i64> {
@@ -2578,7 +2708,11 @@ impl NativeListArena {
         if arguments.len() != argument_tags.len() {
             return None;
         }
-        let runtime = self.runtime_context.as_ref()?.clone();
+        // SAFETY: the context is set once per entry by `attach_runtime_context` and cleared only
+        // when the arena is reset, neither of which happens while an operation runs; reading it
+        // through a pointer avoids cloning two `Arc`s (four atomic operations) per operation.
+        let runtime: &NativeRuntimeContext =
+            unsafe { &*(self.runtime_context.as_ref()? as *const NativeRuntimeContext) };
         let function_index = usize::try_from(function_index).ok()?;
         let instruction_index = usize::try_from(instruction_index).ok()?;
         let function = runtime.artifact.functions.get(function_index)?;
@@ -3205,10 +3339,7 @@ impl NativeListArena {
                 }
                 let mut characters = Vec::new();
                 characters.try_reserve_exact(character_count).ok()?;
-                characters.extend(
-                    text.chars()
-                        .map(|character| SharedText::from(character.to_string())),
-                );
+                characters.extend(text.chars().map(guion_vm_core::shared_text_scalar));
                 return self.store_native_text_list(characters);
             }
             Op::TextSlice => {
@@ -3371,10 +3502,18 @@ impl NativeListArena {
             Op::NumberToText => {
                 // An Int that fits a word; the same digits, and the same charge, as the
                 // interpreter's conversion.
-                if arguments.len() != 1 || argument_tags != [1] || result_tag != 4 {
+                if arguments.len() != 1 || !matches!(argument_tags, [1] | [2]) || result_tag != 4 {
                     return None;
                 }
-                let text = SharedText::from(arguments[0].to_string().as_str());
+                let text = if argument_tags[0] == 2 {
+                    // A Float64 shows as the shortest text that reads back as the same number,
+                    // as `print` and the interpreter's conversion write it.
+                    SharedText::from(
+                        guion_vm_core::float_to_text(f64::from_bits(arguments[0] as u64)).as_str(),
+                    )
+                } else {
+                    SharedText::from(arguments[0].to_string().as_str())
+                };
                 if !self.charge(size_of::<String>().saturating_add(text.len())) {
                     return None;
                 }
@@ -3489,7 +3628,7 @@ impl NativeListArena {
                     result_tag,
                     span: instruction.span,
                     operation_name: opcode_profile_name(&instruction.op),
-                    runtime: &runtime,
+                    runtime,
                 });
             }
             Op::FileNextLine => {
@@ -3499,7 +3638,7 @@ impl NativeListArena {
                     result_tag,
                     instruction.span,
                     opcode_profile_name(&instruction.op),
-                    &runtime,
+                    runtime,
                 );
             }
             Op::FileOpenLines => {

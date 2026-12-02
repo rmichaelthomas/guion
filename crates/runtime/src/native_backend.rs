@@ -2443,26 +2443,30 @@ impl NativeBackend {
                             .flatten()
                             .ok_or_else(|| "native constant handle is missing".to_owned())?;
                         let handle_value = builder.ins().iconst(types::I64, handle);
-                        let bytes = builder
-                            .ins()
-                            .iconst(types::I64, i64::try_from(clone_bytes).unwrap_or(i64::MAX));
-                        let charged = builder.ins().call(charge_record, &[arena_pointer, bytes]);
-                        let charged = builder.inst_results(charged)[0];
-                        let zero = builder.ins().iconst(types::I32, 0);
-                        let succeeded = builder.ins().icmp(IntCC::NotEqual, charged, zero);
-                        let success = builder.create_block();
-                        let exit_args = step_exit_args(
-                            &mut builder,
-                            steps_var,
-                            ip,
-                            block_instruction_offsets[ip] + 1,
-                        );
-                        builder
-                            .ins()
-                            .brif(succeeded, success, &[], fallback, &exit_args);
-                        builder.switch_to_block(success);
+                        // A text or byte constant clones its shared storage and charges nothing.
+                        if clone_bytes > 0 {
+                            let bytes = builder
+                                .ins()
+                                .iconst(types::I64, i64::try_from(clone_bytes).unwrap_or(i64::MAX));
+                            let charged =
+                                builder.ins().call(charge_record, &[arena_pointer, bytes]);
+                            let charged = builder.inst_results(charged)[0];
+                            let zero = builder.ins().iconst(types::I32, 0);
+                            let succeeded = builder.ins().icmp(IntCC::NotEqual, charged, zero);
+                            let success = builder.create_block();
+                            let exit_args = step_exit_args(
+                                &mut builder,
+                                steps_var,
+                                ip,
+                                block_instruction_offsets[ip] + 1,
+                            );
+                            builder
+                                .ins()
+                                .brif(succeeded, success, &[], fallback, &exit_args);
+                            builder.switch_to_block(success);
+                            builder.seal_block(success);
+                        }
                         stack.push(handle_value);
-                        builder.seal_block(success);
                     }
                     Op::Const(Value::Bool(value)) => {
                         stack.push(builder.ins().iconst(types::I64, i64::from(*value)));
@@ -7661,7 +7665,7 @@ fn infer_native_types(
                 state.stack.push(Type::Text);
             }
             Op::NumberToText => {
-                if state.stack.pop()? != Type::Int {
+                if !matches!(state.stack.pop()?, Type::Int | Type::Float64) {
                     return None;
                 }
                 state.stack.push(Type::Text);
@@ -9218,8 +9222,7 @@ fn native_cloned_value_bytes(ty: &Type) -> usize {
 fn native_value_clone_uses_helper(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Text
-            | Type::Bytes
+        Type::Bytes
             | Type::Option(_)
             | Type::Result(_, _)
             | Type::TaskError

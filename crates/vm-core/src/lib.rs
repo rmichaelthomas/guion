@@ -180,15 +180,20 @@ pub fn text_find_scalar(text: &SharedText, needle: &str, from: usize) -> Option<
             None => return None,
         }
     };
-    Some(
-        memchr::memmem::find(&text.as_bytes()[byte_start..], needle.as_bytes()).map(|offset| {
-            if ascii {
-                from + offset
-            } else {
-                from + text[byte_start..byte_start + offset].chars().count()
-            }
-        }),
-    )
+    let haystack = &text.as_bytes()[byte_start..];
+    // A one-byte needle (a separator) is the common case; skip building a substring searcher.
+    let found = match needle.as_bytes() {
+        [byte] if haystack.len() <= 32 => haystack.iter().position(|candidate| candidate == byte),
+        [byte] => memchr::memchr(*byte, haystack),
+        needle => memchr::memmem::find(haystack, needle),
+    };
+    Some(found.map(|offset| {
+        if ascii {
+            from + offset
+        } else {
+            from + text[byte_start..byte_start + offset].chars().count()
+        }
+    }))
 }
 
 /// The Unicode scalar at `index` as its own text, or `None` past the end. ASCII text is
@@ -313,7 +318,7 @@ pub fn text_list_allocation(count: usize, text_bytes: usize) -> usize {
         .saturating_add(text_bytes)
 }
 
-fn shared_text_scalar(scalar: char) -> SharedText {
+pub fn shared_text_scalar(scalar: char) -> SharedText {
     if !scalar.is_ascii() {
         return SharedText::from(scalar.to_string());
     }
@@ -7411,7 +7416,7 @@ fn float_to_bigint(value: f64) -> BigInt {
 }
 
 /// The same shortest round-trip text that `print` shows for a `Float64`.
-fn float_to_text(value: f64) -> String {
+pub fn float_to_text(value: f64) -> String {
     format!("{value}")
 }
 
