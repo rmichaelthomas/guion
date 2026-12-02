@@ -32,3 +32,20 @@ ns per call, median of 9 trials. The stage files hold the full samples.
 |---|---|---|---|
 | Before (`results_stage0.json`) | 726 | 87 | 642 |
 | 1: fast boundary for records of scalars (`results_stage1.json`) | 535 | 86 | 662 |
+| 3: records inside Option and Result (`results_stage3.json`) | 534 | 86 | 638 |
+
+`utc_datetime` neither makes nor reads an Option or Result, so stage 3 leaves its numbers where
+stage 1 put them. What stage 3 changes is a function that returns `Some(record)` or `Ok(record)`:
+before it left machine code at the constructor and finished in the interpreter; now it runs
+start to finish in machine code. A one-off loop of 1,000,000 calls to such a function from machine
+code (`find(i)` returning `Option[P]`, read with `match`) ran in 0.17 s end to end, about 160 ns
+per iteration, with no exits to the interpreter.
+
+## Where the rest of the VM-caller time goes
+
+The 535 ns from an interpreter caller is the interpreter's own work around the call (about 30
+instructions in the loop body, building the `Instant`, and seven field reads of the result with
+their clone charges) plus the entry into machine code. A scalar-only function of similar weight
+called the same way costs about 250 ns per iteration, so the record boundary is now roughly half
+of what is left. The native-caller lane never crosses the boundary and is unchanged at about
+86 ns per iteration including the loop and the seven field reads.

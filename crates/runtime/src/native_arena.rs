@@ -993,6 +993,48 @@ impl NativeListArena {
             encoded_fields.push(encoded);
         }
 
+        self.register_native_record(record_index, encoded_fields)
+    }
+
+    /// The arena's own copy of the record of scalars a descriptor points at, as a handle. A
+    /// descriptor that already is one of this arena's records of that type is its own handle.
+    /// The words are copied now: the descriptor may point into memory that is reused. Nothing is
+    /// charged here; the record was charged when it was made.
+    pub(crate) fn store_native_record_copy(
+        &mut self,
+        pointer: i64,
+        record_index: usize,
+    ) -> Option<i64> {
+        if let Some((_, stored)) = self.native_record(pointer) {
+            return (stored == record_index).then_some(pointer);
+        }
+        let address = usize::try_from(pointer)
+            .ok()
+            .filter(|address| *address != 0)?;
+        let records = &self.runtime_context.as_ref()?.artifact.records;
+        let definition = records.get(record_index)?;
+        native_inline_record(&Type::Record(definition.name.to_string()), records)?;
+        let words = native_record_words(definition, records)?;
+        // SAFETY: the generated code passes a live descriptor of this record type, and the
+        // helper runs before the frame that owns it returns.
+        let descriptor = unsafe { (address as *const NativeRecord).as_ref()? };
+        if descriptor.len != words || (words > 0 && descriptor.fields.is_null()) {
+            return None;
+        }
+        let mut encoded_fields = Vec::new();
+        encoded_fields.try_reserve_exact(words).ok()?;
+        if words > 0 {
+            encoded_fields
+                .extend_from_slice(unsafe { std::slice::from_raw_parts(descriptor.fields, words) });
+        }
+        self.register_native_record(record_index, encoded_fields)
+    }
+
+    fn register_native_record(
+        &mut self,
+        record_index: usize,
+        encoded_fields: Vec<i64>,
+    ) -> Option<i64> {
         self.native_records.try_reserve(1).ok()?;
         self.native_record_types.try_reserve(1).ok()?;
         self.native_record_fields.try_reserve(1).ok()?;
@@ -1313,6 +1355,19 @@ impl NativeListArena {
             NATIVE_TAGGED_RESULT_OK | NATIVE_TAGGED_RESULT_ERR | NATIVE_TAGGED_OPTION_SOME => true,
             NATIVE_TAGGED_OPTION_NONE if payload_tag == 0 && payload == 0 => false,
             _ => return None,
+        };
+        // A record of scalars arrives as a descriptor over words that live in generated code's
+        // frame; the tagged value keeps a copy the arena owns, as a handle.
+        let record_payload = native_backend::native_record_bridge_index(payload_tag)
+            .filter(|_| has_payload)
+            .and_then(|record_index| self.store_native_record_copy(payload, record_index));
+        let (payload_tag, payload) = match (
+            native_backend::native_record_bridge_index(payload_tag),
+            record_payload,
+        ) {
+            (Some(_), Some(handle)) if has_payload => (4, handle),
+            (Some(_), _) => return None,
+            (None, _) => (payload_tag, payload),
         };
         if has_payload {
             let valid_payload = match payload_tag {

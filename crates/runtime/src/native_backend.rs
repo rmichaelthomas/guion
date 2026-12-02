@@ -5140,10 +5140,22 @@ impl NativeBackend {
                             _ => unreachable!(),
                         };
                         let kind = builder.ins().iconst(types::I64, kind);
-                        let payload_tag = builder.ins().iconst(
-                            types::I64,
-                            payload_type.as_ref().map_or(0, native_bridge_tag),
-                        );
+                        // A record of scalars is a descriptor over words in this function's
+                        // frame, so the arena copies it and the tagged value holds the copy.
+                        let payload_tag = match payload_type.as_ref() {
+                            Some(ty @ Type::Record(name))
+                                if native_inline_record(ty, records).is_some() =>
+                            {
+                                let record_index = records
+                                    .iter()
+                                    .position(|record| record.name == *name)
+                                    .ok_or_else(|| "record definition is missing".to_owned())?;
+                                native_record_bridge_tag(record_index)
+                                    .ok_or_else(|| "native record tag overflow".to_owned())?
+                            }
+                            other => other.map_or(0, native_bridge_tag),
+                        };
+                        let payload_tag = builder.ins().iconst(types::I64, payload_tag);
                         let payload =
                             payload.unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
                         let tagged_value = builder.ins().call(

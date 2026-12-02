@@ -287,3 +287,56 @@ fn equality_on_records_with_a_list_or_text_field_stays_on_the_interpreter() {
         "11\n1\n"
     );
 }
+
+// Stage 3: records inside Option and Result ------------------------------------------------------
+
+#[test]
+fn records_in_option_and_result_made_in_machine_code_match_the_interpreter() {
+    let source = format!(
+        "{MIXED}fn make(i: Int) -> Mixed:\n    return Mixed(i, int_to_float(i) * 0.25, i % 2 == 0, Inner(i * 3, i % 3 == 0), i % 7)\n\nfn maybe(i: Int) -> Option[Mixed]:\n    if i % 4 == 0:\n        return None\n    return Some(make(i))\n\nfn checked(i: Int) -> Result[Mixed, Text]:\n    if i % 5 == 0:\n        return Err(\"no \" + int_to_text(i))\n    return Ok(make(i + 100))\n\nfn failed(i: Int) -> Result[Text, Inner]:\n    if i % 2 == 0:\n        return Ok(\"fine\")\n    return Err(Inner(i, i % 3 == 0))\n\nfn walk(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let o = maybe(i)\n        if is_some(o):\n            let m = unwrap(o)\n            set total = total + m.a + m.inner.n + m.z\n            if m.flag:\n                set total = total + 1\n            if m == make(i):\n                set total = total + 1000\n        match checked(i):\n            Ok(m):\n                set total = total + m.a * 2 + float_to_int(m.f)\n            Err(message):\n                set total = total + len(message)\n        match failed(i):\n            Ok(text):\n                set total = total + len(text)\n            Err(inner):\n                set total = total + inner.n * 3\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(walk(40))\n"
+    );
+    same("option-result-records", &source, true).unwrap();
+}
+
+#[test]
+fn a_record_option_returned_to_and_taken_from_the_interpreter_matches() {
+    let source = format!(
+        "{POINT}fn maybe(i: Int) -> Option[P]:\n    if i % 3 == 0:\n        return None\n    return Some(P(i, i * i))\n\nfn failed(i: Int) -> Result[P, Text]:\n    if i % 3 == 0:\n        return Err(\"bad\")\n    return Ok(P(i + 1, i - 1))\n\nfn read(o: Option[P], r: Result[P, Text]) -> Int:\n    var t = 0\n    match o:\n        Some(p):\n            set t = t + p.x * 10 + p.y\n        None:\n            set t = t + 1\n    match r:\n        Ok(p):\n            set t = t + p.x * 100\n        Err(m):\n            set t = t + len(m)\n    return t\n\nfn main() -> Unit:\n    let sink = [1, 2]\n    var total = 0\n    var i = 0\n    while i < 12:\n        let o = maybe(i)\n        let r = failed(i)\n        set total = total + read(o, r)\n        print(o)\n        print(r)\n        list_push(sink, i)\n        set i = i + 1\n    print(total)\n"
+    );
+    same("option-record-boundary", &source, true).unwrap();
+}
+
+#[test]
+fn a_record_in_an_option_stays_unchanged_while_the_constructor_runs_again() {
+    let source = format!(
+        "{POINT}fn make(i: Int) -> Option[P]:\n    return Some(P(i, i + 100))\n\nfn run(n: Int) -> Int:\n    var held = make(0)\n    var older = held\n    var i = 1\n    var sum = 0\n    while i < n:\n        set older = held\n        set held = make(i)\n        match older:\n            Some(p):\n                set sum = sum * 3 + p.x + p.y\n            None:\n                set sum = -1\n        i = i + 1\n    match held:\n        Some(p):\n            return sum * 1000 + p.x\n        None:\n            return -2\n\nfn main() -> Unit:\n    print(run(25))\n"
+    ).replace("        i = i + 1\n", "        set i = i + 1\n");
+    same("option-live", &source, true).unwrap();
+}
+
+#[test]
+fn a_record_with_an_int_beyond_64_bits_in_an_option_never_wraps() {
+    let source = format!(
+        "{POINT}fn big(i: Int) -> Option[P]:\n    return Some(P(i * 9223372036854775807, i))\n\nfn run(n: Int) -> Int:\n    var t = 0\n    var i = 0\n    while i < n:\n        match big(i):\n            Some(p):\n                set t = t + p.x % 1000 + p.y\n            None:\n                set t = 0\n        set i = i + 1\n    return t\n\nfn main() -> Unit:\n    print(run(5))\n    print(big(3))\n"
+    );
+    same("option-beyond64", &source, false).unwrap();
+}
+
+#[test]
+fn a_long_loop_that_makes_records_in_options_matches_the_interpreter() {
+    // Enough iterations to reach the arena's reclaim points while records in wrappers are live.
+    let source = format!(
+        "{POINT}fn make(i: Int) -> Option[P]:\n    return Some(P(i % 1000, i % 7))\n\nfn pair(i: Int) -> Result[P, P]:\n    if i % 2 == 0:\n        return Ok(P(i % 11, 1))\n    return Err(P(2, i % 13))\n\nfn run(n: Int) -> Int:\n    var held = make(0)\n    var older = held\n    var keep = P(0, 0)\n    var sum = 0\n    var i = 1\n    while i < n:\n        set older = held\n        set held = make(i)\n        match older:\n            Some(p):\n                set sum = (sum * 3 + p.x + p.y) % 1000003\n                set keep = p\n            None:\n                set sum = -1\n        match pair(i):\n            Ok(p):\n                set sum = (sum + p.x * 5) % 1000003\n            Err(p):\n                set sum = (sum + p.y * 7 + keep.x) % 1000003\n        set i = i + 1\n    return sum * 1000 + keep.y\n\nfn main() -> Unit:\n    print(run(300000))\n"
+    );
+    let (machine, calls) = run(true, &source, policy());
+    let (vm, _) = run(false, &source, policy());
+    assert_eq!(machine, vm);
+    assert!(vm.is_ok(), "{vm:?}");
+    assert!(calls > 0);
+    // The allocation limit stops both tiers at the same place with the same error.
+    for limit in [20_000, 400_000, 3_000_000] {
+        let machine = run(true, &source, with_allocation(limit)).0;
+        let vm = run(false, &source, with_allocation(limit)).0;
+        assert_eq!(machine, vm, "allocation limit {limit}");
+    }
+}
