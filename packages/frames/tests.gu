@@ -734,6 +734,32 @@ fn test_write_jsonl_matches_pandas_and_reads_back() -> Unit:
     assert(column_kind(gcol(again, "n")) == "i64")
     assert(column_kind(gcol(again, "f")) == "f64")
 
+fn test_read_jsonl_takes_column_order_from_the_text_as_pandas_does() -> Unit:
+    # pandas 3.1.1 read_json(lines=True) on these lines gives the columns b a c d e: the first
+    # line's keys in the order it writes them, then each later line's new keys in its order.
+    let text = "{\"b\":1,\"a\":2}\n{\"c\":3,\"a\":4,\"d\":5}\n\n{\"e\":6,\"b\":7}\n"
+    assert(is_ok(write_text("fixtures/order.jsonl", text)))
+    let frame = unwrap(frame_read_jsonl("fixtures/order.jsonl"))
+    assert(frame_names(frame) == ["b", "a", "c", "d", "e"])
+    assert(cells(gcol(frame, "b")) == ["1", "NA", "7"])
+    assert(cells(gcol(frame, "a")) == ["2", "4", "NA"])
+    assert(cells(gcol(frame, "c")) == ["NA", "3", "NA"])
+    assert(cells(gcol(frame, "d")) == ["NA", "5", "NA"])
+    assert(cells(gcol(frame, "e")) == ["NA", "NA", "6"])
+    # Lines that repeat the first line's keys in another order add no column and keep its order.
+    assert(is_ok(write_text("fixtures/order.jsonl", "{\"z\":1,\"a\":2}\n{\"a\":3,\"z\":4}\n{\"y\":5,\"z\":6,\"a\":7}\n")))
+    assert(frame_names(unwrap(frame_read_jsonl("fixtures/order.jsonl"))) == ["z", "a", "y"])
+    # A key written with an escape, and text in a value that looks like keys, change nothing.
+    assert(is_ok(write_text("fixtures/order.jsonl", "{\"q\\u0041\":\"{\\\"x\\\":1,\",\"b\":{\"m\":1,\"a\":2}}\n")))
+    assert(frame_names(unwrap(frame_read_jsonl("fixtures/order.jsonl"))) == ["qA", "b"])
+
+fn test_write_jsonl_then_read_keeps_the_column_order() -> Unit:
+    let frame = unwrap(frame_new([column_i64("zebra", [1, 2]), column_text("apple", ["x", "y"]), column_f64("mango", [0.5, 1.5]), column_i64("Banana", [7, 8])]))
+    assert(unwrap(frame_write_jsonl(frame, "fixtures/order-out.jsonl")) == 2)
+    let back = unwrap(frame_read_jsonl("fixtures/order-out.jsonl"))
+    assert(frame_names(back) == ["zebra", "apple", "mango", "Banana"])
+    assert(frame_show(back, 10) == frame_show(frame, 10))
+
 fn test_write_jsonl_escapes_text_and_handles_empty_frames() -> Unit:
     let odd = unwrap(frame_new([column_text("k\"ey", ["a\"b", "line\nbreak", "tab\t/slash", "é東"]), column_text("empty", ["", "", "", ""])]))
     assert(unwrap(frame_write_jsonl(odd, "fixtures/odd.jsonl")) == 4)

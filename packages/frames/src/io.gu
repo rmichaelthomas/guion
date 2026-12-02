@@ -1,6 +1,7 @@
 # Reading CSV and JSONL files into frames, and writing frames as CSV.
 
 import "std:csv"
+import "std:json"
 import "std:jsonl"
 import "column.gu"
 import "frame.gu"
@@ -157,49 +158,6 @@ pub fn frame_write_csv(frame: Frame, path: Text) -> Result[Int, StdError]:
         return Err(file_failure(error(written), path))
     return Ok(frame_rows(frame))
 
-# The top-level keys of a JSON object, in the order its JSON text lists them.
-fn object_keys(value: Json) -> List[Text]:
-    let text = json_stringify(value)
-    let chars = text_chars(text)
-    var keys: List[Text] = []
-    var depth = 0
-    var index = 0
-    var expect_key = false
-    while index < len(chars):
-        let char = chars[index]
-        if char == "\"":
-            var end = index + 1
-            var escaped = false
-            var done = false
-            while not done:
-                if escaped:
-                    set escaped = false
-                else:
-                    if chars[end] == "\\":
-                        set escaped = true
-                    else:
-                        if chars[end] == "\"":
-                            set done = true
-                if not done:
-                    set end = end + 1
-            if depth == 1 and expect_key:
-                set keys = list_push(keys, json_as_text(unwrap(json_parse(text_slice(text, index, end + 1)))))
-                set expect_key = false
-            set index = end + 1
-        else:
-            if char == "{" or char == "[":
-                set depth = depth + 1
-                if depth == 1:
-                    set expect_key = true
-            else:
-                if char == "}" or char == "]":
-                    set depth = depth - 1
-                else:
-                    if char == "," and depth == 1:
-                        set expect_key = true
-            set index = index + 1
-    return keys
-
 fn json_kind(value: Json) -> Text:
     let as_int = json_try_int(value)
     if is_ok(as_int) and fits_i64(unwrap(as_int)):
@@ -226,13 +184,18 @@ fn widen(current: Text, next: Text) -> Text:
 fn jsonl_failure(line: JsonlLine, path: Text) -> StdError:
     return frame_error("E_FRAME_PARSE", path + " line " + int_to_text(line.number) + ": " + json_error_message(unwrap(line.error)))
 
-# Every non-blank line of a JSONL file as parsed JSON, with its line number.
-fn jsonl_objects(path: Text) -> Result[List[Json], StdError]:
+# One non-blank line of a JSONL file: the object it holds and the line's own text.
+record JsonlRow:
+    value: Json
+    raw: Text
+
+# Every non-blank line of a JSONL file as parsed JSON, with its text.
+fn jsonl_objects(path: Text) -> Result[List[JsonlRow], StdError]:
     let opened = jsonl_open(path)
     if not is_ok(opened):
         return Err(file_failure(error(opened), path))
     let reader = unwrap(opened)
-    var objects: List[Json] = []
+    var objects: List[JsonlRow] = []
     var done = false
     while not done:
         let next = jsonl_next(reader)
@@ -246,7 +209,7 @@ fn jsonl_objects(path: Text) -> Result[List[Json], StdError]:
                     return Err(jsonl_failure(line, path))
                 if text_slice(json_stringify(unwrap(line.value)), 0, 1) != "{":
                     return Err(frame_error("E_FRAME_PARSE", path + " line " + int_to_text(line.number) + ": expected a JSON object"))
-                set objects = list_push(objects, unwrap(line.value))
+                set objects = list_push(objects, JsonlRow(unwrap(line.value), line.raw))
         else:
             set done = true
     let closed = jsonl_close(reader)
@@ -269,23 +232,31 @@ fn has_exactly(object: Json, keys: List[Text]) -> Bool:
     return true
 
 # Reads a JSONL file: one JSON object per line. The columns are the keys of all the objects,
-# in the order they are first seen (one object's keys in the order its JSON text lists them,
-# which is sorted). A key an object lacks, or `null`, is a missing value; kinds follow the JSON
-# value types, and integers mixed with other numbers widen to f64.
+# in the order they are first seen, as pandas does: the keys of the first line in the order its
+# text writes them, then the keys a later line adds, in the order that line writes them. A key an
+# object lacks, or `null`, is a missing value; kinds follow the JSON value types, and integers
+# mixed with other numbers widen to f64.
 pub fn frame_read_jsonl(path: Text) -> Result[Frame, StdError]:
-    let objects = jsonl_objects(path)?
-    if len(objects) == 0:
+    let rows = jsonl_objects(path)?
+    if len(rows) == 0:
         return Ok(frame_empty())
+    var objects: List[Json] = []
     var keys: List[Text] = []
     var known: Map[Text, Int] = {}
-    for object in objects:
+    for row in rows:
+        set objects = list_push(objects, row.value)
         # An object with exactly the keys seen so far adds none, and checking that takes a
-        # lookup per key; only an object that differs has its keys listed.
-        if not has_exactly(object, keys):
-            for key in object_keys(object):
-                if not map_has(known, key):
-                    set known = map_set(known, key, 1)
-                    set keys = list_push(keys, key)
+        # lookup per key; only an object that differs has its keys listed, in the order the
+        # text of its line writes them.
+        if not has_exactly(row.value, keys):
+            match json_keys_in_order(row.raw):
+                Ok(ordered):
+                    for key in ordered:
+                        if not map_has(known, key):
+                            set known = map_set(known, key, 1)
+                            set keys = list_push(keys, key)
+                Err(problem):
+                    return Err(frame_error("E_FRAME_PARSE", path + ": " + json_error_message(problem)))
     var columns: List[Column] = []
     for key in keys:
         var kind = ""
@@ -366,8 +337,8 @@ fn json_cells(column: Column) -> List[Text]:
 # `to_json(orient="records", lines=True)`); a missing value is `null`. Returns the number of
 # rows written. Text keeps its characters (pandas escapes `/` and writes non-ASCII as `\uXXXX`),
 # and a float is written in full where pandas rounds to 10 decimals. A frame with no rows writes an
-# empty file. Reading the file back with `frame_read_jsonl` gives the same values; its columns
-# come back in key order, a column whose every value is missing comes back as `i64`, and a
+# empty file. Reading the file back with `frame_read_jsonl` gives the same values and the same
+# column order; a column whose every value is missing comes back as `i64`, and a
 # `bool` or `text` column whose values were all missing is lost.
 pub fn frame_write_jsonl(frame: Frame, path: Text) -> Result[Int, StdError]:
     var keys: List[Text] = []

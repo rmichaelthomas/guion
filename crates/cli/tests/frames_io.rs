@@ -187,7 +187,7 @@ fn jsonl_columns_are_the_keys_of_every_object() {
     );
     let out = stdout(&app);
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines[0], "a:f64:0 b:text:1 c:f64:1 d:bool:2 ");
+    assert_eq!(lines[0], "b:text:1 a:f64:0 c:f64:1 d:bool:2 ");
     assert_eq!(lines[1], "1.0");
     assert_eq!(lines[2], "y");
     assert!(
@@ -392,7 +392,7 @@ fn jsonl_keys_that_first_appear_later_become_columns() {
     );
     assert_eq!(
         stdout(&app),
-        "a|b|c|z|y\na:i64:1 b:i64:1 c:bool:2 z:text:2 y:f64:2 \nNA|s\n"
+        "b|a|z|c|y\nb:i64:1 a:i64:1 z:text:2 c:bool:2 y:f64:2 \nNA|s\n"
     );
 }
 
