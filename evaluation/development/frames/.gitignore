@@ -6,3 +6,7 @@ run.log
 programs_compute/data
 programs_compute/guion.lock
 programs_compute/.guion/
+programs_breadth/data/
+programs_breadth/guion.lock
+programs_breadth/.guion/
+programs_breadth/out_*.jsonl
