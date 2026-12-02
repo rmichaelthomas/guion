@@ -408,3 +408,66 @@ fn test_describe_matches_pandas() -> Unit:
     let lone = unwrap(frame_describe(unwrap(frame_new([column_f64("x", [4.0])]))))
     assert(column_get_f64(unwrap(frame_column(lone, "x")), 2) == nf())
     assert(error_code(frame_describe(unwrap(frame_select(breadth(), ["t", "g"])))) == "E_FRAME_KIND")
+
+fn grouped(specs: List[Text]) -> Frame:
+    return unwrap(frame_group(breadth(), ["g"], specs))
+
+fn gcol(frame: Frame, name: Text) -> Column:
+    return unwrap(frame_column(frame, name))
+
+fn test_group_std_var_median() -> Unit:
+    let result = grouped(["a:std", "a:var", "a:median", "b:std", "b:var", "b:median"])
+    assert(cells(gcol(result, "g")) == ["u", "v", "w", "z"])
+    assert(cells(column_filter(gcol(result, "a_std"), array_bool([false, true, true, true]))) == ["NA", "NA", "NA"])
+    assert(near(column_get_f64(gcol(result, "a_var"), 0), 6.333333333333334))
+    assert(column_get_f64(gcol(result, "a_var"), 1) == nf())
+    assert(near(column_get_f64(gcol(result, "a_std"), 0), 2.5166114784235836))
+    assert(cells(gcol(result, "a_median")) == ["5.0", "-2.0", "5.0", "NA"])
+    assert(near_cells(column_filter(gcol(result, "b_std"), array_bool([true, true, false, false])), [1.4142135623730951, 1.4142135623730951]))
+    assert(column_get_f64(gcol(result, "b_std"), 2) == nf())
+    assert(near(column_get_f64(gcol(result, "b_var"), 1), 2.0))
+    assert(cells(gcol(result, "b_median")) == ["0.5", "3.0", "2.0", "NA"])
+
+fn test_group_first_last_nunique_size() -> Unit:
+    let result = grouped(["a:first", "a:last", "b:first", "b:last", "t:first", "t:last", "p:first", "p:last", "a:nunique", "b:nunique", "t:nunique", "a:count", "a:size", "g:size"])
+    assert(cells(gcol(result, "a_first")) == ["3", "-2", "5", "NA"])
+    assert(column_kind(gcol(result, "a_first")) == "i64")
+    assert(cells(gcol(result, "a_last")) == ["8", "-2", "5", "NA"])
+    assert(cells(gcol(result, "b_first")) == ["1.5", "2.0", "2.0", "NA"])
+    assert(cells(gcol(result, "b_last")) == ["-0.5", "4.0", "2.0", "NA"])
+    assert(cells(gcol(result, "t_first")) == ["x", "y", "y", "NA"])
+    assert(cells(gcol(result, "t_last")) == ["z", "x", "y", "NA"])
+    assert(cells(gcol(result, "p_first")) == ["true", "false", "NA", "NA"])
+    assert(cells(gcol(result, "p_last")) == ["false", "true", "NA", "NA"])
+    assert(cells(gcol(result, "a_nunique")) == ["3", "1", "1", "0"])
+    assert(cells(gcol(result, "b_nunique")) == ["2", "2", "1", "0"])
+    assert(cells(gcol(result, "t_nunique")) == ["2", "2", "1", "0"])
+    assert(cells(gcol(result, "a_count")) == ["3", "1", "1", "0"])
+    assert(cells(gcol(result, "a_size")) == ["3", "2", "1", "1"])
+    assert(cells(gcol(result, "g_size")) == ["3", "2", "1", "1"])
+
+fn test_group_aggregations_of_a_column_with_no_values() -> Unit:
+    let none = column_f64_opt("v", [nf(), nf(), nf()])
+    let keys = column_text("k", ["a", "b", "a"])
+    let frame = unwrap(frame_new([keys, none]))
+    let result = unwrap(frame_group(frame, ["k"], ["v:std", "v:median", "v:first", "v:last", "v:nunique", "v:size", "v:sum"]))
+    assert(cells(gcol(result, "v_std")) == ["NA", "NA"])
+    assert(cells(gcol(result, "v_median")) == ["NA", "NA"])
+    assert(cells(gcol(result, "v_first")) == ["NA", "NA"])
+    assert(cells(gcol(result, "v_last")) == ["NA", "NA"])
+    assert(cells(gcol(result, "v_nunique")) == ["0", "0"])
+    assert(cells(gcol(result, "v_size")) == ["2", "1"])
+    assert(cells(gcol(result, "v_sum")) == ["0.0", "0.0"])
+
+fn test_group_functions_and_their_errors() -> Unit:
+    let old = grouped(["a:sum", "a:mean", "b:min", "b:max", "a:count"])
+    assert(cells(gcol(old, "a_sum")) == ["16", "-2", "5", "0"])
+    assert(cells(gcol(old, "b_max")) == ["1.5", "4.0", "2.0", "NA"])
+    match frame_group(breadth(), ["g"], ["a:mode"]):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.message == "aggregation `a:mode` is not one of sum, mean, min, max, count, std, var, median, first, last, nunique, size")
+    assert(error_code(frame_group(breadth(), ["g"], ["t:median"])) == "E_FRAME_KIND")
+    assert(error_code(frame_group(breadth(), ["g"], ["t:std"])) == "E_FRAME_KIND")
+    assert(error_code(frame_group(breadth(), ["g"], ["nope:size"])) == "E_FRAME_COLUMN")
