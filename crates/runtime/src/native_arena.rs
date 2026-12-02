@@ -216,6 +216,10 @@ pub(crate) struct NativeListArena {
     spare_float_lists: Vec<Box<NativeFloatList>>,
     #[allow(clippy::vec_box)]
     spare_int_lists: Vec<Box<NativeIntList>>,
+    /// The words a closure's captured lists and text are passed as when machine code calls it
+    /// through a function value, by the closure's captured values (held so the address names
+    /// them for as long as the entry stays). The entries are the arena's own, and go with them.
+    capture_cache: Vec<(Shared<Vec<Value>>, Vec<i64>)>,
 }
 
 const NATIVE_INLINE_TAGGED_VALUES: usize = 8;
@@ -361,6 +365,7 @@ impl NativeListArena {
             baseline_valid: false,
             spare_float_lists: Vec::new(),
             spare_int_lists: Vec::new(),
+            capture_cache: Vec::new(),
         }
     }
 
@@ -418,7 +423,9 @@ impl NativeListArena {
             baseline_valid,
             spare_float_lists: _,
             spare_int_lists: _,
+            capture_cache,
         } = self;
+        capture_cache.clear();
         float_lists.clear();
         boxed_float_lists.clear();
         array_views.clear();
@@ -664,6 +671,7 @@ impl NativeListArena {
     }
 
     pub(crate) fn discard_arena_handles(&mut self) {
+        self.capture_cache.clear();
         self.float_lists.clear();
         self.boxed_float_lists.clear();
         self.array_views.clear();
@@ -1898,6 +1906,45 @@ impl NativeListArena {
             }
             _ => None,
         }
+    }
+
+    /// The words a closure's captured values are passed as to its machine code, from `types`
+    /// (the target's leading parameters). A scalar is its word; a list, text or function value
+    /// is held in the arena the first time (not owned, so the callee copies before it appends)
+    /// and found again by the closure's captured values until the arena is reset or its handles
+    /// retired. `None` for a value with no encoding; nothing is passed then and the call goes
+    /// through the interpreter.
+    pub(crate) fn captured_words(
+        &mut self,
+        captured: &Shared<Vec<Value>>,
+        types: &[Type],
+    ) -> Option<Vec<i64>> {
+        if captured.len() != types.len() {
+            return None;
+        }
+        if let Some((_, words)) = self
+            .capture_cache
+            .iter()
+            .find(|(held, _)| Shared::ptr_eq(held, captured))
+        {
+            return Some(words.clone());
+        }
+        let mut words = Vec::with_capacity(captured.len());
+        for (value, ty) in captured.iter().zip(types) {
+            let word = match (value, ty) {
+                (Value::Int(value), Type::Int) => value.to_i64()?,
+                (Value::Float64(value), Type::Float64) => value.get().to_bits() as i64,
+                (Value::Bool(value), Type::Bool) => i64::from(*value),
+                (Value::Text(_), Type::Text) => self.store_value(value.clone())?,
+                _ => self.stage_capture(value, ty)?,
+            };
+            words.push(word);
+        }
+        if self.capture_cache.len() >= 16 {
+            return Some(words);
+        }
+        self.capture_cache.push((captured.clone(), words.clone()));
+        Some(words)
     }
 
     /// Records that the entries the arena holds now are the ones a batch of calls keeps for all
