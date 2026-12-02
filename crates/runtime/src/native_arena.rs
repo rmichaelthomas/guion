@@ -1083,7 +1083,7 @@ impl NativeListArena {
             let encoded = encoded_fields.get(offset)?;
             offset += 1;
             let value = match &field.ty {
-                Type::Int => Value::Int(BigInt::parse(&encoded.to_string()).ok()?),
+                Type::Int => Value::Int(BigInt::from_i64(*encoded)),
                 Type::Float64 => Value::Float64(Float64::new(f64::from_bits(*encoded as u64))?),
                 Type::Bool => Value::Bool(*encoded != 0),
                 Type::List(item) if **item == Type::Float64 => {
@@ -1131,7 +1131,7 @@ impl NativeListArena {
                             .iter()
                             .map(|value| {
                                 if **item == Type::Int {
-                                    BigInt::parse(&value.to_string()).ok().map(Value::Int)
+                                    Some(Value::Int(BigInt::from_i64(*value)))
                                 } else {
                                     Some(Value::Bool(*value != 0))
                                 }
@@ -1938,7 +1938,7 @@ impl NativeListArena {
             return Some(Value::OptionNone);
         }
         let payload = match payload_tag {
-            1 => Value::Int(BigInt::parse(&payload.to_string()).ok()?),
+            1 => Value::Int(BigInt::from_i64(payload)),
             2 => Value::Float64(Float64::new(f64::from_bits(payload as u64))?),
             3 => Value::Bool(payload != 0),
             4 => self.materialize_native_value(payload)?,
@@ -2019,7 +2019,7 @@ impl NativeListArena {
     pub(crate) fn decode_continuation_value(&self, raw: i64, tag: i64) -> Option<Value> {
         match tag {
             0 => Some(Value::Unit),
-            1 => Some(Value::Int(BigInt::parse(&raw.to_string()).ok()?)),
+            1 => Some(Value::Int(BigInt::from_i64(raw))),
             2 => Some(Value::Float64(Float64::new(f64::from_bits(raw as u64))?)),
             3 => Some(Value::Bool(raw != 0)),
             4 => self.materialize_native_value(raw),
@@ -3575,7 +3575,7 @@ impl NativeListArena {
 
     pub(crate) fn decode_bridge_value(&self, value: i64, tag: i64) -> Option<Value> {
         match tag {
-            1 => Some(Value::Int(BigInt::parse(&value.to_string()).ok()?)),
+            1 => Some(Value::Int(BigInt::from_i64(value))),
             2 => Some(Value::Float64(Float64::new(f64::from_bits(value as u64))?)),
             3 => Some(Value::Bool(value != 0)),
             4 => self.materialize_native_value(value),

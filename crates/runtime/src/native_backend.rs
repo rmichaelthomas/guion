@@ -813,7 +813,6 @@ pub(crate) struct NativeCode {
 pub(crate) struct NativeOutcome {
     pub status: i32,
     pub value: i64,
-    pub result_values: Vec<i64>,
     pub steps: u64,
     pub fault_ip: usize,
     pub fault_function: usize,
@@ -1727,17 +1726,23 @@ impl NativeCode {
         })
     }
 
+    /// The words a record-returning call left in the scratch output, as its result.
+    pub(crate) fn result_words<'a>(
+        &self,
+        index: usize,
+        scratch: &'a NativeScratch,
+    ) -> Option<&'a [i64]> {
+        scratch.output.get(..*self.result_words.get(index)?)
+    }
+
     /// The full outcome of a call `invoke_raw` made: the trace and, when asked, the result words.
     pub(crate) fn outcome(
         &self,
-        index: usize,
         raw: RawOutcome,
         depth: usize,
         arena: &mut NativeListArena,
         scratch: &mut NativeScratch,
-        want_result_values: bool,
     ) -> Option<NativeOutcome> {
-        let result_words = *self.result_words.get(index)?;
         let trace_depth = usize::try_from(*scratch.trace.last()?).ok()?;
         let trace = scratch
             .trace
@@ -1757,11 +1762,6 @@ impl NativeCode {
         Some(NativeOutcome {
             status: raw.status,
             value: raw.value,
-            result_values: if want_result_values {
-                scratch.output[..result_words].to_vec()
-            } else {
-                Vec::new()
-            },
             steps: raw.steps,
             fault_ip: raw.fault_ip,
             fault_function: raw.fault_function,
@@ -2266,7 +2266,7 @@ impl NativeBackend {
                 let instruction_stack = stack.clone();
                 match &instruction.op {
                     Op::Const(Value::Int(value)) => {
-                        let Ok(value) = value.to_string().parse::<i64>() else {
+                        let Some(value) = value.to_i64() else {
                             let fault_ip = builder.ins().iconst(types::I64, ip as i64);
                             let unused_fuel = fuel_count_after(
                                 &mut builder,
@@ -6901,7 +6901,7 @@ fn infer_native_types(
         let op = &function.code[ip].op;
         match op {
             Op::Const(Value::Int(value)) => {
-                value.to_string().parse::<i64>().ok()?;
+                value.to_i64()?;
                 state.stack.push(Type::Int);
             }
             Op::Const(Value::Text(_)) => state.stack.push(Type::Text),

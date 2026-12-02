@@ -142,6 +142,7 @@ impl TaskParts {
             native_deoptimizations: self.native_deoptimizations,
             native_deoptimization_sites: self.native_deoptimization_sites,
             native_entry_copy_dominated: Vec::new(),
+            entry_plans: Vec::new(),
             native_declined: Vec::new(),
             native_compilations: self.native_compilations,
             readers: stdlib_data::FileReaderRegistry::new(usize::MAX, policy.max_file_bytes),

@@ -31,3 +31,4 @@ ns per call, median of 9 trials. The stage files hold the full samples.
 | Stage | VM caller | Native caller | CPython datetime |
 |---|---|---|---|
 | Before (`results_stage0.json`) | 726 | 87 | 642 |
+| 1: fast boundary for records of scalars (`results_stage1.json`) | 535 | 86 | 662 |

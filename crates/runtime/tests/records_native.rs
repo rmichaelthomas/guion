@@ -203,3 +203,58 @@ fn a_record_with_a_list_field_in_a_list_or_wrapper_matches_the_interpreter() {
     let source = "record Row:\n    id: Int\n    cells: List[Int]\n\nfn row(i: Int) -> Row:\n    return Row(i, [i, i + 1, i + 2])\n\nfn wrapped(i: Int) -> Option[Row]:\n    return Some(row(i))\n\nfn run(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        match wrapped(i):\n            Some(r):\n                set total = total + r.id + r.cells[2]\n            None:\n                set total = 0\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(run(20))\n";
     same("row-in-option", source, false).unwrap();
 }
+
+// Stage 1: the boundary ------------------------------------------------------------------------
+
+const MIXED: &str = "record Inner:\n    n: Int\n    ok: Bool\n\nrecord Mixed:\n    a: Int\n    f: Float64\n    flag: Bool\n    inner: Inner\n    z: Int\n\n";
+
+#[test]
+fn records_cross_from_the_interpreter_into_machine_code_and_back() {
+    let source = format!(
+        "{MIXED}fn bump(m: Mixed, k: Int) -> Mixed:\n    return Mixed(m.a + k, m.f * 0.5 + 1.25, not m.flag, Inner(m.inner.n - k, m.inner.ok and m.flag), m.z * 2 % 1000)\n\nfn weigh(m: Mixed) -> Int:\n    var w = m.a + m.z + m.inner.n\n    if m.flag:\n        set w = w + 1\n    if m.inner.ok:\n        set w = w + 2\n    return w + float_to_int(m.f)\n\nfn main() -> Unit:\n    let sink = [1, 2]\n    var m = Mixed(1, 2.5, true, Inner(4611686018427387904, true), 3)\n    var total = 0\n    var i = 0\n    while i < 40:\n        set m = bump(m, i - 20)\n        set total = total + weigh(m) % 1000\n        list_push(sink, i)\n        set i = i + 1\n    print(total)\n    print(m)\n    print(weigh(Mixed(-9223372036854775807, -0.0, false, Inner(-1, false), 0)))\n"
+    );
+    let output = same("boundary", &source, true).unwrap();
+    assert!(output.contains("Mixed"), "{output}");
+}
+
+#[test]
+fn an_int_field_beyond_64_bits_never_wraps_at_the_boundary() {
+    // As an argument and as a result: the value is a 70-bit integer, so machine code must not
+    // see it as a word, and a function that makes one must leave the interpreter to do it.
+    let source = format!(
+        "{POINT}fn widen(p: P) -> P:\n    return P(p.x * 1000000007, p.y + p.x)\n\nfn grow(p: P) -> P:\n    return P(p.x + 9223372036854775807, p.y)\n\nfn main() -> Unit:\n    let sink = [1, 2]\n    var p = P(3, 4)\n    var i = 0\n    while i < 6:\n        set p = widen(p)\n        set p = grow(p)\n        list_push(sink, i)\n        set i = i + 1\n    print(p)\n    print(widen(P(18446744073709551616, 5)))\n"
+    );
+    let output = same("beyond64", &source, false).unwrap();
+    assert!(output.contains("P("), "{output}");
+}
+
+#[test]
+fn a_fault_in_a_function_taking_a_record_matches_the_interpreter() {
+    let source = format!(
+        "{POINT}fn share(p: P, d: Int) -> P:\n    return P(p.x // d, p.y % d)\n\nfn main() -> Unit:\n    let sink = [1, 2]\n    var i = 3\n    while i >= 0:\n        list_push(sink, i)\n        print(share(P(10, 7), i))\n        set i = i - 1\n"
+    );
+    let error = same("fault", &source, false).unwrap_err();
+    assert!(error.contains("R_DIV_ZERO"), "{error}");
+}
+
+#[test]
+fn utc_datetime_matches_the_interpreter_from_both_kinds_of_caller() {
+    let instants = "[-62135596800000000, -1, 0, 1, 951782400000000, 1700000000123456, 253402300799999999, 253402300800000000, 99999999999999999]";
+    let from_vm = format!(
+        "import \"std:time\"\n\nfn main() -> Unit:\n    let sink = [1, 2]\n    let instants = {instants}\n    var i = 0\n    while i < len(instants):\n        let d = utc_datetime(Instant(instants[i]))\n        print(d)\n        list_push(sink, i)\n        set i = i + 1\n"
+    );
+    let output = same("utc-vm-caller", &from_vm, false).unwrap();
+    assert!(output.contains("LocalDateTime"), "{output}");
+    let from_native = format!(
+        "import \"std:time\"\n\nfn total(instants: List[Int]) -> Int:\n    var t = 0\n    var i = 0\n    while i < len(instants):\n        let d = utc_datetime(Instant(instants[i]))\n        set t = (t * 31 + d.year + d.month * 7 + d.day * 11 + d.hour * 13 + d.minute * 17 + d.second * 19 + d.microsecond) % 1000003\n        set i = i + 1\n    return t\n\nfn main() -> Unit:\n    print(total({instants}))\n"
+    );
+    same("utc-native-caller", &from_native, true).unwrap();
+}
+
+#[test]
+fn several_record_arguments_each_keep_their_own_words() {
+    let source = format!(
+        "{POINT}fn mix(a: P, k: Int, b: P, c: P) -> Int:\n    return a.x + a.y * 10 + b.x * 100 + b.y * 1000 + k * 10000 + c.x * 100000 + c.y * 1000000\n\nfn pair(a: P, b: P) -> P:\n    return P(a.x - b.x, a.y * b.y)\n\nfn main() -> Unit:\n    let sink = [1, 2]\n    var total = 0\n    var i = 0\n    while i < 12:\n        set total = total + mix(P(i, 1), i % 3, P(2, i + 3), P(i * 2, 5))\n        let q = pair(P(i, i + 1), P(3, i + 2))\n        set total = total + q.x * 7 + q.y\n        list_push(sink, i)\n        set i = i + 1\n    print(total)\n"
+    );
+    same("several-records", &source, true).unwrap();
+}

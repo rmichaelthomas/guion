@@ -807,6 +807,7 @@ impl Runtime {
             native_deoptimization_sites: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
             native_compilations: Arc::new(AtomicUsize::new(0)),
             native_entry_copy_dominated: Vec::new(),
+            entry_plans: Vec::new(),
             native_declined: Vec::new(),
             readers: stdlib_data::FileReaderRegistry::new(usize::MAX, policy.max_file_bytes),
             sockets: net_ops::SocketTable::default(),
@@ -1189,6 +1190,10 @@ struct NativeEntry {
     arena: NativeListArena,
     scratch: NativeScratch,
     words: Vec<i64>,
+    /// The words of the record arguments of one call, and the descriptors that point at them.
+    /// Both are sized before they are filled, so the pointers stay valid for the call.
+    record_words: Vec<i64>,
+    descriptors: Vec<NativeRecord>,
 }
 
 const NATIVE_ENTRY_POOL_LIMIT: usize = 16;
@@ -1215,6 +1220,8 @@ fn take_native_entry(
                 arena: NativeListArena::new(budget, 0, 0, 0, None),
                 scratch: NativeScratch::default(),
                 words: Vec::new(),
+                record_words: Vec::new(),
+                descriptors: Vec::new(),
             })
         });
     entry.arena.bind(
@@ -1229,11 +1236,18 @@ fn take_native_entry(
 
 /// Clears everything the call stored and keeps the entry for the next call on this thread.
 fn release_native_entry(mut entry: Box<NativeEntry>) {
-    if entry.arena.is_oversized() || entry.scratch.is_oversized() || entry.words.capacity() > 1024 {
+    if entry.arena.is_oversized()
+        || entry.scratch.is_oversized()
+        || entry.words.capacity() > 1024
+        || entry.record_words.capacity() > 1024
+        || entry.descriptors.capacity() > 1024
+    {
         return;
     }
     entry.arena.reset();
     entry.words.clear();
+    entry.record_words.clear();
+    entry.descriptors.clear();
     let _ = NATIVE_ENTRIES.try_with(|pool| {
         let mut pool = pool.borrow_mut();
         if pool.len() < NATIVE_ENTRY_POOL_LIMIT {
@@ -1253,6 +1267,135 @@ fn fill_scalar_arguments(args: &[Value], parameters: &[Type], words: &mut Vec<i6
         }
     }
     args.len() == parameters.len()
+}
+
+/// How the parameters and the result of a function cross between the interpreter and machine
+/// code, worked out once from its types.
+#[derive(Debug)]
+struct EntryPlan {
+    /// True when every parameter is an Int, Float64, Bool or a record of scalars (nested
+    /// records included), so the arguments are written as raw words.
+    raw_arguments: bool,
+    /// Per parameter: the record's index in the artifact and its word count, or None for a scalar.
+    parameters: Vec<Option<(usize, usize)>>,
+    /// Whether any parameter is a record.
+    has_record_parameter: bool,
+    /// The result's record index when it is a record of scalars, decoded straight from words.
+    scalar_record_result: Option<usize>,
+}
+
+fn entry_plan(
+    function: &guion_model::Function,
+    records: &[guion_model::RecordDefinition],
+) -> EntryPlan {
+    let mut raw_arguments = true;
+    let mut has_record_parameter = false;
+    let parameters = function
+        .parameters
+        .iter()
+        .map(|ty| match ty {
+            Type::Int | Type::Float64 | Type::Bool => None,
+            Type::Record(name) => {
+                has_record_parameter = true;
+                let found = records
+                    .iter()
+                    .position(|record| record.name == *name)
+                    .filter(|_| native_inline_record(ty, records).is_some())
+                    .and_then(|index| {
+                        Some((index, native_record_words(&records[index], records)?))
+                    });
+                if found.is_none() {
+                    raw_arguments = false;
+                }
+                found
+            }
+            _ => {
+                raw_arguments = false;
+                None
+            }
+        })
+        .collect();
+    let scalar_record_result = match &function.result {
+        Type::Record(name) if native_inline_record(&function.result, records).is_some() => {
+            records.iter().position(|record| record.name == *name)
+        }
+        _ => None,
+    };
+    EntryPlan {
+        raw_arguments,
+        parameters,
+        has_record_parameter,
+        scalar_record_result,
+    }
+}
+
+/// Like `fill_scalar_arguments`, and a record argument whose fields are all scalars (nested
+/// records included) is written as its words into `record_words`, with a descriptor for it in
+/// `descriptors`, so the call builds no boxes. False when an Int does not fit 64 bits or an
+/// argument does not match its type; `words` is then unspecified and the caller uses the general
+/// encoding, which declines too.
+fn fill_record_arguments(
+    args: &[Value],
+    plan: &EntryPlan,
+    records: &[guion_model::RecordDefinition],
+    words: &mut Vec<i64>,
+    record_words: &mut Vec<i64>,
+    descriptors: &mut Vec<NativeRecord>,
+) -> bool {
+    words.clear();
+    record_words.clear();
+    descriptors.clear();
+    if args.len() != plan.parameters.len() {
+        return false;
+    }
+    let needed_words: usize = plan
+        .parameters
+        .iter()
+        .flatten()
+        .map(|(_, count)| *count)
+        .sum();
+    let needed_records = plan.parameters.iter().flatten().count();
+    // Reserving first means the pushes below never move the buffers the descriptors point into.
+    record_words.reserve(needed_words);
+    descriptors.reserve(needed_records);
+    for (value, parameter) in args.iter().zip(&plan.parameters) {
+        match (value, parameter) {
+            (Value::Int(integer), None) => match integer.to_i64() {
+                Some(word) => words.push(word),
+                None => return false,
+            },
+            (Value::Float64(float), None) => words.push(float.get().to_bits() as i64),
+            (Value::Bool(flag), None) => words.push(i64::from(*flag)),
+            (value, Some((index, _))) => {
+                let start = record_words.len();
+                if encode_inline_native_record(value, &records[*index], records, record_words)
+                    .is_none()
+                {
+                    return false;
+                }
+                // The offset (in bytes, from a null base) stands in for the address until the
+                // buffers are complete.
+                descriptors.push(NativeRecord {
+                    fields: std::ptr::null::<i64>().wrapping_add(start),
+                    len: record_words.len() - start,
+                });
+                words.push(i64::try_from(descriptors.len() - 1).unwrap_or(0));
+            }
+            _ => return false,
+        }
+    }
+    let base = record_words.as_ptr();
+    for descriptor in descriptors.iter_mut() {
+        // `fields` holds the byte offset the loop above left in it.
+        descriptor.fields = base.wrapping_byte_add(descriptor.fields as usize);
+    }
+    let table = descriptors.as_ptr();
+    for (word, parameter) in words.iter_mut().zip(&plan.parameters) {
+        if parameter.is_some() {
+            *word = table.wrapping_add(*word as usize) as i64;
+        }
+    }
+    true
 }
 
 #[derive(Debug)]
@@ -1279,6 +1422,8 @@ pub struct Instance {
     native_compilations: Arc<AtomicUsize>,
     /// Per function, how many native entries copied far more list items than they used.
     native_entry_copy_dominated: Vec<u8>,
+    /// How each function's arguments and result cross into machine code, made on first use.
+    entry_plans: Vec<Option<Arc<EntryPlan>>>,
     /// Functions kept out of machine code in this instance because a higher-order operation in
     /// them (or in what they call) will decline on every call; running them in the interpreter
     /// gives the same results without paying for the entry and the exit each time.
@@ -5049,10 +5194,35 @@ impl Instance {
             arena: native_arena,
             scratch,
             words,
+            record_words,
+            descriptors,
         } = entry;
         let mut native_record_fields: Vec<Box<[i64]>> = Vec::new();
         let mut native_records: Vec<Box<NativeRecord>> = Vec::new();
-        let scalar_arguments = fill_scalar_arguments(args, &f.parameters, words);
+        if self.entry_plans.len() <= index {
+            self.entry_plans.resize(artifact.functions.len(), None);
+        }
+        let plan = match &self.entry_plans[index] {
+            Some(plan) => Arc::clone(plan),
+            None => {
+                let plan = Arc::new(entry_plan(f, &artifact.records));
+                self.entry_plans[index] = Some(Arc::clone(&plan));
+                plan
+            }
+        };
+        let scalar_arguments = if plan.has_record_parameter {
+            plan.raw_arguments
+                && fill_record_arguments(
+                    args,
+                    &plan,
+                    &artifact.records,
+                    words,
+                    record_words,
+                    descriptors,
+                )
+        } else {
+            fill_scalar_arguments(args, &f.parameters, words)
+        };
         let encoded_arguments = if scalar_arguments {
             Some(Vec::new())
         } else {
@@ -5335,14 +5505,7 @@ impl Instance {
                     scratch,
                     native_backend::RawFuel::NONE,
                 )?;
-                native.outcome(
-                    index,
-                    raw,
-                    depth,
-                    native_arena,
-                    scratch,
-                    matches!(f.result, Type::Record(_)),
-                )
+                native.outcome(raw, depth, native_arena, scratch)
             }) {
                 self.native_calls
                     .fetch_add(outcome.calls, Ordering::Relaxed);
@@ -5374,6 +5537,29 @@ impl Instance {
                             ),
                             Type::Bool => Value::Bool(outcome.value != 0),
                             Type::Unit => Value::Unit,
+                            // A record of scalars and records of scalars is decoded straight
+                            // from the words native code left: nothing is charged here (the
+                            // constructor charged it) and no field goes through text.
+                            Type::Record(_) if plan.scalar_record_result.is_some() => {
+                                let records = &self.artifact.records;
+                                let definition = &records[plan.scalar_record_result.unwrap_or(0)];
+                                native_code
+                                    .as_ref()
+                                    .and_then(|native| native.result_words(index, scratch))
+                                    .and_then(|words| {
+                                        decode_inline_native_record(words, definition, records)
+                                    })
+                                    .ok_or_else(|| {
+                                        RuntimeError::new(
+                                            "R_NATIVE_RESULT",
+                                            "native record returned an invalid result",
+                                            f.code
+                                                .last()
+                                                .map(|instruction| instruction.span)
+                                                .unwrap_or_default(),
+                                        )
+                                    })?
+                            }
                             Type::Record(name)
                                 if self
                                     .artifact
@@ -5387,6 +5573,10 @@ impl Instance {
                                         )
                                     }) =>
                             {
+                                let result_values = native_code
+                                    .as_ref()
+                                    .and_then(|native| native.result_words(index, scratch))
+                                    .unwrap_or(&[]);
                                 let definition = self
                                     .artifact
                                     .records
@@ -5407,8 +5597,7 @@ impl Instance {
                                     {
                                         let words = native_record_words(nested, records)
                                             .unwrap_or(usize::MAX);
-                                        let value = outcome
-                                            .result_values
+                                        let value = result_values
                                             .get(word..word.saturating_add(words))
                                             .and_then(|encoded| {
                                                 decode_inline_native_record(encoded, nested, records)
@@ -5427,16 +5616,14 @@ impl Instance {
                                         fields.push(value);
                                         continue;
                                     }
-                                    let Some(encoded) = outcome.result_values.get(word) else {
+                                    let Some(encoded) = result_values.get(word) else {
                                         unreachable!(
                                             "native result words are sized at compile time"
                                         )
                                     };
                                     word += 1;
                                     let field = match field_type {
-                                        Type::Int => {
-                                            Value::Int(BigInt::parse(&encoded.to_string()).unwrap())
-                                        }
+                                        Type::Int => Value::Int(BigInt::from_i64(*encoded)),
                                         Type::Float64 => Value::Float64(
                                             Float64::new(f64::from_bits(*encoded as u64)).unwrap(),
                                         ),
@@ -5534,12 +5721,7 @@ impl Instance {
                                                         encoded
                                                             .iter()
                                                             .map(|value| {
-                                                                Value::Int(
-                                                                    BigInt::parse(
-                                                                        &value.to_string(),
-                                                                    )
-                                                                    .unwrap(),
-                                                                )
+                                                                Value::Int(BigInt::from_i64(*value))
                                                             })
                                                             .collect(),
                                                     )
@@ -5561,12 +5743,7 @@ impl Instance {
                                                         std::mem::take(storage)
                                                             .into_iter()
                                                             .map(|value| {
-                                                                Value::Int(
-                                                                    BigInt::parse(
-                                                                        &value.to_string(),
-                                                                    )
-                                                                    .unwrap(),
-                                                                )
+                                                                Value::Int(BigInt::from_i64(value))
                                                             })
                                                             .collect(),
                                                     )
@@ -6563,6 +6740,7 @@ impl Instance {
             arena,
             scratch,
             words,
+            ..
         } = &mut *entry;
         let raw = batch.native.invoke_raw(
             batch.index,
@@ -6701,6 +6879,7 @@ impl Instance {
             arena,
             scratch,
             words,
+            ..
         } = &mut *entry;
         let depth_limit = self.policy.call_depth_limit;
         let handed = batch.fuel.take();
@@ -6751,11 +6930,7 @@ impl Instance {
         carry_fuel: bool,
         raw: native_backend::RawOutcome,
     ) -> Result<Stepped, RuntimeError> {
-        let NativeEntry {
-            arena,
-            scratch,
-            words: _,
-        } = &mut *entry;
+        let NativeEntry { arena, scratch, .. } = &mut *entry;
         batch.calls.set(batch.calls.get() + raw.calls);
         let push_span = |mut error: RuntimeError| {
             error.trace.push(span);
@@ -6788,11 +6963,7 @@ impl Instance {
         if carry_fuel && raw.unused_fuel > 0 {
             budget.refund(raw.unused_fuel);
         }
-        let Some(outcome) =
-            batch
-                .native
-                .outcome(batch.index, raw, batch.call_depth, arena, scratch, false)
-        else {
+        let Some(outcome) = batch.native.outcome(raw, batch.call_depth, arena, scratch) else {
             return general(self).map(Stepped::Value);
         };
         if outcome.status >= 2 || arena.host_error.is_some() {
@@ -7424,6 +7595,7 @@ impl Instance {
                         native_deoptimizations: native_deoptimizations.clone(),
                         native_deoptimization_sites: native_deoptimization_sites.clone(),
                         native_entry_copy_dominated: Vec::new(),
+                        entry_plans: Vec::new(),
                         native_declined: Vec::new(),
                         native_compilations: native_compilations.clone(),
                         policy: item_policy,
