@@ -500,17 +500,6 @@ impl NativeListArena {
     /// safepoint: what such a call can leave behind is entries, charges and an error.
     #[inline]
     pub(crate) fn is_pristine_after_effect_free_call(&self) -> bool {
-        if self.baseline_entries != 0 {
-            // The batch's own entries stay; anything else, or a reclamation that moved them, does
-            // not.
-            return self.baseline_valid
-                && self.reclamations == 0
-                && self.retained_entries() == self.baseline_entries
-                && self.charged_bytes == 0
-                && self.host_error.is_none()
-                && !self.decline_persists
-                && self.native_vm_continuations.is_empty();
-        }
         self.charged_bytes == 0
             && self.values.is_empty()
             && self.handle_lists.is_empty()
@@ -520,6 +509,19 @@ impl NativeListArena {
             && self.native_records.is_empty()
             && self.inline_tagged_value_len == 0
             && self.tagged_values.is_empty()
+            && self.host_error.is_none()
+            && !self.decline_persists
+            && self.native_vm_continuations.is_empty()
+    }
+
+    /// `is_pristine_after_effect_free_call` for a batch that holds entries for all of its calls:
+    /// those stay; anything else, or a reclamation that moved them, does not.
+    #[inline]
+    pub(crate) fn is_pristine_over_baseline_after_effect_free_call(&self) -> bool {
+        self.baseline_valid
+            && self.reclamations == 0
+            && self.retained_entries() == self.baseline_entries
+            && self.charged_bytes == 0
             && self.host_error.is_none()
             && !self.decline_persists
             && self.native_vm_continuations.is_empty()
