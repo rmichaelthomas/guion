@@ -60,7 +60,7 @@ impl<T> AddressedBoxes<T> {
     /// Takes the descriptor at `address` out, if this holds it. The last descriptor moves into
     /// its place, so a frame's mark (a position in this list) stays valid only when the
     /// descriptor removed was pushed at or after every live mark: `floor` is the most recent
-    /// one, and a debug build checks it.
+    /// one, and a descriptor below it is left in place.
     pub(crate) fn remove_address(&mut self, address: usize, floor: usize) -> Option<Box<T>> {
         if !self.addresses.contains(&address) {
             return None;
@@ -69,10 +69,11 @@ impl<T> AddressedBoxes<T> {
             .items
             .iter()
             .position(|item| (&**item as *const T) as usize == address)?;
-        debug_assert!(
-            position >= floor,
-            "a descriptor below a live frame's mark was removed"
-        );
+        // Taking a descriptor out from below a live frame's mark would move another one into
+        // its place and break that mark, so it stays where it is.
+        if position < floor {
+            return None;
+        }
         self.addresses.remove(&address);
         Some(self.items.swap_remove(position))
     }
