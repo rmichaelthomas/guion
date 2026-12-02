@@ -393,3 +393,36 @@ fn a_list_of_records_with_a_list_field_still_matches() {
     let source = "record Row:\n    id: Int\n    cells: List[Int]\n\nfn rows(i: Int) -> List[Row]:\n    return [Row(i, [i, i + 1]), Row(i + 1, [i * 2])]\n\nfn run(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let rs = rows(i)\n        set total = total + rs[0].cells[1] + rs[1].cells[0] + rs[1].id\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(run(20))\n";
     same("rows-in-list", source, false).unwrap();
 }
+
+// Records with a Text field ----------------------------------------------------------------------
+
+const TIME_ERROR: &str = "record TimeError:\n    code: Text\n    message: Text\n\n";
+
+#[test]
+fn a_record_with_text_fields_survives_a_long_allocating_loop() {
+    // 10^5 iterations that allocate while a TimeError-shaped record (and a copy of it) is live
+    // across the arena's reclaim points; the live record must read the same at the end.
+    let source = format!(
+        "{TIME_ERROR}fn tag(i: Int) -> Text:\n    return \"item-\" + int_to_text(i % 97)\n\nfn run(n: Int) -> Int:\n    let held = TimeError(\"E_FIRST\", \"first message\")\n    var kept = held\n    var sum = 0\n    var i = 0\n    while i < n:\n        let t = tag(i)\n        let fresh = TimeError(t, t + \"!\")\n        set sum = (sum * 3 + len(fresh.message) + len(held.code)) % 1000003\n        if i % 5000 == 0:\n            set kept = fresh\n        set i = i + 1\n    if kept == held:\n        return -1\n    return sum * 1000 + len(held.message) + len(kept.code)\n\nfn main() -> Unit:\n    print(run(100000))\n"
+    );
+    let (machine, calls) = run(true, &source, policy());
+    let (vm, _) = run(false, &source, policy());
+    assert_eq!(machine, vm);
+    assert!(vm.is_ok(), "{vm:?}");
+    // Loops that build Text stay on the interpreter on purpose (the arena cannot reclaim them),
+    // so this pins the result and the limits, not machine code.
+    let _ = calls;
+    for limit in [20_000, 400_000, 3_000_000, 30_000_000] {
+        let machine = run(true, &source, with_allocation(limit)).0;
+        let vm = run(false, &source, with_allocation(limit)).0;
+        assert_eq!(machine, vm, "allocation limit {limit}");
+    }
+}
+
+#[test]
+fn records_with_text_fields_in_wrappers_and_lists_compare_like_the_interpreter() {
+    let source = format!(
+        "{TIME_ERROR}fn fail(i: Int) -> Result[Int, TimeError]:\n    if i % 3 == 0:\n        return Err(TimeError(\"E_\" + int_to_text(i % 2), \"bad \" + int_to_text(i)))\n    return Ok(i)\n\nfn maybe(i: Int) -> Option[TimeError]:\n    if i % 4 == 0:\n        return None\n    return Some(TimeError(\"C\", int_to_text(i % 3)))\n\nfn run(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    let probe = TimeError(\"E_0\", \"bad 3\")\n    while i < n:\n        match fail(i):\n            Ok(v):\n                set total = total + v\n            Err(e):\n                set total = total + len(e.message)\n                if e == probe:\n                    set total = total + 1000\n        let o = maybe(i)\n        if is_some(o):\n            let e = unwrap(o)\n            if e != probe:\n                set total = total + len(e.code) + len(e.message)\n        let xs = [TimeError(\"a\", int_to_text(i)), probe, TimeError(\"b\", \"c\")]\n        if xs[1] == probe and xs[0] != xs[2]:\n            set total = total + len(xs[0].message)\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(run(60))\n    print(fail(3))\n    print(maybe(5))\n"
+    );
+    same("text-records", &source, false).unwrap();
+}
