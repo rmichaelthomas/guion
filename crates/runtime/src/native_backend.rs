@@ -7183,6 +7183,13 @@ fn infer_native_types(
                 {
                     return None;
                 }
+                // A native-layout record is a descriptor over words in a stack slot that the
+                // next run of the same code overwrites; a list would keep that address.
+                if matches!(&item_type, Type::Record(name) if records.iter().any(|record| {
+                    record.name == *name && native_record_has_native_layout(record, records)
+                })) {
+                    return None;
+                }
                 state.stack.truncate(start);
                 state.stack.push(Type::List(Box::new(item_type)));
             }

@@ -1,0 +1,14 @@
+import "std:time"
+
+# The loop is machine code, so utc_datetime is called from machine code.
+fn run(n: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < n:
+        let d = utc_datetime(Instant(i * 86399999 + 1700000000000000))
+        set total = (total + d.year + d.month + d.day + d.hour + d.minute + d.second + d.microsecond) % 1000003
+        set i = i + 1
+    return total
+
+fn main() -> Unit:
+    print(run(1000000))
