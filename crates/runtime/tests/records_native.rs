@@ -258,3 +258,32 @@ fn several_record_arguments_each_keep_their_own_words() {
     );
     same("several-records", &source, true).unwrap();
 }
+
+// Stage 2: equality -----------------------------------------------------------------------------
+
+#[test]
+fn record_equality_in_machine_code_matches_the_interpreter() {
+    let source = format!(
+        "{MIXED}fn make(i: Int) -> Mixed:\n    return Mixed(i % 3, int_to_float(i % 2) - 0.0, i % 4 < 2, Inner(i % 2, i % 5 == 0), i % 3)\n\nfn count(n: Int) -> Int:\n    var same = 0\n    var different = 0\n    var i = 0\n    while i < n:\n        let a = make(i)\n        let b = make(i + 6)\n        let c = make(i + 1)\n        if a == b:\n            set same = same + 1\n        if a != c:\n            set different = different + 1\n        if a == a and not (a != a):\n            set same = same + 100\n        if Inner(i % 2, true) == Inner(1, true):\n            set same = same + 1000\n        set i = i + 1\n    return same * 100000 + different\n\nfn main() -> Unit:\n    print(count(50))\n"
+    );
+    let output = same("record-equality", &source, true).unwrap();
+    assert!(!output.is_empty());
+}
+
+#[test]
+fn float_fields_compare_as_ieee_numbers() {
+    let source = "record F:\n    x: Float64\n    n: Int\n\nfn test(a: Float64, b: Float64) -> Int:\n    var r = 0\n    if F(a, 1) == F(b, 1):\n        set r = r + 1\n    if F(a, 1) != F(b, 1):\n        set r = r + 10\n    if F(a, 1) == F(b, 2):\n        set r = r + 100\n    return r\n\nfn main() -> Unit:\n    print(test(0.0, -0.0))\n    print(test(1.5, 1.5))\n    print(test(1.5, 2.5))\n    print(test(-0.0, 0.0))\n";
+    assert_eq!(
+        same("float-equality", source, true).unwrap(),
+        "1\n1\n10\n1\n"
+    );
+}
+
+#[test]
+fn equality_on_records_with_a_list_or_text_field_stays_on_the_interpreter() {
+    let source = "record L:\n    xs: List[Int]\n    n: Int\n\nrecord T:\n    name: Text\n    n: Int\n\nfn test(i: Int) -> Int:\n    var r = 0\n    if L([i, 2], 1) == L([i, 2], 1):\n        set r = r + 1\n    if T(\"a\", i) != T(\"a\", 3):\n        set r = r + 10\n    return r\n\nfn main() -> Unit:\n    print(test(1))\n    print(test(3))\n";
+    assert_eq!(
+        same("list-text-equality", source, false).unwrap(),
+        "11\n1\n"
+    );
+}

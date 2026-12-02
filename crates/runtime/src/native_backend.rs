@@ -3135,6 +3135,61 @@ impl NativeBackend {
                                 &stack_tags,
                             )?;
                             stack.push(result);
+                        } else if let Some(definition) = operand_types
+                            .last()
+                            .and_then(|ty| native_inline_record(ty, records))
+                            .filter(|_| matches!(instruction.op, Op::Equal | Op::NotEqual))
+                        {
+                            // Word by word, as the interpreter compares fields: Int and Bool
+                            // words as integers, Float64 words as IEEE numbers (so -0.0 equals
+                            // 0.0). Both records have this type, so they share a layout.
+                            let mut word_types = Vec::new();
+                            native_record_word_types(definition, records, &mut word_types);
+                            let left_words = builder.ins().load(
+                                ptr,
+                                MemFlagsData::new(),
+                                left,
+                                std::mem::offset_of!(NativeRecord, fields) as i32,
+                            );
+                            let right_words = builder.ins().load(
+                                ptr,
+                                MemFlagsData::new(),
+                                right,
+                                std::mem::offset_of!(NativeRecord, fields) as i32,
+                            );
+                            let mut equal = builder.ins().iconst(types::I8, 1);
+                            for (word, word_type) in word_types.iter().enumerate() {
+                                let offset = (word * 8) as i32;
+                                let a = builder.ins().load(
+                                    types::I64,
+                                    MemFlagsData::new(),
+                                    left_words,
+                                    offset,
+                                );
+                                let b = builder.ins().load(
+                                    types::I64,
+                                    MemFlagsData::new(),
+                                    right_words,
+                                    offset,
+                                );
+                                let same = if *word_type == Type::Float64 {
+                                    let a =
+                                        builder.ins().bitcast(types::F64, MemFlagsData::new(), a);
+                                    let b =
+                                        builder.ins().bitcast(types::F64, MemFlagsData::new(), b);
+                                    builder.ins().fcmp(FloatCC::Equal, a, b)
+                                } else {
+                                    builder.ins().icmp(IntCC::Equal, a, b)
+                                };
+                                equal = builder.ins().band(equal, same);
+                            }
+                            let result = if matches!(instruction.op, Op::Equal) {
+                                equal
+                            } else {
+                                let one = builder.ins().iconst(types::I8, 1);
+                                builder.ins().bxor(equal, one)
+                            };
+                            stack.push(builder.ins().uextend(types::I64, result));
                         } else {
                             let float_operands = operand_types.len() >= 2
                                 && operand_types[operand_types.len() - 2] == Type::Float64;
@@ -7505,7 +7560,13 @@ fn infer_native_types(
             Op::Equal | Op::NotEqual => {
                 let right = state.stack.pop()?;
                 let left = state.stack.pop()?;
-                if left != right || !(is_numeric(&left) || left == Type::Bool || left == Type::Text)
+                // A record of scalars (nested records included) is compared word by word.
+                let scalar_record = native_inline_record(&left, records).is_some();
+                if left != right
+                    || !(is_numeric(&left)
+                        || left == Type::Bool
+                        || left == Type::Text
+                        || scalar_record)
                 {
                     return None;
                 }
