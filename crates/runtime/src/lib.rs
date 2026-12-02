@@ -6653,7 +6653,15 @@ impl Instance {
                     &self.artifact,
                     &outcome.trace,
                     "R_DIV_ZERO",
-                    "integer division by zero",
+                    // The interpreter words a Float64 division differently from an Int one.
+                    if matches!(
+                        fault_frame.code.get(outcome.fault_ip).map(|i| &i.op),
+                        Some(Op::Divide)
+                    ) {
+                        "division by zero"
+                    } else {
+                        "integer division by zero"
+                    },
                     span,
                 ));
             }
