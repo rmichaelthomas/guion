@@ -58,3 +58,17 @@ fn concatenation_over_the_text_limit_raises_the_same_error() {
     let source = "fn grow(n: Int) -> Int:\n    var t = \"x\"\n    var i = 0\n    while i < n:\n        set t = t + t\n        set i = i + 1\n    return len(t)\n\nfn main() -> Unit:\n    print(grow(10))\n    print(grow(40))\n";
     let _ = same_tiers("concat-limit", source, false);
 }
+
+#[test]
+fn array_filter_take_and_full_run_in_machine_code_like_the_interpreter() {
+    let source = "fn pick(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let xs = array_i64_range(0, 20 + i, 1)\n        let mask = array_bool_full([20 + i], true)\n        let kept = array_filter(xs, mask)\n        let rows = array_i64_range(0, 3, 1)\n        let few = array_take(xs, rows)\n        let ones = array_bool_full([4 + i], true)\n        set total = total + array_size(kept) + array_size(few) + array_size(ones) + array_get(kept, 0)\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(pick(12))\n    print(pick(0))\n";
+    check("array-select", source, "pick");
+}
+
+#[test]
+fn array_filter_take_and_full_raise_the_same_errors() {
+    let source = "fn bad(k: Int) -> Int:\n    let xs = array_i64_range(0, 5, 1)\n    let mask = array_bool_full([5], false)\n    let all = array_bool_full([k], true)\n    return array_size(array_filter(xs, all)) + array_size(array_filter(xs, mask))\n\nfn main() -> Unit:\n    print(bad(5))\n    print(bad(3))\n";
+    let _ = same_tiers("filter-shape", source, false);
+    let source = "fn bad(k: Int) -> Int:\n    let xs = array_i64_range(0, 5, 1)\n    return array_size(array_take(xs, array_i64_range(0, k, 1)))\n\nfn main() -> Unit:\n    print(bad(5))\n    print(bad(9))\n";
+    let _ = same_tiers("take-index", source, false);
+}

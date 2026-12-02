@@ -318,7 +318,7 @@ pub fn frame_read_jsonl(path: Text) -> Result[Frame, StdError]:
 fn json_dictionary(column: Column) -> List[Text]:
     var rendered: List[Text] = []
     if column_kind(column) == "text":
-        for entry in column_dictionary(column):
+        for entry in column.dictionary:
             set rendered = list_push(rendered, json_stringify(json_text(entry)))
     return rendered
 

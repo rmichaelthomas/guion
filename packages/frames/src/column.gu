@@ -309,7 +309,7 @@ pub fn float_cell(value: Float64) -> Text:
         return text + ".0"
     var mantissa = text_slice(digits, 0, 1)
     if len(digits) > 1:
-        set mantissa = mantissa + "." + text_slice(digits, 1, len(digits))
+        set mantissa = text_slice(digits, 0, 1) + "." + text_slice(digits, 1, len(digits))
     var magnitude = exponent
     var exponent_sign = "+"
     if exponent < 0:
@@ -324,17 +324,21 @@ pub fn float_cell(value: Float64) -> Text:
 # value at midnight), 1 date and time to the second, 2 with milliseconds (every fraction a
 # whole number of milliseconds), 3 with microseconds.
 fn timestamp_style(micros: Array[i64]) -> Int:
-    if array_size(micros) == 0:
+    let count = array_size(micros)
+    if count == 0:
         return 1
-    let fraction = array_sub(micros, array_mul_scalar(array_div_scalar(micros, 1000000), 1000000))
-    if array_any(array_ne_scalar(array_sub(fraction, array_mul_scalar(array_div_scalar(fraction, 1000), 1000)), 0)):
-        return 3
-    if array_any(array_ne_scalar(fraction, 0)):
-        return 2
-    let into_day = array_sub(micros, array_mul_scalar(array_div_scalar(micros, 86400000000), 86400000000))
-    if array_any(array_ne_scalar(into_day, 0)):
-        return 1
-    return 0
+    var style = 0
+    var row = 0
+    while row < count:
+        let value = array_get(micros, row)
+        if value % 1000 != 0:
+            return 3
+        if value % 1000000 != 0 and style < 2:
+            set style = 2
+        if style == 0 and value % 86400000000 != 0:
+            set style = 1
+        set row = row + 1
+    return style
 
 # One timestamp as text in `style` (see `timestamp_style`), the date and time joined by `joiner`.
 fn timestamp_text(micros: Int, style: Int, joiner: Text) -> Text:

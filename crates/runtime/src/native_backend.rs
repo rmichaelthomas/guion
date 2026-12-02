@@ -277,6 +277,9 @@ pub(crate) fn native_array_function(function: guion_model::ArrayFunction) -> boo
             | Mean
             | Var
             | Std
+            | Filter
+            | Take
+            | Full
     )
 }
 
@@ -7547,7 +7550,11 @@ fn infer_native_types(
                         guion_model::ArrayOperand::Exact(expected) => actual == *expected,
                         guion_model::ArrayOperand::AnyArray => matches!(actual, Type::Array(_)),
                     };
-                    if !matches || !native_type(&actual) {
+                    // The shape of `array_full` is a list of `Int`, which the bridge reads from
+                    // its descriptor.
+                    let shape = *function == guion_model::ArrayFunction::Full
+                        && actual == Type::List(Box::new(Type::Int));
+                    if !matches || !(native_type(&actual) || shape) {
                         return None;
                     }
                 }

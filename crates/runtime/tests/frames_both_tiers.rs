@@ -121,6 +121,9 @@ fn frames_tests_that_map_and_apply_match_on_every_limit() {
     for name in [
         "test_column_map_and_apply_cross_chunk_boundaries",
         "test_frame_apply_reads_the_named_columns_per_row",
+        "test_float_cell_writes_plain_and_exponent_forms_at_the_boundaries",
+        "test_write_jsonl_matches_pandas_and_reads_back",
+        "test_timestamp_show_csv_and_jsonl",
     ] {
         for (label, make) in [
             (
@@ -144,5 +147,39 @@ fn frames_tests_that_map_and_apply_match_on_every_limit() {
                 assert_eq!(native, vm, "{name}: one below the {label} limit");
             }
         }
+    }
+}
+
+#[test]
+fn the_cell_text_and_json_cell_functions_run_as_machine_code() {
+    let artifact = artifact();
+    let root = package_root().canonicalize().unwrap();
+    let scratch = std::env::temp_dir().join(format!("frames-names-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let policy = HostPolicy::default()
+        .with_file_access(&root, true, true)
+        .with_file_root_alias("temp:", &scratch);
+    let mut instance = Runtime::new().load(artifact, policy).expect("loads");
+    for name in [
+        "test_float_cell_writes_plain_and_exponent_forms_at_the_boundaries",
+        "test_write_jsonl_matches_pandas_and_reads_back",
+        "test_timestamp_show_csv_and_jsonl",
+    ] {
+        instance.invoke(name, vec![]).expect(name);
+    }
+    let names = instance.native_function_names();
+    let _ = std::fs::remove_dir_all(&scratch);
+    for function in [
+        "float_cell",
+        "json_cells",
+        "column_cell_text",
+        "column_timestamp_texts",
+        "timestamp_style",
+        "json_dictionary",
+    ] {
+        assert!(
+            names.iter().any(|name| name.contains(function)),
+            "{function} did not run as machine code: {names:?}"
+        );
     }
 }

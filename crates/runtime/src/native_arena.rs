@@ -2728,7 +2728,13 @@ impl NativeListArena {
                 }
                 let mut operands = [Value::Unit, Value::Unit, Value::Unit];
                 for (slot, operand) in operands.iter_mut().enumerate().take(arity) {
-                    *operand = self.decode_bridge_value(arguments[slot], argument_tags[slot])?;
+                    *operand = if argument_tags[slot] == 4 && self.int_list(arguments[slot]).is_some()
+                    {
+                        // The shape of `array_full`.
+                        self.decode_bridge_list(arguments[slot])?.0
+                    } else {
+                        self.decode_bridge_value(arguments[slot], argument_tags[slot])?
+                    };
                 }
                 // The charge is taken straight from the budget, as the interpreter does, and
                 // counted so a replay in the interpreter can give it back.
