@@ -2824,6 +2824,8 @@ impl NativeListArena {
                 let mut text = String::with_capacity(text_bytes);
                 text.push_str(left);
                 text.push_str(right);
+                // Room for the value first, so a store that cannot happen is never charged.
+                self.values.try_reserve(1).ok()?;
                 if !self.charge(size_of::<String>().saturating_add(text_bytes)) {
                     return None;
                 }
