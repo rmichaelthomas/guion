@@ -1111,7 +1111,7 @@ impl NativeListArena {
                     _ => None,
                 }
             } else if root[1] == 4 && matches!(value, Value::List(_)) {
-                self.store_native_rows(&value)
+                self.store_native_rows(&value, &Type::Text)
             } else {
                 self.encode_native_value(value)
             };
@@ -2374,7 +2374,7 @@ impl NativeListArena {
 
     /// Stores a list of lists of text as machine code holds it: each row a handle list, and the
     /// outer list a handle list of the rows' descriptors, each with the room the value has.
-    pub(crate) fn store_native_rows(&mut self, value: &Value) -> Option<i64> {
+    pub(crate) fn store_native_rows(&mut self, value: &Value, row_item: &Type) -> Option<i64> {
         let Value::List(rows) = value else {
             return None;
         };
@@ -2386,14 +2386,18 @@ impl NativeListArena {
             let Value::List(items) = row else {
                 return None;
             };
-            let texts = items
-                .iter()
-                .map(|item| match item {
-                    Value::Text(text) => Some(SharedText::clone(text)),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()?;
-            encoded.push(self.store_native_text_list_sized(texts, false, items.capacity())?);
+            if *row_item == Type::Text {
+                let texts = items
+                    .iter()
+                    .map(|item| match item {
+                        Value::Text(text) => Some(SharedText::clone(text)),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                encoded.push(self.store_native_text_list_sized(texts, false, items.capacity())?);
+            } else {
+                encoded.push(self.store_native_list_owned(row, row_item)?);
+            }
         }
         let capacity = rows.capacity().max(rows.len());
         self.handle_lists.try_reserve(1).ok()?;
@@ -2425,6 +2429,41 @@ impl NativeListArena {
         self.handle_lists.push(descriptor);
         let descriptor = self.handle_lists.last_mut()?;
         i64::try_from((&mut **descriptor as *mut NativeHandleList) as usize).ok()
+    }
+
+    /// A list of rows as the interpreter holds it, from the handle list of row descriptors that
+    /// machine code made; `row` is the type of a row's items (the rows of Int, Float64, Bool and
+    /// Text have different descriptors, and a list of Bool and one of Int look alike).
+    pub(crate) fn materialize_native_rows(&self, handle: i64, row: &Type) -> Option<Value> {
+        let outer = self.handle_list(handle)?;
+        let encoded = unsafe { std::slice::from_raw_parts(outer.data, outer.len) };
+        let mut rows = Vec::with_capacity(encoded.len());
+        for row_handle in encoded {
+            rows.push(match row {
+                Type::Text => self.materialize_native_value(*row_handle)?,
+                Type::Int | Type::Bool => {
+                    let list = self.int_list(*row_handle)?;
+                    let items = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+                    Value::List(Shared::new(
+                        items
+                            .iter()
+                            .map(|item| {
+                                if *row == Type::Bool {
+                                    Value::Bool(*item != 0)
+                                } else {
+                                    Value::Int(BigInt::from_i64(*item))
+                                }
+                            })
+                            .collect(),
+                    ))
+                }
+                Type::Float64 => self
+                    .decode_bridge_list(*row_handle)
+                    .map(|(value, _)| value)?,
+                _ => return None,
+            });
+        }
+        Some(Value::List(Shared::new(rows)))
     }
 
     pub(crate) fn materialize_native_value(&self, handle: i64) -> Option<Value> {

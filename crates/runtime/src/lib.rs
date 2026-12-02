@@ -5572,11 +5572,15 @@ impl Instance {
                             .collect::<Option<Vec<_>>>()?;
                         native_arena.store_native_text_list_charged(texts, false)
                     }
-                    // A list of rows of text enters as the handle lists machine code holds it.
+                    // A list of rows (of Int, Float64, Bool or Text) enters as the handle lists
+                    // machine code holds it.
                     (Value::List(_), Type::List(item))
-                        if matches!(&**item, Type::List(row) if **row == Type::Text) =>
+                        if matches!(&**item, Type::List(row) if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text)) =>
                     {
-                        native_arena.store_native_rows(value)
+                        match &**item {
+                            Type::List(row) => native_arena.store_native_rows(value, row),
+                            _ => None,
+                        }
                     }
                     (_, Type::List(_)) => None,
                     _ => native_arena.store_value(value.clone()),
@@ -9015,13 +9019,25 @@ fn native_higher_order_run(
     // A list of rows is the interpreter's own value in the arena, and its rows are handed to the
     // function one at a time (see `HigherOrderList`); a list held any other way arrives the same
     // way on every call.
+    let native_rows = rows && arena.value(list).is_none() && arena.handle_list(list).is_some();
     let row_values: Option<Shared<Vec<Value>>> = if rows {
         match arena.value(list) {
             Some(Value::List(items)) => Some(items.clone()),
-            _ => {
-                arena.decline_persists = true;
-                return DECLINED;
-            }
+            // A list of rows built in machine code is a handle list of row descriptors; the
+            // function gets the same values the interpreter would hold, made here at the call.
+            _ => match (&item_type, arena.handle_list(list)) {
+                (Type::List(row), Some(_)) => match arena.materialize_native_rows(list, row) {
+                    Some(Value::List(items)) => Some(items),
+                    _ => {
+                        arena.decline_persists = true;
+                        return DECLINED;
+                    }
+                },
+                _ => {
+                    arena.decline_persists = true;
+                    return DECLINED;
+                }
+            },
         }
     } else {
         None
@@ -9177,6 +9193,12 @@ fn native_higher_order_run(
                     Some(i64::from(*flag))
                 }
                 (_, HigherOrderKind::FoldList) => scalar_word(&result, &carried_type),
+                // The rows kept stay in the form the list came in: handle lists when machine
+                // code made it, the interpreter's value when the interpreter did.
+                (_, HigherOrderKind::FilterList) if rows && native_rows => match &item_type {
+                    Type::List(row) => arena.store_native_rows(&result, row),
+                    _ => None,
+                },
                 (_, HigherOrderKind::FilterList) if rows => arena.store_value(result.clone()),
                 (_, HigherOrderKind::FilterList) => {
                     arena.store_native_list_owned(&result, &item_type)

@@ -166,3 +166,47 @@ fn a_loop_of_row_maps_charges_as_the_interpreter() {
     assert!(names.iter().any(|n| n == "weigh"), "{names:?}");
     sweep("loop", source);
 }
+
+/// Rows made in machine code (a literal of rows, in a loop) are mapped, filtered and folded
+/// without the interpreter having built them: the host makes the interpreter's values from the
+/// row descriptors at the call.
+#[test]
+fn rows_built_in_machine_code_are_mapped_in_a_loop() {
+    for (name, literal, test, weight) in [
+        (
+            "Int",
+            "[[i, i + 1], [i * 2], [7, 8, 9]]",
+            "len(row) > 1 and row[0] % 2 == 0",
+            "len(row) + row[0]",
+        ),
+        (
+            "Float64",
+            "[[int_to_float(i), 1.5], [2.5], [0.25, 0.5, 0.75]]",
+            "len(row) > 1 and row[0] >= 1.0",
+            "len(row) + float_to_int(row[0])",
+        ),
+        (
+            "Bool",
+            "[[i % 2 == 0, true], [false], [true, true, false]]",
+            "len(row) > 1 and row[0]",
+            "len(row) + len(filter_list(row, fn(b: Bool) -> Bool: b))",
+        ),
+        (
+            "Text",
+            "[[\"a\" + int_to_text(i), \"b\"], [\"cc\"], [\"x\", \"y\", \"z\"]]",
+            "len(row) > 1 and len(row[0]) > 1",
+            "len(row) + len(row[0])",
+        ),
+    ] {
+        let source = format!(
+            "fn work(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let rows: List[List[{name}]] = {literal}\n        let weights = map_list(rows, fn(row: List[{name}]) -> Int: {weight})\n        let kept = filter_list(rows, fn(row: List[{name}]) -> Bool: {test})\n        set total = total + fold_list(weights, 0, fn(a: Int, x: Int) -> Int: a + x) + len(kept)\n        if any_list(rows, fn(row: List[{name}]) -> Bool: len(row) > 2):\n            set total = total + 1\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(work(40))\n    print(work(0))\n"
+        );
+        same_tiers(&format!("built rows {name}"), &source, false)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(
+            compiled(&source).iter().any(|n| n == "work"),
+            "{name}: work has machine code"
+        );
+        sweep(&format!("built rows {name}"), &source);
+    }
+}
