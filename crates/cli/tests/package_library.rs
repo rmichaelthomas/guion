@@ -781,3 +781,72 @@ fn new_treats_help_as_help_and_never_makes_a_folder_named_after_an_option() {
     assert!(left.is_empty(), "guion new created {left:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn fmt_and_lint_take_a_library_module_and_a_library_directory() {
+    let dir = scratch("lib-style");
+    let created = guion(&dir, &["new", "--lib", "my-lib"]);
+    assert!(created.status.success(), "{}", text(&created));
+    let library = dir.join("my-lib");
+    // A module with no `main` formats and lints.
+    let formatted = guion(&library, &["fmt", "--check", "src/lib.gu"]);
+    assert!(formatted.status.success(), "{}", text(&formatted));
+    let linted = guion(&library, &["lint", "src/lib.gu"]);
+    assert!(linted.status.success(), "{}", text(&linted));
+    assert!(text(&linted).contains("no warnings"), "{}", text(&linted));
+    // A syntax error in a module without `main` is still an error.
+    std::fs::write(
+        library.join("src/broken.gu"),
+        "pub fn f( -> Int:\n    return 1\n",
+    )
+    .unwrap();
+    let broken = guion(&library, &["lint", "src/broken.gu"]);
+    assert!(!broken.status.success(), "{}", text(&broken));
+    std::fs::remove_file(library.join("src/broken.gu")).unwrap();
+
+    // The directory form works through every exported module.
+    std::fs::write(
+        library.join("src/extra.gu"),
+        "pub fn extra() -> Int:\n    let unused = 1\n    return 2\n",
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(library.join("guion.toml")).unwrap();
+    std::fs::write(
+        library.join("guion.toml"),
+        manifest.replace(
+            "exports = [\"src/lib.gu\"]",
+            "exports = [\"src/lib.gu\", \"src/extra.gu\"]",
+        ),
+    )
+    .unwrap();
+    let directory = guion(&library, &["lint", "."]);
+    assert!(directory.status.success(), "{}", text(&directory));
+    let report = text(&directory);
+    assert!(
+        report.contains("linted") && report.contains("src/lib.gu"),
+        "{report}"
+    );
+    assert!(
+        report.contains("W_UNUSED_LOCAL") && report.contains("src/extra.gu"),
+        "{report}"
+    );
+    let checked = guion(&library, &["fmt", "--check", "."]);
+    assert!(checked.status.success(), "{}", text(&checked));
+    std::fs::write(
+        library.join("src/extra.gu"),
+        "pub fn extra()   ->   Int:\n    return   2\n",
+    )
+    .unwrap();
+    let unformatted = guion(&library, &["fmt", "--check", "."]);
+    assert!(!unformatted.status.success(), "{}", text(&unformatted));
+    assert!(
+        text(&unformatted).contains("src/extra.gu needs formatting"),
+        "{}",
+        text(&unformatted)
+    );
+    let fixed = guion(&library, &["fmt", "."]);
+    assert!(fixed.status.success(), "{}", text(&fixed));
+    let again = guion(&library, &["fmt", "--check", "."]);
+    assert!(again.status.success(), "{}", text(&again));
+    let _ = std::fs::remove_dir_all(&dir);
+}

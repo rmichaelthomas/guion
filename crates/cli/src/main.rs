@@ -799,6 +799,25 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
     let Some(path) = args.get(path_index) else {
         return Err(format!("usage: guion {command} <source.gu>"));
     };
+    // A library package directory has no entry point, so `fmt` and `lint` take each exported module.
+    if matches!(command, "fmt" | "lint") && Path::new(path).is_dir() {
+        if let Some(modules) = native_packages::library_export_paths(Path::new(path))? {
+            let mut status = ExitCode::SUCCESS;
+            for module in modules {
+                let mut each = args.clone();
+                each[path_index] = module.to_string_lossy().into_owned();
+                match execute(each) {
+                    Ok(code) if code == ExitCode::SUCCESS => {}
+                    Ok(_) => status = ExitCode::from(1),
+                    Err(message) => {
+                        eprintln!("{message}");
+                        status = ExitCode::from(1);
+                    }
+                }
+            }
+            return Ok(status);
+        }
+    }
     let (source_path, project_root) = resolve_target(path)?;
     // A path dependency edited since it was copied into .guion/packages is refreshed before the
     // project compiles, so a run never uses the old copy; a sealed run or a replay refuses instead.
@@ -845,7 +864,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             println!("skipped {path} (generated from a template)");
             return Ok(ExitCode::SUCCESS);
         }
-        compile_project(&source_path, &project_root)
+        compile_module(&source_path, &project_root)
             .map_err(|error| render_diagnostic(&path, &error))?;
         let formatted = format_source(&source);
         if args.iter().any(|arg| arg == "--check") {
@@ -879,7 +898,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        if let Err(error) = compile_project(&source_path, &project_root) {
+        if let Err(error) = compile_module(&source_path, &project_root) {
             if json_lint {
                 println!("{}", render_diagnostic_json(&path, &error));
                 return Ok(ExitCode::from(1));
@@ -1964,6 +1983,20 @@ fn compile_project(
         &package_roots,
     )
     .map_err(|error| templates::remap(error, project_root))
+}
+
+/// Compiles a file for `fmt` and `lint`, which only need it to be well formed. A library module
+/// has no `main`, so a missing entry point is not an error here (it is found only after the module
+/// has been parsed and resolved).
+fn compile_module(
+    entry: &std::path::Path,
+    project_root: &std::path::Path,
+) -> Result<(), guion_model::Diagnostic> {
+    match compile_project(entry, project_root) {
+        Ok(_) => Ok(()),
+        Err(error) if error.code == "E_ENTRY_MISSING" => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
