@@ -328,3 +328,55 @@ pub fn frame_read_jsonl(path: Text) -> Result[Frame, StdError]:
                     let text = column_text(key, texts)
                     set columns = list_push(columns, column_from_codes(key, column_codes(text), column_dictionary(text), mask)?)
     return frame_new(columns)
+
+# The JSON text of every cell of a column, `null` for a missing one. Text is escaped once per
+# distinct value, and a float always carries a point or an exponent so it reads back as a float.
+fn json_cells(column: Column) -> List[Text]:
+    var cells: List[Text] = []
+    var rendered: List[Text] = []
+    if column_kind(column) == "text":
+        for entry in column_dictionary(column):
+            set rendered = list_push(rendered, json_stringify(json_text(entry)))
+    let valid = column_valid(column)
+    var row = 0
+    while row < column_len(column):
+        if not array_get(valid, row):
+            set cells = list_push(cells, "null")
+        else if column_kind(column) == "text":
+            set cells = list_push(cells, rendered[array_get(column_codes(column), row)])
+        else:
+            set cells = list_push(cells, column_cell_text(column, row))
+        set row = row + 1
+    return cells
+
+# Writes one JSON object per row, in column order, with no spaces (pandas'
+# `to_json(orient="records", lines=True)`); a missing value is `null`. Returns the number of
+# rows written. Text keeps its characters (pandas escapes `/` and writes non-ASCII as `\uXXXX`),
+# and a float is written in full where pandas rounds to 10 decimals. A frame with no rows writes an
+# empty file. Reading the file back with `frame_read_jsonl` gives the same values; its columns
+# come back in key order, a column whose every value is missing comes back as `i64`, and a
+# `bool` or `text` column whose values were all missing is lost.
+pub fn frame_write_jsonl(frame: Frame, path: Text) -> Result[Int, StdError]:
+    var keys: List[Text] = []
+    for name in frame_names(frame):
+        set keys = list_push(keys, json_stringify(json_text(name)) + ":")
+    var columns: List[List[Text]] = []
+    for column in frame_columns(frame):
+        set columns = list_push(columns, json_cells(column))
+    var lines: List[Text] = []
+    var row = 0
+    while row < frame_rows(frame):
+        var pieces: List[Text] = []
+        var index = 0
+        while index < len(keys):
+            set pieces = list_push(pieces, keys[index] + columns[index][row])
+            set index = index + 1
+        set lines = list_push(lines, "{" + text_join_native(pieces, ",") + "}")
+        set row = row + 1
+    var body = ""
+    if len(lines) > 0:
+        set body = text_join_native(lines, "\n") + "\n"
+    let written = write_text(path, body)
+    if not is_ok(written):
+        return Err(file_failure(error(written), path))
+    return Ok(frame_rows(frame))

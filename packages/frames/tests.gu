@@ -629,3 +629,122 @@ fn test_rolling_sum_and_mean() -> Unit:
     assert(cells(unwrap(column_rolling_sum(col("b"), 8))) == ["NA", "NA", "NA", "NA", "NA", "NA", "NA"])
     assert(column_error(column_rolling_sum(col("b"), 0)) == "E_FRAME_VALUE")
     assert(column_error(column_rolling_mean(col("t"), 2)) == "E_FRAME_KIND")
+
+# B5: text methods, casts, timestamps and JSON lines output. The expected values are pandas 3.1.1
+# output from evaluation/development/frames/expected_reshape.py and expected_dates.py.
+fn words() -> Column:
+    return column_text_opt("w", [st("Apple pie"), st("banana"), nt(), st(" Cherry "), st("apple pie"), st("BANANA"), st(""), st("ab")])
+
+fn bools(mask: Array[bool]) -> List[Text]:
+    var out: List[Text] = []
+    for flag in array_to_list(mask):
+        if flag:
+            set out = list_push(out, "true")
+        else:
+            set out = list_push(out, "false")
+    return out
+
+fn test_text_masks_use_the_dictionary() -> Unit:
+    assert(bools(unwrap(column_contains(words(), "an"))) == ["false", "true", "false", "false", "false", "false", "false", "false"])
+    assert(bools(unwrap(column_contains(words(), ""))) == ["true", "true", "false", "true", "true", "true", "true", "true"])
+    assert(bools(unwrap(column_starts_with(words(), "a"))) == ["false", "false", "false", "false", "true", "false", "false", "true"])
+    assert(bools(unwrap(column_ends_with(words(), "e"))) == ["true", "false", "false", "false", "true", "false", "false", "false"])
+    assert(mask_error(column_contains(col("a"), "x")) == "E_FRAME_KIND")
+    assert(bools(unwrap(column_contains(column_text_opt("none", [nt(), nt()]), "x"))) == ["false", "false"])
+
+fn test_lower_upper_strip_merge_dictionary_entries() -> Unit:
+    let lower = unwrap(column_lower(words()))
+    assert(cells(lower) == ["apple pie", "banana", "NA", " cherry ", "apple pie", "banana", "", "ab"])
+    assert(column_dictionary(lower) == ["apple pie", "banana", " cherry ", "", "ab"])
+    let upper = unwrap(column_upper(words()))
+    assert(cells(upper) == ["APPLE PIE", "BANANA", "NA", " CHERRY ", "APPLE PIE", "BANANA", "", "AB"])
+    assert(column_dictionary(upper) == ["APPLE PIE", "BANANA", " CHERRY ", "", "AB"])
+    let stripped = unwrap(column_strip(words()))
+    assert(cells(stripped) == ["Apple pie", "banana", "NA", "Cherry", "apple pie", "BANANA", "", "ab"])
+    assert(column_dictionary(stripped) == ["Apple pie", "banana", "Cherry", "apple pie", "BANANA", "", "ab"])
+    assert(column_missing(lower) == 1)
+    assert(column_error(column_lower(col("a"))) == "E_FRAME_KIND")
+    assert(column_len(unwrap(column_lower(column_text_opt("none", [nt()])))) == 1)
+
+fn test_cast_between_numbers_and_bools() -> Unit:
+    let i = column_i64_opt("n", [si(3), no_int(), si(-2)])
+    assert(cells(unwrap(column_cast(i, "f64"))) == ["3.0", "NA", "-2.0"])
+    assert(cells(unwrap(column_cast(i, "text"))) == ["3", "NA", "-2"])
+    assert(column_missing(unwrap(column_cast(i, "text"))) == 1)
+    assert(cells(unwrap(column_cast(column_f64_opt("f", [sf(1.9), sf(-1.9), sf(2.0), nf(), sf(0.5)]), "i64"))) == ["1", "-1", "2", "NA", "0"])
+    assert(cells(unwrap(column_cast(column_f64("f", [1.0, 2.5, -0.5, 1.0e20, 1.5e-7]), "text"))) == ["1.0", "2.5", "-0.5", "1e+20", "1.5e-07"])
+    let flags = column_from_bool("p", array_bool([true, false, false]), array_bool([true, true, false]))
+    assert(cells(unwrap(column_cast(flags, "i64"))) == ["1", "0", "NA"])
+    assert(cells(unwrap(column_cast(column_i64_opt("n", [si(0), si(3), no_int(), si(-1)]), "bool"))) == ["false", "true", "NA", "true"])
+    assert(cells(unwrap(column_cast(flags, "text"))) == ["true", "false", "NA"])
+    assert(column_kind(unwrap(column_cast(i, "i64"))) == "i64")
+
+fn test_cast_text_to_numbers_names_the_first_bad_row() -> Unit:
+    assert(cells(unwrap(column_cast(column_text_opt("t", [st("1"), st(" 2"), st("-3"), nt(), st("4")]), "i64"))) == ["1", "2", "-3", "NA", "4"])
+    assert(cells(unwrap(column_cast(column_text_opt("t", [st("1.5"), st("2"), st("1e3"), nt(), st(" -0.25 ")]), "f64"))) == ["1.5", "2.0", "1000.0", "NA", "-0.25"])
+    match column_cast(column_text("t", ["1", "2", "x", "4", "y"]), "i64"):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_VALUE")
+            assert(problem.message == "column `t` row 2: `x` is not an integer")
+    match column_cast(column_text("t", ["1.5", "bad"]), "f64"):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.message == "column `t` row 1: `bad` is not a number")
+    assert(column_error(column_cast(column_text("t", ["99999999999999999999"]), "i64")) == "E_FRAME_VALUE")
+    assert(column_error(column_cast(column_f64("f", [1.0e30]), "i64")) == "E_FRAME_VALUE")
+    assert(column_error(column_cast(column_text("t", ["true"]), "bool")) == "E_FRAME_KIND")
+    assert(column_error(column_cast(col("b"), "bool")) == "E_FRAME_KIND")
+    assert(column_error(column_cast(col("a"), "decimal")) == "E_FRAME_KIND")
+
+fn test_parse_timestamp_reads_text_columns() -> Unit:
+    let stamps = column_text_opt("when", [st("03/01/2024 10:20"), st("3/5/2024 7:08"), nt(), st("12/31/1969 23:59")])
+    let parsed = unwrap(column_parse_timestamp(stamps, "%m/%d/%Y %H:%M"))
+    assert(column_kind(parsed) == "i64")
+    assert(cells(parsed) == ["1709288400000000", "1709622480000000", "NA", "-60000000"])
+    let iso = column_text("when", ["2024-03-01T10:20:30.123456Z", "2024-03-01T12:20:30.5+02:00"])
+    assert(cells(unwrap(column_parse_timestamp(iso, ""))) == ["1709288430123456", "1709288430500000"])
+    match column_parse_timestamp(column_text("when", ["2024-03-01", "2024-02-30", "x"]), "%Y-%m-%d"):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_VALUE")
+            assert(problem.message == "column `when` row 1: E_DATE: the day at position 8 is not in that month")
+    assert(column_error(column_parse_timestamp(col("a"), "%Y")) == "E_FRAME_KIND")
+    assert(column_error(column_parse_timestamp(column_text("when", ["2024"]), "%q")) == "E_FRAME_VALUE")
+
+fn test_write_jsonl_matches_pandas_and_reads_back() -> Unit:
+    let n = column_i64_opt("n", [si(3), no_int(), si(-2)])
+    let f = column_f64_opt("f", [sf(1.5), sf(2.0), nf()])
+    let s = column_text_opt("s", [st("x"), nt(), st("y z")])
+    let b = column_from_bool("b", array_bool([true, false, false]), array_bool([true, true, false]))
+    let frame = unwrap(frame_new([n, f, s, b]))
+    assert(unwrap(frame_write_jsonl(frame, "fixtures/out.jsonl")) == 3)
+    let text = unwrap(read_text("fixtures/out.jsonl"))
+    assert(text == "{\"n\":3,\"f\":1.5,\"s\":\"x\",\"b\":true}\n{\"n\":null,\"f\":2.0,\"s\":null,\"b\":false}\n{\"n\":-2,\"f\":null,\"s\":\"y z\",\"b\":null}\n")
+    let again = unwrap(frame_read_jsonl("fixtures/out.jsonl"))
+    assert(cells(gcol(again, "n")) == ["3", "NA", "-2"])
+    assert(cells(gcol(again, "f")) == ["1.5", "2.0", "NA"])
+    assert(cells(gcol(again, "s")) == ["x", "NA", "y z"])
+    assert(cells(gcol(again, "b")) == ["true", "false", "NA"])
+    assert(column_kind(gcol(again, "n")) == "i64")
+    assert(column_kind(gcol(again, "f")) == "f64")
+
+fn test_write_jsonl_escapes_text_and_handles_empty_frames() -> Unit:
+    let odd = unwrap(frame_new([column_text("k\"ey", ["a\"b", "line\nbreak", "tab\t/slash", "é東"]), column_text("empty", ["", "", "", ""])]))
+    assert(unwrap(frame_write_jsonl(odd, "fixtures/odd.jsonl")) == 4)
+    let back = unwrap(frame_read_jsonl("fixtures/odd.jsonl"))
+    assert(cells(gcol(back, "k\"ey")) == ["a\"b", "line\nbreak", "tab\t/slash", "é東"])
+    assert(cells(gcol(back, "empty")) == ["", "", "", ""])
+    assert(unwrap(frame_write_jsonl(frame_head(odd, 0), "fixtures/none.jsonl")) == 0)
+    assert(unwrap(read_text("fixtures/none.jsonl")) == "")
+    assert(error_code_of(frame_write_jsonl(odd, "fixtures/missing-dir/out.jsonl")) != "ok")
+
+fn error_code_of(result: Result[Int, StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code

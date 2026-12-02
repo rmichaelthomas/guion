@@ -91,3 +91,39 @@ for window in (1, 2, 3, 7, 8):
 c = pd.Series([2.0, 4.0, 1.0, -3.0, 2.0, 5.0, 0.0])
 print("rolling(3).sum c =", [cell(v) for v in c.rolling(3).sum()])
 print("rolling(3).mean c =", [cell(v) for v in c.rolling(3).mean()])
+
+print("# B5 text methods")
+words = pd.Series(["Apple pie", "banana", None, " Cherry ", "apple pie", "BANANA", "", "ab"], dtype="str")
+for label, mask in (
+    ("contains an", words.str.contains("an", regex=False)),
+    ("contains empty", words.str.contains("", regex=False)),
+    ("starts a", words.str.startswith("a")),
+    ("ends e", words.str.endswith("e")),
+):
+    print(f"{label} =", [cell(v) if v is not pd.NA and v == v else "NA" for v in mask])
+for label, series in (("lower", words.str.lower()), ("upper", words.str.upper()), ("strip", words.str.strip())):
+    print(f"{label} =", [cell(v) for v in series])
+    print(f"{label} distinct =", [cell(v) for v in series.dropna().unique()])
+
+print("# B5 casts")
+texts = pd.Series(["1", " 2", "-3", None, "4"], dtype="str")
+print("text->i64 =", [cell(v, True) for v in texts.str.strip().astype("Int64")])
+print("text->f64 =", [cell(v) for v in pd.Series(["1.5", "2", "1e3", None, " -0.25 "], dtype="str").str.strip().astype("float64")])
+# numpy's astype("int64") truncates toward zero (pandas' nullable Int64 refuses a fraction).
+print("f64->i64 =", [cell(v, True) for v in pd.Series([1.9, -1.9, 2.0, 0.5], dtype="float64").astype("int64")], "(a missing row stays missing)")
+print("i64->f64 =", [cell(v) for v in pd.Series([3, None, -2], dtype="Int64").astype("float64")])
+print("i64->text =", [cell(v) for v in pd.Series([3, None, -2], dtype="Int64").astype("str")])
+print("f64->text =", [cell(v) for v in pd.Series([1.0, 2.5, -0.5, 1e20, 1.5e-07], dtype="float64").astype("str")])
+print("bool->i64 =", [cell(v, True) for v in pd.Series([True, False, None], dtype="boolean").astype("Int64")])
+print("i64->bool =", [cell(v) for v in pd.Series([0, 3, None, -1], dtype="Int64").astype("boolean")])
+
+print("# B5 jsonl (pandas to_json orient=records, lines=True)")
+J = pd.DataFrame(
+    {
+        "n": pd.array([3, None, -2], dtype="Int64"),
+        "f": pd.array([1.5, 2.0, None], dtype="float64"),
+        "s": pd.array(["x", None, "y z"], dtype="str"),
+        "b": pd.array([True, False, None], dtype="boolean"),
+    }
+)
+print(J.to_json(orient="records", lines=True))
