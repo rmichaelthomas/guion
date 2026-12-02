@@ -4321,12 +4321,14 @@ fn format_source_line(line: &str) -> String {
         if let Some((previous_text, previous_kind)) = previous.as_ref() {
             let needs_space = match text.as_str() {
                 _ if previous_sign => false,
+                // A sign directly after an opening bracket stays against it: `(-1.0)`, `[-1`.
+                "-" if sign && matches!(previous_text.as_str(), "(" | "[") => false,
                 "," | ")" | "]" | "}" | "." | ":" => false,
                 "(" | "[" => {
                     // An opening bracket after an operator, a separator or a keyword that takes a
                     // value starts a new value (`x = []`, `a or (b)`, `return [1]`), so it is
                     // spaced; after a name it is a call, a type argument or an index.
-                    (text == "(" && (previous_text == "fn" || previous_text == "record"))
+                    (text == "(" && previous_text == "record")
                         || *previous_kind == 3
                         || matches!(
                             previous_text.as_str(),
