@@ -79,7 +79,11 @@ fn a_bridged_list_operation_beside_a_task_that_allocates_matches_the_vm() {
         assert_eq!(result.native, result.vm);
         result.native.expect("runs");
     }
-    for limit in [900_000, 200_000, 80_000, 30_000, 9_000, 2_000, 300] {
+    // The task and the parent charge one pool, so whether a run fits depends on how their
+    // charges interleave. That is true of the interpreter alone: between about 200,000 and
+    // 350,000 bytes it succeeds in some runs and fails in others. Only limits clear of that band
+    // have one answer.
+    for limit in [2_000_000, 900_000, 80_000, 30_000, 9_000, 2_000, 300] {
         let result = both_with(
             source,
             HostPolicy {

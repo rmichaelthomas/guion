@@ -1705,8 +1705,17 @@ fn a_native_fold_past_64_bits_beside_a_task_that_allocates_matches_the_vm() {
         ..policy()
     };
     let result = both_with(&source, tiny);
-    assert_eq!(result.native, result.vm);
-    assert!(matches!(&result.vm, Err((code, _, _)) if code == "R_ALLOCATION_LIMIT"));
+    // The message says how many bytes remain, which depends on whether the task has charged the
+    // shared pool yet; that differs from run to run on the interpreter too. The code and the
+    // place the error is raised do not.
+    match (&result.native, &result.vm) {
+        (Err((native_code, _, native_trace)), Err((vm_code, _, vm_trace))) => {
+            assert_eq!(native_code, "R_ALLOCATION_LIMIT");
+            assert_eq!(vm_code, "R_ALLOCATION_LIMIT");
+            assert_eq!(native_trace, vm_trace);
+        }
+        other => panic!("both runs must stop at the limit: {other:?}"),
+    }
 }
 
 // ---- Higher-order operations read and write native lists as words ----
