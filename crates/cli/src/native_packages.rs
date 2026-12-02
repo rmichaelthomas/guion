@@ -143,6 +143,29 @@ pub fn check_library_surface(root: &Path) -> Result<Option<String>, String> {
     )))
 }
 
+/// The exported modules of a library package directory (a manifest with a `[package]` table and no
+/// `[project]` table), as paths under `root`; `None` for anything else. `guion fmt` and `guion lint`
+/// given such a directory work through these modules, since a library has no entry point to run.
+pub fn library_export_paths(root: &Path) -> Result<Option<Vec<std::path::PathBuf>>, String> {
+    let Ok(text) = fs::read_to_string(project_manifest_path(root)) else {
+        return Ok(None);
+    };
+    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+        return Ok(None);
+    };
+    if value.get("package").is_none() || value.get("project").is_some() {
+        return Ok(None);
+    }
+    let manifest = read_library_manifest(root, None)?;
+    Ok(Some(
+        manifest
+            .exports
+            .iter()
+            .map(|export| root.join(export))
+            .collect(),
+    ))
+}
+
 /// Name, version and content hash of every locked package that `sources` (an artifact's source
 /// identities) imports, sorted by name. A project without a lock links no packages.
 pub fn locked_package_identities(

@@ -106,6 +106,7 @@ The pure cryptography of `std:crypto` and `std:encoding` runs in the browser VM,
 | Encoding | `dagcbor_encode`, `hex_encode`/`hex_decode`, `base64_*`, `bytes_xor_key` |
 | Bit operations | `int_and`, `int_or`, `int_xor`, `int_shift_left`, `int_shift_right` (64-bit; `R_INTEGER_RANGE` and `R_SHIFT_RANGE` as natively) |
 | Text case | `text_lower`, `text_upper` (Unicode default case mapping) |
+| List toolkit | `list_slice`, `list_concat` (and `+` on lists), `list_reverse`, `list_contains`, `list_index_of`, `list_count`, `list_range`, `list_range_step`, `list_sum`, `list_min`, `list_max`, `list_argsort`, `list_take` (artifact format 92; the same results and errors as natively) |
 | Integer radix | `int_to_text_radix`, `text_parse_int_radix` (radix 2 to 36, any size of `Int`) |
 | HMAC | `crypto_hmac_sha256`, `crypto_verify_hmac_sha256` |
 | Numbers and errors | `text_parse_int`, `text_parse_float`, the `file_error_*` and `http_error_*` accessors, `task_code`, `task_index`, `task_message` (a `TaskError` comes from `try_map_list`) |
@@ -114,7 +115,7 @@ The pure cryptography of `std:crypto` and `std:encoding` runs in the browser VM,
 | Compression and formats | `gzip_compress`, `gzip_decompress`, `zlib_compress`, `zlib_decompress` (in memory), `yaml_parse`, the `toml_*` functions |
 | HTTP responses | `http_response_text`, `http_response_json` (decoding a response a page already holds) |
 | Processor cores | `core_count` answers 1 |
-| JSON | `json_parse`, `json_stringify`, `json_stringify_pretty`, `json_keys`, `json_get`, `json_index`, `json_has`, `json_len`, `json_set`, `json_push`, the `json_as_*` and `json_try_*` accessors and the JSON constructors, with native limits and error codes; and the data-library projections `json_int_column`, `json_as_int_list`, `json_text_categories`, `json_text_categories_values`, `json_project_columns` and `json_stringify_pairs` |
+| JSON | `json_parse`, `json_stringify`, `json_stringify_pretty`, `json_keys`, `json_keys_in_order`, `json_get`, `json_index`, `json_has`, `json_len`, `json_set`, `json_push`, the `json_as_*` and `json_try_*` accessors and the JSON constructors, with native limits and error codes; and the data-library projections `json_int_column`, `json_as_int_list`, `json_text_categories`, `json_text_categories_values`, `json_project_columns` and `json_stringify_pairs` |
 
 Not available, and failing with `R_HOST_UNSUPPORTED` when reached: **random bytes** (`crypto_random_bytes`, `crypto_random_hex`, `crypto_random_base64url`) stay native-only. The wrapper `crypto_tlock_encrypt` draws its randomness with `crypto_random_bytes`, so it is not available in the browser; `crypto_tlock_decrypt` is. A page that must seal a file supplies randomness itself (from `crypto.getRandomValues`) to `native_crypto_tlock_encrypt(round, chain_hash, public_key, plaintext, randomness)`.
 
@@ -138,7 +139,7 @@ Every operation the portable host does not implement fails the same way, and eac
 
 | Still unsupported | Operations (builtin names) | Why |
 |---|---|---|
-| Files | `read_text`, `write_text`, `write_text_atomic`, `read_bytes`, `write_bytes`, `file_open_lines` and the line and CSV readers (`csv_open`, `csv_read_columns`), `fs_walk`, every `std:fs` (`fs_disk_usage`, `fs_free_space`, `fs_is_link` and `fs_make_link` included), `std:tar`, `std:compress` file function (`fs_*`, including `fs_confined_path`, which resolves symlinks) | A page has no filesystem. |
+| Files | `read_text`, `write_text`, `write_text_atomic`, `read_bytes`, `write_bytes`, `file_open_lines`, `file_open_writer` and the line and CSV readers (`csv_open`, `csv_read_columns`), `fs_walk`, every `std:fs` (`fs_disk_usage`, `fs_free_space`, `fs_is_link` and `fs_make_link` included), `std:tar`, `std:compress` file function (`fs_*`, including `fs_confined_path`, which resolves symlinks) | A page has no filesystem. |
 | Network | `http_get`, `http_request*`, `std:net`, `std:tls` and the web server | A page has no sockets; use `fetch` and pass the bytes in as program input. `http_response_text` and `http_response_json` work on a response the program already holds. |
 | Database | `sqlite_*` | SQLite opens a file. |
 | Clock and sleep | `unix_time_ms`, `time_today_local`, `sleep_ms` | There is no clock to read and no thread to block. Pass the time in as input. |
@@ -157,7 +158,7 @@ The module does not inherit permissions from `guion.toml` or the command line, a
 - **No events.** There are no callbacks, timers or listeners. A run is one synchronous call from entry to result.
 - **No JavaScript imports.** The module declares no imports; it cannot call into the page, and the page cannot hand it functions.
 - **No in-browser grants.** There is no way to grant a file root, a network host or a clock from the page. A non-empty `capabilities` list is an error, not a request.
-- **No `parallel_map`.** It needs threads, and the browser VM has none: it fails with `R_HOST_UNSUPPORTED` naming `ParallelMap`. Everything else that takes a function runs: `map_list`, `try_map_list`, `filter_list`, `fold_list`, `any_list` and `all_list` (all `HigherOrder`) accept closures that capture variables, and `sort` (`SortNatural`), `sort_by` (`SortByKey`, or `SortBy` with a comparator), `sort_by_int_key` (`SortByIntKey`) and `merge_sorted_by_int_key` (`MergeSortedByIntKey`) order values exactly as the native runtime does, with the same instruction and allocation charges. As natively, a sort takes a named function or a literal that captures nothing; a closure passed to one is `R_FN_CLOSURE`. Use a `for` loop in place of `parallel_map` in code meant for the browser.
+- **No `parallel_map`.** It needs threads, and the browser VM has none: it fails with `R_HOST_UNSUPPORTED` naming `ParallelMap`. Everything else that takes a function runs: `map_list`, `try_map_list`, `filter_list`, `fold_list`, `any_list` and `all_list` (all `HigherOrder`) accept closures that capture variables, and `sort` (`SortNatural`), `sort_by` (`SortByKey`, or `SortBy` with a comparator), `sort_by_int_key` (`SortByIntKey`) and `merge_sorted_by_int_key` (`MergeSortedByIntKey`) order values exactly as the native runtime does, with the same instruction and allocation charges. As natively, a sort takes a named function or a closure, the captured values going before the item. Use a `for` loop in place of `parallel_map` in code meant for the browser.
 - **No source compilation in the ABI.** The VM runs artifacts only. Compiling source in the browser is the separate `guion_compiler.wasm` adapter above.
 - **No persistence.** Nothing survives between calls except what the host keeps itself.
 

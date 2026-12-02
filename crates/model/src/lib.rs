@@ -125,9 +125,9 @@ mod tests {
     use super::Shared;
     use super::{
         Artifact, BigInt, BuildMetadata, CodecFunction, CryptoFunction, ExternalFunction,
-        FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue, NetFunction, Op,
-        PackageIdentity, ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span,
-        TlsFunction, Type, Value,
+        FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue, ListFunction,
+        NetFunction, Op, PackageIdentity, ProcessFunction, RegexFunction, ResourceLimits,
+        SharedJson, Span, TlsFunction, Type, Value,
     };
 
     #[test]
@@ -1611,9 +1611,34 @@ mod tests {
     }
 
     #[test]
+    fn json_keys_in_order_is_gated_on_format_93() {
+        assert_gated(Op::JsonKeysInOrder, 93);
+    }
+
+    #[test]
+    fn file_writer_instructions_are_gated_on_format_94() {
+        assert_gated(Op::FileOpenWriter, 94);
+        assert_gated(Op::FileWrite, 94);
+        assert_gated(Op::FileCloseWriter, 94);
+    }
+
+    #[test]
     fn radix_instructions_are_gated_on_format_90() {
         assert_gated(Op::IntToTextRadix, 90);
         assert_gated(Op::TextParseIntRadix, 90);
+    }
+
+    #[test]
+    fn list_instructions_are_gated_on_format_92() {
+        for function in ListFunction::ALL {
+            assert_gated(Op::List(function), 92);
+            assert_eq!(ListFunction::from_code(function.code()), Some(function));
+            assert_eq!(
+                ListFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+        }
+        assert_eq!(ListFunction::from_code(14), None);
     }
 
     #[test]
@@ -3925,6 +3950,135 @@ impl HigherOrderKind {
     }
 }
 
+/// Pure list functions behind `Op::List` (artifact format 92). Codes are part of the format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ListFunction {
+    /// `list_slice(xs, start, end)`: the half-open range `start..end` as a new list.
+    Slice,
+    /// `list_concat(a, b)` and `a + b` on two lists.
+    Concat,
+    /// `list_reverse(xs)`.
+    Reverse,
+    /// `list_contains(xs, value) -> Bool`, using the equality of `==`.
+    Contains,
+    /// `list_index_of(xs, value) -> Option[Int]`, the first index.
+    IndexOf,
+    /// `list_count(xs, value) -> Int`.
+    Count,
+    /// `list_range(start, end) -> List[Int]`.
+    Range,
+    /// `list_range_step(start, end, step) -> List[Int]`.
+    RangeStep,
+    /// `list_sum(xs)` for `List[Int]` and `List[Float64]`.
+    Sum,
+    /// `list_min(xs) -> Option[T]` for `List[Int]` and `List[Float64]`.
+    Min,
+    /// `list_max(xs) -> Option[T]` for `List[Int]` and `List[Float64]`.
+    Max,
+    /// `list_argsort(xs) -> List[Int]`: the stable order `sort` uses, as indices.
+    Argsort,
+    /// `list_take(xs, indices) -> List[T]`: a gather.
+    Take,
+    /// `list_sum(xs)` for `List[Float64]`: its own code so an empty list sums to `0.0`.
+    SumFloat,
+}
+
+impl ListFunction {
+    pub const ALL: [ListFunction; 14] = [
+        ListFunction::Slice,
+        ListFunction::Concat,
+        ListFunction::Reverse,
+        ListFunction::Contains,
+        ListFunction::IndexOf,
+        ListFunction::Count,
+        ListFunction::Range,
+        ListFunction::RangeStep,
+        ListFunction::Sum,
+        ListFunction::Min,
+        ListFunction::Max,
+        ListFunction::Argsort,
+        ListFunction::Take,
+        ListFunction::SumFloat,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every list function is listed") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    /// The instruction name used by builtin catalogs and the textual bytecode form.
+    pub fn op_name(self) -> &'static str {
+        match self {
+            ListFunction::Slice => "ListSlice",
+            ListFunction::Concat => "ListConcat",
+            ListFunction::Reverse => "ListReverse",
+            ListFunction::Contains => "ListContains",
+            ListFunction::IndexOf => "ListIndexOf",
+            ListFunction::Count => "ListCount",
+            ListFunction::Range => "ListRange",
+            ListFunction::RangeStep => "ListRangeStep",
+            ListFunction::Sum => "ListSum",
+            ListFunction::Min => "ListMin",
+            ListFunction::Max => "ListMax",
+            ListFunction::Argsort => "ListArgsort",
+            ListFunction::Take => "ListTake",
+            ListFunction::SumFloat => "ListSumFloat",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    /// The name of the builtin the function implements, used in error messages.
+    pub fn builtin_name(self) -> &'static str {
+        match self {
+            ListFunction::Slice => "list_slice",
+            ListFunction::Concat => "list_concat",
+            ListFunction::Reverse => "list_reverse",
+            ListFunction::Contains => "list_contains",
+            ListFunction::IndexOf => "list_index_of",
+            ListFunction::Count => "list_count",
+            ListFunction::Range => "list_range",
+            ListFunction::RangeStep => "list_range_step",
+            ListFunction::Sum => "list_sum",
+            ListFunction::Min => "list_min",
+            ListFunction::Max => "list_max",
+            ListFunction::Argsort => "list_argsort",
+            ListFunction::Take => "list_take",
+            ListFunction::SumFloat => "list_sum",
+        }
+    }
+
+    /// Number of operands the function pops.
+    pub fn arity(self) -> usize {
+        match self {
+            ListFunction::Slice | ListFunction::RangeStep => 3,
+            ListFunction::Concat
+            | ListFunction::Contains
+            | ListFunction::IndexOf
+            | ListFunction::Count
+            | ListFunction::Range
+            | ListFunction::Take => 2,
+            ListFunction::Reverse
+            | ListFunction::Sum
+            | ListFunction::Min
+            | ListFunction::Max
+            | ListFunction::Argsort
+            | ListFunction::SumFloat => 1,
+        }
+    }
+}
+
 /// Pure `Float64` math functions behind `Op::Math`. Codes are part of artifact format 52.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MathFunction {
@@ -4931,6 +5085,7 @@ pub enum Op {
     Net(NetFunction),
     Tls(TlsFunction),
     Array(ArrayFunction, ElementType),
+    List(ListFunction),
     ArraySetLocal(usize),
     CsvReadColumns,
     SortNatural,
@@ -4956,6 +5111,10 @@ pub enum Op {
     TextLower,
     TextUpper,
     JsonKeys,
+    JsonKeysInOrder,
+    FileOpenWriter,
+    FileWrite,
+    FileCloseWriter,
     JsonStringifyPretty,
     IntToTextRadix,
     TextParseIntRadix,
@@ -5165,7 +5324,7 @@ impl Artifact {
         artifact_uses_int_map(self)
     }
 
-    pub const CURRENT_VERSION: u32 = 91;
+    pub const CURRENT_VERSION: u32 = 94;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -5557,6 +5716,24 @@ impl Artifact {
                 "tcp_peer requires artifact format 90",
             ));
         }
+        if self.format_version < 92 && artifact_uses_list_functions(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 94 && artifact_uses_file_writer(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "file writers require artifact format 94",
+            ));
+        }
+        if self.format_version < 93 && artifact_uses_json_keys_in_order(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "json_keys_in_order requires artifact format 93",
+            ));
+        }
         if self.format_version < 91 && artifact_uses_make_link(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -5910,6 +6087,10 @@ impl Artifact {
                         w.u8(177);
                         w.u8(function.code());
                     }
+                    Op::List(function) => {
+                        w.u8(233);
+                        w.u8(function.code());
+                    }
                     Op::Array(function, element) => {
                         w.u8(193);
                         w.u8(function.code());
@@ -6027,6 +6208,10 @@ impl Artifact {
                     Op::TextParseIntRadix => w.u8(230),
                     Op::TomlGetTextList => w.u8(231),
                     Op::TomlKeys => w.u8(232),
+                    Op::JsonKeysInOrder => w.u8(234),
+                    Op::FileOpenWriter => w.u8(235),
+                    Op::FileWrite => w.u8(236),
+                    Op::FileCloseWriter => w.u8(237),
                     Op::RandomBytes => w.u8(201),
                     Op::SqliteBeginRead => w.u8(202),
                     Op::LogAppend => w.u8(203),
@@ -6721,6 +6906,37 @@ impl Artifact {
                         return Err(ArtifactError::new(
                             "E_ARTIFACT_VERSION",
                             "toml_get_text_list and toml_keys require artifact format 91",
+                        ));
+                    }
+                    233 if format_version >= 92 => {
+                        let code = r.u8()?;
+                        Op::List(ListFunction::from_code(code).ok_or_else(|| {
+                            ArtifactError::new(
+                                "E_ARTIFACT_ENCODING",
+                                format!("list instruction has unknown function code {code}"),
+                            )
+                        })?)
+                    }
+                    233 => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_VERSION",
+                            LIST_FUNCTIONS_REQUIRE_92,
+                        ));
+                    }
+                    235 if format_version >= 94 => Op::FileOpenWriter,
+                    236 if format_version >= 94 => Op::FileWrite,
+                    237 if format_version >= 94 => Op::FileCloseWriter,
+                    235..=237 => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_VERSION",
+                            "file writers require artifact format 94",
+                        ));
+                    }
+                    234 if format_version >= 93 => Op::JsonKeysInOrder,
+                    234 => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_VERSION",
+                            "json_keys_in_order requires artifact format 93",
                         ));
                     }
                     210 if format_version >= 74 => {
@@ -7595,6 +7811,37 @@ fn artifact_uses_format_90_text_json(artifact: &Artifact) -> bool {
     })
 }
 
+const LIST_FUNCTIONS_REQUIRE_92: &str = "list_slice, list_concat, list_reverse, list_contains, list_index_of, list_count, list_range, list_range_step, list_sum, list_min, list_max, list_argsort, list_take and `+` on lists require artifact format 92";
+
+fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function
+            .code
+            .iter()
+            .any(|instruction| matches!(instruction.op, Op::List(_)))
+    })
+}
+
+fn artifact_uses_file_writer(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::FileOpenWriter | Op::FileWrite | Op::FileCloseWriter
+            )
+        })
+    })
+}
+
+fn artifact_uses_json_keys_in_order(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function
+            .code
+            .iter()
+            .any(|instruction| matches!(instruction.op, Op::JsonKeysInOrder))
+    })
+}
+
 fn artifact_uses_toml_lists(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function
@@ -8281,6 +8528,9 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                         | Op::FileOpenLines
                         | Op::FileNextLine
                         | Op::FileClose
+                        | Op::FileOpenWriter
+                        | Op::FileWrite
+                        | Op::FileCloseWriter
                         | Op::CsvOpen
                         | Op::CsvNext
                         | Op::CsvReadColumns

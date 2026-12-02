@@ -128,29 +128,58 @@ fn main() -> Int:
 }
 
 #[test]
-fn sorting_with_a_capturing_literal_is_refused_at_check_time() {
-    let (ok, _, err) = run(r##"fn main() -> Int:
+fn sorting_with_a_capturing_literal_uses_the_captured_value() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
     let k = 2
-    let sorted = sort_by_int_key([3, 1, 2], fn(x: Int) -> Int: x * k)
-    print(f"{len(sorted)}")
+    let sorted = sort_by_int_key([3, 1, 2], fn(x: Int) -> Int: (x * k) % 5)
+    print(f"{sorted[0]}{sorted[1]}{sorted[2]}")
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "312\n");
+}
+
+#[test]
+fn sorting_with_a_closure_held_in_a_variable_uses_the_captured_value() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let k = 2
+    let key = fn(x: Int) -> Int: (x * k) % 5
+    let sorted = sort_by_int_key([3, 1, 2], key)
+    print(f"{sorted[0]}{sorted[1]}{sorted[2]}")
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "312\n");
+}
+
+#[test]
+fn a_worker_literal_cannot_capture_a_task_and_the_message_names_the_type() {
+    let (ok, _, err) = run(r##"fn work(n: Int) -> Int:
+    return n + 1
+
+fn main() -> Int:
+    together:
+        let t = start(work, 1)
+        let r = parallel_map([1, 2], fn(x: Int) -> Int: x + len([t]), 2)
+        print(r)
     return 0
 "##);
     assert!(!ok);
     assert!(err.contains("E_FN_CLOSURE"), "{err}");
-    assert!(!err.contains("runtime error"), "{err}");
+    assert!(err.contains("Task"), "{err}");
 }
 
 #[test]
-fn sorting_with_a_closure_held_in_a_variable_still_says_it_needs_a_named_function() {
+fn start_still_refuses_a_capturing_function_literal() {
     let (ok, _, err) = run(r##"fn main() -> Int:
     let k = 2
-    let key = fn(x: Int) -> Int: x * k
-    let sorted = sort_by_int_key([3, 1, 2], key)
-    print(f"{len(sorted)}")
+    together:
+        let t = start(fn(x: Int) -> Int: x * k, 1)
+        print(wait(t))
     return 0
 "##);
     assert!(!ok);
-    assert!(err.contains("R_FN_CLOSURE"), "{err}");
+    assert!(err.contains("E_FN_CLOSURE"), "{err}");
 }
 
 #[test]

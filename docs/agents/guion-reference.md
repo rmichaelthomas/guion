@@ -17,7 +17,7 @@ Statements: `let`, `var`, `set`, `return`, `if`/`else`, `while`, `for name in li
 
 Everyday forms: see `docs/reference.md`.
 
-- Expressions: arbitrary-precision integer literals (decimal, or `0x`/`0X` hexadecimal, `0o`/`0O` octal and `0b`/`0B` binary, with `_` allowed between any two digits as in `1_000_000` and `0xFF_FF`; a misplaced `_`, a prefix with no digits or a digit outside the base is `E_NUMBER_LITERAL` at that character; a negative value is the unary `-`; `007` is 7), finite `Float64` literals with a decimal point or exponent (digits may be separated with `_` too), booleans (`true`, `false`), double-quoted UTF-8 text with `\u{H...}` Unicode scalar escapes (one to six hexadecimal digits; surrogate values and values above U+10FFFF are invalid), local/function names, calls, record construction/access, list literals, map literals with unique text keys, list/map/text/bytes indexing, parentheses, unary `-` and `not`, and binary `*`, `/`, `//`, `%`, `+`, `-`, comparisons `== != < <= > >=`, and short-circuit `and` / `or`. `Float64` is IEEE 754 binary64; its arithmetic and comparisons require two `Float64` values, reject non-finite literals/results, and never convert `Int` implicitly. `sqrt(Float64)` returns the non-negative square root; a negative input raises `R_MATH_DOMAIN`. Float division by zero raises `R_DIV_ZERO`. Integer `/` truncates toward zero; `//` rounds down; `%` follows the divisor's sign, so `a == (a // b) * b + (a % b)`. All three integer division operators raise `R_DIV_ZERO` on a zero divisor. Map literals infer one homogeneous value type; an empty map needs a `Map[Text, T]` annotation or other expected type, and keys must be text literals. Empty list literals likewise need an expected `List[T]` type. `list_push(List[T], T)` appends and `list_set(List[T], Int, T)` replaces an existing zero-based index; both return immutable copies, and the compiler may use copy-on-write for updates assigned back to the same mutable local while preserving aliases; out-of-range replacement raises `R_LIST_INDEX`. `Map[Text, T]` is immutable, `map_set` returns an updated copy, `map_has` tests membership, keys iterate and display in Unicode scalar lexicographic order, lookup of an absent key raises `R_MAP_KEY_MISSING`, and `len` supports lists, maps, Bytes (byte count), and Text (Unicode scalar count). Text indexing is zero-based by Unicode scalar and out-of-range access is a runtime error. `Bytes` indexing (artifact format 89) `data[i]` gives the byte at zero-based `i` as an `Int` from 0 to 255; an index outside `0` to `len(data) - 1` raises `R_INDEX_BOUNDS` and a negative one `R_INDEX_INVALID`. `text_slice(text, start, end)` returns a copied half-open range by Unicode scalar index, with a non-negative start, an exclusive end, and `0 <= start <= end <= len(text)`; an invalid range raises `R_INDEX_BOUNDS`. Types include `List[T]`, `Map[Text, T]`, `Option[T]`, and `Result[T, E]`; `Some(value)`, `None`, `Ok(value)` and `Err(error)` build a value wherever its type is known from where it goes: a return, an annotated `let`, a `set`, an argument, a record field, a list or map element, or another constructor (`return Ok(None)` in a function returning `Result[Option[T], E]`, `Some(Ok(x))`). `Some(x)` with nothing else to go on takes the type of `x`; where the type cannot be known (`let v = None`) or another type is expected, it is `E_OPTION_CONSTRUCTOR_CONTEXT` or `E_RESULT_CONSTRUCTOR_CONTEXT`, and the fix is to write the type: `let v: Option[Int] = None`. Precedence from low to high: `or`, `and`, comparisons, `+ -`, `* / // %`, unary, calls/indexing/field access/atoms. `+` accepts two Ints, two Float64 values, or two Text values.
+- Expressions: arbitrary-precision integer literals (decimal, or `0x`/`0X` hexadecimal, `0o`/`0O` octal and `0b`/`0B` binary, with `_` allowed between any two digits as in `1_000_000` and `0xFF_FF`; a misplaced `_`, a prefix with no digits or a digit outside the base is `E_NUMBER_LITERAL` at that character; a negative value is the unary `-`; `007` is 7), finite `Float64` literals with a decimal point or exponent (digits may be separated with `_` too), booleans (`true`, `false`), double-quoted UTF-8 text with `\u{H...}` Unicode scalar escapes (one to six hexadecimal digits; surrogate values and values above U+10FFFF are invalid), local/function names, calls, record construction/access, list literals, map literals with unique text keys, list/map/text/bytes indexing, parentheses, unary `-` and `not`, and binary `*`, `/`, `//`, `%`, `+`, `-`, comparisons `== != < <= > >=`, and short-circuit `and` / `or`. `Float64` is IEEE 754 binary64; its arithmetic and comparisons require two `Float64` values, reject non-finite literals/results, and never convert `Int` implicitly. `sqrt(Float64)` returns the non-negative square root; a negative input raises `R_MATH_DOMAIN`. Float division by zero raises `R_DIV_ZERO`. Integer `/` truncates toward zero; `//` rounds down; `%` follows the divisor's sign, so `a == (a // b) * b + (a % b)`. All three integer division operators raise `R_DIV_ZERO` on a zero divisor. Map literals infer one homogeneous value type; an empty map needs a `Map[Text, T]` annotation or other expected type, and keys must be text literals. Empty list literals likewise need an expected `List[T]` type. `list_push(List[T], T)` appends and `list_set(List[T], Int, T)` replaces an existing zero-based index; both return immutable copies, and the compiler may use copy-on-write for updates assigned back to the same mutable local while preserving aliases; out-of-range replacement raises `R_LIST_INDEX`. `Map[Text, T]` is immutable, `map_set` returns an updated copy, `map_has` tests membership, keys iterate and display in Unicode scalar lexicographic order, lookup of an absent key raises `R_MAP_KEY_MISSING`, and `len` supports lists, maps, Bytes (byte count), and Text (Unicode scalar count). Text indexing is zero-based by Unicode scalar and out-of-range access is a runtime error. `Bytes` indexing (artifact format 89) `data[i]` gives the byte at zero-based `i` as an `Int` from 0 to 255; an index outside `0` to `len(data) - 1` raises `R_INDEX_BOUNDS` and a negative one `R_INDEX_INVALID`. `text_slice(text, start, end)` returns a copied half-open range by Unicode scalar index, with a non-negative start, an exclusive end, and `0 <= start <= end <= len(text)`; an invalid range raises `R_INDEX_BOUNDS`. Types include `List[T]`, `Map[Text, T]`, `Option[T]`, and `Result[T, E]`; `Some(value)`, `None`, `Ok(value)` and `Err(error)` build a value wherever its type is known from where it goes: a return, an annotated `let`, a `set`, an argument, a record field, a list or map element, or another constructor (`return Ok(None)` in a function returning `Result[Option[T], E]`, `Some(Ok(x))`). `Some(x)` with nothing else to go on takes the type of `x`; where the type cannot be known (`let v = None`) or another type is expected, it is `E_OPTION_CONSTRUCTOR_CONTEXT` or `E_RESULT_CONSTRUCTOR_CONTEXT`, and the fix is to write the type: `let v: Option[Int] = None`. Precedence from low to high: `or`, `and`, comparisons, `+ -`, `* / // %`, unary, calls/indexing/field access/atoms. `+` accepts two Ints, two Float64 values, two Text values, or two lists of one type.
 
 ## Runtime rules
 
@@ -35,14 +35,17 @@ Everyday forms: see `docs/reference.md`.
 - `sleep_ms(ms: Int) -> Unit` (artifact format 88) blocks the calling thread for at least `ms` milliseconds; `ms` outside 0 to 86400000 (one day) is the runtime fault `R_SLEEP_RANGE`. It needs no grant and is reported as the effect `clock.sleep`. It waits in slices of at most 10 ms, so a task that reaches its `wait_within` deadline or is stopped, and Ctrl-C, end it promptly; in a program that polls for signals with `process_signal_poll`, a signal that arrives ends one sleep early on each thread, so `main` and every sleeping task wake once for it (later sleeps on the same thread run their full time), and stays pending for the next poll. A tape does not record it, and a replay returns at once. In the browser it is `R_HOST_UNSUPPORTED`. A function that calls it runs in the VM, not as machine code.
 - `text_lower(value: Text) -> Text` and `text_upper(value: Text) -> Text` in `std:text` (artifact format 90) change case with the Unicode default case mapping, for display: `Straße` uppercases to `STRASSE`, a capital sigma ending a word lowercases to the final form `ς`, and `İ` lowercases to `i` followed by a combining dot, so the result can be longer than the input (a result over the text limit is `R_TEXT_LIMIT`). To compare text without regard to case, use `text_casefold`. They need no grant and run in the browser VM.
 - `text_starts_with(value: Text, prefix: Text) -> Bool` and `text_ends_with(value: Text, suffix: Text) -> Bool` in `std:text` test whether a `Text` begins or ends with another, comparing Unicode scalar values as `len` and `text_slice` count them. An empty prefix or suffix is `true`, and one longer than the value is `false`, never an error: `text_starts_with("/Users/x/target/a", "/Users/x/target/")` is `true`, `text_starts_with("/", "/Users/x/target/")` is `false` and `text_ends_with("a.tar.gz", ".gz")` is `true`. They are written in Guion in `std:text`, need no grant and no artifact format change, and run in the browser VM.
+- The list toolkit (artifact format 92): `list_slice(xs, start, end)` (as `text_slice`), `list_concat(a, b)`, `a + b`, `list_reverse`, `list_contains`, `list_index_of` (`Option[Int]`) and `list_count` (the equality of `==`; `E_FN_COMPARE` for function values), `list_range(start, end)` and `list_range_step(start, end, step)` (the numbers `for i in range(...)` visits; step 0 is `R_RANGE_STEP`), `list_sum` (`Int` exact, `Float64` left to right), `list_min` and `list_max` (`Option`; first of equal `Float64` wins), `list_argsort` (`sort`'s order, as indices) and `list_take` (a gather; `R_LIST_INDEX`). Results are new lists. Details: `docs/reference.md`.
 - `json_keys(value: Json) -> Result[List[Text], JsonError]` in `std:json` (artifact format 90) lists an object's top-level keys in the order `json_stringify` writes them, which is ascending byte order of the key text; a value that is not an object is `Err` with code `R_JSON_TYPE`. It needs no grant and runs in the browser VM.
+- `json_keys_in_order(source: Text) -> Result[List[Text], JsonError]` in `std:json` (artifact format 93) lists the top-level keys of the JSON object a text writes in the order the text writes them (a `Json` value keeps its keys sorted, so the order is read from the text). The text is decoded as `json_parse` decodes it, with the same errors and limits; text that is not an object is `Err` with code `R_JSON_TYPE`. It needs no grant and runs in the browser VM.
 - `json_stringify_pretty(value: Json, indent: Int) -> Text` in `std:json` (artifact format 90) writes the value with each array element and object member on its own line, indented by `indent` spaces per level (0 to 16, else the runtime fault `R_JSON_INDENT`; 0 puts the lines at the left edge), `": "` after a key, `,` at the end of every line but the last of a container, `{}` and `[]` for empty containers, no trailing newline, non-ASCII text as is, and strings and numbers written as `json_stringify` writes them. It needs no grant and runs in the browser VM.
 - `int_to_text_radix(value: Int, radix: Int) -> Text` and `text_parse_int_radix(text: Text, radix: Int) -> Result[Int, FileError]` in `std:text` (artifact format 90) write and read an `Int` of any size in radix 2 to 36: lowercase digits, a leading `-` for a negative value, no prefix, no separators; parsing accepts either case and one optional leading `-` and gives `Err` with code `E_INT_PARSE` for anything else. A radix outside 2 to 36 is `R_RADIX_RANGE`, a parsed value over the digit limit `R_INTEGER_LIMIT`. Pure, no grant; the browser VM runs them.
 - `fs_set_mode(path: Text, mode: Int) -> Result[Unit, FileError]` and `fs_mode(path: Text) -> Result[Int, FileError]` in `std:fs` (artifact format 90) set and read permission bits as an `Int`, as `chmod` does and following symlinks. `mode` is 0 to `0o7777` (`0o600`, `0o755`, `0o4755`); anything else is `R_FILE_MODE_INVALID`. `fs_mode` returns the bits as an `Int` (`0o600` is 384), so `int_to_text_radix(mode, 8)` shows `"600"`. The path resolves against the granted file root like every other `std:fs` function, never the working directory, so it cannot leave the root; `fs_set_mode` needs the file-write grant and is reported as `filesystem.write`, `fs_mode` needs the file-read grant and is reported as `filesystem.read`. A missing path is `R_FILE_NOT_FOUND` and a refusal by the operating system is `R_FILE_PERMISSION`. Where the host has no permission bits (Windows) both are `R_FILE_UNSUPPORTED`, and the browser VM refuses them with `R_HOST_UNSUPPORTED`. A recording keeps them on the tape like the other file operations.
 - `toml_get_text_list(document, path) -> Result[List[Text], StdError]` and `toml_keys(document, path) -> Result[List[Text], StdError]` in `std:toml` (artifact format 91) return an array's strings in order and a table's keys in document order (an empty `path` is the root table). A missing path, a wrong kind of value or a non-string element is `Err` with code `E_TOML_TYPE`. No grant; they run in the browser VM.
 - `fs_disk_usage(path: Text) -> Result[Int, FileError]`, `fs_free_space(path: Text) -> Result[Int, FileError]` and `fs_is_link(path: Text) -> Result[Bool, FileError]` in `std:fs` (artifact format 91) report disk use, free space and symbolic links. `fs_disk_usage` returns the bytes the named entry occupies on disk (`st_blocks * 512`, like `du -k` times 1024, so a sparse file counts only its allocated blocks); for a directory it adds every entry beneath it. It never follows symbolic links (a link counts its own blocks only, and a link at `path` is measured, not followed), skips entries on a different device from `path` (like `du -x`) and counts each hard-linked file once per call. A missing path is `R_FILE_NOT_FOUND`, a directory beneath that cannot be read is `R_FILE_PERMISSION` naming its path relative to `path`, and a child that disappears during the walk is skipped. `fs_free_space` returns the bytes available to an unprivileged user on the volume that holds `path` (`statvfs` `f_bavail * f_frsize`); it follows symbolic links and is confined to the file root, and `"."` is the file root. `fs_is_link` is `Ok(true)` when the named entry is a symbolic link, dangling or not, and `Ok(false)` for anything else and for a missing path (as `fs_exists` gives `false`); the link is not followed, so its parent must be inside the root but its target need not be. All three need only the file-read grant and are reported as `filesystem.read`. `fs_disk_usage` and `fs_is_link` search every read root and, like `fs_walk`, refuse a path that passes through a symbolic link in a leading component with `R_HOST_DENIED`. Windows gives `R_FILE_UNSUPPORTED` for `fs_disk_usage` and `fs_free_space` (`fs_is_link` works there) and the browser VM `R_HOST_UNSUPPORTED` for all three. A recording keeps them on the tape like the other file operations.
+- `fs_open_writer(path: Text) -> Result[FileWriter, FileError]`, `fs_write(writer: FileWriter, text: Text) -> Result[Unit, FileError]` and `fs_close_writer(writer: FileWriter) -> Result[Unit, FileError]` in `std:fs` (artifact format 94) stream text into a file a piece at a time, as `fs_open_lines` streams one out. `fs_open_writer` creates the file or empties it, the path resolving inside the file root like every other write; `fs_write` appends in order; `fs_close_writer` writes out what is buffered and reports an error, and a call on a closed writer is `R_RESOURCE_CLOSED`. A writer holds a 64 KiB buffer, charged to the allocation budget when it opens. One `fs_write` over `max_file_bytes` is the runtime fault `R_FILE_LIMIT`, as a whole-file write is; the file as a whole has no limit, so a file larger than `max_text_bytes` can be written. A writer left open when the program ends is flushed and closed without a report. It needs the file-write grant (`filesystem.write`), and the browser VM gives `R_HOST_UNSUPPORTED`. A recording keeps the three on the tape like the other file operations.
 - `fs_make_link(target: Text, link: Text) -> Result[Unit, FileError]` in `std:fs` (artifact format 91) creates a symbolic link at `link` whose stored text is `target`, as `ln -s target link` does. The target is stored as is: it is not resolved or checked and may be relative, absolute, outside the file root or dangling, and reads through the link stay confined to the file root like every other path. `link` is a new entry whose parent must lie inside the file root, as for `fs_make_dir` and the write functions; an existing entry at `link` is `R_FILE_EXISTS`. It needs the file-write grant (`filesystem.write`). Windows gives `R_FILE_UNSUPPORTED` and the browser VM `R_HOST_UNSUPPORTED`. A recording keeps it on the tape like the other file operations.
-- `parallel_map(items, worker, limit)` calls a named unary function on immutable list items in worker-local VM instances and returns `Result[List[U], TaskError]`. `is_ok(result)` tests the variant; `unwrap(result)` returns the list from `Ok`; `error(result)` returns the `TaskError` from `Err`. `task_index`, `task_code`, and `task_message` read its failed input index and failure details. Workers preserve result order, use a bounded shared worker instruction allowance, stop scheduling and poll cancellation after failure, join running tasks, and merge completed output by input index. An instruction-limit failure inside a worker is a `TaskError`; host setup errors still fail the invocation.
+- `parallel_map(items, worker, limit)` calls a unary function value on immutable list items in worker-local VM instances and returns `Result[List[U], TaskError]`. `is_ok(result)` tests the variant; `unwrap(result)` returns the list from `Ok`; `error(result)` returns the `TaskError` from `Err`. `task_index`, `task_code`, and `task_message` read its failed input index and failure details. Workers preserve result order and merge completed output by input index. The allocation and instruction limits count the items in index order, as if they had run one after the other: each item is charged against what the items before it left of the call's allowance (at most three quarters of what was left when the call began, so the caller keeps a quarter to handle the result), the first item that does not fit, or that fails on its own, is the failure, with the numbers a sequential run would report, and items after it are discarded and not counted. The outcome, the output, the error and the charges are therefore the same on every run, with any worker count, in machine code and on the interpreter. An item whose function can reach something outside the program (a file written, a request or message sent, a command started, input read, a database or log written, a task started) is never run twice, so it is not given less than the call may use while it runs; when it is done, it is charged against what the items before it left, and if it used more than that it fails at item level with the same code (`R_ALLOCATION_LIMIT` or `R_STEP_LIMIT`), a message that names the item and what was left for it, and a trace that holds the item function's entry, the same for every worker count. An item that cannot reach such an operation fails exactly where a sequential run would stop it. Items after the failing one may already have done their outside effects when the failure is known; those are not undone, and no item's effect happens twice. While items run they may hold more memory at once than the limit allows (up to the worker count less one times the call's allowance); the limit bounds what the items are charged for, in order, not memory in use during the call. Deadlines of `try_parallel_map` depend on the clock, and a limit that bounds live memory (the `guion` command line's memory limit) on how much memory the process holds, so those stay scheduling-dependent. An instruction-limit failure inside a worker is a `TaskError`; host setup errors still fail the invocation.
 - Numeric conversion and math (artifact format 52): `int_to_float(Int) -> Float64`, `float_to_int(Float64) -> Int` (truncates toward zero), `int_to_text(Int) -> Text`, and `float_to_text(Float64) -> Text` (the same shortest round-trip text `print` shows). `std:math` provides `math_sin`, `math_cos`, `math_tan`, `math_asin`, `math_acos`, `math_atan`, `math_atan2`, `math_sinh`, `math_cosh`, `math_tanh`, `math_exp`, `math_ln`, `math_log10`, `math_log2`, `math_log`, `math_pow`, `math_hypot`, `math_abs`, `math_floor`, `math_ceil`, `math_round` (half away from zero), `math_floor_int`, `math_ceil_int`, `math_round_int`, `math_radians`, `math_degrees`, and the constants `math_pi()`, `math_tau()`, `math_e()`. A domain error raises `R_MATH_DOMAIN`, zero to a negative power raises `R_DIV_ZERO`, and a non-finite result raises `R_FLOAT_NONFINITE`. Results use the platform's IEEE 754 libm, so they can differ in the last digit between targets. `std:random` is a deterministic SplitMix64 generator over immutable `Rng` values: `random_new(seed)`, `random_next_u64` (in `[0, 2^64)`), `random_next_i64` (the same 64 bits read as a signed integer), `random_next_float` (in `[0, 1)`), and `random_next_range(rng, low, high)` (uniform over `low <= value < high`, by rejection sampling; a range of more than 2^64 values raises `R_RANDOM_RANGE`); each returns the value together with the next `Rng`. The same seed gives the same sequence on every target. It reads no clock; seed it from `unix_time_ms()` when a changing sequence is wanted. From artifact format 61 the generator state in `Rng.state` is the 64-bit state read as a signed integer, and every function except `random_next_u64` runs on the machine-code path; the sequences are the same as in format 52.
 - Bytes, encodings and URLs (artifact format 53): `bytes_to_ints(Bytes) -> List[Int]`, `bytes_slice(Bytes, start, end) -> Bytes` (raises `R_INDEX_BOUNDS` outside `0 <= start <= end <= len`), `text_from_bytes(Bytes) -> Option[Text]` (strict UTF-8) and `text_from_bytes_lossy(Bytes) -> Text`. `std:encoding` provides `base64_encode`/`base64_decode` and `base64url_encode`/`base64url_decode` (padded; decoding is strict about alphabet, length and padding and returns `E_BASE64_INVALID`), `hex_encode`/`hex_decode` (lowercase output; either case accepted; `E_HEX_INVALID`), and `encoding_utf8_encode`, `encoding_utf8_decode` (`E_UTF8_INVALID`) and `encoding_utf8_decode_lossy`. `std:url` provides `url_parse(Text) -> Result[Url, StdError]` (an RFC 3986 split into `scheme`, `userinfo`, `host`, `port` (`-1` when absent), `path`, `query` and `fragment`, with no normalization; bracketed IPv6 hosts; `E_URL_INVALID`), `url_to_text`, `url_encode_component` (everything except `A-Z a-z 0-9 - . _ ~` is percent-encoded as UTF-8), `url_decode_component`, `url_query_parse` (`+` decodes to a space) and `url_query_build`.
 - Filesystem and paths (artifact format 54): `std:fs` adds `fs_exists`, `fs_kind` (`"file"`, `"directory"`, `"other"` or `"missing"`), `fs_size`, `fs_modified_ms`, `fs_list_dir` (sorted names), `fs_make_dir` (creates missing parents; succeeds if the directory exists), `fs_remove` (a file or an empty directory), `fs_remove_all`, `fs_rename`, `fs_copy` (returns the bytes copied) and `fs_temp_dir`/`fs_temp_file` (a unique entry under `.guion-tmp/` in the granted root; the prefix is 1 to 64 ASCII letters, digits, `-` or `_`). All return `Result[T, FileError]`. Each path is relative to a granted file root, may not contain `..`, and is confined after symlink resolution, as for `read_text`; mutating operations need the file-write grant. `fs_remove`, `fs_remove_all` and `fs_rename` act on the named entry itself: removing or renaming a symlink removes or moves the link, never its target, and only the directory holding the entry must lie inside the root (so a link pointing outside the root can still be removed). Other operations follow symlinks to a confined target. Writing through a symlink whose target does not exist is refused with `R_HOST_DENIED`, since it would create the target wherever the link points. The granted root itself cannot be removed or renamed. `std:path` provides POSIX path text functions that never touch the disk: `path_normalize`, `path_join`, `path_dirname`, `path_basename`, `path_extension`, `path_stem`, `path_with_extension`, `path_components` and `path_is_absolute`. Static inspection now reports `filesystem.read` for `fs_walk`, `file_open_lines` and CSV opening as well.
@@ -252,12 +255,15 @@ env(Text) -> Option[Text]
 eprint(Any) -> Unit
 error(Result[$T, $E]) -> $E
 file_close(FileReader) -> Result[Unit, FileError]
+file_close_writer(FileWriter) -> Result[Unit, FileError]
 file_error_code(FileError) -> Text
 file_error_column(FileError) -> Int
 file_error_line(FileError) -> Int
 file_error_message(FileError) -> Text
 file_next_line(FileReader) -> Result[Option[Record[SourceLine]], FileError]
 file_open_lines(Text) -> Result[FileReader, FileError]
+file_open_writer(Text) -> Result[FileWriter, FileError]
+file_write(FileWriter, Text) -> Result[Unit, FileError]
 filter_list(List[$T], fn($T) -> Bool) -> List[$T]
 float64_bits(Float64) -> Int
 float_to_int(Float64) -> Int
@@ -300,6 +306,7 @@ json_index(Json, Int) -> Json
 json_int(Int) -> Json
 json_int_column(Json, Text) -> List[Int]
 json_is_null(Json) -> Bool
+json_keys_in_order_native(Text) -> Result[List[Text], JsonError]
 json_keys_native(Json) -> Result[List[Text], JsonError]
 json_len(Json) -> Int
 json_null() -> Json
@@ -323,9 +330,22 @@ json_try_index(Json, Int) -> Result[Json, JsonError]
 json_try_int(Json) -> Result[Int, JsonError]
 json_try_text(Json) -> Result[Text, JsonError]
 len(Sized) -> Int
+list_argsort(List[$T]) -> List[Int]
+list_concat(List[$T], List[$T]) -> List[$T]
+list_contains(List[$T], $T) -> Bool
+list_count(List[$T], $T) -> Int
 list_get(List[$T], Int) -> Option[$T]
+list_index_of(List[$T], $T) -> Option[Int]
+list_max(List[$T]) -> Option[$T]
+list_min(List[$T]) -> Option[$T]
 list_push(List[$T], $T) -> List[$T]
+list_range(Int, Int) -> List[Int]
+list_range_step(Int, Int, Int) -> List[Int]
+list_reverse(List[$T]) -> List[$T]
 list_set(List[$T], Int, $T) -> List[$T]
+list_slice(List[$T], Int, Int) -> List[$T]
+list_sum(List[$T]) -> $T
+list_take(List[$T], List[Int]) -> List[$T]
 map_get(Map[Text, $T], Text) -> Option[$T]
 map_has(Map[$T], Text) -> Bool
 map_list(List[$T], fn($T) -> $U) -> List[$U]
@@ -525,7 +545,7 @@ write_text(Text, Text) -> Result[Unit, FileError]
 write_text_atomic(Text, Text) -> Result[Unit, FileError]
 ```
 
-`sort(List[T])` orders a list of `Text` (Unicode scalar order, the order of sorted map keys), `Int` or `Float64` (`-0.0` before `0.0`, NaN last), and `sort_by(List[T], key)` orders any list by a named pure `(T) -> K` key function with `K` in `Text`, `Int` or `Float64`; both are stable, `sort_by` runs the key once per item, and a key returning another type is `E_SORT_KEY`. A named `(T, T) -> Int` function passed to `sort_by` is still a comparator. `sort_by_int_key` requires a named pure `(T) -> Int` function, evaluates that key once per item, uses a stable sort, and preserves the input and its aliases. `merge_sorted_by_int_key` stably merges sorted `List[List[T]]` feeds using the same key contract and returns `R_SORT_ORDER` if any feed is not already sorted by key. Native comparisons count against the guest instruction budget. Function values (`fn(Int) -> Int`) are named functions or closures (`fn(x: Int) -> Int: x + n`), cannot be compared (`E_FN_COMPARE`) and cannot reach JSON, CSV, TOML, SQLite, process, HTTP, file or print boundaries (`E_FN_NOT_SERIALIZABLE`); list builtins take either; sorts and `parallel_map` take a named function or a literal that captures nothing (`E_FN_CLOSURE` at check time for a literal that does, `R_FN_CLOSURE` at run time for a closure held in a variable). Also `enum`, `match`, generics `fn f[T]`.
+`sort(List[T])` orders a list of `Text` (Unicode scalar order, the order of sorted map keys), `Int` or `Float64` (`-0.0` before `0.0`, NaN last), and `sort_by(List[T], key)` orders any list by a named pure `(T) -> K` key function with `K` in `Text`, `Int` or `Float64`; both are stable, `sort_by` runs the key once per item, and a key returning another type is `E_SORT_KEY`. A named `(T, T) -> Int` function passed to `sort_by` is still a comparator. `sort_by_int_key` requires a named pure `(T) -> Int` function, evaluates that key once per item, uses a stable sort, and preserves the input and its aliases. `merge_sorted_by_int_key` stably merges sorted `List[List[T]]` feeds using the same key contract and returns `R_SORT_ORDER` if any feed is not already sorted by key. Native comparisons count against the guest instruction budget. Function values (`fn(Int) -> Int`) are named functions or closures (`fn(x: Int) -> Int: x + n`), cannot be compared (`E_FN_COMPARE`) and cannot reach JSON, CSV, TOML, SQLite, process, HTTP, file or print boundaries (`E_FN_NOT_SERIALIZABLE`); list builtins, sorts and `parallel_map` take either; `parallel_map` cannot capture a native resource, task or channel (`E_FN_CLOSURE`; `R_FN_CLOSURE` from a variable); `start` takes a function that captures nothing. Also `enum`, `match`, generics `fn f[T]`.
 
 ## Standard-library public signatures
 
@@ -603,6 +623,9 @@ std:fs — pub fn fs_read_text(path: Text) -> Result[Text, StdError]
 std:fs — pub fn fs_open_lines(path: Text) -> Result[FileReader, FileError]
 std:fs — pub fn fs_next_line(reader: FileReader) -> Result[Option[SourceLine], FileError]
 std:fs — pub fn fs_close_reader(reader: FileReader) -> Result[Unit, FileError]
+std:fs — pub fn fs_open_writer(path: Text) -> Result[FileWriter, FileError]
+std:fs — pub fn fs_write(writer: FileWriter, text: Text) -> Result[Unit, FileError]
+std:fs — pub fn fs_close_writer(writer: FileWriter) -> Result[Unit, FileError]
 std:fs — pub fn fs_exists(path: Text) -> Result[Bool, FileError]
 std:fs — pub fn fs_kind(path: Text) -> Result[Text, FileError]
 std:fs — pub fn fs_size(path: Text) -> Result[Int, FileError]
@@ -682,6 +705,7 @@ std:json — pub fn json_bool_safe(value: Json) -> Result[Bool, JsonError]
 std:json — pub fn json_float_safe(value: Json) -> Result[Float64, JsonError]
 std:json — pub fn json_int_list_safe(value: Json) -> Result[List[Int], JsonError]
 std:json — pub fn json_keys(value: Json) -> Result[List[Text], JsonError]
+std:json — pub fn json_keys_in_order(source: Text) -> Result[List[Text], JsonError]
 std:json — pub fn json_stringify_pretty(value: Json, indent: Int) -> Text
 std:jsonl — pub fn jsonl_open(path: Text) -> Result[FileReader, FileError]
 std:jsonl — pub fn jsonl_next(reader: FileReader) -> Result[Option[JsonlLine], FileError]
@@ -807,8 +831,11 @@ std:time — pub fn parse_date(value: Text) -> Result[Date, FileError]
 std:time — pub fn parse_timestamp(value: Text) -> Result[Instant, FileError]
 std:time — pub fn format_utc(value: Instant) -> Text
 std:time — pub fn format_utc_date(value: Instant) -> Text
+std:time — pub fn utc_datetime(value: Instant) -> LocalDateTime
+std:time — pub fn utc_weekday(value: Instant) -> Int
 std:time — pub fn resolve_local(local: LocalDateTime, timezone: Text) -> Result[TemporalResolution, TimeError]
 std:time — pub fn time_zone_data_version() -> Text
+std:time — pub fn parse_timestamp_with(value: Text, format: Text) -> Result[Instant, TimeError]
 std:toml — pub fn toml_parse(source: Text) -> Result[TomlDocument, StdError]
 std:toml — pub fn toml_has(document: TomlDocument, path: List[Text]) -> Bool
 std:toml — pub fn toml_get_text(document: TomlDocument, path: List[Text]) -> Result[Text, StdError]
@@ -932,6 +959,9 @@ fs_disk_usage(Text) -> Result[Int, FileError]
 fs_free_space(Text) -> Result[Int, FileError]
 fs_is_link(Text) -> Result[Bool, FileError]
 fs_make_link(Text, Text) -> Result[Unit, FileError]
+fs_open_writer(Text) -> Result[FileWriter, FileError]
+fs_write(FileWriter, Text) -> Result[Unit, FileError]
+fs_close_writer(FileWriter) -> Result[Unit, FileError]
 tcp_peer(TcpConn) -> Result[PeerAddress, StdError]
 process_stop_requested() -> Bool
 crypto_hmac_sha256(Bytes, Bytes) -> Bytes
@@ -984,6 +1014,8 @@ E_ABI_REQUEST
 E_ABI_VALUE
 E_ABI_VALUE_UNSUPPORTED
 E_ABI_VERSION
+E_ARCHIVE_EMPTY
+E_ARCHIVE_TOO_LARGE
 E_ARTIFACT_BOOL
 E_ARTIFACT_ENCODING
 E_ARTIFACT_FLOAT
@@ -1008,9 +1040,11 @@ E_ARTIFACT_VALUE
 E_ARTIFACT_VERSION
 E_ASSIGN_IMMUTABLE
 E_AUTH_INVALID
+E_AUTH_REQUIRED
 E_BASE64_INVALID
 E_BLOCK_EMPTY
 E_BLOCK_UNCLOSED
+E_BODY_INVALID
 E_BODY_LIMIT
 E_BODY_LIMITS_INVALID
 E_BODY_MALFORMED
@@ -1072,6 +1106,7 @@ E_FRAME_COLUMN
 E_FRAME_KIND
 E_FRAME_PARSE
 E_FRAME_SHAPE
+E_FRAME_VALUE
 E_FSTRING_HOLE
 E_FSTRING_TYPE
 E_FS_WALK
@@ -1083,6 +1118,8 @@ E_GENERIC_CALL
 E_GENERIC_INFER
 E_GENERIC_LIMIT
 E_GENERIC_PARAMETER
+E_HASH_MISMATCH
+E_HASH_MISSING
 E_HEX_INVALID
 E_HTTP_BODY_TOO_LARGE
 E_HTTP_CLOSED
@@ -1113,12 +1150,14 @@ E_IMPORT_REQUIRED
 E_IMPORT_ROOT
 E_INDENT_TAB
 E_INDENT_WIDTH
+E_INTERNAL
 E_INT_LITERAL
 E_INT_PARSE
 E_JSON_INDEX
 E_JSON_MISSING
 E_JSON_SHAPE
 E_JSON_TYPE
+E_LOG_BUSY
 E_LOG_LEVEL
 E_MAIN_EXIT_CODE
 E_MAIN_RETURN
@@ -1132,6 +1171,8 @@ E_MATCH_PATTERN
 E_MATCH_TYPE
 E_MATCH_UNCLOSED
 E_MATCH_VARIANT
+E_META_INVALID
+E_META_TOO_LARGE
 E_MODULE_COUNT
 E_MODULE_CYCLE
 E_MODULE_DEPTH
@@ -1139,6 +1180,7 @@ E_MODULE_EMPTY
 E_MODULE_SIZE
 E_NAME_AMBIGUOUS
 E_NAME_DUPLICATE
+E_NAME_INVALID
 E_NAME_UNKNOWN
 E_NET_ARGUMENT
 E_NET_DENIED
@@ -1149,6 +1191,7 @@ E_NET_REFUSED
 E_NET_RESOLVE
 E_NET_TIMEOUT
 E_NORMALIZATION_FORM
+E_NOT_FOUND
 E_NOT_OWNER
 E_NO_LOOP
 E_NUMBER_LITERAL
@@ -1183,6 +1226,7 @@ E_PROCESS_WRITE
 E_PROJECT_ENTRY
 E_PROJECT_NOT_FOUND
 E_PROJECT_ROOT
+E_PUBLISHER_INVALID
 E_PYTHON_ARGUMENT_ORDER
 E_PYTHON_BOOL
 E_PYTHON_CLASS
@@ -1219,6 +1263,7 @@ E_SEMVER_CORE
 E_SEMVER_IDENTIFIER
 E_SEMVER_LIMIT
 E_SEMVER_PRERELEASE
+E_SIGNING_UNAVAILABLE
 E_SORT_COMPARATOR
 E_SORT_EFFECT
 E_SORT_KEY
@@ -1259,7 +1304,6 @@ E_TAR_CORRUPT
 E_TAR_LIMIT
 E_TAR_UNSAFE_PATH
 E_TAR_UNSUPPORTED_ENTRY
-E_TEST
 E_TEST_SIGNATURE
 E_TEXT_DELIMITER
 E_TIME
@@ -1270,11 +1314,12 @@ E_TIMESTAMP_RANGE
 E_TIMEZONE_COMPLEX
 E_TIMEZONE_DATA
 E_TIMEZONE_UNKNOWN
+E_TIME_FORMAT
 E_TIME_INPUT
+E_TIME_PARSE
 E_TIME_RANGE
 E_TLOCK_DECRYPT
 E_TLOCK_FORMAT
-E_TLS
 E_TLS_ARGUMENT
 E_TLS_CERTIFICATE
 E_TLS_HANDSHAKE
@@ -1291,7 +1336,6 @@ E_TSA_FORMAT
 E_TSA_HTTP
 E_TSA_NONCE
 E_TSA_STATUS
-E_TYPE
 E_TYPE_ANNOTATION
 E_TYPE_ARGUMENT
 E_TYPE_ASSIGN
@@ -1313,11 +1357,11 @@ E_UV_NOT_FOUND
 E_UV_UNAVAILABLE
 E_UV_VERSION_MISMATCH
 E_VERSION_EXISTS
+E_VERSION_INVALID
 E_WS_CLOSED
 E_WS_HANDSHAKE
 E_WS_PROTOCOL
 E_WS_TOO_LARGE
-E_X
 E_X509
 E_X509_ALG
 R_ALLOCATION_LIMIT
@@ -1376,7 +1420,6 @@ R_HTTP_REQUEST
 R_HTTP_STATUS
 R_HTTP_TIMEOUT
 R_HTTP_URL
-R_INDEX
 R_INDEX_BOUNDS
 R_INDEX_INVALID
 R_INSTANCE_CLOSED
@@ -1421,6 +1464,7 @@ R_PYTHON_UNAVAILABLE
 R_PYTHON_UNCONFIGURED
 R_RADIX_RANGE
 R_RANDOM_RANGE
+R_RANGE_STEP
 R_RESOURCE_CLOSED
 R_RESOURCE_MODE
 R_RESOURCE_OWNER
@@ -1680,4 +1724,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:11cbba98f5c523764d933c65f70f898e1637062a3b308ad3e90e6bef00b91ce8. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:d2fbef6d2a1974ef4ff0f29f2c097f19c7eb13bf6c0c3f5cc94ceee1be69e490. Validated by `cargo xtask agent-reference --check`. -->

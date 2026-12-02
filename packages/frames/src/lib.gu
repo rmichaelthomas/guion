@@ -1,10 +1,18 @@
 # frames: tabular data in Guion.
 pub import "column.gu"
+pub import "math.gu"
 pub import "frame.gu"
 pub import "io.gu"
 pub import "show.gu"
 pub import "group.gu"
+pub import "summary.gu"
 pub import "join.gu"
+pub import "window.gu"
+pub import "reshape.gu"
+pub import "text.gu"
+pub import "cast.gu"
+pub import "timestamp.gu"
+pub import "apply.gu"
 
 pub fn frames_version() -> Text:
-    return "0.1.0"
+    return "0.2.0"

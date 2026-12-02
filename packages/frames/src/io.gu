@@ -1,9 +1,15 @@
 # Reading CSV and JSONL files into frames, and writing frames as CSV.
 
 import "std:csv"
+import "std:fs"
+import "std:json"
 import "std:jsonl"
 import "column.gu"
 import "frame.gu"
+
+# Rows of a JSONL file built into one text before it is written out.
+fn jsonl_chunk_rows() -> Int:
+    return 20000
 
 fn file_failure(problem: FileError, path: Text) -> StdError:
     return StdError(file_error_code(problem), file_error_message(problem), path, file_error_line(problem), file_error_column(problem))
@@ -96,7 +102,12 @@ pub fn frame_write_csv(frame: Frame, path: Text) -> Result[Int, StdError]:
     var gaps: List[Bool] = []
     var empties: List[Int] = []
     var codes: List[Array[i64]] = []
+    var stamps: List[List[Text]] = []
     for column in columns:
+        var stamp_texts: List[Text] = []
+        if column_kind(column) == "timestamp":
+            set stamp_texts = column_timestamp_texts(column, " ")
+        set stamps = list_push(stamps, stamp_texts)
         set masks = list_push(masks, column_valid(column))
         set gaps = list_push(gaps, column_missing(column) > 0)
         let empty = empty_code(column)
@@ -121,7 +132,10 @@ pub fn frame_write_csv(frame: Frame, path: Text) -> Result[Int, StdError]:
                     set blanks = list_push(blanks, true)
                     set quoted = true
                 else:
-                    set cells = list_push(cells, column_cell_text(columns[index], row))
+                    if column_kind(columns[index]) == "timestamp":
+                        set cells = list_push(cells, stamps[index][row])
+                    else:
+                        set cells = list_push(cells, column_cell_text(columns[index], row))
                     set blanks = list_push(blanks, false)
             set index = index + 1
         if quoted:
@@ -149,49 +163,6 @@ pub fn frame_write_csv(frame: Frame, path: Text) -> Result[Int, StdError]:
         return Err(file_failure(error(written), path))
     return Ok(frame_rows(frame))
 
-# The top-level keys of a JSON object, in the order its JSON text lists them.
-fn object_keys(value: Json) -> List[Text]:
-    let text = json_stringify(value)
-    let chars = text_chars(text)
-    var keys: List[Text] = []
-    var depth = 0
-    var index = 0
-    var expect_key = false
-    while index < len(chars):
-        let char = chars[index]
-        if char == "\"":
-            var end = index + 1
-            var escaped = false
-            var done = false
-            while not done:
-                if escaped:
-                    set escaped = false
-                else:
-                    if chars[end] == "\\":
-                        set escaped = true
-                    else:
-                        if chars[end] == "\"":
-                            set done = true
-                if not done:
-                    set end = end + 1
-            if depth == 1 and expect_key:
-                set keys = list_push(keys, json_as_text(unwrap(json_parse(text_slice(text, index, end + 1)))))
-                set expect_key = false
-            set index = end + 1
-        else:
-            if char == "{" or char == "[":
-                set depth = depth + 1
-                if depth == 1:
-                    set expect_key = true
-            else:
-                if char == "}" or char == "]":
-                    set depth = depth - 1
-                else:
-                    if char == "," and depth == 1:
-                        set expect_key = true
-            set index = index + 1
-    return keys
-
 fn json_kind(value: Json) -> Text:
     let as_int = json_try_int(value)
     if is_ok(as_int) and fits_i64(unwrap(as_int)):
@@ -218,13 +189,18 @@ fn widen(current: Text, next: Text) -> Text:
 fn jsonl_failure(line: JsonlLine, path: Text) -> StdError:
     return frame_error("E_FRAME_PARSE", path + " line " + int_to_text(line.number) + ": " + json_error_message(unwrap(line.error)))
 
-# Every non-blank line of a JSONL file as parsed JSON, with its line number.
-fn jsonl_objects(path: Text) -> Result[List[Json], StdError]:
+# One non-blank line of a JSONL file: the object it holds and the line's own text.
+record JsonlRow:
+    value: Json
+    raw: Text
+
+# Every non-blank line of a JSONL file as parsed JSON, with its text.
+fn jsonl_objects(path: Text) -> Result[List[JsonlRow], StdError]:
     let opened = jsonl_open(path)
     if not is_ok(opened):
         return Err(file_failure(error(opened), path))
     let reader = unwrap(opened)
-    var objects: List[Json] = []
+    var objects: List[JsonlRow] = []
     var done = false
     while not done:
         let next = jsonl_next(reader)
@@ -238,7 +214,7 @@ fn jsonl_objects(path: Text) -> Result[List[Json], StdError]:
                     return Err(jsonl_failure(line, path))
                 if text_slice(json_stringify(unwrap(line.value)), 0, 1) != "{":
                     return Err(frame_error("E_FRAME_PARSE", path + " line " + int_to_text(line.number) + ": expected a JSON object"))
-                set objects = list_push(objects, unwrap(line.value))
+                set objects = list_push(objects, JsonlRow(unwrap(line.value), line.raw))
         else:
             set done = true
     let closed = jsonl_close(reader)
@@ -261,23 +237,31 @@ fn has_exactly(object: Json, keys: List[Text]) -> Bool:
     return true
 
 # Reads a JSONL file: one JSON object per line. The columns are the keys of all the objects,
-# in the order they are first seen (one object's keys in the order its JSON text lists them,
-# which is sorted). A key an object lacks, or `null`, is a missing value; kinds follow the JSON
-# value types, and integers mixed with other numbers widen to f64.
+# in the order they are first seen, as pandas does: the keys of the first line in the order its
+# text writes them, then the keys a later line adds, in the order that line writes them. A key an
+# object lacks, or `null`, is a missing value; kinds follow the JSON value types, and integers
+# mixed with other numbers widen to f64.
 pub fn frame_read_jsonl(path: Text) -> Result[Frame, StdError]:
-    let objects = jsonl_objects(path)?
-    if len(objects) == 0:
+    let rows = jsonl_objects(path)?
+    if len(rows) == 0:
         return Ok(frame_empty())
+    var objects: List[Json] = []
     var keys: List[Text] = []
     var known: Map[Text, Int] = {}
-    for object in objects:
+    for row in rows:
+        set objects = list_push(objects, row.value)
         # An object with exactly the keys seen so far adds none, and checking that takes a
-        # lookup per key; only an object that differs has its keys listed.
-        if not has_exactly(object, keys):
-            for key in object_keys(object):
-                if not map_has(known, key):
-                    set known = map_set(known, key, 1)
-                    set keys = list_push(keys, key)
+        # lookup per key; only an object that differs has its keys listed, in the order the
+        # text of its line writes them.
+        if not has_exactly(row.value, keys):
+            match json_keys_in_order(row.raw):
+                Ok(ordered):
+                    for key in ordered:
+                        if not map_has(known, key):
+                            set known = map_set(known, key, 1)
+                            set keys = list_push(keys, key)
+                Err(problem):
+                    return Err(frame_error("E_FRAME_PARSE", path + ": " + json_error_message(problem)))
     var columns: List[Column] = []
     for key in keys:
         var kind = ""
@@ -328,3 +312,115 @@ pub fn frame_read_jsonl(path: Text) -> Result[Frame, StdError]:
                     let text = column_text(key, texts)
                     set columns = list_push(columns, column_from_codes(key, column_codes(text), column_dictionary(text), mask)?)
     return frame_new(columns)
+
+# The JSON text of each distinct value of a text column, once, so a text cell is escaped once per
+# distinct value.
+fn json_dictionary(column: Column) -> List[Text]:
+    var rendered: List[Text] = []
+    if column_kind(column) == "text":
+        for entry in column.dictionary:
+            set rendered = list_push(rendered, json_stringify(json_text(entry)))
+    return rendered
+
+# The text of every value of a timestamp column. The style (how many digits of the second) is
+# chosen from the whole column, so it is worked out once and not per chunk of rows.
+fn json_stamps(column: Column) -> List[Text]:
+    if column_kind(column) == "timestamp":
+        return column_timestamp_texts(column, "T")
+    return []
+
+# The JSON text of the cells of rows `start` up to `stop` of a column, `null` for a missing one. A
+# float always carries a point or an exponent so it reads back as a float.
+fn json_cells(column: Column, start: Int, stop: Int, rendered: List[Text], stamps: List[Text]) -> List[Text]:
+    var cells: List[Text] = []
+    let valid = column_valid(column)
+    let kind = column_kind(column)
+    # The kind is looked at once, not for every row: 0 timestamp, 1 text, 2 i64, 3 f64, 4 bool.
+    var mode = 4
+    if kind == "timestamp":
+        set mode = 0
+    else if kind == "text":
+        set mode = 1
+    else if kind == "i64":
+        set mode = 2
+    else if kind == "f64":
+        set mode = 3
+    let codes = column.codes
+    let ints = column.ints
+    let floats = column.floats
+    let flags = column.flags
+    var row = start
+    while row < stop:
+        if not array_get(valid, row):
+            set cells = list_push(cells, "null")
+        else if mode == 2:
+            set cells = list_push(cells, int_to_text(array_get(ints, row)))
+        else if mode == 1:
+            set cells = list_push(cells, rendered[array_get(codes, row)])
+        else if mode == 3:
+            set cells = list_push(cells, float_cell(array_get(floats, row)))
+        else if mode == 0:
+            set cells = list_push(cells, json_stringify(json_text(stamps[row])))
+        else if array_get(flags, row):
+            set cells = list_push(cells, "true")
+        else:
+            set cells = list_push(cells, "false")
+        set row = row + 1
+    return cells
+
+# The text of `count` rows, one JSON object a line, from the rendered cells of every column (the
+# cells of column `index` for the rows of the chunk are `cells[index]`).
+fn jsonl_lines(keys: List[Text], cells: List[List[Text]], count: Int) -> Text:
+    var lines: List[Text] = []
+    var offset = 0
+    while offset < count:
+        var pieces: List[Text] = []
+        var index = 0
+        while index < len(keys):
+            set pieces = list_push(pieces, keys[index] + cells[index][offset])
+            set index = index + 1
+        set lines = list_push(lines, "{" + text_join_native(pieces, ",") + "}")
+        set offset = offset + 1
+    return text_join_native(lines, "\n") + "\n"
+
+# Writes one JSON object per row, in column order, with no spaces (pandas'
+# `to_json(orient="records", lines=True)`); a missing value is `null`. Returns the number of
+# rows written. Text keeps its characters (pandas escapes `/` and writes non-ASCII as `\uXXXX`),
+# and a float is written in full where pandas rounds to 10 decimals. A frame with no rows writes an
+# empty file. Reading the file back with `frame_read_jsonl` gives the same values and the same
+# column order; a column whose every value is missing comes back as `i64`, and a
+# `bool` or `text` column whose values were all missing is lost.
+pub fn frame_write_jsonl(frame: Frame, path: Text) -> Result[Int, StdError]:
+    var keys: List[Text] = []
+    for name in frame_names(frame):
+        set keys = list_push(keys, json_stringify(json_text(name)) + ":")
+    let columns = frame_columns(frame)
+    var dictionaries: List[List[Text]] = []
+    var stamps: List[List[Text]] = []
+    for column in columns:
+        set dictionaries = list_push(dictionaries, json_dictionary(column))
+        set stamps = list_push(stamps, json_stamps(column))
+    let opened = fs_open_writer(path)
+    if not is_ok(opened):
+        return Err(file_failure(error(opened), path))
+    let writer = unwrap(opened)
+    let rows = frame_rows(frame)
+    var row = 0
+    while row < rows:
+        var stop = row + jsonl_chunk_rows()
+        if stop > rows:
+            set stop = rows
+        var cells: List[List[Text]] = []
+        var index = 0
+        while index < len(columns):
+            set cells = list_push(cells, json_cells(columns[index], row, stop, dictionaries[index], stamps[index]))
+            set index = index + 1
+        let written = fs_write(writer, jsonl_lines(keys, cells, stop - row))
+        set row = stop
+        if not is_ok(written):
+            let _closed = fs_close_writer(writer)
+            return Err(file_failure(error(written), path))
+    let closed = fs_close_writer(writer)
+    if not is_ok(closed):
+        return Err(file_failure(error(closed), path))
+    return Ok(frame_rows(frame))

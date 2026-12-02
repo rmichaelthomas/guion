@@ -15,14 +15,16 @@ Functions in the `std:` modules need `import "std:MODULE"`; the built-in functio
 | Print and write to standard error | `print`, `eprint` | |
 | Read and write a whole file | `read_text`, `read_bytes`, `write_text`, `write_text_atomic`, `write_bytes` | Needs a file grant; `write_text_atomic` replaces a file in one step. |
 | Read a file line by line | `file_open_lines`, `file_next_line`, `file_close` | Streams, so memory stays bounded. |
-| Files and directories | `fs_exists`, `fs_size`, `fs_list_dir`, `fs_walk`, `fs_disk_usage`, `fs_free_space`, `fs_is_link`, `fs_make_link`, `fs_make_dir`, `fs_copy`, `fs_rename`, `fs_remove`, `fs_remove_all`, `fs_temp_dir` | `fs_walk` is a built-in, not part of `std:fs`; `fs_disk_usage`, `fs_free_space` and `fs_is_link` need `import "std:fs"` and the file-read grant; `fs_make_link` needs the file-write grant. |
+| Files and directories | `fs_exists`, `fs_size`, `fs_list_dir`, `fs_walk`, `fs_disk_usage`, `fs_free_space`, `fs_is_link`, `fs_make_link`, `fs_open_writer`, `fs_write`, `fs_close_writer`, `fs_make_dir`, `fs_copy`, `fs_rename`, `fs_remove`, `fs_remove_all`, `fs_temp_dir` | `fs_walk` is a built-in, not part of `std:fs`; `fs_disk_usage`, `fs_free_space` and `fs_is_link` need `import "std:fs"` and the file-read grant; `fs_make_link` needs the file-write grant. |
 | File paths | `path_join`, `path_basename`, `path_dirname`, `path_extension`, `path_normalize` | |
 | Text | `len`, `text_slice`, `text_find`, `text_starts_with`, `text_ends_with`, `text_split`, `text_join`, `text_trim`, `text_replace`, `text_chars`, `text_casefold`, `text_normalize` | |
 | Parse and format numbers | `text_parse_integer`, `text_parse_float`, `text_parse_decimal`, `int_to_text`, `float_to_text`, `int_to_float`, `float_to_int` | |
 | Maths | `math_abs`, `math_pow`, `math_floor`, `math_round`, `math_log`, `math_sin`, `sqrt` | |
 | Lists and maps | `list_push`, `list_get`, `list_set`, `map_get`, `map_set`, `map_has` | |
-| Sorting | `sort`, `sort_by`, `sort_by_int_key` | |
-| Pass a function to a function | `map_list`, `filter_list`, `fold_list`, `any_list`, `all_list` | Pass a named function or write one in place, `fn(x: Int) -> Int: x + offset`, which keeps the values it uses. The sorts and `parallel_map` take a named function or a function written in place that uses no outside variable (`fn(x: Int) -> Int: 0 - x`); one that uses an outside variable is `E_FN_CLOSURE` at check time. |
+| Slice, join, search and gather lists | `list_slice`, `list_concat`, `list_reverse`, `list_contains`, `list_index_of`, `list_count`, `list_take` | Each returns a new list; two lists also join with the `+` operator. |
+| Number lists and their totals | `list_range`, `list_range_step`, `list_sum`, `list_min`, `list_max` | `list_range(0, 5)` is `[0, 1, 2, 3, 4]`; `list_min` and `list_max` give an `Option`. |
+| Sorting | `sort`, `sort_by`, `sort_by_int_key`, `list_argsort` | `list_argsort` gives the indices that sort a list; `list_take(xs, list_argsort(keys))` orders `xs` by `keys`. |
+| Pass a function to a function | `map_list`, `filter_list`, `fold_list`, `any_list`, `all_list` | Pass a named function or write one in place, `fn(x: Int) -> Int: x + offset`, which keeps the values it uses. The sorts, `parallel_map` and `try_parallel_map` take the same, closures included; a parallel worker cannot capture a native resource, task or channel (`E_FN_CLOSURE`). |
 | Handle a value that may be missing or fail | `Ok`, `Err`, `Some`, `is_ok`, `is_some`, `unwrap` | |
 | Regular expressions | `regex_is_match`, `regex_find`, `regex_find_all`, `regex_replace`, `regex_split`, `regex_escape` | Linear-time syntax; no backreferences or lookaround. |
 | JSON | `json_parse`, `json_stringify`, `json_get`, `json_index`, `json_object`, `json_array` | |

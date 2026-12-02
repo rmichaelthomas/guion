@@ -1,0 +1,238 @@
+# Column arithmetic, boolean masks and membership tests.
+#
+# Arithmetic works on `i64` and `f64` columns. A row is missing in the result when it is
+# missing in either operand. Two `i64` columns give an `i64` column for `+`, `-` and `*`;
+# `/` always gives `f64`, and any `f64` operand makes the result `f64`. The result takes the
+# left column's name.
+
+import "column.gu"
+
+fn is_numeric(column: Column) -> Bool:
+    return column_kind(column) == "i64" or column_kind(column) == "f64"
+
+fn numeric_error(column: Column) -> StdError:
+    return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected i64 or f64")
+
+fn no_mask() -> Array[bool]:
+    return array_bool_zeros([0])
+
+# The values with a zero in every missing slot, so a stray value there never overflows.
+fn clean_ints(column: Column) -> Array[i64]:
+    if column_missing(column) == 0:
+        return column_ints(column)
+    return array_where(column_valid(column), column_ints(column), array_i64_zeros([column_len(column)]))
+
+fn clean_floats(column: Column) -> Array[f64]:
+    var values = column_floats(column)
+    if column_kind(column) == "i64":
+        set values = array_to_f64(clean_ints(column))
+    if column_missing(column) == 0:
+        return values
+    return array_where(column_valid(column), values, array_f64_zeros([column_len(column)]))
+
+# A row is present in the result when it is present in both operands. Empty means none missing.
+fn joint_valid(a: Column, b: Column) -> Array[bool]:
+    if column_missing(a) == 0 and column_missing(b) == 0:
+        return no_mask()
+    return array_and(column_valid(a), column_valid(b))
+
+fn zero_division(row: Int) -> StdError:
+    return frame_error("E_FRAME_VALUE", "division by zero at row " + int_to_text(row) + "; a Float64 column cannot hold infinity or NaN")
+
+# Applies `op` (one of `+`, `-`, `*`, `/`) to two columns of the same length.
+fn arithmetic(a: Column, b: Column, op: Text) -> Result[Column, StdError]:
+    if not is_numeric(a):
+        return Err(numeric_error(a))
+    if not is_numeric(b):
+        return Err(numeric_error(b))
+    if column_len(a) != column_len(b):
+        return Err(frame_error("E_FRAME_SHAPE", "column `" + column_name(a) + "` has " + int_to_text(column_len(a)) + " rows, column `" + column_name(b) + "` has " + int_to_text(column_len(b))))
+    let valid = joint_valid(a, b)
+    if op != "/" and column_kind(a) == "i64" and column_kind(b) == "i64":
+        let x = clean_ints(a)
+        let y = clean_ints(b)
+        if op == "+":
+            return Ok(column_from_i64(column_name(a), array_add(x, y), valid))
+        if op == "-":
+            return Ok(column_from_i64(column_name(a), array_sub(x, y), valid))
+        return Ok(column_from_i64(column_name(a), array_mul(x, y), valid))
+    let x = clean_floats(a)
+    var y = clean_floats(b)
+    if op == "+":
+        return Ok(column_from_f64(column_name(a), array_add(x, y), valid))
+    if op == "-":
+        return Ok(column_from_f64(column_name(a), array_sub(x, y), valid))
+    if op == "*":
+        return Ok(column_from_f64(column_name(a), array_mul(x, y), valid))
+    var zeros = array_eq_scalar(y, 0.0)
+    if array_size(valid) != 0:
+        set zeros = array_and(zeros, valid)
+    if array_any(zeros):
+        return Err(zero_division(array_argmax(array_to_i64(zeros))))
+    set y = array_where(array_eq_scalar(y, 0.0), array_f64_full([column_len(a)], 1.0), y)
+    return Ok(column_from_f64(column_name(a), array_div(x, y), valid))
+
+pub fn column_add(a: Column, b: Column) -> Result[Column, StdError]:
+    return arithmetic(a, b, "+")
+
+pub fn column_sub(a: Column, b: Column) -> Result[Column, StdError]:
+    return arithmetic(a, b, "-")
+
+pub fn column_mul(a: Column, b: Column) -> Result[Column, StdError]:
+    return arithmetic(a, b, "*")
+
+# Float division. A present row whose divisor is zero is `E_FRAME_VALUE`: a Float64 column
+# cannot hold the infinity or NaN that pandas gives.
+pub fn column_div(a: Column, b: Column) -> Result[Column, StdError]:
+    return arithmetic(a, b, "/")
+
+# Applies `op` to a column and an `Int`: an `i64` column stays `i64`, an `f64` column stays `f64`
+# (the number converts), and `/` always gives `f64`.
+fn arithmetic_i64(column: Column, value: Int, op: Text) -> Result[Column, StdError]:
+    if not is_numeric(column):
+        return Err(numeric_error(column))
+    if op != "/" and column_kind(column) == "i64":
+        let x = clean_ints(column)
+        if op == "+":
+            return Ok(column_from_i64(column_name(column), array_add_scalar(x, value), column.valid))
+        if op == "-":
+            return Ok(column_from_i64(column_name(column), array_sub_scalar(x, value), column.valid))
+        return Ok(column_from_i64(column_name(column), array_mul_scalar(x, value), column.valid))
+    return arithmetic_f64(column, int_to_float(value), op)
+
+fn arithmetic_f64(column: Column, value: Float64, op: Text) -> Result[Column, StdError]:
+    if not is_numeric(column):
+        return Err(numeric_error(column))
+    let x = clean_floats(column)
+    if op == "+":
+        return Ok(column_from_f64(column_name(column), array_add_scalar(x, value), column.valid))
+    if op == "-":
+        return Ok(column_from_f64(column_name(column), array_sub_scalar(x, value), column.valid))
+    if op == "*":
+        return Ok(column_from_f64(column_name(column), array_mul_scalar(x, value), column.valid))
+    if value == 0.0:
+        if column_count(column) > 0:
+            return Err(frame_error("E_FRAME_VALUE", "division of column `" + column_name(column) + "` by zero; a Float64 column cannot hold infinity or NaN"))
+        return Ok(column_from_f64(column_name(column), x, column.valid))
+    return Ok(column_from_f64(column_name(column), array_div_scalar(x, value), column.valid))
+
+pub fn column_add_i64(column: Column, value: Int) -> Result[Column, StdError]:
+    return arithmetic_i64(column, value, "+")
+
+pub fn column_sub_i64(column: Column, value: Int) -> Result[Column, StdError]:
+    return arithmetic_i64(column, value, "-")
+
+pub fn column_mul_i64(column: Column, value: Int) -> Result[Column, StdError]:
+    return arithmetic_i64(column, value, "*")
+
+pub fn column_div_i64(column: Column, value: Int) -> Result[Column, StdError]:
+    return arithmetic_i64(column, value, "/")
+
+pub fn column_add_f64(column: Column, value: Float64) -> Result[Column, StdError]:
+    return arithmetic_f64(column, value, "+")
+
+pub fn column_sub_f64(column: Column, value: Float64) -> Result[Column, StdError]:
+    return arithmetic_f64(column, value, "-")
+
+pub fn column_mul_f64(column: Column, value: Float64) -> Result[Column, StdError]:
+    return arithmetic_f64(column, value, "*")
+
+pub fn column_div_f64(column: Column, value: Float64) -> Result[Column, StdError]:
+    return arithmetic_f64(column, value, "/")
+
+# Masks are `bool` columns that can hold missing values, combined by three-valued logic as in
+# pandas' nullable boolean type: `false and missing` is `false`, `true or missing` is `true`,
+# and `not missing` is missing. Use `column_valid` and `column_flags`, or `array_and`, to turn
+# a mask into the `Array[bool]` that `frame_filter` takes.
+
+fn bool_error(column: Column) -> StdError:
+    return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected bool")
+
+# The flags with false in every missing slot.
+fn clean_flags(column: Column) -> Array[bool]:
+    if column_missing(column) == 0:
+        return column_flags(column)
+    return array_and(column_flags(column), column_valid(column))
+
+fn mask_pair(a: Column, b: Column) -> Result[Int, StdError]:
+    if column_kind(a) != "bool":
+        return Err(bool_error(a))
+    if column_kind(b) != "bool":
+        return Err(bool_error(b))
+    if column_len(a) != column_len(b):
+        return Err(frame_error("E_FRAME_SHAPE", "column `" + column_name(a) + "` has " + int_to_text(column_len(a)) + " rows, column `" + column_name(b) + "` has " + int_to_text(column_len(b))))
+    return Ok(0)
+
+pub fn mask_and(a: Column, b: Column) -> Result[Column, StdError]:
+    let paired = mask_pair(a, b)?
+    let x = clean_flags(a)
+    let y = clean_flags(b)
+    if column_missing(a) == 0 and column_missing(b) == 0:
+        return Ok(column_from_bool(column_name(a), array_and(x, y), no_mask()))
+    let known_false = array_or(array_and(column_valid(a), array_not(x)), array_and(column_valid(b), array_not(y)))
+    let valid = array_or(array_and(column_valid(a), column_valid(b)), known_false)
+    return Ok(column_from_bool(column_name(a), array_and(x, y), valid))
+
+pub fn mask_or(a: Column, b: Column) -> Result[Column, StdError]:
+    let paired = mask_pair(a, b)?
+    let x = clean_flags(a)
+    let y = clean_flags(b)
+    if column_missing(a) == 0 and column_missing(b) == 0:
+        return Ok(column_from_bool(column_name(a), array_or(x, y), no_mask()))
+    let known_true = array_or(x, y)
+    let valid = array_or(array_and(column_valid(a), column_valid(b)), known_true)
+    return Ok(column_from_bool(column_name(a), known_true, valid))
+
+pub fn mask_not(column: Column) -> Result[Column, StdError]:
+    if column_kind(column) != "bool":
+        return Err(bool_error(column))
+    if column_missing(column) == 0:
+        return Ok(column_from_bool(column_name(column), array_not(column_flags(column)), no_mask()))
+    return Ok(column_from_bool(column_name(column), array_and(array_not(column_flags(column)), column_valid(column)), column_valid(column)))
+
+# A mask that is true where the value is missing; any kind.
+pub fn column_is_missing(column: Column) -> Array[bool]:
+    if column_missing(column) == 0:
+        return array_bool_zeros([column_len(column)])
+    return array_not(column_valid(column))
+
+# A mask of rows where `low <= value <= high` for a numeric column; missing rows are false.
+pub fn column_between(column: Column, low: Float64, high: Float64) -> Result[Array[bool], StdError]:
+    let above = column_compare(column, ">=", low)?
+    let below = column_compare(column, "<=", high)?
+    return Ok(array_and(above, below))
+
+# A mask of rows whose value is one of `values`, for an `i64` column; missing rows are false
+# (pandas also matches a missing value when the list holds one; a list of Int cannot).
+pub fn column_isin_i64(column: Column, values: List[Int]) -> Result[Array[bool], StdError]:
+    if column_kind(column) != "i64":
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected i64"))
+    let count = column_len(column)
+    let wanted = array_i64(values)
+    if len(values) == 0:
+        return Ok(array_bool_zeros([count]))
+    let codes = array_factorize(array_concat([clean_ints(column), wanted]))
+    var member = array_bool_zeros([array_max(codes) + 1])
+    for code in array_to_list(array_slice(codes, count, count + len(values))):
+        set member = array_set(member, code, true)
+    let found = array_take(member, array_slice(codes, 0, count))
+    if column_missing(column) == 0:
+        return Ok(found)
+    return Ok(array_and(found, column_valid(column)))
+
+# A mask of rows whose text is one of `values`, for a `text` column; missing rows are false.
+pub fn column_isin_text(column: Column, values: List[Text]) -> Result[Array[bool], StdError]:
+    if column_kind(column) != "text":
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected text"))
+    var wanted: Map[Text, Int] = {}
+    for value in values:
+        set wanted = map_set(wanted, value, 1)
+    var hits: List[Bool] = []
+    for entry in column_dictionary(column):
+        set hits = list_push(hits, map_has(wanted, entry))
+    if len(hits) == 0:
+        return Ok(array_bool_zeros([column_len(column)]))
+    let found = array_take(array_bool(hits), column_codes(column))
+    if column_missing(column) == 0:
+        return Ok(found)
+    return Ok(array_and(found, column_valid(column)))

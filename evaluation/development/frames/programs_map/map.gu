@@ -1,0 +1,61 @@
+import "pkg:frames/src/lib.gu"
+
+fn column_of(count: Int) -> Column:
+    let steps = array_to_f64(array_i64_range(0, count, 1))
+    return column_from_f64("x", array_mul_scalar(steps, 0.001), array_bool_zeros([0]))
+
+fn named(value: Float64) -> Float64:
+    return value * 2.0 + 1.0
+
+fn closure_lane(column: Column, scale: Float64, shift: Float64) -> Column:
+    return unwrap(column_map_f64(column, fn(value: Float64) -> Float64: value * scale + shift))
+
+fn named_lane(column: Column) -> Column:
+    return unwrap(column_map_f64(column, named))
+
+fn vector_lane(column: Column) -> Column:
+    return unwrap(column_add_f64(unwrap(column_mul_f64(column, 2.0)), 1.0))
+
+fn apply_lane(frame: Frame, scale: Float64) -> Column:
+    return unwrap(frame_apply_f64(frame, ["x", "y"], fn(row: List[Float64]) -> Float64: row[0] * scale + row[1]))
+
+fn checksum(column: Column) -> Float64:
+    return column_sum(column)
+
+# Best time in milliseconds of one run, over `reps` samples of `inner` runs each (after a warm-up
+# sample), and the checksum of the last result.
+fn timed(label: Text, lane: Int, column: Column, frame: Frame, reps: Int, inner: Int) -> Float64:
+    var best = 1.0e18
+    var total = 0.0
+    var round = 0
+    while round < reps + 1:
+        let start = unix_time_ms()
+        var result = column
+        var again = 0
+        while again < inner:
+            if lane == 0:
+                set result = closure_lane(column, 2.0, 1.0)
+            else if lane == 1:
+                set result = named_lane(column)
+            else if lane == 2:
+                set result = vector_lane(column)
+            else:
+                set result = apply_lane(frame, 2.0)
+            set again = again + 1
+        let elapsed = int_to_float(unix_time_ms() - start) / int_to_float(inner)
+        set total = checksum(result)
+        if round > 0 and elapsed < best:
+            set best = elapsed
+        set round = round + 1
+    print(label + " " + float_to_text(best) + " " + float_to_text(total))
+    return best
+
+fn main() -> Unit:
+    let count = 1000000
+    let column = column_of(count)
+    let frame = unwrap(frame_new([column, column_rename(column_of(count), "y")]))
+    let reps = 5
+    timed("closure", 0, column, frame, reps, 1)
+    timed("named", 1, column, frame, reps, 1)
+    timed("vector", 2, column, frame, reps, 50)
+    timed("apply", 3, column, frame, reps, 1)

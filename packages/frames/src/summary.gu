@@ -1,0 +1,159 @@
+# Summaries of one column, and of a whole frame.
+#
+# Numeric summaries read the `i64` and `f64` kinds and skip missing values. Where pandas gives
+# NaN (no values, or one value for `std` and `var`) these return `None`.
+
+import "column.gu"
+import "frame.gu"
+import "group.gu"
+
+fn is_numeric(column: Column) -> Bool:
+    return column_kind(column) == "i64" or column_kind(column) == "f64"
+
+# The present values of a numeric column as Float64.
+fn present(column: Column) -> Array[f64]:
+    var values = column_floats(column)
+    if column_kind(column) == "i64":
+        set values = array_to_f64(column_ints(column))
+    if column_missing(column) == 0:
+        return values
+    return array_filter(values, column_valid(column))
+
+# The smallest present value, or `None` when there is none or the column is not numeric.
+pub fn column_min(column: Column) -> Option[Float64]:
+    if not is_numeric(column) or column_count(column) == 0:
+        return None
+    return Some(array_min(present(column)))
+
+pub fn column_max(column: Column) -> Option[Float64]:
+    if not is_numeric(column) or column_count(column) == 0:
+        return None
+    return Some(array_max(present(column)))
+
+# The exact smallest present value of an `i64` column, or of a `timestamp` column in microseconds
+# (`None` for other kinds or no values).
+pub fn column_min_i64(column: Column) -> Option[Int]:
+    if (column_kind(column) != "i64" and column_kind(column) != "timestamp") or column_count(column) == 0:
+        return None
+    if column_missing(column) == 0:
+        return Some(array_min(column_ints(column)))
+    return Some(array_min(array_filter(column_ints(column), column_valid(column))))
+
+pub fn column_max_i64(column: Column) -> Option[Int]:
+    if (column_kind(column) != "i64" and column_kind(column) != "timestamp") or column_count(column) == 0:
+        return None
+    if column_missing(column) == 0:
+        return Some(array_max(column_ints(column)))
+    return Some(array_max(array_filter(column_ints(column), column_valid(column))))
+
+# Sample variance (divisor n - 1, as pandas' default ddof=1); `None` for fewer than two values.
+pub fn column_var(column: Column) -> Option[Float64]:
+    if not is_numeric(column):
+        return None
+    let values = present(column)
+    let count = array_size(values)
+    if count < 2:
+        return None
+    let deviations = array_sub_scalar(values, array_mean(values))
+    return Some(array_sum(array_mul(deviations, deviations)) / int_to_float(count - 1))
+
+pub fn column_std(column: Column) -> Option[Float64]:
+    match column_var(column):
+        Some(variance):
+            return Some(sqrt(variance))
+        None:
+            return None
+
+pub fn column_median(column: Column) -> Option[Float64]:
+    if not is_numeric(column) or column_count(column) == 0:
+        return None
+    let sorted = array_sort(present(column))
+    let count = array_size(sorted)
+    let middle = count // 2
+    if count % 2 == 1:
+        return Some(array_get(sorted, middle))
+    return Some((array_get(sorted, middle - 1) + array_get(sorted, middle)) / 2.0)
+
+# The value at quantile `q` (0 to 1) by linear interpolation between the two nearest ranks,
+# pandas' default. `q` outside 0 to 1 is `E_FRAME_VALUE`; a column that is not numeric is
+# `E_FRAME_KIND`; no values gives `Ok(None)`.
+pub fn column_quantile(column: Column, q: Float64) -> Result[Option[Float64], StdError]:
+    if not is_numeric(column):
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected i64 or f64"))
+    if q < 0.0 or q > 1.0:
+        return Err(frame_error("E_FRAME_VALUE", "quantile " + float_to_text(q) + " is outside 0 to 1"))
+    if column_count(column) == 0:
+        return Ok(None)
+    let sorted = array_sort(present(column))
+    let count = array_size(sorted)
+    let position = q * int_to_float(count - 1)
+    let below = float_to_int(position)
+    var above = below + 1
+    if above > count - 1:
+        set above = count - 1
+    let fraction = position - int_to_float(below)
+    let low = array_get(sorted, below)
+    let high = array_get(sorted, above)
+    let gap = high - low
+    if fraction >= 0.5:
+        return Ok(Some(high - gap * (1.0 - fraction)))
+    return Ok(Some(low + gap * fraction))
+
+fn group_count(codes: Array[i64]) -> Int:
+    if array_size(codes) == 0:
+        return 0
+    return array_max(codes) + 1
+
+# The distinct values in order of first appearance, with a missing value kept once where it
+# first appears (as pandas' `unique`).
+pub fn column_unique(column: Column) -> Column:
+    if column_len(column) == 0:
+        return column
+    let codes = column_group_codes(column)
+    return column_take(column, array_first_index(codes, group_count(codes)))
+
+# How often each present value occurs: a frame of `value` and `count` columns, most frequent
+# first, equal counts in order of first appearance (as pandas' `value_counts`). Missing values
+# are not counted, as pandas' default `dropna=True`.
+pub fn column_value_counts(column: Column) -> Result[Frame, StdError]:
+    var present_rows = column
+    if column_missing(column) > 0:
+        set present_rows = column_filter(column, column_valid(column))
+    if column_len(present_rows) == 0:
+        return frame_new([column_rename(present_rows, "value"), column_from_i64("count", array_i64_zeros([0]), array_bool_zeros([0]))])
+    let codes = column_group_codes(present_rows)
+    let groups = group_count(codes)
+    let counts = array_count_by(codes, groups)
+    let order = array_argsort(array_neg(counts))
+    let values = column_take(present_rows, array_take(array_first_index(codes, groups), order))
+    return frame_new([column_rename(values, "value"), column_from_i64("count", array_take(counts, order), array_bool_zeros([0]))])
+
+fn stat_names() -> List[Text]:
+    return ["count", "mean", "std", "min", "25%", "50%", "75%", "max"]
+
+fn quantile_of(column: Column, q: Float64) -> Result[Option[Float64], StdError]:
+    return column_quantile(column, q)
+
+# Summary statistics of the `i64` and `f64` columns, as pandas' `describe`: a frame whose
+# `statistic` column holds `count`, `mean`, `std`, `min`, `25%`, `50%`, `75%` and `max`, and
+# which has one `f64` column per numeric column (the count too is a float, as in pandas).
+# A statistic with no value to report is missing. A frame with no numeric column is
+# `E_FRAME_KIND`.
+pub fn frame_describe(frame: Frame) -> Result[Frame, StdError]:
+    var columns = [column_text("statistic", stat_names())]
+    var found = false
+    for column in frame_columns(frame):
+        if is_numeric(column):
+            set found = true
+            var stats: List[Option[Float64]] = [Some(int_to_float(column_count(column)))]
+            set stats = list_push(stats, column_mean(column))
+            set stats = list_push(stats, column_std(column))
+            set stats = list_push(stats, column_min(column))
+            set stats = list_push(stats, quantile_of(column, 0.25)?)
+            set stats = list_push(stats, quantile_of(column, 0.5)?)
+            set stats = list_push(stats, quantile_of(column, 0.75)?)
+            set stats = list_push(stats, column_max(column))
+            set columns = list_push(columns, column_f64_opt(column_name(column), stats))
+    if not found:
+        return Err(frame_error("E_FRAME_KIND", "describe needs at least one i64 or f64 column"))
+    return frame_new(columns)

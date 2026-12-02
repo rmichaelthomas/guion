@@ -1,0 +1,15 @@
+fn work(seed: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < 1000000:
+        set total = (total + seed * i) % 1000003
+        set i = i + 1
+    return total
+
+fn main() -> Unit:
+    var check = 0
+    var s = 0
+    while s < 64:
+        set check = (check * 31 + work(s + 1)) % 1000000007
+        set s = s + 1
+    print(check)

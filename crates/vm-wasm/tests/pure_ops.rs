@@ -584,3 +584,179 @@ fn resolve_local_is_unsupported_in_the_browser() {
         Outcome::Error("R_HOST_UNSUPPORTED".to_owned())
     );
 }
+
+#[test]
+fn browser_list_toolkit_matches_native() {
+    agree(
+        "list-toolkit",
+        r#"import "std:text"
+
+fn show(xs: List[Int]) -> Text:
+    var out = "["
+    for x in xs:
+        set out = out + int_to_text(x) + ","
+    return out + "]"
+
+fn show_option(value: Option[Int]) -> Text:
+    if is_some(value):
+        return "some " + int_to_text(unwrap(value))
+    return "none"
+
+fn show_float_option(value: Option[Float64]) -> Text:
+    if is_some(value):
+        return "some " + float_to_text(unwrap(value))
+    return "none"
+
+fn yes(value: Bool) -> Text:
+    if value:
+        return "true"
+    return "false"
+
+fn transcript() -> Text:
+    let xs = [5, 3, 9, 3]
+    let empty: List[Int] = []
+    let fs = [2.5, -1.5, 4.0]
+    let words = ["b", "a", "b"]
+    return show(list_slice(xs, 1, 3)) + "|" + show(xs + [7]) + "|" + show(list_concat(xs, empty)) + "|" + show(list_reverse(xs)) + "|" + yes(list_contains(xs, 9)) + yes(list_contains(words, "z")) + "|" + show_option(list_index_of(xs, 3)) + "|" + show_option(list_index_of(xs, 4)) + "|" + int_to_text(list_count(xs, 3)) + "|" + show(list_range(0, 4)) + "|" + show(list_range_step(10, 0, -4)) + "|" + int_to_text(list_sum(xs)) + "|" + float_to_text(list_sum(fs)) + "|" + show_option(list_min(xs)) + "|" + show_option(list_max(empty)) + "|" + show_float_option(list_min(fs)) + "|" + show_float_option(list_max(fs)) + "|" + show(list_argsort(xs)) + "|" + show(list_argsort(words)) + "|" + show(list_take(xs, list_argsort(xs))) + "|" + show(sort(xs))
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &[
+            "[3,9,]|[5,3,9,3,7,]|[5,3,9,3,]|[3,9,3,5,]|truefalse|some 1|none|2|[0,1,2,3,]|[10,6,2,]|20|",
+            "|some 3|none|some -1.5|some 4|[1,3,0,2,]|[1,0,2,]|[3,3,5,9,]|[3,3,5,9,]",
+        ],
+    );
+}
+
+#[test]
+fn browser_list_toolkit_errors_match_native() {
+    for (name, call) in [
+        ("slice-order", "list_slice([1, 2, 3], 2, 1)"),
+        ("slice-range", "list_slice([1, 2, 3], 0, 9)"),
+        ("take-index", "list_take([1, 2, 3], [3])"),
+        ("range-step", "list_range_step(0, 4, 0)"),
+        ("range-limit", "list_range(0, 100000000)"),
+    ] {
+        let source = format!("fn main() -> Int:\n    return len({call})\n");
+        let artifact = gub_project(name, &source);
+        let native_run = native(&artifact, "main");
+        let browser_run = browser(&artifact, "main");
+        assert!(
+            matches!(native_run, Outcome::Error(_)),
+            "{name}: expected an error, got {native_run:?}"
+        );
+        assert_eq!(
+            browser_run, native_run,
+            "{name}: browser differs from native"
+        );
+    }
+}
+
+// The expected microseconds are pandas 3.1.1 `to_datetime(format=...)` values, printed by
+// evaluation/development/frames/expected_dates.py; the errors are the codes parse_timestamp_with
+// gives where pandas raises. 2023-366 is the one case pandas accepts (as 2024-01-01) and this rejects.
+#[test]
+fn browser_parse_timestamp_with_matches_native_and_pandas() {
+    agree(
+        "parse-timestamp-with",
+        r#"import "std:text"
+import "std:time"
+
+fn show(value: Text, format: Text) -> Text:
+    match parse_timestamp_with(value, format):
+        Ok(instant):
+            return int_to_text(instant.unix_microseconds)
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    var out: List[Text] = []
+    set out = list_push(out, show("03/01/2024 10:20", "%m/%d/%Y %H:%M"))
+    set out = list_push(out, show("3/5/2024 7:08", "%m/%d/%Y %H:%M"))
+    set out = list_push(out, show("2024-03-01T10:20:30.5+02:00", "%Y-%m-%dT%H:%M:%S.%f%z"))
+    set out = list_push(out, show("2024-03-01T10:20:30.123456Z", "%Y-%m-%dT%H:%M:%S.%f%z"))
+    set out = list_push(out, show("1 mar 2024", "%d %b %Y"))
+    set out = list_push(out, show("2024-366", "%Y-%j"))
+    set out = list_push(out, show("2024-03", "%Y-%m"))
+    set out = list_push(out, show("3/5/1969 23:59:59 -0530", "%m/%d/%Y %H:%M:%S %z"))
+    set out = list_push(out, show("2024-03-01 -05:30", "%Y-%m-%d %z"))
+    set out = list_push(out, show("2000-02-29", "%Y-%m-%d"))
+    set out = list_push(out, show("1900-02-29", "%Y-%m-%d"))
+    set out = list_push(out, show("2024-13-01", "%Y-%m-%d"))
+    set out = list_push(out, show("2024-03-01 24:00", "%Y-%m-%d %H:%M"))
+    set out = list_push(out, show("2024-03-01x", "%Y-%m-%d"))
+    set out = list_push(out, show("2024/03/01", "%Y-%m-%d"))
+    set out = list_push(out, show("0001-01-01", "%Y-%m-%d"))
+    set out = list_push(out, show("9999-12-31 23:59:59", "%Y-%m-%d %H:%M:%S"))
+    set out = list_push(out, show("2023-366", "%Y-%j"))
+    set out = list_push(out, show("2024-03-01", "%m-%d"))
+    set out = list_push(out, show("2024-03-01", "%Y-%q"))
+    return text_join(out, ",")
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["1709288400000000,1709622480000000,1709281230500000,1709288430123456,1709251200000000,1735603200000000,1709251200000000,-25986601000000,1709271000000000,951782400000000,E_DATE,E_DATE,E_TIME,E_TIME_PARSE,E_TIME_PARSE,-62135596800000000,253402300799000000,E_DATE,E_TIME_FORMAT,E_TIME_FORMAT"],
+    );
+}
+
+// `data/utc_parts.txt` is printed by evaluation/development/frames/expected_utc_parts.py from
+// Python's datetime: 342 instants (year 1 to 9999, before and after 1970, leap days, day and year
+// turns), then the expected `year-month-day hour:minute:second.microsecond isoweekday` of each.
+#[test]
+fn browser_utc_datetime_and_weekday_match_native_and_python() {
+    let data = include_str!("data/utc_parts.txt");
+    let mut lines = data.lines();
+    let instants = lines.next().unwrap();
+    let expected = lines.next().unwrap();
+    let source = format!(
+        r#"import "std:text"
+import "std:time"
+
+fn transcript() -> Text:
+    let instants: List[Int] = [{instants}]
+    var out: List[Text] = []
+    var i = 0
+    while i < len(instants):
+        let instant = Instant(instants[i])
+        let p = utc_datetime(instant)
+        set out = list_push(out, int_to_text(p.year) + "-" + int_to_text(p.month) + "-" + int_to_text(p.day) + " " + int_to_text(p.hour) + ":" + int_to_text(p.minute) + ":" + int_to_text(p.second) + "." + int_to_text(p.microsecond) + " " + int_to_text(utc_weekday(instant)))
+        set i = i + 1
+    return text_join(out, ",")
+
+fn main() -> Int:
+    return 0
+"#
+    );
+    agree("utc-datetime", &source, "transcript", &[expected]);
+}
+
+// `json_keys_in_order` runs in the browser VM with the keys, order and error codes of the native
+// runtime.
+#[test]
+fn browser_json_keys_in_order_matches_native() {
+    agree(
+        "json-keys-in-order",
+        r#"import "std:json"
+import "std:text"
+
+fn keys_of(text: Text) -> Text:
+    match json_keys_in_order(text):
+        Ok(keys):
+            return "[" + text_join(keys, "|") + "]"
+        Err(problem):
+            return json_error_code(problem)
+
+fn transcript() -> Text:
+    return keys_of("{\"b\":1,\"a\":{\"z\":2,\"y\":[{\"q\":1}]},\"c\":\"},{\\\"k\\\":\"}") + keys_of(" {} ") + keys_of("{\"\\u00e9\":1,\"B\":2}") + keys_of("[1]") + keys_of("{\"a\":1,\"a\":2}") + keys_of("{\"a\"")
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["[b|a|c][][\u{e9}|B]R_JSON_TYPER_JSON_DUPLICATE_KEYR_JSON_PARSE"],
+    );
+}

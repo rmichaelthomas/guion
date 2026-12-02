@@ -1,0 +1,312 @@
+# Function arguments: map a function over a column, or over the rows of a frame.
+#
+# Missing stays missing and the function is not called for it (pandas' `map(na_action="ignore")`).
+# The function is an ordinary Guion function value, a named function or a closure that captures
+# values, and runs once per present value, so the cost of a map is the cost of the function.
+
+import "column.gu"
+import "frame.gu"
+
+fn kind_failure(column: Column, wanted: Text) -> StdError:
+    return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected " + wanted)
+
+# The values of `column` at its present rows, with the mask of present rows.
+fn present_rows(valid: Array[bool], column_values: Array[i64]) -> Array[i64]:
+    if array_size(valid) == 0:
+        return column_values
+    return array_filter(column_values, valid)
+
+# For each row of `valid`, the position of its value among the present values (a missing row gets
+# the nearest earlier one, or 0), to gather the mapped values back to full length.
+fn positions(valid: Array[bool], count: Int) -> Array[i64]:
+    return array_clip(array_sub_scalar(array_cumsum(array_to_i64(valid)), 1), 0, count - 1)
+
+fn spread_i64(mapped: Array[i64], valid: Array[bool]) -> Array[i64]:
+    if array_size(valid) == 0:
+        return mapped
+    if array_size(mapped) == 0:
+        return array_i64_zeros([array_size(valid)])
+    return array_where(valid, array_take(mapped, positions(valid, array_size(mapped))), array_i64_zeros([array_size(valid)]))
+
+fn spread_f64(mapped: Array[f64], valid: Array[bool]) -> Array[f64]:
+    if array_size(valid) == 0:
+        return mapped
+    if array_size(mapped) == 0:
+        return array_f64_zeros([array_size(valid)])
+    return array_where(valid, array_take(mapped, positions(valid, array_size(mapped))), array_f64_zeros([array_size(valid)]))
+
+fn spread_bool(mapped: Array[bool], valid: Array[bool]) -> Array[bool]:
+    if array_size(valid) == 0:
+        return mapped
+    if array_size(mapped) == 0:
+        return array_bool_zeros([array_size(valid)])
+    return array_where(valid, array_take(mapped, positions(valid, array_size(mapped))), array_bool_zeros([array_size(valid)]))
+
+# The present values of a numeric column as Float64 (an `i64` column converts).
+fn floats_of(column: Column) -> Array[f64]:
+    var values = column_floats(column)
+    if column_kind(column) == "i64":
+        set values = array_to_f64(column_ints(column))
+    if column_missing(column) == 0:
+        return values
+    return array_filter(values, column_valid(column))
+
+fn ints_of(column: Column) -> Array[i64]:
+    if column_missing(column) == 0:
+        return column_ints(column)
+    return array_filter(column_ints(column), column_valid(column))
+
+# Function values run over lists, and a list holds at most `max_collection_items` values (a
+# million by default), so a column is mapped in chunks of this many values; the arrays that
+# come back are joined, and a column of any length maps with the same small lists.
+fn chunk_size() -> Int:
+    return 100000
+
+fn smaller(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+fn map_i64s(values: Array[i64], f: fn(Int) -> Int) -> Array[i64]:
+    let count = array_size(values)
+    var parts: List[Array[i64]] = []
+    var start = 0
+    while start < count:
+        let stop = smaller(count, start + chunk_size())
+        set parts = list_push(parts, array_i64(map_list(array_to_list(array_slice(values, start, stop)), f)))
+        set start = stop
+    if len(parts) == 0:
+        return array_i64_zeros([0])
+    return array_concat(parts)
+
+fn map_f64s(values: Array[f64], f: fn(Float64) -> Float64) -> Array[f64]:
+    let count = array_size(values)
+    var parts: List[Array[f64]] = []
+    var start = 0
+    while start < count:
+        let stop = smaller(count, start + chunk_size())
+        set parts = list_push(parts, array_f64(map_list(array_to_list(array_slice(values, start, stop)), f)))
+        set start = stop
+    if len(parts) == 0:
+        return array_f64_zeros([0])
+    return array_concat(parts)
+
+fn map_f64s_to_i64(values: Array[f64], f: fn(Float64) -> Int) -> Array[i64]:
+    let count = array_size(values)
+    var parts: List[Array[i64]] = []
+    var start = 0
+    while start < count:
+        let stop = smaller(count, start + chunk_size())
+        set parts = list_push(parts, array_i64(map_list(array_to_list(array_slice(values, start, stop)), f)))
+        set start = stop
+    if len(parts) == 0:
+        return array_i64_zeros([0])
+    return array_concat(parts)
+
+fn map_f64s_to_bool(values: Array[f64], f: fn(Float64) -> Bool) -> Array[bool]:
+    let count = array_size(values)
+    var parts: List[Array[bool]] = []
+    var start = 0
+    while start < count:
+        let stop = smaller(count, start + chunk_size())
+        set parts = list_push(parts, array_bool(map_list(array_to_list(array_slice(values, start, stop)), f)))
+        set start = stop
+    if len(parts) == 0:
+        return array_bool_zeros([0])
+    return array_concat(parts)
+
+# Maps `f` over an `i64` column, giving an `i64` column of the same name. A missing row stays
+# missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`; a result
+# outside the 64-bit range is the runtime error `R_ARRAY_CONVERSION`.
+pub fn column_map_i64(column: Column, f: fn(Int) -> Int) -> Result[Column, StdError]:
+    if column_kind(column) != "i64":
+        return Err(kind_failure(column, "i64"))
+    let mapped = map_i64s(ints_of(column), f)
+    return Ok(column_from_i64(column_name(column), spread_i64(mapped, column_valid(column)), column_valid(column)))
+
+# Maps `f` over an `f64` column (an `i64` column is read as `Float64`), giving an `f64` column
+# of the same name. A missing row stays missing and `f` is not called for it.
+pub fn column_map_f64(column: Column, f: fn(Float64) -> Float64) -> Result[Column, StdError]:
+    if column_kind(column) != "f64" and column_kind(column) != "i64":
+        return Err(kind_failure(column, "i64 or f64"))
+    let mapped = map_f64s(floats_of(column), f)
+    return Ok(column_from_f64(column_name(column), spread_f64(mapped, column_valid(column)), column_valid(column)))
+
+# Maps `f` over an `f64` or `i64` column, giving an `i64` column (for example a rounding or a
+# bucket).
+pub fn column_map_f64_to_i64(column: Column, f: fn(Float64) -> Int) -> Result[Column, StdError]:
+    if column_kind(column) != "f64" and column_kind(column) != "i64":
+        return Err(kind_failure(column, "i64 or f64"))
+    let mapped = map_f64s_to_i64(floats_of(column), f)
+    return Ok(column_from_i64(column_name(column), spread_i64(mapped, column_valid(column)), column_valid(column)))
+
+# Maps a test over an `f64` or `i64` column, giving a `bool` column (a missing row stays missing,
+# so the result is not a plain mask; use `column_valid` and `column_flags` to turn it into one).
+pub fn column_map_f64_to_bool(column: Column, f: fn(Float64) -> Bool) -> Result[Column, StdError]:
+    if column_kind(column) != "f64" and column_kind(column) != "i64":
+        return Err(kind_failure(column, "i64 or f64"))
+    let mapped = map_f64s_to_bool(floats_of(column), f)
+    return Ok(column_from_bool(column_name(column), spread_bool(mapped, column_valid(column)), column_valid(column)))
+
+# The result of `f` on each dictionary entry of a text column, with the codes of the rows to
+# gather them by. `f` runs once per distinct value, however many rows hold it.
+fn dictionary_results(column: Column, f: fn(Text) -> Text) -> Result[Column, StdError]:
+    var seen: Map[Text, Int] = {}
+    var dictionary: List[Text] = []
+    var mapping: List[Int] = []
+    for next in map_list(column_dictionary(column), f):
+        match map_get(seen, next):
+            Some(code):
+                set mapping = list_push(mapping, code)
+            None:
+                set seen = map_set(seen, next, len(dictionary))
+                set mapping = list_push(mapping, len(dictionary))
+                set dictionary = list_push(dictionary, next)
+    if len(mapping) == 0:
+        return Ok(column)
+    return column_from_codes(column_name(column), array_take(array_i64(mapping), column_codes(column)), dictionary, column_valid(column))
+
+# Maps `f` over a text column, giving a text column. `f` runs once per distinct value in the
+# column's dictionary (not once per row), and values that map to the same text share one
+# dictionary entry. A missing row stays missing.
+pub fn column_map_text(column: Column, f: fn(Text) -> Text) -> Result[Column, StdError]:
+    if column_kind(column) != "text":
+        return Err(kind_failure(column, "text"))
+    return dictionary_results(column, f)
+
+# Maps `f` over a text column, giving an `i64` column (a length, a parsed number, a lookup).
+# `f` runs once per distinct value in the dictionary.
+pub fn column_map_text_to_i64(column: Column, f: fn(Text) -> Int) -> Result[Column, StdError]:
+    if column_kind(column) != "text":
+        return Err(kind_failure(column, "text"))
+    if len(column_dictionary(column)) == 0:
+        return Ok(column_from_i64(column_name(column), array_i64_zeros([column_len(column)]), column_valid(column)))
+    let per_entry = array_i64(map_list(column_dictionary(column), f))
+    return Ok(column_from_i64(column_name(column), array_take(per_entry, column_codes(column)), column_valid(column)))
+
+fn apply_failure(code: Text, message: Text) -> StdError:
+    return frame_error(code, message)
+
+# The rows where every column in `columns` is present, as a mask (an empty mask when none is missing).
+fn complete_rows(columns: List[Column]) -> Array[bool]:
+    var rows = array_size(column_valid(columns[0]))
+    var keep = array_bool_full([rows], true)
+    for column in columns:
+        if column_missing(column) > 0:
+            set keep = array_and(keep, column_valid(column))
+    return keep
+
+# The columns' values at the present rows, as one array per column.
+fn present_parts_f64(columns: List[Column], keep: Array[bool], gaps: Bool) -> List[Array[f64]]:
+    var parts: List[Array[f64]] = []
+    for column in columns:
+        var values = column_floats(column)
+        if column_kind(column) == "i64":
+            set values = array_to_f64(column_ints(column))
+        if gaps:
+            set values = array_filter(values, keep)
+        set parts = list_push(parts, values)
+    return parts
+
+fn present_parts_i64(columns: List[Column], keep: Array[bool], gaps: Bool) -> List[Array[i64]]:
+    var parts: List[Array[i64]] = []
+    for column in columns:
+        var values = column_ints(column)
+        if gaps:
+            set values = array_filter(values, keep)
+        set parts = list_push(parts, values)
+    return parts
+
+# The rows `start` to `stop` as lists, one value from every array of `parts` in each. A loop builds
+# the lists, then `map_list` runs `f` on each one.
+fn row_lists_f64(parts: List[Array[f64]], start: Int, stop: Int) -> List[List[Float64]]:
+    var slices: List[Array[f64]] = []
+    for part in parts:
+        set slices = list_push(slices, array_slice(part, start, stop))
+    let width = len(parts)
+    let flat = array_to_list(array_flatten(array_transpose(array_stack(slices))))
+    var rows: List[List[Float64]] = []
+    var row = 0
+    while row < stop - start:
+        set rows = list_push(rows, list_slice(flat, row * width, row * width + width))
+        set row = row + 1
+    return rows
+
+fn row_lists_i64(parts: List[Array[i64]], start: Int, stop: Int) -> List[List[Int]]:
+    var slices: List[Array[i64]] = []
+    for part in parts:
+        set slices = list_push(slices, array_slice(part, start, stop))
+    let width = len(parts)
+    let flat = array_to_list(array_flatten(array_transpose(array_stack(slices))))
+    var rows: List[List[Int]] = []
+    var row = 0
+    while row < stop - start:
+        set rows = list_push(rows, list_slice(flat, row * width, row * width + width))
+        set row = row + 1
+    return rows
+
+fn apply_f64s(parts: List[Array[f64]], count: Int, f: fn(List[Float64]) -> Float64) -> Array[f64]:
+    let step = chunk_size() // len(parts) + 1
+    var results: List[Array[f64]] = []
+    var start = 0
+    while start < count:
+        let stop = smaller(count, start + step)
+        set results = list_push(results, array_f64(map_list(row_lists_f64(parts, start, stop), f)))
+        set start = stop
+    if len(results) == 0:
+        return array_f64_zeros([0])
+    return array_concat(results)
+
+fn apply_i64s(parts: List[Array[i64]], count: Int, f: fn(List[Int]) -> Int) -> Array[i64]:
+    let step = chunk_size() // len(parts) + 1
+    var results: List[Array[i64]] = []
+    var start = 0
+    while start < count:
+        let stop = smaller(count, start + step)
+        set results = list_push(results, array_i64(map_list(row_lists_i64(parts, start, stop), f)))
+        set start = stop
+    if len(results) == 0:
+        return array_i64_zeros([0])
+    return array_concat(results)
+
+# The named columns of `frame`, checking there is at least one and that they all have `kinds`.
+fn named_columns(frame: Frame, names: List[Text], numeric_kinds: List[Text]) -> Result[List[Column], StdError]:
+    if len(names) == 0:
+        return Err(apply_failure("E_FRAME_COLUMN", "frame_apply needs at least one column"))
+    var columns: List[Column] = []
+    for name in names:
+        let column = frame_column(frame, name)?
+        if not list_contains(numeric_kinds, column_kind(column)):
+            return Err(kind_failure(column, text_join_native(numeric_kinds, " or ")))
+        set columns = list_push(columns, column)
+    return Ok(columns)
+
+# Row-wise function over numeric columns: for each row, `f` gets the values of the named
+# `columns` as a list in that order, as `Float64` (an `i64` column converts), and returns a
+# `Float64`. The result is an `f64` column named `apply`, with the frame's row count. A row where
+# any of the named columns is missing is missing in the result and `f` is not called for it
+# (pandas would pass NaN). A column that is not `i64` or `f64` is `E_FRAME_KIND`, an unknown one
+# `E_FRAME_COLUMN`, and no columns at all is `E_FRAME_COLUMN`.
+pub fn frame_apply_f64(frame: Frame, columns: List[Text], f: fn(List[Float64]) -> Float64) -> Result[Column, StdError]:
+    let chosen = named_columns(frame, columns, ["i64", "f64"])?
+    let keep = complete_rows(chosen)
+    let gaps = not array_all(keep)
+    let parts = present_parts_f64(chosen, keep, gaps)
+    let mapped = apply_f64s(parts, array_size(parts[0]), f)
+    var valid = array_bool_zeros([0])
+    if gaps:
+        set valid = keep
+    return Ok(column_from_f64("apply", spread_f64(mapped, valid), valid))
+
+# As `frame_apply_f64` for `i64` columns, with `f` taking a `List[Int]` and returning an `Int`; the
+# result is an `i64` column named `apply`. A column that is not `i64` is `E_FRAME_KIND`.
+pub fn frame_apply_i64(frame: Frame, columns: List[Text], f: fn(List[Int]) -> Int) -> Result[Column, StdError]:
+    let chosen = named_columns(frame, columns, ["i64"])?
+    let keep = complete_rows(chosen)
+    let gaps = not array_all(keep)
+    let parts = present_parts_i64(chosen, keep, gaps)
+    let mapped = apply_i64s(parts, array_size(parts[0]), f)
+    var valid = array_bool_zeros([0])
+    if gaps:
+        set valid = keep
+    return Ok(column_from_i64("apply", spread_i64(mapped, valid), valid))

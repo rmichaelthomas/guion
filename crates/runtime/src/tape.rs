@@ -873,6 +873,9 @@ pub(crate) fn is_world_operation(op: &guion_model::Op) -> bool {
             | Op::FileOpenLines
             | Op::FileNextLine
             | Op::FileClose
+            | Op::FileOpenWriter
+            | Op::FileWrite
+            | Op::FileCloseWriter
             | Op::CsvOpen
             | Op::CsvNext
             | Op::CsvReadColumns

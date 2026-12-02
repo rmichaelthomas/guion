@@ -1,0 +1,78 @@
+# String methods on text columns. Each works on the column's dictionary of distinct values and
+# gathers the result by code, so a column of a million rows with a hundred distinct values does a
+# hundred text operations.
+
+import "std:text"
+import "column.gu"
+
+fn text_kind_error(column: Column) -> StdError:
+    return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected text")
+
+# A mask of rows where `test` holds for the row's text, evaluated once per dictionary entry; a
+# missing row is false (pandas 3's string type gives false there too).
+fn dictionary_mask(column: Column, how: Text, needle: Text) -> Result[Array[bool], StdError]:
+    if column_kind(column) != "text":
+        return Err(text_kind_error(column))
+    var hits: List[Bool] = []
+    for entry in column_dictionary(column):
+        if how == "contains":
+            set hits = list_push(hits, text_find(entry, needle, 0) >= 0)
+        else if how == "starts":
+            set hits = list_push(hits, text_starts_with(entry, needle))
+        else:
+            set hits = list_push(hits, text_ends_with(entry, needle))
+    if len(hits) == 0:
+        return Ok(array_bool_zeros([column_len(column)]))
+    let found = array_take(array_bool(hits), column_codes(column))
+    if column_missing(column) == 0:
+        return Ok(found)
+    return Ok(array_and(found, column_valid(column)))
+
+# True where the text holds `needle` (a literal, not a pattern; case matters; an empty `needle`
+# is true for every present row), as pandas' `str.contains(needle, regex=False)`.
+pub fn column_contains(column: Column, needle: Text) -> Result[Array[bool], StdError]:
+    return dictionary_mask(column, "contains", needle)
+
+pub fn column_starts_with(column: Column, prefix: Text) -> Result[Array[bool], StdError]:
+    return dictionary_mask(column, "starts", prefix)
+
+pub fn column_ends_with(column: Column, suffix: Text) -> Result[Array[bool], StdError]:
+    return dictionary_mask(column, "ends", suffix)
+
+# Rewrites each dictionary entry. Entries that become equal (`A` and `a` lowercased) share one
+# code, so the new dictionary is the distinct results in order of first appearance.
+fn rewrite(column: Column, how: Text) -> Result[Column, StdError]:
+    if column_kind(column) != "text":
+        return Err(text_kind_error(column))
+    var seen: Map[Text, Int] = {}
+    var dictionary: List[Text] = []
+    var mapping: List[Int] = []
+    for entry in column_dictionary(column):
+        var next = entry
+        if how == "lower":
+            set next = text_lower(entry)
+        else if how == "upper":
+            set next = text_upper(entry)
+        else:
+            set next = text_trim(entry)
+        match map_get(seen, next):
+            Some(code):
+                set mapping = list_push(mapping, code)
+            None:
+                set seen = map_set(seen, next, len(dictionary))
+                set mapping = list_push(mapping, len(dictionary))
+                set dictionary = list_push(dictionary, next)
+    if len(mapping) == 0:
+        return Ok(column)
+    return column_from_codes(column_name(column), array_take(array_i64(mapping), column_codes(column)), dictionary, column_valid(column))
+
+# Lowercase, uppercase and whitespace-stripped text, as pandas' `str.lower`, `str.upper` and
+# `str.strip`. Missing rows stay missing.
+pub fn column_lower(column: Column) -> Result[Column, StdError]:
+    return rewrite(column, "lower")
+
+pub fn column_upper(column: Column) -> Result[Column, StdError]:
+    return rewrite(column, "upper")
+
+pub fn column_strip(column: Column) -> Result[Column, StdError]:
+    return rewrite(column, "strip")

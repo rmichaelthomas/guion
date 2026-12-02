@@ -1,0 +1,63 @@
+# Running and rolling computations over a numeric column.
+
+import "column.gu"
+
+fn is_numeric(column: Column) -> Bool:
+    return column_kind(column) == "i64" or column_kind(column) == "f64"
+
+fn no_mask() -> Array[bool]:
+    return array_bool_zeros([0])
+
+fn numeric_error(column: Column) -> StdError:
+    return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected i64 or f64")
+
+# The running total of a numeric column. A missing row stays missing and is skipped by the total
+# (pandas' default `skipna=True`), so the rows after it carry on from the last present value. An
+# `i64` column stays `i64` and a total outside the 64-bit range raises `R_ARRAY_OVERFLOW`.
+pub fn column_cumsum(column: Column) -> Result[Column, StdError]:
+    if not is_numeric(column):
+        return Err(numeric_error(column))
+    if column_kind(column) == "i64":
+        var values = column_ints(column)
+        if column_missing(column) > 0:
+            set values = array_where(column_valid(column), values, array_i64_zeros([column_len(column)]))
+        return Ok(column_from_i64(column_name(column), array_cumsum(values), column_valid(column)))
+    var values = column_floats(column)
+    if column_missing(column) > 0:
+        set values = array_where(column_valid(column), values, array_f64_zeros([column_len(column)]))
+    return Ok(column_from_f64(column_name(column), array_cumsum(values), column_valid(column)))
+
+# Rolling sums (`mean` false) or means (`mean` true) over `window` rows, always `f64`. As pandas'
+# `rolling(window)` (which defaults `min_periods` to `window`) the first `window - 1` rows are
+# missing, and so is a row whose window holds a missing value.
+fn rolling(column: Column, window: Int, mean: Bool) -> Result[Column, StdError]:
+    if not is_numeric(column):
+        return Err(numeric_error(column))
+    if window < 1:
+        return Err(frame_error("E_FRAME_VALUE", "rolling window is " + int_to_text(window) + ", it must be at least 1"))
+    let rows = column_len(column)
+    if window > rows:
+        return Ok(column_from_f64(column_name(column), array_f64_zeros([rows]), array_bool_zeros([rows])))
+    var values = column_floats(column)
+    if column_kind(column) == "i64":
+        set values = array_to_f64(column_ints(column))
+    var gaps = array_i64_zeros([rows])
+    if column_missing(column) > 0:
+        set values = array_where(column_valid(column), values, array_f64_zeros([rows]))
+        set gaps = array_to_i64(array_not(column_valid(column)))
+    let totals = array_concat([array_f64_zeros([1]), array_cumsum(values)])
+    let gap_totals = array_concat([array_i64_zeros([1]), array_cumsum(gaps)])
+    var sums = array_sub(array_slice(totals, window, rows + 1), array_slice(totals, 0, rows + 1 - window))
+    if mean:
+        set sums = array_div_scalar(sums, int_to_float(window))
+    let holes = array_sub(array_slice(gap_totals, window, rows + 1), array_slice(gap_totals, 0, rows + 1 - window))
+    let present = array_concat([array_bool_zeros([window - 1]), array_eq_scalar(holes, 0)])
+    return Ok(column_from_f64(column_name(column), array_concat([array_f64_zeros([window - 1]), sums]), present))
+
+# The sum of each run of `window` rows, ending at the row; see `rolling` above. A window of one
+# row with a missing value is missing. May differ from pandas in the last digit.
+pub fn column_rolling_sum(column: Column, window: Int) -> Result[Column, StdError]:
+    return rolling(column, window, false)
+
+pub fn column_rolling_mean(column: Column, window: Int) -> Result[Column, StdError]:
+    return rolling(column, window, true)

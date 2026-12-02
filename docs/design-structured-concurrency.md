@@ -141,8 +141,7 @@ together:
 
 - `start(f, argument) -> Task[T]` starts `f(argument)` in the background. It's
   only allowed inside a `together:` block (`E_START_OUTSIDE_TOGETHER`). `f`
-  follows the same rules as `parallel_map` functions: a named function, or a
-  function value that captures nothing.
+  is a named function, or a function value that captures nothing.
 - `wait(task) -> Result[T, TaskError]` waits for the task and gives its result.
   A fault in the task is an `Err`. It doesn't stop siblings.
 - `wait_within(task, ms) -> Result[T, TaskError]` gives up after `ms` with
@@ -221,8 +220,8 @@ when the block ends.
 - **The browser playground.** It has no threads. `together:` and
   `try_parallel_map` report a clear "not available in the playground" error
   there, recorded as a known issue.
-- **Machine code.** Functions that use `together:` run on the VM, as closures
-  do today. `parallel_map` is unchanged.
+- **Machine code.** Functions that use `together:` run on the VM.
+  `parallel_map` is unchanged.
 - **The self-hosted compiler.** It's frozen and isn't updated for this.
 
 ## How `guion inspect` reports it

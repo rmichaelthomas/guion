@@ -1,4 +1,6 @@
 import "src/lib.gu"
+import "std:text"
+import "std:time"
 
 fn main() -> Int:
     return 0
@@ -176,3 +178,884 @@ fn test_float_cell_writes_plain_and_exponent_forms_at_the_boundaries() -> Unit:
     assert(float_cell(10000000000000000.0) == "1e+16")
     assert(float_cell(-1.5e20) == "-1.5e+20")
     assert(float_cell(123456.789) == "123456.789")
+
+# The `breadth` frame is the fixture of evaluation/development/frames/expected_breadth.py, whose
+# pandas 3.1.1 output gives the expected values below.
+fn no_int() -> Option[Int]:
+    return None
+
+fn breadth() -> Frame:
+    let a = column_i64_opt("a", [si(3), no_int(), si(5), si(-2), si(8), si(5), no_int()])
+    let b = column_f64_opt("b", [sf(1.5), sf(2.0), nf(), sf(4.0), sf(-0.5), sf(2.0), nf()])
+    let c = column_i64("c", [2, 4, 1, -3, 2, 5, 0])
+    let p = column_from_bool("p", array_bool([true, false, false, true, false, false, false]), array_bool([true, true, false, true, true, false, false]))
+    let q = column_from_bool("q", array_bool([true, true, false, false, false, true, false]), array_bool([true, true, true, false, true, true, false]))
+    let t = column_text_opt("t", [st("x"), st("y"), nt(), st("x"), st("z"), st("y"), nt()])
+    let g = column_text("g", ["u", "v", "u", "v", "u", "w", "z"])
+    return unwrap(frame_new([a, b, c, p, q, t, g]))
+
+fn col(name: Text) -> Column:
+    return unwrap(frame_column(breadth(), name))
+
+fn cells(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn near(value: Option[Float64], expected: Float64) -> Bool:
+    match value:
+        Some(found):
+            var gap = found - expected
+            if gap < 0.0:
+                set gap = -gap
+            return gap <= 0.000000001 * (1.0 + abs_float(expected))
+        None:
+            return false
+
+fn abs_float(value: Float64) -> Float64:
+    if value < 0.0:
+        return -value
+    return value
+
+fn column_error(result: Result[Column, StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn mask_error(result: Result[Array[bool], StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn test_column_arithmetic_on_two_columns() -> Unit:
+    let a = col("a")
+    let b = col("b")
+    let c = col("c")
+    assert(cells(unwrap(column_add(a, c))) == ["5", "NA", "6", "-5", "10", "10", "NA"])
+    assert(column_kind(unwrap(column_add(a, c))) == "i64")
+    assert(cells(unwrap(column_sub(a, c))) == ["1", "NA", "4", "1", "6", "0", "NA"])
+    assert(cells(unwrap(column_mul(a, c))) == ["6", "NA", "5", "6", "16", "25", "NA"])
+    assert(column_kind(unwrap(column_div(a, c))) == "f64")
+    assert(cells(unwrap(column_div(a, c))) == ["1.5", "NA", "5.0", "0.6666666666666666", "4.0", "1.0", "NA"])
+    assert(cells(unwrap(column_add(a, b))) == ["4.5", "NA", "NA", "2.0", "7.5", "7.0", "NA"])
+    assert(cells(unwrap(column_div(b, a))) == ["0.5", "NA", "NA", "-2.0", "-0.0625", "0.4", "NA"])
+    assert(cells(unwrap(column_mul(b, b))) == ["2.25", "4.0", "NA", "16.0", "0.25", "4.0", "NA"])
+    assert(column_name(unwrap(column_add(a, c))) == "a")
+
+fn test_column_arithmetic_on_a_column_and_a_number() -> Unit:
+    let a = col("a")
+    let b = col("b")
+    assert(cells(unwrap(column_add_i64(a, 10))) == ["13", "NA", "15", "8", "18", "15", "NA"])
+    assert(column_kind(unwrap(column_add_i64(a, 10))) == "i64")
+    assert(cells(unwrap(column_mul_f64(a, 2.5))) == ["7.5", "NA", "12.5", "-5.0", "20.0", "12.5", "NA"])
+    assert(cells(unwrap(column_sub_f64(b, 1.0))) == ["0.5", "1.0", "NA", "3.0", "-1.5", "1.0", "NA"])
+    assert(cells(unwrap(column_div_i64(a, 4))) == ["0.75", "NA", "1.25", "-0.5", "2.0", "1.25", "NA"])
+    assert(cells(unwrap(column_sub_i64(a, 1))) == ["2", "NA", "4", "-3", "7", "4", "NA"])
+    assert(column_kind(unwrap(column_add_i64(b, 1))) == "f64")
+    assert(cells(unwrap(column_mul_i64(a, 3))) == ["9", "NA", "15", "-6", "24", "15", "NA"])
+    assert(cells(unwrap(column_add_f64(col("c"), 0.5))) == ["2.5", "4.5", "1.5", "-2.5", "2.5", "5.5", "0.5"])
+
+fn test_column_arithmetic_errors() -> Unit:
+    let a = col("a")
+    assert(column_error(column_add(a, col("t"))) == "E_FRAME_KIND")
+    assert(column_error(column_add_i64(col("t"), 1)) == "E_FRAME_KIND")
+    assert(column_error(column_add(a, column_i64("short", [1, 2]))) == "E_FRAME_SHAPE")
+    # pandas gives inf or NaN here; a Float64 column cannot hold them, so the division is refused.
+    assert(column_error(column_div(col("c"), col("c"))) == "E_FRAME_VALUE")
+    assert(column_error(column_div(a, col("c"))) == "ok")
+    assert(column_error(column_div(col("b"), column_i64("zero", [1, 1, 1, 1, 1, 1, 0]))) == "ok")
+    assert(column_error(column_div(col("c"), column_i64("zero", [1, 1, 1, 1, 0, 1, 1]))) == "E_FRAME_VALUE")
+    assert(column_error(column_div_i64(col("c"), 0)) == "E_FRAME_VALUE")
+    assert(column_error(column_div_f64(col("b"), 0.0)) == "E_FRAME_VALUE")
+    let none = column_f64_opt("none", [nf(), nf()])
+    assert(column_error(column_div_f64(none, 0.0)) == "ok")
+
+fn test_masks_use_three_valued_logic() -> Unit:
+    let p = col("p")
+    let q = col("q")
+    assert(cells(unwrap(mask_and(p, q))) == ["true", "false", "false", "NA", "false", "NA", "NA"])
+    assert(cells(unwrap(mask_or(p, q))) == ["true", "true", "NA", "true", "false", "true", "NA"])
+    assert(cells(unwrap(mask_not(p))) == ["false", "true", "NA", "false", "true", "NA", "NA"])
+    let plain = column_bool("plain", [true, false])
+    assert(column_missing(unwrap(mask_not(plain))) == 0)
+    assert(cells(unwrap(mask_and(plain, column_bool("other", [true, true])))) == ["true", "false"])
+    assert(column_error(mask_and(p, col("a"))) == "E_FRAME_KIND")
+    assert(column_error(mask_not(col("t"))) == "E_FRAME_KIND")
+    assert(column_error(mask_or(p, plain)) == "E_FRAME_SHAPE")
+
+fn test_missing_between_and_isin_masks() -> Unit:
+    assert(array_to_list(column_is_missing(col("a"))) == [false, true, false, false, false, false, true])
+    assert(array_to_list(column_is_missing(col("t"))) == [false, false, true, false, false, false, true])
+    assert(array_to_list(column_is_missing(col("c"))) == [false, false, false, false, false, false, false])
+    assert(array_to_list(unwrap(column_between(col("b"), 0.5, 2.0))) == [true, true, false, false, false, true, false])
+    # pandas' result for a missing Int64 row is missing; here it is false, as column_compare.
+    assert(array_to_list(unwrap(column_between(col("a"), 3.0, 5.0))) == [true, false, true, false, false, true, false])
+    assert(mask_error(column_between(col("t"), 0.0, 1.0)) == "E_FRAME_KIND")
+    assert(array_to_list(unwrap(column_isin_i64(col("a"), [5, 8, 99]))) == [false, false, true, false, true, true, false])
+    assert(array_to_list(unwrap(column_isin_i64(col("c"), []))) == [false, false, false, false, false, false, false])
+    assert(array_to_list(unwrap(column_isin_text(col("t"), ["x", "z"]))) == [true, false, false, true, true, false, false])
+    assert(array_to_list(unwrap(column_isin_text(col("t"), ["nope"]))) == [false, false, false, false, false, false, false])
+    assert(mask_error(column_isin_i64(col("t"), [1])) == "E_FRAME_KIND")
+    assert(mask_error(column_isin_text(col("a"), ["x"])) == "E_FRAME_KIND")
+
+fn near_cells(column: Column, expected: List[Float64]) -> Bool:
+    var row = 0
+    while row < len(expected):
+        if not near(column_get_f64(column, row), expected[row]):
+            return false
+        set row = row + 1
+    return column_len(column) == len(expected)
+
+fn quantile_near(column: Column, q: Float64, expected: Float64) -> Bool:
+    return near(unwrap(column_quantile(column, q)), expected)
+
+fn test_min_max_std_var_median() -> Unit:
+    assert(column_min(col("a")) == sf(-2.0))
+    assert(column_max(col("a")) == sf(8.0))
+    assert(column_min_i64(col("a")) == si(-2))
+    assert(column_max_i64(col("c")) == si(5))
+    assert(column_min(col("b")) == sf(-0.5))
+    assert(column_max(col("b")) == sf(4.0))
+    assert(column_min_i64(col("b")) == no_int())
+    assert(column_min(col("t")) == nf())
+    assert(near(column_std(col("a")), 3.7013511046643495))
+    assert(near(column_var(col("a")), 13.7))
+    assert(near(column_std(col("b")), 1.604680653588121))
+    assert(near(column_var(col("b")), 2.5749999999999997))
+    assert(near(column_std(col("c")), 2.63673679998231))
+    assert(near(column_var(col("c")), 6.9523809523809526))
+    assert(column_median(col("a")) == sf(5.0))
+    assert(column_median(col("b")) == sf(2.0))
+    assert(column_median(col("c")) == sf(2.0))
+    assert(column_median(column_f64("even", [1.0, 4.0])) == sf(2.5))
+
+fn test_summaries_of_few_values() -> Unit:
+    let none = column_f64_opt("none", [nf(), nf()])
+    assert(column_min(none) == nf())
+    assert(column_max(none) == nf())
+    assert(column_median(none) == nf())
+    assert(column_std(none) == nf())
+    assert(column_min_i64(column_i64("empty", [])) == no_int())
+    let one = column_f64("one", [4.0])
+    assert(column_var(one) == nf())
+    assert(column_std(one) == nf())
+    assert(column_median(one) == sf(4.0))
+    assert(column_min(one) == sf(4.0))
+
+fn test_quantile_interpolates_linearly() -> Unit:
+    let a = col("a")
+    assert(quantile_near(a, 0.0, -2.0))
+    assert(quantile_near(a, 0.1, 0.0))
+    assert(quantile_near(a, 0.25, 3.0))
+    assert(quantile_near(a, 0.5, 5.0))
+    assert(quantile_near(a, 0.9, 6.800000000000001))
+    assert(quantile_near(a, 1.0, 8.0))
+    let b = col("b")
+    assert(quantile_near(b, 0.1, 0.30000000000000004))
+    assert(quantile_near(b, 0.25, 1.5))
+    assert(quantile_near(b, 0.9, 3.2))
+    assert(quantile_near(b, 1.0, 4.0))
+    let c = col("c")
+    assert(quantile_near(c, 0.1, -1.1999999999999997))
+    assert(quantile_near(c, 0.25, 0.5))
+    assert(quantile_near(c, 0.9, 4.4))
+    assert(unwrap(column_quantile(column_f64_opt("none", [nf()]), 0.5)) == nf())
+    match column_quantile(a, 1.5):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_VALUE")
+    match column_quantile(col("t"), 0.5):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_KIND")
+
+fn test_unique_keeps_first_appearance_order() -> Unit:
+    assert(cells(column_unique(col("a"))) == ["3", "NA", "5", "-2", "8"])
+    assert(cells(column_unique(col("t"))) == ["x", "y", "NA", "z"])
+    assert(cells(column_unique(col("g"))) == ["u", "v", "w", "z"])
+    assert(cells(column_unique(col("p"))) == ["true", "false", "NA"])
+    assert(column_len(column_unique(column_i64("empty", []))) == 0)
+    assert(column_name(column_unique(col("a"))) == "a")
+
+fn test_value_counts_sort_by_count_then_first_appearance() -> Unit:
+    let by_text = unwrap(column_value_counts(col("t")))
+    assert(frame_names(by_text) == ["value", "count"])
+    assert(cells(unwrap(frame_column(by_text, "value"))) == ["x", "y", "z"])
+    assert(cells(unwrap(frame_column(by_text, "count"))) == ["2", "2", "1"])
+    let by_int = unwrap(column_value_counts(col("a")))
+    assert(cells(unwrap(frame_column(by_int, "value"))) == ["5", "3", "-2", "8"])
+    assert(cells(unwrap(frame_column(by_int, "count"))) == ["2", "1", "1", "1"])
+    let by_group = unwrap(column_value_counts(col("g")))
+    assert(cells(unwrap(frame_column(by_group, "value"))) == ["u", "v", "w", "z"])
+    assert(cells(unwrap(frame_column(by_group, "count"))) == ["3", "2", "1", "1"])
+    assert(frame_rows(unwrap(column_value_counts(column_f64_opt("none", [nf()])))) == 0)
+
+fn test_describe_matches_pandas() -> Unit:
+    let numeric = unwrap(frame_select(breadth(), ["a", "b", "c", "t"]))
+    let described = unwrap(frame_describe(numeric))
+    assert(frame_names(described) == ["statistic", "a", "b", "c"])
+    assert(cells(unwrap(frame_column(described, "statistic"))) == ["count", "mean", "std", "min", "25%", "50%", "75%", "max"])
+    assert(near_cells(unwrap(frame_column(described, "a")), [5.0, 3.8, 3.7013511046643495, -2.0, 3.0, 5.0, 5.0, 8.0]))
+    assert(near_cells(unwrap(frame_column(described, "b")), [5.0, 1.8, 1.604680653588121, -0.5, 1.5, 2.0, 2.0, 4.0]))
+    assert(near_cells(unwrap(frame_column(described, "c")), [7.0, 1.5714285714285714, 2.63673679998231, -3.0, 0.5, 2.0, 3.0, 5.0]))
+    let lone = unwrap(frame_describe(unwrap(frame_new([column_f64("x", [4.0])]))))
+    assert(column_get_f64(unwrap(frame_column(lone, "x")), 2) == nf())
+    assert(error_code(frame_describe(unwrap(frame_select(breadth(), ["t", "g"])))) == "E_FRAME_KIND")
+
+fn grouped(specs: List[Text]) -> Frame:
+    return unwrap(frame_group(breadth(), ["g"], specs))
+
+fn gcol(frame: Frame, name: Text) -> Column:
+    return unwrap(frame_column(frame, name))
+
+fn test_group_std_var_median() -> Unit:
+    let result = grouped(["a:std", "a:var", "a:median", "b:std", "b:var", "b:median"])
+    assert(cells(gcol(result, "g")) == ["u", "v", "w", "z"])
+    assert(cells(column_filter(gcol(result, "a_std"), array_bool([false, true, true, true]))) == ["NA", "NA", "NA"])
+    assert(near(column_get_f64(gcol(result, "a_var"), 0), 6.333333333333334))
+    assert(column_get_f64(gcol(result, "a_var"), 1) == nf())
+    assert(near(column_get_f64(gcol(result, "a_std"), 0), 2.5166114784235836))
+    assert(cells(gcol(result, "a_median")) == ["5.0", "-2.0", "5.0", "NA"])
+    assert(near_cells(column_filter(gcol(result, "b_std"), array_bool([true, true, false, false])), [1.4142135623730951, 1.4142135623730951]))
+    assert(column_get_f64(gcol(result, "b_std"), 2) == nf())
+    assert(near(column_get_f64(gcol(result, "b_var"), 1), 2.0))
+    assert(cells(gcol(result, "b_median")) == ["0.5", "3.0", "2.0", "NA"])
+
+fn test_group_first_last_nunique_size() -> Unit:
+    let result = grouped(["a:first", "a:last", "b:first", "b:last", "t:first", "t:last", "p:first", "p:last", "a:nunique", "b:nunique", "t:nunique", "a:count", "a:size", "g:size"])
+    assert(cells(gcol(result, "a_first")) == ["3", "-2", "5", "NA"])
+    assert(column_kind(gcol(result, "a_first")) == "i64")
+    assert(cells(gcol(result, "a_last")) == ["8", "-2", "5", "NA"])
+    assert(cells(gcol(result, "b_first")) == ["1.5", "2.0", "2.0", "NA"])
+    assert(cells(gcol(result, "b_last")) == ["-0.5", "4.0", "2.0", "NA"])
+    assert(cells(gcol(result, "t_first")) == ["x", "y", "y", "NA"])
+    assert(cells(gcol(result, "t_last")) == ["z", "x", "y", "NA"])
+    assert(cells(gcol(result, "p_first")) == ["true", "false", "NA", "NA"])
+    assert(cells(gcol(result, "p_last")) == ["false", "true", "NA", "NA"])
+    assert(cells(gcol(result, "a_nunique")) == ["3", "1", "1", "0"])
+    assert(cells(gcol(result, "b_nunique")) == ["2", "2", "1", "0"])
+    assert(cells(gcol(result, "t_nunique")) == ["2", "2", "1", "0"])
+    assert(cells(gcol(result, "a_count")) == ["3", "1", "1", "0"])
+    assert(cells(gcol(result, "a_size")) == ["3", "2", "1", "1"])
+    assert(cells(gcol(result, "g_size")) == ["3", "2", "1", "1"])
+
+fn test_group_aggregations_of_a_column_with_no_values() -> Unit:
+    let none = column_f64_opt("v", [nf(), nf(), nf()])
+    let keys = column_text("k", ["a", "b", "a"])
+    let frame = unwrap(frame_new([keys, none]))
+    let result = unwrap(frame_group(frame, ["k"], ["v:std", "v:median", "v:first", "v:last", "v:nunique", "v:size", "v:sum"]))
+    assert(cells(gcol(result, "v_std")) == ["NA", "NA"])
+    assert(cells(gcol(result, "v_median")) == ["NA", "NA"])
+    assert(cells(gcol(result, "v_first")) == ["NA", "NA"])
+    assert(cells(gcol(result, "v_last")) == ["NA", "NA"])
+    assert(cells(gcol(result, "v_nunique")) == ["0", "0"])
+    assert(cells(gcol(result, "v_size")) == ["2", "1"])
+    assert(cells(gcol(result, "v_sum")) == ["0.0", "0.0"])
+
+fn test_group_functions_and_their_errors() -> Unit:
+    let old = grouped(["a:sum", "a:mean", "b:min", "b:max", "a:count"])
+    assert(cells(gcol(old, "a_sum")) == ["16", "-2", "5", "0"])
+    assert(cells(gcol(old, "b_max")) == ["1.5", "4.0", "2.0", "NA"])
+    match frame_group(breadth(), ["g"], ["a:mode"]):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.message == "aggregation `a:mode` is not one of sum, mean, min, max, count, std, var, median, first, last, nunique, size")
+    assert(error_code(frame_group(breadth(), ["g"], ["t:median"])) == "E_FRAME_KIND")
+    assert(error_code(frame_group(breadth(), ["g"], ["t:std"])) == "E_FRAME_KIND")
+    assert(error_code(frame_group(breadth(), ["g"], ["nope:size"])) == "E_FRAME_COLUMN")
+
+# B4: joins, duplicate removal, pivot, melt, cumulative and rolling. The expected values are pandas
+# 3.1.1 output from evaluation/development/frames/expected_reshape.py.
+fn ljoin() -> Frame:
+    return unwrap(frame_new([column_text("k", ["b", "a", "c", "a", "d"]), column_i64("v", [1, 2, 3, 4, 5])]))
+
+fn rjoin() -> Frame:
+    return unwrap(frame_new([column_text("k", ["a", "e", "b", "a", "f"]), column_i64("w", [10, 20, 30, 40, 50])]))
+
+fn joined(how: Text) -> Frame:
+    return unwrap(frame_join(ljoin(), rjoin(), ["k"], how))
+
+fn test_inner_and_left_joins_keep_the_left_order() -> Unit:
+    let inner = joined("inner")
+    assert(cells(gcol(inner, "k")) == ["b", "a", "a", "a", "a"])
+    assert(cells(gcol(inner, "v")) == ["1", "2", "2", "4", "4"])
+    assert(cells(gcol(inner, "w")) == ["30", "10", "40", "10", "40"])
+    let left = joined("left")
+    assert(cells(gcol(left, "k")) == ["b", "a", "a", "c", "a", "a", "d"])
+    assert(cells(gcol(left, "w")) == ["30", "10", "40", "NA", "10", "40", "NA"])
+
+fn test_right_join_keeps_the_right_order() -> Unit:
+    let right = joined("right")
+    assert(frame_names(right) == ["k", "v", "w"])
+    assert(cells(gcol(right, "k")) == ["a", "a", "e", "b", "a", "a", "f"])
+    assert(cells(gcol(right, "v")) == ["2", "4", "NA", "1", "2", "4", "NA"])
+    assert(cells(gcol(right, "w")) == ["10", "10", "20", "30", "40", "40", "50"])
+    assert(column_kind(gcol(right, "v")) == "i64")
+
+fn test_outer_join_sorts_by_key() -> Unit:
+    let outer = joined("outer")
+    assert(cells(gcol(outer, "k")) == ["a", "a", "a", "a", "b", "c", "d", "e", "f"])
+    assert(cells(gcol(outer, "v")) == ["2", "2", "4", "4", "1", "3", "5", "NA", "NA"])
+    assert(cells(gcol(outer, "w")) == ["10", "40", "10", "40", "30", "NA", "NA", "20", "50"])
+
+fn test_right_and_outer_joins_on_integer_and_two_keys() -> Unit:
+    let left = unwrap(frame_new([column_i64("k", [3, 1, 2, 5]), column_i64("v", [1, 2, 3, 4])]))
+    let right = unwrap(frame_new([column_i64("k", [2, 9, 1, 2, 0]), column_i64("v", [10, 20, 30, 40, 50])]))
+    let by_right = unwrap(frame_join(left, right, ["k"], "right"))
+    assert(frame_names(by_right) == ["k", "v", "v_right"])
+    assert(cells(gcol(by_right, "k")) == ["2", "9", "1", "2", "0"])
+    assert(cells(gcol(by_right, "v")) == ["3", "NA", "2", "3", "NA"])
+    assert(cells(gcol(by_right, "v_right")) == ["10", "20", "30", "40", "50"])
+    let by_outer = unwrap(frame_join(left, right, ["k"], "outer"))
+    assert(cells(gcol(by_outer, "k")) == ["0", "1", "2", "2", "3", "5", "9"])
+    assert(cells(gcol(by_outer, "v")) == ["NA", "2", "3", "3", "1", "4", "NA"])
+    assert(cells(gcol(by_outer, "v_right")) == ["50", "30", "10", "40", "NA", "NA", "20"])
+    let l3 = unwrap(frame_new([column_i64("k", [1, 1, 2]), column_text("j", ["x", "y", "x"]), column_i64("v", [1, 2, 3])]))
+    let r3 = unwrap(frame_new([column_text("j", ["y", "x", "z"]), column_i64("k", [1, 2, 3]), column_i64("w", [7, 8, 9])]))
+    let two_right = unwrap(frame_join(l3, r3, ["k", "j"], "right"))
+    assert(frame_names(two_right) == ["k", "j", "v", "w"])
+    assert(cells(gcol(two_right, "j")) == ["y", "x", "z"])
+    assert(cells(gcol(two_right, "v")) == ["2", "3", "NA"])
+    let two_outer = unwrap(frame_join(l3, r3, ["k", "j"], "outer"))
+    assert(cells(gcol(two_outer, "k")) == ["1", "1", "2", "3"])
+    assert(cells(gcol(two_outer, "j")) == ["x", "y", "x", "z"])
+    assert(cells(gcol(two_outer, "w")) == ["NA", "7", "8", "9"])
+
+fn test_a_missing_key_never_matches_in_any_join() -> Unit:
+    let left = unwrap(frame_new([column_i64_opt("k", [si(1), no_int()]), column_i64("v", [1, 2])]))
+    let right = unwrap(frame_new([column_i64_opt("k", [no_int(), si(1)]), column_i64("w", [10, 20])]))
+    let by_right = unwrap(frame_join(left, right, ["k"], "right"))
+    assert(cells(gcol(by_right, "k")) == ["NA", "1"])
+    assert(cells(gcol(by_right, "v")) == ["NA", "1"])
+    let by_outer = unwrap(frame_join(left, right, ["k"], "outer"))
+    assert(cells(gcol(by_outer, "k")) == ["1", "NA", "NA"])
+    assert(cells(gcol(by_outer, "v")) == ["1", "2", "NA"])
+    assert(cells(gcol(by_outer, "w")) == ["20", "NA", "10"])
+    assert(error_code(frame_join(left, right, ["k"], "cross")) == "E_FRAME_KIND")
+
+fn dupes() -> Frame:
+    return unwrap(frame_select(breadth(), ["g", "t", "a"]))
+
+fn kept_rows(subset: List[Text]) -> List[Text]:
+    return cells(gcol(unwrap(frame_drop_duplicates(frame_with_row(dupes()), subset)), "row"))
+
+fn frame_with_row(frame: Frame) -> Frame:
+    return unwrap(frame_with_column(frame, column_from_i64("row", array_i64_range(0, frame_rows(frame), 1), array_bool_zeros([0]))))
+
+fn test_drop_duplicates_keeps_the_first_row() -> Unit:
+    assert(kept_rows(["g"]) == ["0", "1", "5", "6"])
+    assert(kept_rows(["t"]) == ["0", "1", "2", "4"])
+    assert(kept_rows(["g", "t"]) == ["0", "1", "2", "3", "4", "5", "6"])
+    let twice = unwrap(frame_concat([dupes(), dupes()]))
+    assert(frame_rows(unwrap(frame_drop_duplicates(twice, []))) == 7)
+    assert(cells(gcol(unwrap(frame_drop_duplicates(twice, [])), "g")) == ["u", "v", "u", "v", "u", "w", "z"])
+    assert(error_code(frame_drop_duplicates(dupes(), ["nope"])) == "E_FRAME_COLUMN")
+    assert(frame_rows(unwrap(frame_drop_duplicates(frame_empty(), []))) == 0)
+
+fn pivot_source() -> Frame:
+    return unwrap(frame_new([column_text("r", ["a", "a", "b", "b", "c"]), column_text("c", ["x", "y", "x", "y", "x"]), column_i64("v", [1, 2, 3, 4, 5])]))
+
+fn test_pivot_sorts_rows_and_columns() -> Unit:
+    let wide = unwrap(frame_pivot(pivot_source(), "r", "c", "v"))
+    assert(frame_names(wide) == ["r", "x", "y"])
+    assert(cells(gcol(wide, "r")) == ["a", "b", "c"])
+    assert(cells(gcol(wide, "x")) == ["1", "3", "5"])
+    assert(cells(gcol(wide, "y")) == ["2", "4", "NA"])
+    let numbers = unwrap(frame_new([column_i64("r", [3, 1, 2, 1]), column_text("c", ["y", "x", "x", "y"]), column_f64_opt("v", [sf(1.5), sf(2.5), nf(), sf(4.5)])]))
+    let second = unwrap(frame_pivot(numbers, "r", "c", "v"))
+    assert(cells(gcol(second, "r")) == ["1", "2", "3"])
+    assert(cells(gcol(second, "x")) == ["2.5", "NA", "NA"])
+    assert(cells(gcol(second, "y")) == ["4.5", "NA", "1.5"])
+
+fn test_pivot_errors() -> Unit:
+    let repeated = unwrap(frame_concat([pivot_source(), frame_head(pivot_source(), 1)]))
+    match frame_pivot(repeated, "r", "c", "v"):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_SHAPE")
+            assert(problem.message == "pivot found more than one value for index `a` and column `x` (row 5)")
+    let gaps = unwrap(frame_new([column_text_opt("r", [st("a"), nt()]), column_text("c", ["x", "y"]), column_i64("v", [1, 2])]))
+    assert(error_code(frame_pivot(gaps, "r", "c", "v")) == "E_FRAME_VALUE")
+    assert(error_code(frame_pivot(pivot_source(), "r", "c", "nope")) == "E_FRAME_COLUMN")
+    let clash = unwrap(frame_new([column_text("r", ["a", "b"]), column_text("c", ["r", "r"]), column_i64("v", [1, 2])]))
+    assert(error_code(frame_pivot(clash, "r", "c", "v")) == "E_FRAME_COLUMN")
+
+fn melt_source() -> Frame:
+    return unwrap(frame_new([column_i64("id", [1, 2]), column_i64("x", [10, 20]), column_f64_opt("y", [sf(1.5), nf()]), column_i64("z", [3, 4]), column_text("s", ["a", "b"])]))
+
+fn test_melt_stacks_value_columns() -> Unit:
+    let long = unwrap(frame_melt(melt_source(), ["id"], ["x", "y"]))
+    assert(frame_names(long) == ["id", "variable", "value"])
+    assert(cells(gcol(long, "id")) == ["1", "2", "1", "2"])
+    assert(cells(gcol(long, "variable")) == ["x", "x", "y", "y"])
+    assert(cells(gcol(long, "value")) == ["10.0", "20.0", "1.5", "NA"])
+    let ints = unwrap(frame_melt(melt_source(), ["id"], ["x", "z"]))
+    assert(column_kind(gcol(ints, "value")) == "i64")
+    assert(cells(gcol(ints, "value")) == ["10", "20", "3", "4"])
+    let all = unwrap(frame_melt(unwrap(frame_drop(melt_source(), ["s"])), ["id"], []))
+    assert(cells(gcol(all, "variable")) == ["x", "x", "y", "y", "z", "z"])
+    assert(cells(gcol(all, "value")) == ["10.0", "20.0", "1.5", "NA", "3.0", "4.0"])
+    assert(error_code(frame_melt(melt_source(), ["id"], ["x", "s"])) == "E_FRAME_KIND")
+    assert(error_code(frame_melt(melt_source(), ["nope"], [])) == "E_FRAME_COLUMN")
+    assert(error_code(frame_melt(unwrap(frame_select(melt_source(), ["id"])), ["id"], [])) == "E_FRAME_SHAPE")
+
+fn test_cumsum_skips_missing_and_stays_missing() -> Unit:
+    assert(cells(unwrap(column_cumsum(col("a")))) == ["3", "NA", "8", "6", "14", "19", "NA"])
+    assert(column_kind(unwrap(column_cumsum(col("a")))) == "i64")
+    assert(cells(unwrap(column_cumsum(col("b")))) == ["1.5", "3.5", "NA", "7.5", "7.0", "9.0", "NA"])
+    assert(column_error(column_cumsum(col("t"))) == "E_FRAME_KIND")
+
+fn test_rolling_sum_and_mean() -> Unit:
+    assert(cells(unwrap(column_rolling_sum(col("a"), 1))) == ["3.0", "NA", "5.0", "-2.0", "8.0", "5.0", "NA"])
+    assert(cells(unwrap(column_rolling_sum(col("a"), 2))) == ["NA", "NA", "NA", "3.0", "6.0", "13.0", "NA"])
+    assert(cells(unwrap(column_rolling_mean(col("a"), 2))) == ["NA", "NA", "NA", "1.5", "3.0", "6.5", "NA"])
+    assert(cells(unwrap(column_rolling_sum(col("b"), 2))) == ["NA", "3.5", "NA", "NA", "3.5", "1.5", "NA"])
+    assert(cells(unwrap(column_rolling_mean(col("b"), 2))) == ["NA", "1.75", "NA", "NA", "1.75", "0.75", "NA"])
+    assert(cells(unwrap(column_rolling_sum(col("b"), 3))) == ["NA", "NA", "NA", "NA", "NA", "5.5", "NA"])
+    assert(near(column_get_f64(unwrap(column_rolling_mean(col("a"), 3)), 4), 3.6666666666666665))
+    assert(column_get_f64(unwrap(column_rolling_mean(col("a"), 3)), 3) == nf())
+    assert(cells(unwrap(column_rolling_sum(col("c"), 3))) == ["NA", "NA", "7.0", "2.0", "0.0", "4.0", "7.0"])
+    assert(near(column_get_f64(unwrap(column_rolling_mean(col("c"), 3)), 3), 0.6666666666666666))
+    assert(cells(unwrap(column_rolling_sum(col("b"), 7))) == ["NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+    assert(cells(unwrap(column_rolling_sum(col("b"), 8))) == ["NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+    assert(column_error(column_rolling_sum(col("b"), 0)) == "E_FRAME_VALUE")
+    assert(column_error(column_rolling_mean(col("t"), 2)) == "E_FRAME_KIND")
+
+# B5: text methods, casts, timestamps and JSON lines output. The expected values are pandas 3.1.1
+# output from evaluation/development/frames/expected_reshape.py and expected_dates.py.
+fn words() -> Column:
+    return column_text_opt("w", [st("Apple pie"), st("banana"), nt(), st(" Cherry "), st("apple pie"), st("BANANA"), st(""), st("ab")])
+
+fn bools(mask: Array[bool]) -> List[Text]:
+    var out: List[Text] = []
+    for flag in array_to_list(mask):
+        if flag:
+            set out = list_push(out, "true")
+        else:
+            set out = list_push(out, "false")
+    return out
+
+fn test_text_masks_use_the_dictionary() -> Unit:
+    assert(bools(unwrap(column_contains(words(), "an"))) == ["false", "true", "false", "false", "false", "false", "false", "false"])
+    assert(bools(unwrap(column_contains(words(), ""))) == ["true", "true", "false", "true", "true", "true", "true", "true"])
+    assert(bools(unwrap(column_starts_with(words(), "a"))) == ["false", "false", "false", "false", "true", "false", "false", "true"])
+    assert(bools(unwrap(column_ends_with(words(), "e"))) == ["true", "false", "false", "false", "true", "false", "false", "false"])
+    assert(mask_error(column_contains(col("a"), "x")) == "E_FRAME_KIND")
+    assert(bools(unwrap(column_contains(column_text_opt("none", [nt(), nt()]), "x"))) == ["false", "false"])
+
+fn test_lower_upper_strip_merge_dictionary_entries() -> Unit:
+    let lower = unwrap(column_lower(words()))
+    assert(cells(lower) == ["apple pie", "banana", "NA", " cherry ", "apple pie", "banana", "", "ab"])
+    assert(column_dictionary(lower) == ["apple pie", "banana", " cherry ", "", "ab"])
+    let upper = unwrap(column_upper(words()))
+    assert(cells(upper) == ["APPLE PIE", "BANANA", "NA", " CHERRY ", "APPLE PIE", "BANANA", "", "AB"])
+    assert(column_dictionary(upper) == ["APPLE PIE", "BANANA", " CHERRY ", "", "AB"])
+    let stripped = unwrap(column_strip(words()))
+    assert(cells(stripped) == ["Apple pie", "banana", "NA", "Cherry", "apple pie", "BANANA", "", "ab"])
+    assert(column_dictionary(stripped) == ["Apple pie", "banana", "Cherry", "apple pie", "BANANA", "", "ab"])
+    assert(column_missing(lower) == 1)
+    assert(column_error(column_lower(col("a"))) == "E_FRAME_KIND")
+    assert(column_len(unwrap(column_lower(column_text_opt("none", [nt()])))) == 1)
+
+fn test_cast_between_numbers_and_bools() -> Unit:
+    let i = column_i64_opt("n", [si(3), no_int(), si(-2)])
+    assert(cells(unwrap(column_cast(i, "f64"))) == ["3.0", "NA", "-2.0"])
+    assert(cells(unwrap(column_cast(i, "text"))) == ["3", "NA", "-2"])
+    assert(column_missing(unwrap(column_cast(i, "text"))) == 1)
+    assert(cells(unwrap(column_cast(column_f64_opt("f", [sf(1.9), sf(-1.9), sf(2.0), nf(), sf(0.5)]), "i64"))) == ["1", "-1", "2", "NA", "0"])
+    assert(cells(unwrap(column_cast(column_f64("f", [1.0, 2.5, -0.5, 1.0e20, 1.5e-7]), "text"))) == ["1.0", "2.5", "-0.5", "1e+20", "1.5e-07"])
+    let flags = column_from_bool("p", array_bool([true, false, false]), array_bool([true, true, false]))
+    assert(cells(unwrap(column_cast(flags, "i64"))) == ["1", "0", "NA"])
+    assert(cells(unwrap(column_cast(column_i64_opt("n", [si(0), si(3), no_int(), si(-1)]), "bool"))) == ["false", "true", "NA", "true"])
+    assert(cells(unwrap(column_cast(flags, "text"))) == ["true", "false", "NA"])
+    assert(column_kind(unwrap(column_cast(i, "i64"))) == "i64")
+
+fn test_cast_text_to_numbers_names_the_first_bad_row() -> Unit:
+    assert(cells(unwrap(column_cast(column_text_opt("t", [st("1"), st(" 2"), st("-3"), nt(), st("4")]), "i64"))) == ["1", "2", "-3", "NA", "4"])
+    assert(cells(unwrap(column_cast(column_text_opt("t", [st("1.5"), st("2"), st("1e3"), nt(), st(" -0.25 ")]), "f64"))) == ["1.5", "2.0", "1000.0", "NA", "-0.25"])
+    match column_cast(column_text("t", ["1", "2", "x", "4", "y"]), "i64"):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_VALUE")
+            assert(problem.message == "column `t` row 2: `x` is not an integer")
+    match column_cast(column_text("t", ["1.5", "bad"]), "f64"):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.message == "column `t` row 1: `bad` is not a number")
+    assert(column_error(column_cast(column_text("t", ["99999999999999999999"]), "i64")) == "E_FRAME_VALUE")
+    assert(column_error(column_cast(column_f64("f", [1.0e30]), "i64")) == "E_FRAME_VALUE")
+    assert(column_error(column_cast(column_text("t", ["true"]), "bool")) == "E_FRAME_KIND")
+    assert(column_error(column_cast(col("b"), "bool")) == "E_FRAME_KIND")
+    assert(column_error(column_cast(col("a"), "decimal")) == "E_FRAME_KIND")
+
+fn test_parse_timestamp_reads_text_columns() -> Unit:
+    let stamps = column_text_opt("when", [st("03/01/2024 10:20"), st("3/5/2024 7:08"), nt(), st("12/31/1969 23:59")])
+    let parsed = unwrap(column_parse_timestamp(stamps, "%m/%d/%Y %H:%M"))
+    assert(column_kind(parsed) == "timestamp")
+    assert(cells(unwrap(column_cast(parsed, "i64"))) == ["1709288400000000", "1709622480000000", "NA", "-60000000"])
+    let iso = column_text("when", ["2024-03-01T10:20:30.123456Z", "2024-03-01T12:20:30.5+02:00"])
+    assert(cells(unwrap(column_cast(unwrap(column_parse_timestamp(iso, "")), "i64"))) == ["1709288430123456", "1709288430500000"])
+    match column_parse_timestamp(column_text("when", ["2024-03-01", "2024-02-30", "x"]), "%Y-%m-%d"):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_VALUE")
+            assert(problem.message == "column `when` row 1: E_DATE: the day at position 8 is not in that month")
+    assert(column_error(column_parse_timestamp(col("a"), "%Y")) == "E_FRAME_KIND")
+    assert(column_error(column_parse_timestamp(column_text("when", ["2024"]), "%q")) == "E_FRAME_VALUE")
+
+fn test_write_jsonl_matches_pandas_and_reads_back() -> Unit:
+    let n = column_i64_opt("n", [si(3), no_int(), si(-2)])
+    let f = column_f64_opt("f", [sf(1.5), sf(2.0), nf()])
+    let s = column_text_opt("s", [st("x"), nt(), st("y z")])
+    let b = column_from_bool("b", array_bool([true, false, false]), array_bool([true, true, false]))
+    let frame = unwrap(frame_new([n, f, s, b]))
+    assert(unwrap(frame_write_jsonl(frame, "fixtures/out.jsonl")) == 3)
+    let text = unwrap(read_text("fixtures/out.jsonl"))
+    assert(text == "{\"n\":3,\"f\":1.5,\"s\":\"x\",\"b\":true}\n{\"n\":null,\"f\":2.0,\"s\":null,\"b\":false}\n{\"n\":-2,\"f\":null,\"s\":\"y z\",\"b\":null}\n")
+    let again = unwrap(frame_read_jsonl("fixtures/out.jsonl"))
+    assert(cells(gcol(again, "n")) == ["3", "NA", "-2"])
+    assert(cells(gcol(again, "f")) == ["1.5", "2.0", "NA"])
+    assert(cells(gcol(again, "s")) == ["x", "NA", "y z"])
+    assert(cells(gcol(again, "b")) == ["true", "false", "NA"])
+    assert(column_kind(gcol(again, "n")) == "i64")
+    assert(column_kind(gcol(again, "f")) == "f64")
+
+fn test_read_jsonl_takes_column_order_from_the_text_as_pandas_does() -> Unit:
+    # pandas 3.1.1 read_json(lines=True) on these lines gives the columns b a c d e: the first
+    # line's keys in the order it writes them, then each later line's new keys in its order.
+    let text = "{\"b\":1,\"a\":2}\n{\"c\":3,\"a\":4,\"d\":5}\n\n{\"e\":6,\"b\":7}\n"
+    assert(is_ok(write_text("fixtures/order.jsonl", text)))
+    let frame = unwrap(frame_read_jsonl("fixtures/order.jsonl"))
+    assert(frame_names(frame) == ["b", "a", "c", "d", "e"])
+    assert(cells(gcol(frame, "b")) == ["1", "NA", "7"])
+    assert(cells(gcol(frame, "a")) == ["2", "4", "NA"])
+    assert(cells(gcol(frame, "c")) == ["NA", "3", "NA"])
+    assert(cells(gcol(frame, "d")) == ["NA", "5", "NA"])
+    assert(cells(gcol(frame, "e")) == ["NA", "NA", "6"])
+    # Lines that repeat the first line's keys in another order add no column and keep its order.
+    assert(is_ok(write_text("fixtures/order.jsonl", "{\"z\":1,\"a\":2}\n{\"a\":3,\"z\":4}\n{\"y\":5,\"z\":6,\"a\":7}\n")))
+    assert(frame_names(unwrap(frame_read_jsonl("fixtures/order.jsonl"))) == ["z", "a", "y"])
+    # A key written with an escape, and text in a value that looks like keys, change nothing.
+    assert(is_ok(write_text("fixtures/order.jsonl", "{\"q\\u0041\":\"{\\\"x\\\":1,\",\"b\":{\"m\":1,\"a\":2}}\n")))
+    assert(frame_names(unwrap(frame_read_jsonl("fixtures/order.jsonl"))) == ["qA", "b"])
+
+fn test_write_jsonl_then_read_keeps_the_column_order() -> Unit:
+    let frame = unwrap(frame_new([column_i64("zebra", [1, 2]), column_text("apple", ["x", "y"]), column_f64("mango", [0.5, 1.5]), column_i64("Banana", [7, 8])]))
+    assert(unwrap(frame_write_jsonl(frame, "fixtures/order-out.jsonl")) == 2)
+    let back = unwrap(frame_read_jsonl("fixtures/order-out.jsonl"))
+    assert(frame_names(back) == ["zebra", "apple", "mango", "Banana"])
+    assert(frame_show(back, 10) == frame_show(frame, 10))
+
+fn test_write_jsonl_escapes_text_and_handles_empty_frames() -> Unit:
+    let odd = unwrap(frame_new([column_text("k\"ey", ["a\"b", "line\nbreak", "tab\t/slash", "é東"]), column_text("empty", ["", "", "", ""])]))
+    assert(unwrap(frame_write_jsonl(odd, "fixtures/odd.jsonl")) == 4)
+    let back = unwrap(frame_read_jsonl("fixtures/odd.jsonl"))
+    assert(cells(gcol(back, "k\"ey")) == ["a\"b", "line\nbreak", "tab\t/slash", "é東"])
+    assert(cells(gcol(back, "empty")) == ["", "", "", ""])
+    assert(unwrap(frame_write_jsonl(frame_head(odd, 0), "fixtures/none.jsonl")) == 0)
+    assert(unwrap(read_text("fixtures/none.jsonl")) == "")
+    assert(error_code_of(frame_write_jsonl(odd, "fixtures/missing-dir/out.jsonl")) != "ok")
+
+fn test_write_jsonl_streams_more_rows_than_one_chunk() -> Unit:
+    let ids = list_range(0, 45001)
+    let frame = unwrap(frame_new([column_i64("id", ids)]))
+    assert(unwrap(frame_write_jsonl(frame, "fixtures/chunks.jsonl")) == 45001)
+    let back = unwrap(frame_read_jsonl("fixtures/chunks.jsonl"))
+    assert(frame_rows(back) == 45001)
+    assert(column_get_i64(gcol(back, "id"), 19999) == Some(19999))
+    assert(column_get_i64(gcol(back, "id"), 20000) == Some(20000))
+    assert(column_get_i64(gcol(back, "id"), 45000) == Some(45000))
+
+fn error_code_of(result: Result[Int, StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+# B6: the timestamp column kind. The expected values are pandas 3.1.1 output from
+# evaluation/development/frames/expected_timestamps.py.
+fn no_instant() -> Option[Instant]:
+    return None
+
+fn moments() -> Column:
+    return column_from_timestamp("t", array_i64([1709288430000000, -14182940000000, 0, 951782400000000, 1735689599000000, -2208988799000000, 1709288430000000]), array_bool([true, true, false, true, true, true, true]))
+
+fn moment_frame() -> Frame:
+    return unwrap(frame_new([moments(), column_from_i64("n", array_i64([0, 1, 2, 3, 4, 5, 6]), array_bool_zeros([0]))]))
+
+fn test_timestamp_kind_shows_like_pandas() -> Unit:
+    let t = moments()
+    assert(column_kind(t) == "timestamp")
+    assert(column_len(t) == 7)
+    assert(column_missing(t) == 1)
+    assert(cells(t) == ["2024-03-01 10:20:30", "1969-07-20 20:17:40", "NA", "2000-02-29 00:00:00", "2024-12-31 23:59:59", "1900-01-01 00:00:01", "2024-03-01 10:20:30"])
+    assert(cells(unwrap(column_cast(t, "text"))) == cells(t))
+    assert(column_kind(unwrap(column_cast(t, "text"))) == "text")
+    assert(cells(unwrap(column_cast(t, "i64"))) == ["1709288430000000", "-14182940000000", "NA", "951782400000000", "1735689599000000", "-2208988799000000", "1709288430000000"])
+    assert(column_kind(unwrap(column_cast(unwrap(column_cast(t, "i64")), "timestamp"))) == "timestamp")
+    assert(cells(unwrap(column_cast(unwrap(column_cast(t, "i64")), "timestamp"))) == cells(t))
+    assert(column_error(column_cast(unwrap(column_cast(t, "text")), "timestamp")) == "E_FRAME_VALUE")
+    let rfc = column_text_opt("r", [st("2024-03-01T10:20:30Z"), nt(), st("2024-03-01T12:20:30.5+02:00")])
+    assert(column_kind(unwrap(column_cast(rfc, "timestamp"))) == "timestamp")
+    assert(cells(unwrap(column_cast(unwrap(column_cast(rfc, "timestamp")), "i64"))) == ["1709288430000000", "NA", "1709288430500000"])
+    assert(column_error(column_cast(t, "f64")) == "E_FRAME_KIND")
+    assert(column_error(column_cast(column_f64("f", [1.0]), "timestamp")) == "E_FRAME_KIND")
+    let styles = column_from_timestamp("f", array_i64([1709288430123456, 1709251200000000, 0]), array_bool([true, true, false]))
+    assert(cells(unwrap(column_cast(styles, "text"))) == ["2024-03-01 10:20:30.123456", "2024-03-01 00:00:00.000000", "NA"])
+    let millis = column_from_timestamp("f", array_i64([1709288430500000, 1709251200000000]), array_bool_zeros([0]))
+    assert(cells(unwrap(column_cast(millis, "text"))) == ["2024-03-01 10:20:30.500", "2024-03-01 00:00:00.000"])
+    let dates = column_from_timestamp("f", array_i64([1709251200000000, 946598400000000]), array_bool_zeros([0]))
+    assert(cells(unwrap(column_cast(dates, "text"))) == ["2024-03-01", "1999-12-31"])
+    assert(column_get_timestamp(t, 0) == Some(Instant(1709288430000000)))
+    assert(column_get_timestamp(t, 2) == no_instant())
+    assert(column_get_i64(t, 0) == no_int())
+
+fn test_timestamp_parts_match_pandas() -> Unit:
+    let t = moments()
+    assert(cells(unwrap(column_year(t))) == ["2024", "1969", "NA", "2000", "2024", "1900", "2024"])
+    assert(cells(unwrap(column_month(t))) == ["3", "7", "NA", "2", "12", "1", "3"])
+    assert(cells(unwrap(column_day(t))) == ["1", "20", "NA", "29", "31", "1", "1"])
+    assert(cells(unwrap(column_hour(t))) == ["10", "20", "NA", "0", "23", "0", "10"])
+    assert(cells(unwrap(column_minute(t))) == ["20", "17", "NA", "0", "59", "0", "20"])
+    assert(cells(unwrap(column_second(t))) == ["30", "40", "NA", "0", "59", "1", "30"])
+    assert(cells(unwrap(column_weekday(t))) == ["4", "6", "NA", "1", "1", "0", "4"])
+    assert(column_kind(unwrap(column_year(t))) == "i64")
+    assert(column_name(unwrap(column_year(t))) == "t")
+    assert(column_missing(unwrap(column_weekday(t))) == 1)
+    assert(column_error(column_year(col("a"))) == "E_FRAME_KIND")
+    assert(column_error(column_weekday(column_text("w", ["x"]))) == "E_FRAME_KIND")
+    # Agree with std:time's own text for a spread of days, including years that are not leap
+    # years by the century rule.
+    let days = array_i64_range(-700000, 2900000, 4001)
+    let spread = column_from_timestamp("d", array_add_scalar(array_mul_scalar(days, 86400000000), 3723000007), array_bool_zeros([0]))
+    let years = column_ints(unwrap(column_year(spread)))
+    let months = column_ints(unwrap(column_month(spread)))
+    let dom = column_ints(unwrap(column_day(spread)))
+    let hours = column_ints(unwrap(column_hour(spread)))
+    let minutes = column_ints(unwrap(column_minute(spread)))
+    let seconds = column_ints(unwrap(column_second(spread)))
+    let weekdays = column_ints(unwrap(column_weekday(spread)))
+    var row = 0
+    while row < column_len(spread):
+        let instant = Instant(array_get(column_ints(spread), row))
+        # The array arithmetic equals std:time's utc_datetime and utc_weekday (ISO, Monday 1) on every row.
+        let parts = utc_datetime(instant)
+        assert(parts.year == array_get(years, row))
+        assert(parts.month == array_get(months, row))
+        assert(parts.day == array_get(dom, row))
+        assert(parts.hour == array_get(hours, row))
+        assert(parts.minute == array_get(minutes, row))
+        assert(parts.second == array_get(seconds, row))
+        assert(utc_weekday(instant) == array_get(weekdays, row) + 1)
+        let text = format_utc(instant)
+        assert(text_slice(text, 0, 4) == pad(array_get(years, row), 4))
+        assert(text_slice(text, 5, 7) == pad(array_get(months, row), 2))
+        assert(text_slice(text, 8, 10) == pad(array_get(dom, row), 2))
+        assert(text_slice(text, 11, 13) == pad(array_get(hours, row), 2))
+        assert(text_slice(text, 14, 16) == pad(array_get(minutes, row), 2))
+        assert(text_slice(text, 17, 19) == pad(array_get(seconds, row), 2))
+        set row = row + 1
+
+fn pad(value: Int, width: Int) -> Text:
+    var text = int_to_text(value)
+    while len(text) < width:
+        set text = "0" + text
+    return text
+
+fn test_timestamp_min_max_compare_sort() -> Unit:
+    let t = moments()
+    assert(column_min_i64(t) == Some(-2208988799000000))
+    assert(column_max_i64(t) == Some(1735689599000000))
+    assert(column_min_instant(t) == Some(Instant(-2208988799000000)))
+    assert(column_max_instant(t) == Some(Instant(1735689599000000)))
+    assert(column_min_instant(column_i64("n", [1])) == no_instant())
+    assert(column_max_instant(column_from_timestamp("e", array_i64([5]), array_bool([false]))) == no_instant())
+    assert(column_min(t) == nf())
+    assert(bools(unwrap(column_compare_timestamp(t, ">", Instant(946684800000000)))) == ["true", "false", "false", "true", "true", "false", "true"])
+    assert(bools(unwrap(column_compare_timestamp(t, "==", Instant(1709288430000000)))) == ["true", "false", "false", "false", "false", "false", "true"])
+    assert(bools(unwrap(column_compare_timestamp(t, "!=", Instant(1709288430000000)))) == ["false", "true", "false", "true", "true", "true", "false"])
+    assert(mask_error(column_compare_timestamp(col("a"), "<", Instant(0))) == "E_FRAME_KIND")
+    assert(mask_error(column_compare_timestamp(t, "~", Instant(0))) == "E_FRAME_KIND")
+    let up = unwrap(frame_sort(moment_frame(), ["t"], [true]))
+    assert(cells(gcol(up, "n")) == ["5", "1", "3", "0", "6", "4", "2"])
+    let down = unwrap(frame_sort(moment_frame(), ["t"], [false]))
+    assert(cells(gcol(down, "n")) == ["4", "0", "6", "3", "1", "5", "2"])
+    assert(cells(unwrap(column_cast(gcol(up, "t"), "i64"))) == ["-2208988799000000", "-14182940000000", "951782400000000", "1709288430000000", "1709288430000000", "1735689599000000", "NA"])
+    assert(cells(column_unique(t)) == ["2024-03-01 10:20:30", "1969-07-20 20:17:40", "NA", "2000-02-29 00:00:00", "2024-12-31 23:59:59", "1900-01-01 00:00:01"])
+    let filled = unwrap(frame_fill_timestamp(moment_frame(), "t", Instant(0)))
+    assert(cells(gcol(filled, "t"))[2] == "1970-01-01 00:00:00")
+    assert(error_code(frame_fill_timestamp(moment_frame(), "n", Instant(0))) == "E_FRAME_KIND")
+
+fn test_timestamp_keys_group_and_join() -> Unit:
+    let grouped = unwrap(frame_group(moment_frame(), ["t"], ["n:count", "n:sum"]))
+    assert(cells(gcol(grouped, "t")) == ["2024-03-01 10:20:30", "1969-07-20 20:17:40", "NA", "2000-02-29 00:00:00", "2024-12-31 23:59:59", "1900-01-01 00:00:01"])
+    assert(cells(gcol(grouped, "n_count")) == ["2", "1", "1", "1", "1", "1"])
+    assert(cells(gcol(grouped, "n_sum")) == ["6", "1", "2", "3", "4", "5"])
+    assert(column_kind(gcol(grouped, "t")) == "timestamp")
+    let keyed = unwrap(frame_with_column(moment_frame(), column_from_i64("k", array_i64([0, 1, 0, 1, 0, 1, 0]), array_bool_zeros([0]))))
+    let extremes = unwrap(frame_group(keyed, ["k"], ["t:min", "t:max", "t:first", "t:last", "t:nunique", "t:count"]))
+    assert(column_kind(gcol(extremes, "t_min")) == "timestamp")
+    assert(cells(gcol(extremes, "t_min")) == ["2024-03-01 10:20:30", "1900-01-01 00:00:01"])
+    assert(cells(gcol(extremes, "t_max")) == ["2024-12-31 23:59:59", "2000-02-29 00:00:00"])
+    assert(cells(gcol(extremes, "t_first")) == ["2024-03-01 10:20:30", "1969-07-20 20:17:40"])
+    assert(cells(gcol(extremes, "t_last")) == ["2024-03-01 10:20:30", "1900-01-01 00:00:01"])
+    assert(cells(gcol(extremes, "t_nunique")) == ["2", "3"])
+    assert(error_code(frame_group(keyed, ["k"], ["t:sum"])) == "E_FRAME_KIND")
+    assert(error_code(frame_group(keyed, ["k"], ["t:mean"])) == "E_FRAME_KIND")
+    let other = unwrap(frame_new([column_from_timestamp("t", array_i64([1709288430000000, 951782400000000, 978307200000000]), array_bool_zeros([0])), column_i64("z", [10, 20, 30])]))
+    let inner = unwrap(frame_join(moment_frame(), other, ["t"], "inner"))
+    assert(cells(gcol(inner, "n")) == ["0", "3", "6"])
+    assert(cells(gcol(inner, "z")) == ["10", "20", "10"])
+    assert(column_kind(gcol(inner, "t")) == "timestamp")
+    let outer = unwrap(frame_join(moment_frame(), other, ["t"], "outer"))
+    assert(column_kind(gcol(outer, "t")) == "timestamp")
+    assert(frame_rows(outer) == 8)
+    assert(error_code(frame_join(moment_frame(), unwrap(frame_new([column_i64("t", [1])])), ["t"], "inner")) == "E_FRAME_KIND")
+    let stacked = unwrap(frame_concat([moment_frame(), moment_frame()]))
+    assert(frame_rows(stacked) == 14)
+    assert(column_kind(gcol(stacked, "t")) == "timestamp")
+    assert(cells(gcol(stacked, "t"))[8] == "1969-07-20 20:17:40")
+    assert(error_code(frame_concat([moment_frame(), unwrap(frame_new([column_i64("t", [1]), column_i64("n", [1])]))])) == "E_FRAME_SHAPE")
+    let dropped = unwrap(frame_drop_duplicates(moment_frame(), ["t"]))
+    assert(cells(gcol(dropped, "n")) == ["0", "1", "2", "3", "4", "5"])
+
+fn test_timestamp_show_csv_and_jsonl() -> Unit:
+    let frame = moment_frame()
+    let shown = frame_show(frame, 10)
+    assert(shown == "                  t  n\n2024-03-01 10:20:30  0\n1969-07-20 20:17:40  1\n                 NA  2\n2000-02-29 00:00:00  3\n2024-12-31 23:59:59  4\n1900-01-01 00:00:01  5\n2024-03-01 10:20:30  6\n[7 rows x 2 columns]")
+    assert(unwrap(frame_write_csv(frame, "fixtures/out.csv")) == 7)
+    assert(unwrap(read_text("fixtures/out.csv")) == "t,n\n2024-03-01 10:20:30,0\n1969-07-20 20:17:40,1\n,2\n2000-02-29 00:00:00,3\n2024-12-31 23:59:59,4\n1900-01-01 00:00:01,5\n2024-03-01 10:20:30,6\n")
+    assert(unwrap(frame_write_jsonl(frame, "fixtures/out.jsonl")) == 7)
+    assert(unwrap(read_text("fixtures/out.jsonl")) == "{\"t\":\"2024-03-01T10:20:30.000\",\"n\":0}\n{\"t\":\"1969-07-20T20:17:40.000\",\"n\":1}\n{\"t\":null,\"n\":2}\n{\"t\":\"2000-02-29T00:00:00.000\",\"n\":3}\n{\"t\":\"2024-12-31T23:59:59.000\",\"n\":4}\n{\"t\":\"1900-01-01T00:00:01.000\",\"n\":5}\n{\"t\":\"2024-03-01T10:20:30.000\",\"n\":6}\n")
+    let fractional = unwrap(frame_new([column_from_timestamp("t", array_i64([1709288430123456, 1709251200000000, 0]), array_bool([true, true, false]))]))
+    assert(unwrap(frame_write_jsonl(fractional, "fixtures/out.jsonl")) == 3)
+    assert(unwrap(read_text("fixtures/out.jsonl")) == "{\"t\":\"2024-03-01T10:20:30.123456\"}\n{\"t\":\"2024-03-01T00:00:00.000000\"}\n{\"t\":null}\n")
+    let back = unwrap(frame_read_jsonl("fixtures/out.jsonl"))
+    assert(column_kind(gcol(back, "t")) == "text")
+    assert(cells(gcol(back, "t")) == ["2024-03-01T10:20:30.123456", "2024-03-01T00:00:00.000000", "NA"])
+    # pandas shows a column in one style, chosen from the rows shown.
+    let long = unwrap(frame_new([column_from_timestamp("t", array_i64([1709288430000000, 1709288430500000, 1709288431000000, 1709288431123000]), array_bool_zeros([0]))]))
+    assert(frame_show(long, 2) == "                      t\n2024-03-01 10:20:30.000\n                      …\n2024-03-01 10:20:31.123\n[4 rows x 1 columns]")
+
+fn test_timestamp_in_melt_pivot_and_counts() -> Unit:
+    let a = column_from_timestamp("a", array_i64([1709288430000000, 0]), array_bool([true, false]))
+    let b = column_from_timestamp("b", array_i64([5000000, 6000000]), array_bool_zeros([0]))
+    let melted = unwrap(frame_melt(unwrap(frame_new([column_i64("id", [1, 2]), a, b])), ["id"], ["a", "b"]))
+    assert(column_kind(gcol(melted, "value")) == "timestamp")
+    assert(cells(gcol(melted, "value")) == ["2024-03-01 10:20:30", "NA", "1970-01-01 00:00:05", "1970-01-01 00:00:06"])
+    let counts = unwrap(column_value_counts(b))
+    assert(column_kind(gcol(counts, "value")) == "timestamp")
+    assert(cells(gcol(counts, "count")) == ["1", "1"])
+    let pivoted = unwrap(frame_pivot(unwrap(frame_new([column_i64("v", [1, 2]), column_text("c", ["x", "y"]), b])), "b", "c", "v"))
+    assert(column_kind(gcol(pivoted, "b")) == "timestamp")
+    assert(cells(gcol(pivoted, "x")) == ["1", "NA"])
+    let wide = unwrap(frame_pivot(unwrap(frame_new([column_i64("r", [1, 1]), column_text("c", ["x", "y"]), b])), "r", "c", "b"))
+    assert(column_kind(gcol(wide, "x")) == "timestamp")
+
+# B6: function arguments. The expected values are pandas 3.1.1 output from
+# evaluation/development/frames/expected_apply.py.
+fn square_plus_one(value: Int) -> Int:
+    return value * value + 1
+
+fn test_column_map_i64_skips_missing() -> Unit:
+    let mapped = unwrap(column_map_i64(col("a"), square_plus_one))
+    assert(cells(mapped) == ["10", "NA", "26", "5", "65", "26", "NA"])
+    assert(column_kind(mapped) == "i64")
+    assert(column_name(mapped) == "a")
+    assert(column_missing(mapped) == 2)
+    let offset = 10
+    assert(cells(unwrap(column_map_i64(col("a"), fn(value: Int) -> Int: value + offset))) == ["13", "NA", "15", "8", "18", "15", "NA"])
+    assert(column_error(column_map_i64(col("b"), square_plus_one)) == "E_FRAME_KIND")
+    assert(column_error(column_map_i64(col("t"), square_plus_one)) == "E_FRAME_KIND")
+    let empty = column_i64_opt("e", [no_int(), no_int()])
+    assert(cells(unwrap(column_map_i64(empty, square_plus_one))) == ["NA", "NA"])
+    assert(column_len(unwrap(column_map_i64(column_i64("z", []), square_plus_one))) == 0)
+
+fn test_column_map_f64_and_cross_kinds() -> Unit:
+    assert(cells(unwrap(column_map_f64(col("b"), fn(value: Float64) -> Float64: value * 2.0 + 1.0))) == ["4.0", "5.0", "NA", "9.0", "0.0", "5.0", "NA"])
+    let scale = 3.0
+    assert(cells(unwrap(column_map_f64(col("b"), fn(value: Float64) -> Float64: value * scale))) == ["4.5", "6.0", "NA", "12.0", "-1.5", "6.0", "NA"])
+    let from_ints = unwrap(column_map_f64(col("a"), fn(value: Float64) -> Float64: value + 0.5))
+    assert(column_kind(from_ints) == "f64")
+    assert(cells(from_ints) == ["3.5", "NA", "5.5", "-1.5", "8.5", "5.5", "NA"])
+    let tenths = unwrap(column_map_f64_to_i64(col("b"), fn(value: Float64) -> Int: float_to_int(value * 10.0)))
+    assert(column_kind(tenths) == "i64")
+    assert(cells(tenths) == ["15", "20", "NA", "40", "-5", "20", "NA"])
+    let big = unwrap(column_map_f64_to_bool(col("b"), fn(value: Float64) -> Bool: value > 1.8))
+    assert(column_kind(big) == "bool")
+    assert(cells(big) == ["false", "true", "NA", "true", "false", "true", "NA"])
+    assert(column_error(column_map_f64(col("t"), fn(value: Float64) -> Float64: value)) == "E_FRAME_KIND")
+    assert(column_error(column_map_f64_to_i64(col("t"), fn(value: Float64) -> Int: 0)) == "E_FRAME_KIND")
+    assert(column_error(column_map_f64_to_bool(col("p"), fn(value: Float64) -> Bool: true)) == "E_FRAME_KIND")
+
+fn shout(value: Text) -> Text:
+    return text_upper(value) + "!"
+
+fn test_column_map_text_runs_once_per_distinct_value() -> Unit:
+    let upper = unwrap(column_map_text(col("t"), text_upper))
+    assert(cells(upper) == ["X", "Y", "NA", "X", "Z", "Y", "NA"])
+    assert(column_dictionary(upper) == ["X", "Y", "Z"])
+    assert(cells(unwrap(column_map_text(col("t"), shout))) == ["X!", "Y!", "NA", "X!", "Z!", "Y!", "NA"])
+    let constant = unwrap(column_map_text(col("t"), fn(value: Text) -> Text: "k"))
+    assert(cells(constant) == ["k", "k", "NA", "k", "k", "k", "NA"])
+    assert(column_dictionary(constant) == ["k"])
+    let suffix = "-end"
+    assert(cells(unwrap(column_map_text(col("t"), fn(value: Text) -> Text: value + suffix))) == ["x-end", "y-end", "NA", "x-end", "z-end", "y-end", "NA"])
+    assert(cells(unwrap(column_map_text_to_i64(words(), fn(value: Text) -> Int: len(value)))) == ["9", "6", "NA", "8", "9", "6", "0", "2"])
+    assert(column_kind(unwrap(column_map_text_to_i64(words(), fn(value: Text) -> Int: len(value)))) == "i64")
+    assert(column_error(column_map_text(col("a"), text_upper)) == "E_FRAME_KIND")
+    assert(column_error(column_map_text_to_i64(col("a"), fn(value: Text) -> Int: 0)) == "E_FRAME_KIND")
+    assert(cells(unwrap(column_map_text(column_text_opt("n", [nt(), nt()]), shout))) == ["NA", "NA"])
+
+fn test_frame_apply_reads_the_named_columns_per_row() -> Unit:
+    let weight = 1.0
+    let combined = unwrap(frame_apply_f64(breadth(), ["a", "b", "c"], fn(row: List[Float64]) -> Float64: row[0] * row[1] + row[2] * weight))
+    assert(column_kind(combined) == "f64")
+    assert(column_name(combined) == "apply")
+    assert(cells(combined) == ["6.5", "NA", "NA", "-11.0", "-2.0", "15.0", "NA"])
+    let totals = unwrap(frame_apply_i64(breadth(), ["a", "c"], fn(row: List[Int]) -> Int: row[0] + row[1]))
+    assert(column_kind(totals) == "i64")
+    assert(cells(totals) == ["5", "NA", "6", "-5", "10", "10", "NA"])
+    let whole = unwrap(frame_apply_i64(breadth(), ["c"], fn(row: List[Int]) -> Int: row[0] * 2))
+    assert(cells(whole) == ["4", "8", "2", "-6", "4", "10", "0"])
+    assert(column_missing(whole) == 0)
+    assert(column_error(frame_apply_f64(breadth(), ["a", "t"], fn(row: List[Float64]) -> Float64: 0.0)) == "E_FRAME_KIND")
+    assert(column_error(frame_apply_f64(breadth(), ["a", "nope"], fn(row: List[Float64]) -> Float64: 0.0)) == "E_FRAME_COLUMN")
+    assert(column_error(frame_apply_f64(breadth(), [], fn(row: List[Float64]) -> Float64: 0.0)) == "E_FRAME_COLUMN")
+    assert(column_error(frame_apply_i64(breadth(), ["b"], fn(row: List[Int]) -> Int: 0)) == "E_FRAME_KIND")
+    let none_complete = unwrap(frame_new([column_i64_opt("x", [si(1), no_int()]), column_i64_opt("y", [no_int(), si(2)])]))
+    assert(cells(unwrap(frame_apply_i64(none_complete, ["x", "y"], fn(row: List[Int]) -> Int: row[0]))) == ["NA", "NA"])
+    assert(column_len(unwrap(frame_apply_f64(frame_head(breadth(), 0), ["b"], fn(row: List[Float64]) -> Float64: row[0]))) == 0)
+
+fn test_column_map_and_apply_cross_chunk_boundaries() -> Unit:
+    let count = 250003
+    let steps = array_i64_range(0, count, 1)
+    let valid = array_not(array_eq_scalar(array_sub(steps, array_mul_scalar(array_div_scalar(steps, 7), 7)), 3))
+    let column = column_from_i64("n", steps, valid)
+    let mapped = unwrap(column_map_i64(column, fn(value: Int) -> Int: value * 2))
+    assert(column_len(mapped) == count)
+    assert(column_missing(mapped) == column_missing(column))
+    assert(array_get(column_ints(mapped), 200001) == 400002)
+    assert(array_get(column_ints(mapped), 3) == 0)
+    assert(array_sum(array_filter(column_ints(mapped), valid)) == 2 * array_sum(array_filter(steps, valid)))
+    let frame = unwrap(frame_new([column, column_rename(column, "m")]))
+    let summed = unwrap(frame_apply_i64(frame, ["n", "m"], fn(row: List[Int]) -> Int: row[0] + row[1]))
+    assert(column_len(summed) == count)
+    assert(array_get(column_ints(summed), 250002) == 2 * 250002)
+    assert(column_missing(summed) == column_missing(column))
+    assert(array_sum(array_filter(column_ints(summed), valid)) == array_sum(array_filter(column_ints(mapped), valid)))

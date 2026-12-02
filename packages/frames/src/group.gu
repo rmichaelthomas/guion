@@ -65,9 +65,9 @@ pub fn frame_sort(frame: Frame, keys: List[Text], ascending: List[Bool]) -> Resu
     return Ok(frame_take(frame, order))
 
 # Dense group codes for one column, in first-seen order; missing values form one group.
-fn column_group_codes(column: Column) -> Array[i64]:
+pub fn column_group_codes(column: Column) -> Array[i64]:
     var codes = column_codes(column)
-    if column_kind(column) == "i64":
+    if column_kind(column) == "i64" or column_kind(column) == "timestamp":
         set codes = array_factorize(column_ints(column))
     else:
         if column_kind(column) == "f64":
@@ -101,6 +101,64 @@ fn bad_aggregation(spec: Text, reason: Text) -> StdError:
 fn no_mask() -> Array[bool]:
     return array_bool_zeros([0])
 
+fn functions_text() -> Text:
+    return "sum, mean, min, max, count, std, var, median, first, last, nunique, size"
+
+fn is_function(how: Text) -> Bool:
+    return how == "sum" or how == "mean" or how == "min" or how == "max" or how == "count" or how == "std" or how == "var" or how == "median" or how == "first" or how == "last" or how == "nunique" or how == "size"
+
+# The number of distinct present values in each group.
+fn group_distinct(column: Column, present_codes: Array[i64], groups: Int) -> Array[i64]:
+    if array_size(present_codes) == 0:
+        return array_i64_zeros([groups])
+    var value_codes = column_group_codes(column)
+    if column_missing(column) > 0:
+        set value_codes = array_filter(value_codes, column_valid(column))
+    let width = array_max(value_codes) + 1
+    let pairs = array_factorize(array_add(array_mul_scalar(present_codes, width), value_codes))
+    let owner = array_take(present_codes, array_first_index(pairs, array_max(pairs) + 1))
+    return array_count_by(owner, groups)
+
+# The first (or last) present value of each group, of any kind; a group with none is missing.
+fn group_pick(column: Column, present_codes: Array[i64], groups: Int, last: Bool, name: Text) -> Column:
+    var rows = array_i64_range(0, column_len(column), 1)
+    if column_missing(column) > 0:
+        set rows = array_filter(rows, column_valid(column))
+    let count = array_size(rows)
+    var picked = array_i64_full([groups], -1)
+    if count > 0:
+        var position = array_first_index(present_codes, groups)
+        if last:
+            let found = array_first_index(array_take(present_codes, array_i64_range(count - 1, -1, -1)), groups)
+            set position = array_where(array_ge_scalar(found, 0), array_sub(array_i64_full([groups], count - 1), found), found)
+        set picked = array_where(array_ge_scalar(position, 0), array_take(rows, array_clip(position, 0, count - 1)), picked)
+    return column_rename(column_take_or_missing(column, picked), name)
+
+# Variance (divisor n - 1) of each group; a group of fewer than two values is missing.
+fn group_variance(values: Array[f64], present_codes: Array[i64], counts: Array[i64], groups: Int) -> Array[f64]:
+    let filled = array_gt_scalar(counts, 0)
+    let sizes = array_to_f64(array_where(filled, counts, array_i64_full([groups], 1)))
+    let means = array_div(array_sum_by(values, present_codes, groups), sizes)
+    let deviations = array_sub(values, array_take(means, present_codes))
+    let spread = array_sum_by(array_mul(deviations, deviations), present_codes, groups)
+    let enough = array_gt_scalar(counts, 1)
+    let divisors = array_to_f64(array_where(enough, array_sub_scalar(counts, 1), array_i64_full([groups], 1)))
+    return array_div(spread, divisors)
+
+# The median of each group's present values; a group with none is missing.
+fn group_median(values: Array[f64], present_codes: Array[i64], counts: Array[i64], groups: Int) -> Array[f64]:
+    if array_size(values) == 0:
+        return array_f64_zeros([groups])
+    let by_value = array_argsort(values)
+    let by_group = array_take(by_value, array_argsort(array_take(present_codes, by_value)))
+    let ordered = array_take(values, by_group)
+    let offsets = array_sub(array_cumsum(counts), counts)
+    let filled = array_gt_scalar(counts, 0)
+    let zeros = array_i64_zeros([groups])
+    let low = array_where(filled, array_add(offsets, array_div_scalar(array_sub_scalar(counts, 1), 2)), zeros)
+    let high = array_where(filled, array_add(offsets, array_div_scalar(counts, 2)), zeros)
+    return array_div_scalar(array_add(array_take(ordered, low), array_take(ordered, high)), 2.0)
+
 # One aggregated column. `codes` are the group codes of every row and `groups` their count.
 fn aggregate(column: Column, how: Text, name: Text, codes: Array[i64], groups: Int) -> Result[Column, StdError]:
     var present_codes = codes
@@ -110,10 +168,41 @@ fn aggregate(column: Column, how: Text, name: Text, codes: Array[i64], groups: I
     let counts = array_count_by(present_codes, groups)
     if how == "count":
         return Ok(column_from_i64(name, counts, no_mask()))
+    if how == "size":
+        return Ok(column_from_i64(name, array_count_by(codes, groups), no_mask()))
+    if how == "nunique":
+        return Ok(column_from_i64(name, group_distinct(column, present_codes, groups), no_mask()))
+    if how == "first":
+        return Ok(group_pick(column, present_codes, groups, false, name))
+    if how == "last":
+        return Ok(group_pick(column, present_codes, groups, true, name))
     let kind = column_kind(column)
+    if kind == "timestamp" and (how == "min" or how == "max"):
+        var stamps = column_ints(column)
+        if gaps:
+            set stamps = array_filter(stamps, column_valid(column))
+        let filled_stamps = array_gt_scalar(counts, 0)
+        let absent = array_filter(array_i64_range(0, groups, 1), array_not(filled_stamps))
+        let padded_stamps = array_concat([stamps, array_i64_zeros([array_size(absent)])])
+        let padded_owners = array_concat([present_codes, absent])
+        if how == "min":
+            return Ok(column_from_timestamp(name, array_min_by(padded_stamps, padded_owners, groups), filled_stamps))
+        return Ok(column_from_timestamp(name, array_max_by(padded_stamps, padded_owners, groups), filled_stamps))
     if kind != "i64" and kind != "f64":
-        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + "; `" + how + "` needs i64 or f64"))
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + "; `" + how + "` needs i64 or f64 (`min` and `max` also take a timestamp)"))
     let filled = array_gt_scalar(counts, 0)
+    if how == "std" or how == "var" or how == "median":
+        var floats = column_floats(column)
+        if kind == "i64":
+            set floats = array_to_f64(column_ints(column))
+        if gaps:
+            set floats = array_filter(floats, column_valid(column))
+        if how == "median":
+            return Ok(column_from_f64(name, group_median(floats, present_codes, counts, groups), filled))
+        let variance = group_variance(floats, present_codes, counts, groups)
+        if how == "var":
+            return Ok(column_from_f64(name, variance, array_gt_scalar(counts, 1)))
+        return Ok(column_from_f64(name, array_sqrt(variance), array_gt_scalar(counts, 1)))
     let empty = array_filter(array_i64_range(0, groups, 1), array_not(filled))
     if kind == "i64":
         var values = column_ints(column)
@@ -127,9 +216,7 @@ fn aggregate(column: Column, how: Text, name: Text, codes: Array[i64], groups: I
             return Ok(column_from_f64(name, array_mean_by(padded_values, padded_codes, groups), filled))
         if how == "min":
             return Ok(column_from_i64(name, array_min_by(padded_values, padded_codes, groups), filled))
-        if how == "max":
-            return Ok(column_from_i64(name, array_max_by(padded_values, padded_codes, groups), filled))
-        return Err(bad_aggregation(column_name(column) + ":" + how, "is not one of sum, mean, min, max, count"))
+        return Ok(column_from_i64(name, array_max_by(padded_values, padded_codes, groups), filled))
     var values = column_floats(column)
     if gaps:
         set values = array_filter(values, column_valid(column))
@@ -141,15 +228,17 @@ fn aggregate(column: Column, how: Text, name: Text, codes: Array[i64], groups: I
         return Ok(column_from_f64(name, array_mean_by(padded_values, padded_codes, groups), filled))
     if how == "min":
         return Ok(column_from_f64(name, array_min_by(padded_values, padded_codes, groups), filled))
-    if how == "max":
-        return Ok(column_from_f64(name, array_max_by(padded_values, padded_codes, groups), filled))
-    return Err(bad_aggregation(column_name(column) + ":" + how, "is not one of sum, mean, min, max, count"))
+    return Ok(column_from_f64(name, array_max_by(padded_values, padded_codes, groups), filled))
 
 # Groups rows by `keys` and aggregates. Each aggregation is `"column:function"` with function
-# `sum`, `mean`, `min`, `max` or `count`, and its result column is named `column_function`.
-# Groups appear in the order their first row appears; missing key values form their own
-# group. Aggregations skip missing values: `count` counts present values, `sum` of none is
-# 0, and `mean`, `min` and `max` of none are missing.
+# `sum`, `mean`, `min`, `max`, `count`, `std`, `var`, `median`, `first`, `last`, `nunique` or
+# `size`, and its result column is named `column_function`. Groups appear in the order their
+# first row appears; missing key values form their own group. Aggregations skip missing
+# values: `count` counts present values, `sum` of none is 0, and `mean`, `min`, `max`,
+# `std`, `var` (divisor n - 1, so missing for fewer than two values), `median`, `first` and
+# `last` of none are missing. `nunique` counts the distinct present values. `size` counts all
+# rows of the group, missing included, whatever column it names. `count`, `size`, `nunique`,
+# `first` and `last` take a column of any kind; the others need i64 or f64.
 pub fn frame_group(frame: Frame, keys: List[Text], aggregations: List[Text]) -> Result[Frame, StdError]:
     var specs: List[List[Text]] = []
     for spec in aggregations:
@@ -158,8 +247,8 @@ pub fn frame_group(frame: Frame, keys: List[Text], aggregations: List[Text]) -> 
             return Err(bad_aggregation(spec, "needs the form `column:function`"))
         let name = text_slice(spec, 0, colon)
         let how = text_slice(spec, colon + 1, len(spec))
-        if how != "sum" and how != "mean" and how != "min" and how != "max" and how != "count":
-            return Err(bad_aggregation(spec, "is not one of sum, mean, min, max, count"))
+        if not is_function(how):
+            return Err(bad_aggregation(spec, "is not one of " + functions_text()))
         set specs = list_push(specs, [name, how])
     let codes = frame_group_codes(frame, keys)?
     let groups = group_total(codes)

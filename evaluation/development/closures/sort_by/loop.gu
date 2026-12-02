@@ -1,0 +1,19 @@
+fn main() -> Unit:
+    let n = 500000
+    var xs: List[Int] = []
+    var keys: List[Int] = []
+    var i = 0
+    while i < n:
+        let x = (i * 7919) % 100003
+        set xs = list_push(xs, x)
+        set keys = list_push(keys, 0 - x % 1000)
+        set i = i + 1
+    let ys = list_take(xs, list_argsort(keys))
+    var check = 0
+    var j = 0
+    while j < n:
+        set check = (check * 31 + ys[j]) % 1000000007
+        set j = j + 1
+    print(ys[0])
+    print(ys[n - 1])
+    print(check)

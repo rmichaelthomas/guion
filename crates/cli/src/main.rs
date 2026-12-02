@@ -799,6 +799,25 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
     let Some(path) = args.get(path_index) else {
         return Err(format!("usage: guion {command} <source.gu>"));
     };
+    // A library package directory has no entry point, so `fmt` and `lint` take each exported module.
+    if matches!(command, "fmt" | "lint") && Path::new(path).is_dir() {
+        if let Some(modules) = native_packages::library_export_paths(Path::new(path))? {
+            let mut status = ExitCode::SUCCESS;
+            for module in modules {
+                let mut each = args.clone();
+                each[path_index] = module.to_string_lossy().into_owned();
+                match execute(each) {
+                    Ok(code) if code == ExitCode::SUCCESS => {}
+                    Ok(_) => status = ExitCode::from(1),
+                    Err(message) => {
+                        eprintln!("{message}");
+                        status = ExitCode::from(1);
+                    }
+                }
+            }
+            return Ok(status);
+        }
+    }
     let (source_path, project_root) = resolve_target(path)?;
     // A path dependency edited since it was copied into .guion/packages is refreshed before the
     // project compiles, so a run never uses the old copy; a sealed run or a replay refuses instead.
@@ -845,7 +864,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             println!("skipped {path} (generated from a template)");
             return Ok(ExitCode::SUCCESS);
         }
-        compile_project(&source_path, &project_root)
+        compile_module(&source_path, &project_root)
             .map_err(|error| render_diagnostic(&path, &error))?;
         let formatted = format_source(&source);
         if args.iter().any(|arg| arg == "--check") {
@@ -879,7 +898,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        if let Err(error) = compile_project(&source_path, &project_root) {
+        if let Err(error) = compile_module(&source_path, &project_root) {
             if json_lint {
                 println!("{}", render_diagnostic_json(&path, &error));
                 return Ok(ExitCode::from(1));
@@ -1103,7 +1122,11 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             }
         }
         "inspect" if args.iter().any(|argument| argument == "--speed") => {
-            return speed_report(&artifact, json_inspect);
+            return speed_report(
+                &artifact,
+                json_inspect,
+                runtime_policy(&project_root)?.max_integer_digits,
+            );
         }
         "inspect" if args.iter().any(|argument| argument == "--grants") => {
             let inspected =
@@ -1960,6 +1983,20 @@ fn compile_project(
         &package_roots,
     )
     .map_err(|error| templates::remap(error, project_root))
+}
+
+/// Compiles a file for `fmt` and `lint`, which only need it to be well formed. A library module
+/// has no `main`, so a missing entry point is not an error here (it is found only after the module
+/// has been parsed and resolved).
+fn compile_module(
+    entry: &std::path::Path,
+    project_root: &std::path::Path,
+) -> Result<(), guion_model::Diagnostic> {
+    match compile_project(entry, project_root) {
+        Ok(_) => Ok(()),
+        Err(error) if error.code == "E_ENTRY_MISSING" => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2880,9 +2917,11 @@ fn speed_advice(code: &str, reason: &str) -> String {
         "recursive_function" => format!(
             "{reason}. Raise nothing: recursion is fast at the default call depth limit of 128; a limit above 256 keeps it in the interpreter."
         ),
+        "integer_digit_limit" => format!(
+            "{reason}. Raise max_integer_digits to 19 or more to get machine code."
+        ),
         "text_append_to_local" => "this function appends to a text variable; the interpreter does that in place, so it is left there on purpose.".to_owned(),
         "callee_requires_vm" => format!("{reason}. A function is only compiled when everything it calls is."),
-        "native_loop_value_arena_retention" => "a loop here builds text, JSON or file values; the interpreter frees them as the loop goes, so it is left there on purpose.".to_owned(),
         "unsupported_types_or_control_flow" => "the machine-code path cannot prove this function's types, or it passes a list, map or text on to be updated in place, which the interpreter does faster. The program still runs; it just has no machine code here.".to_owned(),
         _ => reason.to_owned(),
     }
@@ -2890,14 +2929,26 @@ fn speed_advice(code: &str, reason: &str) -> String {
 
 /// `guion inspect --speed`: for each function, whether it runs as machine code or in the
 /// interpreter, and when it is in the interpreter, why and where.
-fn speed_report(artifact: &Artifact, json: bool) -> Result<ExitCode, String> {
+fn speed_report(
+    artifact: &Artifact,
+    json: bool,
+    project_integer_digits: usize,
+) -> Result<ExitCode, String> {
     let call_depth_limit = artifact
         .build_metadata
         .as_ref()
         .map(|metadata| metadata.resource_limits.call_depth_limit)
         .unwrap_or_else(|| HostPolicy::default().call_depth_limit);
+    let max_integer_digits = artifact
+        .build_metadata
+        .as_ref()
+        .map(|metadata| metadata.resource_limits.max_integer_digits)
+        .map_or(project_integer_digits, |digits| {
+            digits.min(project_integer_digits)
+        });
     let policy = HostPolicy {
         call_depth_limit,
+        max_integer_digits,
         ..HostPolicy::default()
     };
     let instance = Runtime::new()
@@ -3169,7 +3220,12 @@ fn inspection_report(
                         direct_effects[function_index].insert("filesystem.read".into());
                     }
                 }
-                Op::WriteText | Op::WriteTextAtomic | Op::WriteBytes => {
+                Op::WriteText
+                | Op::WriteTextAtomic
+                | Op::WriteBytes
+                | Op::FileOpenWriter
+                | Op::FileWrite
+                | Op::FileCloseWriter => {
                     direct_effects[function_index].insert("filesystem.write".into());
                 }
                 Op::Net(_) | Op::Tls(_) => {
@@ -4269,9 +4325,20 @@ fn format_source_line(line: &str) -> String {
         if let Some((previous_text, previous_kind)) = previous.as_ref() {
             let needs_space = match text.as_str() {
                 _ if previous_sign => false,
+                // A sign directly after an opening bracket stays against it: `(-1.0)`, `[-1`.
+                "-" if sign && matches!(previous_text.as_str(), "(" | "[") => false,
                 "," | ")" | "]" | "}" | "." | ":" => false,
-                "(" => previous_text == "fn" || previous_text == "record",
-                "[" => false,
+                "(" | "[" => {
+                    // An opening bracket after an operator, a separator or a keyword that takes a
+                    // value starts a new value (`x = []`, `a or (b)`, `return [1]`), so it is
+                    // spaced; after a name it is a call, a type argument or an index.
+                    (text == "(" && previous_text == "record")
+                        || *previous_kind == 3
+                        || matches!(
+                            previous_text.as_str(),
+                            "," | ":" | "return" | "in" | "if" | "while" | "match"
+                        )
+                }
                 _ if matches!(text.as_str(), "and" | "or") => true,
                 _ if *kind == 3 || *previous_kind == 3 => true,
                 _ if previous_text == "," || previous_text == ":" => true,

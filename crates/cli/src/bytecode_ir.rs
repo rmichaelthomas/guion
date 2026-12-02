@@ -359,6 +359,9 @@ fn parse_instruction(
         "ArraySetLocal" => {
             Op::ArraySetLocal(required_usize(object.get("local"), "ArraySetLocal.local")?)
         }
+        other if guion_model::ListFunction::from_op_name(other).is_some() => {
+            Op::List(guion_model::ListFunction::from_op_name(other).expect("checked by the guard"))
+        }
         other if other.starts_with("Array") && other.contains('.') => {
             let (function, element) = ArrayFunction::parse_instruction_name(other)
                 .ok_or_else(|| format!("unsupported IR opcode `{other}` at instruction {pc}"))?;
@@ -454,6 +457,10 @@ fn parse_instruction(
         "IntToTextRadix" => Op::IntToTextRadix,
         "TextParseIntRadix" => Op::TextParseIntRadix,
         "JsonKeys" => Op::JsonKeys,
+        "JsonKeysInOrder" => Op::JsonKeysInOrder,
+        "FileOpenWriter" => Op::FileOpenWriter,
+        "FileWrite" => Op::FileWrite,
+        "FileCloseWriter" => Op::FileCloseWriter,
         "JsonStringifyPretty" => Op::JsonStringifyPretty,
         "StdinReadLine" => Op::StdinReadLine,
         "StdinReadAll" => Op::StdinReadAll,
@@ -604,7 +611,7 @@ fn parse_type(input: &str) -> Result<Type, String> {
         "JsonError" => Ok(Type::JsonError),
         "FileError" => Ok(Type::FileError),
         "HttpError" => Ok(Type::HttpError),
-        "FileReader" | "Db" | "Transaction" | "TomlDocument" => {
+        "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument" => {
             Ok(Type::NativeResource(input.trim().to_owned()))
         }
         "TaskError" => Ok(Type::TaskError),

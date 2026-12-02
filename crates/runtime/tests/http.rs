@@ -581,7 +581,7 @@ fn parallel_worker_failure_cancels_in_flight_http_sibling_and_closes_socket() {
     let slow_url = format!("http://{address}/slow");
     let failing_url = format!("http://{address}/fail");
     let source = format!(
-        "fn fetch(url: Text) -> Int:\n    let headers: Map[Text, Text] = {{}}\n    let response = http_request_with_timeout(\"GET\", url, headers, \"\", 3000)\n    if not is_ok(response):\n        return 0\n    let envelope = unwrap(response)\n    assert(json_as_int(json_get(envelope, \"status\")) == 200)\n    return 1\n\nfn fetch_all() -> Result[List[Int], TaskError]:\n    return parallel_map([{slow_url:?}, {failing_url:?}], fetch, 2)\n\nfn main() -> Int:\n    return 0\n"
+        "fn fetch(url: Text) -> Int:\n    let headers: Map[Text, Text] = {{}}\n    let response = http_request_with_timeout(\"GET\", url, headers, \"\", 3000)\n    if not is_ok(response):\n        return 0\n    let envelope = unwrap(response)\n    assert(json_as_int(json_get(envelope, \"status\")) == 200)\n    return 1\n\nfn fetch_all() -> Result[List[Int], TaskError]:\n    return parallel_map([{failing_url:?}, {slow_url:?}], fetch, 2)\n\nfn main() -> Int:\n    return 0\n"
     );
     let artifact = compile("parallel-http-failure.gu", &source).unwrap();
     let policy =
@@ -594,7 +594,9 @@ fn parallel_worker_failure_cancels_in_flight_http_sibling_and_closes_socket() {
     let Value::TaskError(error) = *error else {
         panic!("parallel_map Err contains a TaskError");
     };
-    assert_eq!(error.index, BigInt::from_usize(1));
+    // The failing item is the lower one: only items after a failure are stopped, as the items
+    // before it must run to completion for the outcome not to depend on timing.
+    assert_eq!(error.index, BigInt::from_usize(0));
     assert_eq!(error.code, "R_ASSERTION");
     assert!(instance.parallel_threads_used() > 1);
 

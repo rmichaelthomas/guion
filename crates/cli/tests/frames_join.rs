@@ -115,7 +115,7 @@ fn join_rejects_bad_keys() {
         "bad",
         LEFT,
         "k,w\n1,2\n",
-        "print(code(frame_join(left, right, [\"k\"], \"inner\")))\nprint(code(frame_join(left, right, [\"zz\"], \"inner\")))\nprint(code(frame_join(left, left, [\"k\"], \"outer\")))\nprint(code(frame_join(left, right, [], \"inner\")))",
+        "print(code(frame_join(left, right, [\"k\"], \"inner\")))\nprint(code(frame_join(left, right, [\"zz\"], \"inner\")))\nprint(code(frame_join(left, left, [\"k\"], \"cross\")))\nprint(code(frame_join(left, right, [], \"inner\")))",
     );
     assert_eq!(
         out,

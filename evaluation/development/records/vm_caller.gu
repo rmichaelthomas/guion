@@ -1,0 +1,14 @@
+import "std:time"
+
+# The loop lives in main, which stays on the interpreter because it pushes to a list, so every
+# utc_datetime call crosses from the interpreter into machine code.
+fn main() -> Unit:
+    var total = 0
+    var i = 0
+    let items = [1, 2]
+    while i < 1000000:
+        let d = utc_datetime(Instant(i * 86399999 + 1700000000000000))
+        set total = (total + d.year + d.month + d.day + d.hour + d.minute + d.second + d.microsecond) % 1000003
+        set i = i + 1
+        list_push(items, i)
+    print(total)

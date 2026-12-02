@@ -1,0 +1,21 @@
+[approved-capabilities.frames]
+files = [
+    "read",
+    "write",
+]
+
+[dependencies.frames]
+path = "../../../../packages/frames"
+version = "0.2.0"
+
+[environment]
+variables = ["LANE"]
+
+[project]
+entry = "breadth.gu"
+name = "frames-breadth-bench"
+version = "0.1.0"
+
+[runtime]
+allocation_limit_bytes = 6000000000
+instruction_limit = 100000000000

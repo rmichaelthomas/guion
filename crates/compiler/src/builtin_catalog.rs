@@ -98,7 +98,7 @@ pub(crate) fn concrete_type(spec: &str) -> Option<Type> {
         "JsonError" => Some(Type::JsonError),
         "FileError" => Some(Type::FileError),
         "HttpError" => Some(Type::HttpError),
-        "FileReader" | "Db" | "Transaction" | "TomlDocument" => {
+        "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument" => {
             Some(Type::NativeResource(spec.to_owned()))
         }
         "Unit" => Some(Type::Unit),
@@ -188,6 +188,9 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
             (function, Some(element)) => Some(Op::Array(function, element)),
             (_, None) => None,
         };
+    }
+    if let Some(function) = guion_model::ListFunction::from_op_name(name) {
+        return Some(Op::List(function));
     }
     Some(match name {
         "MakeSome" => Op::MakeSome,
@@ -317,6 +320,10 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         "IntToTextRadix" => Op::IntToTextRadix,
         "TextParseIntRadix" => Op::TextParseIntRadix,
         "JsonKeys" => Op::JsonKeys,
+        "JsonKeysInOrder" => Op::JsonKeysInOrder,
+        "FileOpenWriter" => Op::FileOpenWriter,
+        "FileWrite" => Op::FileWrite,
+        "FileCloseWriter" => Op::FileCloseWriter,
         "JsonStringifyPretty" => Op::JsonStringifyPretty,
         "StdinReadLine" => Op::StdinReadLine,
         "StdinReadAll" => Op::StdinReadAll,

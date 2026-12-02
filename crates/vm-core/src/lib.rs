@@ -28,7 +28,9 @@ pub mod array;
 mod array_compute;
 pub mod json_decode;
 mod json_host;
+mod list_host;
 pub use json_host::run_json_instruction;
+pub use list_host::{apply_list_function, run_list_instruction};
 mod text_host;
 pub use text_host::{run_radix_instruction, run_text_case_instruction};
 pub mod compress;
@@ -178,15 +180,20 @@ pub fn text_find_scalar(text: &SharedText, needle: &str, from: usize) -> Option<
             None => return None,
         }
     };
-    Some(
-        memchr::memmem::find(&text.as_bytes()[byte_start..], needle.as_bytes()).map(|offset| {
-            if ascii {
-                from + offset
-            } else {
-                from + text[byte_start..byte_start + offset].chars().count()
-            }
-        }),
-    )
+    let haystack = &text.as_bytes()[byte_start..];
+    // A one-byte needle (a separator) is the common case; skip building a substring searcher.
+    let found = match needle.as_bytes() {
+        [byte] if haystack.len() <= 32 => haystack.iter().position(|candidate| candidate == byte),
+        [byte] => memchr::memchr(*byte, haystack),
+        needle => memchr::memmem::find(haystack, needle),
+    };
+    Some(found.map(|offset| {
+        if ascii {
+            from + offset
+        } else {
+            from + text[byte_start..byte_start + offset].chars().count()
+        }
+    }))
 }
 
 /// The Unicode scalar at `index` as its own text, or `None` past the end. ASCII text is
@@ -311,7 +318,7 @@ pub fn text_list_allocation(count: usize, text_bytes: usize) -> usize {
         .saturating_add(text_bytes)
 }
 
-fn shared_text_scalar(scalar: char) -> SharedText {
+pub fn shared_text_scalar(scalar: char) -> SharedText {
     if !scalar.is_ascii() {
         return SharedText::from(scalar.to_string());
     }
@@ -5156,6 +5163,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::TextReplace => "TextReplace",
         Op::TextTrim => "TextTrim",
         Op::Math(function) => function.op_name(),
+        Op::List(function) => function.op_name(),
         Op::Array(function, _) => function.op_name(),
         Op::Codec(function) => function.op_name(),
         Op::Crypto(function) => function.op_name(),
@@ -5194,6 +5202,10 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::TextLower => "TextLower",
         Op::TextUpper => "TextUpper",
         Op::JsonKeys => "JsonKeys",
+        Op::JsonKeysInOrder => "JsonKeysInOrder",
+        Op::FileOpenWriter => "FileOpenWriter",
+        Op::FileWrite => "FileWrite",
+        Op::FileCloseWriter => "FileCloseWriter",
         Op::JsonStringifyPretty => "JsonStringifyPretty",
         Op::IntToTextRadix => "IntToTextRadix",
         Op::TextParseIntRadix => "TextParseIntRadix",
@@ -5347,6 +5359,48 @@ pub struct AllocationPool {
     limit: usize,
     /// Parallel operations currently sharing this pool with worker threads.
     sharers: AtomicUsize,
+    /// Charge tallies in progress (see `Budget::begin_tally`).
+    tallies: AtomicUsize,
+    /// The least the allowance has been, as read just before a refund; `low_water` combines it
+    /// with the current allowance. A parallel item's peak charge is read from it.
+    low: AtomicUsize,
+    /// Whether a charge or an instruction was ever refused under this allowance, or under the
+    /// allowance of a parallel call made while it was in force.
+    refused: AtomicBool,
+    /// Whether a parallel call was made while this allowance was in force.
+    nested: AtomicBool,
+}
+
+thread_local! {
+    /// The net bytes this thread has charged to any pool while a tally was running.
+    static CHARGE_TALLY: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn tally_add(bytes: i64) {
+    CHARGE_TALLY.with(|tally| tally.set(tally.get().wrapping_add(bytes)));
+}
+
+/// Counts what the current thread charges to a budget between its creation and `charged`.
+/// Unlike a before/after reading of the pool, it leaves out what other threads charge to the
+/// same pool meanwhile and what a refill from live memory adds back.
+pub struct ChargeTally<'a> {
+    pool: &'a AllocationPool,
+    start: i64,
+}
+
+impl ChargeTally<'_> {
+    /// The net bytes this thread has charged since the tally began.
+    pub fn charged(&self) -> usize {
+        let now = CHARGE_TALLY.with(|tally| tally.get());
+        usize::try_from(now.wrapping_sub(self.start)).unwrap_or(0)
+    }
+}
+
+impl Drop for ChargeTally<'_> {
+    fn drop(&mut self) {
+        self.pool.tallies.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 static LIVE_MEMORY_PROBE: std::sync::OnceLock<fn() -> usize> = std::sync::OnceLock::new();
@@ -5367,10 +5421,63 @@ pub fn live_memory() -> Option<usize> {
 
 impl AllocationPool {
     pub fn new(limit: usize) -> Self {
+        Self::with_remaining(limit, limit)
+    }
+
+    /// An allowance of `remaining` bytes under a configured `limit`: the allowance one item of
+    /// a parallel call draws from.
+    pub fn with_remaining(limit: usize, remaining: usize) -> Self {
         Self {
-            remaining: AtomicUsize::new(limit),
+            remaining: AtomicUsize::new(remaining),
             limit,
             sharers: AtomicUsize::new(0),
+            tallies: AtomicUsize::new(0),
+            low: AtomicUsize::new(remaining),
+            refused: AtomicBool::new(false),
+            nested: AtomicBool::new(false),
+        }
+    }
+
+    /// Notes that a parallel call was made under this allowance.
+    pub fn note_nested(&self) {
+        self.nested.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a parallel call was made under this allowance.
+    pub fn had_nested(&self) -> bool {
+        self.nested.load(Ordering::Relaxed)
+    }
+
+    /// The least the allowance has been since this pool was made.
+    pub fn low_water(&self) -> usize {
+        self.low
+            .load(Ordering::Relaxed)
+            .min(self.remaining.load(Ordering::Relaxed))
+    }
+
+    /// Notes that a limit refused something under this allowance.
+    #[cold]
+    pub fn note_refusal(&self) {
+        self.refused.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a limit ever refused something under this allowance.
+    pub fn was_refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
+
+    /// Takes the net charge of the items of a parallel call that were committed in index order.
+    /// `peak` is the most those items held at once beyond what the pool held when the call began
+    /// (the lower items' net charges and then the item's own peak), so the pool's low-water
+    /// mark shows it. The committed charges fit by construction.
+    pub fn commit_parallel(&self, started_at: usize, net: usize, peak: usize, refused: bool) {
+        let left = self.remaining.load(Ordering::Relaxed);
+        self.remaining
+            .store(left.saturating_sub(net), Ordering::Relaxed);
+        self.low
+            .fetch_min(started_at.saturating_sub(peak), Ordering::Relaxed);
+        if refused {
+            self.note_refusal();
         }
     }
 
@@ -5430,10 +5537,14 @@ impl AllocationPool {
     fn give_back(&self, bytes: usize) {
         if self.sharers.load(Ordering::Relaxed) == 0 {
             let left = self.remaining.load(Ordering::Relaxed);
+            if left < self.low.load(Ordering::Relaxed) {
+                self.low.store(left, Ordering::Relaxed);
+            }
             self.remaining
                 .store(left.saturating_add(bytes), Ordering::Relaxed);
         } else {
-            self.remaining.fetch_add(bytes, Ordering::Relaxed);
+            let before = self.remaining.fetch_add(bytes, Ordering::Relaxed);
+            self.low.fetch_min(before, Ordering::Relaxed);
         }
     }
 }
@@ -5640,7 +5751,13 @@ impl Budget {
             return true;
         }
         let allocated = self.allocation.take(bytes, self.allocation_floor);
+        if !allocated {
+            self.allocation.note_refusal();
+        }
         if allocated {
+            if self.allocation.tallies.load(Ordering::Relaxed) != 0 {
+                tally_add(bytes as i64);
+            }
             if let Some(profile) = &self.runtime_profile {
                 profile.record_allocation_charge(bytes);
             }
@@ -5648,9 +5765,21 @@ impl Budget {
         allocated
     }
 
+    /// Starts counting the bytes this thread charges to the allocation pool.
+    pub fn begin_tally(&self) -> ChargeTally<'_> {
+        self.allocation.tallies.fetch_add(1, Ordering::Relaxed);
+        ChargeTally {
+            pool: &self.allocation,
+            start: CHARGE_TALLY.with(|tally| tally.get()),
+        }
+    }
+
     #[inline]
     pub fn refund_allocation(&self, bytes: usize) {
         self.allocation.give_back(bytes);
+        if self.allocation.tallies.load(Ordering::Relaxed) != 0 {
+            tally_add(-(bytes as i64));
+        }
         if let Some(profile) = &self.runtime_profile {
             profile.record_allocation_refund(bytes);
         }
@@ -5731,6 +5860,7 @@ pub fn step_limit_error(budget: &Budget, span: Span) -> RuntimeError {
     if let Some(flag) = &budget.local_cancellation {
         flag.store(true, Ordering::Release);
     }
+    budget.allocation.note_refusal();
     let limit = budget.instruction_limit;
     let used = limit.saturating_sub(budget.remaining.load(Ordering::Relaxed));
     let mut error = RuntimeError::new(
@@ -6652,6 +6782,9 @@ impl VmHost for PortableHost {
         if run_text_case_instruction(&mut context, &limits)? {
             return Ok(());
         }
+        if run_list_instruction(&mut context, &limits)? {
+            return Ok(());
+        }
         if run_radix_instruction(&mut context, &limits)? {
             return Ok(());
         }
@@ -6687,10 +6820,16 @@ impl VmHost for PortableHost {
             | Op::ParallelMap(_) => {}
             Op::HigherOrder(kind) => return self.portable_higher_order(kind, context),
             Op::SortNatural => return self.portable_sort_natural(context),
-            Op::SortByKey(target) => return self.portable_sort_keyed(target, false, context),
-            Op::SortByIntKey(target) => return self.portable_sort_keyed(target, true, context),
-            Op::SortBy(target) => return self.portable_sort_by(target, context),
-            Op::MergeSortedByIntKey(target) => return self.portable_merge_sorted(target, context),
+            Op::SortByKey(target) => {
+                return self.portable_sort_keyed(target, None, false, context);
+            }
+            Op::SortByIntKey(target) => {
+                return self.portable_sort_keyed(target, None, true, context);
+            }
+            Op::SortBy(target) => return self.portable_sort_by(target, None, context),
+            Op::MergeSortedByIntKey(target) => {
+                return self.portable_merge_sorted(target, None, context);
+            }
             _ => {}
         }
         if matches!(
@@ -6764,12 +6903,11 @@ impl PortableHost {
         })
     }
 
-    /// A named function (or, with `allow_closure`, a closure) of `arity` parameters.
+    /// A named function or a closure of `arity` parameters besides its captured values.
     fn pop_function(
         &self,
         context: &mut HostOpContext<'_>,
         arity: usize,
-        allow_closure: bool,
     ) -> Result<(usize, Captured), RuntimeError> {
         let span = context.instruction.span;
         let invalid = || {
@@ -6781,14 +6919,7 @@ impl PortableHost {
         };
         let (index, captured) = match Self::pop_value(context)? {
             Value::Function(index) => (index, None),
-            Value::Closure(index, values) if allow_closure => (index, Some(values)),
-            Value::Closure(..) => {
-                return Err(RuntimeError::new(
-                    "R_FN_CLOSURE",
-                    "sorts and parallel_map take a named function, not a function that captures values",
-                    span,
-                ));
-            }
+            Value::Closure(index, values) => (index, Some(values)),
             _ => return Err(invalid()),
         };
         let held = captured.as_ref().map_or(0, |values| values.len());
@@ -6834,21 +6965,26 @@ impl PortableHost {
         let span = context.instruction.span;
         match kind {
             Kind::SortBy => {
-                let (target, _) = self.pop_function(&mut context, 2, false)?;
-                return self.portable_sort_by(target, context);
+                let (target, captured) = self.pop_function(&mut context, 2)?;
+                return self.portable_sort_by(target, captured, context);
             }
             Kind::SortByKey | Kind::SortByIntKey => {
-                let (target, _) = self.pop_function(&mut context, 1, false)?;
-                return self.portable_sort_keyed(target, kind == Kind::SortByIntKey, context);
+                let (target, captured) = self.pop_function(&mut context, 1)?;
+                return self.portable_sort_keyed(
+                    target,
+                    captured,
+                    kind == Kind::SortByIntKey,
+                    context,
+                );
             }
             Kind::MergeSortedByIntKey => {
-                let (target, _) = self.pop_function(&mut context, 1, false)?;
-                return self.portable_merge_sorted(target, context);
+                let (target, captured) = self.pop_function(&mut context, 1)?;
+                return self.portable_merge_sorted(target, captured, context);
             }
             _ => {}
         }
         let wanted = if kind == Kind::FoldList { 2 } else { 1 };
-        let (target, captured) = self.pop_function(&mut context, wanted, true)?;
+        let (target, captured) = self.pop_function(&mut context, wanted)?;
         let initial = if kind == Kind::FoldList {
             Some(Self::pop_value(&mut context)?)
         } else {
@@ -7017,6 +7153,7 @@ impl PortableHost {
     fn portable_sort_keyed(
         &mut self,
         target: usize,
+        captured: Captured,
         int_only: bool,
         mut context: HostOpContext<'_>,
     ) -> Result<(), RuntimeError> {
@@ -7037,7 +7174,7 @@ impl PortableHost {
         charge_allocation(&budget, ordering::sort_allocation(&values, key_bytes), span)?;
         let mut keys: Vec<ordering::SortKey> = Vec::with_capacity(length);
         for value in &values {
-            let key = self.call_with(target, &None, vec![value.clone()], &context)?;
+            let key = self.call_with(target, &captured, vec![value.clone()], &context)?;
             let key = if int_only {
                 match key {
                     Value::Int(key) => ordering::SortKey::Int(key),
@@ -7085,6 +7222,7 @@ impl PortableHost {
     fn portable_sort_by(
         &mut self,
         target: usize,
+        captured: Captured,
         mut context: HostOpContext<'_>,
     ) -> Result<(), RuntimeError> {
         let span = context.instruction.span;
@@ -7101,7 +7239,12 @@ impl PortableHost {
         charge_allocation(&budget, allocation, span)?;
         let compare =
             |this: &mut Self, left: &Value, right: &Value| -> Result<BigInt, RuntimeError> {
-                match this.call_with(target, &None, vec![left.clone(), right.clone()], &context)? {
+                match this.call_with(
+                    target,
+                    &captured,
+                    vec![left.clone(), right.clone()],
+                    &context,
+                )? {
                     Value::Int(ordering) => Ok(ordering),
                     _ => Err(RuntimeError::new(
                         "R_TYPE_INVALID",
@@ -7169,6 +7312,7 @@ impl PortableHost {
     fn portable_merge_sorted(
         &mut self,
         target: usize,
+        captured: Captured,
         mut context: HostOpContext<'_>,
     ) -> Result<(), RuntimeError> {
         let span = context.instruction.span;
@@ -7218,7 +7362,7 @@ impl PortableHost {
         for feed in &feeds {
             let mut feed_keys = Vec::with_capacity(feed.len());
             for value in feed {
-                match self.call_with(target, &None, vec![value.clone()], &context)? {
+                match self.call_with(target, &captured, vec![value.clone()], &context)? {
                     Value::Int(key) => feed_keys.push(key),
                     _ => {
                         return Err(RuntimeError::new(
@@ -7340,7 +7484,7 @@ fn float_to_bigint(value: f64) -> BigInt {
 }
 
 /// The same shortest round-trip text that `print` shows for a `Float64`.
-fn float_to_text(value: f64) -> String {
+pub fn float_to_text(value: f64) -> String {
     format!("{value}")
 }
 
@@ -8488,6 +8632,40 @@ mod tests {
         assert_eq!(taken, 60);
         assert_eq!(pool.remaining(), 0);
         assert!(!pool.take(1, 0));
+    }
+
+    #[test]
+    fn a_charge_tally_counts_this_threads_charges_not_the_pools_difference() {
+        let budget = Arc::new(Budget::new(10, 10_000, CancellationToken::new(), None));
+        budget.allocation.begin_sharing();
+        let tally = budget.begin_tally();
+        assert!(budget.allocate(100));
+        assert!(budget.allocate(50));
+        budget.refund_allocation(30);
+        // Another thread charging the same pool while the tally runs is not counted.
+        let other = {
+            let budget = Arc::clone(&budget);
+            std::thread::spawn(move || {
+                for _ in 0..200 {
+                    assert!(budget.allocate(7));
+                }
+            })
+        };
+        other.join().unwrap();
+        assert_eq!(tally.charged(), 120);
+        assert_eq!(budget.allocation.remaining(), 10_000 - 120 - 1_400);
+        // A tally started inside another counts its own span.
+        let inner = budget.begin_tally();
+        assert!(budget.allocate(9));
+        assert_eq!(inner.charged(), 9);
+        drop(inner);
+        assert_eq!(tally.charged(), 129);
+        drop(tally);
+        budget.allocation.end_sharing();
+        // With no tally running nothing is counted, and a new one starts from zero.
+        assert!(budget.allocate(5));
+        let fresh = budget.begin_tally();
+        assert_eq!(fresh.charged(), 0);
     }
 
     #[test]

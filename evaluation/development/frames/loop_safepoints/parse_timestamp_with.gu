@@ -1,0 +1,36 @@
+import "std:time"
+
+fn pad(n: Int) -> Text:
+    if n < 10:
+        return "0" + int_to_text(n)
+    return int_to_text(n)
+
+fn parse_all(count: Int, texts: List[Text]) -> Int:
+    var total = 0
+    var i = 0
+    while i < count:
+        let parsed = parse_timestamp_with(texts[i % len(texts)], "%Y-%m-%d %H:%M:%S")
+        match parsed:
+            Ok(t):
+                set total = total + 1
+            Err(e):
+                set total = total - 1000000
+        set i = i + 1
+    return total
+
+fn build() -> List[Text]:
+    var texts: List[Text] = []
+    var k = 0
+    while k < 1000:
+        set texts = list_push(texts, "2024-03-" + pad(k % 28 + 1) + " " + pad(k % 24) + ":" + pad(k % 60) + ":" + pad((k * 7) % 60))
+        set k = k + 1
+    return texts
+
+fn main() -> Unit:
+    let texts = build()
+    let warm = parse_all(1000, texts)
+    let start = unix_time_ms()
+    let total = parse_all(200000, texts)
+    let elapsed = unix_time_ms() - start
+    print(total)
+    print("ms for 200000 calls: " + int_to_text(elapsed))

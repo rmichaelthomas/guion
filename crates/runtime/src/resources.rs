@@ -3,13 +3,16 @@ use guion_model::SharedText;
 use std::{
     collections::{HashMap, VecDeque},
     fs::File,
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, BufWriter, Write},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 const CLOSED_HANDLE_HISTORY: usize = 64;
+/// Bytes a file writer holds before it writes them out; charged to the allocation budget when the
+/// writer opens.
+pub const FILE_WRITER_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReaderMode {
@@ -65,6 +68,15 @@ impl FileReaderHandle {
     pub fn parts(self) -> (u64, u64) {
         (self.owner, self.id)
     }
+}
+
+/// A file open for streaming writes. Bytes are buffered and written out when the buffer fills and
+/// when the writer closes.
+#[derive(Debug)]
+struct WriterResource {
+    writer: BufWriter<File>,
+    bytes_written: usize,
+    failed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,6 +153,7 @@ pub struct FileReaderRegistry {
     owner: u64,
     next_id: u64,
     resources: HashMap<u64, ReaderResource>,
+    writers: HashMap<u64, WriterResource>,
     closed: VecDeque<u64>,
     max_file_bytes: usize,
     max_record_bytes: usize,
@@ -161,6 +174,7 @@ impl FileReaderRegistry {
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             next_id: 1,
             resources: HashMap::new(),
+            writers: HashMap::new(),
             closed: VecDeque::new(),
             max_file_bytes,
             max_record_bytes,
@@ -359,6 +373,132 @@ impl FileReaderRegistry {
         Err(ReaderError::new(kind, "reader is closed or stale", 0, 0))
     }
 
+    /// Opens `path` for writing, creating it or truncating it.
+    pub fn open_writer(&mut self, path: impl AsRef<Path>) -> Result<FileReaderHandle, ReaderError> {
+        let file = File::create(path.as_ref()).map_err(|error| {
+            ReaderError::new(
+                ReaderErrorKind::Io,
+                format!("cannot open file for writing: {error}"),
+                0,
+                0,
+            )
+        })?;
+        let id = self.next_id;
+        self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
+            ReaderError::new(
+                ReaderErrorKind::Limit,
+                "writer handle space exhausted",
+                0,
+                0,
+            )
+        })?;
+        self.writers.insert(
+            id,
+            WriterResource {
+                writer: BufWriter::with_capacity(FILE_WRITER_BUFFER_BYTES, file),
+                bytes_written: 0,
+                failed: false,
+            },
+        );
+        Ok(FileReaderHandle {
+            owner: self.owner,
+            id,
+        })
+    }
+
+    fn writer_mut(&mut self, handle: FileReaderHandle) -> Result<&mut WriterResource, ReaderError> {
+        if handle.owner != self.owner {
+            return Err(ReaderError::new(
+                ReaderErrorKind::ForeignOwner,
+                "writer belongs to another runtime instance",
+                0,
+                0,
+            ));
+        }
+        if self.writers.contains_key(&handle.id) {
+            let resource = self.writers.get_mut(&handle.id).expect("checked above");
+            if resource.failed {
+                return Err(ReaderError::new(
+                    ReaderErrorKind::Stale,
+                    "writer is unusable after a prior write error",
+                    0,
+                    0,
+                ));
+            }
+            return Ok(resource);
+        }
+        let kind = if self.closed.contains(&handle.id) {
+            ReaderErrorKind::Closed
+        } else {
+            ReaderErrorKind::Stale
+        };
+        Err(ReaderError::new(kind, "writer is closed or stale", 0, 0))
+    }
+
+    /// Appends `text` to the writer's file. One call may write at most `max_bytes`, as one
+    /// whole-file write may; text over it is not written and the error is `Limit`. The file as a
+    /// whole has no limit, as a reader's file has none.
+    pub fn write(
+        &mut self,
+        handle: FileReaderHandle,
+        text: &str,
+        max_bytes: usize,
+    ) -> Result<(), ReaderError> {
+        let resource = self.writer_mut(handle)?;
+        if text.len() > max_bytes {
+            return Err(ReaderError::new(
+                ReaderErrorKind::Limit,
+                "file content exceeds the configured byte limit",
+                0,
+                0,
+            ));
+        }
+        let next_total = resource.bytes_written.saturating_add(text.len());
+        if let Err(error) = resource.writer.write_all(text.as_bytes()) {
+            resource.failed = true;
+            return Err(ReaderError::new(
+                ReaderErrorKind::Io,
+                format!("cannot write: {error}"),
+                0,
+                0,
+            ));
+        }
+        resource.bytes_written = next_total;
+        Ok(())
+    }
+
+    /// Flushes and closes the writer. The writer is closed even when the flush fails.
+    pub fn close_writer(&mut self, handle: FileReaderHandle) -> Result<(), ReaderError> {
+        if handle.owner != self.owner {
+            return Err(ReaderError::new(
+                ReaderErrorKind::ForeignOwner,
+                "writer belongs to another runtime instance",
+                0,
+                0,
+            ));
+        }
+        if let Some(mut resource) = self.writers.remove(&handle.id) {
+            self.mark_closed(handle.id);
+            if resource.failed {
+                return Err(ReaderError::new(
+                    ReaderErrorKind::Io,
+                    "an earlier write failed, so the file may be incomplete",
+                    0,
+                    0,
+                ));
+            }
+            return resource.writer.flush().map_err(|error| {
+                ReaderError::new(ReaderErrorKind::Io, format!("cannot write: {error}"), 0, 0)
+            });
+        }
+        let kind = if self.closed.contains(&handle.id) {
+            ReaderErrorKind::Closed
+        } else {
+            ReaderErrorKind::Stale
+        };
+        Err(ReaderError::new(kind, "writer is closed or stale", 0, 0))
+    }
+
     pub fn close_all(&mut self) {
         let handles = self
             .resources
@@ -366,6 +506,12 @@ impl FileReaderRegistry {
             .map(|(id, _resource)| id)
             .collect::<Vec<_>>();
         for id in handles {
+            self.mark_closed(id);
+        }
+        let writers = self.writers.drain().collect::<Vec<_>>();
+        for (id, mut resource) in writers {
+            // Best effort: a program that never closed its writer has no way to see this error.
+            let _ = resource.writer.flush();
             self.mark_closed(id);
         }
     }
@@ -378,7 +524,7 @@ impl FileReaderRegistry {
     }
 
     pub fn open_count(&self) -> usize {
-        self.resources.len()
+        self.resources.len() + self.writers.len()
     }
 }
 

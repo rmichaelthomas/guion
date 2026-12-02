@@ -1,0 +1,15 @@
+fn main() -> Unit:
+    let n = 500000
+    var xs: List[Int] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, (i * 7919) % 1000)
+        set i = i + 1
+    let m = 3
+    var total = 0
+    var r = 0
+    while r < 8:
+        let ys = filter_list(xs, fn(x: Int) -> Bool: x % 7 < m)
+        set total = total + len(ys) + ys[len(ys) - 1]
+        set r = r + 1
+    print(total)

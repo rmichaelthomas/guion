@@ -5474,6 +5474,90 @@
       }
     },
     {
+      "id": "opcode-file-close-writer",
+      "kind": "opcode",
+      "name": "FileCloseWriter",
+      "owner_task": 4,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-file-close-writer.positive",
+          "state": "implemented",
+          "owner_task": 4
+        },
+        "negative": {
+          "case_id": "opcode-file-close-writer.negative",
+          "state": "implemented",
+          "owner_task": 4
+        },
+        "interaction": {
+          "case_id": "opcode-file-close-writer.interaction",
+          "state": "implemented",
+          "owner_task": 4
+        }
+      }
+    },
+    {
+      "id": "opcode-file-open-writer",
+      "kind": "opcode",
+      "name": "FileOpenWriter",
+      "owner_task": 4,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-file-open-writer.positive",
+          "state": "implemented",
+          "owner_task": 4
+        },
+        "negative": {
+          "case_id": "opcode-file-open-writer.negative",
+          "state": "implemented",
+          "owner_task": 4
+        },
+        "interaction": {
+          "case_id": "opcode-file-open-writer.interaction",
+          "state": "implemented",
+          "owner_task": 4
+        }
+      }
+    },
+    {
+      "id": "opcode-file-write",
+      "kind": "opcode",
+      "name": "FileWrite",
+      "owner_task": 4,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-file-write.positive",
+          "state": "implemented",
+          "owner_task": 4
+        },
+        "negative": {
+          "case_id": "opcode-file-write.negative",
+          "state": "implemented",
+          "owner_task": 4
+        },
+        "interaction": {
+          "case_id": "opcode-file-write.interaction",
+          "state": "implemented",
+          "owner_task": 4
+        }
+      }
+    },
+    {
       "id": "opcode-fs-walk",
       "kind": "opcode",
       "name": "FsWalk",
@@ -11610,6 +11694,35 @@
       },
       "source_signature": "`json_keys(value: Json) -> Result[List[Text], JsonError]`",
       "declared_status": "Implemented in artifact format 90; no grant, no effect; runs in the browser VM"
+    },    {
+      "id": "host_operation-json-keys-in-order",
+      "kind": "host_operation",
+      "name": "JSON keys in document order",
+      "owner_task": 3,
+      "source": "language/host-api.md#public-operations",
+      "compiler_status": {
+        "bootstrap": "implemented",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "host_operation.json-keys-in-order.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "host_operation.json-keys-in-order.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "host_operation.json-keys-in-order.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      },
+      "source_signature": "`json_keys_in_order(source: Text) -> Result[List[Text], JsonError]`",
+      "declared_status": "Implemented in artifact format 93; no grant, no effect; runs in the browser VM"
     },
     {
       "id": "host_operation-json-pretty-encode",
@@ -11792,6 +11905,36 @@
       "declared_status": "Implemented in artifact format 91"
     },
     {
+      "id": "host_operation-file-writer",
+      "kind": "host_operation",
+      "name": "file writer",
+      "owner_task": 4,
+      "source": "language/host-api.md#public-operations",
+      "compiler_status": {
+        "bootstrap": "implemented",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "host_operation.file-writer.positive",
+          "state": "implemented",
+          "owner_task": 4
+        },
+        "negative": {
+          "case_id": "host_operation.file-writer.negative",
+          "state": "implemented",
+          "owner_task": 4
+        },
+        "interaction": {
+          "case_id": "host_operation.file-writer.interaction",
+          "state": "implemented",
+          "owner_task": 4
+        }
+      },
+      "source_signature": "`fs_open_writer(path: Text) -> Result[FileWriter, FileError]`, `fs_write(writer: FileWriter, text: Text) -> Result[Unit, FileError]`, `fs_close_writer(writer: FileWriter) -> Result[Unit, FileError]`",
+      "declared_status": "Implemented in artifact format 94"
+    },
+    {
       "id": "host_operation-peer-address",
       "kind": "host_operation",
       "name": "peer address",
@@ -11934,6 +12077,33 @@
           "owner_task": 3
         }
       }
+    },    {
+      "id": "opcode-json-keys-in-order",
+      "kind": "opcode",
+      "name": "JsonKeysInOrder",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-json-keys-in-order.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-json-keys-in-order.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-json-keys-in-order.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
     },
     {
       "id": "opcode-json-stringify-pretty",
@@ -12016,6 +12186,34 @@
           "case_id": "opcode-text-parse-int-radix.interaction",
           "state": "implemented",
           "owner_task": 5
+        }
+      }
+    },
+    {
+      "id": "opcode-list",
+      "kind": "opcode",
+      "name": "List",
+      "owner_task": 6,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-list.positive",
+          "state": "implemented",
+          "owner_task": 6
+        },
+        "negative": {
+          "case_id": "opcode-list.negative",
+          "state": "implemented",
+          "owner_task": 6
+        },
+        "interaction": {
+          "case_id": "opcode-list.interaction",
+          "state": "implemented",
+          "owner_task": 6
         }
       }
     }

@@ -1,0 +1,9 @@
+fn main() -> Unit:
+    let k = 5
+    let f = fn(x: Int) -> Int: x * 3 + k
+    var total = 0
+    var i = 0
+    while i < 3000000:
+        set total = (total + f(i)) % 1000003
+        set i = i + 1
+    print(total)

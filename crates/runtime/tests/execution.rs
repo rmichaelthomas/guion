@@ -505,9 +505,9 @@ fn main() -> Int:
 }
 
 #[test]
-fn loops_that_build_handle_values_through_the_bridge_stay_in_the_vm() {
-    // Each `Labelled(...)` and each concatenation leaves a new arena handle; with no safepoint
-    // to retire them, compiling this loop natively would hold every one until the call ends.
+fn loops_that_build_handle_values_through_the_bridge_run_in_machine_code() {
+    // Each `Labelled(...)` and each concatenation leaves a new arena handle; the loop's
+    // safepoint retires the dead ones, so the loop runs in machine code and agrees with the VM.
     let source = r#"record Labelled:
     name: Text
     weight: Int
@@ -538,15 +538,10 @@ fn main() -> Int:
     native.invoke("main", vec![]).expect("native program runs");
     vm.invoke("main", vec![]).expect("VM program runs");
     assert_eq!(native.take_output(), vm.take_output());
-    let profile = native.native_compile_profile();
-    let total = profile["rejected_functions"]
-        .as_array()
-        .expect("native compile profile lists rejected functions")
+    assert!(native
+        .native_function_names()
         .iter()
-        .find(|function| function["name"] == "total")
-        .expect("the allocating loop stays in the VM")
-        .clone();
-    assert_eq!(total["reason_code"], "native_loop_value_arena_retention");
+        .any(|name| name == "total"));
 }
 
 #[test]
@@ -1022,9 +1017,10 @@ fn text_find_seeks_scalar_indices_in_long_unicode_text() {
 
 #[test]
 fn vm_callers_keep_copy_dominated_native_entries_in_the_vm() {
-    // `main` stays in the VM (it pushes onto a local list); `first_is` is native, does
-    // constant work, and would otherwise copy the whole list on every call.
-    let source = "fn first_is(values: List[Text], expected: Text) -> Bool:\n    return values[0] == expected\n\nfn main() -> Int:\n    var values: List[Text] = []\n    var index = 0\n    while index < 5000:\n        set values = list_push(values, \"x\")\n        set index = index + 1\n    var hits = 0\n    var call = 0\n    while call < 200:\n        if first_is(values, \"x\"):\n            set hits = hits + 1\n        set call = call + 1\n    return hits\n";
+    // `main` stays in the VM (it holds the list in a second local, so it cannot be proven the
+    // only owner of what it pushes); `first_is` is native, does constant work, and would
+    // otherwise copy the whole list on every call.
+    let source = "fn first_is(values: List[Text], expected: Text) -> Bool:\n    return values[0] == expected\n\nfn main() -> Int:\n    var values: List[Text] = []\n    var index = 0\n    while index < 5000:\n        set values = list_push(values, \"x\")\n        set index = index + 1\n    let alias = values\n    set values = list_push(values, \"y\")\n    var hits = 0\n    var call = 0\n    while call < 200:\n        if first_is(values, \"x\"):\n            set hits = hits + 1\n        set call = call + 1\n    return hits\n";
     let artifact = compile("entry-cost.gu", source).expect("entry-cost source compiles");
     let mut native = Runtime::new()
         .load(artifact.clone(), HostPolicy::default())
@@ -4616,10 +4612,8 @@ fn native_json_result_helpers_deopt_without_changing_policy_errors() {
         .expect_err("VM JSON integer conversion must honor the digit limit");
     assert_eq!(native_error, vm_error);
     assert_eq!(native_error.code, "R_INTEGER_LIMIT");
-    assert!(native
-        .native_function_names()
-        .iter()
-        .any(|name| name == "main"));
+    // Under a digit limit below a word's width the interpreter runs everything.
+    assert!(native.native_function_names().is_empty());
 }
 
 #[test]
@@ -6844,7 +6838,7 @@ fn native_rejection_profile_names_the_first_unsupported_instruction() {
 
 #[test]
 #[cfg(not(feature = "native-value-bridge"))]
-fn native_loops_reaching_value_callbacks_stay_in_vm_for_arena_lifetime() {
+fn native_loops_reaching_value_callbacks_run_in_machine_code() {
     let source = "fn parses(value: Text) -> Bool:\n    return is_ok(json_parse(value))\n\nfn main() -> Int:\n    var index = 0\n    while index < 10:\n        if parses(\"{\\\"value\\\":1}\"):\n            set index = index + 1\n        else:\n            return -1\n    return index\n";
     let artifact =
         compile("native-loop-arena-lifetime.gu", source).expect("callback loop fixture compiles");
@@ -6863,28 +6857,15 @@ fn native_loops_reaching_value_callbacks_stay_in_vm_for_arena_lifetime() {
         native.invoke("main", vec![]).unwrap(),
         Value::Int(BigInt::from_usize(10))
     );
-    assert!(!native
+    assert!(native
         .native_function_names()
         .iter()
         .any(|name| name == "main"));
-    let compile_profile = native.native_compile_profile();
-    let rejected = compile_profile["rejected_functions"]
-        .as_array()
-        .expect("native compile profile lists rejected functions");
-    let main = rejected
-        .iter()
-        .find(|function| function["name"] == "main")
-        .expect("callback loop is rejected from native compilation");
-    assert_eq!(main["reason_code"], "native_loop_value_arena_retention");
-    assert!(main["blocking_instruction"]
-        .as_str()
-        .unwrap()
-        .contains("loop backedge"));
 }
 
 #[test]
 #[cfg(not(feature = "native-value-bridge"))]
-fn native_json_value_creation_loops_stay_in_vm_for_arena_lifetime() {
+fn native_json_value_creation_loops_run_in_machine_code() {
     let source = "fn main() -> Int:\n    var index = 0\n    var report = json_object()\n    while index < 100:\n        set report = json_set(report, \"index\", json_int(index))\n        set index = index + 1\n    return index\n";
     let artifact = compile("native-json-allocation-loop-arena.gu", source)
         .expect("JSON allocation loop fixture compiles");
@@ -6898,18 +6879,10 @@ fn native_json_value_creation_loops_stay_in_vm_for_arena_lifetime() {
     let native_value = native.invoke("main", vec![]).unwrap();
     assert_eq!(native_value, vm.invoke("main", vec![]).unwrap());
     assert_eq!(native_value, Value::Int(BigInt::from_usize(100)));
-    assert!(!native
+    assert!(native
         .native_function_names()
         .iter()
         .any(|name| name == "main"));
-    let compile_profile = native.native_compile_profile();
-    let main = compile_profile["rejected_functions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|function| function["name"] == "main")
-        .expect("JSON allocation loop is rejected from native compilation");
-    assert_eq!(main["reason_code"], "native_loop_value_arena_retention");
 }
 
 #[test]

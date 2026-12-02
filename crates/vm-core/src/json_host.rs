@@ -35,6 +35,86 @@ fn pretty_json_text(value: &SharedJson, width: usize) -> Result<String, serde_js
     Ok(String::from_utf8(output).expect("serde_json writes UTF-8"))
 }
 
+/// The `Err` value `json_parse` and `json_keys_in_order` return for text that does not decode.
+fn json_decode_error_value(error: JsonDecodeError) -> Value {
+    let error = match error {
+        JsonDecodeError::Parse(error) => JsonErrorValue {
+            code: "R_JSON_PARSE".into(),
+            message: error.to_string(),
+            line: error.line(),
+            column: error.column(),
+        },
+        JsonDecodeError::DuplicateKey { key, line, column } => JsonErrorValue {
+            code: "R_JSON_DUPLICATE_KEY".into(),
+            message: format!("JSON object contains duplicate key `{key}`"),
+            line,
+            column,
+        },
+    };
+    Value::ResultErr(Box::new(Value::JsonError(Box::new(error))))
+}
+
+/// The keys of the top-level object in `source`, in the order the text writes them. `source` must
+/// already have decoded as one JSON object, so every token is well formed.
+fn top_level_keys_in_order(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let skip_space = |mut at: usize| {
+        while bytes
+            .get(at)
+            .is_some_and(|byte| matches!(byte, b' ' | b'\n' | b'\r' | b'\t'))
+        {
+            at += 1;
+        }
+        at
+    };
+    // The end of the string literal that starts at `at` (one past its closing quote).
+    let string_end = |at: usize| {
+        let mut end = at + 1;
+        while end < bytes.len() {
+            match bytes[end] {
+                b'\\' => end += 2,
+                b'"' => return end + 1,
+                _ => end += 1,
+            }
+        }
+        end
+    };
+    let mut keys = Vec::new();
+    let mut at = skip_space(0);
+    if bytes.get(at) != Some(&b'{') {
+        return keys;
+    }
+    at = skip_space(at + 1);
+    while at < bytes.len() && bytes[at] == b'"' {
+        let end = string_end(at);
+        if let Ok(key) = serde_json::from_str::<String>(&source[at..end]) {
+            keys.push(key);
+        }
+        at = skip_space(end);
+        // The colon, then the value: skip to the `,` or `}` that is not inside a string or nesting.
+        at += 1;
+        let mut depth = 0usize;
+        while at < bytes.len() {
+            match bytes[at] {
+                b'"' => {
+                    at = string_end(at);
+                    continue;
+                }
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' if depth > 0 => depth -= 1,
+                b',' | b'}' if depth == 0 => break,
+                _ => {}
+            }
+            at += 1;
+        }
+        if bytes.get(at) != Some(&b',') {
+            break;
+        }
+        at = skip_space(at + 1);
+    }
+    keys
+}
+
 fn invalid(message: &str, span: Span) -> RuntimeError {
     RuntimeError::new("R_TYPE_INVALID", message, span)
 }
@@ -304,26 +384,8 @@ pub fn run_json_instruction(
             }
             let value = match parsed {
                 Ok(value) => value,
-                Err(JsonDecodeError::Parse(error)) => {
-                    stack.push(Value::ResultErr(Box::new(Value::JsonError(Box::new(
-                        JsonErrorValue {
-                            code: "R_JSON_PARSE".into(),
-                            message: error.to_string(),
-                            line: error.line(),
-                            column: error.column(),
-                        },
-                    )))));
-                    return Ok(true);
-                }
-                Err(JsonDecodeError::DuplicateKey { key, line, column }) => {
-                    stack.push(Value::ResultErr(Box::new(Value::JsonError(Box::new(
-                        JsonErrorValue {
-                            code: "R_JSON_DUPLICATE_KEY".into(),
-                            message: format!("JSON object contains duplicate key `{key}`"),
-                            line,
-                            column,
-                        },
-                    )))));
+                Err(error) => {
+                    stack.push(json_decode_error_value(error));
                     return Ok(true);
                 }
             };
@@ -415,6 +477,69 @@ pub fn run_json_instruction(
             )?;
             let keys: Vec<Value> = object
                 .keys()
+                .map(|key| Value::Text(key.as_str().into()))
+                .collect();
+            stack.push(Value::ResultOk(Box::new(Value::from_list_items(keys))));
+        }
+        Op::JsonKeysInOrder => {
+            let Value::Text(source) = pop(stack, span)? else {
+                return Err(invalid("json_keys_in_order requires Text", span));
+            };
+            if source.len() > limits.max_text_bytes {
+                return Err(RuntimeError::new(
+                    "R_TEXT_LIMIT",
+                    "JSON input exceeds the configured byte limit",
+                    span,
+                ));
+            }
+            // The text is decoded and limited exactly as json_parse does it; a value that is not
+            // an object is the error json_keys gives.
+            let value = match parse_unique_shared_json(&source) {
+                Ok(value) => value,
+                Err(error) => {
+                    stack.push(json_decode_error_value(error));
+                    return Ok(true);
+                }
+            };
+            let SharedJson::Object(object) = &value else {
+                let found = match &value {
+                    SharedJson::Null => "null",
+                    SharedJson::Bool(_) => "boolean",
+                    SharedJson::Number(_) => "number",
+                    SharedJson::String(_) => "string",
+                    SharedJson::Array(_) => "array",
+                    SharedJson::Object(_) => "object",
+                };
+                stack.push(Value::ResultErr(Box::new(Value::JsonError(Box::new(
+                    JsonErrorValue {
+                        code: "R_JSON_TYPE".into(),
+                        message: format!("json_keys_in_order expects a JSON object, found {found}"),
+                        line: 0,
+                        column: 0,
+                    },
+                )))));
+                return Ok(true);
+            };
+            if object.len() > limits.max_collection_items {
+                return Err(RuntimeError::new(
+                    "R_COLLECTION_LIMIT",
+                    "json_keys_in_order result exceeds the configured item limit",
+                    span,
+                ));
+            }
+            let object_len = object.len();
+            let finished = finish_shared_json(value, &limits, budget, span)?;
+            drop(finished);
+            let keys = top_level_keys_in_order(&source);
+            debug_assert_eq!(keys.len(), object_len);
+            let key_bytes: usize = keys.iter().map(String::len).sum();
+            charge_allocation(
+                budget,
+                crate::text_list_allocation(keys.len(), key_bytes),
+                span,
+            )?;
+            let keys: Vec<Value> = keys
+                .into_iter()
                 .map(|key| Value::Text(key.as_str().into()))
                 .collect();
             stack.push(Value::ResultOk(Box::new(Value::from_list_items(keys))));

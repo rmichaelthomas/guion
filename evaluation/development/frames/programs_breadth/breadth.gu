@@ -1,0 +1,101 @@
+import "pkg:frames/src/lib.gu"
+
+# Times the heavier operations added to `frames` on the 1,000,000-row benchmark CSV. Each lane
+# prints `label median_ms checksum`: the median of seven timed calls after one warm-up call.
+
+fn total(frame: Frame, name: Text) -> Float64:
+    return column_sum(unwrap(frame_column(frame, name)))
+
+fn rows_of(frame: Frame) -> Float64:
+    return int_to_float(frame_rows(frame))
+
+fn lane(index: Int, rows: Frame, lookup: Frame, wide: Frame, upper: Column, stamp_text: Column, stamps: Column) -> Float64:
+    if index == 0:
+        return total(unwrap(frame_group(rows, ["group"], ["x:std"])), "x_std")
+    else if index == 1:
+        return total(unwrap(frame_group(rows, ["group"], ["x:var"])), "x_var")
+    else if index == 2:
+        return total(unwrap(frame_group(rows, ["group"], ["x:median"])), "x_median")
+    else if index == 3:
+        return total(unwrap(frame_group(rows, ["group"], ["x:nunique"])), "x_nunique")
+    else if index == 4:
+        let joined = unwrap(frame_join(rows, lookup, ["group"], "right"))
+        return rows_of(joined) + total(joined, "weight")
+    else if index == 5:
+        let joined = unwrap(frame_join(rows, lookup, ["group"], "outer"))
+        return rows_of(joined) + total(joined, "weight")
+    else if index == 6:
+        return rows_of(unwrap(frame_drop_duplicates(rows, ["group", "flag"])))
+    else if index == 7:
+        return rows_of(unwrap(frame_drop_duplicates(rows, ["x"])))
+    else if index == 8:
+        let pivoted = unwrap(frame_pivot(wide, "r", "c", "x"))
+        return rows_of(pivoted) + total(pivoted, "3")
+    else if index == 9:
+        let melted = unwrap(frame_melt(rows, ["id"], ["x", "y"]))
+        return rows_of(melted) + total(melted, "value")
+    else if index == 10:
+        return column_sum(unwrap(column_cumsum(unwrap(frame_column(rows, "y")))))
+    else if index == 11:
+        return column_sum(unwrap(column_rolling_mean(unwrap(frame_column(rows, "y")), 10)))
+    else if index == 12:
+        let counts = unwrap(column_value_counts(unwrap(frame_column(rows, "group"))))
+        return rows_of(counts) + total(counts, "count")
+    else if index == 13:
+        return total(unwrap(frame_describe(rows)), "x")
+    else if index == 14:
+        return int_to_float(array_count(unwrap(column_contains(upper, "G5"))))
+    else if index == 15:
+        let lowered = unwrap(column_lower(upper))
+        return int_to_float(array_count(unwrap(column_text_equals(lowered, "g007"))))
+    else if index == 16:
+        let parsed = unwrap(column_parse_timestamp(stamp_text, "%Y-%m-%d %H:%M:%S"))
+        return int_to_float(array_sum(array_div_scalar(column_ints(parsed), 1000000)))
+    else if index == 17:
+        return column_sum(unwrap(column_year(stamps)))
+    else if index == 18:
+        return column_sum(unwrap(column_weekday(stamps)))
+    else:
+        return int_to_float(unwrap(frame_write_jsonl(rows, "out_guion.jsonl")))
+
+fn timed(label: Text, index: Int, rows: Frame, lookup: Frame, wide: Frame, upper: Column, stamp_text: Column, stamps: Column) -> Unit:
+    var check = lane(index, rows, lookup, wide, upper, stamp_text, stamps)
+    var samples: List[Float64] = []
+    var reps = 7
+    if index == 16:
+        set reps = 3
+    var round = 0
+    while round < reps:
+        let start = unix_time_ms()
+        set check = lane(index, rows, lookup, wide, upper, stamp_text, stamps)
+        let end = unix_time_ms()
+        set samples = list_push(samples, int_to_float(end - start))
+        set round = round + 1
+    let ordered = sort(samples)
+    print(label + " " + float_to_text(ordered[reps / 2]) + " " + float_to_text(check))
+
+fn main() -> Unit:
+    let rows = unwrap(frame_read_csv("data/rows.csv"))
+    let lookup = unwrap(frame_read_csv("data/lookup.csv"))
+    let ids = column_ints(unwrap(frame_column(rows, "id")))
+    let none = array_bool_zeros([0])
+    let high = array_div_scalar(ids, 10)
+    let low = array_sub(ids, array_mul_scalar(high, 10))
+    let wide = unwrap(frame_new([column_from_i64("r", high, none), column_from_i64("c", low, none), unwrap(frame_column(rows, "x"))]))
+    let upper = unwrap(column_upper(unwrap(frame_column(rows, "group"))))
+    let micros = array_add_scalar(array_mul_scalar(ids, 37000000), 1700000000000000)
+    let stamps = column_from_timestamp("t", micros, none)
+    let stamp_text = unwrap(column_cast(stamps, "text"))
+    let names = ["group_std", "group_var", "group_median", "group_nunique", "join_right", "join_outer", "dedup_group_flag", "dedup_x", "pivot", "melt", "cumsum", "rolling_mean", "value_counts", "describe", "contains", "lower", "parse_timestamp", "year", "weekday", "write_jsonl"]
+    # LANE=name times that one lane; without it every lane runs.
+    var only = ""
+    match env("LANE"):
+        Some(name):
+            set only = name
+        None:
+            set only = ""
+    var index = 0
+    while index < 20:
+        if only == "" or only == names[index]:
+            timed(names[index], index, rows, lookup, wide, upper, stamp_text, stamps)
+        set index = index + 1

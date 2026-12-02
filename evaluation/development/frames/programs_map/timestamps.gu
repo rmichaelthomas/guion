@@ -1,0 +1,47 @@
+import "pkg:frames/src/lib.gu"
+import "std:time"
+
+fn stamps(count: Int) -> Column:
+    let micros = array_add_scalar(array_mul_scalar(array_i64_range(0, count, 1), 86400123457), 1700000000000000)
+    return column_from_timestamp("t", micros, array_bool_zeros([0]))
+
+fn year_sum(column: Column) -> Int:
+    return float_to_int(column_sum(unwrap(column_year(column))))
+
+fn all_parts(column: Column) -> Int:
+    return float_to_int(column_sum(unwrap(column_year(column)))) + float_to_int(column_sum(unwrap(column_month(column)))) + float_to_int(column_sum(unwrap(column_day(column)))) + float_to_int(column_sum(unwrap(column_hour(column))))
+
+fn year_per_element(column: Column) -> Int:
+    let years = array_i64(map_list(array_to_list(column_ints(column)), fn(m: Int) -> Int: utc_datetime(Instant(m)).year))
+    return array_sum(years)
+
+fn main() -> Unit:
+    let column = stamps(1000000)
+    var best = 1.0e18
+    var best_all = 1.0e18
+    var round = 0
+    var total = 0
+    while round < 6:
+        let start = unix_time_ms()
+        set total = year_sum(column)
+        let mid = unix_time_ms()
+        let all = all_parts(column)
+        let end = unix_time_ms()
+        if round > 0 and int_to_float(mid - start) < best:
+            set best = int_to_float(mid - start)
+        if round > 0 and int_to_float(end - mid) < best_all:
+            set best_all = int_to_float(end - mid)
+        set round = round + 1
+    print("column_year " + float_to_text(best) + " " + int_to_text(total))
+    var best_each = 1.0e18
+    var each_total = 0
+    var again = 0
+    while again < 4:
+        let start = unix_time_ms()
+        set each_total = year_per_element(column)
+        let end = unix_time_ms()
+        if again > 0 and int_to_float(end - start) < best_each:
+            set best_each = int_to_float(end - start)
+        set again = again + 1
+    print("year_per_element " + float_to_text(best_each) + " " + int_to_text(each_total))
+    print("four_parts " + float_to_text(best_all))
