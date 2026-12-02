@@ -72,3 +72,14 @@ fn array_filter_take_and_full_raise_the_same_errors() {
     let source = "fn bad(k: Int) -> Int:\n    let xs = array_i64_range(0, 5, 1)\n    return array_size(array_take(xs, array_i64_range(0, k, 1)))\n\nfn main() -> Unit:\n    print(bad(5))\n    print(bad(9))\n";
     let _ = same_tiers("take-index", source, false);
 }
+
+#[test]
+fn a_function_that_joins_a_list_it_pushed_to_and_takes_rows_from_the_interpreter() {
+    let source = "fn lines(keys: List[Text], cells: List[List[Text]], count: Int) -> Text:\n    var lines: List[Text] = []\n    var offset = 0\n    while offset < count:\n        var pieces: List[Text] = []\n        var index = 0\n        while index < len(keys):\n            set pieces = list_push(pieces, keys[index] + cells[index][offset])\n            set index = index + 1\n        set lines = list_push(lines, \"{\" + text_join_native(pieces, \",\") + \"}\")\n        set offset = offset + 1\n    return text_join_native(lines, \"\\n\") + \"\\n\"\n\nfn main() -> Unit:\n    var cells: List[List[Text]] = []\n    var c = 0\n    while c < 3:\n        var column: List[Text] = []\n        var r = 0\n        while r < 40:\n            set column = list_push(column, int_to_text(c * 100 + r))\n            set r = r + 1\n        set cells = list_push(cells, column)\n        set c = c + 1\n    print(lines([\"a:\", \"b:\", \"c:\"], cells, 40))\n    print(lines([\"a:\", \"b:\", \"c:\"], cells, 0))\n    print(lines([\"a:\"], cells, 41))\n";
+    let names = native_names(source);
+    assert!(
+        names.iter().any(|name| name.contains("lines")),
+        "lines did not run as machine code: {names:?}"
+    );
+    let _ = same_tiers("rows-in", source, false);
+}

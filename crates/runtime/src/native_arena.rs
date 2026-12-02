@@ -1076,6 +1076,14 @@ impl NativeListArena {
                 continue;
             }
             match self.materialize_native_value(root[2]) {
+                // A list of rows is stored again as handle lists (`store_native_rows`), which
+                // only text rows have; any other list at a safepoint is not carried over.
+                Some(value)
+                    if root[1] == 4 && matches!(value, Value::List(_)) && !is_text_rows(&value) =>
+                {
+                    self.restore_lists(kept_ints, kept_floats);
+                    return false;
+                }
                 Some(value) => live.push(Some(value)),
                 None => {
                     self.restore_lists(kept_ints, kept_floats);
@@ -1102,6 +1110,8 @@ impl NativeListArena {
                         }),
                     _ => None,
                 }
+            } else if root[1] == 4 && matches!(value, Value::List(_)) {
+                self.store_native_rows(&value)
             } else {
                 self.encode_native_value(value)
             };
@@ -2354,6 +2364,61 @@ impl NativeListArena {
             return None;
         }
         self.values.extend(values);
+        if !inline_storage {
+            self.handle_storage.push(encoded);
+        }
+        self.handle_lists.push(descriptor);
+        let descriptor = self.handle_lists.last_mut()?;
+        i64::try_from((&mut **descriptor as *mut NativeHandleList) as usize).ok()
+    }
+
+    /// Stores a list of lists of text as machine code holds it: each row a handle list, and the
+    /// outer list a handle list of the rows' descriptors, each with the room the value has.
+    pub(crate) fn store_native_rows(&mut self, value: &Value) -> Option<i64> {
+        let Value::List(rows) = value else {
+            return None;
+        };
+        let mut encoded = Vec::new();
+        encoded
+            .try_reserve_exact(rows.capacity().max(rows.len()))
+            .ok()?;
+        for row in rows.iter() {
+            let Value::List(items) = row else {
+                return None;
+            };
+            let texts = items
+                .iter()
+                .map(|item| match item {
+                    Value::Text(text) => Some(SharedText::clone(text)),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            encoded.push(self.store_native_text_list_sized(texts, false, items.capacity())?);
+        }
+        let capacity = rows.capacity().max(rows.len());
+        self.handle_lists.try_reserve(1).ok()?;
+        let inline_storage = rows.len() <= NATIVE_INLINE_LIST_ITEMS && capacity == rows.len();
+        if !inline_storage {
+            self.handle_storage.try_reserve(1).ok()?;
+        }
+        let mut descriptor = Box::new(NativeHandleList {
+            data: std::ptr::null_mut(),
+            len: rows.len(),
+            storage_id: if inline_storage {
+                usize::MAX
+            } else {
+                self.handle_storage.len()
+            },
+            owned: true,
+            inline_storage,
+            inline: [0; NATIVE_INLINE_LIST_ITEMS],
+        });
+        if inline_storage {
+            descriptor.inline[..rows.len()].copy_from_slice(&encoded);
+            descriptor.data = descriptor.inline.as_mut_ptr();
+        } else {
+            descriptor.data = encoded.as_mut_ptr();
+        }
         if !inline_storage {
             self.handle_storage.push(encoded);
         }
@@ -4425,4 +4490,12 @@ impl NativeListArena {
             }
         }
     }
+}
+
+/// Whether `value` is a list of lists of text.
+fn is_text_rows(value: &Value) -> bool {
+    matches!(value, Value::List(rows) if rows.iter().all(|row| matches!(
+        row,
+        Value::List(items) if items.iter().all(|item| matches!(item, Value::Text(_)))
+    )))
 }

@@ -176,6 +176,7 @@ fn the_cell_text_and_json_cell_functions_run_as_machine_code() {
         "column_timestamp_texts",
         "timestamp_style",
         "json_dictionary",
+        "jsonl_lines",
     ] {
         assert!(
             names.iter().any(|name| name.contains(function)),

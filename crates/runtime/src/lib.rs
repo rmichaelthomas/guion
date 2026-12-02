@@ -5572,6 +5572,12 @@ impl Instance {
                             .collect::<Option<Vec<_>>>()?;
                         native_arena.store_native_text_list_charged(texts, false)
                     }
+                    // A list of rows of text enters as the handle lists machine code holds it.
+                    (Value::List(_), Type::List(item))
+                        if matches!(&**item, Type::List(row) if **row == Type::Text) =>
+                    {
+                        native_arena.store_native_rows(value)
+                    }
                     (_, Type::List(_)) => None,
                     _ => native_arena.store_value(value.clone()),
                 })

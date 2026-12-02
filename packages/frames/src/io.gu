@@ -335,18 +335,53 @@ fn json_cells(column: Column, start: Int, stop: Int, rendered: List[Text], stamp
     var cells: List[Text] = []
     let valid = column_valid(column)
     let kind = column_kind(column)
+    # The kind is looked at once, not for every row: 0 timestamp, 1 text, 2 i64, 3 f64, 4 bool.
+    var mode = 4
+    if kind == "timestamp":
+        set mode = 0
+    else if kind == "text":
+        set mode = 1
+    else if kind == "i64":
+        set mode = 2
+    else if kind == "f64":
+        set mode = 3
+    let codes = column.codes
+    let ints = column.ints
+    let floats = column.floats
+    let flags = column.flags
     var row = start
     while row < stop:
         if not array_get(valid, row):
             set cells = list_push(cells, "null")
-        else if kind == "timestamp":
+        else if mode == 2:
+            set cells = list_push(cells, int_to_text(array_get(ints, row)))
+        else if mode == 1:
+            set cells = list_push(cells, rendered[array_get(codes, row)])
+        else if mode == 3:
+            set cells = list_push(cells, float_cell(array_get(floats, row)))
+        else if mode == 0:
             set cells = list_push(cells, json_stringify(json_text(stamps[row])))
-        else if kind == "text":
-            set cells = list_push(cells, rendered[array_get(column_codes(column), row)])
+        else if array_get(flags, row):
+            set cells = list_push(cells, "true")
         else:
-            set cells = list_push(cells, column_cell_text(column, row))
+            set cells = list_push(cells, "false")
         set row = row + 1
     return cells
+
+# The text of `count` rows, one JSON object a line, from the rendered cells of every column (the
+# cells of column `index` for the rows of the chunk are `cells[index]`).
+fn jsonl_lines(keys: List[Text], cells: List[List[Text]], count: Int) -> Text:
+    var lines: List[Text] = []
+    var offset = 0
+    while offset < count:
+        var pieces: List[Text] = []
+        var index = 0
+        while index < len(keys):
+            set pieces = list_push(pieces, keys[index] + cells[index][offset])
+            set index = index + 1
+        set lines = list_push(lines, "{" + text_join_native(pieces, ",") + "}")
+        set offset = offset + 1
+    return text_join_native(lines, "\n") + "\n"
 
 # Writes one JSON object per row, in column order, with no spaces (pandas'
 # `to_json(orient="records", lines=True)`); a missing value is `null`. Returns the number of
@@ -380,17 +415,8 @@ pub fn frame_write_jsonl(frame: Frame, path: Text) -> Result[Int, StdError]:
         while index < len(columns):
             set cells = list_push(cells, json_cells(columns[index], row, stop, dictionaries[index], stamps[index]))
             set index = index + 1
-        var lines: List[Text] = []
-        let first = row
-        while row < stop:
-            var pieces: List[Text] = []
-            set index = 0
-            while index < len(keys):
-                set pieces = list_push(pieces, keys[index] + cells[index][row - first])
-                set index = index + 1
-            set lines = list_push(lines, "{" + text_join_native(pieces, ",") + "}")
-            set row = row + 1
-        let written = fs_write(writer, text_join_native(lines, "\n") + "\n")
+        let written = fs_write(writer, jsonl_lines(keys, cells, stop - row))
+        set row = stop
         if not is_ok(written):
             let _closed = fs_close_writer(writer)
             return Err(file_failure(error(written), path))

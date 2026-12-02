@@ -5371,9 +5371,22 @@ impl NativeBackend {
                         stack.push(tagged_value);
                         builder.seal_block(success);
                     }
+                    Op::Array(guion_model::ArrayFunction::Size, _) => {
+                        // The number of elements is the view's own length.
+                        let array = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let length = builder.ins().load(
+                            types::I64,
+                            MemFlagsData::new(),
+                            array,
+                            std::mem::offset_of!(NativeArrayView, len) as i32,
+                        );
+                        stack.push(length);
+                    }
                     Op::Array(
                         guion_model::ArrayFunction::Get,
-                        guion_model::ElementType::F64 | guion_model::ElementType::I64,
+                        guion_model::ElementType::F64
+                        | guion_model::ElementType::I64
+                        | guion_model::ElementType::Bool,
                     ) => {
                         // One bounds check, then a load from the array's own buffer. An
                         // index outside the array leaves machine code, and the interpreter
@@ -5405,12 +5418,24 @@ impl NativeBackend {
                             array,
                             std::mem::offset_of!(NativeArrayView, data) as i32,
                         );
-                        let byte_offset = builder.ins().ishl_imm_u(index, 3);
-                        let item_address = builder.ins().iadd(data, byte_offset);
-                        let value =
+                        let value = if matches!(
+                            &instruction.op,
+                            Op::Array(_, guion_model::ElementType::Bool)
+                        ) {
+                            // One byte, 0 or 1, for a Bool.
+                            let item_address = builder.ins().iadd(data, index);
+                            let byte =
+                                builder
+                                    .ins()
+                                    .load(types::I8, MemFlagsData::new(), item_address, 0);
+                            builder.ins().uextend(types::I64, byte)
+                        } else {
+                            let byte_offset = builder.ins().ishl_imm_u(index, 3);
+                            let item_address = builder.ins().iadd(data, byte_offset);
                             builder
                                 .ins()
-                                .load(types::I64, MemFlagsData::new(), item_address, 0);
+                                .load(types::I64, MemFlagsData::new(), item_address, 0)
+                        };
                         stack.push(value);
                         builder.seal_block(load_item);
                     }
@@ -6783,7 +6808,10 @@ impl<'a> ListFlow<'a> {
                 continue;
             }
             return match &instruction.op {
-                Op::Length | Op::Index | Op::List(_) | Op::Equal | Op::NotEqual => Ok(()),
+                // `text_join` reads the items and keeps nothing of the list.
+                Op::Length | Op::Index | Op::List(_) | Op::Equal | Op::NotEqual | Op::TextJoin => {
+                    Ok(())
+                }
                 op if native_host_op_code(op).is_some() => Ok(()),
                 Op::Store(_) if aliases.get(at).copied().unwrap_or(false) => Ok(()),
                 Op::Call(target, argc) => {
@@ -8487,12 +8515,18 @@ fn safepoint_type_ok(ty: &Type) -> bool {
         // A record that is not a block of words and an array are held by the arena as values, and
         // are stored again from the interpreter's value.
         Type::Record(_) | Type::Array(_) => true,
-        // A list of rows is a handle list whose items are handle lists in machine code, not the
-        // interpreter's value, and storing it again as a value would hand machine code a value
-        // index where it reads a descriptor address. A loop that keeps one live is not given
-        // safepoints (so an Option or Result around one is not either).
-        Type::Option(inner) => safepoint_type_ok(inner),
-        Type::Result(ok, error) => safepoint_type_ok(ok) && safepoint_type_ok(error),
+        // A list of rows of text is a handle list of handle lists in machine code; a safepoint
+        // stores it again as such (`store_native_rows`). Other lists of rows, and a list inside
+        // an Option or Result, are not carried over, so a loop that keeps one live has no
+        // safepoint.
+        Type::List(item) => matches!(&**item, Type::List(row) if **row == Type::Text),
+        Type::Option(inner) => safepoint_type_ok(inner) && !matches!(**inner, Type::List(_)),
+        Type::Result(ok, error) => {
+            safepoint_type_ok(ok)
+                && safepoint_type_ok(error)
+                && !matches!(**ok, Type::List(_))
+                && !matches!(**error, Type::List(_))
+        }
         _ => false,
     }
 }
