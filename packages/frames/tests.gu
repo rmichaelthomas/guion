@@ -302,3 +302,109 @@ fn test_missing_between_and_isin_masks() -> Unit:
     assert(array_to_list(unwrap(column_isin_text(col("t"), ["nope"]))) == [false, false, false, false, false, false, false])
     assert(mask_error(column_isin_i64(col("t"), [1])) == "E_FRAME_KIND")
     assert(mask_error(column_isin_text(col("a"), ["x"])) == "E_FRAME_KIND")
+
+fn near_cells(column: Column, expected: List[Float64]) -> Bool:
+    var row = 0
+    while row < len(expected):
+        if not near(column_get_f64(column, row), expected[row]):
+            return false
+        set row = row + 1
+    return column_len(column) == len(expected)
+
+fn quantile_near(column: Column, q: Float64, expected: Float64) -> Bool:
+    return near(unwrap(column_quantile(column, q)), expected)
+
+fn test_min_max_std_var_median() -> Unit:
+    assert(column_min(col("a")) == sf(-2.0))
+    assert(column_max(col("a")) == sf(8.0))
+    assert(column_min_i64(col("a")) == si(-2))
+    assert(column_max_i64(col("c")) == si(5))
+    assert(column_min(col("b")) == sf(-0.5))
+    assert(column_max(col("b")) == sf(4.0))
+    assert(column_min_i64(col("b")) == no_int())
+    assert(column_min(col("t")) == nf())
+    assert(near(column_std(col("a")), 3.7013511046643495))
+    assert(near(column_var(col("a")), 13.7))
+    assert(near(column_std(col("b")), 1.604680653588121))
+    assert(near(column_var(col("b")), 2.5749999999999997))
+    assert(near(column_std(col("c")), 2.63673679998231))
+    assert(near(column_var(col("c")), 6.9523809523809526))
+    assert(column_median(col("a")) == sf(5.0))
+    assert(column_median(col("b")) == sf(2.0))
+    assert(column_median(col("c")) == sf(2.0))
+    assert(column_median(column_f64("even", [1.0, 4.0])) == sf(2.5))
+
+fn test_summaries_of_few_values() -> Unit:
+    let none = column_f64_opt("none", [nf(), nf()])
+    assert(column_min(none) == nf())
+    assert(column_max(none) == nf())
+    assert(column_median(none) == nf())
+    assert(column_std(none) == nf())
+    assert(column_min_i64(column_i64("empty", [])) == no_int())
+    let one = column_f64("one", [4.0])
+    assert(column_var(one) == nf())
+    assert(column_std(one) == nf())
+    assert(column_median(one) == sf(4.0))
+    assert(column_min(one) == sf(4.0))
+
+fn test_quantile_interpolates_linearly() -> Unit:
+    let a = col("a")
+    assert(quantile_near(a, 0.0, -2.0))
+    assert(quantile_near(a, 0.1, 0.0))
+    assert(quantile_near(a, 0.25, 3.0))
+    assert(quantile_near(a, 0.5, 5.0))
+    assert(quantile_near(a, 0.9, 6.800000000000001))
+    assert(quantile_near(a, 1.0, 8.0))
+    let b = col("b")
+    assert(quantile_near(b, 0.1, 0.30000000000000004))
+    assert(quantile_near(b, 0.25, 1.5))
+    assert(quantile_near(b, 0.9, 3.2))
+    assert(quantile_near(b, 1.0, 4.0))
+    let c = col("c")
+    assert(quantile_near(c, 0.1, -1.1999999999999997))
+    assert(quantile_near(c, 0.25, 0.5))
+    assert(quantile_near(c, 0.9, 4.4))
+    assert(unwrap(column_quantile(column_f64_opt("none", [nf()]), 0.5)) == nf())
+    match column_quantile(a, 1.5):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_VALUE")
+    match column_quantile(col("t"), 0.5):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_KIND")
+
+fn test_unique_keeps_first_appearance_order() -> Unit:
+    assert(cells(column_unique(col("a"))) == ["3", "NA", "5", "-2", "8"])
+    assert(cells(column_unique(col("t"))) == ["x", "y", "NA", "z"])
+    assert(cells(column_unique(col("g"))) == ["u", "v", "w", "z"])
+    assert(cells(column_unique(col("p"))) == ["true", "false", "NA"])
+    assert(column_len(column_unique(column_i64("empty", []))) == 0)
+    assert(column_name(column_unique(col("a"))) == "a")
+
+fn test_value_counts_sort_by_count_then_first_appearance() -> Unit:
+    let by_text = unwrap(column_value_counts(col("t")))
+    assert(frame_names(by_text) == ["value", "count"])
+    assert(cells(unwrap(frame_column(by_text, "value"))) == ["x", "y", "z"])
+    assert(cells(unwrap(frame_column(by_text, "count"))) == ["2", "2", "1"])
+    let by_int = unwrap(column_value_counts(col("a")))
+    assert(cells(unwrap(frame_column(by_int, "value"))) == ["5", "3", "-2", "8"])
+    assert(cells(unwrap(frame_column(by_int, "count"))) == ["2", "1", "1", "1"])
+    let by_group = unwrap(column_value_counts(col("g")))
+    assert(cells(unwrap(frame_column(by_group, "value"))) == ["u", "v", "w", "z"])
+    assert(cells(unwrap(frame_column(by_group, "count"))) == ["3", "2", "1", "1"])
+    assert(frame_rows(unwrap(column_value_counts(column_f64_opt("none", [nf()])))) == 0)
+
+fn test_describe_matches_pandas() -> Unit:
+    let numeric = unwrap(frame_select(breadth(), ["a", "b", "c", "t"]))
+    let described = unwrap(frame_describe(numeric))
+    assert(frame_names(described) == ["statistic", "a", "b", "c"])
+    assert(cells(unwrap(frame_column(described, "statistic"))) == ["count", "mean", "std", "min", "25%", "50%", "75%", "max"])
+    assert(near_cells(unwrap(frame_column(described, "a")), [5.0, 3.8, 3.7013511046643495, -2.0, 3.0, 5.0, 5.0, 8.0]))
+    assert(near_cells(unwrap(frame_column(described, "b")), [5.0, 1.8, 1.604680653588121, -0.5, 1.5, 2.0, 2.0, 4.0]))
+    assert(near_cells(unwrap(frame_column(described, "c")), [7.0, 1.5714285714285714, 2.63673679998231, -3.0, 0.5, 2.0, 3.0, 5.0]))
+    let lone = unwrap(frame_describe(unwrap(frame_new([column_f64("x", [4.0])]))))
+    assert(column_get_f64(unwrap(frame_column(lone, "x")), 2) == nf())
+    assert(error_code(frame_describe(unwrap(frame_select(breadth(), ["t", "g"])))) == "E_FRAME_KIND")

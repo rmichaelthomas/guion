@@ -65,7 +65,7 @@ pub fn frame_sort(frame: Frame, keys: List[Text], ascending: List[Bool]) -> Resu
     return Ok(frame_take(frame, order))
 
 # Dense group codes for one column, in first-seen order; missing values form one group.
-fn column_group_codes(column: Column) -> Array[i64]:
+pub fn column_group_codes(column: Column) -> Array[i64]:
     var codes = column_codes(column)
     if column_kind(column) == "i64":
         set codes = array_factorize(column_ints(column))
