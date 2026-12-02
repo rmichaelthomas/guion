@@ -1490,15 +1490,14 @@ impl NativeBackend {
             }
         }
         // A function value enters a function through a table lookup, which cannot see whether the
-        // function updates a list in place; direct calls to such functions stay in the VM, and so
-        // do these.
+        // function updates a list in place; direct calls to functions that set an item in place
+        // stay in the VM, and so do these. A function that appends to a list local of its own has
+        // machine code only when it is proven to own that list (see `list_local_is_exclusive`),
+        // and that proof does not depend on who calls it, so it is entered the same way.
         for (index, function) in artifact.functions.iter().enumerate() {
             backend.indirect_callable[index] = backend.functions[index].is_some()
                 && !function.code.iter().any(|instruction| {
-                    matches!(
-                        instruction.op,
-                        Op::ListSetLocal(_) | Op::ListPushLocal(_) | Op::JsonPushLocal(_)
-                    )
+                    matches!(instruction.op, Op::ListSetLocal(_) | Op::JsonPushLocal(_))
                 });
         }
         if backend.functions.iter().any(Option::is_some) {
