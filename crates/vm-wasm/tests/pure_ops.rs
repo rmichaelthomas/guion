@@ -653,3 +653,52 @@ fn browser_list_toolkit_errors_match_native() {
         );
     }
 }
+
+// The expected microseconds are pandas 3.1.1 `to_datetime(format=...)` values, printed by
+// evaluation/development/frames/expected_dates.py; the errors are the codes parse_timestamp_with
+// gives where pandas raises. 2023-366 is the one case pandas accepts (as 2024-01-01) and this rejects.
+#[test]
+fn browser_parse_timestamp_with_matches_native_and_pandas() {
+    agree(
+        "parse-timestamp-with",
+        r#"import "std:text"
+import "std:time"
+
+fn show(value: Text, format: Text) -> Text:
+    match parse_timestamp_with(value, format):
+        Ok(instant):
+            return int_to_text(instant.unix_microseconds)
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    var out: List[Text] = []
+    set out = list_push(out, show("03/01/2024 10:20", "%m/%d/%Y %H:%M"))
+    set out = list_push(out, show("3/5/2024 7:08", "%m/%d/%Y %H:%M"))
+    set out = list_push(out, show("2024-03-01T10:20:30.5+02:00", "%Y-%m-%dT%H:%M:%S.%f%z"))
+    set out = list_push(out, show("2024-03-01T10:20:30.123456Z", "%Y-%m-%dT%H:%M:%S.%f%z"))
+    set out = list_push(out, show("1 mar 2024", "%d %b %Y"))
+    set out = list_push(out, show("2024-366", "%Y-%j"))
+    set out = list_push(out, show("2024-03", "%Y-%m"))
+    set out = list_push(out, show("3/5/1969 23:59:59 -0530", "%m/%d/%Y %H:%M:%S %z"))
+    set out = list_push(out, show("2024-03-01 -05:30", "%Y-%m-%d %z"))
+    set out = list_push(out, show("2000-02-29", "%Y-%m-%d"))
+    set out = list_push(out, show("1900-02-29", "%Y-%m-%d"))
+    set out = list_push(out, show("2024-13-01", "%Y-%m-%d"))
+    set out = list_push(out, show("2024-03-01 24:00", "%Y-%m-%d %H:%M"))
+    set out = list_push(out, show("2024-03-01x", "%Y-%m-%d"))
+    set out = list_push(out, show("2024/03/01", "%Y-%m-%d"))
+    set out = list_push(out, show("0001-01-01", "%Y-%m-%d"))
+    set out = list_push(out, show("9999-12-31 23:59:59", "%Y-%m-%d %H:%M:%S"))
+    set out = list_push(out, show("2023-366", "%Y-%j"))
+    set out = list_push(out, show("2024-03-01", "%m-%d"))
+    set out = list_push(out, show("2024-03-01", "%Y-%q"))
+    return text_join(out, ",")
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["1709288400000000,1709622480000000,1709281230500000,1709288430123456,1709251200000000,1735603200000000,1709251200000000,-25986601000000,1709271000000000,951782400000000,E_DATE,E_DATE,E_TIME,E_TIME_PARSE,E_TIME_PARSE,-62135596800000000,253402300799000000,E_DATE,E_TIME_FORMAT,E_TIME_FORMAT"],
+    );
+}

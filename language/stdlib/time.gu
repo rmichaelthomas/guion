@@ -53,3 +53,212 @@ pub fn resolve_local(local: LocalDateTime, timezone: Text) -> Result[TemporalRes
 # Version of the timezone rules bundled with this Guion runtime.
 pub fn time_zone_data_version() -> Text:
     return time_zone_data_version_native()
+
+# parse_timestamp_with reads a date and time laid out by a format, as Python's strptime and
+# pandas' to_datetime(format=...) do, for a documented subset of the strftime directives:
+#   %Y  four-digit year (0001 to 9999)     %m  month, 1 or 2 digits       %d  day, 1 or 2 digits
+#   %b  month name, three letters, any case (Jan to Dec)                  %j  day of the year, 1 to 3 digits
+#   %H  hour 0 to 23, 1 or 2 digits        %M  minute, 1 or 2 digits      %S  second 0 to 59, 1 or 2 digits
+#   %f  fraction of a second, 1 to 6 digits (read as the digits after a point: "5" is 500000 microseconds)
+#   %z  UTC offset: Z, +HHMM or +HH:MM    %%  a percent sign
+# A space in the format matches one or more whitespace characters; any other character must match
+# exactly. The whole value must be used. The format needs %Y; a missing month or day is 1, a missing
+# time is midnight, and a value with no %z is taken as UTC (as pandas takes a naive time). Use %j
+# for a day of the year, with %Y and no %m or %d. Errors are TimeError values: E_TIME_FORMAT for a
+# format with an unsupported directive or no %Y, E_TIME_PARSE for text that does not match (the
+# message names the 0-based position in the value), E_DATE and E_TIME for a field out of range or a
+# day the month does not have. The function is pure and works the same in the browser VM.
+pub fn parse_timestamp_with(value: Text, format: Text) -> Result[Instant, TimeError]:
+    let f = text_chars(format)
+    var has_year = false
+    var scan = 0
+    while scan < len(f):
+        if f[scan] == "%":
+            if scan + 1 >= len(f):
+                return Err(TimeError("E_TIME_FORMAT", "the format ends with a lone `%`"))
+            let directive = f[scan + 1]
+            if text_find("YmdbjHMSfz%", directive, 0) < 0:
+                return Err(TimeError("E_TIME_FORMAT", "the format directive `%" + directive + "` at format position " + int_to_text(scan) + " is not supported (supported: %Y %m %d %b %j %H %M %S %f %z %%)"))
+            if directive == "Y":
+                set has_year = true
+            set scan = scan + 2
+        else:
+            set scan = scan + 1
+    if not has_year:
+        return Err(TimeError("E_TIME_FORMAT", "the format has no %Y"))
+    let v = text_chars(value)
+    var i = 0
+    var k = 0
+    var year = 0
+    var month = 1
+    var day = 1
+    var day_at = 0
+    var yday = -1
+    var hour = 0
+    var minute = 0
+    var second = 0
+    var micro = 0
+    var offset = 0
+    while k < len(f):
+        let c = f[k]
+        if c == " ":
+            var spaces = 0
+            while i + spaces < len(v) and text_trim_native(v[i + spaces]) == "":
+                set spaces = spaces + 1
+            if spaces == 0:
+                return Err(TimeError("E_TIME_PARSE", "expected whitespace at position " + int_to_text(i)))
+            set i = i + spaces
+            set k = k + 1
+        else if c != "%":
+            if i >= len(v) or v[i] != c:
+                return Err(TimeError("E_TIME_PARSE", "expected `" + c + "` at position " + int_to_text(i)))
+            set i = i + 1
+            set k = k + 1
+        else:
+            let d = f[k + 1]
+            set k = k + 2
+            if d == "%":
+                if i >= len(v) or v[i] != "%":
+                    return Err(TimeError("E_TIME_PARSE", "expected `%` at position " + int_to_text(i)))
+                set i = i + 1
+            else if d == "b":
+                let name = text_lower_native(text_slice(value, i, i + 3))
+                let at = text_find("janfebmaraprmayjunjulaugsepoctnovdec", name, 0)
+                if len(name) != 3 or at < 0 or at % 3 != 0:
+                    return Err(TimeError("E_TIME_PARSE", "expected a month name such as Jan at position " + int_to_text(i)))
+                set month = at // 3 + 1
+                set i = i + 3
+            else if d == "z":
+                if i < len(v) and (v[i] == "Z" or v[i] == "z"):
+                    set offset = 0
+                    set i = i + 1
+                else:
+                    if i >= len(v) or (v[i] != "+" and v[i] != "-"):
+                        return Err(TimeError("E_TIME_PARSE", "expected a UTC offset such as +0200, +02:00 or Z at position " + int_to_text(i)))
+                    let sign = v[i]
+                    var p = i + 1
+                    if tf_digits(v, p, 2) != 2:
+                        return Err(TimeError("E_TIME_PARSE", "expected two offset hour digits at position " + int_to_text(p)))
+                    let off_hours = tf_number(v, p, 2)
+                    set p = p + 2
+                    if p < len(v) and v[p] == ":":
+                        set p = p + 1
+                    if tf_digits(v, p, 2) != 2:
+                        return Err(TimeError("E_TIME_PARSE", "expected two offset minute digits at position " + int_to_text(p)))
+                    let off_minutes = tf_number(v, p, 2)
+                    if off_hours > 23 or off_minutes > 59:
+                        return Err(TimeError("E_TIME", "the UTC offset at position " + int_to_text(i) + " is out of range"))
+                    set offset = off_hours * 3600 + off_minutes * 60
+                    if sign == "-":
+                        set offset = -offset
+                    set i = p + 2
+            else if d == "Y":
+                if tf_digits(v, i, 4) != 4:
+                    return Err(TimeError("E_TIME_PARSE", "expected a four-digit year at position " + int_to_text(i)))
+                set year = tf_number(v, i, 4)
+                if year < 1:
+                    return Err(TimeError("E_DATE", "the year at position " + int_to_text(i) + " must be 0001 or later"))
+                set i = i + 4
+            else if d == "f":
+                let count = tf_digits(v, i, 6)
+                if count == 0:
+                    return Err(TimeError("E_TIME_PARSE", "expected fraction digits at position " + int_to_text(i)))
+                var scaled = tf_number(v, i, count)
+                var pad = count
+                while pad < 6:
+                    set scaled = scaled * 10
+                    set pad = pad + 1
+                set micro = scaled
+                set i = i + count
+            else if d == "j":
+                let count = tf_digits(v, i, 3)
+                if count == 0:
+                    return Err(TimeError("E_TIME_PARSE", "expected a day of the year at position " + int_to_text(i)))
+                set yday = tf_number(v, i, count)
+                if yday < 1 or yday > 366:
+                    return Err(TimeError("E_DATE", "the day of the year at position " + int_to_text(i) + " must be 1 to 366"))
+                set i = i + count
+            else:
+                let count = tf_digits(v, i, 2)
+                if count == 0:
+                    return Err(TimeError("E_TIME_PARSE", "expected a number for `%" + d + "` at position " + int_to_text(i)))
+                let number = tf_number(v, i, count)
+                if d == "m":
+                    if number < 1 or number > 12:
+                        return Err(TimeError("E_DATE", "the month at position " + int_to_text(i) + " must be 1 to 12"))
+                    set month = number
+                else if d == "d":
+                    if number < 1 or number > 31:
+                        return Err(TimeError("E_DATE", "the day at position " + int_to_text(i) + " must be 1 to 31"))
+                    set day = number
+                    set day_at = i
+                else if d == "H":
+                    if number > 23:
+                        return Err(TimeError("E_TIME", "the hour at position " + int_to_text(i) + " must be 0 to 23"))
+                    set hour = number
+                else if d == "M":
+                    if number > 59:
+                        return Err(TimeError("E_TIME", "the minute at position " + int_to_text(i) + " must be 0 to 59"))
+                    set minute = number
+                else:
+                    if number > 59:
+                        return Err(TimeError("E_TIME", "the second at position " + int_to_text(i) + " must be 0 to 59"))
+                    set second = number
+                set i = i + count
+    if i != len(v):
+        return Err(TimeError("E_TIME_PARSE", "unexpected text at position " + int_to_text(i)))
+    var days = 0
+    if yday >= 0:
+        var length = 365
+        if tf_leap(year):
+            set length = 366
+        if yday > length:
+            return Err(TimeError("E_DATE", "the year " + int_to_text(year) + " has no day " + int_to_text(yday)))
+        set days = tf_days_from_civil(year, 1, 1) + yday - 1
+    else:
+        if day > tf_month_days(year, month):
+            return Err(TimeError("E_DATE", "the day at position " + int_to_text(day_at) + " is not in that month"))
+        set days = tf_days_from_civil(year, month, day)
+    let seconds = days * 86400 + hour * 3600 + minute * 60 + second - offset
+    return Ok(Instant(seconds * 1000000 + micro))
+
+# Helpers of parse_timestamp_with. The names are private to this module.
+fn tf_digits(chars: List[Text], at: Int, most: Int) -> Int:
+    var count = 0
+    while count < most and at + count < len(chars) and text_find("0123456789", chars[at + count], 0) >= 0:
+        set count = count + 1
+    return count
+
+fn tf_number(chars: List[Text], at: Int, count: Int) -> Int:
+    var number = 0
+    var index = 0
+    while index < count:
+        set number = number * 10 + text_find("0123456789", chars[at + index], 0)
+        set index = index + 1
+    return number
+
+fn tf_leap(year: Int) -> Bool:
+    return (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+
+fn tf_month_days(year: Int, month: Int) -> Int:
+    if month == 2:
+        if tf_leap(year):
+            return 29
+        return 28
+    if month == 4 or month == 6 or month == 9 or month == 11:
+        return 30
+    return 31
+
+# Days since 1970-01-01 of a proleptic Gregorian date.
+fn tf_days_from_civil(year: Int, month: Int, day: Int) -> Int:
+    var y = year
+    if month <= 2:
+        set y = y - 1
+    let era = y // 400
+    let year_of_era = y - era * 400
+    var shifted = month - 3
+    if month <= 2:
+        set shifted = month + 9
+    let day_of_year = (153 * shifted + 2) // 5 + day - 1
+    let day_of_era = year_of_era * 365 + year_of_era // 4 - year_of_era // 100 + day_of_year
+    return era * 146097 + day_of_era - 719468

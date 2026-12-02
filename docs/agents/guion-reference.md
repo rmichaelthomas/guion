@@ -823,6 +823,7 @@ std:time — pub fn format_utc(value: Instant) -> Text
 std:time — pub fn format_utc_date(value: Instant) -> Text
 std:time — pub fn resolve_local(local: LocalDateTime, timezone: Text) -> Result[TemporalResolution, TimeError]
 std:time — pub fn time_zone_data_version() -> Text
+std:time — pub fn parse_timestamp_with(value: Text, format: Text) -> Result[Instant, TimeError]
 std:toml — pub fn toml_parse(source: Text) -> Result[TomlDocument, StdError]
 std:toml — pub fn toml_has(document: TomlDocument, path: List[Text]) -> Bool
 std:toml — pub fn toml_get_text(document: TomlDocument, path: List[Text]) -> Result[Text, StdError]
@@ -1284,7 +1285,9 @@ E_TIMESTAMP_RANGE
 E_TIMEZONE_COMPLEX
 E_TIMEZONE_DATA
 E_TIMEZONE_UNKNOWN
+E_TIME_FORMAT
 E_TIME_INPUT
+E_TIME_PARSE
 E_TIME_RANGE
 E_TLOCK_DECRYPT
 E_TLOCK_FORMAT
@@ -1695,4 +1698,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:b16a0cefae3f689f31afbc32d94f2d328b526ba8cd034ee4cfeb1cede75d6023. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:73fa784d5dc5af5b5a0a32b6d918547c424b0ef80295ee86b1ce14c8571c686a. Validated by `cargo xtask agent-reference --check`. -->
