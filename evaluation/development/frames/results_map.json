@@ -2,23 +2,23 @@
   "rows": 1000000,
   "unit": "milliseconds per call, best of five samples, best of three runs",
   "guion_ms": {
-    "closure": 33.0,
-    "named": 30.0,
-    "vector": 0.3,
-    "apply": 301.0
+    "closure": 34.0,
+    "named": 32.0,
+    "vector": 0.32,
+    "apply": 188.0
   },
   "pandas_ms": {
-    "closure": 99.80058298970107,
-    "vector": 0.5244683200726286,
-    "apply": 2882.5340829935158
+    "closure": 98.91983299166895,
+    "vector": 0.5252016600570641,
+    "apply": 2934.309625008609
   },
-  "closure_vs_pandas_map": 3.0242600905970023,
-  "apply_vs_pandas_apply": 9.576525192669488,
+  "closure_vs_pandas_map": 2.909406852696146,
+  "apply_vs_pandas_apply": 15.60802992025856,
   "machine_code": [
     "closure_lane: interpreter, callee_requires_vm (blocked near line 11)",
     "  function calls a callee that is not available in the native subset. A function is only compiled when everything it calls is.",
-    "apply_lane: interpreter, unsupported_types_or_control_flow (blocked near line 20)",
-    "  the machine-code path cannot prove this function's types, or it passes a list, map or text on to be updated in place, which the interpreter does faster. The program still runs; it just has no machine code here.",
+    "apply_lane: interpreter, callee_requires_vm (blocked near line 20)",
+    "  function calls a callee that is not available in the native subset. A function is only compiled when everything it calls is.",
     "map_f64s: interpreter, unsupported_types_or_control_flow (blocked near line 84)",
     "  the machine-code path cannot prove this function's types, or it passes a list, map or text on to be updated in place, which the interpreter does faster. The program still runs; it just has no machine code here.",
     "column_map_f64: interpreter, unsupported_types_or_control_flow (blocked near line 132)",
@@ -27,7 +27,7 @@
     "  the machine-code path cannot prove this function's types, or it passes a list, map or text on to be updated in place, which the interpreter does faster. The program still runs; it just has no machine code here.",
     "apply_f64s: interpreter, unsupported_types_or_control_flow (blocked near line 250)",
     "  the machine-code path cannot prove this function's types, or it passes a list, map or text on to be updated in place, which the interpreter does faster. The program still runs; it just has no machine code here.",
-    "frame_apply_f64: interpreter, unsupported_types_or_control_flow",
+    "frame_apply_f64: interpreter, unsupported_types_or_control_flow (blocked near line 291)",
     "  the machine-code path cannot prove this function's types, or it passes a list, map or text on to be updated in place, which the interpreter does faster. The program still runs; it just has no machine code here.",
     "lambda@11:42#0: machine code",
     "lambda@20:54#1: machine code",
