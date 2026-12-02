@@ -8821,17 +8821,18 @@ fn native_higher_order_run(
     ) else {
         return DECLINED;
     };
-    let scalar_type = |tag: i64| match tag {
-        native_backend::NATIVE_BRIDGE_TAG_INT => Some(Type::Int),
-        native_backend::NATIVE_BRIDGE_TAG_FLOAT => Some(Type::Float64),
-        native_backend::NATIVE_BRIDGE_TAG_BOOL => Some(Type::Bool),
-        _ => None,
-    };
-    let (Some(item_type), Some(carried_type)) =
-        (scalar_type(types & 0xFF), scalar_type((types >> 8) & 0xFF))
-    else {
+    // The item is a scalar or a row (a list of Int, Float64, Bool or Text); what a fold carries
+    // and a map produces is a scalar, and what a filter keeps is the item.
+    let (Some(item_type), Some(carried_type)) = (
+        native_backend::native_higher_order_tag_type(types & 0xFF),
+        native_backend::native_higher_order_tag_type((types >> 8) & 0xFF),
+    ) else {
         return DECLINED;
     };
+    let rows = matches!(item_type, Type::List(_));
+    if !rows && !is_scalar_type(&carried_type) {
+        return DECLINED;
+    }
     let Some(context) = arena.runtime_context.as_ref() else {
         return DECLINED;
     };
@@ -8904,9 +8905,24 @@ fn native_higher_order_run(
         arena.decline_persists = true;
         return DECLINED;
     }
+    // A list of rows is the interpreter's own value in the arena, and its rows are handed to the
+    // function one at a time (see `HigherOrderList`); a list held any other way arrives the same
+    // way on every call.
+    let row_values: Option<Shared<Vec<Value>>> = if rows {
+        match arena.value(list) {
+            Some(Value::List(items)) => Some(items.clone()),
+            _ => {
+                arena.decline_persists = true;
+                return DECLINED;
+            }
+        }
+    } else {
+        None
+    };
     // The list as the words machine code holds it. A descriptor that is not the expected kind
     // arrives the same way on every call.
     let words: &[i64] = match item_type {
+        Type::List(_) => &[],
         Type::Float64 => {
             let Some(descriptor) = arena.float_list(list) else {
                 arena.decline_persists = true;
@@ -8944,12 +8960,19 @@ fn native_higher_order_run(
         depth,
         span,
     };
-    let raw_batch = instance.open_raw_batch(&raw_run, &budget);
+    let raw_batch = if rows {
+        None
+    } else {
+        instance.open_raw_batch(&raw_run, &budget)
+    };
     let items = if raw_batch.is_some() {
         None
     } else {
-        // The long way, through a value for every element.
+        // The long way, through a value for every element (a row's own batch stages it).
         Some(match item_type {
+            Type::List(_) => HigherOrderList::Values(
+                row_values.clone().expect("a list of rows holds its values"),
+            ),
             Type::Float64 => {
                 let Some(values) = words
                     .iter()
@@ -9047,6 +9070,7 @@ fn native_higher_order_run(
                     Some(i64::from(*flag))
                 }
                 (_, HigherOrderKind::FoldList) => scalar_word(&result, &carried_type),
+                (_, HigherOrderKind::FilterList) if rows => arena.store_value(result.clone()),
                 (_, HigherOrderKind::FilterList) => {
                     arena.store_native_list_owned(&result, &item_type)
                 }

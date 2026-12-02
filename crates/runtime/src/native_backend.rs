@@ -417,6 +417,48 @@ fn native_direct_argument_count(op: &Op) -> Option<usize> {
     }
 }
 
+/// The tag of a row item (a list of Int, Float64, Bool or Text) in the type word of a
+/// higher-order operation: `NATIVE_ROW_TAG_BASE` plus the tag of the row's items, and 4 for text.
+const NATIVE_ROW_TAG_BASE: i64 = 0x10;
+
+fn native_higher_order_row_tag(ty: &Type) -> Option<i64> {
+    let Type::List(item) = ty else {
+        return None;
+    };
+    Some(
+        NATIVE_ROW_TAG_BASE
+            + match **item {
+                Type::Int => NATIVE_BRIDGE_TAG_INT,
+                Type::Float64 => NATIVE_BRIDGE_TAG_FLOAT,
+                Type::Bool => NATIVE_BRIDGE_TAG_BOOL,
+                Type::Text => NATIVE_BRIDGE_TAG_HANDLE,
+                _ => return None,
+            },
+    )
+}
+
+/// The tag of an item or a carried value in the type word of a higher-order operation.
+fn native_higher_order_tag(ty: &Type) -> i64 {
+    native_higher_order_row_tag(ty).unwrap_or_else(|| native_bridge_tag(ty))
+}
+
+/// The type a tag from `native_higher_order_tag` stands for (a scalar, or a row), if it is one.
+pub(crate) fn native_higher_order_tag_type(tag: i64) -> Option<Type> {
+    let scalar = |tag: i64| match tag {
+        NATIVE_BRIDGE_TAG_INT => Some(Type::Int),
+        NATIVE_BRIDGE_TAG_FLOAT => Some(Type::Float64),
+        NATIVE_BRIDGE_TAG_BOOL => Some(Type::Bool),
+        _ => None,
+    };
+    match tag.checked_sub(NATIVE_ROW_TAG_BASE) {
+        Some(inner) if inner > 0 => match inner {
+            NATIVE_BRIDGE_TAG_HANDLE => Some(Type::List(Box::new(Type::Text))),
+            other => scalar(other).map(|item| Type::List(Box::new(item))),
+        },
+        _ => scalar(tag),
+    }
+}
+
 fn native_bridge_tag(ty: &Type) -> i64 {
     match ty {
         Type::Int => NATIVE_BRIDGE_TAG_INT,
@@ -3578,8 +3620,12 @@ impl NativeBackend {
                                 (_, other) => other.clone(),
                             }
                         };
-                        let types_word =
-                            native_bridge_tag(item_type) | (native_bridge_tag(&carried) << 8);
+                        let types_word = if code >= NATIVE_LIST_OP_SORT_BY {
+                            native_bridge_tag(item_type) | (native_bridge_tag(&carried) << 8)
+                        } else {
+                            native_higher_order_tag(item_type)
+                                | (native_higher_order_tag(&carried) << 8)
+                        };
                         let out_slot = builder.create_sized_stack_slot(StackSlotData::new(
                             StackSlotKind::ExplicitSlot,
                             16,
@@ -7741,7 +7787,13 @@ fn infer_native_types(
                     return None;
                 };
                 let item = *item;
-                if !is_native_item(&item) {
+                // A list of rows (lists of Int, Float64, Bool or Text) is walked by the host,
+                // which hands each row to the function as a list argument; the sorts and
+                // `try_map_list` stay with lists of words.
+                let rows = native_higher_order_row_tag(&item).is_some()
+                    && code < NATIVE_LIST_OP_SORT_BY
+                    && !matches!(op, Op::HigherOrder(HigherOrderKind::TryMapList));
+                if !is_native_item(&item) && !rows {
                     return None;
                 }
                 let produced = if code >= NATIVE_LIST_OP_SORT_BY {
