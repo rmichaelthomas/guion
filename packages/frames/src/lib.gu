@@ -15,4 +15,4 @@ pub import "timestamp.gu"
 pub import "apply.gu"
 
 pub fn frames_version() -> Text:
-    return "0.1.0"
+    return "0.2.0"
