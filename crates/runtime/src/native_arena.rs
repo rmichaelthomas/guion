@@ -2934,10 +2934,17 @@ impl NativeListArena {
                     &mut charge,
                     &mut release,
                 );
-                self.charged_bytes = self.charged_bytes.saturating_add(tally.charged());
+                let charged = tally.charged();
                 drop(tally);
                 // Any error (an index outside the array, the limit) leaves machine code, and
-                // the interpreter runs the same instruction and raises it.
+                // the interpreter runs the same instruction and raises it. What the kernel
+                // charged before it failed goes back first, since the interpreter charges it
+                // again.
+                if outcome.is_err() {
+                    budget.refund_allocation(charged);
+                    return None;
+                }
+                self.charged_bytes = self.charged_bytes.saturating_add(charged);
                 let value = outcome.ok()?;
                 return self.encode_bridge_value(value, result_tag);
             }
@@ -2980,10 +2987,16 @@ impl NativeListArena {
                     runtime.budget.as_ref(),
                     guion_model::Span::default(),
                 );
-                self.charged_bytes = self.charged_bytes.saturating_add(tally.charged());
+                let charged = tally.charged();
                 drop(tally);
                 // Any error (an index outside the list, a limit) leaves machine code, and the
-                // interpreter runs the same instruction and raises it.
+                // interpreter runs the same instruction and raises it; what the function charged
+                // before it failed goes back first, since the interpreter charges it again.
+                if outcome.is_err() {
+                    runtime.budget.refund_allocation(charged);
+                    return None;
+                }
+                self.charged_bytes = self.charged_bytes.saturating_add(charged);
                 let value = outcome.ok()?;
                 return match value {
                     Value::List(_) | Value::Float64List(_) => {
