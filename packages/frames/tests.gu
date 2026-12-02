@@ -770,6 +770,16 @@ fn test_write_jsonl_escapes_text_and_handles_empty_frames() -> Unit:
     assert(unwrap(read_text("fixtures/none.jsonl")) == "")
     assert(error_code_of(frame_write_jsonl(odd, "fixtures/missing-dir/out.jsonl")) != "ok")
 
+fn test_write_jsonl_streams_more_rows_than_one_chunk() -> Unit:
+    let ids = list_range(0, 45001)
+    let frame = unwrap(frame_new([column_i64("id", ids)]))
+    assert(unwrap(frame_write_jsonl(frame, "fixtures/chunks.jsonl")) == 45001)
+    let back = unwrap(frame_read_jsonl("fixtures/chunks.jsonl"))
+    assert(frame_rows(back) == 45001)
+    assert(column_get_i64(gcol(back, "id"), 19999) == Some(19999))
+    assert(column_get_i64(gcol(back, "id"), 20000) == Some(20000))
+    assert(column_get_i64(gcol(back, "id"), 45000) == Some(45000))
+
 fn error_code_of(result: Result[Int, StdError]) -> Text:
     match result:
         Ok(done):

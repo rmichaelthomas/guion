@@ -1,4 +1,5 @@
 """The same lanes as breadth.gu in pandas; prints `label median_ms checksum` per lane."""
+import os
 import statistics
 import sys
 import time
@@ -72,7 +73,12 @@ LANES = [
     ("write_jsonl", write_jsonl),
 ]
 
+# LANE=name times that one lane; without it every lane runs.
+ONLY = os.environ.get("LANE")
+
 for label, function in LANES:
+    if ONLY and label != ONLY:
+        continue
     check = function()
     reps = 3 if label == "parse_timestamp" else 7
     samples = []

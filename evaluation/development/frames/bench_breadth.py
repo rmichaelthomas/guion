@@ -12,7 +12,8 @@ within a relative 1e-6 (sums of floats are added in different orders), and every
 row of the JSONL file `frame_write_jsonl` writes must parse to the same object, with the keys in
 the same order, as the row pandas writes, or the run stops (the text of a float under 1e-4
 differs: `6.1e-05` against `0.000061`).
-Writes results_breadth.json.
+Writes results_breadth.json. `LANE=write_jsonl python3 bench_breadth.py ...` times only that
+lane (both programs, three runs) and replaces its entry in the existing results file.
 """
 
 import json
@@ -75,13 +76,14 @@ def check_jsonl():
 
 
 def main():
+    only = os.environ.get("LANE")
     setup()
     guion_runs, pandas_runs = [], []
     for _ in range(RUNS):
         guion_runs.append(run([GUION, "run", "--allow-clock", "breadth.gu"]))
         pandas_runs.append(run([PANDAS_PYTHON, "-I", "breadth_pd.py"]))
         print(f"run {len(guion_runs)}/{RUNS} done", file=sys.stderr)
-    texts_differ = check_jsonl()
+    texts_differ = check_jsonl() if only in (None, "write_jsonl") else 0
     labels = list(guion_runs[0])
     summary = {}
     for label in labels:
@@ -112,7 +114,17 @@ def main():
         "jsonl_lines_differing_as_text": texts_differ,
         "summary": summary,
     }
-    with open(os.path.join(HERE, "results_breadth.json"), "w") as out:
+    results = os.path.join(HERE, "results_breadth.json")
+    if only:
+        with open(results) as previous:
+            merged = json.load(previous)
+        merged["summary"].update(summary)
+        if only == "write_jsonl":
+            merged["jsonl_lines_differing_as_text"] = texts_differ
+        merged.setdefault("remeasured", {})[only] = {"guion": report["guion"], "pandas": report["pandas"]}
+        report = merged
+        summary = report["summary"]
+    with open(results, "w") as out:
         json.dump(report, out, indent=2)
         out.write("\n")
     for label, entry in summary.items():

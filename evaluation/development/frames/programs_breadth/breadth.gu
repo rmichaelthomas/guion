@@ -87,7 +87,15 @@ fn main() -> Unit:
     let stamps = column_from_timestamp("t", micros, none)
     let stamp_text = unwrap(column_cast(stamps, "text"))
     let names = ["group_std", "group_var", "group_median", "group_nunique", "join_right", "join_outer", "dedup_group_flag", "dedup_x", "pivot", "melt", "cumsum", "rolling_mean", "value_counts", "describe", "contains", "lower", "parse_timestamp", "year", "weekday", "write_jsonl"]
+    # LANE=name times that one lane; without it every lane runs.
+    var only = ""
+    match env("LANE"):
+        Some(name):
+            set only = name
+        None:
+            set only = ""
     var index = 0
     while index < 20:
-        timed(names[index], index, rows, lookup, wide, upper, stamp_text, stamps)
+        if only == "" or only == names[index]:
+            timed(names[index], index, rows, lookup, wide, upper, stamp_text, stamps)
         set index = index + 1

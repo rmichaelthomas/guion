@@ -1,10 +1,15 @@
 # Reading CSV and JSONL files into frames, and writing frames as CSV.
 
 import "std:csv"
+import "std:fs"
 import "std:json"
 import "std:jsonl"
 import "column.gu"
 import "frame.gu"
+
+# Rows of a JSONL file built into one text before it is written out.
+fn jsonl_chunk_rows() -> Int:
+    return 20000
 
 fn file_failure(problem: FileError, path: Text) -> StdError:
     return StdError(file_error_code(problem), file_error_message(problem), path, file_error_line(problem), file_error_column(problem))
@@ -308,25 +313,35 @@ pub fn frame_read_jsonl(path: Text) -> Result[Frame, StdError]:
                     set columns = list_push(columns, column_from_codes(key, column_codes(text), column_dictionary(text), mask)?)
     return frame_new(columns)
 
-# The JSON text of every cell of a column, `null` for a missing one. Text is escaped once per
-# distinct value, and a float always carries a point or an exponent so it reads back as a float.
-fn json_cells(column: Column) -> List[Text]:
-    var cells: List[Text] = []
+# The JSON text of each distinct value of a text column, once, so a text cell is escaped once per
+# distinct value.
+fn json_dictionary(column: Column) -> List[Text]:
     var rendered: List[Text] = []
     if column_kind(column) == "text":
         for entry in column_dictionary(column):
             set rendered = list_push(rendered, json_stringify(json_text(entry)))
-    var stamps: List[Text] = []
+    return rendered
+
+# The text of every value of a timestamp column. The style (how many digits of the second) is
+# chosen from the whole column, so it is worked out once and not per chunk of rows.
+fn json_stamps(column: Column) -> List[Text]:
     if column_kind(column) == "timestamp":
-        set stamps = column_timestamp_texts(column, "T")
+        return column_timestamp_texts(column, "T")
+    return []
+
+# The JSON text of the cells of rows `start` up to `stop` of a column, `null` for a missing one. A
+# float always carries a point or an exponent so it reads back as a float.
+fn json_cells(column: Column, start: Int, stop: Int, rendered: List[Text], stamps: List[Text]) -> List[Text]:
+    var cells: List[Text] = []
     let valid = column_valid(column)
-    var row = 0
-    while row < column_len(column):
+    let kind = column_kind(column)
+    var row = start
+    while row < stop:
         if not array_get(valid, row):
             set cells = list_push(cells, "null")
-        else if column_kind(column) == "timestamp":
+        else if kind == "timestamp":
             set cells = list_push(cells, json_stringify(json_text(stamps[row])))
-        else if column_kind(column) == "text":
+        else if kind == "text":
             set cells = list_push(cells, rendered[array_get(column_codes(column), row)])
         else:
             set cells = list_push(cells, column_cell_text(column, row))
@@ -344,23 +359,42 @@ pub fn frame_write_jsonl(frame: Frame, path: Text) -> Result[Int, StdError]:
     var keys: List[Text] = []
     for name in frame_names(frame):
         set keys = list_push(keys, json_stringify(json_text(name)) + ":")
-    var columns: List[List[Text]] = []
-    for column in frame_columns(frame):
-        set columns = list_push(columns, json_cells(column))
-    var lines: List[Text] = []
+    let columns = frame_columns(frame)
+    var dictionaries: List[List[Text]] = []
+    var stamps: List[List[Text]] = []
+    for column in columns:
+        set dictionaries = list_push(dictionaries, json_dictionary(column))
+        set stamps = list_push(stamps, json_stamps(column))
+    let opened = fs_open_writer(path)
+    if not is_ok(opened):
+        return Err(file_failure(error(opened), path))
+    let writer = unwrap(opened)
+    let rows = frame_rows(frame)
     var row = 0
-    while row < frame_rows(frame):
-        var pieces: List[Text] = []
+    while row < rows:
+        var stop = row + jsonl_chunk_rows()
+        if stop > rows:
+            set stop = rows
+        var cells: List[List[Text]] = []
         var index = 0
-        while index < len(keys):
-            set pieces = list_push(pieces, keys[index] + columns[index][row])
+        while index < len(columns):
+            set cells = list_push(cells, json_cells(columns[index], row, stop, dictionaries[index], stamps[index]))
             set index = index + 1
-        set lines = list_push(lines, "{" + text_join_native(pieces, ",") + "}")
-        set row = row + 1
-    var body = ""
-    if len(lines) > 0:
-        set body = text_join_native(lines, "\n") + "\n"
-    let written = write_text(path, body)
-    if not is_ok(written):
-        return Err(file_failure(error(written), path))
+        var lines: List[Text] = []
+        let first = row
+        while row < stop:
+            var pieces: List[Text] = []
+            set index = 0
+            while index < len(keys):
+                set pieces = list_push(pieces, keys[index] + cells[index][row - first])
+                set index = index + 1
+            set lines = list_push(lines, "{" + text_join_native(pieces, ",") + "}")
+            set row = row + 1
+        let written = fs_write(writer, text_join_native(lines, "\n") + "\n")
+        if not is_ok(written):
+            let _closed = fs_close_writer(writer)
+            return Err(file_failure(error(written), path))
+    let closed = fs_close_writer(writer)
+    if not is_ok(closed):
+        return Err(file_failure(error(closed), path))
     return Ok(frame_rows(frame))
