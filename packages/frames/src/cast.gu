@@ -69,9 +69,12 @@ fn parse_entries(column: Column, how: Text, format: Text) -> Result[List[Int], S
 
 fn text_to_i64(column: Column, how: Text, format: Text) -> Result[Column, StdError]:
     let parsed = parse_entries(column, how, format)?
-    if len(parsed) == 0:
-        return Ok(column_from_i64(column_name(column), array_i64_zeros([column_len(column)]), column_valid(column)))
-    return Ok(column_from_i64(column_name(column), array_take(array_i64(parsed), column_codes(column)), column_valid(column)))
+    var values = array_i64_zeros([column_len(column)])
+    if len(parsed) > 0:
+        set values = array_take(array_i64(parsed), column_codes(column))
+    if how == "time":
+        return Ok(column_from_timestamp(column_name(column), values, column_valid(column)))
+    return Ok(column_from_i64(column_name(column), values, column_valid(column)))
 
 fn text_to_f64(column: Column) -> Result[Column, StdError]:
     var parsed: List[Float64] = []
@@ -94,10 +97,13 @@ fn text_to_f64(column: Column) -> Result[Column, StdError]:
 # The text of every row, in a text column (missing rows stay missing).
 fn to_text(column: Column) -> Column:
     var texts: List[Text] = []
-    var row = 0
-    while row < column_len(column):
-        set texts = list_push(texts, column_cell_text(column, row))
-        set row = row + 1
+    if column_kind(column) == "timestamp":
+        set texts = column_timestamp_texts(column, " ")
+    else:
+        var row = 0
+        while row < column_len(column):
+            set texts = list_push(texts, column_cell_text(column, row))
+            set row = row + 1
     let built = column_text(column_name(column), texts)
     return unwrap(column_from_codes(column_name(column), column_codes(built), column_dictionary(built), column_valid(column)))
 
@@ -108,13 +114,17 @@ fn to_text(column: Column) -> Column:
 #   i64, f64 and bool to text (the text a CSV file would hold: `3`, `2.5`, `1.0`, `true`);
 #   text to i64 and f64 (surrounding whitespace is ignored; a value that does not read is
 #   `E_FRAME_VALUE` naming the first bad row and the value);
-#   bool to i64 (0 or 1) and i64 to bool (nonzero is true).
+#   bool to i64 (0 or 1) and i64 to bool (nonzero is true);
+#   timestamp to i64 (microseconds since 1970-01-01 UTC) and i64 to timestamp, timestamp to text
+#   (as `frame_show` writes the column, `2024-03-01 10:20:30`, the date only when every value is
+#   midnight, as pandas' `astype(str)`), and text to timestamp (RFC 3339, as an empty format of
+#   `column_parse_timestamp`).
 # Any other pair, such as text to bool or f64 to bool, is `E_FRAME_KIND`; the same kind returns
 # the column unchanged.
 pub fn column_cast(column: Column, kind: Text) -> Result[Column, StdError]:
     let from = column_kind(column)
     let name = column_name(column)
-    if kind != "i64" and kind != "f64" and kind != "bool" and kind != "text":
+    if kind != "i64" and kind != "f64" and kind != "bool" and kind != "text" and kind != "timestamp":
         return Err(frame_error("E_FRAME_KIND", "unknown column kind `" + kind + "`"))
     if from == kind:
         return Ok(column)
@@ -132,6 +142,12 @@ pub fn column_cast(column: Column, kind: Text) -> Result[Column, StdError]:
         if column_missing(column) > 0:
             set safe = array_where(column_valid(column), floats, array_f64_zeros([column_len(column)]))
         return Ok(column_from_i64(name, array_to_i64(safe), column_valid(column)))
+    if from == "timestamp" and kind == "i64":
+        return Ok(column_from_i64(name, column_ints(column), column_valid(column)))
+    if from == "i64" and kind == "timestamp":
+        return Ok(column_from_timestamp(name, column_ints(column), column_valid(column)))
+    if from == "text" and kind == "timestamp":
+        return text_to_i64(column, "time", "")
     if from == "bool" and kind == "i64":
         return Ok(column_from_i64(name, array_to_i64(column_flags(column)), column_valid(column)))
     if from == "i64" and kind == "bool":
@@ -142,8 +158,8 @@ pub fn column_cast(column: Column, kind: Text) -> Result[Column, StdError]:
         return text_to_f64(column)
     return Err(frame_error("E_FRAME_KIND", "column `" + name + "` is " + from + ", which cannot be cast to " + kind))
 
-# Reads a text column as timestamps: an `i64` column of microseconds since 1970-01-01 UTC (frames
-# has no date kind; `format_utc` and `parse_timestamp_with` of `std:time` convert). `format` is
+# Reads a text column as timestamps: a `timestamp` column (microseconds since 1970-01-01 UTC).
+# `format` is
 # a `parse_timestamp_with` format (`%Y %m %d %H %M %S %b %j %f %z`), and a time with no `%z` is UTC;
 # an empty `format` reads RFC 3339 (`2024-03-01T10:20:30Z`, an offset required). A value that does
 # not read is `E_FRAME_VALUE` naming the first bad row and the reason, with the position in the

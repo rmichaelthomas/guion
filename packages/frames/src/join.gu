@@ -5,7 +5,7 @@ import "frame.gu"
 import "group.gu"
 
 fn key_values(column: Column) -> Array[i64]:
-    if column_kind(column) == "i64":
+    if column_kind(column) == "i64" or column_kind(column) == "timestamp":
         return array_factorize(column_ints(column))
     if column_kind(column) == "f64":
         return array_factorize(column_floats(column))

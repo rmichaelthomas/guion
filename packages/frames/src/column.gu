@@ -1,8 +1,10 @@
 # Columns: one record per column, with a kind tag and one storage field per kind.
+# A `timestamp` column keeps microseconds since 1970-01-01 UTC in `ints`, as `i64` does.
 # Unused storage fields hold empty arrays. `valid` is the missing-value mask; an empty
 # mask means no value is missing.
 
 pub import "std:types"
+import "std:time"
 
 pub record Column:
     name: Text
@@ -44,6 +46,14 @@ pub fn column_from_f64(name: Text, values: Array[f64], valid: Array[bool]) -> Co
 
 pub fn column_from_bool(name: Text, values: Array[bool], valid: Array[bool]) -> Column:
     return Column(name, "bool", no_ints(), no_floats(), values, no_ints(), no_texts(), tidy_valid(valid))
+
+# A timestamp column: microseconds since 1970-01-01 00:00:00 UTC, with the missing-value mask.
+pub fn column_from_timestamp(name: Text, values: Array[i64], valid: Array[bool]) -> Column:
+    return Column(name, "timestamp", values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid))
+
+# A column of the integer-stored kind `kind` (`i64` or `timestamp`).
+fn ints_column(name: Text, kind: Text, values: Array[i64], valid: Array[bool]) -> Column:
+    return Column(name, kind, values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid))
 
 # A text column from codes known to be in range.
 fn text_column(name: Text, codes: Array[i64], dictionary: List[Text], valid: Array[bool]) -> Column:
@@ -88,6 +98,25 @@ pub fn column_text(name: Text, values: List[Text]) -> Column:
                 set codes = list_push(codes, len(dictionary))
                 set dictionary = list_push(dictionary, value)
     return text_column(name, array_i64(codes), dictionary, no_flags())
+
+pub fn column_timestamp(name: Text, values: List[Instant]) -> Column:
+    var micros: List[Int] = []
+    for value in values:
+        set micros = list_push(micros, value.unix_microseconds)
+    return column_from_timestamp(name, array_i64(micros), no_flags())
+
+pub fn column_timestamp_opt(name: Text, values: List[Option[Instant]]) -> Column:
+    var micros: List[Int] = []
+    var valid: List[Bool] = []
+    for value in values:
+        match value:
+            Some(item):
+                set micros = list_push(micros, item.unix_microseconds)
+                set valid = list_push(valid, true)
+            None:
+                set micros = list_push(micros, 0)
+                set valid = list_push(valid, false)
+    return column_from_timestamp(name, array_i64(micros), array_bool(valid))
 
 pub fn column_i64_opt(name: Text, values: List[Option[Int]]) -> Column:
     var items: List[Int] = []
@@ -143,7 +172,7 @@ pub fn column_kind(column: Column) -> Text:
     return column.kind
 
 pub fn column_len(column: Column) -> Int:
-    if column.kind == "i64":
+    if column.kind == "i64" or column.kind == "timestamp":
         return array_size(column.ints)
     if column.kind == "f64":
         return array_size(column.floats)
@@ -221,6 +250,12 @@ pub fn column_get_f64(column: Column, row: Int) -> Option[Float64]:
         return no_float()
     return some_float(array_get(column.floats, row))
 
+# The instant at `row` of a `timestamp` column; `None` for a missing row or another kind.
+pub fn column_get_timestamp(column: Column, row: Int) -> Option[Instant]:
+    if column.kind != "timestamp" or not present(column, row):
+        return None
+    return Some(Instant(array_get(column.ints, row)))
+
 pub fn column_get_bool(column: Column, row: Int) -> Option[Bool]:
     if column.kind != "bool" or not present(column, row):
         return no_bool()
@@ -285,10 +320,75 @@ pub fn float_cell(value: Float64) -> Text:
         set exponent_text = "0" + exponent_text
     return sign + mantissa + "e" + exponent_sign + exponent_text
 
-# The value at `row` as display text; `NA` when missing.
+# How much of a timestamp pandas shows for a column holding `micros`: 0 the date only (every
+# value at midnight), 1 date and time to the second, 2 with milliseconds (every fraction a
+# whole number of milliseconds), 3 with microseconds.
+fn timestamp_style(micros: Array[i64]) -> Int:
+    if array_size(micros) == 0:
+        return 1
+    let fraction = array_sub(micros, array_mul_scalar(array_div_scalar(micros, 1000000), 1000000))
+    if array_any(array_ne_scalar(array_sub(fraction, array_mul_scalar(array_div_scalar(fraction, 1000), 1000)), 0)):
+        return 3
+    if array_any(array_ne_scalar(fraction, 0)):
+        return 2
+    let into_day = array_sub(micros, array_mul_scalar(array_div_scalar(micros, 86400000000), 86400000000))
+    if array_any(array_ne_scalar(into_day, 0)):
+        return 1
+    return 0
+
+# One timestamp as text in `style` (see `timestamp_style`), the date and time joined by `joiner`.
+fn timestamp_text(micros: Int, style: Int, joiner: Text) -> Text:
+    let full = format_utc(Instant(micros))
+    let date = text_slice(full, 0, 10)
+    if style == 0:
+        return date
+    let clock = date + joiner + text_slice(full, 11, 19)
+    if style == 1:
+        return clock
+    var digits = ""
+    if len(full) > 21:
+        set digits = text_slice(full, 20, len(full) - 1)
+    let fraction = text_slice(digits + "000000", 0, 6)
+    if style == 2:
+        return clock + "." + text_slice(fraction, 0, 3)
+    return clock + "." + fraction
+
+# The present timestamps of a column, as microseconds.
+fn present_timestamps(column: Column) -> Array[i64]:
+    if array_size(column.valid) == 0:
+        return column.ints
+    return array_filter(column.ints, column.valid)
+
+# The text of every row of a `timestamp` column, in the style pandas shows the whole column:
+# `2024-03-01` when every value is midnight, otherwise `2024-03-01 10:20:30` with `.123` or
+# `.123456` when any value has a fraction. `joiner` separates the date and the time (a space
+# for display and CSV, `T` for JSON); with `joiner` `T` a date-only column still shows the
+# time. A missing row is `NA`.
+pub fn column_timestamp_texts(column: Column, joiner: Text) -> List[Text]:
+    var style = timestamp_style(present_timestamps(column))
+    if joiner != " " and style < 2:
+        set style = 2
+    var texts: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        if present(column, row):
+            set texts = list_push(texts, timestamp_text(array_get(column.ints, row), style, joiner))
+        else:
+            set texts = list_push(texts, "NA")
+        set row = row + 1
+    return texts
+
+# The value at `row` as display text; `NA` when missing. A timestamp shows to the second, with
+# its fraction (six digits) when it has one; `column_timestamp_texts` formats a whole column
+# as pandas does.
 pub fn column_cell_text(column: Column, row: Int) -> Text:
     if not present(column, row):
         return "NA"
+    if column.kind == "timestamp":
+        var style = 1
+        if array_get(column.ints, row) % 1000000 != 0:
+            set style = 3
+        return timestamp_text(array_get(column.ints, row), style, " ")
     if column.kind == "i64":
         return int_to_text(array_get(column.ints, row))
     if column.kind == "f64":
@@ -306,8 +406,8 @@ fn take_mask(valid: Array[bool], rows: Array[i64]) -> Array[bool]:
 
 # Rows by index; every index must be in range.
 pub fn column_take(column: Column, rows: Array[i64]) -> Column:
-    if column.kind == "i64":
-        return column_from_i64(column.name, array_take(column.ints, rows), take_mask(column.valid, rows))
+    if column.kind == "i64" or column.kind == "timestamp":
+        return ints_column(column.name, column.kind, array_take(column.ints, rows), take_mask(column.valid, rows))
     if column.kind == "f64":
         return column_from_f64(column.name, array_take(column.floats, rows), take_mask(column.valid, rows))
     if column.kind == "bool":
@@ -322,8 +422,8 @@ pub fn column_take_or_missing(column: Column, rows: Array[i64]) -> Column:
     let count = array_size(rows)
     if column_len(column) == 0:
         let valid = array_bool_zeros([count])
-        if column.kind == "i64":
-            return column_from_i64(column.name, array_i64_zeros([count]), valid)
+        if column.kind == "i64" or column.kind == "timestamp":
+            return ints_column(column.name, column.kind, array_i64_zeros([count]), valid)
         if column.kind == "f64":
             return column_from_f64(column.name, array_f64_zeros([count]), valid)
         if column.kind == "bool":
@@ -332,8 +432,8 @@ pub fn column_take_or_missing(column: Column, rows: Array[i64]) -> Column:
     let safe = array_clip(rows, 0, column_len(column) - 1)
     let taken = column_take(column, safe)
     let valid = array_and(found, column_valid(taken))
-    if taken.kind == "i64":
-        return column_from_i64(column.name, array_where(found, taken.ints, array_i64_zeros([count])), valid)
+    if taken.kind == "i64" or taken.kind == "timestamp":
+        return ints_column(column.name, taken.kind, array_where(found, taken.ints, array_i64_zeros([count])), valid)
     if taken.kind == "f64":
         return column_from_f64(column.name, array_where(found, taken.floats, array_f64_zeros([count])), valid)
     if taken.kind == "bool":
@@ -346,8 +446,8 @@ fn filter_mask(valid: Array[bool], mask: Array[bool]) -> Array[bool]:
     return array_filter(valid, mask)
 
 pub fn column_filter(column: Column, mask: Array[bool]) -> Column:
-    if column.kind == "i64":
-        return column_from_i64(column.name, array_filter(column.ints, mask), filter_mask(column.valid, mask))
+    if column.kind == "i64" or column.kind == "timestamp":
+        return ints_column(column.name, column.kind, array_filter(column.ints, mask), filter_mask(column.valid, mask))
     if column.kind == "f64":
         return column_from_f64(column.name, array_filter(column.floats, mask), filter_mask(column.valid, mask))
     if column.kind == "bool":
@@ -388,6 +488,33 @@ pub fn column_compare(column: Column, op: Text, value: Float64) -> Result[Array[
                             set mask = array_ne_scalar(values, value)
                         else:
                             return Err(frame_error("E_FRAME_KIND", "unknown comparison `" + op + "`"))
+    if array_size(column.valid) == 0:
+        return Ok(mask)
+    return Ok(array_and(mask, column.valid))
+
+# A mask of rows of a `timestamp` column that compare true against the instant `value`; missing
+# rows are false. `op` is one of `<`, `<=`, `>`, `>=`, `==`, `!=`; a column that is not a
+# timestamp is `E_FRAME_KIND`.
+pub fn column_compare_timestamp(column: Column, op: Text, value: Instant) -> Result[Array[bool], StdError]:
+    if column.kind != "timestamp":
+        return Err(kind_error(column, "timestamp"))
+    let values = column.ints
+    let micros = value.unix_microseconds
+    var mask = array_bool_zeros([0])
+    if op == "<":
+        set mask = array_lt_scalar(values, micros)
+    else if op == "<=":
+        set mask = array_le_scalar(values, micros)
+    else if op == ">":
+        set mask = array_gt_scalar(values, micros)
+    else if op == ">=":
+        set mask = array_ge_scalar(values, micros)
+    else if op == "==":
+        set mask = array_eq_scalar(values, micros)
+    else if op == "!=":
+        set mask = array_ne_scalar(values, micros)
+    else:
+        return Err(frame_error("E_FRAME_KIND", "unknown comparison `" + op + "`"))
     if array_size(column.valid) == 0:
         return Ok(mask)
     return Ok(array_and(mask, column.valid))

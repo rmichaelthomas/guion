@@ -1,4 +1,5 @@
 import "src/lib.gu"
+import "std:time"
 
 fn main() -> Int:
     return 0
@@ -702,10 +703,10 @@ fn test_cast_text_to_numbers_names_the_first_bad_row() -> Unit:
 fn test_parse_timestamp_reads_text_columns() -> Unit:
     let stamps = column_text_opt("when", [st("03/01/2024 10:20"), st("3/5/2024 7:08"), nt(), st("12/31/1969 23:59")])
     let parsed = unwrap(column_parse_timestamp(stamps, "%m/%d/%Y %H:%M"))
-    assert(column_kind(parsed) == "i64")
-    assert(cells(parsed) == ["1709288400000000", "1709622480000000", "NA", "-60000000"])
+    assert(column_kind(parsed) == "timestamp")
+    assert(cells(unwrap(column_cast(parsed, "i64"))) == ["1709288400000000", "1709622480000000", "NA", "-60000000"])
     let iso = column_text("when", ["2024-03-01T10:20:30.123456Z", "2024-03-01T12:20:30.5+02:00"])
-    assert(cells(unwrap(column_parse_timestamp(iso, ""))) == ["1709288430123456", "1709288430500000"])
+    assert(cells(unwrap(column_cast(unwrap(column_parse_timestamp(iso, "")), "i64"))) == ["1709288430123456", "1709288430500000"])
     match column_parse_timestamp(column_text("when", ["2024-03-01", "2024-02-30", "x"]), "%Y-%m-%d"):
         Ok(done):
             assert(false)
@@ -748,3 +749,172 @@ fn error_code_of(result: Result[Int, StdError]) -> Text:
             return "ok"
         Err(problem):
             return problem.code
+
+# B6: the timestamp column kind. The expected values are pandas 3.1.1 output from
+# evaluation/development/frames/expected_timestamps.py.
+fn no_instant() -> Option[Instant]:
+    return None
+
+fn moments() -> Column:
+    return column_from_timestamp("t", array_i64([1709288430000000, -14182940000000, 0, 951782400000000, 1735689599000000, -2208988799000000, 1709288430000000]), array_bool([true, true, false, true, true, true, true]))
+
+fn moment_frame() -> Frame:
+    return unwrap(frame_new([moments(), column_from_i64("n", array_i64([0, 1, 2, 3, 4, 5, 6]), array_bool_zeros([0]))]))
+
+fn test_timestamp_kind_shows_like_pandas() -> Unit:
+    let t = moments()
+    assert(column_kind(t) == "timestamp")
+    assert(column_len(t) == 7)
+    assert(column_missing(t) == 1)
+    assert(cells(t) == ["2024-03-01 10:20:30", "1969-07-20 20:17:40", "NA", "2000-02-29 00:00:00", "2024-12-31 23:59:59", "1900-01-01 00:00:01", "2024-03-01 10:20:30"])
+    assert(cells(unwrap(column_cast(t, "text"))) == cells(t))
+    assert(column_kind(unwrap(column_cast(t, "text"))) == "text")
+    assert(cells(unwrap(column_cast(t, "i64"))) == ["1709288430000000", "-14182940000000", "NA", "951782400000000", "1735689599000000", "-2208988799000000", "1709288430000000"])
+    assert(column_kind(unwrap(column_cast(unwrap(column_cast(t, "i64")), "timestamp"))) == "timestamp")
+    assert(cells(unwrap(column_cast(unwrap(column_cast(t, "i64")), "timestamp"))) == cells(t))
+    assert(column_error(column_cast(unwrap(column_cast(t, "text")), "timestamp")) == "E_FRAME_VALUE")
+    let rfc = column_text_opt("r", [st("2024-03-01T10:20:30Z"), nt(), st("2024-03-01T12:20:30.5+02:00")])
+    assert(column_kind(unwrap(column_cast(rfc, "timestamp"))) == "timestamp")
+    assert(cells(unwrap(column_cast(unwrap(column_cast(rfc, "timestamp")), "i64"))) == ["1709288430000000", "NA", "1709288430500000"])
+    assert(column_error(column_cast(t, "f64")) == "E_FRAME_KIND")
+    assert(column_error(column_cast(column_f64("f", [1.0]), "timestamp")) == "E_FRAME_KIND")
+    let styles = column_from_timestamp("f", array_i64([1709288430123456, 1709251200000000, 0]), array_bool([true, true, false]))
+    assert(cells(unwrap(column_cast(styles, "text"))) == ["2024-03-01 10:20:30.123456", "2024-03-01 00:00:00.000000", "NA"])
+    let millis = column_from_timestamp("f", array_i64([1709288430500000, 1709251200000000]), array_bool_zeros([0]))
+    assert(cells(unwrap(column_cast(millis, "text"))) == ["2024-03-01 10:20:30.500", "2024-03-01 00:00:00.000"])
+    let dates = column_from_timestamp("f", array_i64([1709251200000000, 946598400000000]), array_bool_zeros([0]))
+    assert(cells(unwrap(column_cast(dates, "text"))) == ["2024-03-01", "1999-12-31"])
+    assert(column_get_timestamp(t, 0) == Some(Instant(1709288430000000)))
+    assert(column_get_timestamp(t, 2) == no_instant())
+    assert(column_get_i64(t, 0) == no_int())
+
+fn test_timestamp_parts_match_pandas() -> Unit:
+    let t = moments()
+    assert(cells(unwrap(column_year(t))) == ["2024", "1969", "NA", "2000", "2024", "1900", "2024"])
+    assert(cells(unwrap(column_month(t))) == ["3", "7", "NA", "2", "12", "1", "3"])
+    assert(cells(unwrap(column_day(t))) == ["1", "20", "NA", "29", "31", "1", "1"])
+    assert(cells(unwrap(column_hour(t))) == ["10", "20", "NA", "0", "23", "0", "10"])
+    assert(cells(unwrap(column_minute(t))) == ["20", "17", "NA", "0", "59", "0", "20"])
+    assert(cells(unwrap(column_second(t))) == ["30", "40", "NA", "0", "59", "1", "30"])
+    assert(cells(unwrap(column_weekday(t))) == ["4", "6", "NA", "1", "1", "0", "4"])
+    assert(column_kind(unwrap(column_year(t))) == "i64")
+    assert(column_name(unwrap(column_year(t))) == "t")
+    assert(column_missing(unwrap(column_weekday(t))) == 1)
+    assert(column_error(column_year(col("a"))) == "E_FRAME_KIND")
+    assert(column_error(column_weekday(column_text("w", ["x"]))) == "E_FRAME_KIND")
+    # Agree with std:time's own text for a spread of days, including years that are not leap
+    # years by the century rule.
+    let days = array_i64_range(-700000, 2900000, 4001)
+    let spread = column_from_timestamp("d", array_add_scalar(array_mul_scalar(days, 86400000000), 3723000007), array_bool_zeros([0]))
+    let years = column_ints(unwrap(column_year(spread)))
+    let months = column_ints(unwrap(column_month(spread)))
+    let dom = column_ints(unwrap(column_day(spread)))
+    let hours = column_ints(unwrap(column_hour(spread)))
+    let minutes = column_ints(unwrap(column_minute(spread)))
+    let seconds = column_ints(unwrap(column_second(spread)))
+    var row = 0
+    while row < column_len(spread):
+        let text = format_utc(Instant(array_get(column_ints(spread), row)))
+        assert(text_slice(text, 0, 4) == pad(array_get(years, row), 4))
+        assert(text_slice(text, 5, 7) == pad(array_get(months, row), 2))
+        assert(text_slice(text, 8, 10) == pad(array_get(dom, row), 2))
+        assert(text_slice(text, 11, 13) == pad(array_get(hours, row), 2))
+        assert(text_slice(text, 14, 16) == pad(array_get(minutes, row), 2))
+        assert(text_slice(text, 17, 19) == pad(array_get(seconds, row), 2))
+        set row = row + 1
+
+fn pad(value: Int, width: Int) -> Text:
+    var text = int_to_text(value)
+    while len(text) < width:
+        set text = "0" + text
+    return text
+
+fn test_timestamp_min_max_compare_sort() -> Unit:
+    let t = moments()
+    assert(column_min_i64(t) == Some(-2208988799000000))
+    assert(column_max_i64(t) == Some(1735689599000000))
+    assert(column_min_instant(t) == Some(Instant(-2208988799000000)))
+    assert(column_max_instant(t) == Some(Instant(1735689599000000)))
+    assert(column_min_instant(column_i64("n", [1])) == no_instant())
+    assert(column_max_instant(column_from_timestamp("e", array_i64([5]), array_bool([false]))) == no_instant())
+    assert(column_min(t) == nf())
+    assert(bools(unwrap(column_compare_timestamp(t, ">", Instant(946684800000000)))) == ["true", "false", "false", "true", "true", "false", "true"])
+    assert(bools(unwrap(column_compare_timestamp(t, "==", Instant(1709288430000000)))) == ["true", "false", "false", "false", "false", "false", "true"])
+    assert(bools(unwrap(column_compare_timestamp(t, "!=", Instant(1709288430000000)))) == ["false", "true", "false", "true", "true", "true", "false"])
+    assert(mask_error(column_compare_timestamp(col("a"), "<", Instant(0))) == "E_FRAME_KIND")
+    assert(mask_error(column_compare_timestamp(t, "~", Instant(0))) == "E_FRAME_KIND")
+    let up = unwrap(frame_sort(moment_frame(), ["t"], [true]))
+    assert(cells(gcol(up, "n")) == ["5", "1", "3", "0", "6", "4", "2"])
+    let down = unwrap(frame_sort(moment_frame(), ["t"], [false]))
+    assert(cells(gcol(down, "n")) == ["4", "0", "6", "3", "1", "5", "2"])
+    assert(cells(unwrap(column_cast(gcol(up, "t"), "i64"))) == ["-2208988799000000", "-14182940000000", "951782400000000", "1709288430000000", "1709288430000000", "1735689599000000", "NA"])
+    assert(cells(column_unique(t)) == ["2024-03-01 10:20:30", "1969-07-20 20:17:40", "NA", "2000-02-29 00:00:00", "2024-12-31 23:59:59", "1900-01-01 00:00:01"])
+    let filled = unwrap(frame_fill_timestamp(moment_frame(), "t", Instant(0)))
+    assert(cells(gcol(filled, "t"))[2] == "1970-01-01 00:00:00")
+    assert(error_code(frame_fill_timestamp(moment_frame(), "n", Instant(0))) == "E_FRAME_KIND")
+
+fn test_timestamp_keys_group_and_join() -> Unit:
+    let grouped = unwrap(frame_group(moment_frame(), ["t"], ["n:count", "n:sum"]))
+    assert(cells(gcol(grouped, "t")) == ["2024-03-01 10:20:30", "1969-07-20 20:17:40", "NA", "2000-02-29 00:00:00", "2024-12-31 23:59:59", "1900-01-01 00:00:01"])
+    assert(cells(gcol(grouped, "n_count")) == ["2", "1", "1", "1", "1", "1"])
+    assert(cells(gcol(grouped, "n_sum")) == ["6", "1", "2", "3", "4", "5"])
+    assert(column_kind(gcol(grouped, "t")) == "timestamp")
+    let keyed = unwrap(frame_with_column(moment_frame(), column_from_i64("k", array_i64([0, 1, 0, 1, 0, 1, 0]), array_bool_zeros([0]))))
+    let extremes = unwrap(frame_group(keyed, ["k"], ["t:min", "t:max", "t:first", "t:last", "t:nunique", "t:count"]))
+    assert(column_kind(gcol(extremes, "t_min")) == "timestamp")
+    assert(cells(gcol(extremes, "t_min")) == ["2024-03-01 10:20:30", "1900-01-01 00:00:01"])
+    assert(cells(gcol(extremes, "t_max")) == ["2024-12-31 23:59:59", "2000-02-29 00:00:00"])
+    assert(cells(gcol(extremes, "t_first")) == ["2024-03-01 10:20:30", "1969-07-20 20:17:40"])
+    assert(cells(gcol(extremes, "t_last")) == ["2024-03-01 10:20:30", "1900-01-01 00:00:01"])
+    assert(cells(gcol(extremes, "t_nunique")) == ["2", "3"])
+    assert(error_code(frame_group(keyed, ["k"], ["t:sum"])) == "E_FRAME_KIND")
+    assert(error_code(frame_group(keyed, ["k"], ["t:mean"])) == "E_FRAME_KIND")
+    let other = unwrap(frame_new([column_from_timestamp("t", array_i64([1709288430000000, 951782400000000, 978307200000000]), array_bool_zeros([0])), column_i64("z", [10, 20, 30])]))
+    let inner = unwrap(frame_join(moment_frame(), other, ["t"], "inner"))
+    assert(cells(gcol(inner, "n")) == ["0", "3", "6"])
+    assert(cells(gcol(inner, "z")) == ["10", "20", "10"])
+    assert(column_kind(gcol(inner, "t")) == "timestamp")
+    let outer = unwrap(frame_join(moment_frame(), other, ["t"], "outer"))
+    assert(column_kind(gcol(outer, "t")) == "timestamp")
+    assert(frame_rows(outer) == 8)
+    assert(error_code(frame_join(moment_frame(), unwrap(frame_new([column_i64("t", [1])])), ["t"], "inner")) == "E_FRAME_KIND")
+    let stacked = unwrap(frame_concat([moment_frame(), moment_frame()]))
+    assert(frame_rows(stacked) == 14)
+    assert(column_kind(gcol(stacked, "t")) == "timestamp")
+    assert(cells(gcol(stacked, "t"))[8] == "1969-07-20 20:17:40")
+    assert(error_code(frame_concat([moment_frame(), unwrap(frame_new([column_i64("t", [1]), column_i64("n", [1])]))])) == "E_FRAME_SHAPE")
+    let dropped = unwrap(frame_drop_duplicates(moment_frame(), ["t"]))
+    assert(cells(gcol(dropped, "n")) == ["0", "1", "2", "3", "4", "5"])
+
+fn test_timestamp_show_csv_and_jsonl() -> Unit:
+    let frame = moment_frame()
+    let shown = frame_show(frame, 10)
+    assert(shown == "                  t  n\n2024-03-01 10:20:30  0\n1969-07-20 20:17:40  1\n                 NA  2\n2000-02-29 00:00:00  3\n2024-12-31 23:59:59  4\n1900-01-01 00:00:01  5\n2024-03-01 10:20:30  6\n[7 rows x 2 columns]")
+    assert(unwrap(frame_write_csv(frame, "fixtures/out.csv")) == 7)
+    assert(unwrap(read_text("fixtures/out.csv")) == "t,n\n2024-03-01 10:20:30,0\n1969-07-20 20:17:40,1\n,2\n2000-02-29 00:00:00,3\n2024-12-31 23:59:59,4\n1900-01-01 00:00:01,5\n2024-03-01 10:20:30,6\n")
+    assert(unwrap(frame_write_jsonl(frame, "fixtures/out.jsonl")) == 7)
+    assert(unwrap(read_text("fixtures/out.jsonl")) == "{\"t\":\"2024-03-01T10:20:30.000\",\"n\":0}\n{\"t\":\"1969-07-20T20:17:40.000\",\"n\":1}\n{\"t\":null,\"n\":2}\n{\"t\":\"2000-02-29T00:00:00.000\",\"n\":3}\n{\"t\":\"2024-12-31T23:59:59.000\",\"n\":4}\n{\"t\":\"1900-01-01T00:00:01.000\",\"n\":5}\n{\"t\":\"2024-03-01T10:20:30.000\",\"n\":6}\n")
+    let fractional = unwrap(frame_new([column_from_timestamp("t", array_i64([1709288430123456, 1709251200000000, 0]), array_bool([true, true, false]))]))
+    assert(unwrap(frame_write_jsonl(fractional, "fixtures/out.jsonl")) == 3)
+    assert(unwrap(read_text("fixtures/out.jsonl")) == "{\"t\":\"2024-03-01T10:20:30.123456\"}\n{\"t\":\"2024-03-01T00:00:00.000000\"}\n{\"t\":null}\n")
+    let back = unwrap(frame_read_jsonl("fixtures/out.jsonl"))
+    assert(column_kind(gcol(back, "t")) == "text")
+    assert(cells(gcol(back, "t")) == ["2024-03-01T10:20:30.123456", "2024-03-01T00:00:00.000000", "NA"])
+    # pandas shows a column in one style, chosen from the rows shown.
+    let long = unwrap(frame_new([column_from_timestamp("t", array_i64([1709288430000000, 1709288430500000, 1709288431000000, 1709288431123000]), array_bool_zeros([0]))]))
+    assert(frame_show(long, 2) == "                      t\n2024-03-01 10:20:30.000\n                      …\n2024-03-01 10:20:31.123\n[4 rows x 1 columns]")
+
+fn test_timestamp_in_melt_pivot_and_counts() -> Unit:
+    let a = column_from_timestamp("a", array_i64([1709288430000000, 0]), array_bool([true, false]))
+    let b = column_from_timestamp("b", array_i64([5000000, 6000000]), array_bool_zeros([0]))
+    let melted = unwrap(frame_melt(unwrap(frame_new([column_i64("id", [1, 2]), a, b])), ["id"], ["a", "b"]))
+    assert(column_kind(gcol(melted, "value")) == "timestamp")
+    assert(cells(gcol(melted, "value")) == ["2024-03-01 10:20:30", "NA", "1970-01-01 00:00:05", "1970-01-01 00:00:06"])
+    let counts = unwrap(column_value_counts(b))
+    assert(column_kind(gcol(counts, "value")) == "timestamp")
+    assert(cells(gcol(counts, "count")) == ["1", "1"])
+    let pivoted = unwrap(frame_pivot(unwrap(frame_new([column_i64("v", [1, 2]), column_text("c", ["x", "y"]), b])), "b", "c", "v"))
+    assert(column_kind(gcol(pivoted, "b")) == "timestamp")
+    assert(cells(gcol(pivoted, "x")) == ["1", "NA"])
+    let wide = unwrap(frame_pivot(unwrap(frame_new([column_i64("r", [1, 1]), column_text("c", ["x", "y"]), b])), "r", "c", "b"))
+    assert(column_kind(gcol(wide, "x")) == "timestamp")

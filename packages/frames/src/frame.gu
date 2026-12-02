@@ -1,5 +1,6 @@
 # Frames: named columns of equal length.
 
+import "std:time"
 import "column.gu"
 
 pub record Frame:
@@ -157,10 +158,12 @@ fn concat_columns(columns: List[Column]) -> Result[Column, StdError]:
     for column in columns:
         set masks = list_push(masks, column_valid(column))
     let valid = array_concat(masks)
-    if column_kind(first) == "i64":
+    if column_kind(first) == "i64" or column_kind(first) == "timestamp":
         var parts: List[Array[i64]] = []
         for column in columns:
             set parts = list_push(parts, column_ints(column))
+        if column_kind(first) == "timestamp":
+            return Ok(column_from_timestamp(column_name(first), array_concat(parts), valid))
         return Ok(column_from_i64(column_name(first), array_concat(parts), valid))
     if column_kind(first) == "f64":
         var parts: List[Array[f64]] = []
@@ -232,6 +235,11 @@ pub fn frame_fill_i64(frame: Frame, name: Text, value: Int) -> Result[Frame, Std
     let column = fillable(frame, name, "i64")?
     let filled = array_where(column_valid(column), column_ints(column), array_i64_full([frame.rows], value))
     return frame_with_column(frame, column_from_i64(name, filled, no_mask()))
+
+pub fn frame_fill_timestamp(frame: Frame, name: Text, value: Instant) -> Result[Frame, StdError]:
+    let column = fillable(frame, name, "timestamp")?
+    let filled = array_where(column_valid(column), column_ints(column), array_i64_full([frame.rows], value.unix_microseconds))
+    return frame_with_column(frame, column_from_timestamp(name, filled, no_mask()))
 
 pub fn frame_fill_bool(frame: Frame, name: Text, value: Bool) -> Result[Frame, StdError]:
     let column = fillable(frame, name, "bool")?

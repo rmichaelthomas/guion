@@ -67,7 +67,7 @@ pub fn frame_sort(frame: Frame, keys: List[Text], ascending: List[Bool]) -> Resu
 # Dense group codes for one column, in first-seen order; missing values form one group.
 pub fn column_group_codes(column: Column) -> Array[i64]:
     var codes = column_codes(column)
-    if column_kind(column) == "i64":
+    if column_kind(column) == "i64" or column_kind(column) == "timestamp":
         set codes = array_factorize(column_ints(column))
     else:
         if column_kind(column) == "f64":
@@ -177,8 +177,19 @@ fn aggregate(column: Column, how: Text, name: Text, codes: Array[i64], groups: I
     if how == "last":
         return Ok(group_pick(column, present_codes, groups, true, name))
     let kind = column_kind(column)
+    if kind == "timestamp" and (how == "min" or how == "max"):
+        var stamps = column_ints(column)
+        if gaps:
+            set stamps = array_filter(stamps, column_valid(column))
+        let filled_stamps = array_gt_scalar(counts, 0)
+        let absent = array_filter(array_i64_range(0, groups, 1), array_not(filled_stamps))
+        let padded_stamps = array_concat([stamps, array_i64_zeros([array_size(absent)])])
+        let padded_owners = array_concat([present_codes, absent])
+        if how == "min":
+            return Ok(column_from_timestamp(name, array_min_by(padded_stamps, padded_owners, groups), filled_stamps))
+        return Ok(column_from_timestamp(name, array_max_by(padded_stamps, padded_owners, groups), filled_stamps))
     if kind != "i64" and kind != "f64":
-        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + "; `" + how + "` needs i64 or f64"))
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + "; `" + how + "` needs i64 or f64 (`min` and `max` also take a timestamp)"))
     let filled = array_gt_scalar(counts, 0)
     if how == "std" or how == "var" or how == "median":
         var floats = column_floats(column)

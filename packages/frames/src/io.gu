@@ -96,7 +96,12 @@ pub fn frame_write_csv(frame: Frame, path: Text) -> Result[Int, StdError]:
     var gaps: List[Bool] = []
     var empties: List[Int] = []
     var codes: List[Array[i64]] = []
+    var stamps: List[List[Text]] = []
     for column in columns:
+        var stamp_texts: List[Text] = []
+        if column_kind(column) == "timestamp":
+            set stamp_texts = column_timestamp_texts(column, " ")
+        set stamps = list_push(stamps, stamp_texts)
         set masks = list_push(masks, column_valid(column))
         set gaps = list_push(gaps, column_missing(column) > 0)
         let empty = empty_code(column)
@@ -121,7 +126,10 @@ pub fn frame_write_csv(frame: Frame, path: Text) -> Result[Int, StdError]:
                     set blanks = list_push(blanks, true)
                     set quoted = true
                 else:
-                    set cells = list_push(cells, column_cell_text(columns[index], row))
+                    if column_kind(columns[index]) == "timestamp":
+                        set cells = list_push(cells, stamps[index][row])
+                    else:
+                        set cells = list_push(cells, column_cell_text(columns[index], row))
                     set blanks = list_push(blanks, false)
             set index = index + 1
         if quoted:
@@ -337,11 +345,16 @@ fn json_cells(column: Column) -> List[Text]:
     if column_kind(column) == "text":
         for entry in column_dictionary(column):
             set rendered = list_push(rendered, json_stringify(json_text(entry)))
+    var stamps: List[Text] = []
+    if column_kind(column) == "timestamp":
+        set stamps = column_timestamp_texts(column, "T")
     let valid = column_valid(column)
     var row = 0
     while row < column_len(column):
         if not array_get(valid, row):
             set cells = list_push(cells, "null")
+        else if column_kind(column) == "timestamp":
+            set cells = list_push(cells, json_stringify(json_text(stamps[row])))
         else if column_kind(column) == "text":
             set cells = list_push(cells, rendered[array_get(column_codes(column), row)])
         else:

@@ -30,16 +30,17 @@ pub fn column_max(column: Column) -> Option[Float64]:
         return None
     return Some(array_max(present(column)))
 
-# The exact smallest present value of an `i64` column (`None` for other kinds or no values).
+# The exact smallest present value of an `i64` column, or of a `timestamp` column in microseconds
+# (`None` for other kinds or no values).
 pub fn column_min_i64(column: Column) -> Option[Int]:
-    if column_kind(column) != "i64" or column_count(column) == 0:
+    if (column_kind(column) != "i64" and column_kind(column) != "timestamp") or column_count(column) == 0:
         return None
     if column_missing(column) == 0:
         return Some(array_min(column_ints(column)))
     return Some(array_min(array_filter(column_ints(column), column_valid(column))))
 
 pub fn column_max_i64(column: Column) -> Option[Int]:
-    if column_kind(column) != "i64" or column_count(column) == 0:
+    if (column_kind(column) != "i64" and column_kind(column) != "timestamp") or column_count(column) == 0:
         return None
     if column_missing(column) == 0:
         return Some(array_max(column_ints(column)))
