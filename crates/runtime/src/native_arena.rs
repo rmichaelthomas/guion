@@ -243,7 +243,7 @@ pub(crate) struct NativeListArena {
     pub(crate) tagged_values: Vec<Vec<NativeTaggedValue>>,
     pub(crate) tagged_chunk_starts: std::collections::BTreeMap<usize, usize>,
     pub(crate) native_vm_continuations: Vec<NativeVmContinuationFrame>,
-    pub(crate) runtime_context: Option<NativeRuntimeContext>,
+    pub(crate) runtime_context: ContextSlot,
     pub(crate) host_error: Option<RuntimeError>,
     /// Set with `host_error` when the error was raised by a helper that ran guest code (a
     /// higher-order operation): the error already holds the trace up to that instruction, and the
@@ -337,6 +337,49 @@ pub(crate) struct NativeVmContinuationFrame {
     pub(crate) stack: Vec<Value>,
 }
 
+/// The runtime context of the invocation an arena belongs to, held through a raw pointer so that a
+/// reference to it (`detached`) is not a borrow of the arena: operations read the context while
+/// they change the arena.
+pub(crate) struct ContextSlot(*mut NativeRuntimeContext);
+
+impl ContextSlot {
+    pub(crate) const fn empty() -> Self {
+        Self(std::ptr::null_mut())
+    }
+
+    pub(crate) fn as_ref(&self) -> Option<&NativeRuntimeContext> {
+        // SAFETY: the pointer is null or the one `set` made from a live box.
+        unsafe { self.0.as_ref() }
+    }
+
+    /// The context with no tie to this borrow of the slot. The caller keeps it only while the
+    /// slot is not set or cleared, which the arena does when an invocation starts and when it is
+    /// reset, never while an operation runs.
+    pub(crate) fn detached<'a>(&self) -> Option<&'a NativeRuntimeContext> {
+        // SAFETY: as in `as_ref`, and the caller's promise above.
+        unsafe { self.0.as_ref() }
+    }
+
+    pub(crate) fn set(&mut self, context: NativeRuntimeContext) {
+        self.clear();
+        self.0 = Box::into_raw(Box::new(context));
+    }
+
+    pub(crate) fn clear(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: the pointer came from `Box::into_raw` in `set` and is cleared here once.
+            drop(unsafe { Box::from_raw(self.0) });
+            self.0 = std::ptr::null_mut();
+        }
+    }
+}
+
+impl Drop for ContextSlot {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct NativeRuntimeContext {
     pub(crate) instance: *mut Instance,
@@ -416,7 +459,7 @@ impl NativeListArena {
             tagged_values: Vec::new(),
             tagged_chunk_starts: std::collections::BTreeMap::new(),
             native_vm_continuations: Vec::new(),
-            runtime_context: None,
+            runtime_context: ContextSlot::empty(),
             host_error: None,
             host_error_adds_native_trace: false,
             decline_persists: false,
@@ -527,7 +570,7 @@ impl NativeListArena {
         tagged_values.clear();
         tagged_chunk_starts.clear();
         native_vm_continuations.clear();
-        *runtime_context = None;
+        runtime_context.clear();
         *host_error = None;
         *host_error_adds_native_trace = false;
         *decline_persists = false;
@@ -2735,7 +2778,7 @@ impl NativeListArena {
         limits: VmLimits,
     ) {
         self.constant_values = constants;
-        self.runtime_context = Some(NativeRuntimeContext {
+        self.runtime_context.set(NativeRuntimeContext {
             instance,
             artifact,
             budget,
@@ -2755,9 +2798,7 @@ impl NativeListArena {
         if arguments.len() != tags.len() {
             return None;
         }
-        // SAFETY: as in `execute_native_operation_general`.
-        let runtime: &NativeRuntimeContext =
-            unsafe { &*(self.runtime_context.as_ref()? as *const NativeRuntimeContext) };
+        let runtime = self.runtime_context.detached()?;
         match request.operation {
             native_backend::NATIVE_BRIDGE_TEXT_LENGTH => {
                 if tags != [4] || request.result_tag != 1 {
@@ -2890,11 +2931,11 @@ impl NativeListArena {
         if arguments.len() != argument_tags.len() {
             return None;
         }
-        // SAFETY: the context is set once per entry by `attach_runtime_context` and cleared only
-        // when the arena is reset, neither of which happens while an operation runs; reading it
-        // through a pointer avoids cloning two `Arc`s (four atomic operations) per operation.
-        let runtime: &NativeRuntimeContext =
-            unsafe { &*(self.runtime_context.as_ref()? as *const NativeRuntimeContext) };
+        // The context is set once per entry by `attach_runtime_context` and cleared only when
+        // the arena is reset, neither of which happens while an operation runs; it is read
+        // through the slot's pointer, so the `&mut self` calls below do not overlap a borrow of
+        // the field, and no `Arc` is cloned per operation.
+        let runtime = self.runtime_context.detached()?;
         let function_index = usize::try_from(function_index).ok()?;
         let instruction_index = usize::try_from(instruction_index).ok()?;
         let function = runtime.artifact.functions.get(function_index)?;
