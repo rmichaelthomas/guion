@@ -4431,6 +4431,7 @@ impl Instance {
                 NativeBackend::eligibility_profile_json(
                     &self.artifact,
                     self.policy.call_depth_limit,
+                    self.policy.max_integer_digits,
                 )
             },
             NativeBackend::compile_profile_json,
@@ -4595,6 +4596,7 @@ impl Instance {
                 runtime_profile.is_some(),
                 self.native_whole_program_entry.then_some(index),
                 self.policy.call_depth_limit,
+                self.policy.max_integer_digits,
             );
             if let Some(native) = self.native.as_ref() {
                 self.native_code = Some(native.shared_code());

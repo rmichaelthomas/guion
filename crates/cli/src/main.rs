@@ -1103,7 +1103,11 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             }
         }
         "inspect" if args.iter().any(|argument| argument == "--speed") => {
-            return speed_report(&artifact, json_inspect);
+            return speed_report(
+                &artifact,
+                json_inspect,
+                runtime_policy(&project_root)?.max_integer_digits,
+            );
         }
         "inspect" if args.iter().any(|argument| argument == "--grants") => {
             let inspected =
@@ -2880,6 +2884,9 @@ fn speed_advice(code: &str, reason: &str) -> String {
         "recursive_function" => format!(
             "{reason}. Raise nothing: recursion is fast at the default call depth limit of 128; a limit above 256 keeps it in the interpreter."
         ),
+        "integer_digit_limit" => format!(
+            "{reason}. Raise max_integer_digits to 19 or more to get machine code."
+        ),
         "text_append_to_local" => "this function appends to a text variable; the interpreter does that in place, so it is left there on purpose.".to_owned(),
         "callee_requires_vm" => format!("{reason}. A function is only compiled when everything it calls is."),
         "native_loop_value_arena_retention" => "a loop here builds text, JSON or file values; the interpreter frees them as the loop goes, so it is left there on purpose.".to_owned(),
@@ -2890,14 +2897,26 @@ fn speed_advice(code: &str, reason: &str) -> String {
 
 /// `guion inspect --speed`: for each function, whether it runs as machine code or in the
 /// interpreter, and when it is in the interpreter, why and where.
-fn speed_report(artifact: &Artifact, json: bool) -> Result<ExitCode, String> {
+fn speed_report(
+    artifact: &Artifact,
+    json: bool,
+    project_integer_digits: usize,
+) -> Result<ExitCode, String> {
     let call_depth_limit = artifact
         .build_metadata
         .as_ref()
         .map(|metadata| metadata.resource_limits.call_depth_limit)
         .unwrap_or_else(|| HostPolicy::default().call_depth_limit);
+    let max_integer_digits = artifact
+        .build_metadata
+        .as_ref()
+        .map(|metadata| metadata.resource_limits.max_integer_digits)
+        .map_or(project_integer_digits, |digits| {
+            digits.min(project_integer_digits)
+        });
     let policy = HostPolicy {
         call_depth_limit,
+        max_integer_digits,
         ..HostPolicy::default()
     };
     let instance = Runtime::new()

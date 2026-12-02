@@ -4617,10 +4617,8 @@ fn native_json_result_helpers_deopt_without_changing_policy_errors() {
         .expect_err("VM JSON integer conversion must honor the digit limit");
     assert_eq!(native_error, vm_error);
     assert_eq!(native_error.code, "R_INTEGER_LIMIT");
-    assert!(native
-        .native_function_names()
-        .iter()
-        .any(|name| name == "main"));
+    // Under a digit limit below a word's width the interpreter runs everything.
+    assert!(native.native_function_names().is_empty());
 }
 
 #[test]

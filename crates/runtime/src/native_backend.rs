@@ -870,11 +870,13 @@ impl NativeBackend {
         profile_guest_branches: bool,
         root: Option<usize>,
         call_depth_limit: usize,
+        max_integer_digits: usize,
     ) -> Option<Self> {
         let (mut eligible, mut rejection_profiles) = native_eligibility_report(
             artifact,
             cfg!(feature = "native-value-bridge"),
             call_depth_limit,
+            max_integer_digits,
         );
         // Compiling costs far more than most library functions a program imports but never
         // calls would ever return. The reachable set is closed under calls, so what remains
@@ -1567,11 +1569,13 @@ impl NativeBackend {
     pub(crate) fn eligibility_profile_json(
         artifact: &Artifact,
         call_depth_limit: usize,
+        max_integer_digits: usize,
     ) -> serde_json::Value {
         let (_, rejected) = native_eligibility_report(
             artifact,
             cfg!(feature = "native-value-bridge"),
             call_depth_limit,
+            max_integer_digits,
         );
         serde_json::json!({
             "functions": [],
@@ -8409,10 +8413,15 @@ fn instruction_may_allocate_native_arena_value(op: &Op) -> bool {
 /// recursion on the VM.
 const MAX_NATIVE_RECURSION_DEPTH: usize = 256;
 
+/// Digits an `i64` word can hold in every case (`i64::MAX` has 19). Under a smaller
+/// `max_integer_digits` a word result can already be over the limit, so machine code is not used.
+const NATIVE_WORD_DIGITS: usize = 19;
+
 fn native_eligibility_report(
     artifact: &Artifact,
     native_value_bridge_enabled: bool,
     call_depth_limit: usize,
+    max_integer_digits: usize,
 ) -> (Vec<bool>, Vec<Option<NativeFunctionRejectionProfile>>) {
     let recursive = recursive_functions(&artifact.functions);
     let allocation_sites = native_arena_allocation_sites(artifact);
@@ -8435,6 +8444,17 @@ fn native_eligibility_report(
         .iter()
         .enumerate()
         .map(|(index, function)| {
+            if max_integer_digits < NATIVE_WORD_DIGITS {
+                return Some(NativeFunctionRejectionProfile {
+                    name: function.name.clone(),
+                    reason_code: "integer_digit_limit".into(),
+                    reason: format!(
+                        "machine code does arithmetic in 64-bit words and does not check the integer digit limit, which is {max_integer_digits}; with a limit below {NATIVE_WORD_DIGITS} digits the interpreter runs the program so every result is checked"
+                    ),
+                    blocking_instruction: None,
+                    blocking_callee: None,
+                });
+            }
             if recursive[index] && call_depth_limit > MAX_NATIVE_RECURSION_DEPTH {
                 return Some(NativeFunctionRejectionProfile {
                     name: function.name.clone(),
