@@ -1611,6 +1611,11 @@ mod tests {
     }
 
     #[test]
+    fn json_keys_in_order_is_gated_on_format_93() {
+        assert_gated(Op::JsonKeysInOrder, 93);
+    }
+
+    #[test]
     fn radix_instructions_are_gated_on_format_90() {
         assert_gated(Op::IntToTextRadix, 90);
         assert_gated(Op::TextParseIntRadix, 90);
@@ -5099,6 +5104,7 @@ pub enum Op {
     TextLower,
     TextUpper,
     JsonKeys,
+    JsonKeysInOrder,
     JsonStringifyPretty,
     IntToTextRadix,
     TextParseIntRadix,
@@ -5308,7 +5314,7 @@ impl Artifact {
         artifact_uses_int_map(self)
     }
 
-    pub const CURRENT_VERSION: u32 = 92;
+    pub const CURRENT_VERSION: u32 = 93;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -5704,6 +5710,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 93 && artifact_uses_json_keys_in_order(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "json_keys_in_order requires artifact format 93",
             ));
         }
         if self.format_version < 91 && artifact_uses_make_link(self) {
@@ -6180,6 +6192,7 @@ impl Artifact {
                     Op::TextParseIntRadix => w.u8(230),
                     Op::TomlGetTextList => w.u8(231),
                     Op::TomlKeys => w.u8(232),
+                    Op::JsonKeysInOrder => w.u8(234),
                     Op::RandomBytes => w.u8(201),
                     Op::SqliteBeginRead => w.u8(202),
                     Op::LogAppend => w.u8(203),
@@ -6889,6 +6902,13 @@ impl Artifact {
                         return Err(ArtifactError::new(
                             "E_ARTIFACT_VERSION",
                             LIST_FUNCTIONS_REQUIRE_92,
+                        ));
+                    }
+                    234 if format_version >= 93 => Op::JsonKeysInOrder,
+                    234 => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_VERSION",
+                            "json_keys_in_order requires artifact format 93",
                         ));
                     }
                     210 if format_version >= 74 => {
@@ -7771,6 +7791,15 @@ fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
             .code
             .iter()
             .any(|instruction| matches!(instruction.op, Op::List(_)))
+    })
+}
+
+fn artifact_uses_json_keys_in_order(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function
+            .code
+            .iter()
+            .any(|instruction| matches!(instruction.op, Op::JsonKeysInOrder))
     })
 }
 

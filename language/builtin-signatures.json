@@ -2726,6 +2726,14 @@
       "operation": "JsonKeys"
     },
     {
+      "name": "json_keys_in_order_native",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Result[List[Text], JsonError]",
+      "operation": "JsonKeysInOrder"
+    },
+    {
       "name": "int_to_text_radix_native",
       "parameters": [
         "Int",

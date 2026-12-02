@@ -37,6 +37,7 @@ Everyday forms: see `docs/reference.md`.
 - `text_starts_with(value: Text, prefix: Text) -> Bool` and `text_ends_with(value: Text, suffix: Text) -> Bool` in `std:text` test whether a `Text` begins or ends with another, comparing Unicode scalar values as `len` and `text_slice` count them. An empty prefix or suffix is `true`, and one longer than the value is `false`, never an error: `text_starts_with("/Users/x/target/a", "/Users/x/target/")` is `true`, `text_starts_with("/", "/Users/x/target/")` is `false` and `text_ends_with("a.tar.gz", ".gz")` is `true`. They are written in Guion in `std:text`, need no grant and no artifact format change, and run in the browser VM.
 - The list toolkit (artifact format 92): `list_slice(xs, start, end)` (as `text_slice`), `list_concat(a, b)`, `a + b`, `list_reverse`, `list_contains`, `list_index_of` (`Option[Int]`) and `list_count` (the equality of `==`; `E_FN_COMPARE` for function values), `list_range(start, end)` and `list_range_step(start, end, step)` (the numbers `for i in range(...)` visits; step 0 is `R_RANGE_STEP`), `list_sum` (`Int` exact, `Float64` left to right), `list_min` and `list_max` (`Option`; first of equal `Float64` wins), `list_argsort` (`sort`'s order, as indices) and `list_take` (a gather; `R_LIST_INDEX`). Results are new lists. Details: `docs/reference.md`.
 - `json_keys(value: Json) -> Result[List[Text], JsonError]` in `std:json` (artifact format 90) lists an object's top-level keys in the order `json_stringify` writes them, which is ascending byte order of the key text; a value that is not an object is `Err` with code `R_JSON_TYPE`. It needs no grant and runs in the browser VM.
+- `json_keys_in_order(source: Text) -> Result[List[Text], JsonError]` in `std:json` (artifact format 93) lists the top-level keys of the JSON object a text writes in the order the text writes them (a `Json` value keeps its keys sorted, so the order is read from the text). The text is decoded as `json_parse` decodes it, with the same errors and limits; text that is not an object is `Err` with code `R_JSON_TYPE`. It needs no grant and runs in the browser VM.
 - `json_stringify_pretty(value: Json, indent: Int) -> Text` in `std:json` (artifact format 90) writes the value with each array element and object member on its own line, indented by `indent` spaces per level (0 to 16, else the runtime fault `R_JSON_INDENT`; 0 puts the lines at the left edge), `": "` after a key, `,` at the end of every line but the last of a container, `{}` and `[]` for empty containers, no trailing newline, non-ASCII text as is, and strings and numbers written as `json_stringify` writes them. It needs no grant and runs in the browser VM.
 - `int_to_text_radix(value: Int, radix: Int) -> Text` and `text_parse_int_radix(text: Text, radix: Int) -> Result[Int, FileError]` in `std:text` (artifact format 90) write and read an `Int` of any size in radix 2 to 36: lowercase digits, a leading `-` for a negative value, no prefix, no separators; parsing accepts either case and one optional leading `-` and gives `Err` with code `E_INT_PARSE` for anything else. A radix outside 2 to 36 is `R_RADIX_RANGE`, a parsed value over the digit limit `R_INTEGER_LIMIT`. Pure, no grant; the browser VM runs them.
 - `fs_set_mode(path: Text, mode: Int) -> Result[Unit, FileError]` and `fs_mode(path: Text) -> Result[Int, FileError]` in `std:fs` (artifact format 90) set and read permission bits as an `Int`, as `chmod` does and following symlinks. `mode` is 0 to `0o7777` (`0o600`, `0o755`, `0o4755`); anything else is `R_FILE_MODE_INVALID`. `fs_mode` returns the bits as an `Int` (`0o600` is 384), so `int_to_text_radix(mode, 8)` shows `"600"`. The path resolves against the granted file root like every other `std:fs` function, never the working directory, so it cannot leave the root; `fs_set_mode` needs the file-write grant and is reported as `filesystem.write`, `fs_mode` needs the file-read grant and is reported as `filesystem.read`. A missing path is `R_FILE_NOT_FOUND` and a refusal by the operating system is `R_FILE_PERMISSION`. Where the host has no permission bits (Windows) both are `R_FILE_UNSUPPORTED`, and the browser VM refuses them with `R_HOST_UNSUPPORTED`. A recording keeps them on the tape like the other file operations.
@@ -301,6 +302,7 @@ json_index(Json, Int) -> Json
 json_int(Int) -> Json
 json_int_column(Json, Text) -> List[Int]
 json_is_null(Json) -> Bool
+json_keys_in_order_native(Text) -> Result[List[Text], JsonError]
 json_keys_native(Json) -> Result[List[Text], JsonError]
 json_len(Json) -> Int
 json_null() -> Json
@@ -696,6 +698,7 @@ std:json — pub fn json_bool_safe(value: Json) -> Result[Bool, JsonError]
 std:json — pub fn json_float_safe(value: Json) -> Result[Float64, JsonError]
 std:json — pub fn json_int_list_safe(value: Json) -> Result[List[Int], JsonError]
 std:json — pub fn json_keys(value: Json) -> Result[List[Text], JsonError]
+std:json — pub fn json_keys_in_order(source: Text) -> Result[List[Text], JsonError]
 std:json — pub fn json_stringify_pretty(value: Json, indent: Int) -> Text
 std:jsonl — pub fn jsonl_open(path: Text) -> Result[FileReader, FileError]
 std:jsonl — pub fn jsonl_next(reader: FileReader) -> Result[Option[JsonlLine], FileError]
@@ -1410,6 +1413,7 @@ R_JSON_INDEX
 R_JSON_KEY
 R_JSON_PARSE
 R_JSON_TYPE
+R_JSON_TYPER_JSON_DUPLICATE_KEYR_JSON_PARSE
 R_LIST_INDEX
 R_LOCAL_UNINITIALIZED
 R_MAP_DUPLICATE_KEY
@@ -1700,4 +1704,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:a22e346cebb0643cb4c8139982c14f596efccc66a4722b643a07cb03282a14d0. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:44c93d9710b01b6688a8164e65b458b43f78dc65409f9c876705ec34e7886454. Validated by `cargo xtask agent-reference --check`. -->

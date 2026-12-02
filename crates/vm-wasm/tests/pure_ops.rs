@@ -733,3 +733,30 @@ fn main() -> Int:
     );
     agree("utc-datetime", &source, "transcript", &[expected]);
 }
+
+// `json_keys_in_order` runs in the browser VM with the keys, order and error codes of the native
+// runtime.
+#[test]
+fn browser_json_keys_in_order_matches_native() {
+    agree(
+        "json-keys-in-order",
+        r#"import "std:json"
+import "std:text"
+
+fn keys_of(text: Text) -> Text:
+    match json_keys_in_order(text):
+        Ok(keys):
+            return "[" + text_join(keys, "|") + "]"
+        Err(problem):
+            return json_error_code(problem)
+
+fn transcript() -> Text:
+    return keys_of("{\"b\":1,\"a\":{\"z\":2,\"y\":[{\"q\":1}]},\"c\":\"},{\\\"k\\\":\"}") + keys_of(" {} ") + keys_of("{\"\\u00e9\":1,\"B\":2}") + keys_of("[1]") + keys_of("{\"a\":1,\"a\":2}") + keys_of("{\"a\"")
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["[b|a|c][][\u{e9}|B]R_JSON_TYPER_JSON_DUPLICATE_KEYR_JSON_PARSE"],
+    );
+}

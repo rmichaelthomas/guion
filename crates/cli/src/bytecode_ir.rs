@@ -457,6 +457,7 @@ fn parse_instruction(
         "IntToTextRadix" => Op::IntToTextRadix,
         "TextParseIntRadix" => Op::TextParseIntRadix,
         "JsonKeys" => Op::JsonKeys,
+        "JsonKeysInOrder" => Op::JsonKeysInOrder,
         "JsonStringifyPretty" => Op::JsonStringifyPretty,
         "StdinReadLine" => Op::StdinReadLine,
         "StdinReadAll" => Op::StdinReadAll,

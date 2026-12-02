@@ -11610,6 +11610,35 @@
       },
       "source_signature": "`json_keys(value: Json) -> Result[List[Text], JsonError]`",
       "declared_status": "Implemented in artifact format 90; no grant, no effect; runs in the browser VM"
+    },    {
+      "id": "host_operation-json-keys-in-order",
+      "kind": "host_operation",
+      "name": "JSON keys in document order",
+      "owner_task": 3,
+      "source": "language/host-api.md#public-operations",
+      "compiler_status": {
+        "bootstrap": "implemented",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "host_operation.json-keys-in-order.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "host_operation.json-keys-in-order.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "host_operation.json-keys-in-order.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      },
+      "source_signature": "`json_keys_in_order(source: Text) -> Result[List[Text], JsonError]`",
+      "declared_status": "Implemented in artifact format 93; no grant, no effect; runs in the browser VM"
     },
     {
       "id": "host_operation-json-pretty-encode",
@@ -11930,6 +11959,33 @@
         },
         "interaction": {
           "case_id": "opcode-json-keys.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },    {
+      "id": "opcode-json-keys-in-order",
+      "kind": "opcode",
+      "name": "JsonKeysInOrder",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-json-keys-in-order.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-json-keys-in-order.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-json-keys-in-order.interaction",
           "state": "implemented",
           "owner_task": 3
         }

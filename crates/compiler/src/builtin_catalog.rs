@@ -320,6 +320,7 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         "IntToTextRadix" => Op::IntToTextRadix,
         "TextParseIntRadix" => Op::TextParseIntRadix,
         "JsonKeys" => Op::JsonKeys,
+        "JsonKeysInOrder" => Op::JsonKeysInOrder,
         "JsonStringifyPretty" => Op::JsonStringifyPretty,
         "StdinReadLine" => Op::StdinReadLine,
         "StdinReadAll" => Op::StdinReadAll,

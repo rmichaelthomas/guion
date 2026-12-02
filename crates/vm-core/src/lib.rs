@@ -5197,6 +5197,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::TextLower => "TextLower",
         Op::TextUpper => "TextUpper",
         Op::JsonKeys => "JsonKeys",
+        Op::JsonKeysInOrder => "JsonKeysInOrder",
         Op::JsonStringifyPretty => "JsonStringifyPretty",
         Op::IntToTextRadix => "IntToTextRadix",
         Op::TextParseIntRadix => "TextParseIntRadix",

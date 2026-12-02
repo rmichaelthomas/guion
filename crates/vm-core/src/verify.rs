@@ -2154,6 +2154,17 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                     Box::new(Type::JsonError),
                 ));
             }
+            Op::JsonKeysInOrder => {
+                if pop_type(&mut state.stack, pc)? != Type::Text {
+                    return Err(format!(
+                        "json_keys_in_order requires Text at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::List(Box::new(Type::Text))),
+                    Box::new(Type::JsonError),
+                ));
+            }
             Op::JsonStringifyPretty => {
                 if pop_type(&mut state.stack, pc)? != Type::Int
                     || pop_type(&mut state.stack, pc)? != Type::Json
