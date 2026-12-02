@@ -3395,6 +3395,27 @@ fn formatter_normalizes_line_endings_and_trailing_space_without_losing_comments_
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn fmt_spaces_an_opening_bracket_that_starts_a_value() {
+    let dir = std::env::temp_dir().join(format!("guion-fmt-brackets-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("main.gu");
+    let body = "fn main() -> Int:\n    let xs: List[Int] = []\n    let ys: List[List[Int]] = [[1], [2, 3]]\n    if len(xs) == 0 or (len(ys) > 1 and not (len(xs) > 0)):\n        return len(ys[0])\n    return len([1, 2])\n";
+    fs::write(&source, body).unwrap();
+    let formatted = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["fmt", source.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        formatted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&formatted.stderr)
+    );
+    assert_eq!(fs::read_to_string(&source).unwrap(), body);
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[cfg(feature = "python-interop")]
 #[test]
 fn cli_runs_typed_python_imports_only_when_an_interpreter_is_explicitly_configured() {
