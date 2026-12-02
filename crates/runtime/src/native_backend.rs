@@ -1880,8 +1880,12 @@ impl NativeBackend {
             ) || matches!(
                 &instruction.op,
                 Op::CallFn(_) | Op::MakeClosure(_, _)
-            ) || matches!(&instruction.op, Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some()) || matches!(&instruction.op, Op::WriteTextAtomic)
-                || matches!(&instruction.op, Op::List(guion_model::ListFunction::Argsort));
+            ) || native_host_op_code(&instruction.op).is_some()
+                || matches!(&instruction.op, Op::WriteTextAtomic)
+                || matches!(
+                    &instruction.op,
+                    Op::List(guion_model::ListFunction::Argsort)
+                );
             direct_operation_requires_capture
                 || tagged_value_requires_capture
                 || record_requires_direct_call
@@ -3444,12 +3448,23 @@ impl NativeBackend {
                                 .load(types::I64, MemFlagsData::new(), out_address, 0);
                         stack.push(result);
                     }
-                    Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some() => {
-                        let code = native_higher_order_code(*kind)
+                    host_op if native_host_op_code(host_op).is_some() => {
+                        let code = native_host_op_code(host_op)
                             .ok_or_else(|| "unsupported higher-order operation".to_owned())?;
-                        let fold = *kind == HigherOrderKind::FoldList;
-                        let function_value =
-                            stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let host_list_op = native_host_list_op(host_op);
+                        let kind = match host_op {
+                            Op::HigherOrder(kind) => *kind,
+                            _ => HigherOrderKind::MapList,
+                        };
+                        let fold = kind == HigherOrderKind::FoldList;
+                        let function_value = if host_list_op
+                            .as_ref()
+                            .is_some_and(|host| host.static_target.is_some())
+                        {
+                            builder.ins().iconst(types::I64, 0)
+                        } else {
+                            stack.pop().ok_or_else(|| "stack underflow".to_owned())?
+                        };
                         let initial = if fold {
                             stack.pop().ok_or_else(|| "stack underflow".to_owned())?
                         } else {
@@ -3461,7 +3476,7 @@ impl NativeBackend {
                             .ok_or_else(|| "missing higher-order input types".to_owned())?;
                         let list_position = input_types
                             .len()
-                            .checked_sub(if fold { 3 } else { 2 })
+                            .checked_sub(native_host_op_pops(host_op))
                             .ok_or_else(|| "higher-order stack underflow".to_owned())?;
                         let Some(Type::List(item_type)) = input_types.get(list_position) else {
                             return Err("missing higher-order list type".to_owned());
@@ -3473,14 +3488,18 @@ impl NativeBackend {
                             .ok_or_else(|| "missing higher-order result type".to_owned())?;
                         // The element type, and what the result carries: the accumulator, the
                         // elements a map produces, or a Bool.
-                        let carried = match (kind, result_type) {
-                            (HigherOrderKind::MapList, Type::List(item)) => (**item).clone(),
-                            (HigherOrderKind::TryMapList, Type::List(item)) => match &**item {
-                                Type::Result(ok, _) => (**ok).clone(),
-                                _ => return Err("unexpected higher-order result".to_owned()),
-                            },
-                            (HigherOrderKind::FilterList, _) => (**item_type).clone(),
-                            (_, other) => other.clone(),
+                        let carried = if code >= NATIVE_LIST_OP_SORT_BY {
+                            (**item_type).clone()
+                        } else {
+                            match (&kind, result_type) {
+                                (HigherOrderKind::MapList, Type::List(item)) => (**item).clone(),
+                                (HigherOrderKind::TryMapList, Type::List(item)) => match &**item {
+                                    Type::Result(ok, _) => (**ok).clone(),
+                                    _ => return Err("unexpected higher-order result".to_owned()),
+                                },
+                                (HigherOrderKind::FilterList, _) => (**item_type).clone(),
+                                (_, other) => other.clone(),
+                            }
                         };
                         let types_word =
                             native_bridge_tag(item_type) | (native_bridge_tag(&carried) << 8);
@@ -6511,7 +6530,7 @@ impl<'a> ListFlow<'a> {
             }
             return match &instruction.op {
                 Op::Length | Op::Index | Op::List(_) | Op::Equal | Op::NotEqual => Ok(()),
-                Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some() => Ok(()),
+                op if native_host_op_code(op).is_some() => Ok(()),
                 Op::Store(_) if aliases.get(at).copied().unwrap_or(false) => Ok(()),
                 Op::Call(target, argc) => {
                     let argument = position + argc - before;
@@ -6851,6 +6870,10 @@ fn infer_native_types(
                             | Op::ListSet
                             | Op::HigherOrder(_)
                             | Op::List(_)
+                            | Op::SortBy(_)
+                            | Op::SortByKey(_)
+                            | Op::SortByIntKey(_)
+                            | Op::ParallelMap(_)
                     )
                 {
                     return None;
@@ -7465,15 +7488,32 @@ fn infer_native_types(
                 state.stack.truncate(start);
                 state.stack.push(*result);
             }
-            Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some() => {
-                // The function value is on top, over the fold's initial value and the list.
-                let Type::Fn(parameters, result) = state.stack.pop()? else {
-                    return None;
-                };
+            op if native_host_op_code(op).is_some() => {
+                let code = native_host_op_code(op)?;
+                let host_list_op = native_host_list_op(op);
+                // The function value is on top, over the fold's initial value and the list; the
+                // forms that name their function have none.
+                let (parameters, result) =
+                    match host_list_op.as_ref().and_then(|host| host.static_target) {
+                        Some(target) => {
+                            let callee = functions.get(target)?;
+                            (callee.parameters.clone(), Box::new(callee.result.clone()))
+                        }
+                        None => {
+                            let Type::Fn(parameters, result) = state.stack.pop()? else {
+                                return None;
+                            };
+                            (parameters, result)
+                        }
+                    };
                 if !native_fn_type_ok(&Type::Fn(parameters.clone(), result.clone())) {
                     return None;
                 }
-                let initial = if *kind == HigherOrderKind::FoldList {
+                let kind = match op {
+                    Op::HigherOrder(kind) => *kind,
+                    _ => HigherOrderKind::MapList,
+                };
+                let initial = if kind == HigherOrderKind::FoldList {
                     Some(state.stack.pop()?)
                 } else {
                     None
@@ -7485,40 +7525,75 @@ fn infer_native_types(
                 if !is_native_item(&item) {
                     return None;
                 }
-                let produced = match kind {
-                    HigherOrderKind::MapList => {
-                        if parameters != [item.clone()] || !is_native_item(&result) {
-                            return None;
-                        }
-                        Type::List(result)
+                let produced = if code >= NATIVE_LIST_OP_SORT_BY {
+                    // The sorts run on lists of words.
+                    if !matches!(item, Type::Int | Type::Float64 | Type::Bool) {
+                        return None;
                     }
-                    HigherOrderKind::TryMapList => {
-                        if parameters != [item.clone()] || !is_native_item(&result) {
-                            return None;
+                    match code {
+                        NATIVE_LIST_OP_SORT_BY => {
+                            if parameters != [item.clone(), item.clone()] || *result != Type::Int {
+                                return None;
+                            }
+                            Type::List(Box::new(item))
                         }
-                        Type::List(Box::new(Type::Result(result, Box::new(Type::TaskError))))
+                        NATIVE_LIST_OP_SORT_BY_KEY => {
+                            if parameters != [item.clone()]
+                                || !matches!(*result, Type::Int | Type::Float64)
+                            {
+                                return None;
+                            }
+                            Type::List(Box::new(item))
+                        }
+                        NATIVE_LIST_OP_SORT_BY_INT_KEY => {
+                            if parameters != [item.clone()] || *result != Type::Int {
+                                return None;
+                            }
+                            Type::List(Box::new(item))
+                        }
+                        _ => {
+                            if parameters != [item.clone()] || *result != Type::Int {
+                                return None;
+                            }
+                            Type::List(Box::new(item))
+                        }
                     }
-                    HigherOrderKind::FilterList => {
-                        if parameters != [item.clone()] || *result != Type::Bool {
-                            return None;
+                } else {
+                    match kind {
+                        HigherOrderKind::MapList => {
+                            if parameters != [item.clone()] || !is_native_item(&result) {
+                                return None;
+                            }
+                            Type::List(result)
                         }
-                        Type::List(Box::new(item))
-                    }
-                    HigherOrderKind::AnyList | HigherOrderKind::AllList => {
-                        if parameters != [item.clone()] || *result != Type::Bool {
-                            return None;
+                        HigherOrderKind::TryMapList => {
+                            if parameters != [item.clone()] || !is_native_item(&result) {
+                                return None;
+                            }
+                            Type::List(Box::new(Type::Result(result, Box::new(Type::TaskError))))
                         }
-                        Type::Bool
-                    }
-                    _ => {
-                        let accumulator = initial?;
-                        if !is_native_item(&accumulator)
-                            || parameters != [accumulator.clone(), item.clone()]
-                            || *result != accumulator
-                        {
-                            return None;
+                        HigherOrderKind::FilterList => {
+                            if parameters != [item.clone()] || *result != Type::Bool {
+                                return None;
+                            }
+                            Type::List(Box::new(item))
                         }
-                        accumulator
+                        HigherOrderKind::AnyList | HigherOrderKind::AllList => {
+                            if parameters != [item.clone()] || *result != Type::Bool {
+                                return None;
+                            }
+                            Type::Bool
+                        }
+                        _ => {
+                            let accumulator = initial?;
+                            if !is_native_item(&accumulator)
+                                || parameters != [accumulator.clone(), item.clone()]
+                                || *result != accumulator
+                            {
+                                return None;
+                            }
+                            accumulator
+                        }
                     }
                 };
                 state.stack.push(produced);
@@ -7884,6 +7959,10 @@ fn native_arena_allocation_sites_with(artifact: &Artifact, lists: bool) -> Vec<V
                                     | Op::ListSet
                                     | Op::List(_)
                                     | Op::HigherOrder(_)
+                                    | Op::SortBy(_)
+                                    | Op::SortByKey(_)
+                                    | Op::SortByIntKey(_)
+                                    | Op::ParallelMap(_)
                             )
                             && type_states
                                 .as_ref()
@@ -7904,6 +7983,10 @@ fn native_arena_allocation_sites_with(artifact: &Artifact, lists: bool) -> Vec<V
                             Op::Array(_, _) | Op::List(_) | Op::HigherOrder(_) => {
                                 result_is_handle(ip)
                             }
+                            Op::SortBy(_)
+                            | Op::SortByKey(_)
+                            | Op::SortByIntKey(_)
+                            | Op::ParallelMap(_) => result_is_handle(ip),
                             Op::GetField(_, _) | Op::Add => result_is_handle(ip),
                             // Indexing a list hands back a handle the list already holds;
                             // only a map lookup goes through the bridge and allocates one.
@@ -8087,6 +8170,10 @@ fn loop_safepoint_functions(artifact: &Artifact) -> Vec<bool> {
                                     | Op::ListSet
                                     | Op::List(_)
                                     | Op::HigherOrder(_)
+                                    | Op::SortBy(_)
+                                    | Op::SortByKey(_)
+                                    | Op::SortByIntKey(_)
+                                    | Op::ParallelMap(_)
                             )
                     })
                     .collect()
@@ -8446,6 +8533,9 @@ pub(crate) fn native_higher_order_code(kind: HigherOrderKind) -> Option<i64> {
         HigherOrderKind::AnyList => Some(3),
         HigherOrderKind::AllList => Some(4),
         HigherOrderKind::TryMapList => Some(5),
+        HigherOrderKind::SortBy => Some(NATIVE_LIST_OP_SORT_BY),
+        HigherOrderKind::SortByKey => Some(NATIVE_LIST_OP_SORT_BY_KEY),
+        HigherOrderKind::SortByIntKey => Some(NATIVE_LIST_OP_SORT_BY_INT_KEY),
         _ => None,
     }
 }
@@ -8459,6 +8549,64 @@ pub(crate) fn native_higher_order_kind(code: i64) -> Option<HigherOrderKind> {
         4 => Some(HigherOrderKind::AllList),
         5 => Some(HigherOrderKind::TryMapList),
         _ => None,
+    }
+}
+
+/// Codes for the sorts, which the host runs as the interpreter's own instruction on the operands
+/// read from the arena. `parallel_map` and `try_parallel_map` are not among them: the allocation
+/// their worker threads charge is not the calling thread's own, so a function abandoned after
+/// the operation could not hand back exactly what it charged, and `parallel_map`'s result is a
+/// `Result` holding a list, which has no native form.
+pub(crate) const NATIVE_LIST_OP_SORT_BY: i64 = 6;
+pub(crate) const NATIVE_LIST_OP_SORT_BY_KEY: i64 = 7;
+pub(crate) const NATIVE_LIST_OP_SORT_BY_INT_KEY: i64 = 8;
+
+/// What machine code needs to know about an instruction the host runs on lists: its code and the
+/// function it names when the instruction carries one.
+pub(crate) struct NativeHostListOp {
+    pub(crate) code: i64,
+    /// The function the instruction names itself (`Op::SortBy(target)`), if it does; otherwise a
+    /// function value is on the stack.
+    pub(crate) static_target: Option<usize>,
+}
+
+/// The sorts, in the form that carries a function index and the form that takes
+/// a function value from the stack.
+pub(crate) fn native_host_list_op(op: &Op) -> Option<NativeHostListOp> {
+    let (code, static_target) = match op {
+        Op::SortBy(target) => (NATIVE_LIST_OP_SORT_BY, Some(*target)),
+        Op::SortByKey(target) => (NATIVE_LIST_OP_SORT_BY_KEY, Some(*target)),
+        Op::SortByIntKey(target) => (NATIVE_LIST_OP_SORT_BY_INT_KEY, Some(*target)),
+        Op::HigherOrder(kind) => {
+            let code = native_higher_order_code(*kind)?;
+            if code < NATIVE_LIST_OP_SORT_BY {
+                return None;
+            }
+            (code, None)
+        }
+        _ => return None,
+    };
+    Some(NativeHostListOp {
+        code,
+        static_target,
+    })
+}
+
+/// The code of an instruction the host runs for machine code over a list and a function.
+pub(crate) fn native_host_op_code(op: &Op) -> Option<i64> {
+    match op {
+        Op::HigherOrder(kind) => native_higher_order_code(*kind),
+        other => native_host_list_op(other).map(|list_op| list_op.code),
+    }
+}
+
+/// The operands the instruction pops: the list, the function value if it takes one from the
+/// stack, the initial value of a fold.
+fn native_host_op_pops(op: &Op) -> usize {
+    match op {
+        Op::HigherOrder(HigherOrderKind::FoldList) => 3,
+        Op::HigherOrder(_) => 2,
+        _ => 1,
     }
 }
 
@@ -8782,14 +8930,7 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         Op::MakeFn(_) => (0, 1),
         Op::MakeClosure(_, captured) => (*captured, 1),
         Op::CallFn(argc) => (*argc + 1, 1),
-        Op::HigherOrder(kind) if native_higher_order_code(*kind).is_some() => (
-            if *kind == HigherOrderKind::FoldList {
-                3
-            } else {
-                2
-            },
-            1,
-        ),
+        op if native_host_op_code(op).is_some() => (native_host_op_pops(op), 1),
         Op::Jump(_) => (0, 0),
         _ => return None,
     })
@@ -8843,7 +8984,7 @@ fn stack_depths(function: &Function) -> Option<Vec<Option<usize>>> {
 fn ends_block_with_a_call(op: &Op) -> bool {
     match op {
         Op::Call(_, _) | Op::CallFn(_) => true,
-        Op::HigherOrder(kind) => native_higher_order_code(*kind).is_some(),
+        op if native_host_op_code(op).is_some() => true,
         Op::List(guion_model::ListFunction::Argsort) => true,
         _ => false,
     }

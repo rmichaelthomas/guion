@@ -8230,6 +8230,11 @@ fn native_higher_order_run(
     const DECLINED: i64 = 1;
     const RAISED: i64 = 2;
     const OVERFLOWED: i64 = 3;
+    if kind >= native_backend::NATIVE_LIST_OP_SORT_BY {
+        return native_list_op_run(
+            arena, kind, list, function, depth, types, site, released, out, progress,
+        );
+    }
     let (Some(kind), Ok(depth)) = (
         native_backend::native_higher_order_kind(kind),
         usize::try_from(depth),
@@ -8494,6 +8499,221 @@ fn native_higher_order_run(
             }
             None => {
                 // The handle table is full: hand everything back, as a run that never was.
+                budget.refund(steps);
+                budget.refund_allocation(allocated);
+                arena.charged_bytes = arena.charged_bytes.saturating_sub(allocated);
+                budget.reserve(released);
+                DECLINED
+            }
+        };
+    };
+    out[0] = word;
+    0
+}
+
+/// A sort for machine code: the interpreter's own instruction, run on the operands read from the
+/// arena, with the result stored back as a native list. `code` says which (see
+/// `native_backend::native_host_list_op`). Statuses and accounting are those of
+/// `native_higher_order`.
+///
+/// Nothing runs unless the target is effect free (it and what it calls print and read nothing, so
+/// the interpreter can run the whole instruction again after a decline), the budget is the
+/// program's own and not a worker's (a worker's operations of this kind run in the interpreter,
+/// and so do the next ones) and no tape is recording.
+#[allow(clippy::too_many_arguments)]
+fn native_list_op_run(
+    arena: &mut NativeListArena,
+    code: i64,
+    list: i64,
+    function: i64,
+    depth: i64,
+    types: i64,
+    site: i64,
+    released: i64,
+    out: &mut [i64],
+    progress: &std::cell::Cell<HigherOrderProgress>,
+) -> i64 {
+    const DECLINED: i64 = 1;
+    const RAISED: i64 = 2;
+    const OVERFLOWED: i64 = 3;
+    let Ok(depth) = usize::try_from(depth) else {
+        return DECLINED;
+    };
+    let scalar_type = |tag: i64| match tag {
+        native_backend::NATIVE_BRIDGE_TAG_INT => Some(Type::Int),
+        native_backend::NATIVE_BRIDGE_TAG_FLOAT => Some(Type::Float64),
+        native_backend::NATIVE_BRIDGE_TAG_BOOL => Some(Type::Bool),
+        _ => None,
+    };
+    let Some(item_type) = scalar_type(types & 0xFF) else {
+        return DECLINED;
+    };
+    let Some(context) = arena.runtime_context.as_ref() else {
+        return DECLINED;
+    };
+    let budget = Arc::clone(&context.budget);
+    let artifact = Arc::clone(&context.artifact);
+    let instance_pointer = context.instance;
+    if instance_pointer.is_null() {
+        return DECLINED;
+    }
+    if budget.local_cancellation.is_some() {
+        arena.decline_persists = true;
+        return DECLINED;
+    }
+    let function_index = usize::try_from(site >> 32).ok();
+    let instruction_index = usize::try_from(site & 0xFFFF_FFFF).ok();
+    let Some((host_function, instruction)) = function_index
+        .zip(instruction_index)
+        .and_then(|(function, instruction)| {
+            let host_function = artifact.functions.get(function)?;
+            Some((host_function, host_function.code.get(instruction)?))
+        })
+        .filter(|(_, instruction)| {
+            native_backend::native_host_op_code(&instruction.op) == Some(code)
+        })
+    else {
+        return DECLINED;
+    };
+    let Some(host) = native_backend::native_host_list_op(&instruction.op) else {
+        return DECLINED;
+    };
+    let (target, captured): (usize, Option<Shared<Vec<Value>>>) = match host.static_target {
+        Some(index) => (index, None),
+        None => match native_backend::native_fn_immediate_index(function) {
+            Some(index) => (index, None),
+            None => match arena.value(function) {
+                Some(Value::Function(index)) => (*index, None),
+                Some(Value::Closure(index, values)) => (*index, Some(values.clone())),
+                _ => return DECLINED,
+            },
+        },
+    };
+    let held = captured.as_ref().map_or(0, |values| values.len());
+    let arity = if code == native_backend::NATIVE_LIST_OP_SORT_BY {
+        2
+    } else {
+        1
+    };
+    if artifact
+        .functions
+        .get(target)
+        .is_none_or(|callee| callee.parameters.len() != arity + held)
+    {
+        return DECLINED;
+    }
+    // SAFETY: the instance outlives the arena attached to it.
+    let instance = unsafe { &mut *instance_pointer };
+    if instance.tape.is_some()
+        || !instance
+            .native_code
+            .as_ref()
+            .is_some_and(|code| code.effect_free(target))
+    {
+        // Neither changes from call to call.
+        arena.decline_persists = true;
+        return DECLINED;
+    }
+    let list_value = match item_type {
+        Type::Float64 => {
+            let Some(descriptor) = arena.float_list(list) else {
+                arena.decline_persists = true;
+                return DECLINED;
+            };
+            // SAFETY: a descriptor's data holds `len` words while the arena lives.
+            let words = unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) };
+            let Some(values) = words
+                .iter()
+                .map(|bits| Float64::new(f64::from_bits(*bits)))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return DECLINED;
+            };
+            if values.is_empty() {
+                Value::List(Shared::new(Vec::new()))
+            } else {
+                Value::Float64List(Shared::new(values))
+            }
+        }
+        _ => {
+            let Some(descriptor) = arena.int_list(list) else {
+                arena.decline_persists = true;
+                return DECLINED;
+            };
+            // SAFETY: as above.
+            let words = unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) };
+            Value::List(Shared::new(
+                words
+                    .iter()
+                    .map(|word| {
+                        if item_type == Type::Bool {
+                            Value::Bool(*word != 0)
+                        } else {
+                            Value::Int(BigInt::from_i64(*word))
+                        }
+                    })
+                    .collect(),
+            ))
+        }
+    };
+    // The operands as the interpreter holds them on its stack: the list, the function value if
+    // the instruction takes one, the worker record.
+    let mut stack = vec![list_value];
+    if host.static_target.is_none() {
+        stack.push(match &captured {
+            Some(values) => Value::Closure(target, values.clone()),
+            None => Value::Function(target),
+        });
+    }
+    // Committed to running: the fuel the function reserved goes back to the budget the
+    // operation draws from. From here a panic cannot be a decline.
+    let released = u64::try_from(released).unwrap_or(0);
+    budget.refund(released);
+    let steps_before = budget.remaining.load(Ordering::Relaxed);
+    progress.set(HigherOrderProgress {
+        committed: true,
+        steps_before,
+    });
+    let tally = budget.begin_tally();
+    let mut locals = Vec::new();
+    let outcome = instance.host_op_inner(HostOpContext {
+        instruction,
+        function: host_function,
+        stack: &mut stack,
+        locals: &mut locals,
+        budget: &budget,
+        depth,
+    });
+    let steps = steps_before.saturating_sub(budget.remaining.load(Ordering::Relaxed));
+    out[1] = i64::try_from(steps).unwrap_or(i64::MAX);
+    let span = instruction.span;
+    let result = match outcome {
+        Ok(()) => stack.pop().ok_or_else(|| {
+            // A cancelled operation leaves no result behind.
+            RuntimeError::new("R_CANCELLED", "invocation was cancelled", span)
+        }),
+        Err(error) => Err(error),
+    };
+    let value = match result {
+        Ok(value) => value,
+        Err(error) => {
+            arena.host_error = Some(error);
+            arena.host_error_adds_native_trace = true;
+            return RAISED;
+        }
+    };
+    let word = arena.store_native_list_owned(&value, &item_type);
+    arena.charged_bytes = arena.charged_bytes.saturating_add(tally.charged());
+    let Some(word) = word else {
+        // A result machine code cannot hold: the operation has run and been charged as the
+        // interpreter charges it, so the interpreter carries on after the instruction with it.
+        return match arena.store_value(value) {
+            Some(handle) => {
+                out[0] = handle;
+                OVERFLOWED
+            }
+            None => {
+                let allocated = tally.charged();
                 budget.refund(steps);
                 budget.refund_allocation(allocated);
                 arena.charged_bytes = arena.charged_bytes.saturating_sub(allocated);
