@@ -996,6 +996,7 @@ TOML parsing preserves the original source bytes for an unedited document. Typed
 Codes below are collected from compiler/runtime source and Guion language files. Host error codes are also documented beside their operations in the host API contract.
 
 ```text
+E_0
 E_ABI_ARTIFACT
 E_ABI_ENTRY
 E_ABI_LIMIT
@@ -1083,6 +1084,7 @@ E_EXTERN_TYPE
 E_FIELD_LITERAL
 E_FIELD_PRIVATE
 E_FIELD_UNKNOWN
+E_FIRST
 E_FLOAT_LITERAL
 E_FLOAT_PARSE
 E_FN_CLOSURE
@@ -1704,4 +1706,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:44c93d9710b01b6688a8164e65b458b43f78dc65409f9c876705ec34e7886454. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:224f233b9ec0aa073d8be15368aca3e9473639034f0576a2c14351e9c18f44a9. Validated by `cargo xtask agent-reference --check`. -->
