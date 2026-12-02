@@ -127,6 +127,7 @@ impl TaskParts {
             tape: self.tape,
             tape_lane: lane,
             parallel_calls: 0,
+            parallel_effects: BTreeMap::new(),
             artifact: self.artifact,
             native_constants: self.native_constants,
             registers: self.registers,

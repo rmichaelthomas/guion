@@ -257,3 +257,141 @@ fn a_failure_reports_the_numbers_of_a_sequential_run() {
         }
     }
 }
+
+// Items that write files -------------------------------------------------------------------------
+
+/// What an item that can reach an outside effect (a file written, a request sent) is given: it
+/// cannot be run again, so it runs against everything the call may use, and when it is done the
+/// call judges it against what the items before it left. A failure there is reported at item
+/// level, the same with any worker count. Nothing an item does outside the program happens twice.
+fn effect_programs() -> Vec<Program> {
+    let build = "fn build(n: Int) -> List[Int]:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i * 3)\n        set i = i + 1\n    return xs\n\n";
+    let touch = "fn touch(n: Int) -> Int:\n    let path = \"item\" + int_to_text(n) + \".txt\"\n    var old = \"\"\n    let before = read_text(path)\n    if is_ok(before):\n        set old = unwrap(before)\n    let wrote = write_text(path, old + \"x\")\n    if is_ok(wrote):\n        return 1\n    return 0\n\n";
+    let make = |name: &'static str, body: &str| Program {
+        name,
+        source: body.replace("BUILD ", build).replace("TOUCH ", touch),
+    };
+    vec![
+        make(
+            "the write comes after the work",
+            "TOUCH BUILD fn work(n: Int) -> Int:\n    let size = len(build(n))\n    return size + touch(n)\n\nfn main() -> Unit:\n    print(parallel_map([3, 40, 5, 90, 2, 12, 7, 60], work, WORKERS))\n",
+        ),
+        make(
+            "the write comes before the work",
+            "TOUCH BUILD fn work(n: Int) -> Int:\n    let wrote = touch(n)\n    return len(build(n)) + wrote\n\nfn main() -> Unit:\n    print(parallel_map([3, 40, 5, 90, 2, 12, 7, 60], work, WORKERS))\n",
+        ),
+        make(
+            "per-item results with a write in the middle of the work",
+            "import \"std:process\"\n\nTOUCH BUILD fn work(n: Int) -> Int:\n    let first = len(build(n))\n    let wrote = touch(n)\n    return first + len(build(n * 2)) + wrote\n\nfn main() -> Unit:\n    let rs = try_parallel_map([3, 30, 5, 60, 2, 12, 7, 40], work, Workers(WORKERS, 0, 0))\n    print(rs)\n",
+        ),
+    ]
+}
+
+fn effect_artifacts(program: &Program) -> Vec<(usize, Artifact)> {
+    artifacts(program)
+}
+
+fn effect_policy(allocation: u64, instructions: u64, root: &std::path::Path) -> HostPolicy {
+    policy(allocation, instructions).with_file_access(root, true, true)
+}
+
+/// Runs in a fresh folder; returns the result and what each `itemN.txt` holds afterwards.
+fn run_in_folder(
+    runtime: &Runtime,
+    artifact: &Artifact,
+    allocation: u64,
+    instructions: u64,
+) -> (RunResult, Vec<(String, String)>) {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "guion-parallel-effects-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let result = run(
+        runtime,
+        artifact,
+        effect_policy(allocation, instructions, &root),
+    );
+    let mut files: Vec<(String, String)> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read_to_string(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    let _ = std::fs::remove_dir_all(&root);
+    (result, files)
+}
+
+fn effect_sweep(program: &Program, allocation: bool) {
+    let artifacts = effect_artifacts(program);
+    let make = |value: u64| {
+        if allocation {
+            (value, ROOMY_STEPS)
+        } else {
+            (ROOMY_ALLOCATION, value)
+        }
+    };
+    let vm = Runtime::vm_only();
+    let native = Runtime::new();
+    let ceiling = if allocation {
+        ROOMY_ALLOCATION
+    } else {
+        ROOMY_STEPS
+    };
+    let (low, high) = (0u64, ceiling);
+    let (mut low, mut high) = (low, high);
+    while low < high {
+        let middle = (low + high) / 2;
+        let (a, s) = make(middle);
+        if within_limits(&run_in_folder(&vm, &artifacts[0].1, a, s).0) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    let edge = low;
+    for limit in limits_around(edge) {
+        let (a, s) = make(limit);
+        let (reference, reference_files) = run_in_folder(&vm, &artifacts[0].1, a, s);
+        for (workers, artifact) in &artifacts {
+            for (tier, runtime) in [("interpreter", &vm), ("machine code", &native)] {
+                for round in 0..2 {
+                    let (result, files) = run_in_folder(runtime, artifact, a, s);
+                    let what = format!(
+                        "{} {} limit {limit} (edge {edge}), {workers} workers on the {tier}, run {round}",
+                        program.name,
+                        if allocation { "allocation" } else { "instruction" },
+                    );
+                    assert_eq!(result, reference, "{what}");
+                    // No item's write ever happens twice.
+                    for (name, content) in &files {
+                        assert_eq!(content, "x", "{what}: {name} was written more than once");
+                    }
+                    // The items up to the failing one wrote, with any worker count; a worker
+                    // count above one may also have run items after it, whose writes stay.
+                    for (name, _) in &reference_files {
+                        assert!(
+                            files.iter().any(|(other, _)| other == name),
+                            "{what}: {name} is missing"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn items_that_write_files_fail_the_same_way_and_write_once() {
+    for program in effect_programs() {
+        effect_sweep(&program, true);
+        effect_sweep(&program, false);
+    }
+}

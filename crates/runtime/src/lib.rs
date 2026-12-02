@@ -793,6 +793,7 @@ impl Runtime {
             tape,
             tape_lane: String::new(),
             parallel_calls: 0,
+            parallel_effects: BTreeMap::new(),
             artifact,
             native_constants,
             registers,
@@ -1447,6 +1448,8 @@ pub struct Instance {
     tape_lane: String,
     /// How many `parallel_map` calls this instance has made, to name the next one's lanes.
     parallel_calls: u32,
+    /// Which functions can reach an outside effect, as `parallel_map` asked for them.
+    parallel_effects: BTreeMap<usize, bool>,
     artifact: Arc<Artifact>,
     native_constants: Arc<Vec<Value>>,
     registers: Arc<RegisterPrograms>,
@@ -7591,6 +7594,36 @@ impl Instance {
         }
     }
 
+    /// Whether the worker of a parallel call (or anything it can call) can do something outside
+    /// the program. Such an item cannot be run again, so it is never given less than the call may
+    /// use and is judged against what the items before it left when it is done.
+    fn parallel_effectful(
+        &mut self,
+        function: usize,
+        captured: Option<&Shared<Vec<Value>>>,
+        values: &[Value],
+    ) -> bool {
+        let mut roots = vec![function];
+        if let Some(captured) = captured {
+            captured
+                .iter()
+                .for_each(|value| collect_function_values(value, &mut roots));
+        }
+        for value in values {
+            collect_function_values(value, &mut roots);
+        }
+        if roots.len() == 1 {
+            if let Some(known) = self.parallel_effects.get(&function) {
+                return *known;
+            }
+        }
+        let effectful = reaches_outside_effect(&self.artifact, &roots);
+        if roots.len() == 1 {
+            self.parallel_effects.insert(function, effectful);
+        }
+        effectful
+    }
+
     fn parallel_map(
         &mut self,
         function: usize,
@@ -7731,6 +7764,12 @@ impl Instance {
         self.parallel_calls += 1;
         let tape = self.tape.clone();
         let parent_lane = self.tape_lane.clone();
+        let effectful = self.parallel_effectful(function, captured.as_ref(), &values);
+        let entry = self.artifact.functions[function]
+            .code
+            .first()
+            .map(|instruction| instruction.span)
+            .unwrap_or(span);
         let items = ParallelItems {
             function,
             depth,
@@ -7761,6 +7800,8 @@ impl Instance {
             instruction_limit: budget.instruction_limit,
             allocation_limit: budget.allocation.limit(),
             floor,
+            effectful,
+            entry,
         };
         let len = items.values.len();
         let (sender, receiver) = mpsc::channel();
@@ -7792,17 +7833,19 @@ impl Instance {
                         running[worker_id].store(usize::MAX, Ordering::SeqCst);
                         break;
                     }
-                    let (alloc, steps) = if exact {
-                        (
-                            started_alloc.saturating_sub(used_alloc),
-                            step_allowance.saturating_sub(used_steps),
-                        )
+                    // What the items before it left; an item that can reach an outside effect is
+                    // given everything and judged afterwards, as it cannot be run again.
+                    let owed_alloc = started_alloc.saturating_sub(used_alloc);
+                    let owed_steps = step_allowance.saturating_sub(used_steps);
+                    let (alloc, steps) = if exact && !items.effectful {
+                        (owed_alloc, owed_steps)
                     } else {
                         (started_alloc, step_allowance)
                     };
-                    let run = items.run(index, alloc, steps, &flag);
+                    let mut run = items.run(index, alloc, steps, &flag);
                     running[worker_id].store(usize::MAX, Ordering::SeqCst);
                     if exact {
+                        items.settle(&mut run, index, owed_alloc, owed_steps);
                         used_alloc = used_alloc.saturating_add(run.net());
                         used_steps = used_steps.saturating_add(run.steps_used);
                     }
@@ -7857,6 +7900,7 @@ impl Instance {
             // one that is not is run again rather than trusted.
             let stopped =
                 !try_mode && matches!(&run.result, Err(error) if error.code == "R_CANCELLED");
+            items.settle(&mut run, index, alloc, steps);
             if stopped || !run.admitted(alloc, steps, floor) {
                 let again = items.duplicate();
                 let flag = Arc::new(AtomicBool::new(false));
@@ -8016,6 +8060,8 @@ struct ItemRun {
     refused: bool,
     /// Whether it made a parallel call itself.
     nested: bool,
+    /// Whether its function can reach an outside effect, so it is judged when it is done.
+    effectful: bool,
 }
 
 impl ItemRun {
@@ -8037,6 +8083,7 @@ impl ItemRun {
             steps_used: 0,
             refused: false,
             nested: false,
+            effectful: false,
         }
     }
 
@@ -8052,7 +8099,9 @@ impl ItemRun {
     /// `steps`. An item that made a parallel call of its own needs a block of instructions to
     /// spare as well, as the fuel its inner call sees is held in blocks.
     fn admitted(&self, alloc: usize, steps: u64, floor: usize) -> bool {
-        if self.start_alloc == alloc && self.start_steps == steps {
+        // An item that can reach an outside effect is never run again (its effects would happen
+        // twice); `settle` judges it by what it used instead.
+        if self.effectful || (self.start_alloc == alloc && self.start_steps == steps) {
             return true;
         }
         if self.refused {
@@ -8127,6 +8176,136 @@ struct ParallelItems {
     allocation_limit: usize,
     /// What the items leave of the allocation allowance to the caller.
     floor: usize,
+    /// Whether the item function can reach an outside effect.
+    effectful: bool,
+    /// Where the item function begins, for the trace of an item-level failure.
+    entry: Span,
+}
+
+/// Whether an operation changes something outside the program, or consumes something from it: a
+/// file written, a request or message sent, a command started, input read, a database or log
+/// written, a task started. Buffered output and reads that can be repeated are not.
+fn is_outside_effect(op: &Op) -> bool {
+    match op {
+        Op::WriteText
+        | Op::WriteTextAtomic
+        | Op::WriteBytes
+        | Op::PythonCall(..)
+        | Op::PythonCallKw(..)
+        | Op::HttpGet
+        | Op::HttpRequest
+        | Op::HttpRequestWithTimeout
+        | Op::HttpRequestBytes
+        | Op::Net(_)
+        | Op::Tls(_)
+        | Op::TogetherEnter
+        | Op::TaskWait
+        | Op::TaskWaitWithin
+        | Op::ChannelNew(_)
+        | Op::ChannelSend
+        | Op::ChannelReceive
+        | Op::ChannelClose
+        | Op::StdinReadLine
+        | Op::StdinReadAll
+        | Op::FileOpenWriter
+        | Op::FileWrite
+        | Op::FileCloseWriter
+        | Op::LogAppend
+        | Op::SqliteOpen
+        | Op::SqliteBegin
+        | Op::SqliteBeginRead
+        | Op::SqliteExecute
+        | Op::SqliteQuery
+        | Op::SqliteCommit
+        | Op::SqliteRollback
+        | Op::SqliteClose => true,
+        Op::Fs(function) => function.writes(),
+        Op::Process(function) => matches!(
+            function,
+            guion_model::ProcessFunction::Run
+                | guion_model::ProcessFunction::Start
+                | guion_model::ProcessFunction::Line
+                | guion_model::ProcessFunction::Write
+                | guion_model::ProcessFunction::CloseInput
+                | guion_model::ProcessFunction::Wait
+        ),
+        _ => false,
+    }
+}
+
+/// The functions a value names, when it holds function values.
+fn collect_function_values(value: &Value, found: &mut Vec<usize>) {
+    match value {
+        Value::Function(index) => found.push(*index),
+        Value::Closure(index, fields) => {
+            found.push(*index);
+            fields
+                .iter()
+                .for_each(|field| collect_function_values(field, found));
+        }
+        Value::Record(_, fields) => fields
+            .iter()
+            .for_each(|field| collect_function_values(field, found)),
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+            collect_function_values(inner, found)
+        }
+        Value::List(items) => {
+            // A list holds one type: its first element says whether it can hold functions.
+            let mut first = Vec::new();
+            if let Some(item) = items.first() {
+                collect_function_values(item, &mut first);
+            }
+            let holds = items.first().is_some_and(|item| {
+                matches!(
+                    item,
+                    Value::Function(_)
+                        | Value::Closure(..)
+                        | Value::Record(..)
+                        | Value::OptionSome(_)
+                        | Value::ResultOk(_)
+                        | Value::ResultErr(_)
+                        | Value::List(_)
+                )
+            });
+            if holds {
+                items
+                    .iter()
+                    .for_each(|item| collect_function_values(item, found));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether any function reachable from `roots` can perform an outside effect.
+fn reaches_outside_effect(artifact: &Artifact, roots: &[usize]) -> bool {
+    let mut seen = vec![false; artifact.functions.len()];
+    let mut pending: Vec<usize> = roots.to_vec();
+    while let Some(index) = pending.pop() {
+        let Some(function) = artifact.functions.get(index) else {
+            continue;
+        };
+        if std::mem::replace(&mut seen[index], true) {
+            continue;
+        }
+        for instruction in &function.code {
+            if is_outside_effect(&instruction.op) {
+                return true;
+            }
+            if let Op::Call(target, _)
+            | Op::MakeFn(target)
+            | Op::MakeClosure(target, _)
+            | Op::ParallelMap(target)
+            | Op::SortBy(target)
+            | Op::SortByKey(target)
+            | Op::SortByIntKey(target)
+            | Op::MergeSortedByIntKey(target) = &instruction.op
+            {
+                pending.push(*target);
+            }
+        }
+    }
+    false
 }
 
 impl ParallelItems {
@@ -8161,6 +8340,64 @@ impl ParallelItems {
             instruction_limit: self.instruction_limit,
             allocation_limit: self.allocation_limit,
             floor: self.floor,
+            effectful: self.effectful,
+            entry: self.entry,
+        }
+    }
+
+    /// Judges an item that can reach an outside effect against what the items before it left
+    /// (`alloc` bytes, `steps` instructions). It ran against everything the call may use, as it
+    /// cannot be run again; when it used more than it was owed it fails here, at item level, with
+    /// the code of the limit it passed and a message from the ordered commit. Every worker count
+    /// gives the item the same allowance, so the same numbers come out.
+    fn settle(&self, run: &mut ItemRun, index: usize, alloc: usize, steps: u64) {
+        if !run.effectful {
+            return;
+        }
+        let delta = run.start_alloc.saturating_sub(alloc);
+        let steps_over = run.steps_used > steps;
+        let allocation_over = run.low < run.start_alloc
+            && run
+                .low
+                .checked_sub(delta)
+                .is_none_or(|low| low < self.floor);
+        if !steps_over && !allocation_over {
+            return;
+        }
+        let error = if steps_over {
+            RuntimeError::new(
+                "R_STEP_LIMIT",
+                format!(
+                    "instruction budget exhausted in item {index}: it used {} instructions of the {steps} left for it{}",
+                    run.steps_used,
+                    guion_vm_core::STEP_LIMIT_HINT
+                ),
+                self.span,
+            )
+        } else {
+            RuntimeError::new(
+                "R_ALLOCATION_LIMIT",
+                format!(
+                    "cumulative allocation budget exhausted during this invocation (item {index} needed {} bytes; {} remain for it){}",
+                    run.start_alloc.saturating_sub(run.low),
+                    alloc.saturating_sub(self.floor),
+                    guion_vm_core::ALLOCATION_LIMIT_HINT
+                ),
+                self.span,
+            )
+        };
+        let mut error = error;
+        error.trace = vec![self.entry];
+        run.result = Err(error);
+        run.output.clear();
+        run.errors.clear();
+        run.refused = true;
+        // What the sequential run would have charged it before it stopped: everything left.
+        let net = alloc.saturating_sub(self.floor).min(run.net());
+        run.end_alloc = run.start_alloc.saturating_sub(net);
+        run.low = run.end_alloc;
+        if steps_over {
+            run.steps_used = steps;
         }
     }
 
@@ -8183,6 +8420,7 @@ impl ParallelItems {
                 steps_used: 0,
                 refused: false,
                 nested: false,
+                effectful: self.effectful,
             };
         if self
             .all_deadline
@@ -8236,6 +8474,7 @@ impl ParallelItems {
             tape: self.tape.clone(),
             tape_lane: lane,
             parallel_calls: 0,
+            parallel_effects: BTreeMap::new(),
             artifact: Arc::clone(&self.artifact),
             native_constants: Arc::clone(&self.native_constants),
             registers: Arc::clone(&self.registers),
@@ -8361,6 +8600,7 @@ impl ParallelItems {
             steps_used: steps.saturating_sub(budget.remaining.load(Ordering::Relaxed)),
             refused: pool.was_refused() || limit_fault,
             nested: pool.had_nested(),
+            effectful: self.effectful,
         }
     }
 }
