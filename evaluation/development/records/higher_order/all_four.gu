@@ -1,0 +1,20 @@
+record P:
+    x: Int
+    y: Int
+
+fn build(n: Int) -> List[P]:
+    var xs: List[P] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, P((i * 7919) % 1000003, (i * 31) % 17))
+        set i = i + 1
+    return xs
+
+fn work(xs: List[P]) -> Int:
+    let ys = filter_list(xs, fn(p: P) -> Bool: p.y > 3)
+    let zs = map_list(ys, fn(p: P) -> Int: p.x * 3 + p.y)
+    let ws = sort_by_int_key(ys, fn(p: P) -> Int: p.y * 1000003 + p.x)
+    return fold_list(zs, 0, fn(a: Int, v: Int) -> Int: (a * 31 + v) % 1000003) + ws[0].x + len(ws)
+
+fn main() -> Unit:
+    print(work(build(1000000)))

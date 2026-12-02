@@ -1,0 +1,18 @@
+record P:
+    x: Int
+    y: Int
+
+fn build(n: Int) -> List[P]:
+    var xs: List[P] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, P((i * 7919) % 1000003, (i * 31) % 17))
+        set i = i + 1
+    return xs
+
+fn work(xs: List[P]) -> Int:
+    let ys = sort_by_int_key(xs, fn(p: P) -> Int: p.y * 1000003 + p.x)
+    return ys[0].x * 1000 + ys[len(ys) / 2].x % 1000 + ys[len(ys) - 1].y
+
+fn main() -> Unit:
+    print(work(build(1000000)))

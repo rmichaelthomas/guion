@@ -1,0 +1,17 @@
+record P:
+    x: Int
+    y: Int
+
+fn build(n: Int) -> List[P]:
+    var xs: List[P] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, P((i * 7919) % 1000003, (i * 31) % 17))
+        set i = i + 1
+    return xs
+
+fn work(xs: List[P]) -> Int:
+    return len(xs) * 1000 + xs[len(xs) - 1].x % 1000
+
+fn main() -> Unit:
+    print(work(build(1000000)))
