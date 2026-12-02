@@ -8487,11 +8487,10 @@ fn safepoint_type_ok(ty: &Type) -> bool {
         // A record that is not a block of words and an array are held by the arena as values, and
         // are stored again from the interpreter's value.
         Type::Record(_) | Type::Array(_) => true,
-        // A list of rows (lists of scalars or text) is the interpreter's own value in the arena.
-        Type::List(item) => matches!(
-            &**item,
-            Type::List(row) if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text)
-        ),
+        // A list of rows is a handle list whose items are handle lists in machine code, not the
+        // interpreter's value, and storing it again as a value would hand machine code a value
+        // index where it reads a descriptor address. A loop that keeps one live is not given
+        // safepoints (so an Option or Result around one is not either).
         Type::Option(inner) => safepoint_type_ok(inner),
         Type::Result(ok, error) => safepoint_type_ok(ok) && safepoint_type_ok(error),
         _ => false,

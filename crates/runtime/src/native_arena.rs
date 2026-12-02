@@ -57,8 +57,11 @@ impl<T> AddressedBoxes<T> {
         }
     }
 
-    /// Takes the descriptor at `address` out, if this holds it.
-    pub(crate) fn remove_address(&mut self, address: usize) -> Option<Box<T>> {
+    /// Takes the descriptor at `address` out, if this holds it. The last descriptor moves into
+    /// its place, so a frame's mark (a position in this list) stays valid only when the
+    /// descriptor removed was pushed at or after every live mark: `floor` is the most recent
+    /// one, and a debug build checks it.
+    pub(crate) fn remove_address(&mut self, address: usize, floor: usize) -> Option<Box<T>> {
         if !self.addresses.contains(&address) {
             return None;
         }
@@ -66,6 +69,10 @@ impl<T> AddressedBoxes<T> {
             .items
             .iter()
             .position(|item| (&**item as *const T) as usize == address)?;
+        debug_assert!(
+            position >= floor,
+            "a descriptor below a live frame's mark was removed"
+        );
         self.addresses.remove(&address);
         Some(self.items.swap_remove(position))
     }
@@ -672,10 +679,14 @@ impl NativeListArena {
     }
 
     /// Takes an Int or Bool list out of the arena with its buffer, if it has one.
-    fn take_int_list(&mut self, handle: i64) -> Option<(Box<NativeIntList>, Option<Vec<i64>>)> {
+    fn take_int_list(
+        &mut self,
+        handle: i64,
+        floor: usize,
+    ) -> Option<(Box<NativeIntList>, Option<Vec<i64>>)> {
         let mut list = self
             .int_lists
-            .remove_address(usize::try_from(handle).ok()?)?;
+            .remove_address(usize::try_from(handle).ok()?, floor)?;
         let storage = if list.inline_storage {
             None
         } else {
@@ -696,10 +707,11 @@ impl NativeListArena {
     fn take_float_list(
         &mut self,
         handle: i64,
+        floor: usize,
     ) -> Option<(Box<NativeFloatList>, Option<Vec<Float64>>)> {
         let list = self
             .float_lists
-            .remove_address(usize::try_from(handle).ok()?)?;
+            .remove_address(usize::try_from(handle).ok()?, floor)?;
         let storage = if list.inline_storage {
             None
         } else {
@@ -1018,20 +1030,24 @@ impl NativeListArena {
                 continue;
             }
             match root[1] {
-                NATIVE_SAFEPOINT_INT_LIST_TAG => match self.take_int_list(root[2]) {
-                    Some(list) => kept_ints.push(list),
-                    None => {
-                        self.restore_lists(kept_ints, kept_floats);
-                        return false;
+                NATIVE_SAFEPOINT_INT_LIST_TAG => {
+                    match self.take_int_list(root[2], mark.int_lists) {
+                        Some(list) => kept_ints.push(list),
+                        None => {
+                            self.restore_lists(kept_ints, kept_floats);
+                            return false;
+                        }
                     }
-                },
-                NATIVE_SAFEPOINT_FLOAT_LIST_TAG => match self.take_float_list(root[2]) {
-                    Some(list) => kept_floats.push(list),
-                    None => {
-                        self.restore_lists(kept_ints, kept_floats);
-                        return false;
+                }
+                NATIVE_SAFEPOINT_FLOAT_LIST_TAG => {
+                    match self.take_float_list(root[2], mark.float_lists) {
+                        Some(list) => kept_floats.push(list),
+                        None => {
+                            self.restore_lists(kept_ints, kept_floats);
+                            return false;
+                        }
                     }
-                },
+                }
                 _ => {}
             }
         }
@@ -2157,9 +2173,11 @@ impl NativeListArena {
     /// Takes a list staged by `stage_list_argument` back out, so an arena that the call left
     /// alone is as it was. What a call added after the staged list stays for the arena's reset.
     pub(crate) fn unstage_list_argument(&mut self, staged: &StagedList) {
+        // A staged list is pushed before any frame of the batch makes a mark, so nothing a mark
+        // points past moves when it is removed (the floor is zero).
         match staged.kind {
             StagedKind::Floats => {
-                if let Some(descriptor) = self.float_lists.remove_address(staged.address) {
+                if let Some(descriptor) = self.float_lists.remove_address(staged.address, 0) {
                     if self.spare_float_lists.len() < 4 {
                         self.spare_float_lists.push(descriptor);
                     }
@@ -2172,7 +2190,7 @@ impl NativeListArena {
                 }
             }
             StagedKind::Ints => {
-                if let Some(descriptor) = self.int_lists.remove_address(staged.address) {
+                if let Some(descriptor) = self.int_lists.remove_address(staged.address, 0) {
                     if self.spare_int_lists.len() < 4 {
                         self.spare_int_lists.push(descriptor);
                     }
@@ -2182,7 +2200,7 @@ impl NativeListArena {
                 }
             }
             StagedKind::Handles => {
-                self.handle_lists.remove_address(staged.address);
+                self.handle_lists.remove_address(staged.address, 0);
                 if self.handle_storage.len() == staged.after.handle_storage {
                     self.handle_storage.truncate(staged.before.handle_storage);
                 }
@@ -2356,9 +2374,17 @@ impl NativeListArena {
         }
         if let Some(list) = self.handle_list(handle) {
             let encoded = unsafe { std::slice::from_raw_parts(list.data, list.len) };
-            // Exactly as many slots as items, as the VM's list has: the capacity decides when
-            // the next push is charged for a new buffer.
-            let mut values = Vec::with_capacity(encoded.len());
+            // As many slots as the native list has, which is what the interpreter's list would
+            // have: the capacity decides when the next push is charged for a new buffer.
+            let capacity = if list.inline_storage {
+                encoded.len()
+            } else {
+                self.handle_storage
+                    .get(list.storage_id)
+                    .map_or(encoded.len(), Vec::capacity)
+                    .max(encoded.len())
+            };
+            let mut values = Vec::with_capacity(capacity);
             for value in encoded {
                 values.push(self.materialize_native_value(*value)?);
             }
@@ -2728,13 +2754,13 @@ impl NativeListArena {
                 }
                 let mut operands = [Value::Unit, Value::Unit, Value::Unit];
                 for (slot, operand) in operands.iter_mut().enumerate().take(arity) {
-                    *operand = if argument_tags[slot] == 4 && self.int_list(arguments[slot]).is_some()
-                    {
-                        // The shape of `array_full`.
-                        self.decode_bridge_list(arguments[slot])?.0
-                    } else {
-                        self.decode_bridge_value(arguments[slot], argument_tags[slot])?
-                    };
+                    *operand =
+                        if argument_tags[slot] == 4 && self.int_list(arguments[slot]).is_some() {
+                            // The shape of `array_full`.
+                            self.decode_bridge_list(arguments[slot])?.0
+                        } else {
+                            self.decode_bridge_value(arguments[slot], argument_tags[slot])?
+                        };
                 }
                 // The charge is taken straight from the budget, as the interpreter does, and
                 // counted so a replay in the interpreter can give it back.

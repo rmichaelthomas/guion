@@ -159,3 +159,136 @@ fn a_caller_that_appends_to_its_text_list_while_its_callee_reclaims() {
     let source = "fn churn(n: Int, seed: Text) -> Text:\n    var last = seed\n    var i = 0\n    while i < n:\n        set last = seed + int_to_text(i)\n        set i = i + 1\n    return last\n\nfn collect(rounds: Int) -> List[Text]:\n    var out: List[Text] = []\n    var r = 0\n    while r < rounds:\n        set out = list_push(out, churn(3000, \"r\" + int_to_text(r) + \"-\"))\n        set r = r + 1\n    return out\n\nfn work() -> Int:\n    let first = collect(6)\n    let second = collect(3)\n    print(first)\n    print(second)\n    return len(first) + len(second[2])\n\nfn main() -> Unit:\n    print(work())\n";
     check("caller-appends", source, "churn", true);
 }
+
+// Regression tests from an independent review of the loop safepoints.
+#[test]
+fn a_list_of_text_rows_live_across_a_reclaim_is_not_handed_back_as_a_value_index() {
+    let source = r#"fn churn(n: Int) -> Text:
+    var grid: List[List[Text]] = [["a"]]
+    var i = 0
+    while i < n:
+        let line = "x" + int_to_text(i) + ",y,z"
+        if i % 900 == 0:
+            set grid = [text_split_native(line, ","), text_split_native("p,q", ",")]
+        set i = i + 1
+    return grid[0][0] + grid[1][1]
+
+fn main() -> Unit:
+    print(churn(7000))
+    print(churn(2))
+"#;
+    let _ = same_tiers("rows", source, false);
+}
+
+#[test]
+fn a_list_of_text_rows_live_in_main_across_a_reclaim_matches() {
+    let source = "fn main() -> Unit:\n    var grid: List[List[Text]] = [[\"a\"]]\n    var i = 0\n    while i < 7000:\n        let t = \"x\" + int_to_text(i)\n        if i % 50 == 0:\n            set grid = [[t], [\"b\"]]\n        set i = i + 1\n    print(grid[0][0] + grid[1][0])\n";
+    let output = match same_tiers("rows-main", source, false) {
+        Ok(output) => output,
+        Err(error) => error,
+    };
+    assert!(output.contains("x6950b"), "{output}");
+}
+
+#[test]
+fn an_option_of_text_rows_live_across_a_reclaim_matches() {
+    let source = "fn main() -> Unit:\n    var grid: Option[List[List[Text]]] = None\n    var i = 0\n    while i < 7000:\n        let t = \"x\" + int_to_text(i)\n        if i % 50 == 0:\n            set grid = Some([[t], [\"b\"]])\n        set i = i + 1\n    match grid:\n        Some(g):\n            print(g[0][0] + g[1][0])\n        None:\n            print(\"none\")\n";
+    let _ = same_tiers("option-rows", source, false);
+}
+
+#[test]
+fn a_text_list_pushed_to_across_a_call_into_the_interpreter_charges_alike_q11() {
+    let source = r#"fn vm_only(n: Int) -> Int:
+    var s = "x"
+    set s = s + "y"
+    set s = s + int_to_text(n)
+    return len(s)
+
+fn main() -> Unit:
+    let f = vm_only
+    var acc = 0
+    var keep: List[Text] = []
+    var i = 0
+    while i < 50:
+        set keep = list_push(keep, "o" + int_to_text(i))
+        set acc = acc + len(keep[i])
+        set acc = acc + f(40)
+        set i = i + 1
+    print(acc)
+"#;
+    let _ = same_tiers("q11", source, false);
+}
+
+#[test]
+fn a_text_list_pushed_to_across_a_call_into_the_interpreter_charges_alike_q14() {
+    let source = r#"fn vm_only(n: Int) -> Int:
+    var s = "x"
+    set s = s + "y"
+    set s = s + int_to_text(n)
+    return len(s)
+
+fn main() -> Unit:
+    let f = vm_only
+    var acc = 0
+    var keep: List[Text] = []
+    set keep = list_push(keep, "o" + int_to_text(0))
+    set acc = acc + f(40)
+    set keep = list_push(keep, "o" + int_to_text(1))
+    set acc = acc + f(40)
+    set keep = list_push(keep, "o" + int_to_text(2))
+    set acc = acc + f(40)
+    set keep = list_push(keep, "o" + int_to_text(3))
+    set acc = acc + f(40)
+    set keep = list_push(keep, "o" + int_to_text(4))
+    set acc = acc + f(40)
+    set keep = list_push(keep, "o" + int_to_text(5))
+    set acc = acc + f(40)
+    set keep = list_push(keep, "o" + int_to_text(6))
+    set acc = acc + f(40)
+    set keep = list_push(keep, "o" + int_to_text(7))
+    set acc = acc + f(40)
+    set keep = list_push(keep, "o" + int_to_text(8))
+    set acc = acc + f(40)
+    print(acc + len(keep))
+"#;
+    let _ = same_tiers("q14", source, false);
+}
+
+#[test]
+fn a_text_list_pushed_to_across_a_call_into_the_interpreter_charges_alike_q16() {
+    let source = "fn vm_only(n: Int) -> Int:\n    var s = \"x\"\n    set s = s + \"y\"\n    return len(s) + n\n\nfn main() -> Unit:\n    let f = vm_only\n    var acc = 0\n    var keep: List[Text] = []\n    set keep = list_push(keep, \"o\" + \"a\")\n    set acc = acc + f(40)\n    set keep = list_push(keep, \"o\" + \"b\")\n    set acc = acc + f(40)\n    set keep = list_push(keep, \"o\" + \"c\")\n    set acc = acc + f(40)\n    print(acc + len(keep))\n";
+    let _ = same_tiers("q16", source, false);
+}
+
+#[test]
+fn a_text_list_pushed_to_across_a_call_into_the_interpreter_charges_alike_p19() {
+    let source = r#"fn inner(n: Int) -> Int:
+    var t = 0
+    var i = 0
+    while i < n:
+        set t = t + len("q" + int_to_text(i))
+        set i = i + 1
+    return t
+
+fn vm_only(n: Int) -> Int:
+    var s = "x"
+    set s = s + "y"
+    set s = s + int_to_text(n)
+    return inner(n) + len(s)
+
+fn outer(f: fn(Int) -> Int, n: Int) -> Int:
+    var acc = 0
+    var keep: List[Text] = []
+    var i = 0
+    while i < n:
+        set keep = list_push(keep, "o" + int_to_text(i))
+        set acc = acc + f(400) + len(keep[i])
+        set i = i + 1
+    return acc + len(keep)
+
+fn main() -> Unit:
+    print(outer(vm_only, 50))
+    print(outer(inner, 50))
+"#;
+    let _ = same_tiers("p19", source, false);
+}
