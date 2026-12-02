@@ -177,7 +177,7 @@ fn main() -> Unit:
     print(churn(7000))
     print(churn(2))
 "#;
-    let _ = same_tiers("rows", source, false);
+    check("rows", source, "churn", true);
 }
 
 #[test]
