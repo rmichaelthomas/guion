@@ -96,6 +96,42 @@ impl<T> std::ops::Deref for AddressedBoxes<T> {
     }
 }
 
+/// The lengths of an arena's backing stores, to put back what a staged list added.
+#[derive(Clone, Copy)]
+struct StagedMarks {
+    values: usize,
+    int_storage: usize,
+    float_storage: usize,
+    handle_storage: usize,
+}
+
+impl StagedMarks {
+    fn of(arena: &NativeListArena) -> Self {
+        Self {
+            values: arena.values.len(),
+            int_storage: arena.int_storage.len(),
+            float_storage: arena.float_storage.len(),
+            handle_storage: arena.handle_storage.len(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StagedKind {
+    Floats,
+    Ints,
+    Handles,
+}
+
+/// A list argument in the arena for the length of one call (see `stage_list_argument`).
+#[derive(Clone, Copy)]
+pub(crate) struct StagedList {
+    kind: StagedKind,
+    address: usize,
+    before: StagedMarks,
+    after: StagedMarks,
+}
+
 pub(crate) struct NativeListArena {
     pub(crate) float_lists: AddressedBoxes<NativeFloatList>,
     /// Arrays held by native code; an array's handle is the address of its descriptor.
@@ -1579,6 +1615,63 @@ impl NativeListArena {
                 i64::try_from((&mut **descriptor as *mut NativeHandleList) as usize).ok()
             }
             _ => None,
+        }
+    }
+
+    /// Stores `list` (the interpreter's list of `item`) as a list argument for one call: the
+    /// descriptor handle native code reads a list parameter through, and what to remove when the
+    /// call is over. The descriptor is not owned, so the callee copies before it appends, and the
+    /// copy is the callee's alone: it cannot change or keep the caller's list. `None` when the
+    /// list has no native encoding (an item past 64 bits, a type with no descriptor, more items
+    /// than a collection holds); nothing is left behind then.
+    pub(crate) fn stage_list_argument(
+        &mut self,
+        list: &Value,
+        item: &Type,
+    ) -> Option<(i64, StagedList)> {
+        let kind = match item {
+            Type::Float64 => StagedKind::Floats,
+            Type::Int | Type::Bool => StagedKind::Ints,
+            Type::Text => StagedKind::Handles,
+            _ => return None,
+        };
+        let before = StagedMarks::of(self);
+        let handle = self.store_native_list(list, item, false)?;
+        let staged = StagedList {
+            kind,
+            address: usize::try_from(handle).ok()?,
+            before,
+            after: StagedMarks::of(self),
+        };
+        Some((handle, staged))
+    }
+
+    /// Takes a list staged by `stage_list_argument` back out, so an arena that the call left
+    /// alone is as it was. What a call added after the staged list stays for the arena's reset.
+    pub(crate) fn unstage_list_argument(&mut self, staged: &StagedList) {
+        match staged.kind {
+            StagedKind::Floats => {
+                self.float_lists.remove_address(staged.address);
+                self.boxed_float_lists.remove(&staged.address);
+                if self.float_storage.len() == staged.after.float_storage {
+                    self.float_storage.truncate(staged.before.float_storage);
+                }
+            }
+            StagedKind::Ints => {
+                self.int_lists.remove_address(staged.address);
+                if self.int_storage.len() == staged.after.int_storage {
+                    self.int_storage.truncate(staged.before.int_storage);
+                }
+            }
+            StagedKind::Handles => {
+                self.handle_lists.remove_address(staged.address);
+                if self.handle_storage.len() == staged.after.handle_storage {
+                    self.handle_storage.truncate(staged.before.handle_storage);
+                }
+                if self.values.len() == staged.after.values {
+                    self.values.truncate(staged.before.values);
+                }
+            }
         }
     }
 
