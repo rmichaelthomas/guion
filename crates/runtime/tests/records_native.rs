@@ -363,3 +363,56 @@ fn records_with_text_fields_in_wrappers_and_lists_compare_like_the_interpreter()
     );
     same("text-records", &source, false).unwrap();
 }
+
+// The constructor lambda of Some(p), Ok(p) and Err(p) ----------------------------------------------
+
+/// The smallest allocation limit a program succeeds under, in each tier.
+fn smallest_allocation(source: &str) -> (u64, u64) {
+    (
+        sort_support::smallest(true, source, &with_allocation, 1 << 24),
+        sort_support::smallest(false, source, &with_allocation, 1 << 24),
+    )
+}
+
+#[test]
+fn wrapping_a_record_in_some_ok_or_err_charges_what_the_interpreter_charges() {
+    let cases = [
+        (
+            "plain",
+            format!("{POINT}fn f(p: P) -> Int:\n    let o = Some(p)\n    match o:\n        Some(w):\n            return w.x\n        None:\n            return 0\n\nfn main() -> Unit:\n    print(f(P(3, 4)))\n"),
+        ),
+        (
+            "local",
+            format!("{POINT}fn f(n: Int) -> Int:\n    let p = P(n, 4)\n    let o = Some(p)\n    match o:\n        Some(w):\n            return w.y + w.x\n        None:\n            return 0\n\nfn main() -> Unit:\n    print(f(7))\n"),
+        ),
+        (
+            "result",
+            format!("{POINT}record Q:\n    a: P\n    b: Int\n\nfn f(q: Q) -> Int:\n    let r: Result[Q, Text] = Ok(q)\n    let e: Result[Int, Q] = Err(q)\n    var t = 0\n    match r:\n        Ok(w):\n            set t = w.b\n        Err(m):\n            set t = len(m)\n    match e:\n        Ok(v):\n            set t = t + v\n        Err(w):\n            set t = t + w.a.x\n    return t\n\nfn main() -> Unit:\n    print(f(Q(P(1, 2), 3)))\n"),
+        ),
+        (
+            "nested-field",
+            format!("{POINT}record Q:\n    a: P\n    b: Int\n\nfn f(q: Q, n: Int) -> Int:\n    var t = 0\n    var i = 0\n    while i < n:\n        let o = Some(q.a)\n        match o:\n            Some(w):\n                set t = t + w.x + i\n            None:\n                set t = 0\n        set i = i + 1\n    return t\n\nfn main() -> Unit:\n    print(f(Q(P(2, 5), 3), 8000))\n"),
+        ),
+        (
+            "map_list",
+            format!("{POINT}fn wrap(i: Int) -> Int:\n    let p = P(i, i + 1)\n    let o = Some(p)\n    match o:\n        Some(w):\n            return w.x * 2 + w.y\n        None:\n            return 0\n\nfn main() -> Unit:\n    print(map_list(list_range(0, 50), wrap))\n"),
+        ),
+        (
+            "wrapper-of-wrapper",
+            "fn f(o: Option[Int]) -> Int:\n    let w = Some(o)\n    match w:\n        Some(inner):\n            if is_some(inner):\n                return unwrap(inner)\n            return 7\n        None:\n            return 0\n\nfn main() -> Unit:\n    print(f(Some(3)))\n    print(f(None))\n".to_owned(),
+        ),
+    ];
+    for (label, source) in cases {
+        let (native, vm) = smallest_allocation(&source);
+        assert_eq!(native, vm, "{label}: smallest allocation limit\n{source}");
+        same(label, &source, false).unwrap_or_else(|error| panic!("{label}: {error}"));
+        let stride = ((vm + 40) / 40).max(1) as usize;
+        for limit in (0..vm + 40).step_by(stride) {
+            assert_eq!(
+                run(true, &source, with_allocation(limit)).0,
+                run(false, &source, with_allocation(limit)).0,
+                "{label}: allocation limit {limit}"
+            );
+        }
+    }
+}

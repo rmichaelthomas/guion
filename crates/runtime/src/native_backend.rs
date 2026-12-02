@@ -2440,10 +2440,19 @@ impl NativeBackend {
                     }
                     Op::Load(slot) => {
                         let value = builder.use_var(local_vars[*slot]);
+                        // The interpreter runs a call to `Load 0..n; MakeSome; Return` (the
+                        // `Some(p)` constructor) without cloning the arguments, so it charges
+                        // nothing for these loads.
+                        let forwarded = ip < function.parameters.len()
+                            && matches!(
+                                guion_vm_core::forwarded_host_operation(function),
+                                Some(Op::MakeSome)
+                            );
                         let loaded_type = stack_types
                             .get(ip + 1)
                             .and_then(Option::as_ref)
-                            .and_then(|types| types.last());
+                            .and_then(|types| types.last())
+                            .filter(|_| !forwarded);
                         let clone_bytes = loaded_type.map(native_cloned_value_bytes).unwrap_or(0);
                         if loaded_type.is_some_and(native_value_clone_uses_helper) {
                             let exit_args = step_exit_args(

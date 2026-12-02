@@ -112,7 +112,7 @@ pub fn with_steps(limit: u64) -> HostPolicy {
 }
 
 /// The smallest value of a limit (by bisection, the runs being monotone in it) a run succeeds under.
-fn smallest(native: bool, source: &str, make: &dyn Fn(u64) -> HostPolicy, ceiling: u64) -> u64 {
+pub fn smallest(native: bool, source: &str, make: &dyn Fn(u64) -> HostPolicy, ceiling: u64) -> u64 {
     let (mut low, mut high) = (0, ceiling);
     assert!(run_tier(native, source, make(high)).0.is_ok(), "{source}");
     while low < high {
