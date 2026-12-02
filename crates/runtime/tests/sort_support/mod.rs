@@ -140,7 +140,39 @@ pub fn same_tiers(label: &str, source: &str, native: bool) -> Result<String, Str
         assert!(calls > 0, "{label}: no machine code ran\n{source}");
     }
     match vm {
-        Err((code, message, _)) => Err(format!("{code}: {message}")),
+        Err((code, message, trace)) => {
+            // A program that ends in an error is swept too: at every limit below the one where it
+            // reaches its own error, both tiers must stop the same way, and at the limits around
+            // that one exactly.
+            let failure: RunResult = Err((code.clone(), message.clone(), trace));
+            for (name, make) in [
+                ("allocation", &with_allocation as &dyn Fn(u64) -> HostPolicy),
+                ("instruction", &with_steps as &dyn Fn(u64) -> HostPolicy),
+            ] {
+                let reaches = |limit: u64| run_tier(false, source, make(limit)).0 == failure;
+                let (mut low, mut high) = (0, 1u64 << 24);
+                while low < high {
+                    let middle = (low + high) / 2;
+                    if reaches(middle) {
+                        high = middle;
+                    } else {
+                        low = middle + 1;
+                    }
+                }
+                let edge = low;
+                let step = (edge / 48).max(1);
+                let mut limits: Vec<u64> = (0..edge + 3).step_by(step as usize).collect();
+                limits.extend(edge.saturating_sub(2)..edge + 3);
+                for limit in limits {
+                    assert_eq!(
+                        run_tier(true, source, make(limit)).0,
+                        run_tier(false, source, make(limit)).0,
+                        "{label}: {name} limit {limit} (the error is reached from {edge})\n{source}"
+                    );
+                }
+            }
+            Err(format!("{code}: {message}"))
+        }
         Ok(output) => {
             for (name, make) in [
                 ("allocation", &with_allocation as &dyn Fn(u64) -> HostPolicy),
