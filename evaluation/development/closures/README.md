@@ -56,55 +56,57 @@ Median seconds per lane, and the median of paired per-trial ratios with the 95% 
 
 | workload | closure (s) | loop (s) | CPython (s) | closure / loop | closure / CPython |
 |---|---|---|---|---|---|
-| map_fold | 0.179 | 0.049 | 0.259 | 3.64 (3.64-3.79) | 0.69 (0.69-0.70) |
-| filter | 0.163 | 0.050 | 0.201 | 3.25 (3.23-3.28) | 0.81 (0.80-0.82) |
-| any_all | 0.314 | 0.063 | 0.371 | 4.98 (4.94-5.02) | 0.84 (0.84-0.85) |
-| call_fn | 0.068 | 0.032 | 0.285 | 2.16 (2.10-2.19) | 0.24 (0.23-0.25) |
-| sort_by_key | 0.349 | 0.141 | 0.441 | 2.46 (2.41-2.54) | 0.79 (0.78-0.80) |
-| sort_by | 0.423 | 0.069 | 0.735 | 6.18 (5.69-6.22) | 0.57 (0.56-0.60) |
-| parallel_map | 0.072 | 0.400 | 2.573 | 0.18 (0.18-0.18) | 0.03 (0.03-0.03) |
+| map_fold | 0.086 | 0.047 | 0.249 | 1.81 (1.80-1.82) | 0.35 (0.34-0.35) |
+| filter | 0.080 | 0.049 | 0.196 | 1.64 (1.62-1.65) | 0.41 (0.40-0.41) |
+| any_all | 0.158 | 0.061 | 0.364 | 2.58 (2.57-2.63) | 0.43 (0.43-0.44) |
+| call_fn | 0.066 | 0.030 | 0.276 | 2.16 (2.12-2.19) | 0.24 (0.23-0.24) |
+| sort_by_key | 0.269 | 0.133 | 0.415 | 2.04 (2.02-2.07) | 0.65 (0.64-0.65) |
+| sort_by | 0.364 | 0.067 | 0.669 | 5.45 (5.37-5.55) | 0.54 (0.54-0.55) |
+| parallel_map | 0.066 | 0.393 | 2.539 | 0.17 (0.17-0.17) | 0.03 (0.03-0.03) |
 
 Readings:
 
-- The `loop` lanes are machine code now. A function that builds a list with `list_push`, updates
-  it with `list_set`, makes a new list each round, or calls `list_argsort` used to stay on the
-  interpreter, and the loop lanes with it. Against the run before list building had machine code
-  (the same workloads, the same machine):
+- Against the previous run (the helper converted each list to values and back; `sort_by` and
+  `sort_by_key` had an interpreter `main`):
 
-  | workload | loop lane before (s) | loop lane now (s) |
-  |---|---|---|
-  | map_fold | 0.233 | 0.049 |
-  | filter | 0.214 | 0.050 |
-  | any_all | 0.413 | 0.063 |
-  | sort_by_key | 0.293 | 0.141 |
-  | sort_by | 0.139 | 0.069 |
+  | workload | closure before (s) | closure now (s) | closure / loop before | closure / loop now |
+  |---|---|---|---|---|
+  | map_fold | 0.179 | 0.086 | 3.64 | 1.81 |
+  | filter | 0.163 | 0.080 | 3.25 | 1.64 |
+  | any_all | 0.314 | 0.158 | 4.98 | 2.58 |
+  | call_fn | 0.068 | 0.066 | 2.16 | 2.16 |
+  | sort_by_key | 0.349 | 0.269 | 2.46 | 2.04 |
+  | sort_by | 0.423 | 0.364 | 6.18 | 5.45 |
 
-  `call_fn` and `parallel_map`, whose loop lanes did not build lists, did not move.
-- The closure lanes of the three list workloads did not get faster, and are within a few percent
-  of where they were (0.168, 0.159, 0.293 s before; 0.179, 0.163, 0.314 s now). Their `main` is
-  machine code now, but each `map_list`, `filter_list`, `any_list` and `all_list` still runs
-  through the batched helper, which reads the list out of the arena as values, calls the function
-  once per element through the entry point, and stores a result list back. That was the same work
-  the interpreter did, plus a copy of the list to and from the arena. So against the loop lane,
-  which no longer has the interpreter's costs, the closure lanes are 3.3 to 5.0 times slower
-  (2.2 for `call_fn`), where they were 0.7 to 0.75 times the interpreted loop. The closure lanes are
-  still 0.69 to 0.84 of CPython's time. Calling the function value from inside the loop, without
-  the helper, is what would close the gap.
-- `sort_by` with a key function runs at 0.79 of CPython's `sorted(key=...)`, `sort_by` with a
-  comparator at 0.57. Their `main` is still on the interpreter (below).
+- The `map_list`, `filter_list`, `fold_list`, `any_list` and `all_list` helper now reads the
+  elements of an Int, Bool or Float64 list from the arena as words, calls the function once per
+  element through a pooled entry with raw words, and writes the result list as words. Calls in a
+  batch hand the fuel one left to the next, so the budget's counter is touched once per block,
+  not twice per element. The closure lanes are 1.6 to 2.6 times their loop lanes, not within
+  1.5. What is left is the per-element cost of entering machine code through the host: the closure
+  lane takes 0.039 s longer than the loop lane in `map_fold` (5,000,000 calls, about 8 ns each)
+  and 0.097 s longer in `any_all` (10,000,000 calls, about 10 ns each); a loop in machine code
+  that called the function directly would not pay it. Every closure lane is faster than CPython,
+  at 0.24 to 0.65 of its time.
+- `sort_by` with a comparator is 5.5 times its loop lane: the loop lane sorts keys with
+  `list_argsort`, which calls no function, and the comparator lane calls the function about
+  n log n times. It runs at 0.54 of CPython's `sorted(key=cmp_to_key(...))`.
+- `sort_by`, `sort_by_key` and `sort_by_int_key` now have machine code in a function that holds
+  them, so `main` of both sort closure lanes is machine code. The helper runs the interpreter's
+  own instruction, with the batched key and comparator calls, so the sort itself is not faster;
+  what changed is that the surrounding function is machine code.
 - `parallel_map` is 0.03 of CPython's time; the worker body is compiled, and only the dispatch is
-  on the VM.
-- The measurements were taken on a machine with a video call running; the CPython lanes match the
-  earlier run to within 3%, so the noise is small, but it is not zero.
+  on the interpreter. `parallel_map` and `try_parallel_map` are not lowered: the allocation the
+  worker threads charge is not the calling thread's, so a function abandoned after the operation
+  could not hand back exactly what it charged, and `parallel_map`'s result is a `Result` holding
+  a list, which has no native form.
+- The measurements were taken with nothing else heavy running; CPython lanes match the earlier
+  run to within 3%.
 
 ## `guion inspect --speed` for each lane
 
-Every function literal compiles to machine code. `main` is machine code in `map_fold`, `filter`,
-`any_all` and `call_fn`, and in every `loop` lane. A loop that makes a new list or a closure on
-every round used to block `main` (`native_loop_value_arena_retention`), because machine code keeps
-what it makes in its arena until the function returns. Loop safepoints now retire the dead lists
-and closures: a live `Int`, `Bool` or `Float64` list is moved out of the arena and back without
-being copied, and the arena is looked at again each time 16 MiB has been charged.
+Every function literal compiles to machine code, and so does every lane's `main` except the
+`parallel_map` closure lane (checked by `crates/runtime/tests/closures_kit.rs`).
 
 ```
 map_fold      main: machine code
@@ -117,9 +119,9 @@ any_all       main: machine code
               lambda@14:25#1: machine code
 call_fn       main: machine code
               lambda@3:13#0: machine code
-sort_by_key   main: interpreter, unsupported_types_or_control_flow (blocked near line 6)
+sort_by_key   main: machine code
               lambda@8:26#0: machine code
-sort_by       main: interpreter, unsupported_types_or_control_flow (blocked near line 6)
+sort_by       main: machine code
               lambda@8:26#0: machine code
 parallel_map  work: machine code
               main: interpreter, unsupported_types_or_control_flow (blocked near line 11)
@@ -127,9 +129,8 @@ parallel_map  work: machine code
 
 The `loop` lanes: `main` is machine code in every one of them (`work` as well in `parallel_map`).
 
-The three closure `main` functions still on the interpreter call `sort_by`, `sort_by_key` and
-`parallel_map`; those are instructions of their own (`Op::SortBy*`, `Op::ParallelMap`) that machine
-code does not run. The line it names is the one before them, where the list is built.
+The `parallel_map` closure lane's `main` stays on the interpreter because it calls
+`parallel_map` and reads its `Result[List[Int], TaskError]`.
 
 ## Where the time goes (`map_fold`, closure lane)
 
