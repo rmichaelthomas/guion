@@ -893,8 +893,120 @@ struct HigherOrderBatch<'a> {
     span: Span,
 }
 
+/// One higher-order operation over a list of raw words (see `run_higher_order_raw`).
+struct RawRun<'a> {
+    kind: HigherOrderKind,
+    target: usize,
+    captured: Option<Shared<Vec<Value>>>,
+    initial: Option<Value>,
+    items: &'a [i64],
+    item_type: Type,
+    depth: usize,
+    span: Span,
+}
+
+/// What the helper holds after the operation ran.
+enum Done {
+    Word(i64),
+    List(Vec<i64>, Type),
+    Value(Value),
+}
+
+/// What a raw higher-order operation produced.
+enum RawDone {
+    Word(i64),
+    /// A list of words of this element type, within the limits.
+    List(Vec<i64>, Type),
+    Value(Value),
+}
+
+/// A result list of words, or the limit error the interpreter would raise for it.
+fn raw_list_done(
+    words: Vec<i64>,
+    element: &Type,
+    limits: &VmLimits,
+    span: Span,
+) -> Result<RawDone, RuntimeError> {
+    let digits_matter = *element == Type::Int && limits.max_integer_digits < 19;
+    if words.len() > limits.max_collection_items || digits_matter {
+        let values: Vec<Value> = words
+            .iter()
+            .map(|word| scalar_value(*word, element))
+            .collect();
+        if let Some(error) =
+            guion_vm_core::value_limit_error(&Value::from_list_items(values), limits, span)
+        {
+            return Err(error);
+        }
+    }
+    Ok(RawDone::List(words, element.clone()))
+}
+
+/// What one raw element call produced: the result word, or a value that came back through the
+/// interpreter.
+enum Stepped {
+    Word(i64),
+    Value(Value),
+}
+
+/// An accumulator or a result in the raw loop: a machine word, or an Int that does not fit one.
+enum Slot {
+    Word(i64),
+    Big(Value),
+}
+
+impl Slot {
+    fn of(value: Value, ty: &Type) -> Self {
+        match scalar_word(&value, ty) {
+            Some(word) => Self::Word(word),
+            None => Self::Big(value),
+        }
+    }
+}
+
+/// Fuel a batch of raw calls holds between elements: each call is handed what the one before
+/// left, so the budget's counter is touched once per block rather than twice per element. It goes
+/// back to the budget before anything else draws on the budget (an element the interpreter runs,
+/// the end of the batch, a panic).
+struct CarriedFuel {
+    budget: Arc<Budget>,
+    amount: std::cell::Cell<u64>,
+}
+
+impl CarriedFuel {
+    fn new(budget: &Arc<Budget>) -> Self {
+        Self {
+            budget: Arc::clone(budget),
+            amount: std::cell::Cell::new(0),
+        }
+    }
+
+    fn take(&self) -> u64 {
+        self.amount.replace(0)
+    }
+
+    fn give_back(&self) {
+        let amount = self.amount.replace(0);
+        if amount > 0 {
+            self.budget.refund(amount);
+        }
+    }
+}
+
+impl Drop for CarriedFuel {
+    fn drop(&mut self) {
+        self.give_back();
+    }
+}
+
 /// What a batch holds fixed across its elements.
 struct BatchTarget {
+    fuel: CarriedFuel,
+    /// Native calls made and not yet added to the instance's count.
+    calls: std::cell::Cell<usize>,
+    /// The target and everything it calls print and read nothing, so the output base the arena
+    /// was bound with cannot go stale.
+    effect_free: bool,
     native: Arc<NativeCode>,
     index: usize,
     call_depth: usize,
@@ -5172,6 +5284,7 @@ impl Instance {
                     call_depth_limit,
                     native_arena,
                     scratch,
+                    native_backend::RawFuel::NONE,
                 )?;
                 native.outcome(
                     index,
@@ -5700,6 +5813,195 @@ impl Instance {
         outcome.map(Some)
     }
 
+    /// The batch a higher-order operation over raw words runs in, or `None` when it does not
+    /// qualify (a try_map, an empty list, no machine code for the target, a type that is not a
+    /// scalar): nothing has run, and the operation goes the long way through values.
+    fn open_raw_batch(
+        &mut self,
+        run: &RawRun<'_>,
+        budget: &Arc<Budget>,
+    ) -> Option<(BatchTarget, Box<NativeEntry>)> {
+        let kind = run.kind;
+        let fold = kind == HigherOrderKind::FoldList;
+        if run.items.is_empty()
+            || kind == HigherOrderKind::TryMapList
+            || (fold && run.initial.is_none())
+        {
+            return None;
+        }
+        let result_ok = |result: &Type, accumulator: Option<&Type>| match kind {
+            HigherOrderKind::FilterList | HigherOrderKind::AnyList | HigherOrderKind::AllList => {
+                *result == Type::Bool
+            }
+            HigherOrderKind::FoldList => accumulator == Some(result),
+            _ => is_scalar_type(result),
+        };
+        self.open_batch(
+            run.target,
+            run.captured
+                .as_ref()
+                .map_or(&[], |values| values.as_slice()),
+            if fold { 2 } else { 1 },
+            run.depth + 1,
+            budget,
+            &result_ok,
+        )
+    }
+
+    /// A higher-order operation over a list of words, in a batch from `open_raw_batch`: the
+    /// allocation charge, the element calls with raw words, and the result limits, as
+    /// `run_higher_order` does them, without making a value for any element. An element that
+    /// leaves machine code, or a result past 64 bits, goes through the same code as
+    /// `batch_step`, and the values so far carry on as values.
+    fn run_higher_order_raw(
+        &mut self,
+        run: RawRun<'_>,
+        batch: BatchTarget,
+        mut entry: Box<NativeEntry>,
+        budget: &Arc<Budget>,
+    ) -> Result<RawDone, RuntimeError> {
+        let outcome = self.raw_loop(&run, &batch, &mut entry, budget);
+        batch.fuel.give_back();
+        self.flush_batch_calls(&batch);
+        release_native_entry(entry);
+        outcome
+    }
+
+    fn raw_loop(
+        &mut self,
+        run: &RawRun<'_>,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+    ) -> Result<RawDone, RuntimeError> {
+        let RawRun {
+            kind,
+            target,
+            captured,
+            initial,
+            items,
+            item_type,
+            depth,
+            span,
+        } = run;
+        let (kind, target, depth, span) = (*kind, *target, *depth, *span);
+        charge_allocation(
+            budget.as_ref(),
+            size_of::<Vec<Value>>().saturating_add(items.len().saturating_mul(size_of::<Value>())),
+            span,
+        )?;
+        let call = |this: &mut Self, args: Vec<Value>| -> Result<Value, RuntimeError> {
+            let args = match captured {
+                Some(values) => {
+                    let mut with_captured = values.as_ref().clone();
+                    with_captured.extend(args);
+                    with_captured
+                }
+                None => args,
+            };
+            this.invoke_inner(target, args, depth + 1, budget.clone())
+                .map_err(|mut error| {
+                    error.trace.push(span);
+                    error
+                })
+        };
+        let wrong_type =
+            |message: &str| RuntimeError::new("R_TYPE_INVALID", message.to_owned(), span);
+        let as_bool = |slot: Slot, message: &str| match slot {
+            Slot::Word(word) => Ok(word != 0),
+            Slot::Big(_) => Err(wrong_type(message)),
+        };
+        let limits = self.policy.vm_limits();
+        Self::prepare_raw_words(batch, entry);
+        match kind {
+            HigherOrderKind::MapList => {
+                let mut words: Vec<i64> = Vec::with_capacity(items.len());
+                let mut values: Option<Vec<Value>> = None;
+                for item in items.iter() {
+                    match self.batch_step_words(batch, entry, budget, span, &call, None, *item)? {
+                        Slot::Word(word) => match values.as_mut() {
+                            Some(values) => values.push(scalar_value(word, &batch.result)),
+                            None => words.push(word),
+                        },
+                        Slot::Big(value) => values
+                            .get_or_insert_with(|| {
+                                words
+                                    .drain(..)
+                                    .map(|word| scalar_value(word, &batch.result))
+                                    .collect()
+                            })
+                            .push(value),
+                    }
+                }
+                match values {
+                    Some(values) => {
+                        let result = Value::from_list_items(values);
+                        match value_limit_error(&result, &self.policy, span) {
+                            Some(error) => Err(error),
+                            None => Ok(RawDone::Value(result)),
+                        }
+                    }
+                    None => raw_list_done(words, &batch.result, &limits, span),
+                }
+            }
+            HigherOrderKind::FilterList => {
+                let mut kept: Vec<i64> = Vec::new();
+                for item in items.iter() {
+                    let keep =
+                        self.batch_step_words(batch, entry, budget, span, &call, None, *item)?;
+                    if as_bool(keep, "filter_list function must return Bool")? {
+                        kept.push(*item);
+                    }
+                }
+                raw_list_done(kept, item_type, &limits, span)
+            }
+            HigherOrderKind::AnyList | HigherOrderKind::AllList => {
+                let any = kind == HigherOrderKind::AnyList;
+                let mut answer = !any;
+                for item in items.iter() {
+                    let flag =
+                        self.batch_step_words(batch, entry, budget, span, &call, None, *item)?;
+                    if as_bool(flag, "the function must return Bool")? == any {
+                        answer = any;
+                        break;
+                    }
+                }
+                Ok(RawDone::Word(i64::from(answer)))
+            }
+            _ => {
+                let initial = initial.as_ref().expect("fold_list has an initial value");
+                let mut accumulator = Slot::of(initial.clone(), &batch.result);
+                for item in items.iter() {
+                    accumulator = self.batch_step_words(
+                        batch,
+                        entry,
+                        budget,
+                        span,
+                        &call,
+                        Some(&accumulator),
+                        *item,
+                    )?;
+                }
+                match accumulator {
+                    Slot::Word(word) => {
+                        match value_limit_error(
+                            &scalar_value(word, &batch.result),
+                            &self.policy,
+                            span,
+                        ) {
+                            Some(error) => Err(error),
+                            None => Ok(RawDone::Word(word)),
+                        }
+                    }
+                    Slot::Big(value) => match value_limit_error(&value, &self.policy, span) {
+                        Some(error) => Err(error),
+                        None => Ok(RawDone::Value(value)),
+                    },
+                }
+            }
+        }
+    }
+
     /// Whether the last parameter of `target` (after `before` others) is a Float64, which a
     /// packed Float64 list requires.
     fn is_float_element_target(&self, target: usize, before: usize) -> bool {
@@ -5754,6 +6056,9 @@ impl Instance {
             return None;
         }
         let batch = BatchTarget {
+            fuel: CarriedFuel::new(budget),
+            calls: std::cell::Cell::new(0),
+            effect_free: native.effect_free(target),
             native,
             index: target,
             call_depth,
@@ -5892,33 +6197,226 @@ impl Instance {
         accumulator: Option<&Value>,
         item: &Value,
     ) -> Result<Value, RuntimeError> {
-        // An earlier element that fell back to the interpreter may have printed since the arena
-        // was bound; native `print` checks the output limit against this base.
-        entry.arena.initial_output_bytes = self.program_output_bytes();
         let general = |this: &mut Self| {
             let mut args = Vec::with_capacity(1 + usize::from(accumulator.is_some()));
             args.extend(accumulator.cloned());
             args.push(item.clone());
             call(this, args)
         };
+        entry.words.clear();
+        entry.words.extend_from_slice(&batch.captured_words);
+        if let (Some(value), Some(ty)) = (accumulator, &batch.accumulator) {
+            match scalar_word(value, ty) {
+                Some(word) => entry.words.push(word),
+                None => return general(self),
+            }
+        }
+        match scalar_word(item, &batch.element) {
+            Some(word) => entry.words.push(word),
+            None => return general(self),
+        }
+        let vm_args = || {
+            let mut args = batch.captured_values.clone();
+            args.extend(accumulator.cloned());
+            args.push(item.clone());
+            args
+        };
+        let stepped = self.batch_invoke(batch, entry, budget, span, &general, &vm_args, false);
+        self.flush_batch_calls(batch);
+        match stepped? {
+            Stepped::Word(word) => Ok(scalar_value(word, &batch.result)),
+            Stepped::Value(value) => Ok(value),
+        }
+    }
+
+    fn flush_batch_calls(&self, batch: &BatchTarget) {
+        let calls = batch.calls.replace(0);
+        if calls > 0 {
+            self.native_calls.fetch_add(calls, Ordering::Relaxed);
+        }
+    }
+
+    /// The words a batch's calls start with: the captured values, then the accumulator (a fold's,
+    /// filled in per call) and the item (the same).
+    fn prepare_raw_words(batch: &BatchTarget, entry: &mut NativeEntry) {
+        entry.words.clear();
+        entry.words.extend_from_slice(&batch.captured_words);
+        if batch.accumulator.is_some() {
+            entry.words.push(0);
+        }
+        entry.words.push(0);
+    }
+
+    /// One element whose argument words are raw: the accumulator (a fold's) and the item. An
+    /// accumulator that is not a word (an Int past 64 bits) goes through the interpreter's call.
+    /// The words were laid out by `prepare_raw_words`.
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn batch_step_words(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+        call: HigherOrderCall<'_>,
+        accumulator: Option<&Slot>,
+        item: i64,
+    ) -> Result<Slot, RuntimeError> {
+        let length = entry.words.len();
+        match accumulator {
+            Some(Slot::Word(word)) => entry.words[length - 2] = *word,
+            Some(Slot::Big(_)) => {
+                return self.batch_step_big(batch, budget, call, accumulator, item);
+            }
+            None => {}
+        }
+        entry.words[length - 1] = item;
+        if !batch.effect_free {
+            entry.arena.initial_output_bytes = self.program_output_bytes();
+        }
+        let handed = batch.fuel.take();
         let NativeEntry {
             arena,
             scratch,
             words,
         } = &mut *entry;
-        words.clear();
-        words.extend_from_slice(&batch.captured_words);
-        if let (Some(value), Some(ty)) = (accumulator, &batch.accumulator) {
-            match scalar_word(value, ty) {
-                Some(word) => words.push(word),
-                None => return general(self),
+        let raw = batch.native.invoke_raw(
+            batch.index,
+            words,
+            Arc::as_ptr(budget) as *const std::ffi::c_void,
+            batch.call_depth,
+            self.policy.call_depth_limit,
+            arena,
+            scratch,
+            native_backend::RawFuel {
+                handed,
+                keep_unused: true,
+            },
+        );
+        if let Some(raw) = raw {
+            if raw.status == 0
+                && if batch.effect_free {
+                    arena.is_pristine_after_effect_free_call()
+                } else {
+                    arena.is_pristine()
+                }
+            {
+                batch.fuel.amount.set(raw.unused_fuel);
+                batch.calls.set(batch.calls.get() + raw.calls);
+                return Ok(Slot::Word(raw.value));
             }
         }
-        match scalar_word(item, &batch.element) {
-            Some(word) => words.push(word),
-            None => return general(self),
+        self.batch_step_words_slow(
+            batch,
+            entry,
+            budget,
+            span,
+            call,
+            accumulator,
+            item,
+            handed,
+            raw,
+        )
+    }
+
+    /// A fold step whose accumulator does not fit a word.
+    #[cold]
+    fn batch_step_big(
+        &mut self,
+        batch: &BatchTarget,
+        budget: &Arc<Budget>,
+        call: HigherOrderCall<'_>,
+        accumulator: Option<&Slot>,
+        item: i64,
+    ) -> Result<Slot, RuntimeError> {
+        let _ = budget;
+        batch.fuel.give_back();
+        let mut args = Vec::with_capacity(2);
+        args.extend(Self::slot_value(batch, accumulator));
+        args.push(scalar_value(item, &batch.element));
+        call(self, args).map(|value| Slot::of(value, &batch.result))
+    }
+
+    fn slot_value(batch: &BatchTarget, slot: Option<&Slot>) -> Option<Value> {
+        slot.map(|slot| match (slot, &batch.accumulator) {
+            (Slot::Word(word), Some(ty)) => scalar_value(*word, ty),
+            (Slot::Word(word), None) => scalar_value(*word, &batch.result),
+            (Slot::Big(value), _) => value.clone(),
+        })
+    }
+
+    /// An element whose call did not simply return a word: it left machine code, faulted, or
+    /// left something in the arena. `raw` is what the call returned, if it ran.
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn batch_step_words_slow(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+        call: HigherOrderCall<'_>,
+        accumulator: Option<&Slot>,
+        item: i64,
+        handed: u64,
+        raw: Option<native_backend::RawOutcome>,
+    ) -> Result<Slot, RuntimeError> {
+        let general = |this: &mut Self| {
+            let mut args = Vec::with_capacity(2);
+            args.extend(Self::slot_value(batch, accumulator));
+            args.push(scalar_value(item, &batch.element));
+            call(this, args)
+        };
+        let vm_args = || {
+            let mut args = batch.captured_values.clone();
+            args.extend(Self::slot_value(batch, accumulator));
+            args.push(scalar_value(item, &batch.element));
+            args
+        };
+        let stepped = match raw {
+            None => {
+                if handed > 0 {
+                    budget.refund(handed);
+                }
+                general(self).map(Stepped::Value)
+            }
+            Some(raw) => {
+                self.batch_settle(batch, entry, budget, span, &general, &vm_args, true, raw)
+            }
+        }?;
+        Ok(match stepped {
+            Stepped::Word(word) => Slot::Word(word),
+            Stepped::Value(value) => Slot::of(value, &batch.result),
+        })
+    }
+
+    /// The call itself, with the argument words already in `entry.words`. `general` is the
+    /// interpreter's call for the same arguments; `vm_args` the full argument list (captured
+    /// values first) for resuming the function in the interpreter.
+    #[allow(clippy::too_many_arguments)]
+    fn batch_invoke(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+        general: &dyn Fn(&mut Self) -> Result<Value, RuntimeError>,
+        vm_args: &dyn Fn() -> Vec<Value>,
+        carry_fuel: bool,
+    ) -> Result<Stepped, RuntimeError> {
+        // An earlier element that fell back to the interpreter may have printed since the arena
+        // was bound; native `print` checks the output limit against this base.
+        if !batch.effect_free {
+            entry.arena.initial_output_bytes = self.program_output_bytes();
         }
+        let NativeEntry {
+            arena,
+            scratch,
+            words,
+        } = &mut *entry;
         let depth_limit = self.policy.call_depth_limit;
+        let handed = batch.fuel.take();
         let Some(raw) = batch.native.invoke_raw(
             batch.index,
             words,
@@ -5927,15 +6425,49 @@ impl Instance {
             depth_limit,
             arena,
             scratch,
+            native_backend::RawFuel {
+                handed,
+                keep_unused: carry_fuel,
+            },
         ) else {
-            return general(self);
+            if handed > 0 {
+                budget.refund(handed);
+            }
+            return general(self).map(Stepped::Value);
         };
-        self.native_calls.fetch_add(raw.calls, Ordering::Relaxed);
+        self.batch_settle(
+            batch, entry, budget, span, general, vm_args, carry_fuel, raw,
+        )
+    }
+
+    /// What follows a raw call that has returned: its result, or the outcome of a call that did
+    /// not finish in machine code.
+    #[allow(clippy::too_many_arguments)]
+    fn batch_settle(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+        general: &dyn Fn(&mut Self) -> Result<Value, RuntimeError>,
+        vm_args: &dyn Fn() -> Vec<Value>,
+        carry_fuel: bool,
+        raw: native_backend::RawOutcome,
+    ) -> Result<Stepped, RuntimeError> {
+        let NativeEntry {
+            arena,
+            scratch,
+            words: _,
+        } = &mut *entry;
+        batch.calls.set(batch.calls.get() + raw.calls);
         let push_span = |mut error: RuntimeError| {
             error.trace.push(span);
             error
         };
         if raw.status == 0 {
+            if carry_fuel {
+                batch.fuel.amount.set(raw.unused_fuel);
+            }
             if !arena.is_pristine() {
                 let committed = self.commit_native_output(arena);
                 arena.reset();
@@ -5949,14 +6481,18 @@ impl Instance {
                 self.attach_entry(entry, budget);
                 committed.map_err(push_span)?;
             }
-            return Ok(scalar_value(raw.value, &batch.result));
+            return Ok(Stepped::Word(raw.value));
+        }
+        // Whatever was left goes back before the budget is drawn on again.
+        if carry_fuel && raw.unused_fuel > 0 {
+            budget.refund(raw.unused_fuel);
         }
         let Some(outcome) =
             batch
                 .native
                 .outcome(batch.index, raw, batch.call_depth, arena, scratch, false)
         else {
-            return general(self);
+            return general(self).map(Stepped::Value);
         };
         if outcome.status >= 2 || arena.host_error.is_some() {
             if let Err(error) = self.commit_native_output(arena) {
@@ -5976,14 +6512,11 @@ impl Instance {
         let frame = match failure {
             Ok(Some(frame)) => frame,
             Ok(None) => {
-                let mut args = batch.captured_values.clone();
-                args.extend(accumulator.cloned());
-                args.push(item.clone());
                 let artifact = Arc::clone(&self.artifact);
                 FrameStart::Vm(new_vm_frame(
                     &artifact,
                     batch.index,
-                    args,
+                    vm_args(),
                     batch.call_depth,
                     None,
                 ))
@@ -5991,12 +6524,14 @@ impl Instance {
             Err(error) => return Err(push_span(error)),
         };
         match frame {
-            FrameStart::Returned(value) => Ok(value),
+            FrameStart::Returned(value) => Ok(Stepped::Value(value)),
             FrameStart::Vm(frame) => self
                 .run_guest_frames(frame, budget.clone())
+                .map(Stepped::Value)
                 .map_err(push_span),
             FrameStart::VmFrames(frames) => self
                 .run_guest_frame_stack(frames, budget.clone())
+                .map(Stepped::Value)
                 .map_err(push_span),
         }
     }
@@ -7784,47 +8319,25 @@ fn native_higher_order_run(
         arena.decline_persists = true;
         return DECLINED;
     }
-    let items = match item_type {
+    // The list as the words machine code holds it. A descriptor that is not the expected kind
+    // arrives the same way on every call.
+    let words: &[i64] = match item_type {
         Type::Float64 => {
             let Some(descriptor) = arena.float_list(list) else {
-                // The list reaches this instruction as the same kind of handle every time.
                 arena.decline_persists = true;
                 return DECLINED;
             };
-            // SAFETY: a descriptor's data holds `len` words while the arena lives.
-            let words = unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) };
-            let Some(values) = words
-                .iter()
-                .map(|bits| Float64::new(f64::from_bits(*bits)))
-                .collect::<Option<Vec<_>>>()
-            else {
-                return DECLINED;
-            };
-            if values.is_empty() {
-                HigherOrderList::Values(Shared::new(Vec::new()))
-            } else {
-                HigherOrderList::Floats(Shared::new(values))
-            }
+            // SAFETY: a descriptor's data holds `len` words while the arena lives, and nothing
+            // changes the list while the elements run.
+            unsafe { std::slice::from_raw_parts(descriptor.data as *const i64, descriptor.len) }
         }
         _ => {
             let Some(descriptor) = arena.int_list(list) else {
                 arena.decline_persists = true;
                 return DECLINED;
             };
-            // SAFETY: a descriptor's data holds `len` words while the arena lives.
-            let words = unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) };
-            HigherOrderList::Values(Shared::new(
-                words
-                    .iter()
-                    .map(|word| {
-                        if item_type == Type::Bool {
-                            Value::Bool(*word != 0)
-                        } else {
-                            Value::Int(BigInt::from_i64(*word))
-                        }
-                    })
-                    .collect(),
-            ))
+            // SAFETY: as above.
+            unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) }
         }
     };
     let initial = if fold {
@@ -7835,6 +8348,50 @@ fn native_higher_order_run(
         }
     } else {
         None
+    };
+    let raw_run = RawRun {
+        kind,
+        target,
+        captured: captured.clone(),
+        initial: initial.clone(),
+        items: words,
+        item_type: item_type.clone(),
+        depth,
+        span,
+    };
+    let raw_batch = instance.open_raw_batch(&raw_run, &budget);
+    let items = if raw_batch.is_some() {
+        None
+    } else {
+        // The long way, through a value for every element.
+        Some(match item_type {
+            Type::Float64 => {
+                let Some(values) = words
+                    .iter()
+                    .map(|bits| Float64::new(f64::from_bits(*bits as u64)))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return DECLINED;
+                };
+                if values.is_empty() {
+                    HigherOrderList::Values(Shared::new(Vec::new()))
+                } else {
+                    HigherOrderList::Floats(Shared::new(values))
+                }
+            }
+            _ => HigherOrderList::Values(Shared::new(
+                words
+                    .iter()
+                    .map(|word| {
+                        if item_type == Type::Bool {
+                            Value::Bool(*word != 0)
+                        } else {
+                            Value::Int(BigInt::from_i64(*word))
+                        }
+                    })
+                    .collect(),
+            )),
+        })
     };
     // Committed to running the elements: the fuel the function reserved goes back to the budget
     // they draw from.
@@ -7850,21 +8407,33 @@ fn native_higher_order_run(
     // and after would include what other threads charge to a pool shared inside `together:`,
     // and what a refill from live memory adds back.
     let tally = budget.begin_tally();
-    let outcome = instance.run_higher_order(
-        HigherOrderRun {
-            kind,
-            target,
-            captured,
-            initial,
-            list: items,
-            depth,
-            span,
-        },
-        &budget,
-    );
+    let outcome = match (raw_batch, items) {
+        (Some((batch, entry)), _) => instance
+            .run_higher_order_raw(raw_run, batch, entry, &budget)
+            .map(|done| match done {
+                RawDone::Value(value) => Done::Value(value),
+                RawDone::Word(word) => Done::Word(word),
+                RawDone::List(words, element) => Done::List(words, element),
+            }),
+        (None, Some(items)) => instance
+            .run_higher_order(
+                HigherOrderRun {
+                    kind,
+                    target,
+                    captured,
+                    initial,
+                    list: items,
+                    depth,
+                    span,
+                },
+                &budget,
+            )
+            .map(Done::Value),
+        (None, None) => unreachable!("an operation runs either raw or through values"),
+    };
     let steps = steps_before.saturating_sub(budget.remaining.load(Ordering::Relaxed));
-    let value = match outcome {
-        Ok(value) => value,
+    let done = match outcome {
+        Ok(done) => done,
         Err(error) => {
             arena.host_error = Some(error);
             arena.host_error_adds_native_trace = true;
@@ -7872,18 +8441,42 @@ fn native_higher_order_run(
             return RAISED;
         }
     };
-    let word = match (&value, kind) {
-        (Value::Bool(flag), HigherOrderKind::AnyList | HigherOrderKind::AllList) => {
-            Some(i64::from(*flag))
+    let mut value = None;
+    let word = match done {
+        Done::Word(word) => Some(word),
+        Done::List(words, element) => match arena.store_owned_list_words(words, &element) {
+            Ok(handle) => Some(handle),
+            Err(words) => {
+                value = Some(Value::from_list_items(
+                    words
+                        .iter()
+                        .map(|word| scalar_value(*word, &element))
+                        .collect(),
+                ));
+                None
+            }
+        },
+        Done::Value(result) => {
+            let word = match (&result, kind) {
+                (Value::Bool(flag), HigherOrderKind::AnyList | HigherOrderKind::AllList) => {
+                    Some(i64::from(*flag))
+                }
+                (_, HigherOrderKind::FoldList) => scalar_word(&result, &carried_type),
+                (_, HigherOrderKind::FilterList) => {
+                    arena.store_native_list_owned(&result, &item_type)
+                }
+                (_, HigherOrderKind::MapList) => {
+                    arena.store_native_list_owned(&result, &carried_type)
+                }
+                (_, HigherOrderKind::TryMapList) => arena.store_native_list_field(
+                    &result,
+                    &Type::Result(Box::new(carried_type.clone()), Box::new(Type::TaskError)),
+                ),
+                _ => None,
+            };
+            value = Some(result);
+            word
         }
-        (_, HigherOrderKind::FoldList) => scalar_word(&value, &carried_type),
-        (_, HigherOrderKind::FilterList) => arena.store_native_list_owned(&value, &item_type),
-        (_, HigherOrderKind::MapList) => arena.store_native_list_owned(&value, &carried_type),
-        (_, HigherOrderKind::TryMapList) => arena.store_native_list_field(
-            &value,
-            &Type::Result(Box::new(carried_type.clone()), Box::new(Type::TaskError)),
-        ),
-        _ => None,
     };
     let allocated = tally.charged();
     // What the elements charged is counted for the function, so an abandoned run gives it back.
@@ -7893,6 +8486,7 @@ fn native_higher_order_run(
         // A result machine code cannot hold (an Int past 64 bits): the elements have run and
         // been charged exactly as in the interpreter, so it carries on after the instruction
         // with the result held in the arena. Steps and charges stay as they are.
+        let value = value.expect("a result that is not a word is held as a value");
         return match arena.store_value(value) {
             Some(handle) => {
                 out[0] = handle;

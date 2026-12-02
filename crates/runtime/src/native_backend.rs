@@ -1662,6 +1662,7 @@ impl NativeCode {
         depth_limit: usize,
         arena: &mut NativeListArena,
         scratch: &mut NativeScratch,
+        fuel: RawFuel,
     ) -> Option<RawOutcome> {
         let pointer = *self.functions.get(index)?.as_ref()?;
         // SAFETY: the parent Instance retains the JITModule that owns this address
@@ -1678,8 +1679,21 @@ impl NativeCode {
         let metadata_start = self.max_result_words;
         let output_words = metadata_start.checked_add(5)?;
         arena.entry_depth = depth;
-        scratch.output.clear();
-        scratch.output.resize(output_words, 0_i64);
+        if scratch.output.len() == output_words {
+            // The buffer is the right size already. A call writes its result words on success
+            // and every metadata word on every exit; clear the first result word and the
+            // metadata, which are all a scalar result reads.
+            let output = &mut scratch.output;
+            output[0] = 0;
+            for word in &mut output[metadata_start..] {
+                *word = 0;
+            }
+        } else {
+            scratch.output.clear();
+            scratch.output.resize(output_words, 0_i64);
+        }
+        // The function starts with whatever fuel it is handed in the last metadata word.
+        scratch.output[metadata_start + 4] = i64::try_from(fuel.handed).unwrap_or(i64::MAX);
         // `args` and `output` are live, properly aligned arrays for this call.
         let status = unsafe {
             function(
@@ -1694,11 +1708,12 @@ impl NativeCode {
         };
         let output = &scratch.output;
         let unused_fuel = output[metadata_start + 4].max(0) as u64;
-        if unused_fuel > 0 && !budget.is_null() {
+        if unused_fuel > 0 && !budget.is_null() && !fuel.keep_unused {
             // SAFETY: the caller passes a pointer to the live Budget for the whole call.
             unsafe { (*(budget as *const guion_vm_core::Budget)).refund(unused_fuel) };
         }
         Some(RawOutcome {
+            unused_fuel,
             status,
             value: output[0],
             steps: output[metadata_start].max(0) as u64,
@@ -1773,9 +1788,28 @@ impl NativeScratch {
     }
 }
 
+/// The fuel a raw call starts with and what becomes of the part it does not use.
+#[derive(Clone, Copy)]
+pub(crate) struct RawFuel {
+    /// Fuel already taken from the budget that the function may spend before reserving more.
+    pub handed: u64,
+    /// The unused fuel stays with the caller (it is in `RawOutcome::unused_fuel`) instead of
+    /// going back to the budget.
+    pub keep_unused: bool,
+}
+
+impl RawFuel {
+    pub(crate) const NONE: Self = Self {
+        handed: 0,
+        keep_unused: false,
+    };
+}
+
 /// What a call returned, before any decoding.
 #[derive(Clone, Copy)]
 pub(crate) struct RawOutcome {
+    /// The fuel the function did not use. It has gone back to the budget unless the call kept it.
+    pub unused_fuel: u64,
     pub status: i32,
     pub value: i64,
     pub steps: u64,

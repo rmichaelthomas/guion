@@ -438,6 +438,24 @@ impl NativeListArena {
             && self.reclaim_floor == NATIVE_ARENA_RECLAIM_MIN_ENTRIES
     }
 
+    /// `is_pristine` for a call to a function that prints and reads nothing and runs no loop
+    /// safepoint: what such a call can leave behind is entries, charges and an error.
+    #[inline]
+    pub(crate) fn is_pristine_after_effect_free_call(&self) -> bool {
+        self.charged_bytes == 0
+            && self.values.is_empty()
+            && self.handle_lists.is_empty()
+            && self.int_lists.is_empty()
+            && self.float_lists.is_empty()
+            && self.array_views.is_empty()
+            && self.native_records.is_empty()
+            && self.inline_tagged_value_len == 0
+            && self.tagged_values.is_empty()
+            && self.host_error.is_none()
+            && !self.decline_persists
+            && self.native_vm_continuations.is_empty()
+    }
+
     /// True when the arena has grown enough that keeping it for reuse would hold memory.
     pub(crate) fn is_oversized(&self) -> bool {
         self.retained_entries() > 1024
@@ -1335,6 +1353,55 @@ impl NativeListArena {
         }
         let descriptor = self.int_lists.last_mut()?;
         i64::try_from((&mut **descriptor as *mut NativeIntList) as usize).ok()
+    }
+
+    /// Stores a list of `element` words (Int, Bool or the bits of Float64) as a list the arena
+    /// owns; the words come back when it cannot be stored. The caller has charged for it.
+    pub(crate) fn store_owned_list_words(
+        &mut self,
+        words: Vec<i64>,
+        element: &Type,
+    ) -> Result<i64, Vec<i64>> {
+        if *element == Type::Float64 {
+            let mut floats = Vec::new();
+            if floats.try_reserve_exact(words.len()).is_err()
+                || self.float_storage.try_reserve(1).is_err()
+                || self.float_lists.try_reserve(1).is_err()
+            {
+                return Err(words);
+            }
+            for word in &words {
+                match Float64::new(f64::from_bits(*word as u64)) {
+                    Some(float) => floats.push(float),
+                    None => return Err(words),
+                }
+            }
+            let storage_id = self.float_storage.len();
+            self.float_storage.push(floats);
+            let Some(storage) = self.float_storage.last_mut() else {
+                return Err(words);
+            };
+            let descriptor = Box::new(NativeFloatList {
+                data: storage.as_mut_ptr().cast::<u64>(),
+                len: storage.len(),
+                storage_id,
+                owned: true,
+                inline_storage: false,
+                inline: [0; NATIVE_INLINE_LIST_ITEMS],
+            });
+            let address = (&*descriptor as *const NativeFloatList) as usize;
+            self.float_lists.push(descriptor);
+            return Ok(address as i64);
+        }
+        if self.int_lists.try_reserve(1).is_err()
+            || (words.len() > NATIVE_INLINE_LIST_ITEMS && self.int_storage.try_reserve(1).is_err())
+        {
+            return Err(words);
+        }
+        // Everything that can fail has been reserved.
+        Ok(self
+            .store_owned_int_words(words)
+            .expect("space for the list was reserved"))
     }
 
     /// Stores a list the operation that made it holds the only reference to, so an update of a

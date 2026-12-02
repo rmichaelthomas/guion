@@ -1708,3 +1708,52 @@ fn a_native_fold_past_64_bits_beside_a_task_that_allocates_matches_the_vm() {
     assert_eq!(result.native, result.vm);
     assert!(matches!(&result.vm, Err((code, _, _)) if code == "R_ALLOCATION_LIMIT"));
 }
+
+// ---- Higher-order operations read and write native lists as words ----
+
+const RAW_PROGRAM: &str = "fn build(n: Int) -> List[Int]:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i * 7 % 13)\n        set i = i + 1\n    return xs\n\nfn main() -> Unit:\n    let xs = build(300)\n    let k = 5\n    let fs = map_list(xs, fn(x: Int) -> Float64: 0.5 * 3.0)\n    let bs = map_list(xs, fn(x: Int) -> Bool: x > k)\n    let ys = map_list(xs, fn(x: Int) -> Int: x * x + k)\n    let zs = filter_list(ys, fn(y: Int) -> Bool: y % 3 == 0)\n    print(len(fs) + len(bs) + len(zs))\n    print(fold_list(ys, 0, fn(a: Int, b: Int) -> Int: a + b))\n    print(fold_list(fs, 0.0, fn(a: Float64, b: Float64) -> Float64: a + b))\n    print(any_list(bs, fn(b: Bool) -> Bool: b))\n    print(all_list(zs, fn(y: Int) -> Bool: y > 0))\n    print(fold_list(xs, 1, fn(a: Int, b: Int) -> Int: a * (b + 3000000000) % 4000000007))\n";
+
+#[test]
+fn raw_higher_order_operations_match_the_vm_at_every_step_and_allocation_limit() {
+    let baseline = both(RAW_PROGRAM);
+    assert_eq!(baseline.native, baseline.vm);
+    baseline.native.expect("runs");
+    assert!(baseline.native_calls > 0);
+    for limit in (200..6000).step_by(137) {
+        let result = both_with(
+            RAW_PROGRAM,
+            HostPolicy {
+                instruction_limit: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "step limit {limit}");
+    }
+    for limit in (2_000..60_000).step_by(1_900) {
+        let result = both_with(
+            RAW_PROGRAM,
+            HostPolicy {
+                allocation_limit_bytes: limit,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "allocation limit {limit}");
+    }
+}
+
+#[test]
+fn a_collection_limit_on_a_raw_map_result_is_the_interpreters_error() {
+    let source = format!(
+        "{BATCH_PREAMBLE}fn main() -> Unit:\n    let xs = build(200)\n    print(len(map_list(xs, sq)))\n    print(len(filter_list(xs, odd)))\n"
+    );
+    for items in [50, 150, 199, 200] {
+        let result = both_with(
+            &source,
+            HostPolicy {
+                max_collection_items: items,
+                ..policy()
+            },
+        );
+        assert_eq!(result.native, result.vm, "items {items}");
+    }
+}
