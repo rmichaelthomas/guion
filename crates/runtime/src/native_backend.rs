@@ -64,8 +64,11 @@ pub(crate) const NATIVE_BRIDGE_MAKE_RECORD: i64 = 14;
 pub(crate) const NATIVE_BRIDGE_GET_FIELD: i64 = 15;
 pub(crate) const NATIVE_BRIDGE_ARRAY: i64 = 41;
 pub(crate) const NATIVE_BRIDGE_LIST: i64 = 42;
+pub(crate) const NATIVE_BRIDGE_NUMBER_TO_TEXT: i64 = 43;
+pub(crate) const NATIVE_BRIDGE_TEXT_LOWER: i64 = 44;
+pub(crate) const NATIVE_BRIDGE_TEXT_UPPER: i64 = 45;
 
-pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 43] = [
+pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 46] = [
     "json_parse",
     "json_try_text",
     "json_try_get",
@@ -109,6 +112,9 @@ pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 43] = [
     "list_1",
     "list_2",
     "list_3",
+    "number_to_text",
+    "text_lower",
+    "text_upper",
 ];
 
 pub(crate) const NATIVE_BRIDGE_TAG_INT: i64 = 1;
@@ -228,6 +234,9 @@ pub(crate) fn native_bridge_operation(op: &Op) -> Option<i64> {
         Op::TextTrim => Some(NATIVE_BRIDGE_TEXT_TRIM),
         Op::TextJoin => Some(NATIVE_BRIDGE_TEXT_JOIN),
         Op::Length => Some(NATIVE_BRIDGE_TEXT_LENGTH),
+        Op::NumberToText => Some(NATIVE_BRIDGE_NUMBER_TO_TEXT),
+        Op::TextLower => Some(NATIVE_BRIDGE_TEXT_LOWER),
+        Op::TextUpper => Some(NATIVE_BRIDGE_TEXT_UPPER),
         Op::JsonSetLocal(_) => Some(NATIVE_BRIDGE_JSON_SET_LOCAL),
         Op::JsonPushLocal(_) => Some(NATIVE_BRIDGE_JSON_PUSH_LOCAL),
         Op::MakeRecord(_, _) => Some(NATIVE_BRIDGE_MAKE_RECORD),
@@ -319,6 +328,9 @@ fn native_direct_operation_index(op: &Op) -> Option<usize> {
         }
         // Slots 40..=42 hold list functions of arity 1 to 3.
         Op::List(function) if native_list_function(*function) => Some(39 + function.arity()),
+        Op::NumberToText => Some(43),
+        Op::TextLower => Some(44),
+        Op::TextUpper => Some(45),
         _ => None,
     }
 }
@@ -410,7 +422,7 @@ fn native_direct_argument_count(op: &Op) -> Option<usize> {
         Op::TextSlice => Some(3),
         Op::TextFind | Op::TextReplace => Some(3),
         Op::TextSplit | Op::TextJoin => Some(2),
-        Op::TextTrim | Op::Length => Some(1),
+        Op::TextTrim | Op::Length | Op::NumberToText | Op::TextLower | Op::TextUpper => Some(1),
         Op::Array(function, _) => Some(function.arity()),
         Op::List(function) => Some(function.arity()),
         _ => None,
@@ -714,6 +726,7 @@ pub(crate) struct NativeSymbols {
     pub(crate) capture_vm_continuation_int2: *const u8,
     pub(crate) count_guest_branch: *const u8,
     pub(crate) loop_safepoint: *const u8,
+    pub(crate) frame_mark: *const u8,
     pub(crate) flush_tick: *const u8,
     pub(crate) make_function: *const u8,
     pub(crate) resolve_function: *const u8,
@@ -792,7 +805,11 @@ pub(crate) struct NativeBackend {
     capture_vm_continuation_int2: FuncId,
     count_guest_branch: Option<FuncId>,
     loop_safepoint: FuncId,
+    frame_mark: FuncId,
     loop_safepoint_functions: Vec<bool>,
+    /// Functions with loop safepoints that something calls: they note where the arena stands when
+    /// they start, so a safepoint retires only what they made (see `ArenaMark`).
+    frame_mark_functions: Vec<bool>,
     flush_tick: FuncId,
     make_function: FuncId,
     resolve_function: FuncId,
@@ -972,6 +989,7 @@ impl NativeBackend {
             builder.symbol("guion_count_guest_branch", symbols.count_guest_branch);
         }
         builder.symbol("guion_loop_safepoint", symbols.loop_safepoint);
+        builder.symbol("guion_frame_mark", symbols.frame_mark);
         builder.symbol("guion_flush_tick", symbols.flush_tick);
         builder.symbol("guion_make_function", symbols.make_function);
         builder.symbol("guion_resolve_function", symbols.resolve_function);
@@ -1294,8 +1312,21 @@ impl NativeBackend {
             .params
             .push(AbiParam::new(types::I64));
         loop_safepoint_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        loop_safepoint_signature
             .returns
             .push(AbiParam::new(types::I32));
+        let mut frame_mark_signature = Signature::new(module.target_config().default_call_conv);
+        frame_mark_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        frame_mark_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        let frame_mark_id = module
+            .declare_function("guion_frame_mark", Linkage::Import, &frame_mark_signature)
+            .ok()?;
         let mut flush_tick_signature = Signature::new(module.target_config().default_call_conv);
         flush_tick_signature
             .params
@@ -1416,7 +1447,9 @@ impl NativeBackend {
             capture_vm_continuation_int2: capture_vm_continuation_int2_id,
             count_guest_branch: count_guest_branch_id,
             loop_safepoint: loop_safepoint_id,
+            frame_mark: frame_mark_id,
             loop_safepoint_functions: loop_safepoint_functions(artifact),
+            frame_mark_functions: frame_mark_functions(artifact),
             flush_tick: flush_tick_id,
             make_function: make_function_id,
             resolve_function: resolve_function_id,
@@ -2082,6 +2115,9 @@ impl NativeBackend {
         let loop_safepoint = self
             .module
             .declare_func_in_func(self.loop_safepoint, &mut context.func);
+        let frame_mark = self
+            .module
+            .declare_func_in_func(self.frame_mark, &mut context.func);
         let flush_tick = self
             .module
             .declare_func_in_func(self.flush_tick, &mut context.func);
@@ -2252,6 +2288,20 @@ impl NativeBackend {
             builder.def_var(fuel_var, handed_fuel);
             let first_native_call = builder.ins().iconst(types::I64, 1);
             builder.def_var(native_calls_var, first_native_call);
+            // A function that something calls notes where the arena stands before it makes
+            // anything, so its safepoints can tell what is its own from what its callers hold.
+            let frame_mark_address = if self.frame_mark_functions[index] {
+                let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    crate::native_arena::ARENA_MARK_BYTES,
+                    3,
+                ));
+                let address = builder.ins().stack_addr(ptr, slot, 0);
+                builder.ins().call(frame_mark, &[arena_pointer, address]);
+                address
+            } else {
+                builder.ins().iconst(ptr, 0)
+            };
             builder.ins().jump(blocks[block_for_ip[0]], &[]);
 
             let mut stack = Vec::new();
@@ -3342,14 +3392,15 @@ impl NativeBackend {
                             )
                         {
                             let roots = loop_safepoint_roots(
-                                function,
                                 &type_states,
                                 &live_locals_at_ip,
                                 records,
                                 ip,
                                 *target,
                             )
-                            .ok_or_else(|| "loop safepoint roots are unsupported".to_owned())?;
+                            .map_err(|blocker| {
+                                format!("loop safepoint roots are unsupported: {blocker}")
+                            })?;
                             let mut tags =
                                 continuation_local_tags(function, &type_states, *target, records);
                             if let Some(Some(locals)) = type_states.locals_at_ip.get(*target) {
@@ -3384,7 +3435,13 @@ impl NativeBackend {
                             let count = builder.ins().iconst(types::I64, roots.len() as i64);
                             let call = builder.ins().call(
                                 loop_safepoint,
-                                &[arena_pointer, triples, count, depth_value],
+                                &[
+                                    arena_pointer,
+                                    triples,
+                                    count,
+                                    depth_value,
+                                    frame_mark_address,
+                                ],
                             );
                             let failed = builder.inst_results(call)[0];
                             let zero = builder.ins().iconst(types::I32, 0);
@@ -5368,6 +5425,9 @@ impl NativeBackend {
                     | Op::TextSplit
                     | Op::TextReplace
                     | Op::TextTrim
+                    | Op::NumberToText
+                    | Op::TextLower
+                    | Op::TextUpper
                     | Op::TextJoin
                     | Op::JsonGet
                     | Op::JsonStringify
@@ -7594,8 +7654,14 @@ fn infer_native_types(
                 }
                 state.stack.push(Type::Text);
             }
-            Op::TextTrim => {
+            Op::TextTrim | Op::TextLower | Op::TextUpper => {
                 if state.stack.pop()? != Type::Text {
+                    return None;
+                }
+                state.stack.push(Type::Text);
+            }
+            Op::NumberToText => {
+                if state.stack.pop()? != Type::Int {
                     return None;
                 }
                 state.stack.push(Type::Text);
@@ -8159,6 +8225,9 @@ fn instruction_requires_native_value_bridge(instruction: &guion_model::Instructi
         | Op::TextSplit
         | Op::TextReplace
         | Op::TextTrim
+        | Op::NumberToText
+        | Op::TextLower
+        | Op::TextUpper
         | Op::TextJoin
         | Op::Array(_, _)
         | Op::List(_)
@@ -8404,42 +8473,55 @@ fn safepoint_type_ok(ty: &Type) -> bool {
         | Type::NativeResource(_) => true,
         Type::Map(_) => true,
         Type::Fn(_, _) => true,
+        // A record that is not a block of words and an array are held by the arena as values, and
+        // are stored again from the interpreter's value.
+        Type::Record(_) | Type::Array(_) => true,
+        // A list of rows (lists of scalars or text) is the interpreter's own value in the arena.
+        Type::List(item) => matches!(
+            &**item,
+            Type::List(row) if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text)
+        ),
         Type::Option(inner) => safepoint_type_ok(inner),
         Type::Result(ok, error) => safepoint_type_ok(ok) && safepoint_type_ok(error),
         _ => false,
     }
 }
 
-/// Live handle-tagged locals that must survive an arena reset at this backedge.
-/// `None` means a live value is not one the arena can evacuate and re-encode.
+/// Live handle-tagged locals that must survive an arena reset at this backedge. The error says
+/// which value the arena cannot evacuate and re-encode.
 fn loop_safepoint_roots(
-    function: &Function,
     type_states: &NativeTypeStates,
     live_locals_at_ip: &[Vec<usize>],
     records: &[guion_model::RecordDefinition],
     ip: usize,
     target: usize,
-) -> Option<Vec<usize>> {
-    if !type_states.stack_at_ip.get(ip)?.as_ref()?.is_empty() {
-        return None;
+) -> Result<Vec<usize>, String> {
+    let unknown = || "native type inference has no state for the loop".to_owned();
+    if !type_states
+        .stack_at_ip
+        .get(ip)
+        .and_then(Option::as_ref)
+        .ok_or_else(unknown)?
+        .is_empty()
+    {
+        return Err("the loop turns with a value on the operand stack".to_owned());
     }
-    let locals = type_states.locals_at_ip.get(target)?.as_ref()?;
+    let locals = type_states
+        .locals_at_ip
+        .get(target)
+        .and_then(Option::as_ref)
+        .ok_or_else(unknown)?;
     let mut roots = Vec::new();
-    for slot in live_locals_at_ip.get(target)? {
-        let ty = locals.get(*slot)?.as_ref()?;
+    for slot in live_locals_at_ip.get(target).ok_or_else(unknown)? {
+        let ty = locals
+            .get(*slot)
+            .and_then(Option::as_ref)
+            .ok_or_else(unknown)?;
         match ty {
             Type::Int | Type::Float64 | Type::Bool | Type::Unit => {}
-            // A text list is stored again from its items, which gives it the capacity of its
-            // length; one the function appends to keeps the capacity the appends gave it, which
-            // later appends are charged by, so it cannot be one of the roots.
-            Type::List(item)
-                if **item == Type::Text
-                    && !function.code.iter().any(
-                        |instruction| matches!(instruction.op, Op::ListPushLocal(pushed) if pushed == *slot),
-                    ) =>
-            {
-                roots.push(*slot)
-            }
+            // A text list is stored again from its items with the room it had, which is what the
+            // appends to it are charged by.
+            Type::List(item) if **item == Type::Text => roots.push(*slot),
             Type::List(item) if matches!(**item, Type::Int | Type::Float64 | Type::Bool) => {
                 roots.push(*slot)
             }
@@ -8448,63 +8530,19 @@ fn loop_safepoint_roots(
             {
                 roots.push(*slot)
             }
-            _ => return None,
+            other => {
+                return Err(format!(
+                    "a live value of type {other:?} cannot be carried across the loop"
+                ))
+            }
         }
     }
-    Some(roots)
+    Ok(roots)
 }
 
-/// Functions whose allocating loops can retire arena handles at each backedge:
-/// nothing else calls them, every backedge is an unconditional `Jump` with an empty
-/// operand stack, and every live local can be evacuated.
-///
-/// Without the `native-value-bridge` feature only loops whose allocations are lists and closures
-/// get safepoints: a loop that builds text, JSON, file or map values stays in the interpreter,
-/// which frees them as it goes. Lists and closures are read back from the arena as plain
-/// descriptors, so retiring the dead ones is exact (see `NativeListArena::reclaim_dead_handles`).
-fn loop_safepoint_functions(artifact: &Artifact) -> Vec<bool> {
-    let lists_only = !cfg!(feature = "native-value-bridge");
-    let recursive = recursive_functions(&artifact.functions);
-    let sites = native_arena_allocation_sites_with(artifact, true);
-    let reaches_allocation = functions_reaching_native_arena_allocations(artifact, &sites);
-    // The sites that are neither a list nor a closure, and the functions that reach one.
-    let heavy_sites: Vec<Vec<bool>> = if lists_only {
-        let all = native_arena_allocation_sites_with(artifact, false);
-        artifact
-            .functions
-            .iter()
-            .zip(all)
-            .map(|(function, sites)| {
-                function
-                    .code
-                    .iter()
-                    .zip(sites)
-                    .map(|(instruction, site)| {
-                        site && !matches!(instruction.op, Op::MakeClosure(_, _))
-                            && !matches!(
-                                instruction.op,
-                                Op::MakeList(_)
-                                    | Op::MakeTypedList(_)
-                                    | Op::ListSet
-                                    | Op::List(_)
-                                    | Op::HigherOrder(_)
-                                    | Op::SortBy(_)
-                                    | Op::SortByKey(_)
-                                    | Op::SortByIntKey(_)
-                                    | Op::ParallelMap(_)
-                            )
-                    })
-                    .collect()
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let reaches_heavy = if lists_only {
-        functions_reaching_native_arena_allocations(artifact, &heavy_sites)
-    } else {
-        Vec::new()
-    };
+/// Which functions something calls, directly or as a function value. Such a function runs on an
+/// arena that its callers' frames share.
+fn functions_with_callers(artifact: &Artifact) -> Vec<bool> {
     let mut has_caller = vec![false; artifact.functions.len()];
     for (caller, function) in artifact.functions.iter().enumerate() {
         for instruction in &function.code {
@@ -8524,31 +8562,53 @@ fn loop_safepoint_functions(artifact: &Artifact) -> Vec<bool> {
             }
         }
     }
+    has_caller
+}
+
+/// Functions with loop safepoints that something calls: they take an `ArenaMark` when they start.
+fn frame_mark_functions(artifact: &Artifact) -> Vec<bool> {
+    let has_caller = functions_with_callers(artifact);
+    loop_safepoint_functions(artifact)
+        .into_iter()
+        .zip(has_caller)
+        .map(|(safepoint, called)| safepoint && called)
+        .collect()
+}
+
+/// What stands between a function's allocating loop and loop safepoints.
+enum LoopSafepoints {
+    /// The function has no loop that allocates arena values: nothing needs retiring.
+    NotNeeded,
+    /// Every allocating loop retires dead handles at its backedge.
+    Ready,
+    /// The function has an allocating loop that cannot, and why.
+    Blocked(String),
+}
+
+/// Functions whose allocating loops can retire arena handles at each backedge: not recursive,
+/// every backedge is an unconditional `Jump` with an empty operand stack, and every live local can
+/// be evacuated. A function something calls retires only what it made itself, past the mark it took
+/// when it started (see `ArenaMark`); the handles its callers hold stay where they are.
+fn loop_safepoint_status(artifact: &Artifact) -> Vec<LoopSafepoints> {
+    let recursive = recursive_functions(&artifact.functions);
+    let sites = native_arena_allocation_sites_with(artifact, true);
+    let reaches_allocation = functions_reaching_native_arena_allocations(artifact, &sites);
     artifact
         .functions
         .iter()
         .enumerate()
         .map(|(index, function)| {
-            if recursive[index]
-                || has_caller[index]
-                || function_loop_backedge_with_arena_allocation(
-                    function,
-                    &sites[index],
-                    &reaches_allocation,
-                )
-                .is_none()
+            if function_loop_backedge_with_arena_allocation(
+                function,
+                &sites[index],
+                &reaches_allocation,
+            )
+            .is_none()
             {
-                return false;
+                return LoopSafepoints::NotNeeded;
             }
-            if lists_only
-                && function_loop_backedge_with_arena_allocation(
-                    function,
-                    &heavy_sites[index],
-                    &reaches_heavy,
-                )
-                .is_some()
-            {
-                return false;
+            if recursive[index] {
+                return LoopSafepoints::Blocked("the function is recursive".to_owned());
             }
             let mut blocking_ip = None;
             let Some(type_states) = infer_native_types(
@@ -8557,31 +8617,46 @@ fn loop_safepoint_functions(artifact: &Artifact) -> Vec<bool> {
                 &artifact.records,
                 &mut blocking_ip,
             ) else {
-                return false;
+                return LoopSafepoints::Blocked(
+                    "native type inference cannot follow the function".to_owned(),
+                );
             };
             let live = live_local_slots_at_ip(function);
-            (0..function.code.len())
-                .filter(|ip| {
-                    loop_backedge_allocates_arena_values(
-                        function,
-                        &sites[index],
-                        &reaches_allocation,
-                        *ip,
-                    )
-                })
-                .all(|ip| match &function.code[ip].op {
-                    Op::Jump(target) => loop_safepoint_roots(
-                        function,
-                        &type_states,
-                        &live,
-                        &artifact.records,
-                        ip,
-                        *target,
-                    )
-                    .is_some(),
-                    _ => false,
-                })
+            for ip in 0..function.code.len() {
+                if !loop_backedge_allocates_arena_values(
+                    function,
+                    &sites[index],
+                    &reaches_allocation,
+                    ip,
+                ) {
+                    continue;
+                }
+                let Op::Jump(target) = &function.code[ip].op else {
+                    return LoopSafepoints::Blocked(format!(
+                        "the loop at bytecode instruction {ip} is not an unconditional backward jump"
+                    ));
+                };
+                if let Err(blocker) = loop_safepoint_roots(
+                    &type_states,
+                    &live,
+                    &artifact.records,
+                    ip,
+                    *target,
+                ) {
+                    return LoopSafepoints::Blocked(format!(
+                        "the loop at bytecode instruction {ip}: {blocker}"
+                    ));
+                }
+            }
+            LoopSafepoints::Ready
         })
+        .collect()
+}
+
+fn loop_safepoint_functions(artifact: &Artifact) -> Vec<bool> {
+    loop_safepoint_status(artifact)
+        .into_iter()
+        .map(|status| matches!(status, LoopSafepoints::Ready))
         .collect()
 }
 
@@ -8626,6 +8701,9 @@ fn instruction_may_allocate_native_arena_value(op: &Op) -> bool {
             | Op::TextSplit
             | Op::TextReplace
             | Op::TextTrim
+            | Op::NumberToText
+            | Op::TextLower
+            | Op::TextUpper
             | Op::TextJoin
             | Op::TimeParseTimestamp
             | Op::TimeFormatUtc
@@ -8654,7 +8732,7 @@ fn native_eligibility_report(
     let allocation_sites = native_arena_allocation_sites(artifact);
     let reaches_native_arena_allocation =
         functions_reaching_native_arena_allocations(artifact, &allocation_sites);
-    let safepoint_functions = loop_safepoint_functions(artifact);
+    let safepoint_status = loop_safepoint_status(artifact);
     let native_list_mutator: Vec<_> = artifact
         .functions
         .iter()
@@ -8729,7 +8807,7 @@ fn native_eligibility_report(
                     blocking_callee: None,
                 });
             }
-            if let Some(backedge_ip) = (!safepoint_functions[index])
+            if let Some(backedge_ip) = (!matches!(safepoint_status[index], LoopSafepoints::Ready))
                 .then(|| {
                     function_loop_backedge_with_arena_allocation(
                         function,
@@ -8742,7 +8820,13 @@ fn native_eligibility_report(
                 return Some(NativeFunctionRejectionProfile {
                     name: function.name.clone(),
                     reason_code: "native_loop_value_arena_retention".into(),
-                    reason: "native arena handles are retained for the invocation, so loops that allocate JSON, file, or text values must stay in the VM until the native arena can retire dead handles".into(),
+                    reason: format!(
+                        "a loop that allocates text, JSON, file or list values cannot retire its dead handles as it turns, so the interpreter, which frees them as it goes, runs it: {}",
+                        match &safepoint_status[index] {
+                            LoopSafepoints::Blocked(blocker) => blocker.as_str(),
+                            _ => "no safepoint was made for it",
+                        }
+                    ),
                     blocking_instruction: Some(format!(
                         "loop backedge at bytecode instruction {backedge_ip}"
                     )),
@@ -9255,7 +9339,7 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         Op::MakeNone => (0, 1),
         Op::TextSlice | Op::TextFind | Op::TextReplace => (3, 1),
         Op::TextSplit | Op::TextJoin => (2, 1),
-        Op::TextTrim => (1, 1),
+        Op::TextTrim | Op::NumberToText | Op::TextLower | Op::TextUpper => (1, 1),
         Op::Length | Op::GetField(_, _) => (1, 1),
         Op::Array(function, _) => (function.arity(), 1),
         Op::List(function) => (function.arity(), 1),

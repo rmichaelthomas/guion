@@ -2922,7 +2922,6 @@ fn speed_advice(code: &str, reason: &str) -> String {
         ),
         "text_append_to_local" => "this function appends to a text variable; the interpreter does that in place, so it is left there on purpose.".to_owned(),
         "callee_requires_vm" => format!("{reason}. A function is only compiled when everything it calls is."),
-        "native_loop_value_arena_retention" => "a loop here builds text, JSON or file values; the interpreter frees them as the loop goes, so it is left there on purpose.".to_owned(),
         "unsupported_types_or_control_flow" => "the machine-code path cannot prove this function's types, or it passes a list, map or text on to be updated in place, which the interpreter does faster. The program still runs; it just has no machine code here.".to_owned(),
         _ => reason.to_owned(),
     }

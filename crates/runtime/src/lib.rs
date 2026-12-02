@@ -37,6 +37,7 @@ pub use grants::{
 };
 mod native_arena;
 mod replay_skip;
+pub use native_arena::native_safepoint_reclamations;
 use native_arena::*;
 mod http_client;
 mod json_decode;
@@ -4774,6 +4775,9 @@ impl Instance {
                         native_direct_list_1 as *const () as *const u8,
                         native_direct_list_2 as *const () as *const u8,
                         native_direct_list_3 as *const () as *const u8,
+                        native_direct_number_to_text as *const () as *const u8,
+                        native_direct_text_lower as *const () as *const u8,
+                        native_direct_text_upper as *const () as *const u8,
                     ],
                     make_record: native_direct_make_record as *const () as *const u8,
                     capture_vm_continuation: native_capture_vm_continuation as *const ()
@@ -4784,6 +4788,7 @@ impl Instance {
                         as *const u8,
                     count_guest_branch: native_count_guest_branch as *const () as *const u8,
                     loop_safepoint: native_loop_safepoint as *const () as *const u8,
+                    frame_mark: native_frame_mark as *const () as *const u8,
                     flush_tick: native_flush_tick as *const () as *const u8,
                 },
                 runtime_profile.is_some(),
@@ -10095,6 +10100,21 @@ native_direct_operation_entry!(
     native_backend::NATIVE_BRIDGE_TEXT_LENGTH,
     1
 );
+native_direct_operation_entry!(
+    native_direct_number_to_text,
+    native_backend::NATIVE_BRIDGE_NUMBER_TO_TEXT,
+    1
+);
+native_direct_operation_entry!(
+    native_direct_text_lower,
+    native_backend::NATIVE_BRIDGE_TEXT_LOWER,
+    1
+);
+native_direct_operation_entry!(
+    native_direct_text_upper,
+    native_backend::NATIVE_BRIDGE_TEXT_UPPER,
+    1
+);
 unsafe extern "C" fn native_direct_make_record(
     arena: *mut NativeListArena,
     function_index: i64,
@@ -10154,28 +10174,49 @@ unsafe extern "C" fn native_direct_make_record(
     }
 }
 
+/// Start of a function that has callers and loop safepoints: notes where the arena stands, in the
+/// function's frame, so its safepoints retire only what the function made.
+unsafe extern "C" fn native_frame_mark(arena: *mut NativeListArena, mark: *mut ArenaMark) {
+    if arena.is_null() || mark.is_null() {
+        return;
+    }
+    // SAFETY: the arena belongs to the synchronous native invocation, and `mark` points at room
+    // for one mark in the caller's frame.
+    unsafe { mark.write((*arena).frame_mark()) };
+}
+
 /// Loop-backedge safepoint. `triples` points at `count` `(slot, tag, handle)` words.
+/// `mark` is the frame's mark when the function has callers, and null when nothing calls it.
 /// Returns non-zero only when the arena failed after being emptied.
 unsafe extern "C" fn native_loop_safepoint(
     arena: *mut NativeListArena,
     triples: *mut [i64; 3],
     count: i64,
     depth: i64,
+    mark: *mut ArenaMark,
 ) -> i32 {
     if arena.is_null() {
         return 0;
     }
     let arena = unsafe { &mut *arena };
-    // Below the frame that entered machine code, the arena holds handles of frames whose roots
-    // this safepoint does not know, so nothing may be retired.
-    if usize::try_from(depth).ok() != Some(arena.entry_depth) || !arena.reclaim_due() {
-        return 0;
-    }
     let roots: &mut [[i64; 3]] = if triples.is_null() || count <= 0 {
         &mut []
     } else {
         unsafe { std::slice::from_raw_parts_mut(triples, count as usize) }
     };
+    if !mark.is_null() {
+        // The frames above this one hold handles this safepoint does not know, so it retires
+        // only the handles made since the frame started; the roots are all this frame holds.
+        if arena.reclaim_dead_handles_since(unsafe { &mut *mark }, roots) {
+            return i32::from(arena.host_error.is_some());
+        }
+        return 0;
+    }
+    // Below the frame that entered machine code, the arena holds handles of frames whose roots
+    // this safepoint does not know, so nothing may be retired.
+    if usize::try_from(depth).ok() != Some(arena.entry_depth) || !arena.reclaim_due() {
+        return 0;
+    }
     arena.reclaim_dead_handles(roots);
     i32::from(arena.host_error.is_some())
 }
