@@ -7,6 +7,8 @@ pub import "show.gu"
 pub import "group.gu"
 pub import "summary.gu"
 pub import "join.gu"
+pub import "window.gu"
+pub import "reshape.gu"
 
 pub fn frames_version() -> Text:
     return "0.1.0"

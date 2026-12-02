@@ -145,7 +145,7 @@ fn group_rejects_bad_aggregations() {
     let out = run(
         "bad",
         DATA,
-        "print(code(frame_group(frame, [\"g\"], [\"x:median\"])))\nprint(code(frame_group(frame, [\"g\"], [\"g:sum\"])))\nprint(code(frame_group(frame, [\"zz\"], [\"x:sum\"])))\nprint(code(frame_group(frame, [\"g\"], [\"x\"])))",
+        "print(code(frame_group(frame, [\"g\"], [\"x:mode\"])))\nprint(code(frame_group(frame, [\"g\"], [\"g:sum\"])))\nprint(code(frame_group(frame, [\"zz\"], [\"x:sum\"])))\nprint(code(frame_group(frame, [\"g\"], [\"x\"])))",
     );
     assert_eq!(
         out,

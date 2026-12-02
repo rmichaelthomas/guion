@@ -1,0 +1,139 @@
+# Reshaping: dropping duplicate rows, pivot and melt.
+
+import "column.gu"
+import "frame.gu"
+import "group.gu"
+
+# Keeps the first row of each distinct combination of the `subset` columns (every column when
+# `subset` is empty), in the original order, as pandas' `drop_duplicates(keep="first")`. A
+# missing value equals another missing value, as in pandas.
+pub fn frame_drop_duplicates(frame: Frame, subset: List[Text]) -> Result[Frame, StdError]:
+    var names = subset
+    if len(subset) == 0:
+        set names = frame_names(frame)
+    let codes = frame_group_codes(frame, names)?
+    var groups = 0
+    if array_size(codes) > 0:
+        set groups = array_max(codes) + 1
+    return Ok(frame_take(frame, array_first_index(codes, groups)))
+
+fn first_missing(column: Column) -> Int:
+    return array_argmax(array_to_i64(array_not(column_valid(column))))
+
+fn missing_label(role: Text, column: Column) -> StdError:
+    return frame_error("E_FRAME_VALUE", "pivot " + role + " column `" + column_name(column) + "` has a missing value at row " + int_to_text(first_missing(column)))
+
+# The sorted distinct values of `column` as a column, and a column of each row's position in them.
+fn sorted_distinct(column: Column) -> Result[List[Column], StdError]:
+    let codes = column_group_codes(column)
+    var groups = 0
+    if array_size(codes) > 0:
+        set groups = array_max(codes) + 1
+    let first = array_first_index(codes, groups)
+    let distinct = column_rename(column_take(column, first), "value")
+    let ids = column_from_i64("id", array_i64_range(0, groups, 1), array_bool_zeros([0]))
+    let ordered = frame_sort(frame_new([distinct, ids])?, ["value"], [true])?
+    let order = column_ints(frame_column(ordered, "id")?)
+    let rank = array_argsort(order)
+    let rows = column_from_i64("rank", array_take(rank, codes), array_bool_zeros([0]))
+    return Ok([frame_column(ordered, "value")?, rows])
+
+# Pandas' `pivot`: one row for each distinct value of `index`, one column for each distinct value
+# of `columns`, holding the `values` cell. Rows and columns are sorted by value, the index comes
+# first as a column of its own, and a cell with no row is missing. Two rows with the same index
+# and column are `E_FRAME_SHAPE`, as pandas' "Index contains duplicate entries". Where Guion
+# differs: the cells keep the kind of `values` and a gap is a missing value (pandas turns an
+# integer column into floats), the new column names are the cell text of the `columns` values,
+# and a missing value in `index` or `columns` is `E_FRAME_VALUE` (pandas makes it a label).
+pub fn frame_pivot(frame: Frame, index: Text, columns: Text, values: Text) -> Result[Frame, StdError]:
+    let icol = frame_column(frame, index)?
+    let ccol = frame_column(frame, columns)?
+    let vcol = frame_column(frame, values)?
+    if column_missing(icol) > 0:
+        return Err(missing_label("index", icol))
+    if column_missing(ccol) > 0:
+        return Err(missing_label("columns", ccol))
+    let by_row = sorted_distinct(icol)?
+    let by_column = sorted_distinct(ccol)?
+    let row_values = by_row[0]
+    let column_values = by_column[0]
+    let height = column_len(row_values)
+    let width = column_len(column_values)
+    let cell = array_add(array_mul_scalar(column_ints(by_row[1]), width), column_ints(by_column[1]))
+    let rows = frame_rows(frame)
+    if rows > 0:
+        let dense = array_factorize(cell)
+        let firsts = array_first_index(dense, array_max(dense) + 1)
+        let repeated = array_ne(array_take(firsts, dense), array_i64_range(0, rows, 1))
+        if array_any(repeated):
+            let at = array_argmax(array_to_i64(repeated))
+            return Err(frame_error("E_FRAME_SHAPE", "pivot found more than one value for index `" + column_cell_text(icol, at) + "` and column `" + column_cell_text(ccol, at) + "` (row " + int_to_text(at) + ")"))
+    let pairs = array_join_index(array_i64_range(0, height * width, 1), cell, true)
+    let source = array_slice(pairs, array_size(pairs) // 2, array_size(pairs))
+    var out: List[Column] = [column_rename(row_values, index)]
+    var position = 0
+    while position < width:
+        let picked = array_take(source, array_i64_range(position, height * width, width))
+        set out = list_push(out, column_rename(column_take_or_missing(vcol, picked), column_cell_text(column_values, position)))
+        set position = position + 1
+    return frame_new(out)
+
+fn convert_f64(column: Column) -> Column:
+    return column_from_f64(column_name(column), array_to_f64(column_ints(column)), column_valid(column))
+
+# Pandas' `melt`: the `id_vars` columns repeat once for each of the `value_vars` columns (every
+# other column when `value_vars` is empty), with a `variable` column holding the source column's
+# name and a `value` column holding its values. Rows are in blocks, all the rows of the first value
+# column, then the second. The value columns must share a kind, or be a mix of `i64` and `f64`
+# (the result is then `f64`); pandas' object column, which can hold text beside numbers, does not
+# exist here, so other mixes are `E_FRAME_KIND`.
+pub fn frame_melt(frame: Frame, id_vars: List[Text], value_vars: List[Text]) -> Result[Frame, StdError]:
+    var ids: Map[Text, Int] = {}
+    for name in id_vars:
+        if not frame_has(frame, name):
+            return Err(frame_error("E_FRAME_COLUMN", "no column named `" + name + "`"))
+        set ids = map_set(ids, name, 1)
+    var names = value_vars
+    if len(value_vars) == 0:
+        for name in frame_names(frame):
+            if not map_has(ids, name):
+                set names = list_push(names, name)
+    if len(names) == 0:
+        return Err(frame_error("E_FRAME_SHAPE", "melt has no value columns"))
+    var sources: List[Column] = []
+    var has_f64 = false
+    var all_numeric = true
+    for name in names:
+        let column = frame_column(frame, name)?
+        set sources = list_push(sources, column)
+        if column_kind(column) == "f64":
+            set has_f64 = true
+        if column_kind(column) != "f64" and column_kind(column) != "i64":
+            set all_numeric = false
+    var target = column_kind(sources[0])
+    if all_numeric and has_f64:
+        set target = "f64"
+    var parts: List[Frame] = []
+    for column in sources:
+        var next = column
+        if target == "f64" and column_kind(column) == "i64":
+            set next = convert_f64(column)
+        if column_kind(next) != target:
+            return Err(frame_error("E_FRAME_KIND", "melt cannot combine " + target + " column `" + column_name(sources[0]) + "` with " + column_kind(column) + " column `" + column_name(column) + "`"))
+        set parts = list_push(parts, frame_new([column_rename(next, "value")])?)
+    let stacked = frame_concat(parts)?
+    let height = frame_rows(frame)
+    var repeat: List[Array[i64]] = []
+    var labels: List[Array[i64]] = []
+    var block = 0
+    while block < len(names):
+        set repeat = list_push(repeat, array_i64_range(0, height, 1))
+        set labels = list_push(labels, array_i64_full([height], block))
+        set block = block + 1
+    let every = array_concat(repeat)
+    var out: List[Column] = []
+    for name in id_vars:
+        set out = list_push(out, column_take(frame_column(frame, name)?, every))
+    set out = list_push(out, column_from_codes("variable", array_concat(labels), names, array_bool_zeros([0]))?)
+    set out = list_push(out, unwrap(frame_column(stacked, "value")))
+    return frame_new(out)

@@ -471,3 +471,161 @@ fn test_group_functions_and_their_errors() -> Unit:
     assert(error_code(frame_group(breadth(), ["g"], ["t:median"])) == "E_FRAME_KIND")
     assert(error_code(frame_group(breadth(), ["g"], ["t:std"])) == "E_FRAME_KIND")
     assert(error_code(frame_group(breadth(), ["g"], ["nope:size"])) == "E_FRAME_COLUMN")
+
+# B4: joins, duplicate removal, pivot, melt, cumulative and rolling. The expected values are pandas
+# 3.1.1 output from evaluation/development/frames/expected_reshape.py.
+fn ljoin() -> Frame:
+    return unwrap(frame_new([column_text("k", ["b", "a", "c", "a", "d"]), column_i64("v", [1, 2, 3, 4, 5])]))
+
+fn rjoin() -> Frame:
+    return unwrap(frame_new([column_text("k", ["a", "e", "b", "a", "f"]), column_i64("w", [10, 20, 30, 40, 50])]))
+
+fn joined(how: Text) -> Frame:
+    return unwrap(frame_join(ljoin(), rjoin(), ["k"], how))
+
+fn test_inner_and_left_joins_keep_the_left_order() -> Unit:
+    let inner = joined("inner")
+    assert(cells(gcol(inner, "k")) == ["b", "a", "a", "a", "a"])
+    assert(cells(gcol(inner, "v")) == ["1", "2", "2", "4", "4"])
+    assert(cells(gcol(inner, "w")) == ["30", "10", "40", "10", "40"])
+    let left = joined("left")
+    assert(cells(gcol(left, "k")) == ["b", "a", "a", "c", "a", "a", "d"])
+    assert(cells(gcol(left, "w")) == ["30", "10", "40", "NA", "10", "40", "NA"])
+
+fn test_right_join_keeps_the_right_order() -> Unit:
+    let right = joined("right")
+    assert(frame_names(right) == ["k", "v", "w"])
+    assert(cells(gcol(right, "k")) == ["a", "a", "e", "b", "a", "a", "f"])
+    assert(cells(gcol(right, "v")) == ["2", "4", "NA", "1", "2", "4", "NA"])
+    assert(cells(gcol(right, "w")) == ["10", "10", "20", "30", "40", "40", "50"])
+    assert(column_kind(gcol(right, "v")) == "i64")
+
+fn test_outer_join_sorts_by_key() -> Unit:
+    let outer = joined("outer")
+    assert(cells(gcol(outer, "k")) == ["a", "a", "a", "a", "b", "c", "d", "e", "f"])
+    assert(cells(gcol(outer, "v")) == ["2", "2", "4", "4", "1", "3", "5", "NA", "NA"])
+    assert(cells(gcol(outer, "w")) == ["10", "40", "10", "40", "30", "NA", "NA", "20", "50"])
+
+fn test_right_and_outer_joins_on_integer_and_two_keys() -> Unit:
+    let left = unwrap(frame_new([column_i64("k", [3, 1, 2, 5]), column_i64("v", [1, 2, 3, 4])]))
+    let right = unwrap(frame_new([column_i64("k", [2, 9, 1, 2, 0]), column_i64("v", [10, 20, 30, 40, 50])]))
+    let by_right = unwrap(frame_join(left, right, ["k"], "right"))
+    assert(frame_names(by_right) == ["k", "v", "v_right"])
+    assert(cells(gcol(by_right, "k")) == ["2", "9", "1", "2", "0"])
+    assert(cells(gcol(by_right, "v")) == ["3", "NA", "2", "3", "NA"])
+    assert(cells(gcol(by_right, "v_right")) == ["10", "20", "30", "40", "50"])
+    let by_outer = unwrap(frame_join(left, right, ["k"], "outer"))
+    assert(cells(gcol(by_outer, "k")) == ["0", "1", "2", "2", "3", "5", "9"])
+    assert(cells(gcol(by_outer, "v")) == ["NA", "2", "3", "3", "1", "4", "NA"])
+    assert(cells(gcol(by_outer, "v_right")) == ["50", "30", "10", "40", "NA", "NA", "20"])
+    let l3 = unwrap(frame_new([column_i64("k", [1, 1, 2]), column_text("j", ["x", "y", "x"]), column_i64("v", [1, 2, 3])]))
+    let r3 = unwrap(frame_new([column_text("j", ["y", "x", "z"]), column_i64("k", [1, 2, 3]), column_i64("w", [7, 8, 9])]))
+    let two_right = unwrap(frame_join(l3, r3, ["k", "j"], "right"))
+    assert(frame_names(two_right) == ["k", "j", "v", "w"])
+    assert(cells(gcol(two_right, "j")) == ["y", "x", "z"])
+    assert(cells(gcol(two_right, "v")) == ["2", "3", "NA"])
+    let two_outer = unwrap(frame_join(l3, r3, ["k", "j"], "outer"))
+    assert(cells(gcol(two_outer, "k")) == ["1", "1", "2", "3"])
+    assert(cells(gcol(two_outer, "j")) == ["x", "y", "x", "z"])
+    assert(cells(gcol(two_outer, "w")) == ["NA", "7", "8", "9"])
+
+fn test_a_missing_key_never_matches_in_any_join() -> Unit:
+    let left = unwrap(frame_new([column_i64_opt("k", [si(1), no_int()]), column_i64("v", [1, 2])]))
+    let right = unwrap(frame_new([column_i64_opt("k", [no_int(), si(1)]), column_i64("w", [10, 20])]))
+    let by_right = unwrap(frame_join(left, right, ["k"], "right"))
+    assert(cells(gcol(by_right, "k")) == ["NA", "1"])
+    assert(cells(gcol(by_right, "v")) == ["NA", "1"])
+    let by_outer = unwrap(frame_join(left, right, ["k"], "outer"))
+    assert(cells(gcol(by_outer, "k")) == ["1", "NA", "NA"])
+    assert(cells(gcol(by_outer, "v")) == ["1", "2", "NA"])
+    assert(cells(gcol(by_outer, "w")) == ["20", "NA", "10"])
+    assert(error_code(frame_join(left, right, ["k"], "cross")) == "E_FRAME_KIND")
+
+fn dupes() -> Frame:
+    return unwrap(frame_select(breadth(), ["g", "t", "a"]))
+
+fn kept_rows(subset: List[Text]) -> List[Text]:
+    return cells(gcol(unwrap(frame_drop_duplicates(frame_with_row(dupes()), subset)), "row"))
+
+fn frame_with_row(frame: Frame) -> Frame:
+    return unwrap(frame_with_column(frame, column_from_i64("row", array_i64_range(0, frame_rows(frame), 1), array_bool_zeros([0]))))
+
+fn test_drop_duplicates_keeps_the_first_row() -> Unit:
+    assert(kept_rows(["g"]) == ["0", "1", "5", "6"])
+    assert(kept_rows(["t"]) == ["0", "1", "2", "4"])
+    assert(kept_rows(["g", "t"]) == ["0", "1", "2", "3", "4", "5", "6"])
+    let twice = unwrap(frame_concat([dupes(), dupes()]))
+    assert(frame_rows(unwrap(frame_drop_duplicates(twice, []))) == 7)
+    assert(cells(gcol(unwrap(frame_drop_duplicates(twice, [])), "g")) == ["u", "v", "u", "v", "u", "w", "z"])
+    assert(error_code(frame_drop_duplicates(dupes(), ["nope"])) == "E_FRAME_COLUMN")
+    assert(frame_rows(unwrap(frame_drop_duplicates(frame_empty(), []))) == 0)
+
+fn pivot_source() -> Frame:
+    return unwrap(frame_new([column_text("r", ["a", "a", "b", "b", "c"]), column_text("c", ["x", "y", "x", "y", "x"]), column_i64("v", [1, 2, 3, 4, 5])]))
+
+fn test_pivot_sorts_rows_and_columns() -> Unit:
+    let wide = unwrap(frame_pivot(pivot_source(), "r", "c", "v"))
+    assert(frame_names(wide) == ["r", "x", "y"])
+    assert(cells(gcol(wide, "r")) == ["a", "b", "c"])
+    assert(cells(gcol(wide, "x")) == ["1", "3", "5"])
+    assert(cells(gcol(wide, "y")) == ["2", "4", "NA"])
+    let numbers = unwrap(frame_new([column_i64("r", [3, 1, 2, 1]), column_text("c", ["y", "x", "x", "y"]), column_f64_opt("v", [sf(1.5), sf(2.5), nf(), sf(4.5)])]))
+    let second = unwrap(frame_pivot(numbers, "r", "c", "v"))
+    assert(cells(gcol(second, "r")) == ["1", "2", "3"])
+    assert(cells(gcol(second, "x")) == ["2.5", "NA", "NA"])
+    assert(cells(gcol(second, "y")) == ["4.5", "NA", "1.5"])
+
+fn test_pivot_errors() -> Unit:
+    let repeated = unwrap(frame_concat([pivot_source(), frame_head(pivot_source(), 1)]))
+    match frame_pivot(repeated, "r", "c", "v"):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_SHAPE")
+            assert(problem.message == "pivot found more than one value for index `a` and column `x` (row 5)")
+    let gaps = unwrap(frame_new([column_text_opt("r", [st("a"), nt()]), column_text("c", ["x", "y"]), column_i64("v", [1, 2])]))
+    assert(error_code(frame_pivot(gaps, "r", "c", "v")) == "E_FRAME_VALUE")
+    assert(error_code(frame_pivot(pivot_source(), "r", "c", "nope")) == "E_FRAME_COLUMN")
+    let clash = unwrap(frame_new([column_text("r", ["a", "b"]), column_text("c", ["r", "r"]), column_i64("v", [1, 2])]))
+    assert(error_code(frame_pivot(clash, "r", "c", "v")) == "E_FRAME_COLUMN")
+
+fn melt_source() -> Frame:
+    return unwrap(frame_new([column_i64("id", [1, 2]), column_i64("x", [10, 20]), column_f64_opt("y", [sf(1.5), nf()]), column_i64("z", [3, 4]), column_text("s", ["a", "b"])]))
+
+fn test_melt_stacks_value_columns() -> Unit:
+    let long = unwrap(frame_melt(melt_source(), ["id"], ["x", "y"]))
+    assert(frame_names(long) == ["id", "variable", "value"])
+    assert(cells(gcol(long, "id")) == ["1", "2", "1", "2"])
+    assert(cells(gcol(long, "variable")) == ["x", "x", "y", "y"])
+    assert(cells(gcol(long, "value")) == ["10.0", "20.0", "1.5", "NA"])
+    let ints = unwrap(frame_melt(melt_source(), ["id"], ["x", "z"]))
+    assert(column_kind(gcol(ints, "value")) == "i64")
+    assert(cells(gcol(ints, "value")) == ["10", "20", "3", "4"])
+    let all = unwrap(frame_melt(unwrap(frame_drop(melt_source(), ["s"])), ["id"], []))
+    assert(cells(gcol(all, "variable")) == ["x", "x", "y", "y", "z", "z"])
+    assert(cells(gcol(all, "value")) == ["10.0", "20.0", "1.5", "NA", "3.0", "4.0"])
+    assert(error_code(frame_melt(melt_source(), ["id"], ["x", "s"])) == "E_FRAME_KIND")
+    assert(error_code(frame_melt(melt_source(), ["nope"], [])) == "E_FRAME_COLUMN")
+    assert(error_code(frame_melt(unwrap(frame_select(melt_source(), ["id"])), ["id"], [])) == "E_FRAME_SHAPE")
+
+fn test_cumsum_skips_missing_and_stays_missing() -> Unit:
+    assert(cells(unwrap(column_cumsum(col("a")))) == ["3", "NA", "8", "6", "14", "19", "NA"])
+    assert(column_kind(unwrap(column_cumsum(col("a")))) == "i64")
+    assert(cells(unwrap(column_cumsum(col("b")))) == ["1.5", "3.5", "NA", "7.5", "7.0", "9.0", "NA"])
+    assert(column_error(column_cumsum(col("t"))) == "E_FRAME_KIND")
+
+fn test_rolling_sum_and_mean() -> Unit:
+    assert(cells(unwrap(column_rolling_sum(col("a"), 1))) == ["3.0", "NA", "5.0", "-2.0", "8.0", "5.0", "NA"])
+    assert(cells(unwrap(column_rolling_sum(col("a"), 2))) == ["NA", "NA", "NA", "3.0", "6.0", "13.0", "NA"])
+    assert(cells(unwrap(column_rolling_mean(col("a"), 2))) == ["NA", "NA", "NA", "1.5", "3.0", "6.5", "NA"])
+    assert(cells(unwrap(column_rolling_sum(col("b"), 2))) == ["NA", "3.5", "NA", "NA", "3.5", "1.5", "NA"])
+    assert(cells(unwrap(column_rolling_mean(col("b"), 2))) == ["NA", "1.75", "NA", "NA", "1.75", "0.75", "NA"])
+    assert(cells(unwrap(column_rolling_sum(col("b"), 3))) == ["NA", "NA", "NA", "NA", "NA", "5.5", "NA"])
+    assert(near(column_get_f64(unwrap(column_rolling_mean(col("a"), 3)), 4), 3.6666666666666665))
+    assert(column_get_f64(unwrap(column_rolling_mean(col("a"), 3)), 3) == nf())
+    assert(cells(unwrap(column_rolling_sum(col("c"), 3))) == ["NA", "NA", "7.0", "2.0", "0.0", "4.0", "7.0"])
+    assert(near(column_get_f64(unwrap(column_rolling_mean(col("c"), 3)), 3), 0.6666666666666666))
+    assert(cells(unwrap(column_rolling_sum(col("b"), 7))) == ["NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+    assert(cells(unwrap(column_rolling_sum(col("b"), 8))) == ["NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+    assert(column_error(column_rolling_sum(col("b"), 0)) == "E_FRAME_VALUE")
+    assert(column_error(column_rolling_mean(col("t"), 2)) == "E_FRAME_KIND")

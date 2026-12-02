@@ -2,6 +2,7 @@
 
 import "column.gu"
 import "frame.gu"
+import "group.gu"
 
 fn key_values(column: Column) -> Array[i64]:
     if column_kind(column) == "i64":
@@ -18,14 +19,19 @@ fn total(codes: Array[i64]) -> Int:
     return array_max(codes) + 1
 
 # Joins `right` onto `left` where every key column is equal. `how` is `"inner"` (only rows
-# with a match) or `"left"` (every left row; unmatched rows get missing right values). Rows
-# keep the left frame's order, and a left row matching several right rows repeats in the
-# right frame's order. A missing key value never matches, not even another missing value.
-# The result has the left frame's columns, then the right frame's other columns; a right
-# column whose name is already taken gets the suffix `_right` (`_right_2`, `_right_3`, ... when that is taken too).
+# with a match), `"left"` (every left row), `"right"` (every right row) or `"outer"` (every row
+# of both); an unmatched row gets missing values for the other frame's columns. Row order is
+# pandas': `inner` and `left` keep the left frame's order, and `right` keeps the right
+# frame's order, a row matching several rows on the other side repeating in that side's order;
+# `outer` sorts by the key columns (text by value, missing keys last), rows with one key in the
+# left-then-right order. A missing key value never matches, not even another missing value (pandas
+# matches them; SQL does not, and this follows SQL), so such rows are unmatched.
+# The result has the left frame's columns (a key column takes the other frame's value for a
+# row only the right frame has), then the right frame's other columns; a right column whose name
+# is already taken gets the suffix `_right` (`_right_2`, `_right_3`, ... when that is taken too).
 pub fn frame_join(left: Frame, right: Frame, keys: List[Text], how: Text) -> Result[Frame, StdError]:
-    if how != "inner" and how != "left":
-        return Err(frame_error("E_FRAME_KIND", "join kind `" + how + "` is not `inner` or `left`"))
+    if how != "inner" and how != "left" and how != "right" and how != "outer":
+        return Err(frame_error("E_FRAME_KIND", "join kind `" + how + "` is not `inner`, `left`, `right` or `outer`"))
     if len(keys) == 0:
         return Err(frame_error("E_FRAME_COLUMN", "a join needs at least one key column"))
     let left_rows = frame_rows(left)
@@ -45,14 +51,37 @@ pub fn frame_join(left: Frame, right: Frame, keys: List[Text], how: Text) -> Res
         if column_missing(both) > 0:
             set missing = array_or(missing, array_not(column_valid(both)))
     let matched = array_where(missing, array_i64_full([left_rows + right_rows], -1), codes)
-    let pairs = array_join_index(array_slice(matched, 0, left_rows), array_slice(matched, left_rows, left_rows + right_rows), how == "left")
-    let count = array_size(pairs) // 2
-    let left_index = array_slice(pairs, 0, count)
-    let right_index = array_slice(pairs, count, 2 * count)
-    var columns = frame_columns(frame_take(left, left_index))
+    let left_codes = array_slice(matched, 0, left_rows)
+    let right_codes = array_slice(matched, left_rows, left_rows + right_rows)
+    var left_index = array_i64_zeros([0])
+    var right_index = array_i64_zeros([0])
+    if how == "right":
+        let pairs = array_join_index(right_codes, left_codes, true)
+        let count = array_size(pairs) // 2
+        set right_index = array_slice(pairs, 0, count)
+        set left_index = array_slice(pairs, count, 2 * count)
+    else:
+        let pairs = array_join_index(left_codes, right_codes, how != "inner")
+        let count = array_size(pairs) // 2
+        set left_index = array_slice(pairs, 0, count)
+        set right_index = array_slice(pairs, count, 2 * count)
+        if how == "outer":
+            let reverse = array_join_index(right_codes, left_codes, true)
+            let half = array_size(reverse) // 2
+            let only_right = array_filter(array_slice(reverse, 0, half), array_lt_scalar(array_slice(reverse, half, 2 * half), 0))
+            set left_index = array_concat([left_index, array_i64_full([array_size(only_right)], -1)])
+            set right_index = array_concat([right_index, only_right])
+    let widen = how == "right" or how == "outer"
+    var columns: List[Column] = []
     var taken: Map[Text, Int] = {}
-    for column in columns:
+    for column in frame_columns(left):
+        var next = column_take_or_missing(column, left_index)
+        if widen and map_has(is_key, column_name(column)):
+            let both = column_frame_concat(column, unwrap(frame_column(right, column_name(column))))?
+            let source = array_where(array_ge_scalar(left_index, 0), left_index, array_add_scalar(right_index, left_rows))
+            set next = column_take(both, source)
         set taken = map_set(taken, column_name(column), 1)
+        set columns = list_push(columns, next)
     for column in frame_columns(right):
         if not map_has(is_key, column_name(column)):
             var name = column_name(column)
@@ -65,7 +94,13 @@ pub fn frame_join(left: Frame, right: Frame, keys: List[Text], how: Text) -> Res
                     set attempt = attempt + 1
             set taken = map_set(taken, name, 1)
             set columns = list_push(columns, column_rename(column_take_or_missing(column, right_index), name))
-    return frame_new(columns)
+    let joined = frame_new(columns)?
+    if how == "outer":
+        var ascending: List[Bool] = []
+        for key in keys:
+            set ascending = list_push(ascending, true)
+        return frame_sort(joined, keys, ascending)
+    return Ok(joined)
 
 # One column holding `a`'s rows then `b`'s, with text matched by value.
 fn column_frame_concat(a: Column, b: Column) -> Result[Column, StdError]:
