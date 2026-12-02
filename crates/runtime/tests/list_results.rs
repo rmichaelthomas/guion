@@ -78,10 +78,7 @@ fn the_caller_updates_a_returned_list_in_place_with_the_interpreters_charges() {
         "{MAKE}fn main() -> Unit:\n    var a = make(5)\n    var i = 0\n    while i < 60:\n        set a = list_push(a, i)\n        set i = i + 1\n    set a = list_set(a, 0, 7)\n    var b = make_words(5)\n    var j = 0\n    while j < 40:\n        set b = list_push(b, \"x\")\n        set j = j + 1\n    print(len(a) + a[0] + a[64] + len(b))\n"
     );
     let (out, names) = same_compiled(&source);
-    assert_eq!(
-        out,
-        "139\n".replace("139", &out.trim_end().to_string()) + ""
-    );
+    assert_eq!(out, "176\n");
     assert_compiled(&names, &["main", "make", "make_words"]);
     for limit in (2_000..30_000).step_by(700) {
         let result = both_with(
