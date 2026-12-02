@@ -7064,7 +7064,21 @@ fn infer_native_types(
                             | Op::SortByKey(_)
                             | Op::SortByIntKey(_)
                             | Op::ParallelMap(_)
+                            | Op::CallFn(_)
                     )
+                {
+                    return None;
+                }
+                // A list a function value returned may be its argument or a list it captured:
+                // its holders are not known here, so the function that binds it may only read
+                // it. Updating it in place (or pushing to it) stays in the interpreter, where
+                // the holder count is exact.
+                if matches!(&ty, Type::List(_))
+                    && matches!(function.code.get(ip.wrapping_sub(1))?.op, Op::CallFn(_))
+                    && function.code.iter().any(|instruction| {
+                        matches!(instruction.op, Op::ListSetLocal(updated) | Op::ListPushLocal(updated)
+                            if updated == *slot)
+                    })
                 {
                     return None;
                 }
