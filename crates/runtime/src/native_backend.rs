@@ -7008,7 +7008,11 @@ fn infer_native_types(
             Op::Unwrap => {
                 let ty = state.stack.pop()?;
                 match ty {
-                    Type::Result(ok, _) | Type::Option(ok) => state.stack.push(*ok),
+                    // A list inside a Result or Option is a value of the interpreter's, not a
+                    // native list descriptor, so reading it out as one would be wrong.
+                    Type::Result(ok, _) | Type::Option(ok) if !matches!(*ok, Type::List(_)) => {
+                        state.stack.push(*ok)
+                    }
                     _ => return None,
                 }
             }
@@ -7016,6 +7020,9 @@ fn infer_native_types(
                 let Type::Result(_, error) = state.stack.pop()? else {
                     return None;
                 };
+                if matches!(*error, Type::List(_)) {
+                    return None;
+                }
                 state.stack.push(*error);
             }
             Op::MakeOk => {

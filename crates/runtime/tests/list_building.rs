@@ -344,3 +344,13 @@ fn a_text_list_pushed_to_after_a_safepoint_charges_like_the_interpreter() {
         assert_eq!(result.native, result.vm, "allocation limit {limit}");
     }
 }
+
+#[test]
+fn a_list_inside_a_result_or_option_is_read_by_the_interpreter() {
+    // A list payload is not a native list descriptor; reading it out in machine code used to
+    // crash. Such functions stay in the interpreter.
+    let source = "fn count(r: Result[List[Int], Text], o: Option[List[Int]]) -> Int:\n    var i = 0\n    var t = 0\n    while i < 10:\n        set t = t + len(unwrap(r)) + len(unwrap(o))\n        set i = i + 1\n    return t\n\nfn main() -> Unit:\n    let r: Result[List[Int], Text] = Ok([1, 2, 3])\n    let o: Option[List[Int]] = Some([4, 5])\n    print(count(r, o))\n";
+    let result = both_with(source, policy());
+    assert_eq!(result.native, result.vm);
+    assert_eq!(result.native.unwrap(), "50\n");
+}
