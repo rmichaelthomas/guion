@@ -36,7 +36,7 @@
   "apply_f64s: interpreter, unsupported_types_or_control_flow (blocked near line 250)",
   "frame_apply_f64: interpreter, unsupported_types_or_control_flow (blocked near line 291)"
  ],
- "machine_code_functions_before": 90,
+ "machine_code_functions_before": 80,
  "machine_code_functions_after": 94,
  "note": "programs: programs_map/map.gu and programs_map/timestamps.gu, run with the frames package from this tree. before = release build at 2134f98b, after = this commit."
 }
