@@ -1892,6 +1892,10 @@ impl NativeListArena {
             (Type::Fn(_, _), Value::Function(_) | Value::Closure(_, _)) => {
                 self.store_value(value.clone())
             }
+            // An array is held by its view, which keeps the caller's buffer where it is.
+            (Type::Array(element), Value::Array(array)) if array.element() == *element => {
+                self.store_value(value.clone())
+            }
             _ => None,
         }
     }

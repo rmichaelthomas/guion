@@ -154,3 +154,38 @@ fn row_elements_and_captured_lists_together_match() {
     limits_match(source, "rows and captures", &mut mismatches);
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+#[test]
+fn a_closure_that_only_captures_an_array_runs_in_machine_code_and_matches() {
+    // `main` stays in the interpreter, so a machine-code call can only be the closure's.
+    let source = hosted("    let table = array_i64([5, 6, 7, 8])\n    let weights = array_f64_linspace(0.5, 2.0, 4)\n    print(map_list(xs, fn(x: Int) -> Int: array_get(table, x % 4) + array_size(table)))\n    print(fold_list(xs, 0.0, fn(a: Float64, x: Int) -> Float64: a + array_get(weights, x % 4) + array_mean(weights)))\n    print(filter_list(xs, fn(x: Int) -> Bool: array_get(table, x % 4) > 6))\n");
+    let (native, calls) = run(true, &source, policy());
+    let (vm, _) = run(false, &source, policy());
+    assert_eq!(native, vm);
+    assert!(
+        calls >= 120,
+        "the closures ran {calls} times in machine code"
+    );
+    let mut mismatches = Vec::new();
+    limits_match(&source, "array only", &mut mismatches);
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    // An index past the end faults in the same place, with the same message.
+    let faulting = hosted("    let table = array_i64([5, 6, 7])\n    print(map_list(xs, fn(x: Int) -> Int: array_get(table, x)))\n");
+    let (native, _) = run(true, &faulting, policy());
+    let (vm, _) = run(false, &faulting, policy());
+    assert_eq!(native, vm);
+    assert!(vm.unwrap_err().0.contains("R_ARRAY_INDEX"));
+}
+
+#[test]
+fn a_target_that_allocates_while_holding_a_captured_array_matches() {
+    // The target builds enough lists for the arena to retire handles; the array must still be
+    // the same array for the next element.
+    let body = "    let table = array_i64([3, 1, 4, 1, 5, 9, 2, 6])\n    fn churn(x: Int) -> Int:\n        var total = 0\n        var j = 0\n        while j < 2600:\n            let tmp = [j, j + 1, x]\n            set total = total + tmp[2] + array_get(table, j % 8)\n            set j = j + 1\n        return total\n    print(map_list(list_range(0, 6), churn))\n";
+    let source = hosted(body);
+    let (native, calls) = run(true, &source, policy());
+    let (vm, _) = run(false, &source, policy());
+    assert_eq!(native, vm);
+    assert!(calls > 0);
+    vm.expect("runs");
+}

@@ -6949,7 +6949,8 @@ fn infer_native_types(
             || native_fn_type_ok(ty)
             || matches!(
                 ty,
-                Type::Text
+                Type::Array(_)
+                    | Type::Text
                     | Type::Bytes
                     | Type::List(_)
                     | Type::Map(_)

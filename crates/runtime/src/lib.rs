@@ -1153,10 +1153,11 @@ fn listed_item_type(ty: &Type) -> Option<&Type> {
 }
 
 /// A type a batch of calls may hold in the arena as a captured value: a scalar, a list native
-/// code reads through a descriptor or a function value (a function that takes an array has no
-/// machine code, so an array is never captured by one that has).
+/// code reads through a descriptor, an array (read through its view) or a function value.
 fn captured_type_ok(ty: &Type) -> bool {
-    is_scalar_type(ty) || listed_item_type(ty).is_some() || matches!(ty, Type::Fn(_, _))
+    is_scalar_type(ty)
+        || listed_item_type(ty).is_some()
+        || matches!(ty, Type::Fn(_, _) | Type::Array(_))
 }
 
 fn is_scalar_type(ty: &Type) -> bool {
