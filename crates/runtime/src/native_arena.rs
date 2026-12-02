@@ -202,6 +202,13 @@ pub(crate) struct NativeListArena {
     /// The call depth machine code was entered at. A function running deeper shares this arena
     /// with the frames above it, whose handles it cannot see.
     pub(crate) entry_depth: usize,
+    /// How many entries the arena holds that a batch of calls put there for all of its calls (the
+    /// captured values of the function it calls), which a call that leaves nothing behind
+    /// leaves in place.
+    pub(crate) baseline_entries: usize,
+    /// Whether those entries are still the ones the batch staged: a reset or a reclamation of
+    /// handles ends that.
+    pub(crate) baseline_valid: bool,
 }
 
 const NATIVE_INLINE_TAGGED_VALUES: usize = 8;
@@ -343,6 +350,8 @@ impl NativeListArena {
             charged_at_reclaim: 0,
             reclamations: 0,
             entry_depth: 0,
+            baseline_entries: 0,
+            baseline_valid: false,
         }
     }
 
@@ -396,6 +405,8 @@ impl NativeListArena {
             charged_at_reclaim,
             reclamations,
             entry_depth,
+            baseline_entries,
+            baseline_valid,
         } = self;
         float_lists.clear();
         boxed_float_lists.clear();
@@ -443,6 +454,8 @@ impl NativeListArena {
         *charged_at_reclaim = 0;
         *reclamations = 0;
         *entry_depth = 0;
+        *baseline_entries = 0;
+        *baseline_valid = false;
     }
 
     /// Sets the per-call limits of an arena that was just reset (or is pristine).
@@ -464,7 +477,8 @@ impl NativeListArena {
     /// True when a call left nothing in the arena: no handles, charges, output or errors. A
     /// pristine arena needs no reset before the next call.
     pub(crate) fn is_pristine(&self) -> bool {
-        self.retained_entries() == 0
+        self.retained_entries() == self.baseline_entries
+            && (self.baseline_entries == 0 || self.baseline_valid)
             && self.charged_bytes == 0
             && self.pending_output.is_empty()
             && self.pending_stderr.is_empty()
@@ -486,6 +500,17 @@ impl NativeListArena {
     /// safepoint: what such a call can leave behind is entries, charges and an error.
     #[inline]
     pub(crate) fn is_pristine_after_effect_free_call(&self) -> bool {
+        if self.baseline_entries != 0 {
+            // The batch's own entries stay; anything else, or a reclamation that moved them, does
+            // not.
+            return self.baseline_valid
+                && self.reclamations == 0
+                && self.retained_entries() == self.baseline_entries
+                && self.charged_bytes == 0
+                && self.host_error.is_none()
+                && !self.decline_persists
+                && self.native_vm_continuations.is_empty();
+        }
         self.charged_bytes == 0
             && self.values.is_empty()
             && self.handle_lists.is_empty()
@@ -702,6 +727,7 @@ impl NativeListArena {
             .filter(|address| self.boxed_float_lists.contains(address))
             .collect();
         self.discard_arena_handles();
+        self.baseline_valid = false;
         self.boxed_float_lists.extend(boxed);
         self.restore_lists(kept_ints, kept_floats);
         for (root, value) in roots.iter_mut().zip(live) {
@@ -1673,6 +1699,30 @@ impl NativeListArena {
                 }
             }
         }
+    }
+
+    /// Stores a value a batch of calls passes to every call as a captured parameter of type `ty`
+    /// (a list of Int, Float64, Bool or Text, or a function value) and returns the word
+    /// native code reads it as. The entry stays until the arena is reset; `set_baseline` says the
+    /// batch's entries are all in. `None` for a value that does not fit the type or has no
+    /// encoding.
+    pub(crate) fn stage_capture(&mut self, value: &Value, ty: &Type) -> Option<i64> {
+        match (ty, value) {
+            (Type::List(item), Value::List(_) | Value::Float64List(_)) => self
+                .stage_list_argument(value, item)
+                .map(|(handle, _)| handle),
+            (Type::Fn(_, _), Value::Function(_) | Value::Closure(_, _)) => {
+                self.store_value(value.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Records that the entries the arena holds now are the ones a batch of calls keeps for all
+    /// of them.
+    pub(crate) fn set_baseline(&mut self) {
+        self.baseline_entries = self.retained_entries();
+        self.baseline_valid = true;
     }
 
     pub(crate) fn store_native_text_list(&mut self, items: Vec<SharedText>) -> Option<i64> {

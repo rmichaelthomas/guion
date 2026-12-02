@@ -1010,7 +1010,15 @@ struct BatchTarget {
     native: Arc<NativeCode>,
     index: usize,
     call_depth: usize,
-    captured_words: Vec<i64>,
+    /// The words the captured values are passed as. Those held in the arena are passed by handle,
+    /// and a new arena (after a reset) holds them under new ones.
+    captured_words: std::cell::RefCell<Vec<i64>>,
+    captured_types: Vec<Type>,
+    /// Some captured value is not a scalar: it is held in the arena for the batch.
+    staged_captures: bool,
+    /// The captured values could not be put back after a reset; the rest of the batch goes
+    /// through the interpreter.
+    degraded: std::cell::Cell<bool>,
     captured_values: Vec<Value>,
     accumulator: Option<Type>,
     /// The item type when each element is a list: it is staged in the arena for the call.
@@ -1127,6 +1135,13 @@ fn listed_item_type(ty: &Type) -> Option<&Type> {
         }
         _ => None,
     }
+}
+
+/// A type a batch of calls may hold in the arena as a captured value: a scalar, a list native
+/// code reads through a descriptor or a function value (a function that takes an array has no
+/// machine code, so an array is never captured by one that has).
+fn captured_type_ok(ty: &Type) -> bool {
+    is_scalar_type(ty) || listed_item_type(ty).is_some() || matches!(ty, Type::Fn(_, _))
 }
 
 fn is_scalar_type(ty: &Type) -> bool {
@@ -6088,15 +6103,22 @@ impl Instance {
         if !result_ok(&function.result, accumulator.as_ref())
             || !(is_scalar_type(&element) || element_list.is_some())
             || !accumulator.as_ref().is_none_or(is_scalar_type)
-            || !captured_types.iter().all(is_scalar_type)
+            || !captured_types.iter().all(captured_type_ok)
         {
             return None;
         }
-        let captured_words = captured
-            .iter()
-            .zip(captured_types)
-            .map(|(value, ty)| scalar_word(value, ty))
-            .collect::<Option<Vec<_>>>()?;
+        // A scalar is a word; a list, an array or a function value is held in the arena (see
+        // `stage_captures`), and its word is made once the entry exists.
+        let staged_captures = !captured_types.iter().all(is_scalar_type);
+        let captured_words = if staged_captures {
+            Vec::new()
+        } else {
+            captured
+                .iter()
+                .zip(captured_types)
+                .map(|(value, ty)| scalar_word(value, ty))
+                .collect::<Option<Vec<_>>>()?
+        };
         if check_call_depth(&artifact, &self.policy.vm_limits(), target, call_depth).is_err() {
             return None;
         }
@@ -6107,7 +6129,10 @@ impl Instance {
             native,
             index: target,
             call_depth,
-            captured_words,
+            captured_words: std::cell::RefCell::new(captured_words),
+            captured_types: captured_types.to_vec(),
+            staged_captures,
+            degraded: std::cell::Cell::new(false),
             captured_values: captured.to_vec(),
             accumulator,
             element_list,
@@ -6122,6 +6147,10 @@ impl Instance {
             budget.runtime_profile.clone(),
         );
         self.attach_entry(&mut entry, budget);
+        if batch.staged_captures && !Self::stage_captures(&batch, &mut entry) {
+            release_native_entry(entry);
+            return None;
+        }
         Some((batch, entry))
     }
 
@@ -6249,8 +6278,13 @@ impl Instance {
             args.push(item.clone());
             call(this, args)
         };
+        if !self.ensure_captures(batch, entry, budget, span)? {
+            return general(self);
+        }
         entry.words.clear();
-        entry.words.extend_from_slice(&batch.captured_words);
+        entry
+            .words
+            .extend_from_slice(&batch.captured_words.borrow());
         if let (Some(value), Some(ty)) = (accumulator, &batch.accumulator) {
             match scalar_word(value, ty) {
                 Some(word) => entry.words.push(word),
@@ -6301,11 +6335,76 @@ impl Instance {
         }
     }
 
+    /// Holds the captured values that are not scalars in the entry's arena, for every call of the
+    /// batch, and makes their words. False when one has no encoding (nothing is left staged).
+    fn stage_captures(batch: &BatchTarget, entry: &mut NativeEntry) -> bool {
+        let mut words = Vec::with_capacity(batch.captured_values.len());
+        for (value, ty) in batch.captured_values.iter().zip(&batch.captured_types) {
+            let word = match scalar_word(value, ty) {
+                Some(word) => word,
+                None => match entry.arena.stage_capture(value, ty) {
+                    Some(word) => word,
+                    None => return false,
+                },
+            };
+            words.push(word);
+        }
+        entry.arena.set_baseline();
+        for (slot, word) in entry.words.iter_mut().zip(&words) {
+            *slot = *word;
+        }
+        *batch.captured_words.borrow_mut() = words;
+        true
+    }
+
+    /// Before a call: the captured values are in the arena as the call expects. A reset (a call
+    /// that left something behind) or a reclamation of handles ends that, and they are put back
+    /// here; false means they cannot be, and the call goes through the interpreter.
+    fn ensure_captures(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+    ) -> Result<bool, RuntimeError> {
+        if !batch.staged_captures {
+            return Ok(true);
+        }
+        if batch.degraded.get() {
+            return Ok(false);
+        }
+        if entry.arena.baseline_valid {
+            return Ok(true);
+        }
+        let committed = self.commit_native_output(&mut entry.arena);
+        entry.arena.reset();
+        entry.arena.bind(
+            Arc::as_ptr(budget),
+            self.policy.max_collection_items,
+            self.policy.output_limit_bytes,
+            self.program_output_bytes(),
+            budget.runtime_profile.clone(),
+        );
+        self.attach_entry(entry, budget);
+        committed.map_err(|mut error| {
+            error.trace.push(span);
+            error
+        })?;
+        if Self::stage_captures(batch, entry) {
+            Ok(true)
+        } else {
+            batch.degraded.set(true);
+            Ok(false)
+        }
+    }
+
     /// The words a batch's calls start with: the captured values, then the accumulator (a fold's,
     /// filled in per call) and the item (the same).
     fn prepare_raw_words(batch: &BatchTarget, entry: &mut NativeEntry) {
         entry.words.clear();
-        entry.words.extend_from_slice(&batch.captured_words);
+        entry
+            .words
+            .extend_from_slice(&batch.captured_words.borrow());
         if batch.accumulator.is_some() {
             entry.words.push(0);
         }
@@ -6327,6 +6426,20 @@ impl Instance {
         accumulator: Option<&Slot>,
         item: i64,
     ) -> Result<Slot, RuntimeError> {
+        if batch.staged_captures && !self.ensure_captures(batch, entry, budget, span)? {
+            let handed = batch.fuel.take();
+            return self.batch_step_words_slow(
+                batch,
+                entry,
+                budget,
+                span,
+                call,
+                accumulator,
+                item,
+                handed,
+                None,
+            );
+        }
         let length = entry.words.len();
         match accumulator {
             Some(Slot::Word(word)) => entry.words[length - 2] = *word,
