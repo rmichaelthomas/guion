@@ -54,15 +54,22 @@ impl SortKey {
 /// Bytes charged to the allocation budget for sorting `values`: the cloned list plus the
 /// order and visited bookkeeping, plus `key_bytes` per item for the keys held beside it.
 pub fn sort_allocation(values: &[Value], key_bytes: usize) -> usize {
-    let length = values.len();
+    sort_allocation_of(
+        values.len(),
+        values
+            .iter()
+            .map(cloned_value_allocation)
+            .fold(0usize, usize::saturating_add),
+        key_bytes,
+    )
+}
+
+/// `sort_allocation` for `length` items whose clones allocate `payload` bytes in all, when the
+/// items themselves are not at hand (a list of records held by machine code).
+pub fn sort_allocation_of(length: usize, payload: usize, key_bytes: usize) -> usize {
     let value_allocation = size_of::<Vec<Value>>()
         .saturating_add(length.saturating_mul(size_of::<Value>()))
-        .saturating_add(
-            values
-                .iter()
-                .map(cloned_value_allocation)
-                .fold(0usize, usize::saturating_add),
-        );
+        .saturating_add(payload);
     let sort_storage = size_of::<Vec<usize>>()
         .saturating_mul(2)
         .saturating_add(size_of::<Vec<bool>>())

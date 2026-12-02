@@ -2399,15 +2399,63 @@ impl NativeListArena {
                 encoded.push(self.store_native_list_owned(row, row_item)?);
             }
         }
-        let capacity = rows.capacity().max(rows.len());
-        self.handle_lists.try_reserve(1).ok()?;
-        let inline_storage = rows.len() <= NATIVE_INLINE_LIST_ITEMS && capacity == rows.len();
-        if !inline_storage {
-            self.handle_storage.try_reserve(1).ok()?;
+        self.store_owned_handle_words(encoded, rows.capacity()).ok()
+    }
+
+    /// Stores a list of records of scalars as machine code holds it: a handle list of the arena's
+    /// own records, with the room the interpreter's list has. Nothing is charged here; the caller
+    /// has charged for the list.
+    pub(crate) fn store_native_record_list(
+        &mut self,
+        value: &Value,
+        record_index: usize,
+    ) -> Option<i64> {
+        let Value::List(items) = value else {
+            return None;
+        };
+        if items.len() > self.max_collection_items {
+            return None;
+        }
+        let mut encoded = Vec::new();
+        encoded
+            .try_reserve_exact(items.capacity().max(items.len()))
+            .ok()?;
+        for item in items.iter() {
+            let Value::Record(name, fields) = item else {
+                return None;
+            };
+            encoded.push(self.store_native_record_value(
+                record_index,
+                name.to_string(),
+                fields.clone(),
+            )?);
+        }
+        self.store_owned_handle_words(encoded, items.capacity())
+            .ok()
+    }
+
+    /// Stores handles as a handle list the arena owns. `capacity` is the number of slots the
+    /// interpreter's list has; a list that is not exactly full keeps a buffer of its own, because
+    /// the next push is charged by that room.
+    pub(crate) fn store_owned_handle_words(
+        &mut self,
+        mut encoded: Vec<i64>,
+        capacity: usize,
+    ) -> Result<i64, Vec<i64>> {
+        let len = encoded.len();
+        let capacity = capacity.max(len);
+        let inline_storage = len <= NATIVE_INLINE_LIST_ITEMS && capacity == len;
+        if self.handle_lists.try_reserve(1).is_err()
+            || (!inline_storage
+                && (self.handle_storage.try_reserve(1).is_err()
+                    || (encoded.capacity() < capacity
+                        && encoded.try_reserve_exact(capacity - len).is_err())))
+        {
+            return Err(encoded);
         }
         let mut descriptor = Box::new(NativeHandleList {
             data: std::ptr::null_mut(),
-            len: rows.len(),
+            len,
             storage_id: if inline_storage {
                 usize::MAX
             } else {
@@ -2418,17 +2466,18 @@ impl NativeListArena {
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         });
         if inline_storage {
-            descriptor.inline[..rows.len()].copy_from_slice(&encoded);
+            descriptor.inline[..len].copy_from_slice(&encoded);
             descriptor.data = descriptor.inline.as_mut_ptr();
         } else {
             descriptor.data = encoded.as_mut_ptr();
-        }
-        if !inline_storage {
             self.handle_storage.push(encoded);
         }
         self.handle_lists.push(descriptor);
-        let descriptor = self.handle_lists.last_mut()?;
-        i64::try_from((&mut **descriptor as *mut NativeHandleList) as usize).ok()
+        let descriptor = self
+            .handle_lists
+            .last_mut()
+            .expect("the descriptor was just pushed");
+        Ok((&mut **descriptor as *mut NativeHandleList) as usize as i64)
     }
 
     /// A list of rows as the interpreter holds it, from the handle list of row descriptors that

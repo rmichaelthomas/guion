@@ -452,13 +452,35 @@ fn native_higher_order_row_tag(ty: &Type) -> Option<i64> {
     )
 }
 
-/// The tag of an item or a carried value in the type word of a higher-order operation.
-fn native_higher_order_tag(ty: &Type) -> i64 {
-    native_higher_order_row_tag(ty).unwrap_or_else(|| native_bridge_tag(ty))
+/// The tag of a record of scalars in the type word of a higher-order operation or a sort: this
+/// plus the record's index among the artifact's records.
+const NATIVE_RECORD_ITEM_TAG_BASE: i64 = 0x40;
+
+fn native_record_item_tag(ty: &Type, records: &[guion_model::RecordDefinition]) -> Option<i64> {
+    let index = scalar_record_index(ty, records)?;
+    let tag = NATIVE_RECORD_ITEM_TAG_BASE.checked_add(i64::try_from(index).ok()?)?;
+    (tag <= 0xFF).then_some(tag)
 }
 
-/// The type a tag from `native_higher_order_tag` stands for (a scalar, or a row), if it is one.
-pub(crate) fn native_higher_order_tag_type(tag: i64) -> Option<Type> {
+/// The tag of an item or a carried value in the type word of a higher-order operation.
+fn native_higher_order_tag(ty: &Type, records: &[guion_model::RecordDefinition]) -> i64 {
+    native_record_item_tag(ty, records)
+        .or_else(|| native_higher_order_row_tag(ty))
+        .unwrap_or_else(|| native_bridge_tag(ty))
+}
+
+/// The type a tag from `native_higher_order_tag` stands for (a scalar, a record of scalars, or a
+/// row), if it is one.
+pub(crate) fn native_higher_order_tag_type(
+    tag: i64,
+    records: &[guion_model::RecordDefinition],
+) -> Option<Type> {
+    if tag >= NATIVE_RECORD_ITEM_TAG_BASE {
+        let definition = records.get(usize::try_from(tag - NATIVE_RECORD_ITEM_TAG_BASE).ok()?)?;
+        let ty = Type::Record(definition.name.to_string());
+        scalar_record_index(&ty, records)?;
+        return Some(ty);
+    }
     let scalar = |tag: i64| match tag {
         NATIVE_BRIDGE_TAG_INT => Some(Type::Int),
         NATIVE_BRIDGE_TAG_FLOAT => Some(Type::Float64),
@@ -3729,12 +3751,8 @@ impl NativeBackend {
                                 (_, other) => other.clone(),
                             }
                         };
-                        let types_word = if code >= NATIVE_LIST_OP_SORT_BY {
-                            native_bridge_tag(item_type) | (native_bridge_tag(&carried) << 8)
-                        } else {
-                            native_higher_order_tag(item_type)
-                                | (native_higher_order_tag(&carried) << 8)
-                        };
+                        let types_word = native_higher_order_tag(item_type, records)
+                            | (native_higher_order_tag(&carried, records) << 8);
                         let out_slot = builder.create_sized_stack_slot(StackSlotData::new(
                             StackSlotKind::ExplicitSlot,
                             16,
@@ -3941,8 +3959,11 @@ impl NativeBackend {
                                 else {
                                     return Err("missing function value type".to_owned());
                                 };
-                                let signature = native_fn_signature_word(parameters, result)
-                                    .ok_or_else(|| "unsupported function value type".to_owned())?;
+                                let signature =
+                                    native_fn_signature_word(parameters, result, records)
+                                        .ok_or_else(|| {
+                                            "unsupported function value type".to_owned()
+                                        })?;
                                 let args_slot =
                                     builder.create_sized_stack_slot(StackSlotData::new(
                                         StackSlotKind::ExplicitSlot,
@@ -7141,7 +7162,7 @@ fn infer_native_types(
     };
     let is_native_parameter = |ty: &Type| {
         is_native_item(ty)
-            || native_fn_type_ok(ty)
+            || native_fn_type_ok(ty, records)
             || matches!(
                 ty,
                 Type::Array(_)
@@ -7861,7 +7882,7 @@ fn infer_native_types(
             Op::MakeFn(target) => {
                 let callee = functions.get(*target)?;
                 let ty = Type::Fn(callee.parameters.clone(), Box::new(callee.result.clone()));
-                if !native_fn_type_ok(&ty) {
+                if !native_fn_type_ok(&ty, records) {
                     return None;
                 }
                 state.stack.push(ty);
@@ -7884,7 +7905,7 @@ fn infer_native_types(
                     callee.parameters[*captured..].to_vec(),
                     Box::new(callee.result.clone()),
                 );
-                if !native_fn_type_ok(&ty) {
+                if !native_fn_type_ok(&ty, records) {
                     return None;
                 }
                 state.stack.truncate(start);
@@ -7897,7 +7918,7 @@ fn infer_native_types(
                 };
                 let start = state.stack.len().checked_sub(*argc)?;
                 if state.stack[start..] != parameters[..]
-                    || !native_fn_type_ok(&Type::Fn(parameters, result.clone()))
+                    || !native_fn_type_ok(&Type::Fn(parameters.clone(), result.clone()), records)
                 {
                     return None;
                 }
@@ -7922,7 +7943,7 @@ fn infer_native_types(
                             (parameters, result)
                         }
                     };
-                if !native_fn_type_ok(&Type::Fn(parameters.clone(), result.clone())) {
+                if !native_fn_type_ok(&Type::Fn(parameters.clone(), result.clone()), records) {
                     return None;
                 }
                 let kind = match op {
@@ -7944,12 +7965,15 @@ fn infer_native_types(
                 let rows = native_higher_order_row_tag(&item).is_some()
                     && code < NATIVE_LIST_OP_SORT_BY
                     && !matches!(op, Op::HigherOrder(HigherOrderKind::TryMapList));
-                if !is_native_item(&item) && !rows {
+                // A list of records of scalars is a handle list of record pointers; the host walks
+                // it, handing each record to the function.
+                let record_items = scalar_record_index(&item, records).is_some();
+                if !is_native_item(&item) && !rows && !record_items {
                     return None;
                 }
                 let produced = if code >= NATIVE_LIST_OP_SORT_BY {
                     // The sorts run on lists of words.
-                    if !matches!(item, Type::Int | Type::Float64 | Type::Bool) {
+                    if !matches!(item, Type::Int | Type::Float64 | Type::Bool) && !record_items {
                         return None;
                     }
                     match code {
@@ -7983,7 +8007,10 @@ fn infer_native_types(
                 } else {
                     match kind {
                         HigherOrderKind::MapList => {
-                            if parameters != [item.clone()] || !is_native_item(&result) {
+                            if parameters != [item.clone()]
+                                || !(is_native_item(&result)
+                                    || scalar_record_index(&result, records).is_some())
+                            {
                                 return None;
                             }
                             Type::List(result)
@@ -9167,9 +9194,84 @@ pub(crate) fn native_fn_type_code(ty: &Type) -> Option<i64> {
     }
 }
 
+/// Set in a signature word that uses the wide encoding (`native_fn_wide_signature_word`); the
+/// narrow encoding never sets it, so the two cannot be confused.
+pub(crate) const NATIVE_WIDE_SIGNATURE: i64 = i64::MIN;
+/// The bits of a type code in the wide encoding, and the most parameters it holds.
+pub(crate) const NATIVE_WIDE_CODE_BITS: u32 = 7;
+const NATIVE_MAX_WIDE_PARAMETERS: usize = 8;
+/// The wide code of a record is this plus its index among the artifact's records.
+const NATIVE_WIDE_RECORD_BASE: i64 = 16;
+const NATIVE_WIDE_MAX_RECORDS: usize = 48;
+/// Added to the code of an item to say "a list of" it.
+const NATIVE_WIDE_LIST: i64 = 64;
+
+/// The code of a type in the wide encoding: seven bits, the low six naming a scalar, Text, Unit or
+/// a record of scalars (by index), and the top bit saying the type is a list of that.
+pub(crate) fn native_fn_wide_code(
+    ty: &Type,
+    records: &[guion_model::RecordDefinition],
+) -> Option<i64> {
+    let base = |ty: &Type| -> Option<i64> {
+        match ty {
+            Type::Int => Some(1),
+            Type::Float64 => Some(2),
+            Type::Bool => Some(3),
+            Type::Text => Some(4),
+            Type::Unit => Some(5),
+            Type::Record(_) => {
+                let index = scalar_record_index(ty, records)?;
+                (index < NATIVE_WIDE_MAX_RECORDS).then_some(NATIVE_WIDE_RECORD_BASE + index as i64)
+            }
+            _ => None,
+        }
+    };
+    match ty {
+        Type::List(item) if **item != Type::Unit => Some(base(item)? | NATIVE_WIDE_LIST),
+        other => base(other),
+    }
+}
+
+/// The wide signature word: the top bit, then seven bits for each parameter and the result's code
+/// at bit 56. It names a type the four-bit codes cannot (a record, a list of records) and holds
+/// at most eight parameters.
+pub(crate) fn native_fn_wide_signature_word(
+    parameters: &[Type],
+    result: &Type,
+    records: &[guion_model::RecordDefinition],
+) -> Option<i64> {
+    if parameters.len() > NATIVE_MAX_WIDE_PARAMETERS {
+        return None;
+    }
+    let mut word = NATIVE_WIDE_SIGNATURE;
+    for (index, ty) in parameters.iter().enumerate() {
+        if *ty == Type::Unit {
+            return None;
+        }
+        word |= native_fn_wide_code(ty, records)? << (index as u32 * NATIVE_WIDE_CODE_BITS);
+    }
+    Some(
+        word | (native_fn_wide_code(result, records)?
+            << (NATIVE_MAX_WIDE_PARAMETERS as u32 * NATIVE_WIDE_CODE_BITS)),
+    )
+}
+
 /// Packs the parameter types of a function value and its result type into one word: four bits per
-/// parameter, then the result's code at bit 48.
-pub(crate) fn native_fn_signature_word(parameters: &[Type], result: &Type) -> Option<i64> {
+/// parameter, then the result's code at bit 48. A function value whose types the four-bit codes
+/// cannot name (a record parameter or result) takes the wide word instead, which has the top bit
+/// set, so every narrow signature and the cost of calling through it stay as they were.
+pub(crate) fn native_fn_signature_word(
+    parameters: &[Type],
+    result: &Type,
+    records: &[guion_model::RecordDefinition],
+) -> Option<i64> {
+    if let Some(word) = native_fn_narrow_signature_word(parameters, result) {
+        return Some(word);
+    }
+    native_fn_wide_signature_word(parameters, result, records)
+}
+
+fn native_fn_narrow_signature_word(parameters: &[Type], result: &Type) -> Option<i64> {
     if parameters.len() > NATIVE_MAX_FN_PARAMETERS {
         return None;
     }
@@ -9183,11 +9285,11 @@ pub(crate) fn native_fn_signature_word(parameters: &[Type], result: &Type) -> Op
     Some(word | (native_fn_type_code(result)? << 48))
 }
 
-/// A function-value type machine code can pass around: scalar and Text parameters and a scalar,
-/// Text or Unit result.
-fn native_fn_type_ok(ty: &Type) -> bool {
+/// A function-value type machine code can pass around: scalar, Text, list and record-of-scalars
+/// parameters and a scalar, Text, list, record or Unit result.
+fn native_fn_type_ok(ty: &Type, records: &[guion_model::RecordDefinition]) -> bool {
     matches!(ty, Type::Fn(parameters, result)
-        if native_fn_signature_word(parameters, result).is_some())
+        if native_fn_signature_word(parameters, result, records).is_some())
 }
 
 /// Every function some `MakeFn` or `MakeClosure` names: the only functions a function value can
@@ -9212,7 +9314,7 @@ fn native_result_types(
     records: &[guion_model::RecordDefinition],
 ) -> Option<Vec<Type>> {
     match result {
-        Type::Fn(_, _) if native_fn_type_ok(result) => Some(vec![result.clone()]),
+        Type::Fn(_, _) if native_fn_type_ok(result, records) => Some(vec![result.clone()]),
         // Unit is one word holding zero.
         Type::Int | Type::Float64 | Type::Bool | Type::Unit => Some(vec![result.clone()]),
         Type::Record(name) => {
@@ -9275,6 +9377,13 @@ fn native_value_clone_uses_helper(ty: &Type) -> bool {
 
 /// The index of the record type, when `ty` is a record whose fields are all scalars or such
 /// records (and no list), the layout whose descriptors are copied into the arena to be kept.
+pub(crate) fn native_scalar_record_index(
+    ty: &Type,
+    records: &[guion_model::RecordDefinition],
+) -> Option<usize> {
+    scalar_record_index(ty, records)
+}
+
 fn scalar_record_index(ty: &Type, records: &[guion_model::RecordDefinition]) -> Option<usize> {
     let Type::Record(name) = ty else {
         return None;
