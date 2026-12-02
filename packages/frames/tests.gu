@@ -1,4 +1,5 @@
 import "src/lib.gu"
+import "std:text"
 import "std:time"
 
 fn main() -> Int:
@@ -918,3 +919,96 @@ fn test_timestamp_in_melt_pivot_and_counts() -> Unit:
     assert(cells(gcol(pivoted, "x")) == ["1", "NA"])
     let wide = unwrap(frame_pivot(unwrap(frame_new([column_i64("r", [1, 1]), column_text("c", ["x", "y"]), b])), "r", "c", "b"))
     assert(column_kind(gcol(wide, "x")) == "timestamp")
+
+# B6: function arguments. The expected values are pandas 3.1.1 output from
+# evaluation/development/frames/expected_apply.py.
+fn square_plus_one(value: Int) -> Int:
+    return value * value + 1
+
+fn test_column_map_i64_skips_missing() -> Unit:
+    let mapped = unwrap(column_map_i64(col("a"), square_plus_one))
+    assert(cells(mapped) == ["10", "NA", "26", "5", "65", "26", "NA"])
+    assert(column_kind(mapped) == "i64")
+    assert(column_name(mapped) == "a")
+    assert(column_missing(mapped) == 2)
+    let offset = 10
+    assert(cells(unwrap(column_map_i64(col("a"), fn(value: Int) -> Int: value + offset))) == ["13", "NA", "15", "8", "18", "15", "NA"])
+    assert(column_error(column_map_i64(col("b"), square_plus_one)) == "E_FRAME_KIND")
+    assert(column_error(column_map_i64(col("t"), square_plus_one)) == "E_FRAME_KIND")
+    let empty = column_i64_opt("e", [no_int(), no_int()])
+    assert(cells(unwrap(column_map_i64(empty, square_plus_one))) == ["NA", "NA"])
+    assert(column_len(unwrap(column_map_i64(column_i64("z", []), square_plus_one))) == 0)
+
+fn test_column_map_f64_and_cross_kinds() -> Unit:
+    assert(cells(unwrap(column_map_f64(col("b"), fn(value: Float64) -> Float64: value * 2.0 + 1.0))) == ["4.0", "5.0", "NA", "9.0", "0.0", "5.0", "NA"])
+    let scale = 3.0
+    assert(cells(unwrap(column_map_f64(col("b"), fn(value: Float64) -> Float64: value * scale))) == ["4.5", "6.0", "NA", "12.0", "-1.5", "6.0", "NA"])
+    let from_ints = unwrap(column_map_f64(col("a"), fn(value: Float64) -> Float64: value + 0.5))
+    assert(column_kind(from_ints) == "f64")
+    assert(cells(from_ints) == ["3.5", "NA", "5.5", "-1.5", "8.5", "5.5", "NA"])
+    let tenths = unwrap(column_map_f64_to_i64(col("b"), fn(value: Float64) -> Int: float_to_int(value * 10.0)))
+    assert(column_kind(tenths) == "i64")
+    assert(cells(tenths) == ["15", "20", "NA", "40", "-5", "20", "NA"])
+    let big = unwrap(column_map_f64_to_bool(col("b"), fn(value: Float64) -> Bool: value > 1.8))
+    assert(column_kind(big) == "bool")
+    assert(cells(big) == ["false", "true", "NA", "true", "false", "true", "NA"])
+    assert(column_error(column_map_f64(col("t"), fn(value: Float64) -> Float64: value)) == "E_FRAME_KIND")
+    assert(column_error(column_map_f64_to_i64(col("t"), fn(value: Float64) -> Int: 0)) == "E_FRAME_KIND")
+    assert(column_error(column_map_f64_to_bool(col("p"), fn(value: Float64) -> Bool: true)) == "E_FRAME_KIND")
+
+fn shout(value: Text) -> Text:
+    return text_upper(value) + "!"
+
+fn test_column_map_text_runs_once_per_distinct_value() -> Unit:
+    let upper = unwrap(column_map_text(col("t"), text_upper))
+    assert(cells(upper) == ["X", "Y", "NA", "X", "Z", "Y", "NA"])
+    assert(column_dictionary(upper) == ["X", "Y", "Z"])
+    assert(cells(unwrap(column_map_text(col("t"), shout))) == ["X!", "Y!", "NA", "X!", "Z!", "Y!", "NA"])
+    let constant = unwrap(column_map_text(col("t"), fn(value: Text) -> Text: "k"))
+    assert(cells(constant) == ["k", "k", "NA", "k", "k", "k", "NA"])
+    assert(column_dictionary(constant) == ["k"])
+    let suffix = "-end"
+    assert(cells(unwrap(column_map_text(col("t"), fn(value: Text) -> Text: value + suffix))) == ["x-end", "y-end", "NA", "x-end", "z-end", "y-end", "NA"])
+    assert(cells(unwrap(column_map_text_to_i64(words(), fn(value: Text) -> Int: len(value)))) == ["9", "6", "NA", "8", "9", "6", "0", "2"])
+    assert(column_kind(unwrap(column_map_text_to_i64(words(), fn(value: Text) -> Int: len(value)))) == "i64")
+    assert(column_error(column_map_text(col("a"), text_upper)) == "E_FRAME_KIND")
+    assert(column_error(column_map_text_to_i64(col("a"), fn(value: Text) -> Int: 0)) == "E_FRAME_KIND")
+    assert(cells(unwrap(column_map_text(column_text_opt("n", [nt(), nt()]), shout))) == ["NA", "NA"])
+
+fn test_frame_apply_reads_the_named_columns_per_row() -> Unit:
+    let weight = 1.0
+    let combined = unwrap(frame_apply_f64(breadth(), ["a", "b", "c"], fn(row: List[Float64]) -> Float64: row[0] * row[1] + row[2] * weight))
+    assert(column_kind(combined) == "f64")
+    assert(column_name(combined) == "apply")
+    assert(cells(combined) == ["6.5", "NA", "NA", "-11.0", "-2.0", "15.0", "NA"])
+    let totals = unwrap(frame_apply_i64(breadth(), ["a", "c"], fn(row: List[Int]) -> Int: row[0] + row[1]))
+    assert(column_kind(totals) == "i64")
+    assert(cells(totals) == ["5", "NA", "6", "-5", "10", "10", "NA"])
+    let whole = unwrap(frame_apply_i64(breadth(), ["c"], fn(row: List[Int]) -> Int: row[0] * 2))
+    assert(cells(whole) == ["4", "8", "2", "-6", "4", "10", "0"])
+    assert(column_missing(whole) == 0)
+    assert(column_error(frame_apply_f64(breadth(), ["a", "t"], fn(row: List[Float64]) -> Float64: 0.0)) == "E_FRAME_KIND")
+    assert(column_error(frame_apply_f64(breadth(), ["a", "nope"], fn(row: List[Float64]) -> Float64: 0.0)) == "E_FRAME_COLUMN")
+    assert(column_error(frame_apply_f64(breadth(), [], fn(row: List[Float64]) -> Float64: 0.0)) == "E_FRAME_COLUMN")
+    assert(column_error(frame_apply_i64(breadth(), ["b"], fn(row: List[Int]) -> Int: 0)) == "E_FRAME_KIND")
+    let none_complete = unwrap(frame_new([column_i64_opt("x", [si(1), no_int()]), column_i64_opt("y", [no_int(), si(2)])]))
+    assert(cells(unwrap(frame_apply_i64(none_complete, ["x", "y"], fn(row: List[Int]) -> Int: row[0]))) == ["NA", "NA"])
+    assert(column_len(unwrap(frame_apply_f64(frame_head(breadth(), 0), ["b"], fn(row: List[Float64]) -> Float64: row[0]))) == 0)
+
+fn test_column_map_and_apply_cross_chunk_boundaries() -> Unit:
+    let count = 250003
+    let steps = array_i64_range(0, count, 1)
+    let valid = array_not(array_eq_scalar(array_sub(steps, array_mul_scalar(array_div_scalar(steps, 7), 7)), 3))
+    let column = column_from_i64("n", steps, valid)
+    let mapped = unwrap(column_map_i64(column, fn(value: Int) -> Int: value * 2))
+    assert(column_len(mapped) == count)
+    assert(column_missing(mapped) == column_missing(column))
+    assert(array_get(column_ints(mapped), 200001) == 400002)
+    assert(array_get(column_ints(mapped), 3) == 0)
+    assert(array_sum(array_filter(column_ints(mapped), valid)) == 2 * array_sum(array_filter(steps, valid)))
+    let frame = unwrap(frame_new([column, column_rename(column, "m")]))
+    let summed = unwrap(frame_apply_i64(frame, ["n", "m"], fn(row: List[Int]) -> Int: row[0] + row[1]))
+    assert(column_len(summed) == count)
+    assert(array_get(column_ints(summed), 250002) == 2 * 250002)
+    assert(column_missing(summed) == column_missing(column))
+    assert(array_sum(array_filter(column_ints(summed), valid)) == array_sum(array_filter(column_ints(mapped), valid)))

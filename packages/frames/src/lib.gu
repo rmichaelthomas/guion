@@ -12,6 +12,7 @@ pub import "reshape.gu"
 pub import "text.gu"
 pub import "cast.gu"
 pub import "timestamp.gu"
+pub import "apply.gu"
 
 pub fn frames_version() -> Text:
     return "0.1.0"
