@@ -395,3 +395,132 @@ fn items_that_write_files_fail_the_same_way_and_write_once() {
         effect_sweep(&program, false);
     }
 }
+
+// Effects behind function values, holes, and deadlines ---------------------------------------------
+
+const SPIN: &str = "fn spin(n: Int) -> Int:\n    var i = 0\n    var s = 0\n    while i < n:\n        set s = s + i\n        set i = i + 1\n    return s\n\n";
+
+const TOUCH_ONE: &str = "fn touch(n: Int) -> Int:\n    let path = \"item\" + int_to_text(n) + \".txt\"\n    var old = \"\"\n    let before = read_text(path)\n    if is_ok(before):\n        set old = unwrap(before)\n    let wrote = write_text(path, old + \"x\")\n    return n\n\n";
+
+/// A write reached only through a function value held in a container is still an outside effect:
+/// the item is never run again, so the file holds one `x` and every worker count agrees.
+fn hidden_effect(body: &str, limits: &[u64]) {
+    let vm = Runtime::vm_only();
+    let native = Runtime::new();
+    for &limit in limits {
+        let mut reference: Option<(RunResult, Vec<(String, String)>)> = None;
+        for workers in [1usize, 2, 4, 8] {
+            let source = format!(
+                "{TOUCH_ONE}{SPIN}{}",
+                body.replace("WORKERS", &workers.to_string())
+            );
+            let artifact = build_artifact(&source);
+            for (tier, runtime) in [("interpreter", &vm), ("machine code", &native)] {
+                for round in 0..3 {
+                    let (result, files) =
+                        run_in_folder(runtime, &artifact, ROOMY_ALLOCATION, limit);
+                    for (name, content) in &files {
+                        assert_eq!(
+                            content, "x",
+                            "{name} written more than once: limit {limit}, {workers} workers, {tier}, run {round}"
+                        );
+                    }
+                    match &reference {
+                        None => reference = Some((result, files)),
+                        Some((expected, expected_files)) => {
+                            assert_eq!(
+                                &result, expected,
+                                "limit {limit}, {workers} workers, {tier}, run {round}"
+                            );
+                            assert_eq!(
+                                &files, expected_files,
+                                "files: limit {limit}, {workers} workers, {tier}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_effect_behind_a_map_of_functions_happens_once() {
+    let body = "fn call_it(m: Map[Text, fn(Int) -> Int], x: Int) -> Int:\n    let f = m[\"t\"]\n    let a = f(x)\n    return a + spin(x * 100000000)\n\nfn main() -> Unit:\n    let m: Map[Text, fn(Int) -> Int] = {\"t\": touch}\n    let r = parallel_map([0, 1], fn(x: Int) -> Int: call_it(m, x), WORKERS)\n    print(is_ok(r))\n";
+    hidden_effect(body, &[2_000_000, 1_000_000, 3_000_000]);
+}
+
+#[test]
+fn an_effect_behind_a_list_of_options_of_functions_happens_once() {
+    // The first element is empty, so looking at it says nothing; the call through the value does.
+    let body = "fn call_it(m: List[Option[fn(Int) -> Int]], x: Int) -> Int:\n    var total = 0\n    for slot in m:\n        if is_some(slot):\n            let f = unwrap(slot)\n            set total = total + f(x)\n    return total + spin(x * 100000000)\n\nfn main() -> Unit:\n    let none: Option[fn(Int) -> Int] = None\n    let m: List[Option[fn(Int) -> Int]] = [none, Some(touch)]\n    let r = parallel_map([0, 1], fn(x: Int) -> Int: call_it(m, x), WORKERS)\n    print(is_ok(r))\n";
+    hidden_effect(body, &[2_000_000]);
+}
+
+/// An item whose result depends on whether its own nested call fits: the failure that stopped the
+/// items above it does not stand once it is counted in order, so they still run.
+#[test]
+fn a_failure_that_does_not_stand_does_not_leave_holes() {
+    let build = "fn build(n: Int) -> List[Int]:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i * 3)\n        set i = i + 1\n    return xs\n\n";
+    let body = "fn inner(n: Int) -> Int:\n    return len(build(n))\n\nfn outer(n: Int) -> List[Int]:\n    if n == 0:\n        return build(20000)\n    if n == 1:\n        let r = parallel_map([8000], inner, 1)\n        if is_ok(r):\n            return [100 / (n - 1)]\n        return [7]\n    return [n]\n\nfn main() -> Unit:\n    let r = parallel_map([0, 1, 2, 3, 4, 5], outer, WORKERS)\n    if is_ok(r):\n        print(len(unwrap(r)))\n    else:\n        print(r)\n";
+    let make = |w: usize| {
+        build_artifact(&format!(
+            "{build}{}",
+            body.replace("WORKERS", &w.to_string())
+        ))
+    };
+    let one = make(1);
+    let arts: Vec<(usize, Artifact)> = [2usize, 4, 8].into_iter().map(|w| (w, make(w))).collect();
+    let vm = Runtime::vm_only();
+    let native = Runtime::new();
+    let mut limits = vec![2_162_206u64, 2_270_316];
+    let mut limit = 1_900_000u64;
+    while limit < 2_700_000 {
+        limits.push(limit);
+        limit += 37_000;
+    }
+    for limit in limits {
+        let reference = run(&vm, &one, policy(limit, ROOMY_STEPS));
+        for (workers, artifact) in &arts {
+            for (tier, runtime) in [("interpreter", &vm), ("machine code", &native)] {
+                for round in 0..2 {
+                    assert_eq!(
+                        run(runtime, artifact, policy(limit, ROOMY_STEPS)),
+                        reference,
+                        "limit {limit}, {workers} workers, {tier}, run {round}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// An item that is run again after `all_ms` has passed gives what the sequential run gives, not a
+/// deadline fault.
+#[test]
+fn a_rerun_after_all_ms_gives_the_sequential_limit_fault() {
+    let body = format!(
+        "import \"std:process\"\n\n{SPIN}fn work(n: Int) -> Int:\n    if n == 1:\n        return spin(1000000000)\n    if n == 2:\n        sleep_ms(400)\n        return 2\n    return n\n\nfn main() -> Unit:\n    let rs = try_parallel_map([0, 1, 2], work, Workers(WORKERS, 0, 300))\n    print(rs)\n"
+    );
+    let vm = Runtime::vm_only();
+    let reference = run(
+        &vm,
+        &build_artifact(&body.replace("WORKERS", "1")),
+        policy(ROOMY_ALLOCATION, 2_000_000),
+    );
+    let output = reference.clone().expect("per-item results");
+    assert!(
+        output.contains("R_STEP_LIMIT") && !output.contains("R_DEADLINE"),
+        "{output}"
+    );
+    for workers in [2usize, 4, 8] {
+        let artifact = build_artifact(&body.replace("WORKERS", &workers.to_string()));
+        for round in 0..2 {
+            assert_eq!(
+                run(&vm, &artifact, policy(ROOMY_ALLOCATION, 2_000_000)),
+                reference,
+                "{workers} workers, run {round}"
+            );
+        }
+    }
+}

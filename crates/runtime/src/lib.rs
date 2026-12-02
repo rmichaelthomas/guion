@@ -7842,7 +7842,7 @@ impl Instance {
                     } else {
                         (started_alloc, step_allowance)
                     };
-                    let mut run = items.run(index, alloc, steps, &flag);
+                    let mut run = items.run(index, alloc, steps, &flag, None);
                     running[worker_id].store(usize::MAX, Ordering::SeqCst);
                     if exact {
                         items.settle(&mut run, index, owed_alloc, owed_steps);
@@ -7891,22 +7891,55 @@ impl Instance {
         let mut committed = Committed::default();
         let mut ordered: Vec<ItemRun> = Vec::with_capacity(len);
         for (index, item) in completed.iter_mut().enumerate() {
-            let Some(mut run) = item.take() else {
-                break;
-            };
             let alloc = started_alloc.saturating_sub(committed.alloc);
             let steps = step_allowance.saturating_sub(committed.steps);
-            // An item stopped by a sibling is one above a failure, which ends the walk before it;
-            // one that is not is run again rather than trusted.
-            let stopped =
-                !try_mode && matches!(&run.result, Err(error) if error.code == "R_CANCELLED");
-            items.settle(&mut run, index, alloc, steps);
-            if stopped || !run.admitted(alloc, steps, floor) {
-                let again = items.duplicate();
-                let flag = Arc::new(AtomicBool::new(false));
-                run = thread::spawn(move || again.run(index, alloc, steps, &flag))
+            let (mut run, started_before) = match item.take() {
+                Some(run) => (run, true),
+                None => {
+                    // No worker started this item: a failure that stopped the items above it
+                    // may not stand once the items below it are counted in order. It has run
+                    // nowhere, so it runs here, against what is left (or against everything the
+                    // call may use when it can reach an outside effect, and is judged below).
+                    let (alloc, steps) = if items.effectful {
+                        (started_alloc, step_allowance)
+                    } else {
+                        (alloc, steps)
+                    };
+                    let again = items.duplicate();
+                    let run = thread::spawn(move || {
+                        again.run(index, alloc, steps, &Arc::new(AtomicBool::new(false)), None)
+                    })
                     .join()
                     .unwrap_or_else(|_| ItemRun::lost(span, alloc, steps));
+                    self.worker_threads.insert(run.thread_id.clone());
+                    (run, false)
+                }
+            };
+            // An item stopped by a sibling is one above a failure; that failure may not stand
+            // (see above), so the item is run again rather than trusted.
+            let stopped = started_before
+                && !try_mode
+                && matches!(&run.result, Err(error) if error.code == "R_CANCELLED");
+            items.settle(&mut run, index, alloc, steps);
+            // An item that can reach an outside effect is never run again.
+            if !run.effectful && (stopped || !run.admitted(alloc, steps, floor)) {
+                let again = items.duplicate();
+                // It gets the time it had the first time, counted from now, so a re-run that
+                // happens to come after the deadline of the call gives what one before it would.
+                let all_left = items
+                    .all_deadline
+                    .map(|deadline| deadline.saturating_duration_since(run.started));
+                run = thread::spawn(move || {
+                    again.run(
+                        index,
+                        alloc,
+                        steps,
+                        &Arc::new(AtomicBool::new(false)),
+                        Some(all_left),
+                    )
+                })
+                .join()
+                .unwrap_or_else(|_| ItemRun::lost(span, alloc, steps));
                 self.worker_threads.insert(run.thread_id.clone());
             }
             committed.add(&run);
@@ -8062,6 +8095,8 @@ struct ItemRun {
     nested: bool,
     /// Whether its function can reach an outside effect, so it is judged when it is done.
     effectful: bool,
+    /// When it began.
+    started: std::time::Instant,
 }
 
 impl ItemRun {
@@ -8084,6 +8119,7 @@ impl ItemRun {
             refused: false,
             nested: false,
             effectful: false,
+            started: std::time::Instant::now(),
         }
     }
 
@@ -8218,7 +8254,8 @@ fn is_outside_effect(op: &Op) -> bool {
         | Op::SqliteQuery
         | Op::SqliteCommit
         | Op::SqliteRollback
-        | Op::SqliteClose => true,
+        | Op::SqliteClose
+        | Op::HigherOrder(guion_model::HigherOrderKind::StartTask) => true,
         Op::Fs(function) => function.writes(),
         Op::Process(function) => matches!(
             function,
@@ -8228,6 +8265,8 @@ fn is_outside_effect(op: &Op) -> bool {
                 | guion_model::ProcessFunction::Write
                 | guion_model::ProcessFunction::CloseInput
                 | guion_model::ProcessFunction::Wait
+                // Reading the pending signal takes it: a second read would see nothing.
+                | guion_model::ProcessFunction::SignalPoll
         ),
         _ => false,
     }
@@ -8249,6 +8288,11 @@ fn collect_function_values(value: &Value, found: &mut Vec<usize>) {
         Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
             collect_function_values(inner, found)
         }
+        // Every value is looked at. (A call through a function value of unknown origin is
+        // covered again by `reaches_outside_effect`.)
+        Value::Map(map) => map
+            .iter_unordered()
+            .for_each(|(_, item)| collect_function_values(item, found)),
         Value::List(items) => {
             // A list holds one type: its first element says whether it can hold functions.
             let mut first = Vec::new();
@@ -8265,6 +8309,7 @@ fn collect_function_values(value: &Value, found: &mut Vec<usize>) {
                         | Value::ResultOk(_)
                         | Value::ResultErr(_)
                         | Value::List(_)
+                        | Value::Map(_)
                 )
             });
             if holds {
@@ -8281,6 +8326,9 @@ fn collect_function_values(value: &Value, found: &mut Vec<usize>) {
 fn reaches_outside_effect(artifact: &Artifact, roots: &[usize]) -> bool {
     let mut seen = vec![false; artifact.functions.len()];
     let mut pending: Vec<usize> = roots.to_vec();
+    // Every function the artifact turns into a value, for calls through a function value whose
+    // origin cannot be followed (read out of a container, passed through a parameter).
+    let mut address_taken: Option<Vec<usize>> = None;
     while let Some(index) = pending.pop() {
         let Some(function) = artifact.functions.get(index) else {
             continue;
@@ -8291,6 +8339,20 @@ fn reaches_outside_effect(artifact: &Artifact, roots: &[usize]) -> bool {
         for instruction in &function.code {
             if is_outside_effect(&instruction.op) {
                 return true;
+            }
+            if matches!(instruction.op, Op::CallFn(_) | Op::HigherOrder(_)) {
+                let taken = address_taken.get_or_insert_with(|| {
+                    artifact
+                        .functions
+                        .iter()
+                        .flat_map(|function| function.code.iter())
+                        .filter_map(|instruction| match &instruction.op {
+                            Op::MakeFn(target) | Op::MakeClosure(target, _) => Some(*target),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                pending.extend(taken.iter().copied());
             }
             if let Op::Call(target, _)
             | Op::MakeFn(target)
@@ -8404,8 +8466,24 @@ impl ParallelItems {
     /// Runs item `index` against its own allowance of `alloc` bytes and `steps` instructions.
     /// What the item does depends only on its own work and on that allowance; `cancel` is the
     /// flag that stops it early.
-    fn run(&self, index: usize, alloc: usize, steps: u64, cancel: &Arc<AtomicBool>) -> ItemRun {
+    ///
+    /// `redo` is set for a run that stands in for an earlier one that did not count: it holds the
+    /// time the earlier one had before `all_ms`, which starts again from now, and it is not
+    /// refused for beginning after `all_ms` has passed.
+    fn run(
+        &self,
+        index: usize,
+        alloc: usize,
+        steps: u64,
+        cancel: &Arc<AtomicBool>,
+        redo: Option<Option<Duration>>,
+    ) -> ItemRun {
         let span = self.span;
+        let started = std::time::Instant::now();
+        let all_deadline = match redo {
+            Some(left) => left.map(|left| started + left),
+            None => self.all_deadline,
+        };
         let thread_id = format!("{:?}", thread::current().id());
         let finish =
             |result: Result<Value, RuntimeError>, output: String, errors: String| ItemRun {
@@ -8421,10 +8499,10 @@ impl ParallelItems {
                 refused: false,
                 nested: false,
                 effectful: self.effectful,
+                started,
             };
-        if self
-            .all_deadline
-            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        if redo.is_none()
+            && all_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
         {
             // Out of time before this item could start: it never runs.
             return finish(
@@ -8451,7 +8529,7 @@ impl ParallelItems {
         });
         let each_deadline = self.each_limit.map(|each| std::time::Instant::now() + each);
         let mut item_policy = self.policy.clone();
-        item_policy.deadline = [item_policy.deadline, each_deadline, self.all_deadline]
+        item_policy.deadline = [item_policy.deadline, each_deadline, all_deadline]
             .into_iter()
             .flatten()
             .min();
@@ -8567,7 +8645,7 @@ impl ParallelItems {
             if timed_out && !budget.cancellation.is_cancelled() {
                 output.clear();
                 errors.clear();
-                let limit_name = match (each_deadline, self.all_deadline) {
+                let limit_name = match (each_deadline, all_deadline) {
                     (Some(each), Some(all)) if each < all => "each_ms",
                     (Some(_), None) => "each_ms",
                     _ => "all_ms",
@@ -8601,6 +8679,7 @@ impl ParallelItems {
             refused: pool.was_refused() || limit_fault,
             nested: pool.had_nested(),
             effectful: self.effectful,
+            started,
         }
     }
 }
