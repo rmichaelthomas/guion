@@ -209,6 +209,13 @@ pub(crate) struct NativeListArena {
     /// Whether those entries are still the ones the batch staged: a reset or a reclamation of
     /// handles ends that.
     pub(crate) baseline_valid: bool,
+    /// Descriptors taken out of the arena after a call, kept so the next element's list does not
+    /// allocate one (see `stage_small_list`).
+    // A descriptor points into its own inline storage, so it stays boxed.
+    #[allow(clippy::vec_box)]
+    spare_float_lists: Vec<Box<NativeFloatList>>,
+    #[allow(clippy::vec_box)]
+    spare_int_lists: Vec<Box<NativeIntList>>,
 }
 
 const NATIVE_INLINE_TAGGED_VALUES: usize = 8;
@@ -352,6 +359,8 @@ impl NativeListArena {
             entry_depth: 0,
             baseline_entries: 0,
             baseline_valid: false,
+            spare_float_lists: Vec::new(),
+            spare_int_lists: Vec::new(),
         }
     }
 
@@ -407,6 +416,8 @@ impl NativeListArena {
             entry_depth,
             baseline_entries,
             baseline_valid,
+            spare_float_lists: _,
+            spare_int_lists: _,
         } = self;
         float_lists.clear();
         boxed_float_lists.clear();
@@ -1674,6 +1685,9 @@ impl NativeListArena {
             Type::Text => StagedKind::Handles,
             _ => return None,
         };
+        if let Some(staged) = self.stage_small_list(list, item, kind) {
+            return Some(staged);
+        }
         let before = StagedMarks::of(self);
         let handle = self.store_native_list(list, item, false)?;
         let staged = StagedList {
@@ -1685,19 +1699,115 @@ impl NativeListArena {
         Some((handle, staged))
     }
 
+    /// `stage_list_argument` for a list that fits a descriptor's own storage and has exactly its
+    /// items' room (as such a list made by machine code does): no buffer of its own, and the
+    /// descriptor comes from the ones earlier calls gave back. `None` leaves the general path to it.
+    fn stage_small_list(
+        &mut self,
+        list: &Value,
+        item: &Type,
+        kind: StagedKind,
+    ) -> Option<(i64, StagedList)> {
+        let address = match (item, list) {
+            (Type::Float64, Value::Float64List(items))
+                if items.len() <= NATIVE_INLINE_LIST_ITEMS
+                    && items.capacity() == items.len()
+                    && items.len() <= self.max_collection_items =>
+            {
+                self.float_lists.try_reserve(1).ok()?;
+                let mut descriptor = self.spare_float_lists.pop().unwrap_or_else(|| {
+                    Box::new(NativeFloatList {
+                        data: std::ptr::null_mut(),
+                        len: 0,
+                        storage_id: usize::MAX,
+                        owned: false,
+                        inline_storage: true,
+                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                    })
+                });
+                descriptor.len = items.len();
+                descriptor.storage_id = usize::MAX;
+                descriptor.owned = false;
+                descriptor.inline_storage = true;
+                for (slot, value) in descriptor.inline.iter_mut().zip(items.iter()) {
+                    *slot = value.get().to_bits();
+                }
+                descriptor.data = descriptor.inline.as_mut_ptr();
+                self.float_lists.push(descriptor);
+                let stored = self.float_lists.last_mut()?;
+                (&mut **stored as *mut NativeFloatList) as usize
+            }
+            (Type::Int | Type::Bool, Value::List(items))
+                if items.len() <= NATIVE_INLINE_LIST_ITEMS
+                    && items.capacity() == items.len()
+                    && items.len() <= self.max_collection_items =>
+            {
+                let mut words = [0_i64; NATIVE_INLINE_LIST_ITEMS];
+                for (slot, value) in words.iter_mut().zip(items.iter()) {
+                    *slot = match (value, item) {
+                        (Value::Int(value), Type::Int) => value.to_i64()?,
+                        (Value::Bool(flag), Type::Bool) => i64::from(*flag),
+                        _ => return None,
+                    };
+                }
+                self.int_lists.try_reserve(1).ok()?;
+                let mut descriptor = self.spare_int_lists.pop().unwrap_or_else(|| {
+                    Box::new(NativeIntList {
+                        data: std::ptr::null_mut(),
+                        len: 0,
+                        storage_id: usize::MAX,
+                        owned: false,
+                        inline_storage: true,
+                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                    })
+                });
+                descriptor.len = items.len();
+                descriptor.storage_id = usize::MAX;
+                descriptor.owned = false;
+                descriptor.inline_storage = true;
+                descriptor.inline = words;
+                descriptor.data = descriptor.inline.as_mut_ptr();
+                self.int_lists.push(descriptor);
+                let stored = self.int_lists.last_mut()?;
+                (&mut **stored as *mut NativeIntList) as usize
+            }
+            _ => return None,
+        };
+        let marks = StagedMarks::of(self);
+        Some((
+            i64::try_from(address).ok()?,
+            StagedList {
+                kind,
+                address,
+                before: marks,
+                after: marks,
+            },
+        ))
+    }
+
     /// Takes a list staged by `stage_list_argument` back out, so an arena that the call left
     /// alone is as it was. What a call added after the staged list stays for the arena's reset.
     pub(crate) fn unstage_list_argument(&mut self, staged: &StagedList) {
         match staged.kind {
             StagedKind::Floats => {
-                self.float_lists.remove_address(staged.address);
-                self.boxed_float_lists.remove(&staged.address);
+                if let Some(descriptor) = self.float_lists.remove_address(staged.address) {
+                    if self.spare_float_lists.len() < 4 {
+                        self.spare_float_lists.push(descriptor);
+                    }
+                }
+                if !self.boxed_float_lists.is_empty() {
+                    self.boxed_float_lists.remove(&staged.address);
+                }
                 if self.float_storage.len() == staged.after.float_storage {
                     self.float_storage.truncate(staged.before.float_storage);
                 }
             }
             StagedKind::Ints => {
-                self.int_lists.remove_address(staged.address);
+                if let Some(descriptor) = self.int_lists.remove_address(staged.address) {
+                    if self.spare_int_lists.len() < 4 {
+                        self.spare_int_lists.push(descriptor);
+                    }
+                }
                 if self.int_storage.len() == staged.after.int_storage {
                     self.int_storage.truncate(staged.before.int_storage);
                 }
