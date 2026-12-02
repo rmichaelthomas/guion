@@ -7672,26 +7672,50 @@ unsafe extern "C" fn native_make_list(
         if !arena.charge(bytes) {
             return std::ptr::null_mut();
         }
-        if count <= NATIVE_INLINE_LIST_ITEMS {
+        // The interpreter packs a literal's boxed items into floats in the buffer they were in,
+        // so the packed list has room for as many floats as that buffer had bytes for (three per
+        // item); an empty literal that is not typed stays a `List`.
+        let capacity = count.saturating_mul(size_of::<Value>() / size_of::<Float64>());
+        if count == 0 && typed_empty == 0 {
+            if arena.boxed_float_lists.try_reserve(1).is_err() {
+                return std::ptr::null_mut();
+            }
             let mut descriptor = Box::new(NativeFloatList {
                 data: std::ptr::null_mut(),
-                len: count,
+                len: 0,
                 storage_id: usize::MAX,
                 owned: true,
                 inline_storage: true,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
-            for (slot, value) in descriptor.inline.iter_mut().zip(encoded) {
-                *slot = *value as u64;
-            }
+            descriptor.data = descriptor.inline.as_mut_ptr();
+            let address = (&*descriptor as *const NativeFloatList) as usize;
+            arena.float_lists.push(descriptor);
+            arena.boxed_float_lists.insert(address);
+            return address as *mut std::ffi::c_void;
+        }
+        if count == 0 {
+            let mut descriptor = Box::new(NativeFloatList {
+                data: std::ptr::null_mut(),
+                len: 0,
+                storage_id: usize::MAX,
+                owned: true,
+                inline_storage: true,
+                inline: [0; NATIVE_INLINE_LIST_ITEMS],
+            });
             descriptor.data = descriptor.inline.as_mut_ptr();
             arena.float_lists.push(descriptor);
             return (&mut **arena.float_lists.last_mut().unwrap() as *mut NativeFloatList).cast();
         }
-        let decoded = encoded
-            .iter()
-            .map(|value| Float64::new(f64::from_bits(*value as u64)).unwrap())
-            .collect::<Vec<_>>();
+        let mut decoded = Vec::new();
+        if decoded.try_reserve_exact(capacity).is_err() {
+            return std::ptr::null_mut();
+        }
+        decoded.extend(
+            encoded
+                .iter()
+                .map(|value| Float64::new(f64::from_bits(*value as u64)).unwrap()),
+        );
         let storage_id = arena.float_storage.len();
         arena.float_storage.push(decoded);
         arena.float_lists.push(Box::new(NativeFloatList {
@@ -7820,9 +7844,19 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
             return list;
         }
         let list_len = descriptor.len;
-        let bytes =
-            size_of::<Vec<Float64>>().saturating_add(list_len.saturating_mul(size_of::<Float64>()));
+        // A copy of a list the interpreter holds as boxed values is one of boxed values.
+        let boxed = arena
+            .boxed_float_lists
+            .contains(&(descriptor as *const NativeFloatList as usize));
+        let bytes = if boxed {
+            size_of::<Vec<Value>>().saturating_add(list_len.saturating_mul(size_of::<Value>()))
+        } else {
+            size_of::<Vec<Float64>>().saturating_add(list_len.saturating_mul(size_of::<Float64>()))
+        };
         if !arena.charge(bytes) {
+            return std::ptr::null_mut();
+        }
+        if boxed && arena.boxed_float_lists.try_reserve(1).is_err() {
             return std::ptr::null_mut();
         }
         if list_len <= NATIVE_INLINE_LIST_ITEMS {
@@ -7840,7 +7874,11 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
             copied.data = copied.inline.as_mut_ptr();
             arena.record_list_set_copy(list_len, bytes);
             arena.float_lists.push(copied);
-            return (&mut **arena.float_lists.last_mut().unwrap() as *mut NativeFloatList).cast();
+            let address = &mut **arena.float_lists.last_mut().unwrap() as *mut NativeFloatList;
+            if boxed {
+                arena.boxed_float_lists.insert(address as usize);
+            }
+            return address.cast();
         }
         let Some(storage) = arena.float_storage.get(descriptor.storage_id) else {
             return std::ptr::null_mut();
@@ -7863,7 +7901,11 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
             inline_storage: false,
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         }));
-        (&mut **arena.float_lists.last_mut().unwrap() as *mut NativeFloatList).cast()
+        let address = &mut **arena.float_lists.last_mut().unwrap() as *mut NativeFloatList;
+        if boxed {
+            arena.boxed_float_lists.insert(address as usize);
+        }
+        address.cast()
     } else {
         let descriptor = unsafe { &mut *(list.cast::<NativeIntList>()) };
         if index >= descriptor.len {
@@ -8067,12 +8109,20 @@ unsafe extern "C" fn native_list_push(
                     _ => return 0,
                 }
             };
-            let bytes = growth(
-                len,
-                capacity,
-                size_of::<Vec<Float64>>(),
-                size_of::<Float64>(),
-            );
+            // A list the interpreter holds as boxed values is charged for boxed values.
+            let bytes = if arena
+                .boxed_float_lists
+                .contains(&(list as *const NativeFloatList as usize))
+            {
+                growth(len, capacity, size_of::<Vec<Value>>(), size_of::<Value>())
+            } else {
+                growth(
+                    len,
+                    capacity,
+                    size_of::<Vec<Float64>>(),
+                    size_of::<Float64>(),
+                )
+            };
             if bytes != 0 && !arena.charge(bytes) {
                 return 0;
             }
@@ -10492,10 +10542,10 @@ mod native_small_list_tests {
             )
         };
         assert!(!original.is_null());
-        assert!(
-            arena.float_storage.is_empty(),
-            "small list should use inline data"
-        );
+        // A float literal keeps the room the interpreter's packed list has (three slots per item),
+        // which inline storage cannot hold.
+        assert_eq!(arena.float_storage.len(), 1);
+        assert_eq!(arena.float_storage[0].capacity(), 6);
         let replacement = 9.5_f64.to_bits() as i64;
         let updated = unsafe {
             native_list_set(
@@ -10518,9 +10568,10 @@ mod native_small_list_tests {
             unsafe { slice::from_raw_parts(updated.data, updated.len) },
             &[values[0] as u64, replacement as u64]
         );
-        assert!(
-            arena.float_storage.is_empty(),
-            "small copies should stay inline"
+        assert_eq!(
+            arena.float_storage.len(),
+            1,
+            "the copy stays inline, so no second buffer"
         );
     }
 

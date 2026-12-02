@@ -101,6 +101,11 @@ pub(crate) struct NativeListArena {
     /// Arrays held by native code; an array's handle is the address of its descriptor.
     pub(crate) array_views: AddressedBoxes<NativeArrayView>,
     pub(crate) float_storage: Vec<Vec<Float64>>,
+    /// Descriptors (by address) of Float64 lists the interpreter holds as a `List` of boxed
+    /// values rather than as packed floats: what `map_list`, `filter_list` and a sort give for an
+    /// empty result, and what a push onto one keeps. A push onto such a list is charged for the
+    /// size of a `Value`, and it is handed back as a `List`.
+    pub(crate) boxed_float_lists: std::collections::HashSet<usize>,
     pub(crate) int_lists: AddressedBoxes<NativeIntList>,
     pub(crate) inline_int_lists: Vec<Vec<NativeIntList>>,
     pub(crate) int_storage: Vec<Vec<i64>>,
@@ -252,6 +257,7 @@ impl NativeListArena {
             float_lists: AddressedBoxes::new(),
             array_views: AddressedBoxes::new(),
             float_storage: Vec::new(),
+            boxed_float_lists: std::collections::HashSet::new(),
             int_lists: AddressedBoxes::new(),
             inline_int_lists: Vec::new(),
             int_storage: Vec::new(),
@@ -312,6 +318,7 @@ impl NativeListArena {
             float_lists,
             array_views,
             float_storage,
+            boxed_float_lists,
             int_lists,
             inline_int_lists,
             int_storage,
@@ -355,6 +362,7 @@ impl NativeListArena {
             entry_depth,
         } = self;
         float_lists.clear();
+        boxed_float_lists.clear();
         array_views.clear();
         float_storage.clear();
         int_lists.clear();
@@ -572,6 +580,7 @@ impl NativeListArena {
 
     pub(crate) fn discard_arena_handles(&mut self) {
         self.float_lists.clear();
+        self.boxed_float_lists.clear();
         self.array_views.clear();
         self.float_storage.clear();
         self.int_lists.clear();
@@ -651,7 +660,13 @@ impl NativeListArena {
                 }
             }
         }
+        let boxed: Vec<usize> = kept_floats
+            .iter()
+            .map(|(list, _)| &**list as *const NativeFloatList as usize)
+            .filter(|address| self.boxed_float_lists.contains(address))
+            .collect();
         self.discard_arena_handles();
+        self.boxed_float_lists.extend(boxed);
         self.restore_lists(kept_ints, kept_floats);
         for (root, value) in roots.iter_mut().zip(live) {
             let Some(value) = value else { continue };
@@ -1325,7 +1340,9 @@ impl NativeListArena {
     /// Stores a list of words as an Int list the arena owns. The caller has charged for it.
     pub(crate) fn store_owned_int_words(&mut self, words: Vec<i64>) -> Option<i64> {
         self.int_lists.try_reserve(1).ok()?;
-        if words.len() <= NATIVE_INLINE_LIST_ITEMS {
+        // A list with room to spare keeps its buffer, so the next push is charged as it is for
+        // the interpreter's list of that capacity; inline storage holds exactly its items.
+        if words.len() <= NATIVE_INLINE_LIST_ITEMS && words.capacity() == words.len() {
             let mut descriptor = Box::new(NativeIntList {
                 data: std::ptr::null_mut(),
                 len: words.len(),
@@ -1363,10 +1380,21 @@ impl NativeListArena {
         element: &Type,
     ) -> Result<i64, Vec<i64>> {
         if *element == Type::Float64 {
+            // The interpreter packs the list's boxed items into floats in the buffer they were in,
+            // so the packed list has as many slots as that buffer had bytes for; an empty one
+            // stays a `List`.
+            let capacity = if words.is_empty() {
+                0
+            } else {
+                words
+                    .capacity()
+                    .saturating_mul(size_of::<Value>() / size_of::<Float64>())
+            };
             let mut floats = Vec::new();
-            if floats.try_reserve_exact(words.len()).is_err()
+            if floats.try_reserve_exact(capacity).is_err()
                 || self.float_storage.try_reserve(1).is_err()
                 || self.float_lists.try_reserve(1).is_err()
+                || (words.is_empty() && self.boxed_float_lists.try_reserve(1).is_err())
             {
                 return Err(words);
             }
@@ -1391,6 +1419,9 @@ impl NativeListArena {
             });
             let address = (&*descriptor as *const NativeFloatList) as usize;
             self.float_lists.push(descriptor);
+            if words.is_empty() {
+                self.boxed_float_lists.insert(address);
+            }
             return Ok(address as i64);
         }
         if self.int_lists.try_reserve(1).is_err()
@@ -1427,15 +1458,26 @@ impl NativeListArena {
         }
         match item {
             Type::Float64 => {
-                let values = items
-                    .iter()
-                    .map(|value| match value {
-                        Value::Float64(value) => Some(*value),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
+                // The slots the interpreter's list has, and whether it holds boxed values: the
+                // next push is charged by both.
+                let (capacity, boxed) = match list {
+                    Value::List(items) => (items.capacity(), true),
+                    Value::Float64List(items) => (items.capacity(), false),
+                    _ => (items.len(), false),
+                };
+                let mut values = Vec::new();
+                values.try_reserve_exact(capacity.max(items.len())).ok()?;
+                for value in items.iter() {
+                    match value {
+                        Value::Float64(value) => values.push(*value),
+                        _ => return None,
+                    }
+                }
                 self.float_storage.try_reserve(1).ok()?;
                 self.float_lists.try_reserve(1).ok()?;
+                if boxed {
+                    self.boxed_float_lists.try_reserve(1).ok()?;
+                }
                 let storage_id = self.float_storage.len();
                 self.float_storage.push(values);
                 let storage = self.float_storage.last_mut()?;
@@ -1449,17 +1491,25 @@ impl NativeListArena {
                 });
                 let address = (&*descriptor as *const NativeFloatList) as usize;
                 self.float_lists.push(descriptor);
+                if boxed {
+                    self.boxed_float_lists.insert(address);
+                }
                 i64::try_from(address).ok()
             }
             Type::Int | Type::Bool => {
-                let values = items
-                    .iter()
-                    .map(|value| match (value, item) {
-                        (Value::Int(value), Type::Int) => value.to_i64(),
-                        (Value::Bool(value), Type::Bool) => Some(i64::from(*value)),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
+                let capacity = match list {
+                    Value::List(items) => items.capacity(),
+                    _ => items.len(),
+                };
+                let mut values = Vec::new();
+                values.try_reserve_exact(capacity.max(items.len())).ok()?;
+                for value in items.iter() {
+                    values.push(match (value, item) {
+                        (Value::Int(value), Type::Int) => value.to_i64()?,
+                        (Value::Bool(value), Type::Bool) => i64::from(*value),
+                        _ => return None,
+                    });
+                }
                 self.int_storage.try_reserve(1).ok()?;
                 self.int_lists.try_reserve(1).ok()?;
                 let storage_id = self.int_storage.len();
@@ -1649,6 +1699,13 @@ impl NativeListArena {
                 } else {
                     self.float_storage.get(list.storage_id)?.capacity()
                 };
+                if self.boxed_float_lists.contains(&(handle as usize)) {
+                    let mut values = Vec::with_capacity(capacity.max(words.len()));
+                    for bits in words {
+                        values.push(Value::Float64(Float64::new(f64::from_bits(*bits))?));
+                    }
+                    return Some(Value::List(Shared::new(values)));
+                }
                 let mut values = Vec::with_capacity(capacity.max(words.len()));
                 for bits in words {
                     values.push(Float64::new(f64::from_bits(*bits))?);
