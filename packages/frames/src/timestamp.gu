@@ -1,8 +1,9 @@
 # Timestamp columns: the parts of a date and time (UTC), and the earliest and latest value.
 #
-# std:time has no function that turns an Instant into its year, month and so on (only
-# `format_utc` text), so the parts are computed here on whole arrays from the days since
-# 1970-01-01 (the proleptic Gregorian calendar, as `format_utc`).
+# The parts are computed here on whole arrays from the days since 1970-01-01 (the proleptic
+# Gregorian calendar, as `format_utc`). std:time's `utc_datetime` and `utc_weekday` give the same
+# values for one `Instant`, and the tests compare the two on every row of a wide spread; the array
+# arithmetic stays because a call per element is far slower (about 37 times for a million rows).
 
 import "std:time"
 import "column.gu"

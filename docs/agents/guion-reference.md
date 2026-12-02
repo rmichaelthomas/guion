@@ -821,6 +821,8 @@ std:time — pub fn parse_date(value: Text) -> Result[Date, FileError]
 std:time — pub fn parse_timestamp(value: Text) -> Result[Instant, FileError]
 std:time — pub fn format_utc(value: Instant) -> Text
 std:time — pub fn format_utc_date(value: Instant) -> Text
+std:time — pub fn utc_datetime(value: Instant) -> LocalDateTime
+std:time — pub fn utc_weekday(value: Instant) -> Int
 std:time — pub fn resolve_local(local: LocalDateTime, timezone: Text) -> Result[TemporalResolution, TimeError]
 std:time — pub fn time_zone_data_version() -> Text
 std:time — pub fn parse_timestamp_with(value: Text, format: Text) -> Result[Instant, TimeError]
@@ -1698,4 +1700,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:73fa784d5dc5af5b5a0a32b6d918547c424b0ef80295ee86b1ce14c8571c686a. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:a22e346cebb0643cb4c8139982c14f596efccc66a4722b643a07cb03282a14d0. Validated by `cargo xtask agent-reference --check`. -->

@@ -47,6 +47,37 @@ pub fn format_utc(value: Instant) -> Text:
 pub fn format_utc_date(value: Instant) -> Text:
     return time_format_utc_date(value)
 
+# utc_datetime turns an Instant into its civil fields in UTC: year, month (1 to 12), day (1 to 31),
+# hour (0 to 23), minute, second (0 to 59) and microsecond (0 to 999999). The calendar is the
+# proleptic Gregorian one, as format_utc, so an instant before 1970 or before 1582 works the same;
+# the result is exact for every Instant (a year outside 1 to 9999 is returned as it falls).
+# utc_datetime and resolve_local are inverses for a zone with no offset.
+pub fn utc_datetime(value: Instant) -> LocalDateTime:
+    let micros_per_day = 86400000000
+    let days = value.unix_microseconds // micros_per_day
+    let into_day = value.unix_microseconds - days * micros_per_day
+    let z = days + 719468
+    let era = z // 146097
+    let day_of_era = z - era * 146097
+    let year_of_era = (day_of_era - day_of_era // 1460 + day_of_era // 36524 - day_of_era // 146096) // 365
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era // 4 - year_of_era // 100)
+    let shifted_month = (5 * day_of_year + 2) // 153
+    let day = day_of_year - (153 * shifted_month + 2) // 5 + 1
+    var month = shifted_month - 9
+    if shifted_month < 10:
+        set month = shifted_month + 3
+    var year = year_of_era + era * 400
+    if month <= 2:
+        set year = year + 1
+    let seconds = into_day // 1000000
+    return LocalDateTime(year, month, day, seconds // 3600, seconds % 3600 // 60, seconds % 60, into_day - seconds * 1000000)
+
+# utc_weekday gives the day of the week of an Instant's UTC calendar day by the ISO 8601
+# numbering: Monday is 1 and Sunday is 7 (1970-01-01 was a Thursday, 4).
+pub fn utc_weekday(value: Instant) -> Int:
+    let days = value.unix_microseconds // 86400000000
+    return (days + 3) % 7 + 1
+
 pub fn resolve_local(local: LocalDateTime, timezone: Text) -> Result[TemporalResolution, TimeError]:
     return time_resolve_local(local, timezone)
 

@@ -702,3 +702,34 @@ fn main() -> Int:
         &["1709288400000000,1709622480000000,1709281230500000,1709288430123456,1709251200000000,1735603200000000,1709251200000000,-25986601000000,1709271000000000,951782400000000,E_DATE,E_DATE,E_TIME,E_TIME_PARSE,E_TIME_PARSE,-62135596800000000,253402300799000000,E_DATE,E_TIME_FORMAT,E_TIME_FORMAT"],
     );
 }
+
+// `data/utc_parts.txt` is printed by evaluation/development/frames/expected_utc_parts.py from
+// Python's datetime: 342 instants (year 1 to 9999, before and after 1970, leap days, day and year
+// turns), then the expected `year-month-day hour:minute:second.microsecond isoweekday` of each.
+#[test]
+fn browser_utc_datetime_and_weekday_match_native_and_python() {
+    let data = include_str!("data/utc_parts.txt");
+    let mut lines = data.lines();
+    let instants = lines.next().unwrap();
+    let expected = lines.next().unwrap();
+    let source = format!(
+        r#"import "std:text"
+import "std:time"
+
+fn transcript() -> Text:
+    let instants: List[Int] = [{instants}]
+    var out: List[Text] = []
+    var i = 0
+    while i < len(instants):
+        let instant = Instant(instants[i])
+        let p = utc_datetime(instant)
+        set out = list_push(out, int_to_text(p.year) + "-" + int_to_text(p.month) + "-" + int_to_text(p.day) + " " + int_to_text(p.hour) + ":" + int_to_text(p.minute) + ":" + int_to_text(p.second) + "." + int_to_text(p.microsecond) + " " + int_to_text(utc_weekday(instant)))
+        set i = i + 1
+    return text_join(out, ",")
+
+fn main() -> Int:
+    return 0
+"#
+    );
+    agree("utc-datetime", &source, "transcript", &[expected]);
+}
