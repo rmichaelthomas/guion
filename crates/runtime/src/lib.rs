@@ -7684,8 +7684,38 @@ impl Instance {
         }
         self.artifact.share_across_threads();
         self.registers.share_across_threads();
+        let started_alloc = budget.allocation.remaining();
+        // Inside another parallel item (or a task) the call may use everything that is left; at
+        // the top it leaves a quarter for the caller to handle what comes back.
+        let nested = budget.local_cancellation.is_some();
+        let (floor, step_allowance) = if nested {
+            budget.allocation.note_nested();
+            (budget.allocation_floor, budget.reserve(u64::MAX))
+        } else {
+            (
+                budget.parallel_allocation_floor(),
+                budget.reserve_parallel(),
+            )
+        };
+        // One worker runs the items in order against exactly what is left, which is the
+        // sequential run itself. With more, each item runs against everything the call may use,
+        // and the parent commits them in index order afterwards (see `Admission`).
+        let exact = worker_count == 1 || self.tape.is_some();
+        let worker_count = if exact { 1 } else { worker_count };
         let next = Arc::new(AtomicUsize::new(worker_count));
-        let cancelled = Arc::new(AtomicBool::new(false));
+        // The lowest item index known to have failed. Items above it are discarded, so they
+        // stop; an item below it never does, whatever its siblings are doing.
+        let failed_at = Arc::new(AtomicUsize::new(usize::MAX));
+        let running: Arc<Vec<AtomicUsize>> = Arc::new(
+            (0..worker_count)
+                .map(|_| AtomicUsize::new(usize::MAX))
+                .collect(),
+        );
+        let flags: Arc<Vec<Arc<AtomicBool>>> = Arc::new(
+            (0..worker_count)
+                .map(|_| Arc::new(AtomicBool::new(false)))
+                .collect(),
+        );
         // Deadlines run on a monotonic clock the program cannot read, so they need no clock grant.
         let started_at = std::time::Instant::now();
         let each_limit = try_limits
@@ -7694,256 +7724,172 @@ impl Instance {
         let all_deadline = try_limits
             .filter(|limits| limits.all_ms > 0)
             .map(|limits| started_at + Duration::from_millis(limits.all_ms));
-        let artifact = Arc::clone(&self.artifact);
-        let registers = Arc::clone(&self.registers);
-        let native_constants = Arc::clone(&self.native_constants);
         // Workers keep their output for the parent to merge, in order.
         let mut policy = self.policy.clone();
         policy.streaming_output = false;
-        let native_enabled = self.native_enabled;
-        let native_code = self.native_code.clone();
-        let values = Arc::new(values);
-        let tape = self.tape.clone();
-        let channels = Arc::clone(&self.channels);
         let call_number = self.parallel_calls;
         self.parallel_calls += 1;
+        let tape = self.tape.clone();
         let parent_lane = self.tape_lane.clone();
-        let native_calls = self.native_calls.clone();
-        let native_deoptimizations = self.native_deoptimizations.clone();
-        let native_deoptimization_sites = self.native_deoptimization_sites.clone();
-        let native_compilations = self.native_compilations.clone();
-        // Reserve most of the remaining global instruction allowance for workers,
-        // while keeping enough for the caller to inspect and handle the Result.
-        // The workers share one bounded child budget, so the total remains bounded.
-        let worker_budget = Arc::new(Budget {
-            remaining: guion_vm_core::CachePadded::new(AtomicU64::new(budget.reserve_parallel())),
-            instruction_limit: budget.instruction_limit,
-            allocation: budget.allocation.clone(),
-            allocation_floor: budget.parallel_allocation_floor(),
+        let items = ParallelItems {
+            function,
+            depth,
+            span,
+            try_mode,
+            captured,
+            values: Arc::new(values),
+            artifact: Arc::clone(&self.artifact),
+            native_constants: Arc::clone(&self.native_constants),
+            registers: Arc::clone(&self.registers),
+            policy,
+            native_enabled: self.native_enabled,
+            native_code: self.native_code.clone(),
+            tape: tape.clone(),
+            parent_lane: parent_lane.clone(),
+            call_number,
+            native_calls: self.native_calls.clone(),
+            native_deoptimizations: self.native_deoptimizations.clone(),
+            native_deoptimization_sites: self.native_deoptimization_sites.clone(),
+            native_compilations: self.native_compilations.clone(),
+            http: self.http.clone(),
+            channels: Arc::clone(&self.channels),
+            sockets: self.sockets.share(),
+            each_limit,
+            all_deadline,
             cancellation: budget.cancellation.clone(),
-            local_cancellation: Some(cancelled.clone()),
             runtime_profile: budget.runtime_profile.clone(),
-        });
-        // Workers draw from the same allocation pool, so it is updated atomically until
-        // every worker has been joined.
-        budget.allocation.begin_sharing();
+            instruction_limit: budget.instruction_limit,
+            allocation_limit: budget.allocation.limit(),
+            floor,
+        };
+        let len = items.values.len();
         let (sender, receiver) = mpsc::channel();
         let mut handles = Vec::new();
-        for initial_index in 0..worker_count {
+        for worker_id in 0..worker_count {
+            let items = items.duplicate();
             let next = next.clone();
-            let cancelled = cancelled.clone();
-            let artifact = artifact.clone();
-            let registers = registers.clone();
-            let native_constants = native_constants.clone();
-            let policy = policy.clone();
-            let values = values.clone();
-            let captured = captured.clone();
-            let budget = worker_budget.clone();
-            let tape = tape.clone();
-            let parent_lane = parent_lane.clone();
-            let native_calls = native_calls.clone();
-            let native_deoptimizations = native_deoptimizations.clone();
-            let native_deoptimization_sites = native_deoptimization_sites.clone();
-            let native_compilations = native_compilations.clone();
-            let native_code = native_code.clone();
-            let http = self.http.clone();
-            let channels = Arc::clone(&channels);
-            let sockets = self.sockets.share();
+            let failed_at = failed_at.clone();
+            let running = running.clone();
+            let flags = flags.clone();
             let sender = sender.clone();
             handles.push(thread::spawn(move || {
-                let mut assigned_index = Some(initial_index);
+                let flag = flags[worker_id].clone();
+                let mut assigned_index = Some(worker_id);
+                // What the lower items of this worker's run have left charged; only the one
+                // worker of an exact run keeps it.
+                let mut used_alloc = 0usize;
+                let mut used_steps = 0u64;
                 loop {
-                    if cancelled.load(Ordering::Relaxed) {
-                        break;
-                    }
                     let index = assigned_index
                         .take()
                         .unwrap_or_else(|| next.fetch_add(1, Ordering::Relaxed));
-                    if index >= values.len() {
+                    if index >= len || index > failed_at.load(Ordering::SeqCst) {
                         break;
                     }
-                    let thread_id = format!("{:?}", thread::current().id());
-                    if all_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-                        // Out of time before this item could start: it never runs.
-                        let _ = sender.send((
-                            index,
-                            Err(RuntimeError::new(
-                                "R_DEADLINE",
-                                "the item did not start before all_ms passed",
-                                span,
-                            )),
-                            String::new(),
-                            String::new(),
-                            thread_id,
-                        ));
-                        continue;
+                    running[worker_id].store(index, Ordering::SeqCst);
+                    flag.store(false, Ordering::SeqCst);
+                    if failed_at.load(Ordering::SeqCst) < index {
+                        running[worker_id].store(usize::MAX, Ordering::SeqCst);
+                        break;
                     }
-                    let each_deadline = each_limit.map(|each| std::time::Instant::now() + each);
-                    let mut item_policy = policy.clone();
-                    item_policy.deadline = [item_policy.deadline, each_deadline, all_deadline]
-                        .into_iter()
-                        .flatten()
-                        .min();
-                    let item_deadline = item_policy.deadline;
-                    let mut database_roots = Vec::with_capacity(
-                        1 + policy.additional_file_roots.len() + policy.file_root_aliases.len(),
-                    );
-                    if let Some(root) = &policy.file_root {
-                        database_roots.push(root.clone());
-                    }
-                    database_roots.extend(policy.additional_file_roots.iter().cloned());
-                    database_roots.extend(policy.file_root_aliases.values().cloned());
-                    let lane = if parent_lane.is_empty() {
-                        format!("{call_number}.{index}")
+                    let (alloc, steps) = if exact {
+                        (
+                            started_alloc.saturating_sub(used_alloc),
+                            step_allowance.saturating_sub(used_steps),
+                        )
                     } else {
-                        format!("{parent_lane}/{call_number}.{index}")
+                        (started_alloc, step_allowance)
                     };
-                    let lane_name = lane.clone();
-                    let mut worker = Instance {
-                        tape: tape.clone(),
-                        tape_lane: lane,
-                        parallel_calls: 0,
-                        artifact: Arc::clone(&artifact),
-                        native_constants: Arc::clone(&native_constants),
-                        registers: Arc::clone(&registers),
-                        native: None,
-                        native_code: if item_deadline.is_none() {
-                            native_code.clone()
-                        } else {
-                            None
-                        },
-                        // Native code does not look at a deadline, so a timed item runs on the VM.
-                        native_enabled: native_enabled && item_deadline.is_none(),
-                        native_whole_program_entry: false,
-                        native_compile_attempted: false,
-                        runtime_profile_enabled: false,
-                        runtime_profile_sampled: false,
-                        runtime_profile_metrics: None,
-                        native_calls: native_calls.clone(),
-                        native_deoptimizations: native_deoptimizations.clone(),
-                        native_deoptimization_sites: native_deoptimization_sites.clone(),
-                        native_entry_copy_dominated: Vec::new(),
-                        entry_plans: Vec::new(),
-                        native_declined: Vec::new(),
-                        native_compilations: native_compilations.clone(),
-                        policy: item_policy,
-                        http: http.clone(),
-                        readers: stdlib_data::FileReaderRegistry::new(
-                            usize::MAX,
-                            policy.max_file_bytes,
-                        ),
-                        sockets: sockets.share(),
-                        databases: stdlib_services::DatabaseRegistry::with_roots(
-                            database_roots,
-                            policy.max_file_bytes,
-                            policy.max_collection_items,
-                            stdlib_services::SQLITE_BUSY_DEADLINE_MS,
-                        ),
-                        toml_documents: stdlib_services::TomlRegistry::new(policy.max_text_bytes),
-                        output: String::new(),
-                        program_stderr: String::new(),
-                        streamed_bytes: 0,
-                        replay_skip_stdout: replay_skip::ReplaySkip::default(),
-                        replay_skip_stderr: replay_skip::ReplaySkip::default(),
-                        closed: false,
-                        worker_threads: HashSet::new(),
-                        cancelled: Some(cancelled.clone()),
-                        #[cfg(feature = "python-interop")]
-                        python_bridge: None,
-                        host_stderr: String::new(),
-                        effect_report: Vec::new(),
-                        omitted_effects: 0,
-                        python_native_image_observation: "not_used".into(),
-                        python_native_images: Vec::new(),
-                        together: tasks::Together::default(),
-                        channels: Arc::clone(&channels),
-                        processes: background::ProcessTable::default(),
-                    };
-                    // Through machine code with raw words when the worker qualifies. The call adds
-                    // the operation's span to a fault; the caller adds it once, so it comes off.
-                    let mut caller = TargetCaller::open(
-                        &mut worker,
-                        function,
-                        captured.clone(),
-                        1,
-                        depth,
-                        &budget,
-                        &|result, _| is_scalar_type(result),
-                    );
-                    let result = caller
-                        .call(&mut worker, &budget, span, None, &values[index])
-                        .map_err(|mut error| {
-                            error.trace.pop();
-                            error
-                        });
-                    drop(caller);
-                    let mut output = worker.output;
-                    let mut errors = worker.program_stderr;
-                    let mut result = result;
-                    if try_mode {
-                        // A deadline stops the item through the same cancellation check a failing
-                        // sibling does, so the code says why: time ran out, or the recording
-                        // being replayed had stopped this item.
-                        let replay_cut = tape
-                            .as_ref()
-                            .is_some_and(|tape| tape.lane_cut_short(&lane_name));
-                        let timed_out = match &result {
-                            Err(error) if error.code == "R_CANCELLED" => {
-                                replay_cut
-                                    || item_deadline.is_some_and(|d| std::time::Instant::now() >= d)
+                    let run = items.run(index, alloc, steps, &flag);
+                    running[worker_id].store(usize::MAX, Ordering::SeqCst);
+                    if exact {
+                        used_alloc = used_alloc.saturating_add(run.net());
+                        used_steps = used_steps.saturating_add(run.steps_used);
+                    }
+                    // A fault stops the items above it; with per-item results nothing does.
+                    let fails = !try_mode
+                        && matches!(&run.result, Err(error) if error.code != "R_CANCELLED");
+                    if fails {
+                        failed_at.fetch_min(index, Ordering::SeqCst);
+                        for (other, current) in running.iter().enumerate() {
+                            // A worker between items holds `usize::MAX`: nothing to stop.
+                            let running_now = current.load(Ordering::SeqCst);
+                            if running_now != usize::MAX && running_now > index {
+                                flags[other].store(true, Ordering::SeqCst);
                             }
-                            Ok(_) => replay_cut,
-                            _ => false,
-                        };
-                        if timed_out && !budget.cancellation.is_cancelled() {
-                            output.clear();
-                            errors.clear();
-                            let limit_name = match (each_deadline, all_deadline) {
-                                (Some(each), Some(all)) if each < all => "each_ms",
-                                (Some(_), None) => "each_ms",
-                                _ => "all_ms",
-                            };
-                            result = Err(RuntimeError::new(
-                                "R_DEADLINE",
-                                format!("the item ran out of time ({limit_name})"),
-                                span,
-                            ));
                         }
                     }
-                    match &result {
-                        // The result may share parts with values this worker still holds.
-                        Ok(value) => value.share_across_threads(),
-                        // A cancellation is the effect of a failure, not a new one.
-                        Err(error) if error.code == "R_CANCELLED" => {}
-                        // With per-item results a fault belongs to its item; siblings carry on.
-                        Err(_) if try_mode => {}
-                        Err(_) => cancelled.store(true, Ordering::Relaxed),
-                    }
-                    let _ = sender.send((index, result, output, errors, thread_id));
+                    let _ = sender.send((index, run));
                 }
             }));
         }
         drop(sender);
-        // Per item: its result, then what it wrote to standard output and to standard error.
-        type Finished = (Result<Value, RuntimeError>, String, String);
-        let mut completed: Vec<Option<Finished>> = (0..values.len()).map(|_| None).collect();
-        for (index, result, output, errors, thread_id) in receiver {
-            self.worker_threads.insert(thread_id);
-            completed[index] = Some((result, output, errors));
+        let mut completed: Vec<Option<ItemRun>> = (0..len).map(|_| None).collect();
+        for (index, run) in receiver {
+            self.worker_threads.insert(run.thread_id.clone());
+            completed[index] = Some(run);
         }
         let mut worker_panicked = false;
         for handle in handles {
             worker_panicked |= handle.join().is_err();
         }
+        if budget.cancellation.is_cancelled() {
+            budget.refund(step_allowance);
+            return Err(RuntimeError::new(
+                "R_CANCELLED",
+                "invocation was cancelled while parallel workers were running",
+                span,
+            ));
+        }
+        // The items count against the budget in index order, as if they had run one after the
+        // other: each against what the lower ones left. An item that ran against more than that
+        // counts as it ran when it did not need the difference; otherwise it runs again against
+        // exactly what is left, which is what a sequential run would have given it.
+        let mut committed = Committed::default();
+        let mut ordered: Vec<ItemRun> = Vec::with_capacity(len);
+        for (index, item) in completed.iter_mut().enumerate() {
+            let Some(mut run) = item.take() else {
+                break;
+            };
+            let alloc = started_alloc.saturating_sub(committed.alloc);
+            let steps = step_allowance.saturating_sub(committed.steps);
+            // An item stopped by a sibling is one above a failure, which ends the walk before it;
+            // one that is not is run again rather than trusted.
+            let stopped =
+                !try_mode && matches!(&run.result, Err(error) if error.code == "R_CANCELLED");
+            if stopped || !run.admitted(alloc, steps, floor) {
+                let again = items.duplicate();
+                let flag = Arc::new(AtomicBool::new(false));
+                run = thread::spawn(move || again.run(index, alloc, steps, &flag))
+                    .join()
+                    .unwrap_or_else(|_| ItemRun::lost(span, alloc, steps));
+                self.worker_threads.insert(run.thread_id.clone());
+            }
+            committed.add(&run);
+            let stops =
+                !try_mode && matches!(&run.result, Err(error) if error.code != "R_CANCELLED");
+            ordered.push(run);
+            if stops {
+                break;
+            }
+        }
+        // What the call used goes to the budget it ran under, all at once.
+        budget.allocation.commit_parallel(
+            started_alloc,
+            committed.alloc,
+            committed.peak,
+            committed.refused,
+        );
+        budget.refund(step_allowance.saturating_sub(committed.steps));
         if let Some(tape) = &tape {
             // An item that never started, or that a failing sibling stopped, has a shorter
             // lane than a full run; a replay of it stops at the same place.
-            for (index, item) in completed.iter().enumerate() {
-                let cut_short = match item {
+            for index in 0..len {
+                let cut_short = match ordered.get(index) {
                     None => true,
-                    Some((Err(error), _, _)) => {
-                        error.code == "R_CANCELLED" || error.code == "R_DEADLINE"
-                    }
+                    Some(ItemRun {
+                        result: Err(error), ..
+                    }) => error.code == "R_CANCELLED" || error.code == "R_DEADLINE",
                     Some(_) => false,
                 };
                 if cut_short {
@@ -7956,19 +7902,13 @@ impl Instance {
                 }
             }
         }
-        budget.allocation.end_sharing();
-        if budget.cancellation.is_cancelled() {
-            return Err(RuntimeError::new(
-                "R_CANCELLED",
-                "invocation was cancelled while parallel workers were running",
-                span,
-            ));
-        }
         if try_mode {
-            let mut items = Vec::with_capacity(values.len());
-            for (index, item) in completed.into_iter().enumerate() {
-                let (result, output, errors) = item.unwrap_or_else(|| {
-                    (
+            let mut outcomes = Vec::with_capacity(len);
+            let mut ordered = ordered.into_iter();
+            for index in 0..len {
+                let (result, output, errors) = match ordered.next() {
+                    Some(run) => (run.result, run.output, run.errors),
+                    None => (
                         Err(RuntimeError::new(
                             "R_CANCELLED",
                             "the item did not run because a sibling used up the instruction budget",
@@ -7976,8 +7916,8 @@ impl Instance {
                         )),
                         String::new(),
                         String::new(),
-                    )
-                });
+                    ),
+                };
                 if self.stdout_bytes().saturating_add(output.len()) > self.policy.output_limit_bytes
                 {
                     return Err(RuntimeError::new(
@@ -7988,7 +7928,7 @@ impl Instance {
                 }
                 self.append_stdout(&output)?;
                 self.append_stderr(&errors, span)?;
-                items.push(result.map_err(|error| {
+                outcomes.push(result.map_err(|error| {
                     let mut trace = error.trace;
                     trace.push(span);
                     TaskErrorValue {
@@ -8006,24 +7946,22 @@ impl Instance {
                     span,
                 ));
             }
-            return Ok(ParallelOutcome::Items(items));
+            return Ok(ParallelOutcome::Items(outcomes));
         }
-        let mut results = Vec::with_capacity(values.len());
+        let mut results = Vec::with_capacity(len);
         let mut first_error = None;
-        for (index, item) in completed.into_iter().enumerate() {
-            let Some((result, output, errors)) = item else {
-                continue;
-            };
-            if self.stdout_bytes().saturating_add(output.len()) > self.policy.output_limit_bytes {
+        for (index, run) in ordered.into_iter().enumerate() {
+            if self.stdout_bytes().saturating_add(run.output.len()) > self.policy.output_limit_bytes
+            {
                 return Err(RuntimeError::new(
                     "R_OUTPUT_LIMIT",
                     "parallel worker output exceeds the configured limit",
                     span,
                 ));
             }
-            self.append_stdout(&output)?;
-            self.append_stderr(&errors, span)?;
-            match result {
+            self.append_stdout(&run.output)?;
+            self.append_stderr(&run.errors, span)?;
+            match run.result {
                 Ok(value) => results.push(value),
                 Err(error) => {
                     if error.code != "R_CANCELLED" && first_error.is_none() {
@@ -8049,7 +7987,7 @@ impl Instance {
                 span,
             ));
         }
-        if results.len() != values.len() {
+        if results.len() != len {
             return Err(RuntimeError::new(
                 "R_WORKER_CANCELLED",
                 "parallel work ended before every input completed",
@@ -8057,6 +7995,373 @@ impl Instance {
             ));
         }
         Ok(ParallelOutcome::Whole(Ok(results)))
+    }
+}
+
+/// What one item of a parallel call did, against the allowance it was given.
+struct ItemRun {
+    result: Result<Value, RuntimeError>,
+    output: String,
+    errors: String,
+    thread_id: String,
+    /// The allowance it started with, in allocation bytes and instructions.
+    start_alloc: usize,
+    start_steps: u64,
+    /// The least its allocation allowance was, counting what a parallel call inside it needed.
+    low: usize,
+    /// What its allocation allowance was when it finished.
+    end_alloc: usize,
+    steps_used: u64,
+    /// Whether a limit refused something while it ran (so its outcome depends on the allowance).
+    refused: bool,
+    /// Whether it made a parallel call itself.
+    nested: bool,
+}
+
+impl ItemRun {
+    /// An item that was lost with its thread.
+    fn lost(span: Span, alloc: usize, steps: u64) -> Self {
+        Self {
+            result: Err(RuntimeError::new(
+                "R_WORKER_PANIC",
+                "a parallel worker terminated unexpectedly",
+                span,
+            )),
+            output: String::new(),
+            errors: String::new(),
+            thread_id: String::new(),
+            start_alloc: alloc,
+            start_steps: steps,
+            low: alloc,
+            end_alloc: alloc,
+            steps_used: 0,
+            refused: false,
+            nested: false,
+        }
+    }
+
+    /// What it left charged to the allowance it was given.
+    fn net(&self) -> usize {
+        self.start_alloc.saturating_sub(self.end_alloc)
+    }
+
+    /// Whether this run is what a run against `alloc` bytes and `steps` instructions (with the
+    /// call's `floor` kept back) would have been. It is when it ran against exactly those; when it
+    /// ran against more, it is when nothing it did depended on the difference: no limit refused
+    /// it, it never went below the floor by more than the difference, and it used no more than
+    /// `steps`. An item that made a parallel call of its own needs a block of instructions to
+    /// spare as well, as the fuel its inner call sees is held in blocks.
+    fn admitted(&self, alloc: usize, steps: u64, floor: usize) -> bool {
+        if self.start_alloc == alloc && self.start_steps == steps {
+            return true;
+        }
+        if self.refused {
+            return false;
+        }
+        let allocation_fits = self.low >= self.start_alloc
+            || self
+                .low
+                .checked_sub(self.start_alloc - alloc)
+                .is_some_and(|low| low >= floor);
+        let spare = if self.nested {
+            INSTRUCTION_FUEL_BLOCK
+        } else {
+            0
+        };
+        allocation_fits && self.steps_used.saturating_add(spare) <= steps
+    }
+}
+
+/// What the items committed so far hold of the call's allowance.
+#[derive(Default)]
+struct Committed {
+    alloc: usize,
+    steps: u64,
+    /// The most the committed items needed at once beyond what the call began with.
+    peak: usize,
+    refused: bool,
+}
+
+impl Committed {
+    fn add(&mut self, run: &ItemRun) {
+        let need = run.start_alloc.saturating_sub(run.low);
+        self.peak = self.peak.max(self.alloc.saturating_add(need));
+        self.alloc = self.alloc.saturating_add(run.net());
+        self.steps = self.steps.saturating_add(run.steps_used);
+        self.refused |= run.refused;
+    }
+}
+
+/// How many instructions a worker takes from the budget at a time.
+const INSTRUCTION_FUEL_BLOCK: u64 = 4096;
+
+/// Everything one worker needs to run the items of a parallel call.
+struct ParallelItems {
+    function: usize,
+    depth: usize,
+    span: Span,
+    try_mode: bool,
+    captured: Option<Shared<Vec<Value>>>,
+    values: Arc<Vec<Value>>,
+    artifact: Arc<Artifact>,
+    native_constants: Arc<Vec<Value>>,
+    registers: Arc<RegisterPrograms>,
+    policy: HostPolicy,
+    native_enabled: bool,
+    native_code: Option<Arc<NativeCode>>,
+    tape: Option<Arc<tape::Tape>>,
+    parent_lane: String,
+    call_number: u32,
+    native_calls: Arc<AtomicUsize>,
+    native_deoptimizations: Arc<AtomicUsize>,
+    native_deoptimization_sites: Arc<std::sync::Mutex<BTreeMap<(usize, usize), usize>>>,
+    native_compilations: Arc<AtomicUsize>,
+    http: Option<Arc<HostHttpClient>>,
+    channels: Arc<tasks::ChannelTable>,
+    sockets: net_ops::SocketTable,
+    each_limit: Option<Duration>,
+    all_deadline: Option<std::time::Instant>,
+    cancellation: CancellationToken,
+    runtime_profile: Option<Arc<RuntimeProfileCounters>>,
+    instruction_limit: u64,
+    allocation_limit: usize,
+    /// What the items leave of the allocation allowance to the caller.
+    floor: usize,
+}
+
+impl ParallelItems {
+    fn duplicate(&self) -> Self {
+        Self {
+            function: self.function,
+            depth: self.depth,
+            span: self.span,
+            try_mode: self.try_mode,
+            captured: self.captured.clone(),
+            values: self.values.clone(),
+            artifact: self.artifact.clone(),
+            native_constants: self.native_constants.clone(),
+            registers: self.registers.clone(),
+            policy: self.policy.clone(),
+            native_enabled: self.native_enabled,
+            native_code: self.native_code.clone(),
+            tape: self.tape.clone(),
+            parent_lane: self.parent_lane.clone(),
+            call_number: self.call_number,
+            native_calls: self.native_calls.clone(),
+            native_deoptimizations: self.native_deoptimizations.clone(),
+            native_deoptimization_sites: self.native_deoptimization_sites.clone(),
+            native_compilations: self.native_compilations.clone(),
+            http: self.http.clone(),
+            channels: self.channels.clone(),
+            sockets: self.sockets.share(),
+            each_limit: self.each_limit,
+            all_deadline: self.all_deadline,
+            cancellation: self.cancellation.clone(),
+            runtime_profile: self.runtime_profile.clone(),
+            instruction_limit: self.instruction_limit,
+            allocation_limit: self.allocation_limit,
+            floor: self.floor,
+        }
+    }
+
+    /// Runs item `index` against its own allowance of `alloc` bytes and `steps` instructions.
+    /// What the item does depends only on its own work and on that allowance; `cancel` is the
+    /// flag that stops it early.
+    fn run(&self, index: usize, alloc: usize, steps: u64, cancel: &Arc<AtomicBool>) -> ItemRun {
+        let span = self.span;
+        let thread_id = format!("{:?}", thread::current().id());
+        let finish =
+            |result: Result<Value, RuntimeError>, output: String, errors: String| ItemRun {
+                result,
+                output,
+                errors,
+                thread_id: thread_id.clone(),
+                start_alloc: alloc,
+                start_steps: steps,
+                low: alloc,
+                end_alloc: alloc,
+                steps_used: 0,
+                refused: false,
+                nested: false,
+            };
+        if self
+            .all_deadline
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        {
+            // Out of time before this item could start: it never runs.
+            return finish(
+                Err(RuntimeError::new(
+                    "R_DEADLINE",
+                    "the item did not start before all_ms passed",
+                    span,
+                )),
+                String::new(),
+                String::new(),
+            );
+        }
+        let budget = Arc::new(Budget {
+            remaining: guion_vm_core::CachePadded::new(AtomicU64::new(steps)),
+            instruction_limit: self.instruction_limit,
+            allocation: Arc::new(guion_vm_core::AllocationPool::with_remaining(
+                self.allocation_limit,
+                alloc,
+            )),
+            allocation_floor: self.floor,
+            cancellation: self.cancellation.clone(),
+            local_cancellation: Some(cancel.clone()),
+            runtime_profile: self.runtime_profile.clone(),
+        });
+        let each_deadline = self.each_limit.map(|each| std::time::Instant::now() + each);
+        let mut item_policy = self.policy.clone();
+        item_policy.deadline = [item_policy.deadline, each_deadline, self.all_deadline]
+            .into_iter()
+            .flatten()
+            .min();
+        let item_deadline = item_policy.deadline;
+        let mut database_roots = Vec::with_capacity(
+            1 + self.policy.additional_file_roots.len() + self.policy.file_root_aliases.len(),
+        );
+        if let Some(root) = &self.policy.file_root {
+            database_roots.push(root.clone());
+        }
+        database_roots.extend(self.policy.additional_file_roots.iter().cloned());
+        database_roots.extend(self.policy.file_root_aliases.values().cloned());
+        let lane = if self.parent_lane.is_empty() {
+            format!("{}.{index}", self.call_number)
+        } else {
+            format!("{}/{}.{index}", self.parent_lane, self.call_number)
+        };
+        let lane_name = lane.clone();
+        let mut worker = Instance {
+            tape: self.tape.clone(),
+            tape_lane: lane,
+            parallel_calls: 0,
+            artifact: Arc::clone(&self.artifact),
+            native_constants: Arc::clone(&self.native_constants),
+            registers: Arc::clone(&self.registers),
+            native: None,
+            native_code: if item_deadline.is_none() {
+                self.native_code.clone()
+            } else {
+                None
+            },
+            // Native code does not look at a deadline, so a timed item runs on the VM.
+            native_enabled: self.native_enabled && item_deadline.is_none(),
+            native_whole_program_entry: false,
+            native_compile_attempted: false,
+            runtime_profile_enabled: false,
+            runtime_profile_sampled: false,
+            runtime_profile_metrics: None,
+            native_calls: self.native_calls.clone(),
+            native_deoptimizations: self.native_deoptimizations.clone(),
+            native_deoptimization_sites: self.native_deoptimization_sites.clone(),
+            native_entry_copy_dominated: Vec::new(),
+            entry_plans: Vec::new(),
+            native_declined: Vec::new(),
+            native_compilations: self.native_compilations.clone(),
+            policy: item_policy,
+            http: self.http.clone(),
+            readers: stdlib_data::FileReaderRegistry::new(usize::MAX, self.policy.max_file_bytes),
+            sockets: self.sockets.share(),
+            databases: stdlib_services::DatabaseRegistry::with_roots(
+                database_roots,
+                self.policy.max_file_bytes,
+                self.policy.max_collection_items,
+                stdlib_services::SQLITE_BUSY_DEADLINE_MS,
+            ),
+            toml_documents: stdlib_services::TomlRegistry::new(self.policy.max_text_bytes),
+            output: String::new(),
+            program_stderr: String::new(),
+            streamed_bytes: 0,
+            replay_skip_stdout: replay_skip::ReplaySkip::default(),
+            replay_skip_stderr: replay_skip::ReplaySkip::default(),
+            closed: false,
+            worker_threads: HashSet::new(),
+            cancelled: Some(cancel.clone()),
+            #[cfg(feature = "python-interop")]
+            python_bridge: None,
+            host_stderr: String::new(),
+            effect_report: Vec::new(),
+            omitted_effects: 0,
+            python_native_image_observation: "not_used".into(),
+            python_native_images: Vec::new(),
+            together: tasks::Together::default(),
+            channels: Arc::clone(&self.channels),
+            processes: background::ProcessTable::default(),
+        };
+        // Through machine code with raw words when the worker qualifies. The call adds
+        // the operation's span to a fault; the caller adds it once, so it comes off.
+        let mut caller = TargetCaller::open(
+            &mut worker,
+            self.function,
+            self.captured.clone(),
+            1,
+            self.depth,
+            &budget,
+            &|result, _| is_scalar_type(result),
+        );
+        let result = caller
+            .call(&mut worker, &budget, span, None, &self.values[index])
+            .map_err(|mut error| {
+                error.trace.pop();
+                error
+            });
+        drop(caller);
+        let mut output = worker.output;
+        let mut errors = worker.program_stderr;
+        let mut result = result;
+        if self.try_mode {
+            // A deadline stops the item through the same cancellation check a failing
+            // sibling does, so the code says why: time ran out, or the recording
+            // being replayed had stopped this item.
+            let replay_cut = self
+                .tape
+                .as_ref()
+                .is_some_and(|tape| tape.lane_cut_short(&lane_name));
+            let timed_out = match &result {
+                Err(error) if error.code == "R_CANCELLED" => {
+                    replay_cut || item_deadline.is_some_and(|d| std::time::Instant::now() >= d)
+                }
+                Ok(_) => replay_cut,
+                _ => false,
+            };
+            if timed_out && !budget.cancellation.is_cancelled() {
+                output.clear();
+                errors.clear();
+                let limit_name = match (each_deadline, self.all_deadline) {
+                    (Some(each), Some(all)) if each < all => "each_ms",
+                    (Some(_), None) => "each_ms",
+                    _ => "all_ms",
+                };
+                result = Err(RuntimeError::new(
+                    "R_DEADLINE",
+                    format!("the item ran out of time ({limit_name})"),
+                    span,
+                ));
+            }
+        }
+        if let Ok(value) = &result {
+            // The result may share parts with values this worker still holds.
+            value.share_across_threads();
+        }
+        let pool = &budget.allocation;
+        let limit_fault = matches!(
+            &result,
+            Err(error) if error.code == "R_STEP_LIMIT" || error.code == "R_ALLOCATION_LIMIT"
+        );
+        ItemRun {
+            result,
+            output,
+            errors,
+            thread_id: thread_id.clone(),
+            start_alloc: alloc,
+            start_steps: steps,
+            low: pool.low_water(),
+            end_alloc: pool.remaining(),
+            steps_used: steps.saturating_sub(budget.remaining.load(Ordering::Relaxed)),
+            refused: pool.was_refused() || limit_fault,
+            nested: pool.had_nested(),
+        }
     }
 }
 

@@ -5361,6 +5361,14 @@ pub struct AllocationPool {
     sharers: AtomicUsize,
     /// Charge tallies in progress (see `Budget::begin_tally`).
     tallies: AtomicUsize,
+    /// The least the allowance has been, as read just before a refund; `low_water` combines it
+    /// with the current allowance. A parallel item's peak charge is read from it.
+    low: AtomicUsize,
+    /// Whether a charge or an instruction was ever refused under this allowance, or under the
+    /// allowance of a parallel call made while it was in force.
+    refused: AtomicBool,
+    /// Whether a parallel call was made while this allowance was in force.
+    nested: AtomicBool,
 }
 
 thread_local! {
@@ -5413,11 +5421,63 @@ pub fn live_memory() -> Option<usize> {
 
 impl AllocationPool {
     pub fn new(limit: usize) -> Self {
+        Self::with_remaining(limit, limit)
+    }
+
+    /// An allowance of `remaining` bytes under a configured `limit`: the allowance one item of
+    /// a parallel call draws from.
+    pub fn with_remaining(limit: usize, remaining: usize) -> Self {
         Self {
-            remaining: AtomicUsize::new(limit),
+            remaining: AtomicUsize::new(remaining),
             limit,
             sharers: AtomicUsize::new(0),
             tallies: AtomicUsize::new(0),
+            low: AtomicUsize::new(remaining),
+            refused: AtomicBool::new(false),
+            nested: AtomicBool::new(false),
+        }
+    }
+
+    /// Notes that a parallel call was made under this allowance.
+    pub fn note_nested(&self) {
+        self.nested.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a parallel call was made under this allowance.
+    pub fn had_nested(&self) -> bool {
+        self.nested.load(Ordering::Relaxed)
+    }
+
+    /// The least the allowance has been since this pool was made.
+    pub fn low_water(&self) -> usize {
+        self.low
+            .load(Ordering::Relaxed)
+            .min(self.remaining.load(Ordering::Relaxed))
+    }
+
+    /// Notes that a limit refused something under this allowance.
+    #[cold]
+    pub fn note_refusal(&self) {
+        self.refused.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a limit ever refused something under this allowance.
+    pub fn was_refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
+
+    /// Takes the net charge of the items of a parallel call that were committed in index order.
+    /// `peak` is the most those items held at once beyond what the pool held when the call began
+    /// (the lower items' net charges and then the item's own peak), so the pool's low-water
+    /// mark shows it. The committed charges fit by construction.
+    pub fn commit_parallel(&self, started_at: usize, net: usize, peak: usize, refused: bool) {
+        let left = self.remaining.load(Ordering::Relaxed);
+        self.remaining
+            .store(left.saturating_sub(net), Ordering::Relaxed);
+        self.low
+            .fetch_min(started_at.saturating_sub(peak), Ordering::Relaxed);
+        if refused {
+            self.note_refusal();
         }
     }
 
@@ -5477,10 +5537,14 @@ impl AllocationPool {
     fn give_back(&self, bytes: usize) {
         if self.sharers.load(Ordering::Relaxed) == 0 {
             let left = self.remaining.load(Ordering::Relaxed);
+            if left < self.low.load(Ordering::Relaxed) {
+                self.low.store(left, Ordering::Relaxed);
+            }
             self.remaining
                 .store(left.saturating_add(bytes), Ordering::Relaxed);
         } else {
-            self.remaining.fetch_add(bytes, Ordering::Relaxed);
+            let before = self.remaining.fetch_add(bytes, Ordering::Relaxed);
+            self.low.fetch_min(before, Ordering::Relaxed);
         }
     }
 }
@@ -5687,6 +5751,9 @@ impl Budget {
             return true;
         }
         let allocated = self.allocation.take(bytes, self.allocation_floor);
+        if !allocated {
+            self.allocation.note_refusal();
+        }
         if allocated {
             if self.allocation.tallies.load(Ordering::Relaxed) != 0 {
                 tally_add(bytes as i64);
@@ -5793,6 +5860,7 @@ pub fn step_limit_error(budget: &Budget, span: Span) -> RuntimeError {
     if let Some(flag) = &budget.local_cancellation {
         flag.store(true, Ordering::Release);
     }
+    budget.allocation.note_refusal();
     let limit = budget.instruction_limit;
     let used = limit.saturating_sub(budget.remaining.load(Ordering::Relaxed));
     let mut error = RuntimeError::new(
