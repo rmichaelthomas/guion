@@ -1636,6 +1636,63 @@ impl NativeListArena {
         }
     }
 
+    /// The interpreter's value for a list a native function returned: its items, with room for as
+    /// many as the buffer the function built it in has, as the interpreter's own list would.
+    pub(crate) fn list_result_value(&self, handle: i64, item: &guion_model::Type) -> Option<Value> {
+        match item {
+            guion_model::Type::Float64 => {
+                let list = self.float_list(handle)?;
+                // SAFETY: a descriptor's data holds `len` words while the arena lives.
+                let words = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+                let capacity = if list.inline_storage {
+                    list.len
+                } else {
+                    self.float_storage.get(list.storage_id)?.capacity()
+                };
+                let mut values = Vec::with_capacity(capacity.max(words.len()));
+                for bits in words {
+                    values.push(Float64::new(f64::from_bits(*bits))?);
+                }
+                Some(Value::Float64List(Shared::new(values)))
+            }
+            guion_model::Type::Int | guion_model::Type::Bool => {
+                let list = self.int_list(handle)?;
+                // SAFETY: as above.
+                let words = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+                let capacity = if list.inline_storage {
+                    list.len
+                } else {
+                    self.int_storage.get(list.storage_id)?.capacity()
+                };
+                let mut values = Vec::with_capacity(capacity.max(words.len()));
+                for word in words {
+                    values.push(if *item == guion_model::Type::Bool {
+                        Value::Bool(*word != 0)
+                    } else {
+                        Value::Int(BigInt::from_i64(*word))
+                    });
+                }
+                Some(Value::List(Shared::new(values)))
+            }
+            guion_model::Type::Text => {
+                let list = self.handle_list(handle)?;
+                // SAFETY: a descriptor's data holds `len` handles while the arena lives.
+                let encoded = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+                let capacity = if list.inline_storage {
+                    list.len
+                } else {
+                    self.handle_storage.get(list.storage_id)?.capacity()
+                };
+                let mut values = Vec::with_capacity(capacity.max(encoded.len()));
+                for value in encoded {
+                    values.push(self.materialize_native_value(*value)?);
+                }
+                Some(Value::List(Shared::new(values)))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn decode_continuation_value(&self, raw: i64, tag: i64) -> Option<Value> {
         match tag {
             0 => Some(Value::Unit),

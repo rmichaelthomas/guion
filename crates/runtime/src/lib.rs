@@ -5596,6 +5596,25 @@ impl Instance {
                                 }
                                 Value::Record(name.as_str().into(), Shared::new(fields))
                             }
+                            Type::List(item)
+                                if matches!(
+                                    **item,
+                                    Type::Int | Type::Float64 | Type::Bool | Type::Text
+                                ) =>
+                            {
+                                native_arena
+                                    .list_result_value(outcome.value, item)
+                                    .ok_or_else(|| {
+                                        RuntimeError::new(
+                                            "R_NATIVE_RESULT",
+                                            "native function returned an invalid list handle",
+                                            f.code
+                                                .last()
+                                                .map(|instruction| instruction.span)
+                                                .unwrap_or_default(),
+                                        )
+                                    })?
+                            }
                             _ => native_arena
                                 .materialize_native_value(outcome.value)
                                 .ok_or_else(|| {

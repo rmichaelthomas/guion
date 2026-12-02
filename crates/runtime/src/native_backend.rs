@@ -6574,7 +6574,15 @@ impl<'a> ListFlow<'a> {
 /// passing the list to a call that may keep it, storing it in a record or list, capturing it in a
 /// closure and returning it all end up here, and those functions stay in the interpreter, where
 /// the holder count is exact.
-fn list_local_is_exclusive(flow: &ListFlow<'_>, local: usize) -> Result<(), usize> {
+/// `list_local_is_exclusive` (see above), where `allow_return` also accepts a load that is returned (the
+/// function then hands its only holder to the caller) and `visiting` lists the functions whose
+/// results are being judged (a call to one of them is not known to give a fresh list).
+fn list_local_is_exclusive(
+    flow: &ListFlow<'_>,
+    local: usize,
+    allow_return: bool,
+    visiting: &[usize],
+) -> Result<(), usize> {
     if local < flow.function.parameters.len() {
         return Err(0);
     }
@@ -6590,6 +6598,10 @@ fn list_local_is_exclusive(flow: &ListFlow<'_>, local: usize) -> Result<(), usiz
                         // A literal of floats is packed storage; an empty one is not the same
                         // value as `[]` of floats, and the types of its items are not known here.
                         Op::MakeList(count) => *count > 0,
+                        // A list a function made and returned is held by no one else.
+                        Op::Call(target, _) => {
+                            function_returns_fresh_lists(flow.functions, *target, visiting)
+                        }
                         _ => false,
                     };
                 if !made_here {
@@ -6597,12 +6609,82 @@ fn list_local_is_exclusive(flow: &ListFlow<'_>, local: usize) -> Result<(), usiz
                 }
             }
             Op::Load(slot) if *slot == local => {
-                flow.load_is_read_only(ip, &[], &flow.alias_stores)?;
+                let returned = allow_return
+                    && !flow.jump_targets.get(ip + 1).copied().unwrap_or(true)
+                    && matches!(
+                        flow.function.code.get(ip + 1).map(|next| &next.op),
+                        Some(Op::Return)
+                    );
+                if !returned {
+                    flow.load_is_read_only(ip, &[], &flow.alias_stores)?;
+                }
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// Whether every list `functions[index]` returns is made by the function and held by nothing
+/// else: a list literal, the result of `map_list`, `filter_list` or a sort, the result of a call
+/// to such a function, or a local that holds only lists made that way and is not shared. A list
+/// that is a parameter, an alias, a field or the result of a toolkit function is not known to be
+/// fresh, and a function that returns one is left to the interpreter, which counts holders.
+fn function_returns_fresh_lists(functions: &[Function], index: usize, visiting: &[usize]) -> bool {
+    let Some(function) = functions.get(index) else {
+        return false;
+    };
+    if !matches!(&function.result, Type::List(item)
+        if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text))
+        || visiting.contains(&index)
+    {
+        return false;
+    }
+    list_returns_blocker(function, functions, &[visiting, &[index][..]].concat()).is_none()
+}
+
+/// The first `Return` of a list-returning function whose list is not known to be fresh.
+fn list_returns_blocker(
+    function: &Function,
+    functions: &[Function],
+    visiting: &[usize],
+) -> Option<usize> {
+    if !matches!(function.result, Type::List(_)) {
+        return None;
+    }
+    let Some(flow) = ListFlow::new(function, functions) else {
+        return Some(0);
+    };
+    for (ip, instruction) in function.code.iter().enumerate() {
+        if !matches!(instruction.op, Op::Return) {
+            continue;
+        }
+        let fresh = ip > 0
+            && !flow.jump_targets[ip]
+            && match &function.code[ip - 1].op {
+                Op::MakeTypedList(_) | Op::MakeList(_) => true,
+                Op::HigherOrder(
+                    HigherOrderKind::MapList
+                    | HigherOrderKind::FilterList
+                    | HigherOrderKind::SortBy
+                    | HigherOrderKind::SortByKey
+                    | HigherOrderKind::SortByIntKey,
+                )
+                | Op::SortBy(_)
+                | Op::SortByKey(_)
+                | Op::SortByIntKey(_) => true,
+                Op::Call(target, _) => function_returns_fresh_lists(functions, *target, visiting),
+                Op::Load(slot) => {
+                    *slot >= function.parameters.len()
+                        && list_local_is_exclusive(&flow, *slot, true, visiting).is_ok()
+                }
+                _ => false,
+            };
+        if !fresh {
+            return Some(ip);
+        }
+    }
+    None
 }
 
 /// Whether `callee` only reads its list parameter number `parameter`.
@@ -6649,7 +6731,7 @@ fn list_push_ownership_blocker(function: &Function, functions: &[Function]) -> O
         return Some(first_push);
     };
     for (ip, local) in pushed {
-        if let Err(blocker) = list_local_is_exclusive(&flow, local) {
+        if let Err(blocker) = list_local_is_exclusive(&flow, local, true, &[]) {
             return Some(if blocker == 0 { ip } else { blocker });
         }
     }
@@ -6706,6 +6788,10 @@ fn infer_native_types(
             *blocking_ip = Some(ip);
             return None;
         }
+    }
+    if let Some(blocker) = list_returns_blocker(function, functions, &[]) {
+        *blocking_ip = Some(blocker);
+        return None;
     }
     if let Some(blocker) = list_push_ownership_blocker(function, functions) {
         *blocking_ip = Some(blocker);
@@ -6870,6 +6956,7 @@ fn infer_native_types(
                             | Op::ListSet
                             | Op::HigherOrder(_)
                             | Op::List(_)
+                            | Op::Call(_, _)
                             | Op::SortBy(_)
                             | Op::SortByKey(_)
                             | Op::SortByIntKey(_)
@@ -8754,6 +8841,12 @@ fn native_result_types(
             } else {
                 Some(vec![result.clone()])
             }
+        }
+        // A list of words or of Text comes back as the handle of a list the function made.
+        Type::List(item)
+            if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text) =>
+        {
+            Some(vec![result.clone()])
         }
         Type::Text
         | Type::Bytes
