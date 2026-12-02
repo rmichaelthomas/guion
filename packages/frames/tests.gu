@@ -176,3 +176,129 @@ fn test_float_cell_writes_plain_and_exponent_forms_at_the_boundaries() -> Unit:
     assert(float_cell(10000000000000000.0) == "1e+16")
     assert(float_cell(-1.5e20) == "-1.5e+20")
     assert(float_cell(123456.789) == "123456.789")
+
+# The `breadth` frame is the fixture of evaluation/development/frames/expected_breadth.py, whose
+# pandas 3.1.1 output gives the expected values below.
+fn no_int() -> Option[Int]:
+    return None
+
+fn breadth() -> Frame:
+    let a = column_i64_opt("a", [si(3), no_int(), si(5), si(-2), si(8), si(5), no_int()])
+    let b = column_f64_opt("b", [sf(1.5), sf(2.0), nf(), sf(4.0), sf(-0.5), sf(2.0), nf()])
+    let c = column_i64("c", [2, 4, 1, -3, 2, 5, 0])
+    let p = column_from_bool("p", array_bool([true, false, false, true, false, false, false]), array_bool([true, true, false, true, true, false, false]))
+    let q = column_from_bool("q", array_bool([true, true, false, false, false, true, false]), array_bool([true, true, true, false, true, true, false]))
+    let t = column_text_opt("t", [st("x"), st("y"), nt(), st("x"), st("z"), st("y"), nt()])
+    let g = column_text("g", ["u", "v", "u", "v", "u", "w", "z"])
+    return unwrap(frame_new([a, b, c, p, q, t, g]))
+
+fn col(name: Text) -> Column:
+    return unwrap(frame_column(breadth(), name))
+
+fn cells(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn near(value: Option[Float64], expected: Float64) -> Bool:
+    match value:
+        Some(found):
+            var gap = found - expected
+            if gap < 0.0:
+                set gap = -gap
+            return gap <= 0.000000001 * (1.0 + abs_float(expected))
+        None:
+            return false
+
+fn abs_float(value: Float64) -> Float64:
+    if value < 0.0:
+        return -value
+    return value
+
+fn column_error(result: Result[Column, StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn mask_error(result: Result[Array[bool], StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn test_column_arithmetic_on_two_columns() -> Unit:
+    let a = col("a")
+    let b = col("b")
+    let c = col("c")
+    assert(cells(unwrap(column_add(a, c))) == ["5", "NA", "6", "-5", "10", "10", "NA"])
+    assert(column_kind(unwrap(column_add(a, c))) == "i64")
+    assert(cells(unwrap(column_sub(a, c))) == ["1", "NA", "4", "1", "6", "0", "NA"])
+    assert(cells(unwrap(column_mul(a, c))) == ["6", "NA", "5", "6", "16", "25", "NA"])
+    assert(column_kind(unwrap(column_div(a, c))) == "f64")
+    assert(cells(unwrap(column_div(a, c))) == ["1.5", "NA", "5.0", "0.6666666666666666", "4.0", "1.0", "NA"])
+    assert(cells(unwrap(column_add(a, b))) == ["4.5", "NA", "NA", "2.0", "7.5", "7.0", "NA"])
+    assert(cells(unwrap(column_div(b, a))) == ["0.5", "NA", "NA", "-2.0", "-0.0625", "0.4", "NA"])
+    assert(cells(unwrap(column_mul(b, b))) == ["2.25", "4.0", "NA", "16.0", "0.25", "4.0", "NA"])
+    assert(column_name(unwrap(column_add(a, c))) == "a")
+
+fn test_column_arithmetic_on_a_column_and_a_number() -> Unit:
+    let a = col("a")
+    let b = col("b")
+    assert(cells(unwrap(column_add_i64(a, 10))) == ["13", "NA", "15", "8", "18", "15", "NA"])
+    assert(column_kind(unwrap(column_add_i64(a, 10))) == "i64")
+    assert(cells(unwrap(column_mul_f64(a, 2.5))) == ["7.5", "NA", "12.5", "-5.0", "20.0", "12.5", "NA"])
+    assert(cells(unwrap(column_sub_f64(b, 1.0))) == ["0.5", "1.0", "NA", "3.0", "-1.5", "1.0", "NA"])
+    assert(cells(unwrap(column_div_i64(a, 4))) == ["0.75", "NA", "1.25", "-0.5", "2.0", "1.25", "NA"])
+    assert(cells(unwrap(column_sub_i64(a, 1))) == ["2", "NA", "4", "-3", "7", "4", "NA"])
+    assert(column_kind(unwrap(column_add_i64(b, 1))) == "f64")
+    assert(cells(unwrap(column_mul_i64(a, 3))) == ["9", "NA", "15", "-6", "24", "15", "NA"])
+    assert(cells(unwrap(column_add_f64(col("c"), 0.5))) == ["2.5", "4.5", "1.5", "-2.5", "2.5", "5.5", "0.5"])
+
+fn test_column_arithmetic_errors() -> Unit:
+    let a = col("a")
+    assert(column_error(column_add(a, col("t"))) == "E_FRAME_KIND")
+    assert(column_error(column_add_i64(col("t"), 1)) == "E_FRAME_KIND")
+    assert(column_error(column_add(a, column_i64("short", [1, 2]))) == "E_FRAME_SHAPE")
+    # pandas gives inf or NaN here; a Float64 column cannot hold them, so the division is refused.
+    assert(column_error(column_div(col("c"), col("c"))) == "E_FRAME_VALUE")
+    assert(column_error(column_div(a, col("c"))) == "ok")
+    assert(column_error(column_div(col("b"), column_i64("zero", [1, 1, 1, 1, 1, 1, 0]))) == "ok")
+    assert(column_error(column_div(col("c"), column_i64("zero", [1, 1, 1, 1, 0, 1, 1]))) == "E_FRAME_VALUE")
+    assert(column_error(column_div_i64(col("c"), 0)) == "E_FRAME_VALUE")
+    assert(column_error(column_div_f64(col("b"), 0.0)) == "E_FRAME_VALUE")
+    let none = column_f64_opt("none", [nf(), nf()])
+    assert(column_error(column_div_f64(none, 0.0)) == "ok")
+
+fn test_masks_use_three_valued_logic() -> Unit:
+    let p = col("p")
+    let q = col("q")
+    assert(cells(unwrap(mask_and(p, q))) == ["true", "false", "false", "NA", "false", "NA", "NA"])
+    assert(cells(unwrap(mask_or(p, q))) == ["true", "true", "NA", "true", "false", "true", "NA"])
+    assert(cells(unwrap(mask_not(p))) == ["false", "true", "NA", "false", "true", "NA", "NA"])
+    let plain = column_bool("plain", [true, false])
+    assert(column_missing(unwrap(mask_not(plain))) == 0)
+    assert(cells(unwrap(mask_and(plain, column_bool("other", [true, true])))) == ["true", "false"])
+    assert(column_error(mask_and(p, col("a"))) == "E_FRAME_KIND")
+    assert(column_error(mask_not(col("t"))) == "E_FRAME_KIND")
+    assert(column_error(mask_or(p, plain)) == "E_FRAME_SHAPE")
+
+fn test_missing_between_and_isin_masks() -> Unit:
+    assert(array_to_list(column_is_missing(col("a"))) == [false, true, false, false, false, false, true])
+    assert(array_to_list(column_is_missing(col("t"))) == [false, false, true, false, false, false, true])
+    assert(array_to_list(column_is_missing(col("c"))) == [false, false, false, false, false, false, false])
+    assert(array_to_list(unwrap(column_between(col("b"), 0.5, 2.0))) == [true, true, false, false, false, true, false])
+    # pandas' result for a missing Int64 row is missing; here it is false, as column_compare.
+    assert(array_to_list(unwrap(column_between(col("a"), 3.0, 5.0))) == [true, false, true, false, false, true, false])
+    assert(mask_error(column_between(col("t"), 0.0, 1.0)) == "E_FRAME_KIND")
+    assert(array_to_list(unwrap(column_isin_i64(col("a"), [5, 8, 99]))) == [false, false, true, false, true, true, false])
+    assert(array_to_list(unwrap(column_isin_i64(col("c"), []))) == [false, false, false, false, false, false, false])
+    assert(array_to_list(unwrap(column_isin_text(col("t"), ["x", "z"]))) == [true, false, false, true, true, false, false])
+    assert(array_to_list(unwrap(column_isin_text(col("t"), ["nope"]))) == [false, false, false, false, false, false, false])
+    assert(mask_error(column_isin_i64(col("t"), [1])) == "E_FRAME_KIND")
+    assert(mask_error(column_isin_text(col("a"), ["x"])) == "E_FRAME_KIND")
