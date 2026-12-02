@@ -79,6 +79,32 @@ impl<T> AddressedBoxes<T> {
         self.addresses.clear();
     }
 
+    /// Drops every descriptor from position `len` on (the ones pushed after a mark).
+    pub(crate) fn truncate(&mut self, len: usize) {
+        if len >= self.items.len() {
+            return;
+        }
+        for item in &self.items[len..] {
+            self.addresses.remove(&((&**item as *const T) as usize));
+        }
+        self.items.truncate(len);
+    }
+
+    /// Whether the descriptor at `address` was pushed at or after position `from`: `None` when
+    /// this does not hold it.
+    pub(crate) fn pushed_since(&self, from: usize, address: usize) -> Option<bool> {
+        if !self.addresses.contains(&address) {
+            return None;
+        }
+        if from == 0 {
+            return Some(true);
+        }
+        Some(self.items.get(from..).is_some_and(|tail| {
+            tail.iter()
+                .any(|item| (&**item as *const T) as usize == address)
+        }))
+    }
+
     pub(crate) fn find_address(&self, address: usize) -> Option<&T> {
         if !self.addresses.contains(&address) {
             return None;
@@ -95,6 +121,52 @@ impl<T> std::ops::Deref for AddressedBoxes<T> {
         &self.items
     }
 }
+
+/// Where every store of the arena stood when a function with a caller started, and when it last
+/// retired handles. A function's loop safepoint retires the handles made at or after its mark that
+/// its live locals do not hold. Everything before the mark belongs to its callers, which keep
+/// holding it, so it is left exactly as it is.
+///
+/// Nothing older than the mark can refer to anything newer: values and records are built from
+/// their parts, and the only lists a function appends to are ones it made itself (see
+/// `list_local_is_exclusive`), which are newer than its mark.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ArenaMark {
+    values: usize,
+    array_views: usize,
+    float_lists: usize,
+    int_lists: usize,
+    handle_lists: usize,
+    float_storage: usize,
+    int_storage: usize,
+    handle_storage: usize,
+    native_records: usize,
+    inline_int_chunks: usize,
+    inline_int_last: usize,
+    inline_tagged: usize,
+    tagged_chunks: usize,
+    tagged_last: usize,
+    /// Entries made since the mark that a safepoint waits for before it looks at the arena.
+    floor: usize,
+    /// What `charged_bytes` was when the frame last retired handles.
+    charged_at: usize,
+}
+
+thread_local! {
+    /// How many times a loop safepoint on this thread has retired dead handles.
+    static SAFEPOINT_RECLAMATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times a loop safepoint on this thread has retired dead handles, for tests that check
+/// a loop really did.
+#[doc(hidden)]
+pub fn native_safepoint_reclamations() -> u64 {
+    SAFEPOINT_RECLAMATIONS.with(std::cell::Cell::get)
+}
+
+/// The bytes a frame sets aside for its mark.
+pub(crate) const ARENA_MARK_BYTES: u32 = size_of::<ArenaMark>() as u32;
 
 /// The lengths of an arena's backing stores, to put back what a staged list added.
 #[derive(Clone, Copy)]
@@ -670,25 +742,203 @@ impl NativeListArena {
         }
     }
 
-    pub(crate) fn discard_arena_handles(&mut self) {
+    /// The mark a function that has callers takes when it starts.
+    pub(crate) fn frame_mark(&self) -> ArenaMark {
+        ArenaMark {
+            values: self.values.len(),
+            array_views: self.array_views.items.len(),
+            float_lists: self.float_lists.items.len(),
+            int_lists: self.int_lists.items.len(),
+            handle_lists: self.handle_lists.items.len(),
+            float_storage: self.float_storage.len(),
+            int_storage: self.int_storage.len(),
+            handle_storage: self.handle_storage.len(),
+            native_records: self.native_records.len(),
+            inline_int_chunks: self.inline_int_lists.len(),
+            inline_int_last: self.inline_int_lists.last().map_or(0, Vec::len),
+            inline_tagged: self.inline_tagged_value_len,
+            tagged_chunks: self.tagged_values.len(),
+            tagged_last: self.tagged_values.last().map_or(0, Vec::len),
+            floor: NATIVE_ARENA_RECLAIM_MIN_ENTRIES,
+            charged_at: self.charged_bytes,
+        }
+    }
+
+    /// How many entries the arena holds that were made after `mark`.
+    fn entries_since(&self, mark: &ArenaMark) -> usize {
+        let mut total = self
+            .values
+            .len()
+            .saturating_sub(mark.values)
+            .saturating_add(
+                self.array_views
+                    .items
+                    .len()
+                    .saturating_sub(mark.array_views),
+            )
+            .saturating_add(
+                self.float_lists
+                    .items
+                    .len()
+                    .saturating_sub(mark.float_lists),
+            )
+            .saturating_add(self.int_lists.items.len().saturating_sub(mark.int_lists))
+            .saturating_add(
+                self.handle_lists
+                    .items
+                    .len()
+                    .saturating_sub(mark.handle_lists),
+            )
+            .saturating_add(
+                self.native_records
+                    .len()
+                    .saturating_sub(mark.native_records),
+            )
+            .saturating_add(
+                self.inline_tagged_value_len
+                    .saturating_sub(mark.inline_tagged),
+            );
+        for (index, chunk) in self
+            .tagged_values
+            .iter()
+            .enumerate()
+            .skip(mark.tagged_chunks.saturating_sub(1))
+        {
+            let before = if index + 1 == mark.tagged_chunks {
+                mark.tagged_last
+            } else {
+                0
+            };
+            total = total.saturating_add(chunk.len().saturating_sub(before));
+        }
+        total
+    }
+
+    /// Whether enough has piled up since `mark` for a safepoint to retire handles.
+    pub(crate) fn reclaim_due_since(&self, mark: &ArenaMark) -> bool {
+        self.entries_since(mark) >= mark.floor
+            || self.charged_bytes.saturating_sub(mark.charged_at)
+                >= NATIVE_ARENA_RECLAIM_CHARGED_BYTES
+    }
+
+    /// Whether the tagged value at `handle` was stored after `mark`: `None` when it is not one
+    /// this arena holds.
+    fn tagged_since(&self, handle: i64, mark: &ArenaMark) -> Option<bool> {
+        let address = usize::try_from(handle.checked_neg()?).ok()?;
+        let base = self.inline_tagged_base as usize;
+        let size = size_of::<NativeTaggedValue>();
+        if address >= base && address < base + NATIVE_INLINE_TAGGED_VALUES * size {
+            if !(address - base).is_multiple_of(size) {
+                return None;
+            }
+            let index = (address - base) / size;
+            return (index < self.inline_tagged_value_len).then_some(index >= mark.inline_tagged);
+        }
+        let (start, chunk_index) = self.tagged_chunk_starts.range(..=address).next_back()?;
+        let offset = address - start;
+        if !offset.is_multiple_of(size) {
+            return None;
+        }
+        let index = offset / size;
+        if index >= self.tagged_values.get(*chunk_index)?.len() {
+            return None;
+        }
+        Some(
+            *chunk_index >= mark.tagged_chunks
+                || (*chunk_index + 1 == mark.tagged_chunks && index >= mark.tagged_last),
+        )
+    }
+
+    /// Whether a root of the given kind was made after `mark` (so this frame has to carry it
+    /// over) rather than before it (so it belongs to a caller and stays as it is). `None` when the
+    /// root is not something the arena can place, which stops the reclamation.
+    fn root_since(&self, tag: i64, handle: i64, mark: &ArenaMark) -> Option<bool> {
+        match tag {
+            NATIVE_SAFEPOINT_INT_LIST_TAG => usize::try_from(handle)
+                .ok()
+                .and_then(|address| self.int_lists.pushed_since(mark.int_lists, address)),
+            NATIVE_SAFEPOINT_FLOAT_LIST_TAG => usize::try_from(handle)
+                .ok()
+                .and_then(|address| self.float_lists.pushed_since(mark.float_lists, address)),
+            NATIVE_SAFEPOINT_TEXT_LIST_TAG => usize::try_from(handle)
+                .ok()
+                .and_then(|address| self.handle_lists.pushed_since(mark.handle_lists, address)),
+            4 => {
+                if native_backend::native_fn_immediate_index(handle).is_some()
+                    || self.constant_value(handle).is_some()
+                {
+                    return Some(false);
+                }
+                if let Some(index) = self.native_record_indices.get(&handle) {
+                    return Some(*index >= mark.native_records);
+                }
+                if let Ok(address) = usize::try_from(handle) {
+                    if self.handle_lists.addresses.contains(&address) {
+                        return self.handle_lists.pushed_since(mark.handle_lists, address);
+                    }
+                }
+                if handle < 0 {
+                    return self.tagged_since(handle, mark);
+                }
+                let index = usize::try_from(handle.checked_sub(1)?).ok()?;
+                if index < self.values.len() {
+                    return Some(index >= mark.values);
+                }
+                usize::try_from(handle)
+                    .ok()
+                    .and_then(|address| self.array_views.pushed_since(mark.array_views, address))
+            }
+            _ => Some(false),
+        }
+    }
+
+    /// Drops every entry made after `mark`.
+    fn truncate_to_mark(&mut self, mark: &ArenaMark) {
         self.capture_cache.clear();
-        self.float_lists.clear();
-        self.boxed_float_lists.clear();
-        self.array_views.clear();
-        self.float_storage.clear();
-        self.int_lists.clear();
-        self.inline_int_lists.clear();
-        self.int_storage.clear();
-        self.handle_lists.clear();
-        self.handle_storage.clear();
-        self.native_records.clear();
-        self.native_record_types.clear();
-        self.native_record_fields.clear();
-        self.native_record_indices.clear();
-        self.values.clear();
-        self.inline_tagged_value_len = 0;
-        self.tagged_values.clear();
-        self.tagged_chunk_starts.clear();
+        if !self.boxed_float_lists.is_empty() {
+            if let Some(tail) = self.float_lists.items.get(mark.float_lists..) {
+                for list in tail {
+                    self.boxed_float_lists
+                        .remove(&((&**list as *const NativeFloatList) as usize));
+                }
+            }
+        }
+        self.float_lists.truncate(mark.float_lists);
+        self.array_views.truncate(mark.array_views);
+        self.float_storage.truncate(mark.float_storage);
+        self.int_lists.truncate(mark.int_lists);
+        self.int_storage.truncate(mark.int_storage);
+        self.handle_lists.truncate(mark.handle_lists);
+        self.handle_storage.truncate(mark.handle_storage);
+        if let Some(tail) = self.native_records.get(mark.native_records..) {
+            for record in tail {
+                let handle = (&**record as *const NativeRecord) as usize;
+                if let Ok(handle) = i64::try_from(handle) {
+                    self.native_record_indices.remove(&handle);
+                }
+            }
+        }
+        self.native_records.truncate(mark.native_records);
+        self.native_record_types.truncate(mark.native_records);
+        self.native_record_fields.truncate(mark.native_records);
+        self.values.truncate(mark.values);
+        self.inline_int_lists.truncate(mark.inline_int_chunks);
+        if mark.inline_int_chunks > 0 {
+            if let Some(last) = self.inline_int_lists.last_mut() {
+                last.truncate(mark.inline_int_last);
+            }
+        }
+        self.inline_tagged_value_len = self.inline_tagged_value_len.min(mark.inline_tagged);
+        while self.tagged_values.len() > mark.tagged_chunks {
+            if let Some(chunk) = self.tagged_values.pop() {
+                self.tagged_chunk_starts.remove(&(chunk.as_ptr() as usize));
+            }
+        }
+        if mark.tagged_chunks > 0 {
+            if let Some(last) = self.tagged_values.get_mut(mark.tagged_chunks - 1) {
+                last.truncate(mark.tagged_last);
+            }
+        }
     }
 
     /// Retire every handle that is not reachable from the supplied live locals.
@@ -701,6 +951,54 @@ impl NativeListArena {
         if !self.reclaim_due() || !self.native_vm_continuations.is_empty() {
             return false;
         }
+        if !self.reclaim_since(&ArenaMark::default(), roots) {
+            return false;
+        }
+        self.charged_at_reclaim = self.charged_bytes;
+        self.reclaim_floor = self
+            .retained_entries()
+            .saturating_mul(2)
+            .max(NATIVE_ARENA_RECLAIM_MIN_ENTRIES);
+        true
+    }
+
+    /// `reclaim_dead_handles` for a frame that has callers: only what was made after the frame's
+    /// mark is retired, and the roots made before it are left as they are.
+    pub(crate) fn reclaim_dead_handles_since(
+        &mut self,
+        mark: &mut ArenaMark,
+        roots: &mut [[i64; 3]],
+    ) -> bool {
+        if !self.native_vm_continuations.is_empty() || !self.reclaim_due_since(mark) {
+            return false;
+        }
+        let snapshot = *mark;
+        if !self.reclaim_since(&snapshot, roots) {
+            return false;
+        }
+        mark.charged_at = self.charged_bytes;
+        mark.floor = self
+            .entries_since(mark)
+            .saturating_mul(2)
+            .max(NATIVE_ARENA_RECLAIM_MIN_ENTRIES);
+        true
+    }
+
+    /// Retires the handles made after `mark` that `roots` do not hold. False, with the arena
+    /// untouched, when a root cannot be placed or carried over.
+    fn reclaim_since(&mut self, mark: &ArenaMark, roots: &mut [[i64; 3]]) -> bool {
+        // Which roots were made after the mark, and so have to be carried over.
+        let mut carried = Vec::with_capacity(roots.len());
+        for root in roots.iter() {
+            if root[2] >= NATIVE_CONSTANT_HANDLE_BASE {
+                carried.push(false);
+                continue;
+            }
+            match self.root_since(root[1], root[2], mark) {
+                Some(since) => carried.push(since),
+                None => return false,
+            }
+        }
         // Int, Bool and Float64 lists are kept as they are: the descriptor and the buffer move
         // out of the arena and back, so the handle word stays valid and nothing is copied.
         let mut kept_ints = Vec::new();
@@ -708,8 +1006,8 @@ impl NativeListArena {
         // Two roots can name one list (`let ys = xs`, the hidden local of a `for`): it is taken
         // once, and both words stay valid because the handle does not change.
         let mut seen = std::collections::HashSet::new();
-        for root in roots.iter() {
-            if root[2] >= NATIVE_CONSTANT_HANDLE_BASE {
+        for (root, carry) in roots.iter().zip(&carried) {
+            if !carry {
                 continue;
             }
             if matches!(
@@ -738,10 +1036,26 @@ impl NativeListArena {
             }
         }
         let mut live = Vec::with_capacity(roots.len());
-        for root in roots.iter() {
-            if !matches!(root[1], 4 | NATIVE_SAFEPOINT_TEXT_LIST_TAG)
-                || root[2] >= NATIVE_CONSTANT_HANDLE_BASE
-            {
+        let mut capacities = Vec::with_capacity(roots.len());
+        for (root, carry) in roots.iter().zip(&carried) {
+            // The room a text list has for pushes, which is what the interpreter's list charges
+            // by.
+            capacities.push(
+                (*carry && root[1] == NATIVE_SAFEPOINT_TEXT_LIST_TAG)
+                    .then(|| self.handle_list(root[2]))
+                    .flatten()
+                    .map(|list| {
+                        if list.inline_storage {
+                            list.len
+                        } else {
+                            self.handle_storage
+                                .get(list.storage_id)
+                                .map_or(list.len, Vec::capacity)
+                        }
+                    })
+                    .unwrap_or(0),
+            );
+            if !carry || !matches!(root[1], 4 | NATIVE_SAFEPOINT_TEXT_LIST_TAG) {
                 live.push(None);
                 continue;
             }
@@ -753,16 +1067,10 @@ impl NativeListArena {
                 }
             }
         }
-        let boxed: Vec<usize> = kept_floats
-            .iter()
-            .map(|(list, _)| &**list as *const NativeFloatList as usize)
-            .filter(|address| self.boxed_float_lists.contains(address))
-            .collect();
-        self.discard_arena_handles();
+        self.truncate_to_mark(mark);
         self.baseline_valid = false;
-        self.boxed_float_lists.extend(boxed);
         self.restore_lists(kept_ints, kept_floats);
-        for (root, value) in roots.iter_mut().zip(live) {
+        for ((root, value), capacity) in roots.iter_mut().zip(live).zip(capacities) {
             let Some(value) = value else { continue };
             let stored = if root[1] == NATIVE_SAFEPOINT_TEXT_LIST_TAG {
                 match value {
@@ -773,7 +1081,9 @@ impl NativeListArena {
                             _ => None,
                         })
                         .collect::<Option<Vec<_>>>()
-                        .and_then(|items| self.store_native_text_list_charged(items, false)),
+                        .and_then(|items| {
+                            self.store_native_text_list_sized(items, false, capacity)
+                        }),
                     _ => None,
                 }
             } else {
@@ -795,11 +1105,7 @@ impl NativeListArena {
             }
         }
         self.reclamations = self.reclamations.saturating_add(1);
-        self.charged_at_reclaim = self.charged_bytes;
-        self.reclaim_floor = self
-            .retained_entries()
-            .saturating_mul(2)
-            .max(NATIVE_ARENA_RECLAIM_MIN_ENTRIES);
+        SAFEPOINT_RECLAMATIONS.with(|count| count.set(count.get().saturating_add(1)));
         true
     }
 
@@ -1973,9 +2279,22 @@ impl NativeListArena {
         items: Vec<SharedText>,
         charge: bool,
     ) -> Option<i64> {
+        self.store_native_text_list_sized(items, charge, 0)
+    }
+
+    /// `store_native_text_list_charged` for a list that has room for `capacity` items: a push is
+    /// charged for a new buffer only when the list is full, so a list that is stored again must
+    /// keep the room it had.
+    pub(crate) fn store_native_text_list_sized(
+        &mut self,
+        items: Vec<SharedText>,
+        charge: bool,
+        capacity: usize,
+    ) -> Option<i64> {
         if items.len() > self.max_collection_items {
             return None;
         }
+        let capacity = capacity.max(items.len());
         let allocation = items.iter().fold(
             size_of::<Vec<Value>>().saturating_add(items.len().saturating_mul(size_of::<Value>())),
             |total, item| total.saturating_add(size_of::<String>().saturating_add(item.len())),
@@ -1983,7 +2302,7 @@ impl NativeListArena {
         let mut values = Vec::new();
         values.try_reserve_exact(items.len()).ok()?;
         let mut encoded = Vec::new();
-        encoded.try_reserve_exact(items.len()).ok()?;
+        encoded.try_reserve_exact(capacity).ok()?;
         let first_handle = self.values.len().checked_add(1)?;
         for (index, item) in items.into_iter().enumerate() {
             encoded.push(i64::try_from(first_handle.checked_add(index)?).ok()?);
@@ -1991,7 +2310,7 @@ impl NativeListArena {
         }
         self.values.try_reserve(values.len()).ok()?;
         self.handle_lists.try_reserve(1).ok()?;
-        let inline_storage = values.len() <= NATIVE_INLINE_LIST_ITEMS;
+        let inline_storage = values.len() <= NATIVE_INLINE_LIST_ITEMS && capacity == values.len();
         if !inline_storage {
             self.handle_storage.try_reserve(1).ok()?;
         }
@@ -3048,6 +3367,40 @@ impl NativeListArena {
                 };
                 self.values.try_reserve(1).ok()?;
                 return self.store_value(value);
+            }
+            Op::NumberToText => {
+                // An Int that fits a word; the same digits, and the same charge, as the
+                // interpreter's conversion.
+                if arguments.len() != 1 || argument_tags != [1] || result_tag != 4 {
+                    return None;
+                }
+                let text = SharedText::from(arguments[0].to_string().as_str());
+                if !self.charge(size_of::<String>().saturating_add(text.len())) {
+                    return None;
+                }
+                self.values.try_reserve(1).ok()?;
+                return self.store_value(Value::Text(text));
+            }
+            Op::TextLower | Op::TextUpper => {
+                if arguments.len() != 1 || argument_tags != [4] || result_tag != 4 {
+                    return None;
+                }
+                let Value::Text(text) = self.bridge_handle_argument(arguments, argument_tags, 0)?
+                else {
+                    return None;
+                };
+                let output = if matches!(instruction.op, Op::TextUpper) {
+                    text.to_uppercase()
+                } else {
+                    text.to_lowercase()
+                };
+                // Over the text limit is an error the interpreter raises when it runs the same
+                // instruction.
+                if output.len() > runtime.limits.max_text_bytes || !self.charge(output.len()) {
+                    return None;
+                }
+                self.values.try_reserve(1).ok()?;
+                return self.store_value(Value::Text(output.into()));
             }
             Op::TextTrim => {
                 if arguments.len() != 1 || argument_tags != [4] || result_tag != 4 {
