@@ -43,6 +43,7 @@ Everyday forms: see `docs/reference.md`.
 - `fs_set_mode(path: Text, mode: Int) -> Result[Unit, FileError]` and `fs_mode(path: Text) -> Result[Int, FileError]` in `std:fs` (artifact format 90) set and read permission bits as an `Int`, as `chmod` does and following symlinks. `mode` is 0 to `0o7777` (`0o600`, `0o755`, `0o4755`); anything else is `R_FILE_MODE_INVALID`. `fs_mode` returns the bits as an `Int` (`0o600` is 384), so `int_to_text_radix(mode, 8)` shows `"600"`. The path resolves against the granted file root like every other `std:fs` function, never the working directory, so it cannot leave the root; `fs_set_mode` needs the file-write grant and is reported as `filesystem.write`, `fs_mode` needs the file-read grant and is reported as `filesystem.read`. A missing path is `R_FILE_NOT_FOUND` and a refusal by the operating system is `R_FILE_PERMISSION`. Where the host has no permission bits (Windows) both are `R_FILE_UNSUPPORTED`, and the browser VM refuses them with `R_HOST_UNSUPPORTED`. A recording keeps them on the tape like the other file operations.
 - `toml_get_text_list(document, path) -> Result[List[Text], StdError]` and `toml_keys(document, path) -> Result[List[Text], StdError]` in `std:toml` (artifact format 91) return an array's strings in order and a table's keys in document order (an empty `path` is the root table). A missing path, a wrong kind of value or a non-string element is `Err` with code `E_TOML_TYPE`. No grant; they run in the browser VM.
 - `fs_disk_usage(path: Text) -> Result[Int, FileError]`, `fs_free_space(path: Text) -> Result[Int, FileError]` and `fs_is_link(path: Text) -> Result[Bool, FileError]` in `std:fs` (artifact format 91) report disk use, free space and symbolic links. `fs_disk_usage` returns the bytes the named entry occupies on disk (`st_blocks * 512`, like `du -k` times 1024, so a sparse file counts only its allocated blocks); for a directory it adds every entry beneath it. It never follows symbolic links (a link counts its own blocks only, and a link at `path` is measured, not followed), skips entries on a different device from `path` (like `du -x`) and counts each hard-linked file once per call. A missing path is `R_FILE_NOT_FOUND`, a directory beneath that cannot be read is `R_FILE_PERMISSION` naming its path relative to `path`, and a child that disappears during the walk is skipped. `fs_free_space` returns the bytes available to an unprivileged user on the volume that holds `path` (`statvfs` `f_bavail * f_frsize`); it follows symbolic links and is confined to the file root, and `"."` is the file root. `fs_is_link` is `Ok(true)` when the named entry is a symbolic link, dangling or not, and `Ok(false)` for anything else and for a missing path (as `fs_exists` gives `false`); the link is not followed, so its parent must be inside the root but its target need not be. All three need only the file-read grant and are reported as `filesystem.read`. `fs_disk_usage` and `fs_is_link` search every read root and, like `fs_walk`, refuse a path that passes through a symbolic link in a leading component with `R_HOST_DENIED`. Windows gives `R_FILE_UNSUPPORTED` for `fs_disk_usage` and `fs_free_space` (`fs_is_link` works there) and the browser VM `R_HOST_UNSUPPORTED` for all three. A recording keeps them on the tape like the other file operations.
+- `fs_open_writer(path: Text) -> Result[FileWriter, FileError]`, `fs_write(writer: FileWriter, text: Text) -> Result[Unit, FileError]` and `fs_close_writer(writer: FileWriter) -> Result[Unit, FileError]` in `std:fs` (artifact format 94) stream text into a file a piece at a time, as `fs_open_lines` streams one out. `fs_open_writer` creates the file or empties it, the path resolving inside the file root like every other write; `fs_write` appends in order; `fs_close_writer` writes out what is buffered and reports an error, and a call on a closed writer is `R_RESOURCE_CLOSED`. A writer holds a 64 KiB buffer, charged to the allocation budget when it opens. One `fs_write` over `max_file_bytes` is the runtime fault `R_FILE_LIMIT`, as a whole-file write is; the file as a whole has no limit, so a file larger than `max_text_bytes` can be written. A writer left open when the program ends is flushed and closed without a report. It needs the file-write grant (`filesystem.write`), and the browser VM gives `R_HOST_UNSUPPORTED`. A recording keeps the three on the tape like the other file operations.
 - `fs_make_link(target: Text, link: Text) -> Result[Unit, FileError]` in `std:fs` (artifact format 91) creates a symbolic link at `link` whose stored text is `target`, as `ln -s target link` does. The target is stored as is: it is not resolved or checked and may be relative, absolute, outside the file root or dangling, and reads through the link stay confined to the file root like every other path. `link` is a new entry whose parent must lie inside the file root, as for `fs_make_dir` and the write functions; an existing entry at `link` is `R_FILE_EXISTS`. It needs the file-write grant (`filesystem.write`). Windows gives `R_FILE_UNSUPPORTED` and the browser VM `R_HOST_UNSUPPORTED`. A recording keeps it on the tape like the other file operations.
 - `parallel_map(items, worker, limit)` calls a unary function value on immutable list items in worker-local VM instances and returns `Result[List[U], TaskError]`. `is_ok(result)` tests the variant; `unwrap(result)` returns the list from `Ok`; `error(result)` returns the `TaskError` from `Err`. `task_index`, `task_code`, and `task_message` read its failed input index and failure details. Workers preserve result order, use a bounded shared worker instruction allowance, stop scheduling and poll cancellation after failure, join running tasks, and merge completed output by input index. An instruction-limit failure inside a worker is a `TaskError`; host setup errors still fail the invocation.
 - Numeric conversion and math (artifact format 52): `int_to_float(Int) -> Float64`, `float_to_int(Float64) -> Int` (truncates toward zero), `int_to_text(Int) -> Text`, and `float_to_text(Float64) -> Text` (the same shortest round-trip text `print` shows). `std:math` provides `math_sin`, `math_cos`, `math_tan`, `math_asin`, `math_acos`, `math_atan`, `math_atan2`, `math_sinh`, `math_cosh`, `math_tanh`, `math_exp`, `math_ln`, `math_log10`, `math_log2`, `math_log`, `math_pow`, `math_hypot`, `math_abs`, `math_floor`, `math_ceil`, `math_round` (half away from zero), `math_floor_int`, `math_ceil_int`, `math_round_int`, `math_radians`, `math_degrees`, and the constants `math_pi()`, `math_tau()`, `math_e()`. A domain error raises `R_MATH_DOMAIN`, zero to a negative power raises `R_DIV_ZERO`, and a non-finite result raises `R_FLOAT_NONFINITE`. Results use the platform's IEEE 754 libm, so they can differ in the last digit between targets. `std:random` is a deterministic SplitMix64 generator over immutable `Rng` values: `random_new(seed)`, `random_next_u64` (in `[0, 2^64)`), `random_next_i64` (the same 64 bits read as a signed integer), `random_next_float` (in `[0, 1)`), and `random_next_range(rng, low, high)` (uniform over `low <= value < high`, by rejection sampling; a range of more than 2^64 values raises `R_RANDOM_RANGE`); each returns the value together with the next `Rng`. The same seed gives the same sequence on every target. It reads no clock; seed it from `unix_time_ms()` when a changing sequence is wanted. From artifact format 61 the generator state in `Rng.state` is the 64-bit state read as a signed integer, and every function except `random_next_u64` runs on the machine-code path; the sequences are the same as in format 52.
@@ -254,12 +255,15 @@ env(Text) -> Option[Text]
 eprint(Any) -> Unit
 error(Result[$T, $E]) -> $E
 file_close(FileReader) -> Result[Unit, FileError]
+file_close_writer(FileWriter) -> Result[Unit, FileError]
 file_error_code(FileError) -> Text
 file_error_column(FileError) -> Int
 file_error_line(FileError) -> Int
 file_error_message(FileError) -> Text
 file_next_line(FileReader) -> Result[Option[Record[SourceLine]], FileError]
 file_open_lines(Text) -> Result[FileReader, FileError]
+file_open_writer(Text) -> Result[FileWriter, FileError]
+file_write(FileWriter, Text) -> Result[Unit, FileError]
 filter_list(List[$T], fn($T) -> Bool) -> List[$T]
 float64_bits(Float64) -> Int
 float_to_int(Float64) -> Int
@@ -619,6 +623,9 @@ std:fs — pub fn fs_read_text(path: Text) -> Result[Text, StdError]
 std:fs — pub fn fs_open_lines(path: Text) -> Result[FileReader, FileError]
 std:fs — pub fn fs_next_line(reader: FileReader) -> Result[Option[SourceLine], FileError]
 std:fs — pub fn fs_close_reader(reader: FileReader) -> Result[Unit, FileError]
+std:fs — pub fn fs_open_writer(path: Text) -> Result[FileWriter, FileError]
+std:fs — pub fn fs_write(writer: FileWriter, text: Text) -> Result[Unit, FileError]
+std:fs — pub fn fs_close_writer(writer: FileWriter) -> Result[Unit, FileError]
 std:fs — pub fn fs_exists(path: Text) -> Result[Bool, FileError]
 std:fs — pub fn fs_kind(path: Text) -> Result[Text, FileError]
 std:fs — pub fn fs_size(path: Text) -> Result[Int, FileError]
@@ -952,6 +959,9 @@ fs_disk_usage(Text) -> Result[Int, FileError]
 fs_free_space(Text) -> Result[Int, FileError]
 fs_is_link(Text) -> Result[Bool, FileError]
 fs_make_link(Text, Text) -> Result[Unit, FileError]
+fs_open_writer(Text) -> Result[FileWriter, FileError]
+fs_write(FileWriter, Text) -> Result[Unit, FileError]
+fs_close_writer(FileWriter) -> Result[Unit, FileError]
 tcp_peer(TcpConn) -> Result[PeerAddress, StdError]
 process_stop_requested() -> Bool
 crypto_hmac_sha256(Bytes, Bytes) -> Bytes
@@ -996,7 +1006,6 @@ TOML parsing preserves the original source bytes for an unedited document. Typed
 Codes below are collected from compiler/runtime source and Guion language files. Host error codes are also documented beside their operations in the host API contract.
 
 ```text
-E_0
 E_ABI_ARTIFACT
 E_ABI_ENTRY
 E_ABI_LIMIT
@@ -1005,6 +1014,8 @@ E_ABI_REQUEST
 E_ABI_VALUE
 E_ABI_VALUE_UNSUPPORTED
 E_ABI_VERSION
+E_ARCHIVE_EMPTY
+E_ARCHIVE_TOO_LARGE
 E_ARTIFACT_BOOL
 E_ARTIFACT_ENCODING
 E_ARTIFACT_FLOAT
@@ -1029,9 +1040,11 @@ E_ARTIFACT_VALUE
 E_ARTIFACT_VERSION
 E_ASSIGN_IMMUTABLE
 E_AUTH_INVALID
+E_AUTH_REQUIRED
 E_BASE64_INVALID
 E_BLOCK_EMPTY
 E_BLOCK_UNCLOSED
+E_BODY_INVALID
 E_BODY_LIMIT
 E_BODY_LIMITS_INVALID
 E_BODY_MALFORMED
@@ -1084,7 +1097,6 @@ E_EXTERN_TYPE
 E_FIELD_LITERAL
 E_FIELD_PRIVATE
 E_FIELD_UNKNOWN
-E_FIRST
 E_FLOAT_LITERAL
 E_FLOAT_PARSE
 E_FN_CLOSURE
@@ -1094,6 +1106,7 @@ E_FRAME_COLUMN
 E_FRAME_KIND
 E_FRAME_PARSE
 E_FRAME_SHAPE
+E_FRAME_VALUE
 E_FSTRING_HOLE
 E_FSTRING_TYPE
 E_FS_WALK
@@ -1105,6 +1118,8 @@ E_GENERIC_CALL
 E_GENERIC_INFER
 E_GENERIC_LIMIT
 E_GENERIC_PARAMETER
+E_HASH_MISMATCH
+E_HASH_MISSING
 E_HEX_INVALID
 E_HTTP_BODY_TOO_LARGE
 E_HTTP_CLOSED
@@ -1135,12 +1150,14 @@ E_IMPORT_REQUIRED
 E_IMPORT_ROOT
 E_INDENT_TAB
 E_INDENT_WIDTH
+E_INTERNAL
 E_INT_LITERAL
 E_INT_PARSE
 E_JSON_INDEX
 E_JSON_MISSING
 E_JSON_SHAPE
 E_JSON_TYPE
+E_LOG_BUSY
 E_LOG_LEVEL
 E_MAIN_EXIT_CODE
 E_MAIN_RETURN
@@ -1154,6 +1171,8 @@ E_MATCH_PATTERN
 E_MATCH_TYPE
 E_MATCH_UNCLOSED
 E_MATCH_VARIANT
+E_META_INVALID
+E_META_TOO_LARGE
 E_MODULE_COUNT
 E_MODULE_CYCLE
 E_MODULE_DEPTH
@@ -1161,6 +1180,7 @@ E_MODULE_EMPTY
 E_MODULE_SIZE
 E_NAME_AMBIGUOUS
 E_NAME_DUPLICATE
+E_NAME_INVALID
 E_NAME_UNKNOWN
 E_NET_ARGUMENT
 E_NET_DENIED
@@ -1171,6 +1191,7 @@ E_NET_REFUSED
 E_NET_RESOLVE
 E_NET_TIMEOUT
 E_NORMALIZATION_FORM
+E_NOT_FOUND
 E_NOT_OWNER
 E_NO_LOOP
 E_NUMBER_LITERAL
@@ -1205,6 +1226,7 @@ E_PROCESS_WRITE
 E_PROJECT_ENTRY
 E_PROJECT_NOT_FOUND
 E_PROJECT_ROOT
+E_PUBLISHER_INVALID
 E_PYTHON_ARGUMENT_ORDER
 E_PYTHON_BOOL
 E_PYTHON_CLASS
@@ -1241,6 +1263,7 @@ E_SEMVER_CORE
 E_SEMVER_IDENTIFIER
 E_SEMVER_LIMIT
 E_SEMVER_PRERELEASE
+E_SIGNING_UNAVAILABLE
 E_SORT_COMPARATOR
 E_SORT_EFFECT
 E_SORT_KEY
@@ -1281,7 +1304,6 @@ E_TAR_CORRUPT
 E_TAR_LIMIT
 E_TAR_UNSAFE_PATH
 E_TAR_UNSUPPORTED_ENTRY
-E_TEST
 E_TEST_SIGNATURE
 E_TEXT_DELIMITER
 E_TIME
@@ -1298,7 +1320,6 @@ E_TIME_PARSE
 E_TIME_RANGE
 E_TLOCK_DECRYPT
 E_TLOCK_FORMAT
-E_TLS
 E_TLS_ARGUMENT
 E_TLS_CERTIFICATE
 E_TLS_HANDSHAKE
@@ -1315,7 +1336,6 @@ E_TSA_FORMAT
 E_TSA_HTTP
 E_TSA_NONCE
 E_TSA_STATUS
-E_TYPE
 E_TYPE_ANNOTATION
 E_TYPE_ARGUMENT
 E_TYPE_ASSIGN
@@ -1337,11 +1357,11 @@ E_UV_NOT_FOUND
 E_UV_UNAVAILABLE
 E_UV_VERSION_MISMATCH
 E_VERSION_EXISTS
+E_VERSION_INVALID
 E_WS_CLOSED
 E_WS_HANDSHAKE
 E_WS_PROTOCOL
 E_WS_TOO_LARGE
-E_X
 E_X509
 E_X509_ALG
 R_ALLOCATION_LIMIT
@@ -1400,7 +1420,6 @@ R_HTTP_REQUEST
 R_HTTP_STATUS
 R_HTTP_TIMEOUT
 R_HTTP_URL
-R_INDEX
 R_INDEX_BOUNDS
 R_INDEX_INVALID
 R_INSTANCE_CLOSED
@@ -1415,7 +1434,6 @@ R_JSON_INDEX
 R_JSON_KEY
 R_JSON_PARSE
 R_JSON_TYPE
-R_JSON_TYPER_JSON_DUPLICATE_KEYR_JSON_PARSE
 R_LIST_INDEX
 R_LOCAL_UNINITIALIZED
 R_MAP_DUPLICATE_KEY
@@ -1706,4 +1724,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:224f233b9ec0aa073d8be15368aca3e9473639034f0576a2c14351e9c18f44a9. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:45a175c641bafb9cd885db11845822905044bb9d6b0fe33d59da61296363177c. Validated by `cargo xtask agent-reference --check`. -->

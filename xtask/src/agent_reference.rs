@@ -75,10 +75,15 @@ fn walk_files(directory: &Path, output: &mut Vec<PathBuf>) -> Result<(), String>
             if path.ends_with("language/self_host") {
                 continue;
             }
+            // Integration tests hold strings that only look like codes (`"E_" + n`, `E_FIRST`
+            // in a test program), not definitions of codes the runtime reports.
+            if path.file_name().is_some_and(|name| name == "tests") {
+                continue;
+            }
             walk_files(&path, output)?;
         } else if path
             .extension()
-            .is_some_and(|extension| extension == "rs" || extension == "gu")
+            .is_some_and(|extension| extension == "rs" || extension == "gu" || extension == "js")
         {
             output.push(path);
         }
@@ -88,7 +93,13 @@ fn walk_files(directory: &Path, output: &mut Vec<PathBuf>) -> Result<(), String>
 
 fn error_codes(root: &Path) -> Result<Vec<String>, String> {
     let mut files = Vec::new();
-    for directory in [root.join("crates"), root.join("language")] {
+    // The codes the runtime, the standard library, the `frames` package and the registry report.
+    for directory in [
+        root.join("crates"),
+        root.join("language"),
+        root.join("packages/frames/src"),
+        root.join("registry/src"),
+    ] {
         walk_files(&directory, &mut files)?;
     }
     let mut codes = std::collections::BTreeSet::new();
