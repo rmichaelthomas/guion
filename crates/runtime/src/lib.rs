@@ -9600,55 +9600,87 @@ unsafe extern "C" fn native_resolve_function(
     if arena.is_null() || args.is_null() || meta.is_null() {
         return 0;
     }
-    // SAFETY: the arena belongs to the native invocation making this call.
-    let arena = unsafe { &mut *arena };
-    let Some(context) = arena.runtime_context.as_ref() else {
-        return 0;
-    };
-    let (index, captured): (usize, Option<Shared<Vec<Value>>>) =
-        match native_backend::native_fn_immediate_index(handle) {
-            Some(index) => (index, None),
-            None => match arena.value(handle) {
-                Some(Value::Function(index)) => (*index, None),
-                Some(Value::Closure(index, values)) => (*index, Some(values.clone())),
-                _ => return 0,
-            },
+    // The types of the captured values that are not scalars, when there are any: they are held
+    // in the arena once the target is known (see `NativeListArena::captured_words`).
+    let mut staging: Option<(Shared<Vec<Value>>, Vec<Type>)> = None;
+    let (index, entry, held) = {
+        // SAFETY: the arena belongs to the native invocation making this call.
+        let arena = unsafe { &*arena };
+        let Some(context) = arena.runtime_context.as_ref() else {
+            return 0;
         };
-    let artifact = Arc::clone(&context.artifact);
-    let instance_pointer = context.instance;
-    let Some(callee) = artifact.functions.get(index) else {
-        return 0;
+        let (index, captured): (usize, &[Value]) =
+            match native_backend::native_fn_immediate_index(handle) {
+                Some(index) => (index, &[]),
+                None => match arena.value(handle) {
+                    Some(Value::Function(index)) => (*index, &[]),
+                    Some(Value::Closure(index, values)) => (*index, values.as_slice()),
+                    _ => return 0,
+                },
+            };
+        let Some(callee) = context.artifact.functions.get(index) else {
+            return 0;
+        };
+        let held = captured.len();
+        if held > native_backend::NATIVE_MAX_CAPTURED || callee.parameters.len() != held + argc {
+            return 0;
+        }
+        let code = |ty: &Type| native_backend::native_fn_type_code(ty).unwrap_or(0);
+        let types_match = callee.parameters[held..]
+            .iter()
+            .enumerate()
+            .all(|(position, ty)| code(ty) == (signature >> (position * 4)) & 0xF)
+            && code(&callee.result) == (signature >> 48) & 0xF;
+        if !types_match {
+            return 0;
+        }
+        // The target is looked up before anything is staged, so a call that goes to the
+        // interpreter leaves the arena as it was.
+        // SAFETY: the instance outlives the arena attached to it.
+        let entry = unsafe { context.instance.as_ref() }
+            .and_then(|instance| instance.native_code.as_ref())
+            .and_then(|code| code.indirect_entry(index));
+        let Some(entry) = entry else {
+            return 0;
+        };
+        for (position, (value, ty)) in captured.iter().zip(&callee.parameters).enumerate() {
+            let word = match (value, ty) {
+                (Value::Int(value), Type::Int) => match value.to_i64() {
+                    Some(word) => word,
+                    None => return 0,
+                },
+                (Value::Float64(value), Type::Float64) => value.get().to_bits() as i64,
+                (Value::Bool(value), Type::Bool) => i64::from(*value),
+                _ => {
+                    // A list, text or function value: held in the arena for the closure, and
+                    // found there again by its captured values.
+                    let Some(Value::Closure(_, values)) = arena.value(handle) else {
+                        return 0;
+                    };
+                    if let Some(words) = arena.cached_captured_words(values) {
+                        for (position, word) in words.iter().enumerate() {
+                            // SAFETY: as below; the words are those of `held` captured values.
+                            unsafe { *args.add(position) = *word };
+                        }
+                        break;
+                    }
+                    staging = Some((values.clone(), callee.parameters[..held].to_vec()));
+                    break;
+                }
+            };
+            // SAFETY: the array has room for `NATIVE_MAX_CAPTURED` captured values.
+            unsafe { *args.add(position) = word };
+        }
+        (index, entry, held)
     };
-    let held = captured.as_ref().map_or(0, |values| values.len());
-    if held > native_backend::NATIVE_MAX_CAPTURED || callee.parameters.len() != held + argc {
-        return 0;
-    }
-    let code = |ty: &Type| native_backend::native_fn_type_code(ty).unwrap_or(0);
-    let types_match = callee.parameters[held..]
-        .iter()
-        .enumerate()
-        .all(|(position, ty)| code(ty) == (signature >> (position * 4)) & 0xF)
-        && code(&callee.result) == (signature >> 48) & 0xF;
-    if !types_match {
-        return 0;
-    }
-    // The target is looked up before anything is staged, so a call that goes to the interpreter
-    // leaves the arena as it was.
-    // SAFETY: the instance outlives the arena attached to it.
-    let entry = unsafe { instance_pointer.as_ref() }
-        .and_then(|instance| instance.native_code.as_ref())
-        .and_then(|code| code.indirect_entry(index));
-    let Some(entry) = entry else {
-        return 0;
-    };
-    if let Some(captured) = &captured {
-        // Scalars are words; a list, text or function value is held in the arena for the
-        // closure (see `captured_words`).
-        let Some(words) = arena.captured_words(captured, &callee.parameters[..held]) else {
+    if let Some((captured, types)) = staging {
+        // SAFETY: the arena belongs to the native invocation making this call.
+        let arena = unsafe { &mut *arena };
+        let Some(words) = arena.captured_words(&captured, &types) else {
             return 0;
         };
         for (position, word) in words.into_iter().enumerate() {
-            // SAFETY: the array has room for `NATIVE_MAX_CAPTURED` captured values.
+            // SAFETY: as above.
             unsafe { *args.add(position) = word };
         }
     }

@@ -1908,6 +1908,15 @@ impl NativeListArena {
         }
     }
 
+    /// The words held for a closure's captured values by an earlier `captured_words`, if any.
+    #[inline]
+    pub(crate) fn cached_captured_words(&self, captured: &Shared<Vec<Value>>) -> Option<&[i64]> {
+        self.capture_cache
+            .iter()
+            .find(|(held, _)| Shared::ptr_eq(held, captured))
+            .map(|(_, words)| words.as_slice())
+    }
+
     /// The words a closure's captured values are passed as to its machine code, from `types`
     /// (the target's leading parameters). A scalar is its word; a list, text or function value
     /// is held in the arena the first time (not owned, so the callee copies before it appends)
