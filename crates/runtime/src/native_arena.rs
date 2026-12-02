@@ -476,9 +476,20 @@ impl NativeListArena {
 
     /// True when a call left nothing in the arena: no handles, charges, output or errors. A
     /// pristine arena needs no reset before the next call.
+    #[inline]
     pub(crate) fn is_pristine(&self) -> bool {
-        self.retained_entries() == self.baseline_entries
-            && (self.baseline_entries == 0 || self.baseline_valid)
+        self.pristine_with(0)
+    }
+
+    /// `is_pristine` for a batch that holds entries for all of its calls: those stay.
+    #[inline]
+    pub(crate) fn is_pristine_over_baseline(&self) -> bool {
+        self.baseline_valid && self.pristine_with(self.baseline_entries)
+    }
+
+    #[inline(always)]
+    fn pristine_with(&self, entries: usize) -> bool {
+        self.retained_entries() == entries
             && self.charged_bytes == 0
             && self.pending_output.is_empty()
             && self.pending_stderr.is_empty()

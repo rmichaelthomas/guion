@@ -1163,6 +1163,7 @@ fn is_scalar_type(ty: &Type) -> bool {
 }
 
 /// The raw word native code reads for `value` as a parameter of type `ty`.
+#[inline(always)]
 fn scalar_word(value: &Value, ty: &Type) -> Option<i64> {
     match (value, ty) {
         (Value::Int(integer), Type::Int) => integer.to_i64(),
@@ -1173,6 +1174,7 @@ fn scalar_word(value: &Value, ty: &Type) -> Option<i64> {
 }
 
 /// The value native code returned as a raw word of type `ty`.
+#[inline(always)]
 fn scalar_value(word: i64, ty: &Type) -> Value {
     match ty {
         Type::Int => Value::Int(BigInt::from_i64(word)),
@@ -6287,6 +6289,56 @@ impl Instance {
         accumulator: Option<&Value>,
         item: &Value,
     ) -> Result<Value, RuntimeError> {
+        if batch.staged_captures || batch.element_list.is_some() {
+            return self.batch_step_held(batch, entry, budget, span, call, accumulator, item);
+        }
+        let general = |this: &mut Self| {
+            let mut args = Vec::with_capacity(1 + usize::from(accumulator.is_some()));
+            args.extend(accumulator.cloned());
+            args.push(item.clone());
+            call(this, args)
+        };
+        entry.words.clear();
+        entry.words.extend_from_slice(&batch.captured_words);
+        if let (Some(value), Some(ty)) = (accumulator, &batch.accumulator) {
+            match scalar_word(value, ty) {
+                Some(word) => entry.words.push(word),
+                None => return general(self),
+            }
+        }
+        match scalar_word(item, &batch.element) {
+            Some(word) => entry.words.push(word),
+            None => return general(self),
+        }
+        let vm_args = || {
+            let mut args = batch.captured_values.clone();
+            args.extend(accumulator.cloned());
+            args.push(item.clone());
+            args
+        };
+        let stepped =
+            self.batch_invoke(batch, entry, budget, span, &general, &vm_args, false, None);
+        self.flush_batch_calls(batch);
+        match stepped? {
+            Stepped::Word(word) => Ok(scalar_value(word, &batch.result)),
+            Stepped::Value(value) => Ok(value),
+        }
+    }
+
+    /// `batch_step` for a batch whose elements are lists, or whose target takes captured values held
+    /// in the arena.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn batch_step_held(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+        call: HigherOrderCall<'_>,
+        accumulator: Option<&Value>,
+        item: &Value,
+    ) -> Result<Value, RuntimeError> {
         let general = |this: &mut Self| {
             let mut args = Vec::with_capacity(1 + usize::from(accumulator.is_some()));
             args.extend(accumulator.cloned());
@@ -6530,7 +6582,8 @@ impl Instance {
                 && match (batch.effect_free, batch.staged_captures) {
                     (true, false) => arena.is_pristine_after_effect_free_call(),
                     (true, true) => arena.is_pristine_over_baseline_after_effect_free_call(),
-                    (false, _) => arena.is_pristine(),
+                    (false, false) => arena.is_pristine(),
+                    (false, true) => arena.is_pristine_over_baseline(),
                 }
             {
                 batch.fuel.amount.set(raw.unused_fuel);
@@ -6627,6 +6680,7 @@ impl Instance {
     /// interpreter's call for the same arguments; `vm_args` the full argument list (captured
     /// values first) for resuming the function in the interpreter.
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn batch_invoke(
         &mut self,
         batch: &BatchTarget,
@@ -6711,7 +6765,11 @@ impl Instance {
             if carry_fuel {
                 batch.fuel.amount.set(raw.unused_fuel);
             }
-            if !arena.is_pristine() {
+            if !(if batch.staged_captures {
+                arena.is_pristine_over_baseline()
+            } else {
+                arena.is_pristine()
+            }) {
                 let committed = self.commit_native_output(arena);
                 arena.reset();
                 arena.bind(
