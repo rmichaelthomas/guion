@@ -51,7 +51,7 @@ test('the compiler adapter and the VM run a hello program end to end', async () 
   assert.equal(response.stdout, 'Hello, Guion!\n');
 });
 
-async function compileAndRun(source, limits) {
+async function compileAndRun(source, limits, call = { entry: 'main', arguments: [] }) {
   const compiler = await instantiate('guion_compiler.wasm');
   const vm = await instantiate('guion_vm.wasm');
   const encoded = new TextEncoder().encode(source);
@@ -61,7 +61,7 @@ async function compileAndRun(source, limits) {
   assert.equal(status, 0, 'the program compiles');
   const artifact = new Uint8Array(compiler.memory.buffer, compiler.result_artifact_ptr(), compiler.result_artifact_len()).slice();
   const request = new TextEncoder().encode(JSON.stringify({
-    abi: { major: 1, minor: 0 }, entry: 'main', arguments: [], capabilities: [], limits,
+    abi: { major: 1, minor: 0 }, entry: call.entry, arguments: call.arguments, capabilities: [], limits,
   }));
   const artifactPointer = put(vm, vm.allocate_input, artifact);
   const requestPointer = put(vm, vm.allocate_input, request);
@@ -106,6 +106,16 @@ test('a step budget above the default needs the explicit option, up to a hard ce
   assert.equal(raised.value.value, '3000');
   const over = await compileAndRun(loop, { steps: 50000001, allowRaisedSteps: true });
   assert.equal(over.code, 'E_ABI_LIMIT');
+});
+
+test('a Text argument over 64 KiB needs the explicit size option, and then round-trips', async () => {
+  const echo = 'fn main() -> Int:\n    return 0\n\nfn echo(t: Text) -> Text:\n    return t\n';
+  const big = { type: 'Text', value: 'x'.repeat(65537) };
+  const refused = await compileAndRun(echo, { steps: 10000 }, { entry: 'echo', arguments: [big] });
+  assert.equal(refused.code, 'E_ABI_LIMIT');
+  const raised = await compileAndRun(echo, { steps: 10000, allowRaisedSizes: true }, { entry: 'echo', arguments: [big] });
+  assert.equal(raised.ok, true, raised.code);
+  assert.deepEqual(raised.value, big);
 });
 
 test('wasm.build.json hashes match the files', async () => {
