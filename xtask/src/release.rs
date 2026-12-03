@@ -36,6 +36,7 @@ const RELEASE_DOCS: &[&str] = &[
     "architecture.md",
     "reference.md",
     "browser.md",
+    "host-functions.md",
     "web.md",
     "templates.md",
     "compatibility-and-migrations.md",
@@ -1400,5 +1401,13 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let page = fs::read_to_string(root.join("docs/browser.md")).unwrap();
         assert!(page.contains("execute_artifact_v1") && page.contains("R_HOST_UNSUPPORTED"));
+    }
+
+    #[test]
+    fn shipped_docs_contain_the_host_functions_page() {
+        assert!(
+            RELEASE_DOCS.contains(&"host-functions.md"),
+            "the host functions page must ship under share/guion/docs"
+        );
     }
 }

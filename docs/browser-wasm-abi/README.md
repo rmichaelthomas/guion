@@ -1,14 +1,18 @@
 # Guion browser runtime ABI
 
-This crate exposes the same portable production VM used by native Guion. ABI 1.0 adds typed browser calls while retaining the earlier pointer/i64 exports. It grants no browser or host capabilities by default.
+This crate exposes the same portable production VM used by native Guion. ABI 1.0 adds typed browser calls while retaining the earlier pointer/i64 exports. ABI 1.1 adds host functions: a page can list `namespace:function` names in `capabilities`, and the module pauses at a call to one and resumes with the page's answer. It grants no browser or host capabilities by default.
 
-- [ABI 1.0 specification](SPEC.md)
+- [ABI 1.1 specification](SPEC.md) (1.0 and 1.1)
+- [Host functions](../host-functions.md)
 - [Execution plan and verification status](EXECUTION_PLAN.md)
 - [Strict request schema](schema/v1-request.schema.json)
 - [Response schema](schema/v1-response.schema.json)
+- ABI 1.1: [request](schema/v1_1-request.schema.json), [response](schema/v1_1-response.schema.json) (adds `pending`, status 2) and [resume](schema/v1_1-resume.schema.json) schemas
 - [Text request/response fixtures](fixtures/)
 - [Browser-call example program](examples/typed-browser.gu)
+- [Host-call example program](examples/host-call.gu) and [the page that answers it](examples/host-call.mjs)
 - [Node Wasm ABI smoke script](../../evaluation/completion/test_browser_wasm_abi_v1.mjs)
+- [Node host-call smoke script (ABI 1.1)](../../evaluation/completion/test_browser_wasm_abi_v1_1.mjs)
 
 ## Run the ABI smoke
 
@@ -56,7 +60,8 @@ function run(artifactBytes, request) {
       vm.memory.buffer, vm.result_response_ptr(), vm.result_response_len(),
     ).slice(); // Copy before the next Wasm call.
     const response = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(responseBytes));
-    if (status !== (response.ok ? 0 : 1)) throw new Error("Invalid Guion Wasm status");
+    // `response.ok` is the truth about the run. (An ABI 1.0 request returns status 0 even for a
+    // run that failed; an ABI 1.1 request can also return 2 while waiting on a host function.)
     return response;
   } finally {
     vm.release_input(artifactPtr, artifactBytes.length);
@@ -72,4 +77,13 @@ const response = run(artifactBytes, {
   limits: { steps: 1000, outputBytes: 1024 },
 });
 if (!response.ok) throw new Error(`${response.code}: ${response.message}`);
+```
+
+## Host functions (ABI 1.1)
+
+To let a program call functions the page provides, send `abi: {major: 1, minor: 1}` with the names in `capabilities`, and answer each pause with `resume_artifact_v1`. The playground loader does this in `runWithHost` (`site/src/playground/loader.mjs`, shipped as `loader.mjs`); [host-functions.md](../host-functions.md) and `examples/host-call.mjs` show a page answering two functions, and the node smoke runs it:
+
+```sh
+cargo run --locked --offline -p guion-cli -- build docs/browser-wasm-abi/examples/host-call.gu --output /tmp/host-call.gub
+node evaluation/completion/test_browser_wasm_abi_v1_1.mjs /tmp/host-call.gub target/wasm32-unknown-unknown/release/guion_vm_wasm.wasm
 ```

@@ -393,3 +393,53 @@ fn a_function_with_a_host_call_runs_in_the_interpreter_beside_native_code() {
         "the function holding the host call is not native: {compiled:?}"
     );
 }
+
+// The documented embedder: `crates/runtime/examples/host_functions.rs` is compiled into this
+// test and run, and `docs/host-functions.md` is checked to show it unchanged.
+#[path = "../examples/host_functions.rs"]
+mod example;
+
+#[test]
+fn the_documented_embedder_example_runs() {
+    let (output, value, total) = example::run().expect("the example runs");
+    assert_eq!(
+        output,
+        "tea\n350\nscone\n275\nskipped: no price for unicorn\n"
+    );
+    assert_eq!(value, int(625));
+    assert_eq!(total, 625);
+}
+
+fn repository_file(path: &str) -> String {
+    std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path),
+    )
+    .unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+#[test]
+fn the_host_functions_page_shows_the_files_the_tests_run() {
+    let page = repository_file("docs/host-functions.md");
+    for (language, path) in [
+        ("guion", "language/examples/host_functions.gu"),
+        ("rust", "crates/runtime/examples/host_functions.rs"),
+        ("guion", "docs/browser-wasm-abi/examples/host-call.gu"),
+        ("js", "docs/browser-wasm-abi/examples/host-call.mjs"),
+    ] {
+        let file = repository_file(path);
+        let block = format!("```{language}\n{}\n```", file.trim_end());
+        assert!(
+            page.contains(&block),
+            "docs/host-functions.md must show {path} as a ```{language} block, unchanged"
+        );
+    }
+    // The program output the page prints is what the example prints.
+    let (output, value, total) = example::run().unwrap();
+    let printed = format!("{output}result: {value}\nthe application recorded {total}\n");
+    assert!(
+        page.contains(&format!("```text\n{printed}```")),
+        "the output block of docs/host-functions.md must match the example's output"
+    );
+}

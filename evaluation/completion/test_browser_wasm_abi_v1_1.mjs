@@ -21,6 +21,13 @@ for (const name of ["resume_artifact_v1", "cancel_artifact_v1", "execute_artifac
 const modules = await loadModules(null, wasmBytes);
 assert.equal(modules.vm.guion_wasm_abi_version(), 0x0001_0001);
 
+// The page example the documentation shows runs here, as written.
+const { answerThePage } = await import("../../docs/browser-wasm-abi/examples/host-call.mjs");
+const documented = await answerThePage(runWithHost, modules, artifact);
+assert.equal(documented.ok, true, JSON.stringify(documented));
+assert.equal(documented.value, "4");
+assert.equal(documented.stdout, "asking the page\ntitle: Dune\nsaved\n");
+
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const calls = [];
 const hostFunctions = {

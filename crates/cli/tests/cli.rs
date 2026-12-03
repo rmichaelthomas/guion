@@ -4550,3 +4550,74 @@ fn a_manifest_host_entry_does_not_make_the_command_line_provide_the_function() {
     assert!(stderr.contains("R_HOST_CALL_UNAVAILABLE"), "{stderr}");
     let _ = fs::remove_dir_all(dir);
 }
+
+// The two example programs the host function documentation shows are checked and inspected
+// from the files themselves, and the `host_calls` excerpt on the page is what inspect prints.
+#[test]
+fn the_documented_host_function_examples_check_and_inspect() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let guion = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_guion"))
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap()
+    };
+    for (path, names) in [
+        (
+            "language/examples/host_functions.gu",
+            vec!["shop:price_of", "shop:record_total"],
+        ),
+        (
+            "docs/browser-wasm-abi/examples/host-call.gu",
+            vec!["app:fetch_title", "app:save_note"],
+        ),
+    ] {
+        let checked = guion(&["check", path]);
+        assert!(
+            checked.status.success(),
+            "{path}: {}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
+        let inspected = guion(&["inspect", "--json", path]);
+        assert!(inspected.status.success(), "{path}");
+        let report: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+        let found: Vec<&str> = report["host_calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|call| call["function"].as_str().unwrap())
+            .collect();
+        assert_eq!(found, names, "{path}");
+        assert!(report["required_effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e == "host.call"));
+        // `guion run` provides no host function.
+        let ran = guion(&["run", path]);
+        assert!(!ran.status.success());
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("R_HOST_CALL_UNAVAILABLE"),
+            "{path}"
+        );
+    }
+    let report: serde_json::Value = serde_json::from_slice(
+        &guion(&[
+            "inspect",
+            "--json",
+            "docs/browser-wasm-abi/examples/host-call.gu",
+        ])
+        .stdout,
+    )
+    .unwrap();
+    let excerpt = serde_json::to_string_pretty(&serde_json::json!({
+        "host_calls": report["host_calls"]
+    }))
+    .unwrap();
+    let page = fs::read_to_string(root.join("docs/host-functions.md")).unwrap();
+    assert!(
+        page.contains(&format!("```json\n{excerpt}\n```")),
+        "docs/host-functions.md must show the host_calls of `guion inspect --json`"
+    );
+}

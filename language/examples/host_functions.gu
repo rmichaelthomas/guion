@@ -1,0 +1,26 @@
+record Quote:
+    item: Text
+    cents: Int
+
+extern host "shop:price_of" fn price_of(item: Text) -> Option[Int]
+extern host "shop:record_total" fn record_total(cents: Int) -> Unit
+
+fn quote(item: Text) -> Result[Quote, Text]:
+    let price = price_of(item)
+    if is_some(price):
+        return Ok(Quote(item, unwrap(price)))
+    return Err("no price for " + item)
+
+fn main() -> Int:
+    var total = 0
+    for item in ["tea", "scone", "unicorn"]:
+        let result = quote(item)
+        if is_ok(result):
+            let line = unwrap(result)
+            print(line.item)
+            print(line.cents)
+            set total = total + line.cents
+        else:
+            print("skipped: " + error(result))
+    record_total(total)
+    return total
