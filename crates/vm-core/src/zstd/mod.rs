@@ -21,3 +21,17 @@ pub fn decompress(data: &[u8], limit: u64) -> Result<Vec<u8>, CompressFailure> {
 
 #[doc(hidden)]
 pub use decode::decompress_measured;
+
+/// The level `zstd_compress` uses.
+pub const DEFAULT_LEVEL: i32 = encode::params::DEFAULT_LEVEL;
+
+/// Compresses `data` as one frame at `level` (1 to 19), with the content size and no checksum.
+pub fn compress(data: &[u8], level: i32) -> Vec<u8> {
+    encode::compress(
+        data,
+        &encode::Options {
+            level,
+            checksum: false,
+        },
+    )
+}
