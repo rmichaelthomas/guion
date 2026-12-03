@@ -93,11 +93,13 @@ fn walk_files(directory: &Path, output: &mut Vec<PathBuf>) -> Result<(), String>
 
 fn error_codes(root: &Path) -> Result<Vec<String>, String> {
     let mut files = Vec::new();
-    // The codes the runtime, the standard library, the `frames` package and the registry report.
+    // The codes the runtime, the standard library, the `frames` and `plots` packages and the
+    // registry report.
     for directory in [
         root.join("crates"),
         root.join("language"),
         root.join("packages/frames/src"),
+        root.join("packages/plots/src"),
         root.join("registry/src"),
     ] {
         walk_files(&directory, &mut files)?;

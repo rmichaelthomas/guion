@@ -148,6 +148,14 @@ pub fn chart_named(name: Text) -> Result[Text, StdError]:
         return constant_series()
     return Err(plot_error("E_PLOT_VALUE", "no chart named " + name))
 
+# The SVG for `name`, or the error code when there is none: the entry the browser test calls.
+pub fn chart_text(name: Text) -> Text:
+    match chart_named(name):
+        Ok(svg):
+            return svg
+        Err(problem):
+            return problem.code
+
 fn main() -> Int:
     let given = args()
     if len(given) == 0:
