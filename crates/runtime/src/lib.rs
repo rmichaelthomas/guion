@@ -47,6 +47,7 @@ use json_decode::*;
 
 mod native_backend;
 mod net_ops;
+pub mod parquet;
 mod process_ops;
 #[cfg(feature = "python-interop")]
 pub mod python_bridge;
@@ -1736,6 +1737,152 @@ fn csv_column_value(column: stdlib_data::csv_columns::Column) -> Value {
             array(ArrayData::Bool(column.valid)),
         ]),
     )
+}
+
+fn parquet_column_record_name() -> guion_model::RecordName {
+    static NAME: std::sync::OnceLock<guion_model::RecordName> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| guion_model::RecordName::immortal("ParquetColumn"))
+        .clone()
+}
+
+fn parquet_field_record_name() -> guion_model::RecordName {
+    static NAME: std::sync::OnceLock<guion_model::RecordName> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| guion_model::RecordName::immortal("ParquetField"))
+        .clone()
+}
+
+fn parquet_column_value(column: parquet::Column) -> Value {
+    use guion_model::{ArrayData, ArrayValue};
+    let array = |data: ArrayData| Value::Array(Shared::new(ArrayValue::vector(data)));
+    Value::Record(
+        parquet_column_record_name(),
+        Shared::new(vec![
+            Value::Text(column.name.into()),
+            Value::Text(column.kind.name().into()),
+            array(ArrayData::I64(column.ints)),
+            array(ArrayData::F64(column.floats)),
+            array(ArrayData::Bool(column.flags)),
+            array(ArrayData::I64(column.codes)),
+            Value::from_list_items(
+                column
+                    .dictionary
+                    .into_iter()
+                    .map(|text| Value::Text(text.into()))
+                    .collect(),
+            ),
+            array(ArrayData::Bool(column.valid)),
+        ]),
+    )
+}
+
+fn parquet_field_value(field: parquet::Field) -> Value {
+    Value::Record(
+        parquet_field_record_name(),
+        Shared::new(vec![
+            Value::Text(field.name.into()),
+            Value::Text(field.physical.into()),
+            Value::Text(field.logical.into()),
+            Value::Text(field.kind.into()),
+            Value::Bool(field.optional),
+            Value::Bool(field.nested),
+        ]),
+    )
+}
+
+/// What a failed Parquet call becomes: an `Err` value for the program, a fault that stops it,
+/// or an interrupted call.
+enum ParquetOutcome {
+    Returned(Value),
+    Fault(RuntimeError),
+    Cancelled,
+}
+
+fn parquet_outcome(
+    failure: parquet::Failure,
+    label: &str,
+    budget: &Budget,
+    span: Span,
+) -> ParquetOutcome {
+    match failure.labelled(label) {
+        parquet::Failure::Code(code, message) => {
+            ParquetOutcome::Returned(file_error_result(RuntimeError::new(code, message, span)))
+        }
+        parquet::Failure::Io(error, what) => {
+            let fallback = if what == "write" || what == "create" {
+                "R_FILE_WRITE"
+            } else {
+                "R_FILE_READ"
+            };
+            ParquetOutcome::Returned(file_error_result(fs_ops::file_error(
+                &error, fallback, what, label, span,
+            )))
+        }
+        parquet::Failure::Allocation(bytes) => {
+            ParquetOutcome::Fault(guion_vm_core::allocation_limit_error(budget, bytes, span))
+        }
+        parquet::Failure::Cancelled => ParquetOutcome::Cancelled,
+    }
+}
+
+/// One `ParquetColumn` argument, holding shared references to its arrays.
+struct ParquetColumnArgs {
+    name: SharedText,
+    kind: SharedText,
+    ints: Shared<guion_model::ArrayValue>,
+    floats: Shared<guion_model::ArrayValue>,
+    flags: Shared<guion_model::ArrayValue>,
+    codes: Shared<guion_model::ArrayValue>,
+    dictionary: Vec<SharedText>,
+    valid: Shared<guion_model::ArrayValue>,
+}
+
+/// The columns of a `List[ParquetColumn]` argument.
+fn parquet_write_arguments(
+    value: &Value,
+    span: Span,
+) -> Result<Vec<ParquetColumnArgs>, RuntimeError> {
+    let invalid = || {
+        RuntimeError::new(
+            "R_TYPE_INVALID",
+            "parquet_write_columns requires a List[ParquetColumn]",
+            span,
+        )
+    };
+    let Value::List(items) = value else {
+        return Err(invalid());
+    };
+    let mut columns = Vec::with_capacity(items.len());
+    for item in items.iter() {
+        let Value::Record(_, fields) = item else {
+            return Err(invalid());
+        };
+        let [Value::Text(name), Value::Text(kind), Value::Array(ints), Value::Array(floats), Value::Array(flags), Value::Array(codes), dictionary, Value::Array(valid)] =
+            fields.as_slice()
+        else {
+            return Err(invalid());
+        };
+        let Value::List(entries) = dictionary else {
+            return Err(invalid());
+        };
+        let mut texts = Vec::with_capacity(entries.len());
+        for entry in entries.iter() {
+            let Value::Text(text) = entry else {
+                return Err(invalid());
+            };
+            texts.push(text.clone());
+        }
+        columns.push(ParquetColumnArgs {
+            name: name.clone(),
+            kind: kind.clone(),
+            ints: ints.clone(),
+            floats: floats.clone(),
+            flags: flags.clone(),
+            codes: codes.clone(),
+            dictionary: texts,
+            valid: valid.clone(),
+        });
+    }
+    Ok(columns)
 }
 
 fn csv_row_record_name() -> guion_model::RecordName {
@@ -3508,6 +3655,280 @@ impl Instance {
                             }];
                         }
                         push_stack!(file_error_result(error));
+                    }
+                }
+            }
+            Op::ParquetSchema | Op::ParquetRows => {
+                let path = match pop!() {
+                    Value::Text(path) => path,
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            "the Parquet path must be Text",
+                            instruction.span,
+                        ));
+                    }
+                };
+                let resolved = match host_file_path(&self.policy, &path, false, instruction.span) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        push_stack!(file_error_result(error));
+                        return Ok(());
+                    }
+                };
+                let effect = self.begin_effect(EffectKind::FileRead, path.as_ref());
+                let limit = self.policy.decompress_limit_bytes as u64;
+                let result = {
+                    let budget = budget.as_ref();
+                    let mut charge = |bytes: usize| budget.allocate(bytes);
+                    let mut release = |bytes: usize| budget.refund_allocation(bytes);
+                    let cancelled = || budget.is_cancelled();
+                    let mut meter = parquet::Meter {
+                        charge: &mut charge,
+                        release: &mut release,
+                        cancelled: &cancelled,
+                        decompress_limit: limit,
+                    };
+                    parquet::read::Source::open(&resolved).and_then(|mut source| {
+                        if matches!(instruction.op, Op::ParquetSchema) {
+                            parquet::read::schema(&mut source, &mut meter).map(|fields| {
+                                Value::from_list_items(
+                                    fields.into_iter().map(parquet_field_value).collect(),
+                                )
+                            })
+                        } else {
+                            parquet::read::rows(&mut source, &mut meter)
+                                .map(|rows| Value::Int(BigInt::from_i64(rows)))
+                        }
+                    })
+                };
+                match result {
+                    Ok(value) => {
+                        self.finish_effect(effect, EffectOutcome::Returned);
+                        push_stack!(Value::ResultOk(Box::new(value)));
+                    }
+                    Err(failure) => {
+                        self.finish_effect(effect, EffectOutcome::ReturnedError);
+                        match parquet_outcome(failure, &path, budget.as_ref(), instruction.span) {
+                            ParquetOutcome::Returned(value) => push_stack!(value),
+                            ParquetOutcome::Fault(error) => return Err(error),
+                            ParquetOutcome::Cancelled => return Ok(()),
+                        }
+                    }
+                }
+            }
+            Op::ParquetReadColumns | Op::ParquetReadColumnsBytes => {
+                let names = pop!();
+                let source_value = pop!();
+                let Value::List(names) = names else {
+                    return Err(RuntimeError::new(
+                        "R_TYPE_INVALID",
+                        "the Parquet column names must be a List[Text]",
+                        instruction.span,
+                    ));
+                };
+                let mut wanted = Vec::with_capacity(names.len());
+                for name in names.iter() {
+                    let Value::Text(name) = name else {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            "the Parquet column names must be a List[Text]",
+                            instruction.span,
+                        ));
+                    };
+                    wanted.push(name.to_string());
+                }
+                let from_file = matches!(instruction.op, Op::ParquetReadColumns);
+                let (label, resolved, bytes) = match source_value {
+                    Value::Text(path) if from_file => {
+                        match host_file_path(&self.policy, &path, false, instruction.span) {
+                            Ok(resolved) => (path.to_string(), Some(resolved), None),
+                            Err(error) => {
+                                push_stack!(file_error_result(error));
+                                return Ok(());
+                            }
+                        }
+                    }
+                    Value::Bytes(bytes) if !from_file => (String::new(), None, Some(bytes)),
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            "the Parquet source must be a Text path or Bytes",
+                            instruction.span,
+                        ));
+                    }
+                };
+                let effect =
+                    from_file.then(|| self.begin_effect(EffectKind::FileRead, label.as_str()));
+                let limit = self.policy.decompress_limit_bytes as u64;
+                let read = {
+                    let budget = budget.as_ref();
+                    let mut charge = |bytes: usize| budget.allocate(bytes);
+                    let mut release = |bytes: usize| budget.refund_allocation(bytes);
+                    let cancelled = || budget.is_cancelled();
+                    let mut meter = parquet::Meter {
+                        charge: &mut charge,
+                        release: &mut release,
+                        cancelled: &cancelled,
+                        decompress_limit: limit,
+                    };
+                    let source = match (&resolved, &bytes) {
+                        (Some(path), _) => parquet::read::Source::open(path),
+                        (None, Some(bytes)) => Ok(parquet::read::Source::Bytes(bytes.as_slice())),
+                        (None, None) => unreachable!("one source was chosen above"),
+                    };
+                    source.and_then(|mut source| {
+                        parquet::read::read_columns(&mut source, &wanted, &mut meter)
+                    })
+                };
+                match read {
+                    Ok(columns) => {
+                        let produced = parquet::result_overhead(&columns);
+                        if let Err(error) =
+                            charge_allocation(budget.as_ref(), produced, instruction.span)
+                        {
+                            if let Some(effect) = effect {
+                                self.finish_effect(effect, EffectOutcome::ReturnedError);
+                            }
+                            return Err(error);
+                        }
+                        let result = Value::ResultOk(Box::new(Value::from_list_items(
+                            columns.into_iter().map(parquet_column_value).collect(),
+                        )));
+                        if let Some(error) =
+                            value_limit_error(&result, &self.policy, instruction.span)
+                        {
+                            if let Some(effect) = effect {
+                                self.finish_effect(effect, EffectOutcome::ReturnedError);
+                            }
+                            return Err(error);
+                        }
+                        if let Some(effect) = effect {
+                            self.finish_effect(effect, EffectOutcome::Returned);
+                        }
+                        push_stack!(result);
+                    }
+                    Err(failure) => {
+                        match parquet_outcome(failure, &label, budget.as_ref(), instruction.span) {
+                            ParquetOutcome::Returned(value) => {
+                                if let Some(effect) = effect {
+                                    self.finish_effect(effect, EffectOutcome::ReturnedError);
+                                }
+                                push_stack!(value);
+                            }
+                            ParquetOutcome::Fault(error) => {
+                                if let Some(effect) = effect {
+                                    self.finish_effect(effect, EffectOutcome::ReturnedError);
+                                }
+                                return Err(error);
+                            }
+                            ParquetOutcome::Cancelled => {
+                                if let Some(effect) = effect {
+                                    self.finish_effect(effect, EffectOutcome::Interrupted);
+                                }
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+            Op::ParquetWriteColumns => {
+                let codec = pop!();
+                let columns_value = pop!();
+                let path = pop!();
+                let (Value::Text(codec), Value::Text(path)) = (codec, path) else {
+                    return Err(RuntimeError::new(
+                        "R_TYPE_INVALID",
+                        "parquet_write_columns requires a Text path and a Text codec",
+                        instruction.span,
+                    ));
+                };
+                let args = parquet_write_arguments(&columns_value, instruction.span)?;
+                let resolved = match host_file_path(&self.policy, &path, true, instruction.span) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        push_stack!(file_error_result(error));
+                        return Ok(());
+                    }
+                };
+                let effect = self.begin_effect(EffectKind::FileWrite, path.as_ref());
+                let limit = self.policy.decompress_limit_bytes as u64;
+                let result = {
+                    let budget = budget.as_ref();
+                    let mut charge = |bytes: usize| budget.allocate(bytes);
+                    let mut release = |bytes: usize| budget.refund_allocation(bytes);
+                    let cancelled = || budget.is_cancelled();
+                    let mut meter = parquet::Meter {
+                        charge: &mut charge,
+                        release: &mut release,
+                        cancelled: &cancelled,
+                        decompress_limit: limit,
+                    };
+                    let views: Option<Vec<parquet::ColumnView<'_>>> = args
+                        .iter()
+                        .map(|column| {
+                            use guion_model::ArrayData;
+                            let kind = parquet::Kind::from_name(&column.kind)?;
+                            let ArrayData::I64(ints) = &column.ints.data else {
+                                return None;
+                            };
+                            let ArrayData::F64(floats) = &column.floats.data else {
+                                return None;
+                            };
+                            let ArrayData::Bool(flags) = &column.flags.data else {
+                                return None;
+                            };
+                            let ArrayData::I64(codes) = &column.codes.data else {
+                                return None;
+                            };
+                            let ArrayData::Bool(valid) = &column.valid.data else {
+                                return None;
+                            };
+                            Some(parquet::ColumnView {
+                                name: column.name.as_ref(),
+                                kind,
+                                ints,
+                                floats,
+                                flags,
+                                codes,
+                                dictionary: column
+                                    .dictionary
+                                    .iter()
+                                    .map(|text| text.as_ref())
+                                    .collect(),
+                                valid,
+                            })
+                        })
+                        .collect();
+                    match views {
+                        None => Err(parquet::Failure::Code(
+                            "E_PARQUET_SHAPE",
+                            "a ParquetColumn holds an unknown kind or arrays of the wrong type"
+                                .into(),
+                        )),
+                        Some(views) => parquet::write::write_columns(
+                            &resolved,
+                            &views,
+                            &codec,
+                            concat!("guion version ", env!("CARGO_PKG_VERSION")),
+                            &mut meter,
+                        ),
+                    }
+                };
+                match result {
+                    Ok(rows) => {
+                        self.finish_effect(effect, EffectOutcome::Returned);
+                        push_stack!(Value::ResultOk(Box::new(Value::Int(BigInt::from_i64(
+                            rows as i64
+                        )))));
+                    }
+                    Err(failure) => {
+                        self.finish_effect(effect, EffectOutcome::ReturnedError);
+                        match parquet_outcome(failure, &path, budget.as_ref(), instruction.span) {
+                            ParquetOutcome::Returned(value) => push_stack!(value),
+                            ParquetOutcome::Fault(error) => return Err(error),
+                            ParquetOutcome::Cancelled => return Ok(()),
+                        }
                     }
                 }
             }
@@ -8532,6 +8953,7 @@ fn is_outside_effect(op: &Op) -> bool {
         Op::WriteText
         | Op::WriteTextAtomic
         | Op::WriteBytes
+        | Op::ParquetWriteColumns
         | Op::PythonCall(..)
         | Op::PythonCallKw(..)
         | Op::HostCall(..)

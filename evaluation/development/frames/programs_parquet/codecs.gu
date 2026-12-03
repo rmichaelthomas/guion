@@ -1,0 +1,30 @@
+import "std:compress"
+
+# Compresses data/rows.csv with each codec and prints, for each: the compressed size, the
+# milliseconds of the best of 3 compressions, and of the best of 3 decompressions.
+fn time_codec(name: Text, data: Bytes, pack: fn(Bytes) -> Bytes, unpack: fn(Bytes, Int) -> Result[Bytes, StdError]) -> Unit:
+    var best_pack = 1000000000
+    var best_unpack = 1000000000
+    var packed = pack(data)
+    var round = 0
+    while round < 3:
+        let start = unix_time_ms()
+        set packed = pack(data)
+        let middle = unix_time_ms()
+        let back = unwrap(unpack(packed, len(data) + 1))
+        let end = unix_time_ms()
+        if middle - start < best_pack:
+            set best_pack = middle - start
+        if end - middle < best_unpack:
+            set best_unpack = end - middle
+        assert(len(back) == len(data))
+        set round = round + 1
+    print(name + " " + int_to_text(len(packed)) + " " + int_to_text(best_pack) + " " + int_to_text(best_unpack))
+
+fn main() -> Unit:
+    let data = unwrap(read_bytes("data/rows.csv"))
+    print("raw " + int_to_text(len(data)))
+    time_codec("gzip", data, gzip_compress, gzip_decompress)
+    time_codec("zstd", data, zstd_compress, zstd_decompress)
+    time_codec("snappy", data, snappy_compress, snappy_decompress)
+    time_codec("lz4", data, lz4_compress, lz4_decompress)

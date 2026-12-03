@@ -876,6 +876,10 @@ pub(crate) fn is_world_operation(op: &guion_model::Op) -> bool {
             | Op::FileOpenWriter
             | Op::FileWrite
             | Op::FileCloseWriter
+            | Op::ParquetSchema
+            | Op::ParquetRows
+            | Op::ParquetReadColumns
+            | Op::ParquetWriteColumns
             | Op::CsvOpen
             | Op::CsvNext
             | Op::CsvReadColumns

@@ -1,0 +1,421 @@
+{
+  "rows": 1000000,
+  "unit": "milliseconds per call: median of 7 calls after one warm-up, median of 3 runs",
+  "machine": {
+    "cpu": "Apple M1 Pro",
+    "os": "macOS-27.0.1-arm64-arm-64bit-Mach-O"
+  },
+  "versions": {
+    "guion": "guion 0.11.0 (artifact format 96, timezone data 2026c)",
+    "pandas": "3.1.1",
+    "pyarrow": "26.0.1"
+  },
+  "file_bytes": {
+    "out_guion.parquet": 20948027,
+    "out_pandas.parquet": 22063406,
+    "rows.csv": 35818077,
+    "rows.parquet": 22063406
+  },
+  "lanes": {
+    "read_parquet": {
+      "guion_ms": 25.0,
+      "pandas_ms": 15.0,
+      "guion_runs": [
+        {
+          "samples_ms": [
+            26.0,
+            26.0,
+            25.0,
+            26.0,
+            25.0,
+            25.0,
+            26.0
+          ],
+          "median_ms": 26.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            26.0,
+            26.0,
+            25.0,
+            25.0,
+            25.0,
+            26.0,
+            25.0
+          ],
+          "median_ms": 25.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            27.0,
+            26.0,
+            25.0,
+            25.0,
+            25.0,
+            25.0,
+            25.0
+          ],
+          "median_ms": 25.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        }
+      ],
+      "pandas_runs": [
+        {
+          "samples_ms": [
+            16.0,
+            15.0,
+            15.0,
+            15.0,
+            16.0,
+            15.0,
+            15.0
+          ],
+          "median_ms": 15.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            16.0,
+            15.0,
+            14.0,
+            15.0,
+            15.0,
+            15.0,
+            14.0
+          ],
+          "median_ms": 15.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            16.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0
+          ],
+          "median_ms": 15.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        }
+      ],
+      "guion_over_pandas": 1.6666666666666667
+    },
+    "read_csv": {
+      "guion_ms": 31.0,
+      "pandas_ms": 16.0,
+      "guion_runs": [
+        {
+          "samples_ms": [
+            31.0,
+            30.0,
+            30.0,
+            30.0,
+            32.0,
+            32.0,
+            32.0
+          ],
+          "median_ms": 31.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            32.0,
+            31.0,
+            30.0,
+            31.0,
+            30.0,
+            30.0,
+            31.0
+          ],
+          "median_ms": 31.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            31.0,
+            31.0,
+            31.0,
+            31.0,
+            34.0,
+            31.0,
+            31.0
+          ],
+          "median_ms": 31.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        }
+      ],
+      "pandas_runs": [
+        {
+          "samples_ms": [
+            24.0,
+            21.0,
+            16.0,
+            16.0,
+            16.0,
+            16.0,
+            16.0
+          ],
+          "median_ms": 16.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            18.0,
+            17.0,
+            16.0,
+            16.0,
+            16.0,
+            16.0,
+            16.0
+          ],
+          "median_ms": 16.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            18.0,
+            16.0,
+            16.0,
+            16.0,
+            16.0,
+            17.0,
+            16.0
+          ],
+          "median_ms": 16.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        }
+      ],
+      "guion_over_pandas": 1.9375
+    },
+    "write_parquet": {
+      "guion_ms": 84.0,
+      "pandas_ms": 80.0,
+      "guion_runs": [
+        {
+          "samples_ms": [
+            82.0,
+            79.0,
+            79.0,
+            80.0,
+            92.0,
+            90.0,
+            94.0
+          ],
+          "median_ms": 82.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            93.0,
+            82.0,
+            91.0,
+            88.0,
+            86.0,
+            90.0,
+            80.0
+          ],
+          "median_ms": 88.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            88.0,
+            84.0,
+            90.0,
+            82.0,
+            89.0,
+            84.0,
+            81.0
+          ],
+          "median_ms": 84.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        }
+      ],
+      "pandas_runs": [
+        {
+          "samples_ms": [
+            86.0,
+            80.0,
+            83.0,
+            90.0,
+            81.0,
+            79.0,
+            79.0
+          ],
+          "median_ms": 81.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            88.0,
+            92.0,
+            78.0,
+            78.0,
+            79.0,
+            78.0,
+            79.0
+          ],
+          "median_ms": 79.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            80.0,
+            81.0,
+            79.0,
+            81.0,
+            79.0,
+            79.0,
+            81.0
+          ],
+          "median_ms": 80.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        }
+      ],
+      "guion_over_pandas": 1.05
+    },
+    "parquet_vs_csv_read": 0.8064516129032258
+  },
+  "codecs_on_rows_csv": {
+    "guion": {
+      "raw_bytes": 35818077,
+      "gzip": {
+        "bytes": 13794545,
+        "compress_ms": 1295.0,
+        "decompress_ms": 117.0
+      },
+      "zstd": {
+        "bytes": 16410133,
+        "compress_ms": 399.0,
+        "decompress_ms": 146.0
+      },
+      "snappy": {
+        "bytes": 22848408,
+        "compress_ms": 121.0,
+        "decompress_ms": 36.0
+      },
+      "lz4": {
+        "bytes": 22165966,
+        "compress_ms": 93.0,
+        "decompress_ms": 11.0
+      }
+    },
+    "reference_libraries": {
+      "raw_bytes": 35818077,
+      "gzip": {
+        "bytes": 13731503,
+        "compress_ms": 2997.0,
+        "decompress_ms": 91.0
+      },
+      "zstd": {
+        "bytes": 13445569,
+        "compress_ms": 70.0,
+        "decompress_ms": 22.0
+      },
+      "snappy": {
+        "bytes": 22287240,
+        "compress_ms": 73.0,
+        "decompress_ms": 20.0
+      },
+      "lz4": {
+        "bytes": 23042444,
+        "compress_ms": 63.0,
+        "decompress_ms": 7.0
+      }
+    }
+  }
+}

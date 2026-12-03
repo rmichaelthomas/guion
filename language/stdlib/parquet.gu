@@ -1,0 +1,116 @@
+pub import "std:http_types"
+
+# std:parquet: flat Parquet files, read and written natively (artifact format 96).
+#
+# The reader decodes a file row group by row group straight into typed columns, the shape
+# `csv_read_columns` gives, and the writer produces the files pyarrow writes by default. All of
+# it is Guion's own code: the Thrift footer, every encoding and the codecs (zstd, Snappy, gzip,
+# LZ4). Parquet needs the file-read grant (reading) or the file-write grant (writing), and runs
+# only in the native runtime: the browser VM answers R_HOST_UNSUPPORTED.
+#
+# parquet_read_columns(path, columns) reads the named columns in the order given, or every
+# column when the list is empty. Each ParquetColumn holds its values in the storage for its
+# `kind` only (`ints` for i64 and timestamp, `floats`, `flags`, or `codes` with `dictionary` for
+# text), which has the column's length; `valid` is true where a value is present, and a missing
+# row holds 0, 0.0, false or code 0. A text column is codes into one dictionary, in order of
+# first appearance in the rows, across every row group.
+#
+# What is read, and as what:
+#   INT32, INT64 and every signed or unsigned INT(8, 16, 32) ........ i64
+#   UINT_64 ....................................... i64, E_PARQUET_VALUE above the largest i64
+#   FLOAT, DOUBLE, FLOAT16 ........................ f64 (FLOAT widens exactly)
+#   DECIMAL (INT32, INT64, FIXED_LEN_BYTE_ARRAY, BYTE_ARRAY) ... f64: the nearest f64 to the
+#                                                     decimal, exact up to 15 significant digits
+#   BOOLEAN ....................................... bool
+#   STRING, ENUM, JSON, UUID (as 8-4-4-4-12 text), and BYTE_ARRAY with no annotation holding
+#   only UTF-8 ................................... text; invalid UTF-8 in an annotated column is
+#                                                     E_PARQUET_VALUE, in an unannotated one
+#                                                     E_PARQUET_UNSUPPORTED (frames has no bytes)
+#   TIMESTAMP (millis, micros, nanos), INT96 and DATE .... timestamp, in microseconds since the
+#                                                     epoch: nanoseconds are floored to a
+#                                                     microsecond, a DATE is midnight UTC
+#   TIME ........................................... i64 microseconds since midnight
+#
+# Codecs: UNCOMPRESSED, SNAPPY, GZIP, ZSTD, LZ4_RAW and the Hadoop-framed LZ4. Encodings: PLAIN,
+# RLE, dictionary, DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY and
+# BYTE_STREAM_SPLIT. Data pages of version 1 and 2 are read.
+#
+# Refused: a column that is a list, a map or a group, Brotli or LZO pages, an encrypted file,
+# and any other encoding (E_PARQUET_UNSUPPORTED, naming the column); a file that is not Parquet
+# or is damaged (E_PARQUET_FORMAT, naming the file); a column that is not in the file
+# (E_PARQUET_COLUMN); a value that cannot be read as its kind (E_PARQUET_VALUE). A page that
+# decompresses past `[runtime] decompress_limit_bytes` is E_COMPRESS_LIMIT, and a file whose
+# columns pass the allocation limit fails with R_ALLOCATION_LIMIT, as `csv_read_columns` does.
+# Every error is a StdError whose `path` names the file (empty for parquet_read_columns_bytes).
+#
+# parquet_write_columns(path, columns, codec) writes the columns and returns the number of rows.
+# `codec` is "none", "snappy", "gzip", "zstd" or "lz4_raw" (anything else is
+# E_PARQUET_ARGUMENT). Columns of unequal length, two columns of one name, or a code outside the
+# dictionary are E_PARQUET_SHAPE; no column at all writes a file with no column and no rows, as
+# pyarrow does. The file holds row groups of at most 1,048,576 rows, every column optional, data
+# pages of about 1 MiB, dictionary-encoded text (plain when a chunk's dictionary passes 1 MiB)
+# and per-chunk statistics; `created_by` names the running Guion. It is written to a sibling
+# temporary file and renamed into place, so a failed write leaves no partial file.
+
+# One column of a Parquet file, in the layout of std:csv's CsvColumn. `kind` is "i64", "f64",
+# "bool", "text" or "timestamp".
+pub record ParquetColumn:
+    name: Text
+    kind: Text
+    ints: Array[i64]
+    floats: Array[f64]
+    flags: Array[bool]
+    codes: Array[i64]
+    dictionary: List[Text]
+    valid: Array[bool]
+
+# One top-level field of a file's schema. `physical` is the Parquet type ("BOOLEAN", "INT32",
+# "INT64", "INT96", "FLOAT", "DOUBLE", "BYTE_ARRAY", "FIXED_LEN_BYTE_ARRAY", or "GROUP"),
+# `logical` the annotation ("STRING", "TIMESTAMP(MICROS,true)", "DECIMAL(10,2)", "DATE",
+# "INT(8,true)", or "" for none), and `kind` the frames kind it reads as, or "" when it cannot
+# be read (a nested field, BSON, INTERVAL, a column of only nulls).
+pub record ParquetField:
+    name: Text
+    physical: Text
+    logical: Text
+    kind: Text
+    optional: Bool
+    nested: Bool
+
+fn parquet_problem(problem: FileError, path: Text) -> StdError:
+    return StdError(file_error_code(problem), file_error_message(problem), path, 0, 0)
+
+pub fn parquet_schema(path: Text) -> Result[List[ParquetField], StdError]:
+    match native_parquet_schema(path):
+        Ok(fields):
+            return Ok(fields)
+        Err(problem):
+            return Err(parquet_problem(problem, path))
+
+pub fn parquet_rows(path: Text) -> Result[Int, StdError]:
+    match native_parquet_rows(path):
+        Ok(rows):
+            return Ok(rows)
+        Err(problem):
+            return Err(parquet_problem(problem, path))
+
+pub fn parquet_read_columns(path: Text, columns: List[Text]) -> Result[List[ParquetColumn], StdError]:
+    match native_parquet_read_columns(path, columns):
+        Ok(read):
+            return Ok(read)
+        Err(problem):
+            return Err(parquet_problem(problem, path))
+
+pub fn parquet_read_columns_bytes(data: Bytes, columns: List[Text]) -> Result[List[ParquetColumn], StdError]:
+    match native_parquet_read_columns_bytes(data, columns):
+        Ok(read):
+            return Ok(read)
+        Err(problem):
+            return Err(parquet_problem(problem, ""))
+
+pub fn parquet_write_columns(path: Text, columns: List[ParquetColumn], codec: Text) -> Result[Int, StdError]:
+    match native_parquet_write_columns(path, columns, codec):
+        Ok(rows):
+            return Ok(rows)
+        Err(problem):
+            return Err(parquet_problem(problem, path))

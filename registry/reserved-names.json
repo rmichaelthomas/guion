@@ -23,6 +23,7 @@
     "log",
     "math",
     "net",
+    "parquet",
     "path",
     "pkg",
     "process",

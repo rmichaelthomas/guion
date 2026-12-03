@@ -13,6 +13,7 @@ pub import "text.gu"
 pub import "cast.gu"
 pub import "timestamp.gu"
 pub import "apply.gu"
+pub import "parquet.gu"
 
 pub fn frames_version() -> Text:
-    return "0.2.0"
+    return "0.3.0"

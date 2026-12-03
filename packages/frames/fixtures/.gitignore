@@ -5,3 +5,4 @@ none.jsonl
 order.jsonl
 order-out.jsonl
 chunks.jsonl
+parquet-out-*.parquet

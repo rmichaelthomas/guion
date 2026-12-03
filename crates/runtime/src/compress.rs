@@ -38,14 +38,14 @@ fn ok(value: Value) -> Value {
 
 /// A sibling path for a file being written, renamed over the destination on success so a refused
 /// or failed run leaves nothing partial behind.
-struct PartFile {
+pub(crate) struct PartFile {
     path: PathBuf,
     destination: PathBuf,
     done: bool,
 }
 
 impl PartFile {
-    fn new(destination: &Path) -> Self {
+    pub(crate) fn new(destination: &Path) -> Self {
         let name = destination
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -59,7 +59,11 @@ impl PartFile {
         }
     }
 
-    fn commit(mut self) -> io::Result<()> {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn commit(mut self) -> io::Result<()> {
         fs::rename(&self.path, &self.destination)?;
         self.done = true;
         Ok(())

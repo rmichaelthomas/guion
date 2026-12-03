@@ -3270,7 +3270,10 @@ fn inspection_report(
                 | Op::FsWalk
                 | Op::FileOpenLines
                 | Op::CsvOpen
-                | Op::CsvReadColumns => {
+                | Op::CsvReadColumns
+                | Op::ParquetSchema
+                | Op::ParquetRows
+                | Op::ParquetReadColumns => {
                     direct_effects[function_index].insert("filesystem.read".into());
                 }
                 Op::Fs(function) => {
@@ -3291,7 +3294,8 @@ fn inspection_report(
                 | Op::WriteBytes
                 | Op::FileOpenWriter
                 | Op::FileWrite
-                | Op::FileCloseWriter => {
+                | Op::FileCloseWriter
+                | Op::ParquetWriteColumns => {
                     direct_effects[function_index].insert("filesystem.write".into());
                 }
                 Op::Net(_) | Op::Tls(_) => {

@@ -6,6 +6,8 @@ Benchmarks of the `frames` package against pandas on a seeded 1,000,000-row CSV 
 - `read_compute.py` (`results_read_compute.json`, `results_remeasure.json`): the CSV read with start-up taken out.
 - `bench_map.py` (`results_map.json`): `column_map_f64` with a function value and `frame_apply_f64`.
 - `bench_breadth.py` (`results_breadth.json`): the heavier operations added later, below.
+- `bench_parquet.py` (`results_parquet.json`): Parquet read and write and the compression codecs, below.
+- `generate_parquet.py` and `verify_parquet.py`: the Parquet fixtures (`packages/frames/fixtures/parquet`) and the cross-check of Guion's reader and writer against pyarrow, pandas and DuckDB.
 
 ## Breadth operations
 
@@ -45,3 +47,28 @@ Reading the table:
 - `frame_pivot`, `frame_describe`, `frame_drop_duplicates` on a column of mostly distinct floats, and `column_year` are 2.9 to 3.1 times pandas; `frame_group` `median` and `nunique` and `frame_join` `"outer"` are 1.3 to 1.8 times, and `column_rolling_mean` is level with it. Nothing else but the two lanes above is more than 3.1 times slower. The group `std` and `var`, the right join, the duplicate drop on two keys, `frame_melt`, `column_cumsum`, the text lanes and `column_weekday` are faster than pandas.
 
 The Guion lanes call the package as it is (`pkg:frames`, copied into `programs_breadth/.guion` by `guion add`); the programs read `programs_breadth/data`, a copy of `programs/data` that `bench_breadth.py` makes.
+
+## Parquet
+
+Machine: Apple M1 Pro, macOS 27.0.1 (arm64), shared with other work while this ran (load average about 6). Guion `guion 0.11.0 (artifact format 96)`, built with `cargo build --release`; pandas 3.1.1, NumPy 2.5.4, PyArrow 26.0.1, DuckDB 2.0.1 (`pip install -r requirements.txt`).
+
+Run `python3 generate.py` and then `python3 bench_parquet.py [path-to-pandas-python]`. `rows.csv` is converted to `programs_parquet/data/rows.parquet` with pyarrow (Snappy). Each lane times one call inside the process after one warm-up call: the median of 7 calls, the whole program run three times, the table holding the median of the three medians (the three agree within 4 percent; `results_parquet.json` has every run). Each lane prints a checksum (rows, the sum and count of `x`, the sum of `id`) and a Guion checksum must match pandas' to a relative 1e-9 or the run stops. The pandas lanes are `pandas.read_parquet(..., engine="pyarrow")`, `pandas.read_csv` and `DataFrame.to_parquet(..., engine="pyarrow")` (Snappy).
+
+| Operation | Guion ms | pandas ms | Guion / pandas |
+|---|---:|---:|---:|
+| `frame_read_parquet` (1,000,000 rows, 5 columns, Snappy) | 25 | 15 | 1.67 |
+| `frame_read_csv` (the same data) | 31 | 16 | 1.94 |
+| `frame_write_parquet` (Snappy; 20.9 MB against pandas' 22.1 MB) | 84 | 80 | 1.05 |
+
+`frame_read_parquet` takes 0.81 of `frame_read_csv` on the same data. The Parquet read is single-threaded; pyarrow decodes the columns on several threads.
+
+Codecs on the 35.8 MB `rows.csv` (`programs_parquet/codecs.gu`, and `programs_parquet/codecs_pd.py` for the libraries pyarrow wraps), best of 3 calls:
+
+| Codec | Guion bytes | Guion compress ms | Guion decompress ms | Library bytes | Library compress ms | Library decompress ms |
+|---|---:|---:|---:|---:|---:|---:|
+| gzip | 13,794,545 | 1,295 | 117 | 13,731,503 | 2,997 | 91 |
+| zstd | 16,410,133 | 399 | 146 | 13,445,569 | 70 | 22 |
+| Snappy | 22,848,408 | 121 | 36 | 22,287,240 | 73 | 20 |
+| LZ4 | 22,165,966 | 93 | 11 | 23,042,444 | 63 | 7 |
+
+Snappy and LZ4 are within 2 times of the libraries on both sides (Snappy 1.7 times to compress and 1.8 to decode, LZ4 1.5 and 1.6) and LZ4 makes the smaller file. The zstd lane is `ruzstd` 0.9.1, which implements only `Uncompressed` and `Fastest` (zstd level 1; its `Default`, `Better` and `Best` are `unimplemented!()`), so the encoder makes a 22 percent larger file in 5.7 times libzstd's time, and its decoder, which adds no overhead of ours (calling `FrameDecoder` directly into a preallocated vector takes the same time), takes 6.6 times libzstd's; that gap is ruzstd's own (known issue 55).
