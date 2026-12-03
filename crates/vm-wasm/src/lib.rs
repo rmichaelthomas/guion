@@ -9,11 +9,13 @@
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use guion_model::{
-    Artifact, BigInt, Float64, RecordDefinition, Shared, SharedJson, TextMap, Value,
+    Artifact, BigInt, Float64, RecordDefinition, RuntimeError, Shared, SharedJson, Span, TextMap,
+    Value,
 };
-use guion_vm_core::{PortableHost, VmLimits};
+use guion_vm_core::{host_function_name, PortableHost, RunOutcome, Suspension, VmHost, VmLimits};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::{cell::UnsafeCell, sync::Arc};
 
@@ -60,14 +62,20 @@ pub const MAX_BROWSER_ALLOCATION_BYTES: usize = 16 * 1024 * 1024;
 /// stays [`MAX_BROWSER_ALLOCATION_BYTES`].
 pub const MAX_RAISED_BROWSER_ALLOCATION_BYTES: usize = 256 * 1024 * 1024;
 
-/// ABI version, packed as `(major << 16) | minor`. Version 1 adds typed request/response
-/// exports while preserving the legacy pointer/i64 exports.
-pub const WASM_ABI_VERSION: u32 = 0x0001_0000;
+/// ABI version, packed as `(major << 16) | minor`. Version 1.0 added typed request/response
+/// exports while preserving the legacy pointer/i64 exports; 1.1 adds host calls that pause
+/// the run (`resume_artifact_v1`, `cancel_artifact_v1`).
+pub const WASM_ABI_VERSION: u32 = 0x0001_0001;
+/// The most host function names one ABI 1.1 request may list in `capabilities`.
+pub const MAX_HOST_CAPABILITIES: usize = 64;
+/// The longest host function name, in bytes.
+pub const MAX_HOST_CAPABILITY_BYTES: usize = 128;
 
 /// Return the packed WebAssembly ABI version implemented by this module.
 ///
 /// A missing export means the module predates ABI version discovery. ABI 1.0 adds typed
-/// calls and retains the legacy pointer-based functions for existing callers.
+/// calls and retains the legacy pointer-based functions for existing callers. ABI 1.1 is
+/// additive: a request that carries `abi` 1.0 is answered exactly as by a 1.0 module.
 #[no_mangle]
 pub extern "C" fn guion_wasm_abi_version() -> u32 {
     WASM_ABI_VERSION
@@ -293,6 +301,11 @@ pub extern "C" fn release_input(pointer: u32, length: u32) {
 /// `pointer` must be the live buffer returned by `allocate_input`, with its original length.
 #[no_mangle]
 pub unsafe extern "C" fn execute_artifact(pointer: u32, length: u32, max_steps: u32) -> u32 {
+    if run_is_waiting() {
+        // Leave the waiting run, and the response it left, as they are.
+        set_error(WAITING_MESSAGE);
+        return 1;
+    }
     reset_result();
     if pointer == 0 || length == 0 {
         set_error("artifact input is empty");
@@ -500,6 +513,10 @@ impl AbiFailure {
 }
 
 const ABI_V1: AbiVersion = AbiVersion { major: 1, minor: 0 };
+const ABI_V1_1: AbiVersion = AbiVersion { major: 1, minor: 1 };
+
+const WAITING_MESSAGE: &str =
+    "a run is waiting on a host call; resume or cancel it before starting another";
 
 /// Execute one typed ABI request and return its JSON response envelope.
 ///
@@ -509,17 +526,30 @@ pub fn execute_artifact_request(artifact_bytes: &[u8], request_json: &[u8]) -> V
     execute_artifact_request_with_status(artifact_bytes, request_json).0
 }
 
-fn execute_artifact_request_with_status(
+/// Execute one typed ABI request and return its JSON response with the status the
+/// `execute_artifact_v1` export returns: `0` for a response the run produced, `1` for an
+/// ABI failure (and, for a 1.1 request, for any `ok: false` response), `2` when the run
+/// is waiting on a host call.
+pub fn execute_artifact_request_with_status(
     artifact_bytes: &[u8],
     request_json: &[u8],
 ) -> (Vec<u8>, u32) {
+    if run_is_waiting() {
+        return serialize_failure_for(ABI_V1_1, "E_ABI_STATE", WAITING_MESSAGE);
+    }
     let mut ceilings = WireCeilings::DEFAULT;
-    let result = execute_typed(artifact_bytes, request_json, &mut ceilings);
+    let mut echo = ABI_V1;
+    let result = execute_typed(artifact_bytes, request_json, &mut ceilings, &mut echo);
     match result {
-        Ok(response) => serialize_response_within(response, 0, ceilings),
+        Ok(Typed::Response(response)) => {
+            // ABI 1.0 answers `0` even for a run that failed; a 1.1 request gets `1`.
+            let status = if echo == ABI_V1 || response.ok { 0 } else { 1 };
+            serialize_response_within(response, status, ceilings)
+        }
+        Ok(Typed::Pending(pending)) => serialize_pending(pending, ceilings),
         Err(failure) => serialize_response_within(
             WireResponse {
-                abi: ABI_V1,
+                abi: echo,
                 ok: false,
                 value: None,
                 stdout: None,
@@ -542,16 +572,19 @@ fn serialize_response_within(
     success_status: u32,
     ceilings: WireCeilings,
 ) -> (Vec<u8>, u32) {
+    let abi = response.abi;
     match serde_json::to_vec(&response) {
         Ok(bytes) if bytes.len() <= ceilings.response_bytes => (bytes, success_status),
-        Ok(_) => serialize_limit_error("serialized response exceeds the browser ABI limit"),
-        Err(_) => serialize_limit_error("could not serialize the browser ABI response"),
+        Ok(_) => {
+            serialize_limit_error_for(abi, "serialized response exceeds the browser ABI limit")
+        }
+        Err(_) => serialize_limit_error_for(abi, "could not serialize the browser ABI response"),
     }
 }
 
-fn serialize_limit_error(message: &str) -> (Vec<u8>, u32) {
+fn serialize_limit_error_for(abi: AbiVersion, message: &str) -> (Vec<u8>, u32) {
     let response = WireResponse {
-        abi: ABI_V1,
+        abi,
         ok: false,
         value: None,
         stdout: None,
@@ -563,11 +596,18 @@ fn serialize_limit_error(message: &str) -> (Vec<u8>, u32) {
     (serde_json::to_vec(&response).unwrap_or_default(), 1)
 }
 
+/// What a typed request produced: a finished response, or a run waiting on a host call.
+enum Typed {
+    Response(WireResponse),
+    Pending(WirePendingResponse),
+}
+
 fn execute_typed(
     artifact_bytes: &[u8],
     request_json: &[u8],
     ceilings: &mut WireCeilings,
-) -> Result<WireResponse, AbiFailure> {
+    echo: &mut AbiVersion,
+) -> Result<Typed, AbiFailure> {
     // The hard ceiling is checked on length alone, before anything is parsed.
     if request_json.len() > MAX_RAISED_REQUEST_BYTES {
         return Err(AbiFailure::new(
@@ -603,22 +643,27 @@ fn execute_typed(
         None => serde_json::from_slice(request_json)
             .map_err(|error| AbiFailure::new("E_ABI_REQUEST", error.to_string()))?,
     };
-    if request.abi != ABI_V1 {
+    if request.abi != ABI_V1 && request.abi != ABI_V1_1 {
         return Err(AbiFailure::new(
             "E_ABI_VERSION",
             format!(
-                "unsupported ABI version {}.{}; this module implements 1.0",
+                "unsupported ABI version {}.{}; this module implements 1.0 and 1.1",
                 request.abi.major, request.abi.minor
             ),
         ));
     }
+    // From here every response echoes the version the request spoke.
+    *echo = request.abi;
+    let host_calls = request.abi == ABI_V1_1;
     if request.entry.is_empty() || request.entry.len() > 128 {
         return Err(AbiFailure::new(
             "E_ABI_ENTRY",
             "entry must contain between 1 and 128 UTF-8 bytes",
         ));
     }
-    if !request.capabilities.is_empty() {
+    if host_calls {
+        check_host_capabilities(&request.capabilities)?;
+    } else if !request.capabilities.is_empty() {
         return Err(AbiFailure::new(
             "E_CAPABILITY_UNSUPPORTED",
             "ABI 1.0 grants no host capabilities",
@@ -696,6 +741,13 @@ fn execute_typed(
         MAX_BROWSER_ALLOCATION_BYTES
     });
 
+    if host_calls {
+        let mut host = PortableHost::new(Arc::new(artifact), limits)
+            .with_host_grants(request.capabilities.iter().cloned());
+        let outcome = host.invoke_resumable(&request.entry, args, step_budget);
+        return conclude(host, wire_ceilings, 1, nodes, outcome);
+    }
+
     let mut host = PortableHost::new(Arc::new(artifact.clone()), limits);
     let run = host.invoke(&request.entry, args, step_budget);
     let stdout = host.take_output();
@@ -709,7 +761,7 @@ fn execute_typed(
                 &mut nodes,
                 wire_ceilings,
             )?;
-            Ok(WireResponse {
+            Ok(Typed::Response(WireResponse {
                 abi: ABI_V1,
                 ok: true,
                 value: Some(value),
@@ -717,9 +769,9 @@ fn execute_typed(
                 steps: Some(u32::try_from(run.steps).unwrap_or(u32::MAX)),
                 code: None,
                 message: None,
-            })
+            }))
         }
-        Err(error) => Ok(WireResponse {
+        Err(error) => Ok(Typed::Response(WireResponse {
             abi: ABI_V1,
             ok: false,
             value: None,
@@ -727,8 +779,285 @@ fn execute_typed(
             steps: Some(steps),
             code: Some(error.code),
             message: Some(error.message),
-        }),
+        })),
     }
+}
+
+/// `namespace:function`: parts of `[a-z][a-z0-9_]*`, the namespace's parts joined by `.`.
+fn is_host_function_name(name: &str) -> bool {
+    fn part(text: &str) -> bool {
+        let mut bytes = text.bytes();
+        bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+            && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    }
+    name.split_once(':')
+        .is_some_and(|(namespace, function)| namespace.split('.').all(part) && part(function))
+}
+
+/// Validate the names an ABI 1.1 page says it will answer.
+fn check_host_capabilities(names: &[String]) -> Result<(), AbiFailure> {
+    if names.len() > MAX_HOST_CAPABILITIES {
+        return Err(AbiFailure::new(
+            "E_ABI_REQUEST",
+            format!("capabilities lists more than {MAX_HOST_CAPABILITIES} host functions"),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for name in names {
+        if name.len() > MAX_HOST_CAPABILITY_BYTES {
+            return Err(AbiFailure::new(
+                "E_ABI_REQUEST",
+                format!("a capability name exceeds {MAX_HOST_CAPABILITY_BYTES} bytes"),
+            ));
+        }
+        if !is_host_function_name(name) {
+            return Err(AbiFailure::new(
+                "E_ABI_REQUEST",
+                format!("capability `{name}` must be a host function name, `namespace:function`"),
+            ));
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(AbiFailure::new(
+                "E_ABI_REQUEST",
+                format!("capability `{name}` is listed twice"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct WirePending {
+    id: u64,
+    call: String,
+    arguments: Vec<WireValue>,
+    stdout: String,
+    steps: u32,
+}
+
+#[derive(Serialize)]
+struct WirePendingResponse {
+    abi: AbiVersion,
+    pending: WirePending,
+}
+
+/// A run paused at a host call. The module keeps one; it owns the host, so output and the
+/// step budget carry across the pause.
+struct WaitingRun {
+    host: PortableHost,
+    suspension: Suspension,
+    id: u64,
+    ceilings: WireCeilings,
+}
+
+thread_local! {
+    // The module is single-threaded; the thread-local keeps native tests, which run on
+    // several threads, apart from one another.
+    static WAITING: RefCell<Option<WaitingRun>> = const { RefCell::new(None) };
+}
+
+fn run_is_waiting() -> bool {
+    WAITING.with(|waiting| waiting.borrow().is_some())
+}
+
+fn store_waiting(run: WaitingRun) {
+    WAITING.with(|waiting| *waiting.borrow_mut() = Some(run));
+}
+
+fn take_waiting() -> Option<WaitingRun> {
+    WAITING.with(|waiting| waiting.borrow_mut().take())
+}
+
+/// Turn what the resumable VM returned into a response, storing the run if it paused.
+fn conclude(
+    host: PortableHost,
+    ceilings: WireCeilings,
+    id: u64,
+    mut nodes: usize,
+    outcome: Result<RunOutcome, RuntimeError>,
+) -> Result<Typed, AbiFailure> {
+    let artifact = Arc::clone(host.artifact());
+    let steps = u32::try_from(host.steps_used()).unwrap_or(u32::MAX);
+    let stdout = host.output().to_owned();
+    match outcome {
+        Ok(RunOutcome::Finished(value)) => {
+            let value =
+                encode_wire_value_within(&value, &artifact.records, 0, &mut nodes, ceilings)?;
+            Ok(Typed::Response(WireResponse {
+                abi: ABI_V1_1,
+                ok: true,
+                value: Some(value),
+                stdout: Some(stdout),
+                steps: Some(steps),
+                code: None,
+                message: None,
+            }))
+        }
+        Ok(RunOutcome::Suspended(suspension)) => {
+            let call = host_function_name(suspension.external(&artifact));
+            let mut arguments = Vec::with_capacity(suspension.arguments().len());
+            for argument in suspension.arguments() {
+                arguments.push(encode_wire_value_within(
+                    argument,
+                    &artifact.records,
+                    0,
+                    &mut nodes,
+                    ceilings,
+                )?);
+            }
+            let pending = WirePendingResponse {
+                abi: ABI_V1_1,
+                pending: WirePending {
+                    id,
+                    call,
+                    arguments,
+                    stdout,
+                    steps,
+                },
+            };
+            store_waiting(WaitingRun {
+                host,
+                suspension,
+                id,
+                ceilings,
+            });
+            Ok(Typed::Pending(pending))
+        }
+        Err(error) => Ok(Typed::Response(WireResponse {
+            abi: ABI_V1_1,
+            ok: false,
+            value: None,
+            stdout: Some(stdout),
+            steps: Some(steps),
+            code: Some(error.code),
+            message: Some(error.message),
+        })),
+    }
+}
+
+/// Serialize a pending response. If it cannot be sent the run is over: drop it.
+fn serialize_pending(pending: WirePendingResponse, ceilings: WireCeilings) -> (Vec<u8>, u32) {
+    match serde_json::to_vec(&pending) {
+        Ok(bytes) if bytes.len() <= ceilings.response_bytes => (bytes, 2),
+        outcome => {
+            drop(take_waiting());
+            let message = match outcome {
+                Ok(_) => "serialized response exceeds the browser ABI limit",
+                Err(_) => "could not serialize the browser ABI response",
+            };
+            serialize_limit_error_for(ABI_V1_1, message)
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResumeRequest {
+    id: u64,
+    #[serde(default)]
+    result: Option<WireValue>,
+    #[serde(default)]
+    error: Option<ResumeError>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResumeError {
+    message: String,
+}
+
+/// Answer the host call the module is waiting on, and return the next response with its
+/// status (`0`, `1` or `2`), as `resume_artifact_v1` does.
+pub fn resume_artifact_request(request_json: &[u8]) -> (Vec<u8>, u32) {
+    // A request that cannot be used leaves the run waiting; one whose answer is unusable
+    // ends it.
+    let Some(waiting) = take_waiting() else {
+        return serialize_failure_for(ABI_V1_1, "E_ABI_STATE", "no host call is waiting");
+    };
+    let refuse = |waiting: WaitingRun, failure: AbiFailure| {
+        let response = serialize_failure_for(ABI_V1_1, &failure.code, &failure.message);
+        store_waiting(waiting);
+        response
+    };
+    let limit = if waiting.ceilings.nodes > MAX_WIRE_NODES {
+        MAX_RAISED_REQUEST_BYTES
+    } else {
+        MAX_REQUEST_BYTES
+    };
+    if request_json.len() > limit {
+        return refuse(
+            waiting,
+            AbiFailure::new(
+                "E_ABI_LIMIT",
+                format!("resume request exceeds the {limit}-byte browser ABI limit"),
+            ),
+        );
+    }
+    let request: ResumeRequest = match serde_json::from_slice(request_json) {
+        Ok(request) => request,
+        Err(error) => return refuse(waiting, AbiFailure::new("E_ABI_REQUEST", error.to_string())),
+    };
+    if request.result.is_some() == request.error.is_some() {
+        return refuse(
+            waiting,
+            AbiFailure::new(
+                "E_ABI_REQUEST",
+                "a resume request carries exactly one of `result` and `error`",
+            ),
+        );
+    }
+    if request.id != waiting.id {
+        let message = format!("host call {} is waiting, not {}", waiting.id, request.id);
+        return refuse(waiting, AbiFailure::new("E_ABI_STATE", message));
+    }
+    let WaitingRun {
+        mut host,
+        suspension,
+        id,
+        ceilings,
+    } = waiting;
+    let artifact = Arc::clone(host.artifact());
+    let mut nodes = 0;
+    let answer = match (request.result, request.error) {
+        (Some(wire), _) => {
+            match decode_wire_value_within(wire, &artifact.records, 0, &mut nodes, ceilings) {
+                Ok(value) => Ok(value),
+                // The answer is not a value the ABI can carry: the run is over.
+                Err(failure) => {
+                    return serialize_failure_for(ABI_V1_1, &failure.code, &failure.message)
+                }
+            }
+        }
+        (None, Some(error)) => {
+            let name = host_function_name(suspension.external(&artifact));
+            let mut message = error.message;
+            let mut end = message.len().min(MAX_ERROR_BYTES);
+            while !message.is_char_boundary(end) {
+                end -= 1;
+            }
+            message.truncate(end);
+            Err(RuntimeError::new(
+                "R_HOST_CALL_FAILED",
+                format!("host function `{name}` failed: {message}"),
+                Span::default(),
+            ))
+        }
+        (None, None) => unreachable!("exactly one answer was checked above"),
+    };
+    let outcome = host.resume(suspension, answer);
+    match conclude(host, ceilings, id + 1, nodes, outcome) {
+        Ok(Typed::Response(response)) => {
+            let status = if response.ok { 0 } else { 1 };
+            serialize_response_within(response, status, ceilings)
+        }
+        Ok(Typed::Pending(pending)) => serialize_pending(pending, ceilings),
+        Err(failure) => serialize_failure_for(ABI_V1_1, &failure.code, &failure.message),
+    }
+}
+
+/// Drop a waiting run, if there is one.
+pub fn cancel_waiting_run() {
+    drop(take_waiting());
 }
 
 #[cfg(test)]
@@ -1156,6 +1485,13 @@ pub unsafe extern "C" fn execute_artifact_v1(
     request_pointer: u32,
     request_length: u32,
 ) -> u32 {
+    if run_is_waiting() {
+        // Leave the waiting run alone; its own response is replaced by this refusal.
+        reset_result();
+        let (response, status) = serialize_failure_for(ABI_V1_1, "E_ABI_STATE", WAITING_MESSAGE);
+        store_response(&response);
+        return status;
+    }
     reset_result();
     if artifact_pointer == 0 || artifact_length == 0 {
         let (response, status) = serialize_failure("E_ABI_ARTIFACT", "artifact input is empty");
@@ -1196,9 +1532,13 @@ pub unsafe extern "C" fn execute_artifact_v1(
 }
 
 fn serialize_failure(code: &str, message: &str) -> (Vec<u8>, u32) {
+    serialize_failure_for(ABI_V1, code, message)
+}
+
+fn serialize_failure_for(abi: AbiVersion, code: &str, message: &str) -> (Vec<u8>, u32) {
     serialize_response(
         WireResponse {
-            abi: ABI_V1,
+            abi,
             ok: false,
             value: None,
             stdout: None,
@@ -1215,6 +1555,43 @@ fn store_response(response: &[u8]) {
     let length = response.len().min(MAX_RAISED_RESPONSE_BYTES);
     slot.response.clear();
     slot.response.extend_from_slice(&response[..length]);
+}
+
+/// Answer the host call a run is waiting on. Returns 0 (finished, `ok: true`), 1 (a failure
+/// envelope) or 2 (waiting on another host call); the JSON is at `result_response_ptr/len`.
+///
+/// # Safety
+/// `pointer` must be the live buffer returned by `allocate_input` with its original length,
+/// and must not be released until this function returns. The caller releases it afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn resume_artifact_v1(pointer: u32, length: u32) -> u32 {
+    reset_result();
+    let (response, status) = if pointer == 0 || length == 0 {
+        serialize_failure_for(ABI_V1_1, "E_ABI_REQUEST", "resume input is empty")
+    } else if length as usize > MAX_RAISED_REQUEST_BYTES {
+        serialize_failure_for(
+            ABI_V1_1,
+            "E_ABI_LIMIT",
+            "input exceeds the browser ABI limit",
+        )
+    } else if !is_live_input(pointer, length) {
+        serialize_failure_for(
+            ABI_V1_1,
+            "E_ABI_POINTER",
+            "pointer and length must match a live allocated input buffer",
+        )
+    } else {
+        let request = std::slice::from_raw_parts(pointer as *const u8, length as usize);
+        resume_artifact_request(request)
+    };
+    store_response(&response);
+    status
+}
+
+/// Drop a run that is waiting on a host call. Safe to call when none is waiting.
+#[no_mangle]
+pub extern "C" fn cancel_artifact_v1() {
+    cancel_waiting_run();
 }
 
 #[no_mangle]

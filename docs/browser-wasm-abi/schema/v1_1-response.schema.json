@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Guion WebAssembly ABI 1.1 response",
+  "description": "What execute_artifact_v1 and resume_artifact_v1 leave at result_response_ptr/len for an ABI 1.1 request. `pending` (status 2) means the run is waiting on a host call and the module holds it. A failure raised before the request's version is known carries abi 1.0, as in ABI 1.0.",
+  "oneOf": [
+    {"$ref": "#/$defs/success"},
+    {"$ref": "#/$defs/failure"},
+    {"$ref": "#/$defs/pending"}
+  ],
+  "$defs": {
+    "version": {
+      "type": "object", "additionalProperties": false, "required": ["major", "minor"],
+      "properties": {"major": {"const": 1}, "minor": {"enum": [0, 1]}}
+    },
+    "value": {"$ref": "v1-request.schema.json#/$defs/value"},
+    "success": {
+      "type": "object", "additionalProperties": false,
+      "required": ["abi", "ok", "value", "stdout", "steps"],
+      "properties": {
+        "abi": {"$ref": "#/$defs/version"},
+        "ok": {"const": true},
+        "value": {"$ref": "#/$defs/value"},
+        "stdout": {"type": "string", "description": "All output of the run, from before and after every pause."},
+        "steps": {"type": "integer", "minimum": 0, "maximum": 50000000, "description": "Steps of the whole run."}
+      }
+    },
+    "failure": {
+      "type": "object", "additionalProperties": false,
+      "required": ["abi", "ok", "code", "message"],
+      "properties": {
+        "abi": {"$ref": "#/$defs/version"},
+        "ok": {"const": false},
+        "code": {"type": "string", "minLength": 1},
+        "message": {"type": "string"},
+        "stdout": {"type": "string"},
+        "steps": {"type": "integer", "minimum": 0, "maximum": 50000000}
+      }
+    },
+    "pending": {
+      "type": "object", "additionalProperties": false,
+      "required": ["abi", "pending"],
+      "properties": {
+        "abi": {"type": "object", "additionalProperties": false, "required": ["major", "minor"], "properties": {"major": {"const": 1}, "minor": {"const": 1}}},
+        "pending": {
+          "type": "object", "additionalProperties": false,
+          "required": ["id", "call", "arguments", "stdout", "steps"],
+          "properties": {
+            "id": {"type": "integer", "minimum": 1, "description": "Starts at 1 for a run and rises by one at each pause. Send it back in the resume request."},
+            "call": {"$ref": "v1_1-request.schema.json#/$defs/hostFunctionName"},
+            "arguments": {"type": "array", "items": {"$ref": "#/$defs/value"}, "description": "The call's arguments, in the same wire encoding and under the same ceilings as request arguments."},
+            "stdout": {"type": "string", "description": "Output so far."},
+            "steps": {"type": "integer", "minimum": 0, "maximum": 50000000, "description": "Steps so far."}
+          }
+        }
+      }
+    }
+  }
+}

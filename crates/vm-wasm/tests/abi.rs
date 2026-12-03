@@ -15,7 +15,7 @@ const HELLO: &str = include_str!("../../vm-core/tests/fixtures/hello.gu");
 
 #[test]
 fn reports_the_typed_v1_abi_version() {
-    assert_eq!(guion_wasm_abi_version(), 0x0001_0000);
+    assert_eq!(guion_wasm_abi_version(), 0x0001_0001);
 }
 
 #[test]

@@ -6970,6 +6970,11 @@ pub struct PortableHost {
     steps_used: u64,
     verified: Option<Result<(), RuntimeError>>,
     toml: services::TomlRegistry,
+    /// The `namespace:function` names the embedder has granted; a host call to any other
+    /// name is refused. Empty by default.
+    host_grants: std::collections::BTreeSet<String>,
+    /// The step ceiling of the run in progress, so a resumed run can report steps used.
+    run_max_steps: u64,
     #[cfg(test)]
     test_hooks: TestHostHooks,
 }
@@ -6979,6 +6984,8 @@ pub struct PortableHost {
 #[cfg(test)]
 #[derive(Debug, Default)]
 struct TestHostHooks {
+    /// When set, host calls are answered from `answers` instead of the grant set.
+    scripted: bool,
     answers: std::collections::VecDeque<Result<Option<Value>, RuntimeError>>,
     calls: Vec<(String, Vec<Value>)>,
     registers: Option<Arc<RegisterPrograms>>,
@@ -6993,9 +7000,22 @@ impl PortableHost {
             steps_used: 0,
             verified: None,
             toml: services::TomlRegistry::new(limits.max_text_bytes),
+            host_grants: std::collections::BTreeSet::new(),
+            run_max_steps: 0,
             #[cfg(test)]
             test_hooks: TestHostHooks::default(),
         }
+    }
+
+    /// Grant the named host functions (`namespace:function`). A granted call pauses the run
+    /// for the embedder to answer; any other host call is `R_HOST_CALL_DENIED`.
+    pub fn with_host_grants<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.host_grants = names.into_iter().map(Into::into).collect();
+        self
     }
 
     /// Instructions consumed by the latest invocation, including one that failed.
@@ -7007,6 +7027,11 @@ impl PortableHost {
         std::mem::take(&mut self.output)
     }
 
+    /// The output printed so far by the run in progress, without taking it.
+    pub fn output(&self) -> &str {
+        &self.output
+    }
+
     /// Run an exported function with at most `max_steps` instructions.
     pub fn invoke(
         &mut self,
@@ -7014,6 +7039,69 @@ impl PortableHost {
         args: Vec<Value>,
         max_steps: u64,
     ) -> Result<PortableRun, RuntimeError> {
+        let (index, args, budget) = self.begin_invocation(export, args, max_steps)?;
+        let result = match self.start_frame(index, args, 0, &budget, None) {
+            Ok(FrameStart::Returned(value)) => Ok(value),
+            Ok(FrameStart::Vm(frame)) => run_frames(self, frame, Arc::clone(&budget)),
+            Ok(FrameStart::VmFrames(frames)) => {
+                run_frames_with_stack(self, frames, Arc::clone(&budget))
+            }
+            Err(error) => Err(error),
+        };
+        self.steps_used = max_steps.saturating_sub(budget.remaining.load(Ordering::Relaxed));
+        result.map(|return_value| PortableRun {
+            return_value,
+            steps: self.steps_used,
+        })
+    }
+
+    /// Like [`PortableHost::invoke`], but a call to a granted host function pauses the run:
+    /// the outcome is then a [`Suspension`] to resume with [`PortableHost::resume`]. Output
+    /// and steps accumulate across pauses; `steps_used` is current after every call.
+    pub fn invoke_resumable(
+        &mut self,
+        export: &str,
+        args: Vec<Value>,
+        max_steps: u64,
+    ) -> Result<RunOutcome, RuntimeError> {
+        let (index, args, budget) = self.begin_invocation(export, args, max_steps)?;
+        self.run_max_steps = max_steps;
+        let result = match self.start_frame(index, args, 0, &budget, None) {
+            Ok(FrameStart::Returned(value)) => Ok(RunOutcome::Finished(value)),
+            Ok(FrameStart::Vm(frame)) => {
+                run_frames_resumable(self, vec![frame], Arc::clone(&budget))
+            }
+            Ok(FrameStart::VmFrames(frames)) => {
+                run_frames_resumable(self, frames, Arc::clone(&budget))
+            }
+            Err(error) => Err(error),
+        };
+        self.steps_used = max_steps.saturating_sub(budget.remaining.load(Ordering::Relaxed));
+        result
+    }
+
+    /// Continue a run paused by [`PortableHost::invoke_resumable`] with the embedder's answer.
+    pub fn resume(
+        &mut self,
+        suspension: Suspension,
+        answer: Result<Value, RuntimeError>,
+    ) -> Result<RunOutcome, RuntimeError> {
+        let budget = Arc::clone(suspension.budget());
+        let result = suspension.resume(self, answer);
+        self.steps_used = self
+            .run_max_steps
+            .saturating_sub(budget.remaining.load(Ordering::Relaxed));
+        result
+    }
+
+    /// The entry checks shared by every invocation: verification, export lookup, arity,
+    /// argument types and limits. Returns the function index, the arguments and the budget.
+    fn begin_invocation(
+        &mut self,
+        export: &str,
+        args: Vec<Value>,
+        max_steps: u64,
+    ) -> Result<(usize, Vec<Value>, Arc<Budget>), RuntimeError> {
         self.output.clear();
         self.steps_used = 0;
         let artifact = Arc::clone(&self.artifact);
@@ -7058,19 +7146,7 @@ impl PortableHost {
                 return Err(error);
             }
         }
-        let result = match self.start_frame(index, args, 0, &budget, None) {
-            Ok(FrameStart::Returned(value)) => Ok(value),
-            Ok(FrameStart::Vm(frame)) => run_frames(self, frame, Arc::clone(&budget)),
-            Ok(FrameStart::VmFrames(frames)) => {
-                run_frames_with_stack(self, frames, Arc::clone(&budget))
-            }
-            Err(error) => Err(error),
-        };
-        self.steps_used = max_steps.saturating_sub(budget.remaining.load(Ordering::Relaxed));
-        result.map(|return_value| PortableRun {
-            return_value,
-            steps: self.steps_used,
-        })
+        Ok((index, args, budget))
     }
 }
 
@@ -7084,21 +7160,36 @@ impl VmHost for PortableHost {
         self.test_hooks.registers.clone()
     }
 
-    #[cfg(test)]
     fn host_call(
         &mut self,
         external: &ExternalFunction,
         args: &[Value],
         span: Span,
     ) -> Result<HostCallAnswer, RuntimeError> {
-        self.test_hooks
-            .calls
-            .push((host_function_name(external), args.to_vec()));
-        match self.test_hooks.answers.pop_front() {
-            Some(Ok(Some(value))) => Ok(HostCallAnswer::Value(value)),
-            Some(Ok(None)) => Ok(HostCallAnswer::Pending),
-            Some(Err(error)) => Err(error),
-            None => Err(host_call_unavailable_error(external, span)),
+        #[cfg(test)]
+        if self.test_hooks.scripted {
+            self.test_hooks
+                .calls
+                .push((host_function_name(external), args.to_vec()));
+            return match self.test_hooks.answers.pop_front() {
+                Some(Ok(Some(value))) => Ok(HostCallAnswer::Value(value)),
+                Some(Ok(None)) => Ok(HostCallAnswer::Pending),
+                Some(Err(error)) => Err(error),
+                None => Err(host_call_unavailable_error(external, span)),
+            };
+        }
+        let _ = args;
+        let name = host_function_name(external);
+        if self.host_grants.contains(&name) {
+            Ok(HostCallAnswer::Pending)
+        } else {
+            Err(RuntimeError::new(
+                "R_HOST_CALL_DENIED",
+                format!(
+                    "host function `{name}` is not granted; the page must list it in `capabilities`"
+                ),
+                span,
+            ))
         }
     }
 
@@ -10188,6 +10279,7 @@ mod tests {
         }
 
         fn answers(host: &mut PortableHost, list: Vec<Result<Option<Value>, RuntimeError>>) {
+            host.test_hooks.scripted = true;
             host.test_hooks.answers = list.into();
         }
 
@@ -10393,6 +10485,7 @@ mod tests {
         #[test]
         fn the_default_host_names_the_missing_function() {
             let mut host = host_for(SIMPLE);
+            host.test_hooks.scripted = true;
             let (frames, budget) = begin(&mut host, 1000);
             let error = match run_frames_resumable(&mut host, frames, budget) {
                 Err(error) => error,

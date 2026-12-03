@@ -13,7 +13,7 @@ A page that already has a compiled artifact needs only `guion_vm.wasm`. You can 
 
 ## ABI version and negotiation
 
-`guion_wasm_abi_version() -> u32` returns `(major << 16) | minor`. This module implements ABI 1.0 and returns `0x0001_0000`. A host should call it first and refuse a major version it does not know. A module with no such export predates version discovery and offers only the legacy integer interface.
+`guion_wasm_abi_version() -> u32` returns `(major << 16) | minor`. This module implements ABI 1.1 and returns `0x0001_0001`. ABI 1.1 is additive: a request that carries `abi` 1.0 behaves exactly as it did before. A host should call it first and refuse a major version it does not know. A module with no such export predates version discovery and offers only the legacy integer interface.
 
 Every request carries an `abi` object, and the module accepts only the exact version it implements: any other `major` or `minor` returns `E_ABI_VERSION`. The ABI version is independent of the `.gub` artifact format number; the artifact format is checked when the artifact is decoded.
 
@@ -158,9 +158,11 @@ Ed25519 and RFC 3161 timestamps run in the browser on the same code as the nativ
 
 New in the browser: `crypto_ed25519_public_key`, `crypto_ed25519_sign`, `crypto_ed25519_verify`, `crypto_tsa_request`, `crypto_tsa_response_token`, `crypto_tsa_verify` and `crypto_tsa_certificates`, plus the `TsaToken` record. `process_stop_requested` runs and is always false (a page has no signals). **Native only:** `sleep_ms` (a page cannot block; it returns `R_HOST_UNSUPPORTED`) and random bytes (`crypto_random_bytes`, so the 32-byte Ed25519 seed and the timestamp nonce are drawn natively or supplied by the page from `crypto.getRandomValues`). The network round trip of a timestamp request is the program's own and is not available either.
 
-## Capabilities: none
+## Capabilities
 
-ABI 1.0 grants no capabilities. `capabilities` must be `[]`; any other value returns `E_CAPABILITY_UNSUPPORTED` before the artifact runs. The browser VM runs the same instruction loop as the native runtime, but it has no host behind it. Computation, calls, records, lists, maps, text, JSON, the beacon cryptography below and `print` to standard output work. An operation that needs the host fails when it is reached with `R_HOST_UNSUPPORTED`, and the message names the operation (for example `host operation `ReadText` is not available in this environment`). The five classes of host operation that are always unavailable are:
+An ABI 1.1 request may list `namespace:function` names in `capabilities`: host functions the page will answer. A program declares such a function with `extern host "namespace:function" fn name(...) -> Type`. A call to a listed name pauses the run: `execute_artifact_v1` returns status `2` with a `pending` response naming the call and its arguments, the page answers with `resume_artifact_v1` (a result or an error), and `cancel_artifact_v1` drops a waiting run. A call to a name that is not listed is `R_HOST_CALL_DENIED`; a pending call made from inside a callback (`map_list`, a sort key) is `R_HOST_CALL_NESTED`. A host function does not make any operation in the table below work. The shapes are in `docs/browser-wasm-abi/SPEC.md`.
+
+For an ABI 1.0 request, the rest of this section applies unchanged. ABI 1.0 grants no capabilities. `capabilities` must be `[]`; any other value returns `E_CAPABILITY_UNSUPPORTED` before the artifact runs. The browser VM runs the same instruction loop as the native runtime, but it has no host behind it. Computation, calls, records, lists, maps, text, JSON, the beacon cryptography below and `print` to standard output work. An operation that needs the host fails when it is reached with `R_HOST_UNSUPPORTED`, and the message names the operation (for example `host operation `ReadText` is not available in this environment`). The five classes of host operation that are always unavailable are:
 
 1. filesystem (`read_text`, `fs_*`, file readers and writers)
 2. network (HTTP, sockets, TLS)
