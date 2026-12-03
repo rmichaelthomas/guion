@@ -548,7 +548,7 @@ fn main() -> Int:
 /// operation per class listed in `docs/browser.md`.
 #[test]
 fn host_capability_operations_stay_unsupported_in_the_browser() {
-    let cases: [(&str, &str); 22] = [
+    let cases: [(&str, &str); 27] = [
         ("args", "let value = args()"),
         ("env", "let value = env(\"HOME\")"),
         ("read_text", "let value = read_text(\"a\")"),
@@ -591,6 +591,20 @@ fn host_capability_operations_stay_unsupported_in_the_browser() {
         (
             "tls_connect",
             "let value = native_tls_connect(\"a\", 1, 1, \"b\")",
+        ),
+        ("parquet_schema", "let value = native_parquet_schema(\"a\")"),
+        ("parquet_rows", "let value = native_parquet_rows(\"a\")"),
+        (
+            "parquet_read_columns",
+            "let value = native_parquet_read_columns(\"a\", [])",
+        ),
+        (
+            "parquet_read_columns_bytes",
+            "let value = native_parquet_read_columns_bytes(bytes_from_text(\"a\"), [])",
+        ),
+        (
+            "parquet_write_columns",
+            "let value = native_parquet_write_columns(\"a\", [], \"none\")",
         ),
     ];
     for (name, body) in cases {

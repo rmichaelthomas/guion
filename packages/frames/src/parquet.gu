@@ -1,0 +1,62 @@
+# Reading and writing flat Parquet files as frames, through std:parquet.
+
+import "std:parquet"
+import "column.gu"
+import "frame.gu"
+
+fn parquet_failure(problem: StdError, path: Text) -> StdError:
+    return StdError(problem.code, problem.message, path, problem.line, problem.column)
+
+fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
+    if part.kind == "i64":
+        return Ok(column_from_i64(part.name, part.ints, part.valid))
+    if part.kind == "f64":
+        return Ok(column_from_f64(part.name, part.floats, part.valid))
+    if part.kind == "bool":
+        return Ok(column_from_bool(part.name, part.flags, part.valid))
+    if part.kind == "timestamp":
+        return Ok(column_from_timestamp(part.name, part.ints, part.valid))
+    return column_from_codes(part.name, part.codes, part.dictionary, part.valid)
+
+fn parquet_frame(parts: List[ParquetColumn], path: Text) -> Result[Frame, StdError]:
+    var seen: Map[Text, Int] = {}
+    var columns: List[Column] = []
+    for part in parts:
+        if map_has(seen, part.name):
+            return Err(frame_error("E_FRAME_COLUMN", "duplicate column name `" + part.name + "` in " + path))
+        set seen = map_set(seen, part.name, 1)
+        set columns = list_push(columns, parquet_column_of(part)?)
+    return frame_new(columns)
+
+# Reads every column of a flat Parquet file. A column's kind follows the file: integers are
+# `i64`, floating-point numbers and decimals `f64`, booleans `bool`, strings `text`, and
+# timestamps, dates and INT96 `timestamp` (microseconds since the epoch). A null is a missing
+# value. A nested column, an unsupported codec or an encrypted file is `E_PARQUET_UNSUPPORTED`,
+# a damaged file `E_PARQUET_FORMAT`, and a value that cannot be read `E_PARQUET_VALUE`.
+pub fn frame_read_parquet(path: Text) -> Result[Frame, StdError]:
+    let none: List[Text] = []
+    return frame_read_parquet_columns(path, none)
+
+# As `frame_read_parquet`, reading only the named columns, in the order given. A name that is
+# not in the file is `E_PARQUET_COLUMN`. An empty list reads every column.
+pub fn frame_read_parquet_columns(path: Text, columns: List[Text]) -> Result[Frame, StdError]:
+    let read = parquet_read_columns(path, columns)
+    if not is_ok(read):
+        return Err(parquet_failure(error(read), path))
+    return parquet_frame(unwrap(read), path)
+
+fn parquet_part_of(column: Column) -> ParquetColumn:
+    return ParquetColumn(column.name, column.kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column_valid(column))
+
+# Writes the frame as a Parquet file compressed with Snappy, as pandas and pyarrow do. Returns
+# the number of rows written.
+pub fn frame_write_parquet(frame: Frame, path: Text) -> Result[Int, StdError]:
+    return frame_write_parquet_with(frame, path, "snappy")
+
+# As `frame_write_parquet`, with the codec named: "none", "snappy", "gzip", "zstd" or
+# "lz4_raw". Any other name is `E_PARQUET_ARGUMENT`.
+pub fn frame_write_parquet_with(frame: Frame, path: Text, codec: Text) -> Result[Int, StdError]:
+    var parts: List[ParquetColumn] = []
+    for column in frame_columns(frame):
+        set parts = list_push(parts, parquet_part_of(column))
+    return parquet_write_columns(path, parts, codec)

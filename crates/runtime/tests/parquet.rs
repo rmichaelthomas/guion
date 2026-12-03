@@ -1,0 +1,956 @@
+//! The Parquet reader and writer (artifact format 96), against the files in
+//! `packages/frames/fixtures/parquet`. Cell values are written out literally: they were read
+//! from the same files with pyarrow 26.0.1 (see `evaluation/development/frames/verify_parquet.py`
+//! for the cell-by-cell comparison of every file).
+
+use guion_compiler::compile_project_with_roots;
+use guion_runtime::parquet::read::{self, Source};
+use guion_runtime::parquet::write::write_columns;
+use guion_runtime::parquet::{Column, ColumnView, Failure, Kind, Meter};
+use guion_runtime::{HostPolicy, Runtime};
+use std::path::{Path, PathBuf};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/frames/fixtures/parquet")
+        .join(format!("{name}.parquet"))
+}
+
+fn with_meter<T>(
+    limit: usize,
+    work: impl FnOnce(&mut Meter<'_>) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let used = std::cell::Cell::new(0usize);
+    let mut charge = |bytes: usize| {
+        let total = used.get().saturating_add(bytes);
+        if total > limit {
+            false
+        } else {
+            used.set(total);
+            true
+        }
+    };
+    let mut release = |bytes: usize| used.set(used.get().saturating_sub(bytes));
+    let cancelled = || false;
+    let mut meter = Meter {
+        charge: &mut charge,
+        release: &mut release,
+        cancelled: &cancelled,
+        decompress_limit: 1 << 30,
+    };
+    work(&mut meter)
+}
+
+fn read_path(name: &str, columns: &[&str]) -> Result<Vec<Column>, Failure> {
+    let names: Vec<String> = columns.iter().map(|name| name.to_string()).collect();
+    with_meter(1 << 30, |meter| {
+        let mut source = Source::open(&fixture(name))?;
+        read::read_columns(&mut source, &names, meter)
+    })
+}
+
+fn code(result: Result<Vec<Column>, Failure>) -> String {
+    match result {
+        Ok(columns) => format!("ok:{}", columns.len()),
+        Err(Failure::Code(code, _)) => code.to_string(),
+        Err(Failure::Io(error, _)) => format!("io:{error}"),
+        Err(Failure::Allocation(_)) => "allocation".into(),
+        Err(Failure::Cancelled) => "cancelled".into(),
+    }
+}
+
+fn column<'a>(columns: &'a [Column], name: &str) -> &'a Column {
+    columns.iter().find(|column| column.name == name).unwrap()
+}
+
+fn missing(column: &Column) -> usize {
+    column.valid.iter().filter(|present| !**present).count()
+}
+
+fn present_ints(column: &Column, rows: &[usize]) -> Vec<Option<i64>> {
+    rows.iter()
+        .map(|row| column.valid[*row].then(|| column.ints[*row]))
+        .collect()
+}
+
+fn present_floats(column: &Column, rows: &[usize]) -> Vec<Option<f64>> {
+    rows.iter()
+        .map(|row| column.valid[*row].then(|| column.floats[*row]))
+        .collect()
+}
+
+#[test]
+fn the_types_file_reads_with_the_right_kinds_lengths_and_cells() {
+    for name in [
+        "types.none",
+        "types.snappy",
+        "types.gzip",
+        "types.zstd",
+        "types.lz4",
+        "types.v2",
+    ] {
+        let columns = read_path(name, &[]).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert_eq!(columns.len(), 20, "{name}");
+        let kinds: Vec<(&str, &str)> = columns
+            .iter()
+            .map(|column| (column.name.as_str(), column.kind.name()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("i64_missing", "i64"),
+                ("int32", "i64"),
+                ("int8", "i64"),
+                ("uint32", "i64"),
+                ("uint64", "i64"),
+                ("f64_missing", "f64"),
+                ("f32", "f64"),
+                ("bool_missing", "bool"),
+                ("text_missing", "text"),
+                ("ts_ms", "timestamp"),
+                ("ts_us", "timestamp"),
+                ("ts_ns", "timestamp"),
+                ("date32", "timestamp"),
+                ("dec_10_2", "f64"),
+                ("dec_38_10", "f64"),
+                ("float16", "f64"),
+                ("uuid", "text"),
+                ("time_us", "i64"),
+                ("time_ms", "i64"),
+                ("id", "i64"),
+            ],
+            "{name}"
+        );
+        for column in &columns {
+            assert_eq!(column.valid.len(), 3000, "{name} {}", column.name);
+        }
+        let missing_counts: Vec<usize> = columns.iter().map(missing).collect();
+        assert_eq!(
+            missing_counts,
+            [300, 0, 0, 0, 0, 333, 0, 428, 272, 231, 177, 158, 131, 104, 97, 0, 0, 0, 0, 0],
+            "{name}"
+        );
+        assert_eq!(
+            present_ints(column(&columns, "i64_missing"), &[0, 1, 2, 3, 11]),
+            [
+                None,
+                Some(67000201),
+                Some(55000165),
+                Some(20000060),
+                Some(9223372036854775807)
+            ],
+            "{name}"
+        );
+        assert_eq!(
+            column(&columns, "int32").ints[..4],
+            [-330000, 515000, -310000, -600000],
+            "{name}"
+        );
+        assert_eq!(
+            column(&columns, "int8").ints[..4],
+            [-5, -89, 5, -44],
+            "{name}"
+        );
+        assert_eq!(
+            column(&columns, "uint64").ints[..3],
+            [57000000399, 147000001029, 67000000469],
+            "{name}"
+        );
+        let floats = column(&columns, "f64_missing");
+        assert!(
+            floats.floats[0] == 0.0 && floats.floats[0].is_sign_negative(),
+            "{name}: -0.0"
+        );
+        assert_eq!(
+            present_floats(floats, &[1, 2, 3, 4, 5, 12]),
+            [
+                Some(1e-300),
+                Some(1.7e308),
+                Some(5e-324),
+                Some(-1.7e308),
+                None,
+                Some(0.1)
+            ],
+            "{name}"
+        );
+        assert_eq!(
+            column(&columns, "f32").floats[..4],
+            [5.125, -3.125, -8.0, 4.125],
+            "{name}"
+        );
+        assert_eq!(
+            column(&columns, "float16").floats[..3],
+            [3.25, 0.5625, -4.375],
+            "{name}"
+        );
+        assert_eq!(
+            present_floats(column(&columns, "dec_10_2"), &[0, 1, 2, 3]),
+            [None, Some(-1.0), Some(-24.0), Some(-16.75)],
+            "{name}"
+        );
+        assert_eq!(
+            present_floats(column(&columns, "dec_38_10"), &[0, 1, 2, 3]),
+            [
+                None,
+                Some(0.017578125),
+                Some(0.13671875),
+                Some(0.0732421875)
+            ],
+            "{name}"
+        );
+        // Units: milliseconds and nanoseconds land on microseconds, flooring before 1970.
+        assert_eq!(
+            present_ints(column(&columns, "ts_ms"), &[0, 1, 6, 7, 8]),
+            [
+                None,
+                Some(1283200004000),
+                Some(-1000),
+                Some(-1001000),
+                Some(0)
+            ],
+            "{name}"
+        );
+        assert_eq!(
+            present_ints(column(&columns, "ts_us"), &[0, 1, 6, 7, 8]),
+            [None, Some(1283200004674), Some(-1), Some(-1000001), Some(0)],
+            "{name}"
+        );
+        assert_eq!(
+            present_ints(column(&columns, "ts_ns"), &[0, 1, 6, 7]),
+            [None, Some(1283200004674), Some(-1), Some(-1000001)],
+            "{name}"
+        );
+        assert_eq!(
+            present_ints(column(&columns, "date32"), &[0, 1, 6, 7]),
+            [None, Some(-1036800000000), Some(-86400000000), Some(0)],
+            "{name}"
+        );
+        assert_eq!(
+            column(&columns, "time_us").ints[..3],
+            [0, 28_800_000, 57_600_000],
+            "{name}"
+        );
+        assert_eq!(
+            column(&columns, "time_ms").ints[..3],
+            [0, 28_000_000, 56_000_000],
+            "{name}"
+        );
+        let uuid = column(&columns, "uuid");
+        let first = &uuid.dictionary[uuid.codes[0] as usize];
+        assert_eq!(first, "7a089f30-bf55-2c1b-895b-b4d37117efcb", "{name}");
+        let id = column(&columns, "id");
+        assert_eq!(id.ints.iter().sum::<i64>(), 4_498_500, "{name}");
+        // Text: one dictionary for the whole column, in order of first appearance across the
+        // three row groups (each of which brings words the earlier ones did not use).
+        let text = column(&columns, "text_missing");
+        assert_eq!(
+            text.dictionary,
+            [
+                "alpha",
+                "",
+                "caf\u{e9}",
+                "\u{1f1ef}\u{1f1f5}",
+                "gamma",
+                "\u{30c7}\u{30fc}\u{30bf}",
+                "\u{1f600}",
+                "beta",
+                "\u{6771}\u{4eac}",
+                "cafe\u{301}",
+                "tab\there",
+                "a,b",
+                "line\nbreak",
+                "quote\"inside",
+                "zeta",
+                "omega",
+                "\u{65e5}\u{672c}\u{8a9e}\u{30c6}\u{30ad}\u{30b9}\u{30c8}",
+                "\u{dc}n\u{ef}code",
+            ],
+            "{name}"
+        );
+        let decoded: Vec<Option<&str>> = (0..6)
+            .map(|row| text.valid[row].then(|| text.dictionary[text.codes[row] as usize].as_str()))
+            .collect();
+        assert_eq!(
+            decoded,
+            [
+                Some("alpha"),
+                Some(""),
+                Some("caf\u{e9}"),
+                Some("\u{1f1ef}\u{1f1f5}"),
+                Some("gamma"),
+                Some("\u{30c7}\u{30fc}\u{30bf}")
+            ],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn every_other_fixture_reads_to_the_same_cells() {
+    let reference = read_path("types.snappy", &[]).unwrap();
+    for name in [
+        "types.v2",
+        "types.v2.none",
+        "types.nodict",
+        "types.encodings",
+        "types.pages",
+    ] {
+        let columns = read_path(name, &[]).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        for column in &columns {
+            let other = reference
+                .iter()
+                .find(|other| other.name == column.name)
+                .unwrap_or_else(|| panic!("{name}: no column {} in the reference", column.name));
+            assert_eq!(column.kind, other.kind, "{name} {}", column.name);
+            assert_eq!(column.valid, other.valid, "{name} {}", column.name);
+            assert_eq!(
+                column.dictionary, other.dictionary,
+                "{name} {}",
+                column.name
+            );
+            let wanted = |column: &Column| -> String {
+                (0..column.valid.len())
+                    .map(|row| match (column.valid[row], column.kind) {
+                        (false, _) => "_".to_string(),
+                        (true, Kind::I64 | Kind::Timestamp) => column.ints[row].to_string(),
+                        (true, Kind::F64) => column.floats[row].to_bits().to_string(),
+                        (true, Kind::Bool) => column.flags[row].to_string(),
+                        (true, Kind::Text) => column.codes[row].to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            assert_eq!(wanted(column), wanted(other), "{name} {}", column.name);
+        }
+    }
+}
+
+#[test]
+fn a_second_writer_reads_to_the_same_values() {
+    let reference = read_path("types.snappy", &[]).unwrap();
+    for name in ["types.duckdb.default", "types.duckdb.zstd"] {
+        let columns = read_path(name, &[]).unwrap();
+        assert_eq!(columns.len(), 16, "{name}");
+        for column in &columns {
+            let other = column_of(&reference, &column.name);
+            assert_eq!(column.valid, other.valid, "{name} {}", column.name);
+            if column.kind != Kind::Text {
+                assert_eq!(column.ints, other.ints, "{name} {}", column.name);
+                assert_eq!(
+                    column
+                        .floats
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
+                    other.floats.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "{name} {}",
+                    column.name
+                );
+            }
+        }
+    }
+}
+
+fn column_of<'a>(columns: &'a [Column], name: &str) -> &'a Column {
+    column(columns, name)
+}
+
+#[test]
+fn legacy_int96_and_delta_byte_arrays_read() {
+    let columns = read_path("int96", &[]).unwrap();
+    assert_eq!(columns.len(), 1);
+    assert_eq!(columns[0].kind, Kind::Timestamp);
+    assert_eq!(
+        present_ints(&columns[0], &[0, 1, 2, 3]),
+        [
+            Some(946684799123456),
+            None,
+            Some(-315619199999999),
+            Some(9223329600999999)
+        ]
+    );
+    let columns = read_path("bytearray.delta", &[]).unwrap();
+    assert_eq!(columns[0].name, "name");
+    let name = &columns[0];
+    assert_eq!(
+        name.dictionary[name.codes[0] as usize],
+        "user/0000/item-00000"
+    );
+    assert_eq!(
+        name.dictionary[name.codes[2999] as usize],
+        "user/0599/item-02999"
+    );
+    let tag = &columns[1];
+    assert_eq!(tag.dictionary[tag.codes[0] as usize], "0");
+    assert_eq!(tag.dictionary[tag.codes[10] as usize], "x10");
+}
+
+#[test]
+fn an_empty_file_has_columns_and_no_rows() {
+    let columns = read_path("empty", &[]).unwrap();
+    assert_eq!(columns.len(), 2);
+    assert_eq!(columns[0].kind, Kind::I64);
+    assert_eq!(columns[1].kind, Kind::Text);
+    assert!(columns.iter().all(|column| column.valid.is_empty()));
+    let rows = with_meter(1 << 20, |meter| {
+        read::rows(&mut Source::open(&fixture("empty"))?, meter)
+    })
+    .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[test]
+fn the_refusal_fixtures_give_their_exact_codes() {
+    for (name, wanted) in [
+        ("nested", "E_PARQUET_UNSUPPORTED"),
+        ("brotli", "E_PARQUET_UNSUPPORTED"),
+        ("uint64_big", "E_PARQUET_VALUE"),
+        ("binary", "E_PARQUET_UNSUPPORTED"),
+        ("cut", "E_PARQUET_FORMAT"),
+        ("corrupt_footer", "E_PARQUET_FORMAT"),
+        ("footer_too_long", "E_PARQUET_FORMAT"),
+        ("not_parquet", "E_PARQUET_FORMAT"),
+        ("encrypted", "E_PARQUET_UNSUPPORTED"),
+        ("encrypted_plain_footer", "E_PARQUET_UNSUPPORTED"),
+    ] {
+        assert_eq!(code(read_path(name, &[])), wanted, "{name}");
+    }
+    // The refused column can be left out: the rest of the file reads.
+    assert_eq!(code(read_path("nested", &["id", "label"])), "ok:2");
+    assert_eq!(code(read_path("binary", &["n"])), "ok:1");
+    // Bytes that are UTF-8 read as text without an annotation.
+    let columns = read_path("binary_utf8", &[]).unwrap();
+    assert_eq!(columns[0].kind, Kind::Text);
+    assert_eq!(columns[0].dictionary, ["plain", "ascii"]);
+    // The encryption refusal says so.
+    match read_path("encrypted", &[]) {
+        Err(Failure::Code(_, message)) => assert!(message.contains("encrypted"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_column_subset_keeps_the_callers_order_and_unknown_names_are_refused() {
+    let columns = read_path("types.zstd", &["id", "text_missing", "i64_missing"]).unwrap();
+    let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+    assert_eq!(names, ["id", "text_missing", "i64_missing"]);
+    assert_eq!(columns[0].ints[2999], 2999);
+    assert_eq!(
+        code(read_path("types.zstd", &["id", "nope"])),
+        "E_PARQUET_COLUMN"
+    );
+}
+
+#[test]
+fn the_bytes_form_matches_the_path_form() {
+    let names: Vec<String> = vec![];
+    for name in ["types.snappy", "types.v2", "types.encodings", "int96"] {
+        let bytes = std::fs::read(fixture(name)).unwrap();
+        let from_bytes = with_meter(1 << 30, |meter| {
+            read::read_columns(&mut Source::Bytes(&bytes), &names, meter)
+        })
+        .unwrap();
+        let from_path = read_path(name, &[]).unwrap();
+        assert_eq!(from_bytes.len(), from_path.len(), "{name}");
+        for (a, b) in from_bytes.iter().zip(&from_path) {
+            assert_eq!(
+                (&a.name, a.kind, &a.ints, &a.codes, &a.dictionary, &a.valid),
+                (&b.name, b.kind, &b.ints, &b.codes, &b.dictionary, &b.valid),
+                "{name}"
+            );
+            assert_eq!(
+                a.floats.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                b.floats.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "{name}"
+            );
+            assert_eq!(a.flags, b.flags, "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_allocation_budget_stops_a_large_read_with_a_failure_and_not_an_abort() {
+    let result = with_meter(10_000, |meter| {
+        let mut source = Source::open(&fixture("types.snappy"))?;
+        read::read_columns(&mut source, &[], meter)
+    });
+    assert!(matches!(result, Err(Failure::Allocation(_))), "{result:?}");
+}
+
+#[test]
+fn a_page_that_decompresses_past_the_ceiling_is_refused() {
+    let mut charge = |_: usize| true;
+    let mut release = |_: usize| {};
+    let cancelled = || false;
+    let mut meter = Meter {
+        charge: &mut charge,
+        release: &mut release,
+        cancelled: &cancelled,
+        decompress_limit: 100,
+    };
+    let mut source = Source::open(&fixture("types.zstd")).unwrap();
+    match read::read_columns(&mut source, &[], &mut meter) {
+        Err(Failure::Code(code, _)) => assert_eq!(code, "E_COMPRESS_LIMIT"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Seeded bytes (xorshift64).
+fn seeded(seed: &mut u64) -> u64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed
+}
+
+fn read_bytes_quietly(bytes: &[u8]) -> Result<usize, Failure> {
+    with_meter(64 << 20, |meter| {
+        read::read_columns(&mut Source::Bytes(bytes), &[], meter).map(|columns| columns.len())
+    })
+}
+
+#[test]
+fn damaged_files_are_errors_and_never_panics() {
+    for name in [
+        "types.pages",
+        "types.v2",
+        "bytearray.delta",
+        "types.encodings",
+        "int96",
+        "types.zstd",
+    ] {
+        let original = std::fs::read(fixture(name)).unwrap();
+        // Every prefix of the first and last kilobyte, and a stride through the rest.
+        let mut lengths: Vec<usize> = (0..1024.min(original.len())).collect();
+        lengths.extend(original.len().saturating_sub(1024)..original.len());
+        lengths.extend((0..original.len()).step_by(997));
+        for length in lengths {
+            let _ = read_bytes_quietly(&original[..length]);
+        }
+        // Flipped bytes: every byte of the footer region and a seeded sample of the rest.
+        let footer = original.len().saturating_sub(1500);
+        let mut seed = 0x9e3779b97f4a7c15u64 ^ (name.len() as u64);
+        let mut positions: Vec<usize> = (footer..original.len()).collect();
+        for _ in 0..1500 {
+            positions.push(seeded(&mut seed) as usize % original.len());
+        }
+        for position in positions {
+            let mut damaged = original.clone();
+            damaged[position] ^= (seeded(&mut seed) as u8) | 1;
+            let _ = read_bytes_quietly(&damaged);
+            damaged[position] = 0xff;
+            let _ = read_bytes_quietly(&damaged);
+            damaged[position] = 0;
+            let _ = read_bytes_quietly(&damaged);
+        }
+    }
+}
+
+#[test]
+fn hostile_sizes_in_a_footer_do_not_allocate_what_they_claim() {
+    // A footer that names enormous counts must fail on the bytes it has, not on a huge buffer.
+    let original = std::fs::read(fixture("types.pages")).unwrap();
+    let mut seed = 77u64;
+    for _ in 0..300 {
+        let mut damaged = original.clone();
+        let footer_length = u32::from_le_bytes(
+            damaged[damaged.len() - 8..damaged.len() - 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let start = damaged.len() - 8 - footer_length;
+        for _ in 0..4 {
+            let at = start + seeded(&mut seed) as usize % footer_length;
+            damaged[at] = 0x7f;
+            if at + 1 < damaged.len() - 8 {
+                damaged[at + 1] = 0xff;
+            }
+        }
+        let _ = read_bytes_quietly(&damaged);
+    }
+}
+
+fn demo_columns() -> Vec<Column> {
+    let rows = 2500usize;
+    let valid_every = |n: usize| -> Vec<bool> { (0..rows).map(|row| row % n != 0).collect() };
+    vec![
+        Column {
+            name: "ints".into(),
+            kind: Kind::I64,
+            ints: (0..rows as i64)
+                .map(|n| n * 1_000_003 - 1_500_000_000)
+                .collect(),
+            floats: vec![],
+            flags: vec![],
+            codes: vec![],
+            dictionary: vec![],
+            valid: valid_every(7),
+        },
+        Column {
+            name: "floats".into(),
+            kind: Kind::F64,
+            ints: vec![],
+            floats: (0..rows).map(|n| (n as f64) / 8.0 - 100.0).collect(),
+            flags: vec![],
+            codes: vec![],
+            dictionary: vec![],
+            valid: valid_every(5),
+        },
+        Column {
+            name: "flags".into(),
+            kind: Kind::Bool,
+            ints: vec![],
+            floats: vec![],
+            flags: (0..rows).map(|n| n % 3 == 0).collect(),
+            codes: vec![],
+            dictionary: vec![],
+            valid: valid_every(4),
+        },
+        Column {
+            name: "words".into(),
+            kind: Kind::Text,
+            ints: vec![],
+            floats: vec![],
+            flags: vec![],
+            codes: (0..rows as i64).map(|n| n % 5).collect(),
+            dictionary: ["one", "", "caf\u{e9}", "\u{1f600}", "line\nbreak"]
+                .map(String::from)
+                .to_vec(),
+            valid: valid_every(3),
+        },
+        Column {
+            name: "stamps".into(),
+            kind: Kind::Timestamp,
+            ints: (0..rows as i64)
+                .map(|n| n * 86_400_000_001 - 1_000_000_000_000)
+                .collect(),
+            floats: vec![],
+            flags: vec![],
+            codes: vec![],
+            dictionary: vec![],
+            valid: valid_every(11),
+        },
+    ]
+}
+
+fn write_to(path: &Path, columns: &[Column], codec: &str) -> Result<usize, Failure> {
+    let views: Vec<ColumnView<'_>> = columns.iter().map(Column::view).collect();
+    with_meter(1 << 30, |meter| {
+        write_columns(path, &views, codec, "guion test", meter)
+    })
+}
+
+fn same_cells(a: &Column, b: &Column) {
+    assert_eq!(
+        (a.name.as_str(), a.kind, &a.valid),
+        (b.name.as_str(), b.kind, &b.valid)
+    );
+    for row in 0..a.valid.len() {
+        if !a.valid[row] {
+            continue;
+        }
+        match a.kind {
+            Kind::I64 | Kind::Timestamp => assert_eq!(a.ints[row], b.ints[row], "{} {row}", a.name),
+            Kind::F64 => assert_eq!(
+                a.floats[row].to_bits(),
+                b.floats[row].to_bits(),
+                "{} {row}",
+                a.name
+            ),
+            Kind::Bool => assert_eq!(a.flags[row], b.flags[row], "{} {row}", a.name),
+            Kind::Text => assert_eq!(
+                a.dictionary[a.codes[row] as usize], b.dictionary[b.codes[row] as usize],
+                "{} {row}",
+                a.name
+            ),
+        }
+    }
+}
+
+#[test]
+fn what_is_written_reads_back_for_every_kind_and_codec() {
+    let dir = std::env::temp_dir().join(format!("guion-parquet-write-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let columns = demo_columns();
+    for codec in ["none", "snappy", "gzip", "zstd", "lz4_raw"] {
+        let path = dir.join(format!("{codec}.parquet"));
+        assert_eq!(write_to(&path, &columns, codec).unwrap(), 2500);
+        let back = with_meter(1 << 30, |meter| {
+            read::read_columns(&mut Source::open(&path)?, &[], meter)
+        })
+        .unwrap();
+        assert_eq!(back.len(), columns.len(), "{codec}");
+        for (a, b) in columns.iter().zip(&back) {
+            same_cells(a, b);
+        }
+        // The same frame written twice is the same file.
+        let again = dir.join(format!("{codec}-again.parquet"));
+        write_to(&again, &columns, codec).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            std::fs::read(&again).unwrap(),
+            "{codec}"
+        );
+        // The footer says who wrote it.
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            bytes.windows(10).any(|window| window == b"guion test"),
+            "{codec}"
+        );
+    }
+    // An empty frame (no rows) and a frame with no column.
+    let empty: Vec<Column> = columns
+        .iter()
+        .map(|column| Column {
+            name: column.name.clone(),
+            kind: column.kind,
+            ints: vec![],
+            floats: vec![],
+            flags: vec![],
+            codes: vec![],
+            dictionary: vec![],
+            valid: vec![],
+        })
+        .collect();
+    let path = dir.join("empty.parquet");
+    assert_eq!(write_to(&path, &empty, "snappy").unwrap(), 0);
+    let back = with_meter(1 << 20, |meter| {
+        read::read_columns(&mut Source::open(&path)?, &[], meter)
+    })
+    .unwrap();
+    assert_eq!(back.len(), 5);
+    assert!(back.iter().all(|column| column.valid.is_empty()));
+    let path = dir.join("no-columns.parquet");
+    assert_eq!(write_to(&path, &[], "snappy").unwrap(), 0);
+    let back = with_meter(1 << 20, |meter| {
+        read::read_columns(&mut Source::open(&path)?, &[], meter)
+    })
+    .unwrap();
+    assert!(back.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_column_over_a_million_rows_is_split_into_row_groups_and_reads_back() {
+    let dir = std::env::temp_dir().join(format!("guion-parquet-groups-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rows = 1_048_576 + 12_345;
+    let column = Column {
+        name: "n".into(),
+        kind: Kind::I64,
+        ints: (0..rows as i64).collect(),
+        floats: vec![],
+        flags: vec![],
+        codes: vec![],
+        dictionary: vec![],
+        valid: vec![true; rows],
+    };
+    let path = dir.join("big.parquet");
+    write_to(&path, std::slice::from_ref(&column), "zstd").unwrap();
+    let back = with_meter(1 << 30, |meter| {
+        read::read_columns(&mut Source::open(&path)?, &[], meter)
+    })
+    .unwrap();
+    same_cells(&column, &back[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn text_with_a_huge_dictionary_falls_back_to_plain_pages() {
+    let dir = std::env::temp_dir().join(format!("guion-parquet-plain-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rows = 40_000usize;
+    let dictionary: Vec<String> = (0..rows).map(|n| format!("{n:0>60}")).collect();
+    let column = Column {
+        name: "t".into(),
+        kind: Kind::Text,
+        ints: vec![],
+        floats: vec![],
+        flags: vec![],
+        codes: (0..rows as i64).collect(),
+        dictionary,
+        valid: vec![true; rows],
+    };
+    let path = dir.join("plain.parquet");
+    write_to(&path, std::slice::from_ref(&column), "snappy").unwrap();
+    let back = with_meter(1 << 30, |meter| {
+        read::read_columns(&mut Source::open(&path)?, &[], meter)
+    })
+    .unwrap();
+    same_cells(&column, &back[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bad_write_arguments_are_typed_errors_and_leave_no_file() {
+    let dir = std::env::temp_dir().join(format!("guion-parquet-bad-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let columns = demo_columns();
+    let path = dir.join("bad.parquet");
+    let codec = write_to(&path, &columns, "brotli").unwrap_err();
+    assert!(
+        matches!(codec, Failure::Code("E_PARQUET_ARGUMENT", _)),
+        "{codec:?}"
+    );
+    let mut short = demo_columns();
+    short[1].valid.pop();
+    short[1].floats.pop();
+    assert!(matches!(
+        write_to(&path, &short, "snappy"),
+        Err(Failure::Code("E_PARQUET_SHAPE", _))
+    ));
+    let mut twice = demo_columns();
+    twice[1].name = "ints".into();
+    assert!(matches!(
+        write_to(&path, &twice, "snappy"),
+        Err(Failure::Code("E_PARQUET_SHAPE", _))
+    ));
+    let mut outside = demo_columns();
+    outside[3].codes[1] = 9;
+    assert!(matches!(
+        write_to(&path, &outside, "snappy"),
+        Err(Failure::Code("E_PARQUET_SHAPE", _))
+    ));
+    assert!(!path.exists());
+    let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn run_guion(source: &str, policy: HostPolicy, root: &Path) -> Result<String, String> {
+    std::fs::create_dir_all(root).unwrap();
+    let entry = root.join("main.gu");
+    std::fs::write(&entry, source).unwrap();
+    let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../language/stdlib");
+    let artifact = compile_project_with_roots(
+        &entry,
+        root,
+        Some(&stdlib),
+        &std::collections::HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error:?}"));
+    let mut runtime = Runtime::new().load(artifact, policy).unwrap();
+    runtime
+        .invoke("main", vec![])
+        .map_err(|error| format!("{} {}", error.code, error.message))?;
+    Ok(runtime.take_output())
+}
+
+const PROGRAM: &str = r#"import "std:parquet"
+import "std:types"
+
+fn text_of(result: Result[List[ParquetColumn], StdError]) -> Text:
+    match result:
+        Ok(columns):
+            return int_to_text(len(columns)) + " columns"
+        Err(problem):
+            return problem.code + " " + problem.path
+
+fn main() -> Unit:
+    print(text_of(parquet_read_columns("types.parquet", [])))
+    print(text_of(parquet_read_columns("types.parquet", ["id"])))
+    print(text_of(parquet_read_columns("types.parquet", ["nope"])))
+    print(text_of(parquet_read_columns("absent.parquet", [])))
+    match parquet_rows("types.parquet"):
+        Ok(rows):
+            print(rows)
+        Err(problem):
+            print(problem.code)
+    match parquet_schema("types.parquet"):
+        Ok(fields):
+            print(fields[1].name + " " + fields[1].physical + " " + fields[1].logical + " " + fields[1].kind)
+            print(fields[3].name + " " + fields[3].physical + " " + fields[3].logical + " " + fields[3].kind)
+        Err(problem):
+            print(problem.code)
+    match parquet_read_columns("types.parquet", ["text_missing", "id"]):
+        Ok(columns):
+            let words = columns[0]
+            print(words.name + " " + words.kind + " " + int_to_text(len(words.dictionary)) + " " + words.dictionary[0])
+            print(int_to_text(array_get(columns[1].ints, 2999)))
+            match parquet_write_columns("out.parquet", columns, "zstd"):
+                Ok(rows):
+                    print(rows)
+                Err(problem):
+                    print(problem.code + " " + problem.message)
+            match parquet_write_columns("out.parquet", columns, "snappy"):
+                Ok(rows):
+                    print(rows)
+                Err(problem):
+                    print(problem.code)
+            match parquet_write_columns("out2.parquet", columns, "bogus"):
+                Ok(rows):
+                    print(rows)
+                Err(problem):
+                    print(problem.code)
+            match parquet_read_columns("out.parquet", []):
+                Ok(back):
+                    print(int_to_text(len(back)) + " " + back[0].name + " " + back[1].name)
+                Err(problem):
+                    print(problem.code)
+        Err(problem):
+            print(problem.code)
+"#;
+
+#[test]
+fn a_guion_program_reads_writes_and_reports_typed_errors() {
+    let root = std::env::temp_dir().join(format!("guion-parquet-program-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::copy(fixture("types.snappy"), root.join("types.parquet")).unwrap();
+    let policy = HostPolicy {
+        file_root: Some(root.clone()),
+        allow_file_read: true,
+        allow_file_write: true,
+        ..HostPolicy::default()
+    };
+    let output = run_guion(PROGRAM, policy, &root).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        output,
+        "20 columns\n1 columns\nE_PARQUET_COLUMN types.parquet\nR_FILE_NOT_FOUND absent.parquet\n3000\n\
+         int32 INT32  i64\nuint32 INT32 INT(32,false) i64\n\
+         text_missing text 18 alpha\n2999\n3000\n3000\nE_PARQUET_ARGUMENT\n2 text_missing id\n"
+    );
+}
+
+#[test]
+fn a_program_over_the_allocation_limit_stops_with_the_limit_error() {
+    let root = std::env::temp_dir().join(format!("guion-parquet-limit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::copy(fixture("types.snappy"), root.join("types.parquet")).unwrap();
+    let policy = HostPolicy {
+        file_root: Some(root.clone()),
+        allow_file_read: true,
+        allow_file_write: true,
+        allocation_limit_bytes: 50_000,
+        ..HostPolicy::default()
+    };
+    let error = run_guion(PROGRAM, policy, &root).unwrap_err();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(error.starts_with("R_ALLOCATION_LIMIT"), "{error}");
+}
+
+#[test]
+fn a_program_without_the_file_grant_is_refused() {
+    let root = std::env::temp_dir().join(format!("guion-parquet-deny-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let output = run_guion(
+        r#"import "std:parquet"
+import "std:types"
+
+fn main() -> Unit:
+    match parquet_rows("types.parquet"):
+        Ok(rows):
+            print(rows)
+        Err(problem):
+            print(problem.code)
+"#,
+        HostPolicy::default(),
+        &root,
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(output.starts_with("R_HOST_DENIED"), "{output}");
+}

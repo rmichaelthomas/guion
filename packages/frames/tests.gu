@@ -1059,3 +1059,92 @@ fn test_column_map_and_apply_cross_chunk_boundaries() -> Unit:
     assert(array_get(column_ints(summed), 250002) == 2 * 250002)
     assert(column_missing(summed) == column_missing(column))
     assert(array_sum(array_filter(column_ints(summed), valid)) == array_sum(array_filter(column_ints(mapped), valid)))
+
+fn parquet_code(result: Result[Frame, StdError]) -> Text:
+    match result:
+        Ok(frame):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn test_parquet_read_gives_the_kinds_missing_values_and_cells() -> Unit:
+    let frame = unwrap(frame_read_parquet("fixtures/parquet/types.snappy.parquet"))
+    assert(frame_rows(frame) == 3000)
+    assert(len(frame_columns(frame)) == 20)
+    let ints = unwrap(frame_column(frame, "i64_missing"))
+    assert(column_kind(ints) == "i64")
+    assert(column_missing(ints) == 300)
+    assert(array_get(column_ints(ints), 1) == 67000201)
+    let floats = unwrap(frame_column(frame, "f64_missing"))
+    assert(column_kind(floats) == "f64")
+    assert(column_missing(floats) == 333)
+    assert(array_get(column_floats(floats), 2) > 1.0e308)
+    assert(array_get(column_floats(floats), 4) < -1.0e308)
+    assert(array_get(column_floats(floats), 12) == 0.1)
+    let flags = unwrap(frame_column(frame, "bool_missing"))
+    assert(column_kind(flags) == "bool")
+    assert(column_missing(flags) == 428)
+    let words = unwrap(frame_column(frame, "text_missing"))
+    assert(column_kind(words) == "text")
+    assert(column_dictionary(words)[0] == "alpha")
+    assert(column_dictionary(words)[1] == "")
+    assert(len(column_dictionary(words)) == 18)
+    let stamps = unwrap(frame_column(frame, "ts_us"))
+    assert(column_kind(stamps) == "timestamp")
+    assert(array_get(column_ints(stamps), 6) == -1)
+    let nanos = unwrap(frame_column(frame, "ts_ns"))
+    assert(array_get(column_ints(nanos), 7) == -1000001)
+    let days = unwrap(frame_column(frame, "date32"))
+    assert(column_kind(days) == "timestamp")
+    assert(array_get(column_ints(days), 6) == -86400000000)
+    let ids = unwrap(frame_column(frame, "id"))
+    assert(array_sum(column_ints(ids)) == 4498500)
+
+fn test_parquet_columns_subset_and_refusals() -> Unit:
+    let frame = unwrap(frame_read_parquet_columns("fixtures/parquet/types.zstd.parquet", ["text_missing", "id"]))
+    assert(frame_names(frame) == ["text_missing", "id"])
+    assert(frame_rows(frame) == 3000)
+    assert(parquet_code(frame_read_parquet_columns("fixtures/parquet/types.zstd.parquet", ["nope"])) == "E_PARQUET_COLUMN")
+    assert(parquet_code(frame_read_parquet("fixtures/parquet/nested.parquet")) == "E_PARQUET_UNSUPPORTED")
+    assert(parquet_code(frame_read_parquet_columns("fixtures/parquet/nested.parquet", ["id", "label"])) == "ok")
+    assert(parquet_code(frame_read_parquet("fixtures/parquet/brotli.parquet")) == "E_PARQUET_UNSUPPORTED")
+    assert(parquet_code(frame_read_parquet("fixtures/parquet/uint64_big.parquet")) == "E_PARQUET_VALUE")
+    assert(parquet_code(frame_read_parquet("fixtures/parquet/cut.parquet")) == "E_PARQUET_FORMAT")
+    assert(parquet_code(frame_read_parquet("fixtures/parquet/not_parquet.parquet")) == "E_PARQUET_FORMAT")
+    assert(parquet_code(frame_read_parquet("fixtures/parquet/encrypted.parquet")) == "E_PARQUET_UNSUPPORTED")
+    assert(parquet_code(frame_read_parquet("fixtures/parquet/absent.parquet")) == "R_FILE_NOT_FOUND")
+
+fn test_parquet_write_round_trips_every_kind_with_every_codec() -> Unit:
+    let source = unwrap(frame_read_parquet("fixtures/parquet/types.snappy.parquet"))
+    for codec in ["none", "snappy", "gzip", "zstd", "lz4_raw"]:
+        let path = "fixtures/parquet-out-" + codec + ".parquet"
+        assert(unwrap(frame_write_parquet_with(source, path, codec)) == 3000)
+        let back = unwrap(frame_read_parquet(path))
+        assert(frame_names(back) == frame_names(source))
+        assert(frame_rows(back) == 3000)
+        for column in frame_columns(source):
+            let other = unwrap(frame_column(back, column_name(column)))
+            assert(column_kind(other) == column_kind(column))
+            assert(column_missing(other) == column_missing(column))
+            assert(column_valid(other) == column_valid(column))
+            assert(column_ints(other) == column_ints(column))
+            assert(column_codes(other) == column_codes(column))
+            assert(column_dictionary(other) == column_dictionary(column))
+    assert(unwrap(frame_write_parquet(source, "fixtures/parquet-out-default.parquet")) == 3000)
+    assert(parquet_code(frame_read_parquet("fixtures/parquet-out-default.parquet")) == "ok")
+    let none: Result[Int, StdError] = frame_write_parquet_with(source, "fixtures/parquet-out-bad.parquet", "bogus")
+    assert(is_ok(none) == false)
+    assert(error(none).code == "E_PARQUET_ARGUMENT")
+
+fn test_parquet_empty_and_columnless_frames_round_trip() -> Unit:
+    let empty = unwrap(frame_read_parquet("fixtures/parquet/empty.parquet"))
+    assert(frame_rows(empty) == 0)
+    assert(frame_names(empty) == ["a", "b"])
+    assert(unwrap(frame_write_parquet(empty, "fixtures/parquet-out-empty.parquet")) == 0)
+    let back = unwrap(frame_read_parquet("fixtures/parquet-out-empty.parquet"))
+    assert(frame_names(back) == ["a", "b"])
+    assert(frame_rows(back) == 0)
+    let none: List[Column] = []
+    let nothing = unwrap(frame_new(none))
+    assert(unwrap(frame_write_parquet(nothing, "fixtures/parquet-out-none.parquet")) == 0)
+    assert(len(frame_columns(unwrap(frame_read_parquet("fixtures/parquet-out-none.parquet")))) == 0)
