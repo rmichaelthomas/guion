@@ -3,6 +3,7 @@
 //! built from running symbol statistics.
 
 use super::block::{ll_code, ml_code, Entropy, Repeat};
+use super::ldm::RawSeqStore;
 use super::matcher::{count, hash3_at, hash_at, read32, MatchState};
 use super::seqstore::{offset_to_offbase, update_rep, SeqStore};
 use crate::zstd::entropy::highbit32;
@@ -537,6 +538,95 @@ fn new_rep(rep: &[u32; 3], off_base: u32, ll0: bool) -> [u32; 3] {
 
 /// Parses `buf[istart..iend]` into `store`; returns the number of trailing literals.
 #[allow(clippy::too_many_arguments)]
+/// Long-distance matches offered to the parser as candidates, not imposed on it.
+struct OptLdm {
+    seqs: RawSeqStore,
+    start: u32,
+    end: u32,
+    offset: u32,
+}
+
+impl OptLdm {
+    fn new(seqs: Option<&RawSeqStore>, at: u32, remaining: u32) -> Option<Self> {
+        let mut found = OptLdm {
+            seqs: seqs.cloned()?,
+            start: 0,
+            end: 0,
+            offset: 0,
+        };
+        found.next(at, remaining);
+        Some(found)
+    }
+
+    /// Finds where the next long match begins and ends in the block.
+    fn next(&mut self, at: u32, block_remaining: u32) {
+        if self.seqs.seqs.is_empty() || self.seqs.pos >= self.seqs.seqs.len() {
+            self.start = u32::MAX;
+            self.end = u32::MAX;
+            return;
+        }
+        let current = self.seqs.seqs[self.seqs.pos];
+        let block_end = at + block_remaining;
+        let in_seq = self.seqs.pos_in_seq as u32;
+        let literals = current.lit_len.saturating_sub(in_seq);
+        let matched = if literals == 0 {
+            current.match_len - (in_seq - current.lit_len)
+        } else {
+            current.match_len
+        };
+        if literals >= block_remaining {
+            self.start = u32::MAX;
+            self.end = u32::MAX;
+            self.seqs.skip_bytes(block_remaining as usize);
+            return;
+        }
+        self.start = at + literals;
+        self.end = self.start + matched;
+        self.offset = current.offset;
+        if self.end > block_end {
+            self.end = block_end;
+            self.seqs.skip_bytes((block_end - at) as usize);
+        } else {
+            self.seqs.skip_bytes((literals + matched) as usize);
+        }
+    }
+
+    /// Adds the long match covering `at`, if it is long enough to be the longest candidate.
+    fn offer(
+        &mut self,
+        matches: &mut [Match],
+        count: &mut usize,
+        at: u32,
+        block_remaining: u32,
+        min_match: u32,
+    ) {
+        if self.seqs.seqs.is_empty() || self.seqs.pos >= self.seqs.seqs.len() {
+            return;
+        }
+        if at >= self.end {
+            if at > self.end {
+                self.seqs.skip_bytes((at - self.end) as usize);
+            }
+            self.next(at, block_remaining);
+        }
+        let length = self
+            .end
+            .wrapping_sub(self.start)
+            .wrapping_sub(at.wrapping_sub(self.start));
+        if at < self.start || at >= self.end || length < min_match {
+            return;
+        }
+        if *count == 0 || (length > matches[*count - 1].len && *count < OPT_NUM) {
+            matches[*count] = Match {
+                off: offset_to_offbase(self.offset),
+                len: length,
+            };
+            *count += 1;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn compress_block<const OPT: u32, const MLS: u32>(
     ms: &mut MatchState,
     os: &mut OptState,
@@ -547,6 +637,7 @@ pub fn compress_block<const OPT: u32, const MLS: u32>(
     base: u32,
     istart: usize,
     iend: usize,
+    ldm: Option<&RawSeqStore>,
 ) -> usize {
     let OptState {
         stats,
@@ -563,6 +654,7 @@ pub fn compress_block<const OPT: u32, const MLS: u32>(
     let min_match: u32 = if ms.cp.min_match == 3 { 3 } else { 4 };
     let mut next_to_update3 = ms.next_to_update;
     let mut last_stretch = Optimal::default();
+    let mut ldm = OptLdm::new(ldm, 0, (iend - istart) as u32);
 
     stats.rescale::<OPT>(&buf[istart..iend], costs);
     if ip as u32 + base == ms.window_start {
@@ -594,6 +686,16 @@ pub fn compress_block<const OPT: u32, const MLS: u32>(
                 ll0,
                 min_match,
             );
+            let mut nb = nb;
+            if let Some(ldm) = ldm.as_mut() {
+                ldm.offer(
+                    matches,
+                    &mut nb,
+                    (ip - istart) as u32,
+                    (iend - ip) as u32,
+                    min_match,
+                );
+            }
             if nb == 0 {
                 ip += 1;
                 continue 'outer;
@@ -720,6 +822,16 @@ pub fn compress_block<const OPT: u32, const MLS: u32>(
                         ll0,
                         min_match,
                     );
+                    let mut nb = nb;
+                    if let Some(ldm) = ldm.as_mut() {
+                        ldm.offer(
+                            matches,
+                            &mut nb,
+                            (inr - istart) as u32,
+                            (iend - inr) as u32,
+                            min_match,
+                        );
+                    }
                     if nb == 0 {
                         break 'body;
                     }
@@ -836,14 +948,23 @@ pub fn parse_block(
     istart: usize,
     iend: usize,
     optimal_level: u32,
+    ldm: Option<&RawSeqStore>,
 ) -> usize {
     macro_rules! run {
         ($opt:literal) => {
             match ms.cp.min_match.clamp(3, 6) {
-                3 => compress_block::<$opt, 3>(ms, os, costs, store, rep, buf, base, istart, iend),
-                4 => compress_block::<$opt, 4>(ms, os, costs, store, rep, buf, base, istart, iend),
-                5 => compress_block::<$opt, 5>(ms, os, costs, store, rep, buf, base, istart, iend),
-                _ => compress_block::<$opt, 6>(ms, os, costs, store, rep, buf, base, istart, iend),
+                3 => compress_block::<$opt, 3>(
+                    ms, os, costs, store, rep, buf, base, istart, iend, ldm,
+                ),
+                4 => compress_block::<$opt, 4>(
+                    ms, os, costs, store, rep, buf, base, istart, iend, ldm,
+                ),
+                5 => compress_block::<$opt, 5>(
+                    ms, os, costs, store, rep, buf, base, istart, iend, ldm,
+                ),
+                _ => compress_block::<$opt, 6>(
+                    ms, os, costs, store, rep, buf, base, istart, iend, ldm,
+                ),
             }
         };
     }

@@ -182,7 +182,11 @@ fn compress_with_table(
     single: bool,
     header: &[u8],
 ) -> Option<Vec<u8>> {
-    let limit = (src.len().saturating_sub(2)).checked_sub(header.len())?;
+    // The reference encodes into the whole output buffer and judges the size afterwards; the
+    // limit only stops the work early, so it must not be smaller than the streams' own minimum.
+    let limit = (src.len().saturating_sub(2))
+        .checked_sub(header.len())?
+        .max(24);
     let streams = if single {
         compress_1x(table, src, limit)?
     } else {

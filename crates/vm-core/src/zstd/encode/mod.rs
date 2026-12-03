@@ -4,7 +4,9 @@ pub mod block;
 pub mod dfast;
 pub mod dict;
 pub mod fast;
+pub mod geartab;
 pub mod lazy;
+pub mod ldm;
 pub mod matcher;
 pub mod opt;
 pub mod params;
@@ -53,8 +55,26 @@ pub struct FrameEncoder {
     /// Input consumed minus output produced so far, the splitter's licence to split.
     savings: i64,
     opt: Option<opt::OptState>,
+    ldm: Option<ldm::Ldm>,
     consumed: u64,
     produced: u64,
+}
+
+/// The fast, double-fast, lazy and binary-tree-lazy parsers over `buf[start..end]`.
+fn basic_block(
+    ms: &mut MatchState,
+    store: &mut SeqStore,
+    rep: &mut [u32; 3],
+    buf: &[u8],
+    base: u32,
+    start: usize,
+    end: usize,
+) -> usize {
+    match ms.cp.strategy {
+        Strategy::Fast => fast::compress_block(ms, store, rep, buf, base, start, end),
+        Strategy::DFast => dfast::compress_block(ms, store, rep, buf, base, start, end),
+        _ => lazy::compress_block(ms, store, rep, buf, base, start, end),
+    }
 }
 
 fn is_rle(src: &[u8]) -> bool {
@@ -121,6 +141,7 @@ impl FrameEncoder {
             shift: 0,
             savings: 0,
             opt: (cp.strategy >= Strategy::BtOpt).then(opt::OptState::new),
+            ldm: None,
             consumed: 0,
             produced: 0,
         }
@@ -133,33 +154,25 @@ impl FrameEncoder {
     /// Runs the parser over `buf[start..end]`; returns the repeat offsets it ended on.
     fn parse(&mut self, buf: &[u8], base: u32, start: usize, end: usize) -> [u32; 3] {
         let mut rep = self.rep;
+        let raw_base = base;
         let mut base = base + self.shift;
         let curr = start as u32 + base;
         if curr > self.ms.next_to_update + 384 {
             self.ms.next_to_update = curr - 192.min(curr - self.ms.next_to_update - 384);
         }
         self.store.reset();
+        let mut ldm_seqs = self
+            .ldm
+            .as_mut()
+            .map(|ldm| ldm.generate(buf, raw_base, start, end));
         let last = match self.cp.strategy {
-            Strategy::Fast => fast::compress_block(
-                &mut self.ms,
-                &mut self.store,
-                &mut rep,
-                buf,
-                base,
-                start,
-                end,
-            ),
-            Strategy::DFast => dfast::compress_block(
-                &mut self.ms,
-                &mut self.store,
-                &mut rep,
-                buf,
-                base,
-                start,
-                end,
-            ),
-            Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2 | Strategy::BtLazy2 => {
-                lazy::compress_block(
+            Strategy::Fast
+            | Strategy::DFast
+            | Strategy::Greedy
+            | Strategy::Lazy
+            | Strategy::Lazy2
+            | Strategy::BtLazy2 => match ldm_seqs.as_mut() {
+                None => basic_block(
                     &mut self.ms,
                     &mut self.store,
                     &mut rep,
@@ -167,8 +180,21 @@ impl FrameEncoder {
                     base,
                     start,
                     end,
-                )
-            }
+                ),
+                Some(seqs) => ldm::block_compress(
+                    seqs,
+                    &mut self.ms,
+                    &mut self.store,
+                    &mut rep,
+                    buf,
+                    base,
+                    start,
+                    end,
+                    &mut |ms, store, rep, from, to| {
+                        basic_block(ms, store, rep, buf, base, from, to)
+                    },
+                ),
+            },
             Strategy::BtOpt | Strategy::BtUltra | Strategy::BtUltra2 => {
                 let os = self.opt.as_mut().expect("optimal parser state");
                 let level = if self.cp.strategy == Strategy::BtOpt {
@@ -197,6 +223,7 @@ impl FrameEncoder {
                         start,
                         end,
                         2,
+                        ldm_seqs.as_ref(),
                     );
                     self.store.reset();
                     self.shift += size as u32;
@@ -215,6 +242,7 @@ impl FrameEncoder {
                     start,
                     end,
                     level,
+                    ldm_seqs.as_ref(),
                 )
             }
         };
@@ -456,6 +484,31 @@ pub fn compress_with_params(data: &[u8], cp: CParams, checksum: bool) -> Vec<u8>
     out
 }
 
+/// The parameters of long-distance matching at `level` with a window of `1 << window_log`
+/// (shrunk when the input is smaller than the window).
+pub fn long_cparams(level: i32, size: u64, window_log: u32) -> CParams {
+    let mut cp = cparams_for(level, Some(size), 0);
+    cp.window_log = window_log;
+    params::adjust(cp, Some(size), 0)
+}
+
+/// Compresses `data` into one frame with long-distance matching. Indexes are 32 bits, so the
+/// input must be under 3 GiB; the caller checks.
+pub fn compress_long(data: &[u8], level: i32, window_log: u32, checksum: bool) -> Vec<u8> {
+    let cp = long_cparams(level, data.len() as u64, window_log);
+    let mut encoder = FrameEncoder::new(cp);
+    encoder.ldm = Some(ldm::Ldm::new(
+        ldm::LdmParams::derive(&cp),
+        WINDOW_START_INDEX,
+    ));
+    let mut out = frame_header(&cp, data.len() as u64, checksum, 0);
+    encode_blocks(&mut encoder, data, WINDOW_START_INDEX, 0, true, &mut out);
+    if checksum {
+        append_checksum(data, &mut out);
+    }
+    out
+}
+
 /// Compresses `data` into one frame that names `dictionary`.
 pub fn compress_with_dictionary(
     data: &[u8],
@@ -666,6 +719,37 @@ mod tests {
                 },
             );
             assert!(packed.len() < plain.len(), "level {level}");
+        }
+    }
+
+    #[test]
+    fn long_matching_round_trips_and_finds_distant_repeats() {
+        let mut state = 7u64;
+        let mut noise = Vec::new();
+        for _ in 0..300_000 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            noise.push((state >> 33) as u8);
+        }
+        // A block of noise, a long stretch of other noise, then the first block again.
+        let mut data = noise[..100_000].to_vec();
+        data.extend_from_slice(&noise[100_000..300_000]);
+        data.extend_from_slice(&noise[..100_000]);
+        for level in [1, 3, 6, 12, 16, 19] {
+            let long = compress_long(&data, level, 20, level % 2 == 0);
+            let back = crate::zstd::decompress(&long, u64::MAX).unwrap();
+            assert!(back == data, "level {level}");
+            // The window of the ordinary parsers at this size cannot see the repeat.
+            let mut cp = cparams_for(level, Some(data.len() as u64), 0);
+            cp.window_log = 17;
+            let plain = compress_with_params(&data, cp, false);
+            assert!(
+                long.len() + 50_000 < plain.len(),
+                "level {level}: {} {}",
+                long.len(),
+                plain.len()
+            );
         }
     }
 }
