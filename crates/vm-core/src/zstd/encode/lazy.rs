@@ -709,3 +709,29 @@ fn block<const METHOD: u8, const DEPTH: u32, const MLS: u32>(
     };
     iend - anchor
 }
+
+/// Indexes `buf[..iend]` (a dictionary or an overlap prefix) into the finder's tables, as the
+/// reference does when it loads dictionary content.
+pub fn prime(ms: &mut MatchState, buf: &[u8], base: u32, iend: usize) {
+    let to = iend.saturating_sub(HASH_READ_SIZE);
+    let mls = ms.cp.min_match.clamp(4, 6);
+    let row_log = ms.cp.search_log.clamp(4, 6);
+    let row_mask = (1u32 << row_log) - 1;
+    let row = super::matcher::uses_row_finder(&ms.cp);
+    macro_rules! go {
+        ($mls:literal) => {
+            if ms.cp.strategy == Strategy::BtLazy2 {
+                update_dubt::<$mls>(ms, buf, base, to);
+            } else if row {
+                row_update::<$mls>(ms, buf, base, to, row_log, row_mask);
+            } else {
+                insert_and_find_first_index::<$mls>(ms, buf, base, to);
+            }
+        };
+    }
+    match mls {
+        5 => go!(5),
+        6 => go!(6),
+        _ => go!(4),
+    }
+}

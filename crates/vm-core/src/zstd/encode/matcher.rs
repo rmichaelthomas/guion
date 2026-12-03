@@ -189,18 +189,28 @@ impl MatchState {
         }
     }
 
-    /// Subtracts `delta` from every stored index, dropping entries that fall below the window.
-    pub fn rebase(&mut self, delta: u32) {
-        for entry in self
-            .hash
-            .iter_mut()
-            .chain(self.chain.iter_mut())
-            .chain(self.hash3.iter_mut())
-        {
-            *entry = entry.saturating_sub(delta);
+    /// Subtracts `delta` from every stored index (entries that would fall below the first byte
+    /// of the window become empty), so indexes can keep growing past 32 bits. The binary tree's
+    /// "unsorted" mark, a stored 1, is kept.
+    pub fn rebase(&mut self, delta: u32, first_index: u32) {
+        let keep_mark = self.cp.strategy == Strategy::BtLazy2;
+        let reduce = |entry: &mut u32| {
+            *entry = if *entry < delta.saturating_add(2) {
+                0
+            } else {
+                *entry - delta
+            };
+        };
+        self.hash.iter_mut().for_each(reduce);
+        self.hash3.iter_mut().for_each(reduce);
+        for entry in self.chain.iter_mut() {
+            if keep_mark && *entry == 1 {
+                continue;
+            }
+            reduce(entry);
         }
-        self.next_to_update = self.next_to_update.saturating_sub(delta);
-        self.window_start = self.window_start.saturating_sub(delta);
+        self.next_to_update = self.next_to_update.saturating_sub(delta).max(first_index);
+        self.window_start = self.window_start.saturating_sub(delta).max(first_index);
         self.loaded_dict_end = self.loaded_dict_end.saturating_sub(delta);
     }
 }

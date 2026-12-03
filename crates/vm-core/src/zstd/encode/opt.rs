@@ -417,7 +417,7 @@ fn get_all_matches<const MLS: u32>(
     let last_r = 3 + usize::from(ll0);
     for rep_code in usize::from(ll0)..last_r {
         let rep_offset = if rep_code == 3 {
-            rep[0] - 1
+            rep[0].wrapping_sub(1)
         } else {
             rep[rep_code]
         };
@@ -851,5 +851,15 @@ pub fn parse_block(
         run!(0)
     } else {
         run!(2)
+    }
+}
+
+/// Sorts the dictionary or overlap prefix `buf[..iend]` into the binary tree.
+pub fn prime(ms: &mut MatchState, buf: &[u8], base: u32, iend: usize) {
+    let to = iend.saturating_sub(8);
+    match ms.cp.min_match.clamp(3, 6) {
+        3 | 4 => update_tree::<4>(ms, buf, base, to, iend),
+        5 => update_tree::<5>(ms, buf, base, to, iend),
+        _ => update_tree::<6>(ms, buf, base, to, iend),
     }
 }

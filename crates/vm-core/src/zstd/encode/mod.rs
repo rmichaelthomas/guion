@@ -2,6 +2,7 @@
 
 pub mod block;
 pub mod dfast;
+pub mod dict;
 pub mod fast;
 pub mod lazy;
 pub mod matcher;
@@ -9,6 +10,7 @@ pub mod opt;
 pub mod params;
 pub mod seqstore;
 pub mod split;
+pub mod stream;
 
 use block::{compress_seqstore, Entropy, Repeat, MIN_BLOCK_FOR_COMPRESSION};
 use matcher::MatchState;
@@ -39,14 +41,14 @@ impl Default for Options {
 /// One frame's compression state.
 pub struct FrameEncoder {
     pub cp: CParams,
-    ms: MatchState,
+    pub(crate) ms: MatchState,
     store: SeqStore,
     prev: Entropy,
     next: Entropy,
     rep: [u32; 3],
     first_block: bool,
     /// Added to the caller's index base: the two-pass strategy forgets its first pass this way.
-    shift: u32,
+    pub(crate) shift: u32,
     /// Input consumed minus output produced so far, the splitter's licence to split.
     savings: i64,
     opt: Option<opt::OptState>,
@@ -59,6 +61,50 @@ fn is_rle(src: &[u8]) -> bool {
 }
 
 impl FrameEncoder {
+    /// A fresh frame state whose first block starts from `entropy` and the repeat offsets `rep`
+    /// (a dictionary's, or all zero for a job that continues a frame it did not start).
+    pub fn with_state(cp: CParams, entropy: Option<Entropy>, rep: [u32; 3]) -> Self {
+        let mut encoder = Self::new(cp);
+        if let Some(entropy) = entropy {
+            encoder.prev = entropy;
+        }
+        encoder.rep = rep;
+        encoder
+    }
+
+    /// Indexes `buf[..len]`, bytes that precede the data about to be encoded (a dictionary or the
+    /// overlap of an earlier job), into the match finder. With `dictionary` set the content stays
+    /// reachable until the data has passed a window's length beyond it.
+    pub fn load_prefix(&mut self, buf: &[u8], base: u32, len: usize, dictionary: bool) {
+        let max = 1usize << (self.cp.hash_log + 3).max(self.cp.chain_log + 1).min(31);
+        let from = len.saturating_sub(max);
+        self.ms.next_to_update = base + from as u32;
+        if dictionary {
+            self.ms.loaded_dict_end = base + len as u32;
+        }
+        if len - from > 8 {
+            match self.cp.strategy {
+                Strategy::Fast => fast::fill_hash_table(&mut self.ms, buf, base, len),
+                Strategy::DFast => dfast::fill_double_hash_table(&mut self.ms, buf, base, len),
+                Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2 | Strategy::BtLazy2 => {
+                    lazy::prime(&mut self.ms, buf, base, len)
+                }
+                _ => opt::prime(&mut self.ms, buf, base, len),
+            }
+        }
+        self.ms.next_to_update = base + len as u32;
+    }
+
+    /// Ends a dictionary's reach once the block about to be encoded lies a window beyond it.
+    fn enforce_max_dist(&mut self, block_end_index: u32) {
+        let max_dist = 1u32 << self.cp.window_log;
+        let loaded = self.ms.loaded_dict_end;
+        if loaded != 0 && u64::from(block_end_index) > u64::from(max_dist) + u64::from(loaded) {
+            self.ms.window_start = self.ms.window_start.max(block_end_index - max_dist);
+            self.ms.loaded_dict_end = 0;
+        }
+    }
+
     pub fn new(cp: CParams) -> Self {
         let mut ms = MatchState::new(cp);
         ms.window_start = WINDOW_START_INDEX;
@@ -253,6 +299,7 @@ impl FrameEncoder {
         out: &mut Vec<u8>,
     ) {
         let size = end - start;
+        self.enforce_max_dist(end as u32 + base + self.shift);
         if size < MIN_BLOCK_FOR_COMPRESSION {
             self.finish_block(&buf[start..end], (0, 0), (0, 0), false, last, out);
             self.first_block = false;
@@ -367,26 +414,146 @@ pub fn compress(data: &[u8], options: &Options) -> Vec<u8> {
     compress_with_params(data, cp, options.checksum)
 }
 
+/// Encodes `buf[prefix..]` as blocks appended to `out`; `last` marks the end of the frame.
+fn encode_blocks(
+    encoder: &mut FrameEncoder,
+    buf: &[u8],
+    base: u32,
+    prefix: usize,
+    last: bool,
+    out: &mut Vec<u8>,
+) {
+    if buf.len() == prefix {
+        if last {
+            out.extend_from_slice(&[1, 0, 0]);
+        }
+        return;
+    }
+    let mut at = prefix;
+    while at < buf.len() {
+        let size = encoder.next_block_size(&buf[at..]);
+        let end = at + size;
+        encoder.encode_block(buf, base, at, end, last && end == buf.len(), out);
+        at = end;
+    }
+}
+
+fn append_checksum(data: &[u8], out: &mut Vec<u8>) {
+    let mut hash = Xxh64::new(0);
+    hash.update(data);
+    out.extend_from_slice(&(hash.digest() as u32).to_le_bytes());
+}
+
 /// Compresses `data` into one frame with explicit parameters.
 pub fn compress_with_params(data: &[u8], cp: CParams, checksum: bool) -> Vec<u8> {
-    let options = Options { level: 0, checksum };
     let mut encoder = FrameEncoder::new(cp);
-    let mut out = frame_header(&cp, data.len() as u64, options.checksum, 0);
+    let mut out = frame_header(&cp, data.len() as u64, checksum, 0);
+    encode_blocks(&mut encoder, data, WINDOW_START_INDEX, 0, true, &mut out);
+    if checksum {
+        append_checksum(data, &mut out);
+    }
+    out
+}
+
+/// Compresses `data` into one frame that names `dictionary`.
+pub fn compress_with_dictionary(
+    data: &[u8],
+    level: i32,
+    dictionary: &dict::EncDict,
+    checksum: bool,
+) -> Vec<u8> {
+    let cp = cparams_for(level, Some(data.len() as u64), dictionary.content.len());
+    let mut encoder = FrameEncoder::with_state(cp, dictionary.entropy.clone(), dictionary.reps);
+    let mut buf = Vec::with_capacity(dictionary.content.len() + data.len());
+    buf.extend_from_slice(&dictionary.content);
+    buf.extend_from_slice(data);
     let base = WINDOW_START_INDEX;
-    if data.is_empty() {
-        out.extend_from_slice(&[1, 0, 0]);
+    encoder.load_prefix(&buf, base, dictionary.content.len(), true);
+    let mut out = frame_header(&cp, data.len() as u64, checksum, dictionary.id);
+    encode_blocks(
+        &mut encoder,
+        &buf,
+        base,
+        dictionary.content.len(),
+        true,
+        &mut out,
+    );
+    if checksum {
+        append_checksum(data, &mut out);
     }
-    let mut at = 0;
-    while at < data.len() {
-        let size = encoder.next_block_size(&data[at..]);
-        let last = at + size == data.len();
-        encoder.encode_block(data, base, at, at + size, last, &mut out);
-        at += size;
+    out
+}
+
+/// Runs `count` jobs, given a function that compresses job `n`, and returns their outputs in
+/// order: one after another, or on several threads.
+pub type JobFn<'a> = &'a (dyn Fn(usize) -> Vec<u8> + Sync);
+pub type JobRunner = dyn Fn(usize, JobFn<'_>) -> Vec<Vec<u8>>;
+
+/// The size of the pieces a parallel compression splits its input into, and how much of the
+/// piece before each is shown to the next as history. Both depend only on the parameters, never
+/// on how many workers there are, so the output is the same for any number of them.
+pub fn job_plan(cp: &CParams) -> (usize, usize) {
+    let job_log = (cp.window_log + 2).clamp(20, 30);
+    let overlap_log = match cp.strategy {
+        Strategy::BtUltra2 => 9,
+        Strategy::BtUltra | Strategy::BtOpt => 8,
+        Strategy::BtLazy2 | Strategy::Lazy2 => 7,
+        _ => 6,
+    };
+    let ratio = 9 - overlap_log;
+    let overlap = if ratio >= 8 {
+        0
+    } else {
+        1usize << (cp.window_log - ratio)
+    };
+    (1usize << job_log, overlap)
+}
+
+/// Compresses one job: `data[start..end]` with up to `overlap` bytes before it as history.
+fn compress_job(data: &[u8], start: usize, end: usize, overlap: usize, cp: CParams) -> Vec<u8> {
+    let history = overlap.min(start);
+    let buf = &data[start - history..end];
+    let rep = if start == 0 { [1, 4, 8] } else { [0, 0, 0] };
+    let mut encoder = FrameEncoder::with_state(cp, None, rep);
+    let base = WINDOW_START_INDEX;
+    if history > 0 {
+        encoder.load_prefix(buf, base, history, false);
     }
-    if options.checksum {
-        let mut hash = Xxh64::new(0);
-        hash.update(data);
-        out.extend_from_slice(&(hash.digest() as u32).to_le_bytes());
+    let mut out = Vec::with_capacity((end - start) / 2 + 64);
+    encode_blocks(
+        &mut encoder,
+        buf,
+        base,
+        history,
+        end == data.len(),
+        &mut out,
+    );
+    out
+}
+
+/// Compresses `data` into one frame by cutting it into jobs that are compressed independently
+/// (each seeing the end of the one before it), `workers` at a time. `spawn` runs the jobs: it
+/// receives how many there are and a function that compresses job `n`, and returns every job's
+/// output in order.
+pub fn compress_jobs(data: &[u8], level: i32, checksum: bool, run: &JobRunner) -> Vec<u8> {
+    let cp = cparams_for(level, Some(data.len() as u64), 0);
+    compress_jobs_with(data, cp, checksum, run)
+}
+
+/// [`compress_jobs`] with explicit parameters.
+pub fn compress_jobs_with(data: &[u8], cp: CParams, checksum: bool, run: &JobRunner) -> Vec<u8> {
+    let (job_size, overlap) = job_plan(&cp);
+    let jobs = data.len().div_ceil(job_size).max(1);
+    let one = |n: usize| {
+        let start = n * job_size;
+        compress_job(data, start, (start + job_size).min(data.len()), overlap, cp)
+    };
+    let mut out = frame_header(&cp, data.len() as u64, checksum, 0);
+    for piece in run(jobs, &one) {
+        out.extend_from_slice(&piece);
+    }
+    if checksum {
+        append_checksum(data, &mut out);
     }
     out
 }
@@ -438,6 +605,66 @@ mod tests {
                     .unwrap_or_else(|error| panic!("level {level} sample {index}: {error}"));
                 assert!(&back == data, "level {level} sample {index} differs");
             }
+        }
+    }
+
+    fn serial(count: usize, job: &(dyn Fn(usize) -> Vec<u8> + Sync)) -> Vec<Vec<u8>> {
+        (0..count).map(job).collect()
+    }
+
+    #[test]
+    fn jobs_make_one_valid_frame_at_every_level() {
+        let mut data = Vec::new();
+        for n in 0..260_000u32 {
+            data.extend_from_slice(
+                format!("{n},{},{}\n", n * 7 % 13, (n % 1009) * (n % 31)).as_bytes(),
+            );
+        }
+        assert!(data.len() > 3 << 20);
+        for level in [1, 3, 5, 8, 12, 16, 19] {
+            // A small window makes the jobs small enough to have several in a short input.
+            let mut cp = cparams_for(level, Some(data.len() as u64), 0);
+            cp.window_log = cp.window_log.min(18);
+            let packed = compress_jobs_with(&data, cp, true, &serial);
+            assert!(job_plan(&cp).0 < data.len());
+            let back = crate::zstd::decompress(&packed, u64::MAX).unwrap();
+            assert!(back == data, "level {level}");
+        }
+    }
+
+    #[test]
+    fn a_dictionary_frame_round_trips_and_helps() {
+        let content: Vec<u8> = (0..400u32)
+            .flat_map(|n| format!("name={n};kind=widget;state=active;\n").into_bytes())
+            .collect();
+        let dict = dict::EncDict {
+            id: 77,
+            content: content.clone(),
+            entropy: None,
+            reps: [1, 4, 8],
+        };
+        let sample: Vec<u8> = (150..170u32)
+            .flat_map(|n| format!("name={n};kind=widget;state=active;\n").into_bytes())
+            .collect();
+        let parsed = crate::zstd::decode::Dictionary {
+            id: 77,
+            content,
+            entropy: None,
+            reps: [1, 4, 8],
+        };
+        for level in [1, 3, 6, 9, 14, 19] {
+            let packed = compress_with_dictionary(&sample, level, &dict, false);
+            let back = crate::zstd::decode::decompress(&packed, u64::MAX, Some(&parsed), 27)
+                .unwrap_or_else(|error| panic!("level {level}: {error}"));
+            assert!(back == sample, "level {level}");
+            let plain = compress(
+                &sample,
+                &Options {
+                    level,
+                    checksum: false,
+                },
+            );
+            assert!(packed.len() < plain.len(), "level {level}");
         }
     }
 }
