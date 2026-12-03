@@ -11,6 +11,7 @@ pub mod params;
 pub mod seqstore;
 pub mod split;
 pub mod stream;
+pub mod train;
 
 use block::{compress_seqstore, Entropy, Repeat, MIN_BLOCK_FOR_COMPRESSION};
 use matcher::MatchState;
@@ -42,8 +43,8 @@ impl Default for Options {
 pub struct FrameEncoder {
     pub cp: CParams,
     pub(crate) ms: MatchState,
-    store: SeqStore,
-    prev: Entropy,
+    pub(crate) store: SeqStore,
+    pub(crate) prev: Entropy,
     next: Entropy,
     rep: [u32; 3],
     first_block: bool,
