@@ -348,7 +348,7 @@ fn list_instructions_are_rejected_below_format_92() {
     older.format_version = 91;
     let bytes = older.to_bytes().expect("writes");
     let read = Artifact::from_bytes(&bytes).expect("reads");
-    assert_eq!(read.format_version, 91);
+    assert_eq!(read.format_version, older.format_version);
     let _ = Value::Unit;
 }
 

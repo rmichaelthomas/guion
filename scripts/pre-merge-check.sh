@@ -20,6 +20,7 @@ python3 evaluation/completion/check_allherehtml.py --binary target/debug/guion
 cargo build --locked --target wasm32-unknown-unknown -p guion-vm-wasm
 cargo xtask closeout --check-schema
 cargo xtask agent-reference --check
+cargo xtask artifact-format-audit
 python3 evaluation/agent-choice/validate_switch_conditions.py
 
 if [ "$1" = "speed" ]; then
