@@ -762,9 +762,9 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
         if poll_cancellation {
             poll_cancellation = false;
             if budget.is_cancelled() || host.externally_cancelled() {
-                return Err(RuntimeError::new(
-                    "R_CANCELLED",
-                    "parallel task was cancelled after a sibling failed",
+                return Err(cancelled_error(
+                    budget,
+                    host.externally_cancelled(),
                     f.code.first().map(|i| i.span).unwrap_or_default(),
                 ));
             }
@@ -2301,9 +2301,9 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         let mut additions = 0usize;
                         for skipped_ip in text_chars_ip + 1..fast_path.result_consumer_ip {
                             if budget.is_cancelled() || host.externally_cancelled() {
-                                return Err(RuntimeError::new(
-                                    "R_CANCELLED",
-                                    "parallel task was cancelled after a sibling failed",
+                                return Err(cancelled_error(
+                                    budget,
+                                    host.externally_cancelled(),
                                     f.code.first().map(|i| i.span).unwrap_or_default(),
                                 ));
                             }
@@ -4253,9 +4253,9 @@ fn execute_fast_host_forwarder<const PROFILED: bool, H: VmHost>(
     };
     for (ip, instruction) in function.code.iter().enumerate() {
         if budget.is_cancelled() || host.externally_cancelled() {
-            return Err(RuntimeError::new(
-                "R_CANCELLED",
-                "parallel task was cancelled after a sibling failed",
+            return Err(cancelled_error(
+                budget,
+                host.externally_cancelled(),
                 instruction.span,
             ));
         }
@@ -5850,6 +5850,19 @@ pub const ALLOCATION_LIMIT_HINT: &str =
 /// Said at the end of every step-limit message, so the person who hits the limit
 /// learns which setting raises it.
 pub const STEP_LIMIT_HINT: &str = "; raise `instruction_limit` under `[runtime]` in guion.toml";
+
+/// The `R_CANCELLED` error, worded for its cause: the invocation's own cancellation token, its
+/// deadline or the instance closing (`external`) is "invocation was cancelled"; otherwise the
+/// flag that the tasks of one parallel scope share was set because a sibling failed.
+#[cold]
+pub fn cancelled_error(budget: &Budget, external: bool, span: Span) -> RuntimeError {
+    let message = if external || budget.cancellation.is_cancelled() {
+        "invocation was cancelled"
+    } else {
+        "parallel task was cancelled after a sibling failed"
+    };
+    RuntimeError::new("R_CANCELLED", message, span)
+}
 
 /// The `R_STEP_LIMIT` error. Raised only once the budget has run dry, so everything the
 /// ceiling allowed has been used; `used` is the ceiling less what the budget still holds.
