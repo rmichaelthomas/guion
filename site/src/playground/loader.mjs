@@ -1,4 +1,4 @@
-// Guion playground: compile one source file in WebAssembly, run it on the shared VM (browser ABI 1.0).
+// Guion playground: compile one source file in WebAssembly, run it on the shared VM (browser ABI 1.0; `runWithHost` uses 1.1).
 // Nothing here runs until the visitor presses Run. The functions are DOM-free so Node can test them.
 
 export const LIMITS = Object.freeze({ sourceBytes: 65536, steps: 10000, outputBytes: 65536 });
@@ -99,6 +99,84 @@ export function run(modules, artifact, limits = {}, call = {}) {
       ...(response.ok ? { value: response.value?.value } : { code: response.code, message: response.message }),
     };
   } finally {
+    if (artifactPointer !== 0) vm.release_input(artifactPointer, artifact.byteLength);
+    if (requestPointer !== 0) vm.release_input(requestPointer, request.byteLength);
+  }
+}
+
+/**
+ * Run an artifact that calls host functions (browser ABI 1.1). `hostFunctions` maps each
+ * `namespace:function` name the page answers to a function, which may return a promise. It is
+ * called with the call's arguments as ABI values (`{ type: 'Int', value: '3' }`) and returns
+ * the answer as an ABI value; a plain string is sent as Text. A function that throws, or whose
+ * promise rejects, answers with an error and the run ends with `R_HOST_CALL_FAILED`. The
+ * names are sent as the request's `capabilities`, so a program can call only these.
+ * The return value has the shape of `run()`. Every buffer is released, and a run that is
+ * waiting when an exception escapes is cancelled. `run` is unchanged and grants nothing.
+ */
+export async function runWithHost(modules, artifact, limits = {}, call = {}, hostFunctions = {}) {
+  const { vm } = modules;
+  if (typeof vm.resume_artifact_v1 !== 'function' || typeof vm.cancel_artifact_v1 !== 'function') {
+    throw new Error('This module does not support host calls (browser ABI 1.1)');
+  }
+  const wire = (argument) => (typeof argument === 'string' ? { type: 'Text', value: argument } : argument);
+  const request = encoder.encode(JSON.stringify({
+    abi: { major: 1, minor: 1 },
+    entry: call.entry ?? 'main',
+    arguments: (call.arguments ?? []).map(wire),
+    capabilities: Object.keys(hostFunctions),
+    limits: {
+      steps: limits.steps ?? LIMITS.steps,
+      outputBytes: limits.outputBytes ?? LIMITS.outputBytes,
+      ...(limits.allowRaisedSteps === true ? { allowRaisedSteps: true } : {}),
+      ...(limits.allowRaisedSizes === true ? { allowRaisedSizes: true } : {}),
+    },
+  }));
+  const readResponse = () => JSON.parse(decoder.decode(readBytes(vm, vm.result_response_ptr(), vm.result_response_len())));
+  // Send one JSON body through a fresh input buffer and always release it; returns the status.
+  const resume = (body) => {
+    const bytes = encoder.encode(JSON.stringify(body));
+    const pointer = place(vm, vm.allocate_input, bytes);
+    if (pointer === 0) throw new Error('The answer is too large to send to the VM');
+    try {
+      return vm.resume_artifact_v1(pointer, bytes.byteLength);
+    } finally {
+      vm.release_input(pointer, bytes.byteLength);
+    }
+  };
+  const artifactPointer = place(vm, vm.allocate_input, artifact);
+  const requestPointer = artifactPointer === 0 ? 0 : place(vm, vm.allocate_input, request);
+  let paused = false;
+  try {
+    if (artifactPointer === 0 || requestPointer === 0) {
+      return { ok: false, code: 'E_ARTIFACT_TOO_LARGE', message: 'The compiled program is too large for the browser VM.', artifactBytes: artifact.byteLength };
+    }
+    let status = vm.execute_artifact_v1(artifactPointer, artifact.byteLength, requestPointer, request.byteLength);
+    let response = readResponse();
+    while (status === 2) {
+      paused = true;
+      const { id, call: name, arguments: wireArguments } = response.pending;
+      let body;
+      try {
+        const hostFunction = hostFunctions[name];
+        if (typeof hostFunction !== 'function') throw new Error(`no host function ${name}`);
+        body = { id, result: wire(await hostFunction(...wireArguments)) };
+      } catch (error) {
+        body = { id, error: { message: String(error?.message ?? error) } };
+      }
+      status = resume(body);
+      response = readResponse();
+    }
+    return {
+      ok: response.ok === true,
+      stdout: response.stdout ?? '',
+      steps: response.steps ?? 0,
+      artifactBytes: artifact.byteLength,
+      ...(response.ok ? { value: response.value?.value } : { code: response.code, message: response.message }),
+    };
+  } finally {
+    // Safe when nothing is waiting; drops a run an exception left waiting.
+    if (paused) vm.cancel_artifact_v1();
     if (artifactPointer !== 0) vm.release_input(artifactPointer, artifact.byteLength);
     if (requestPointer !== 0) vm.release_input(requestPointer, request.byteLength);
   }

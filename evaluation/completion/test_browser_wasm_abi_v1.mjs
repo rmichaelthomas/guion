@@ -32,7 +32,7 @@ for (const name of [
 const vm = (await WebAssembly.instantiate(wasmModule, {})).exports;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
-assert.equal(vm.guion_wasm_abi_version(), 0x0001_0000);
+assert.equal(vm.guion_wasm_abi_version(), 0x0001_0001);
 assert.equal(typeof vm.execute_artifact, "function", "legacy ABI must remain exported");
 
 function invoke(request) {
