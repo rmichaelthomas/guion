@@ -94,6 +94,10 @@ pub fn resolve_local_time(
     let mut candidate_seconds = [0i64; 2];
     let mut error_code = [0 as std::ffi::c_char; 64];
     let mut error = [0 as std::ffi::c_char; 256];
+    // The resolver reads the same process-wide libical zone tables as `calendar_parse`.
+    let _one_at_a_time = ICAL_ACCESS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let result = unsafe {
         guion_time_resolve_local(
             year,
