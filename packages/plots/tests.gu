@@ -25,7 +25,7 @@ fn floats(values: List[Float64]) -> Array[f64]:
     return array_f64(values)
 
 fn test_version() -> Unit:
-    assert(plots_version() == "0.1.0")
+    assert(plots_version() == "0.1.1")
 
 # --- format ---
 
@@ -326,8 +326,66 @@ fn test_axis_kinds_in_output() -> Unit:
     let both = unwrap(chart_x_log(unwrap(chart_y_log(base()))))
     let text = svg_of(chart_line(both, a))
     assert(has(text, ">100</text>"))
-    assert(has(text, "y from 1 to 100"))
+    assert(has(text, "x from 1 to 100, y from 1 to 100"))
+
+fn test_axis_margins_keep_points_off_the_frame() -> Unit:
+    let line = unwrap(series("a", floats([0.0, 1.0, 2.0]), floats([4.0, 6.0, 10.0])))
+    let text = svg_of(chart_line(base(), line))
+    assert(has(text, "x from 0 to 2, y from 4 to 10"))
+    let bars = svg_of(chart_bars(base(), ["a", "b"], floats([10.0, 20.0])))
+    assert(has(bars, "Bar chart of 1 series; x: 2 categories, y from 10 to 20"))
+    let logged = unwrap(series("a", floats([1.0, 2.0, 3.0]), floats([1.0, 10.0, 1000.0])))
+    let log_text = svg_of(chart_line(unwrap(chart_y_log(base())), logged))
+    assert(has(log_text, "x from 1 to 3, y from 1 to 1000"))
+
+fn test_domain_is_the_data_plus_five_percent() -> Unit:
+    let wide = unwrap(series("a", floats([0.0, 5.0]), floats([0.0, 1000.0])))
+    let text = svg_of(chart_line(base(), wide))
+    assert(has(text, "x from 0 to 5, y from 0 to 1000"))
+    let axis = domain_axis(-50.0, 1050.0, 5)
+    assert(axis.low == -50.0)
+    assert(axis.high == 1050.0)
+    assert(axis.ticks[0] >= -50.0)
+    assert(axis.ticks[len(axis.ticks) - 1] <= 1050.0)
+    assert(len(axis.ticks) >= 2)
+    assert(axis.labels == ["0", "250", "500", "750", "1000"])
+    let tight = domain_axis(0.1, 0.4, 5)
+    assert(tight.low == 0.1)
+    assert(tight.high == 0.4)
+    assert(len(tight.ticks) >= 2)
+    assert(domain_axis(3.0, 3.0, 5).low < 3.0)
+
+fn test_log_domain_axis() -> Unit:
+    let inside = log_domain_axis(0.7, 1400.0)
+    assert(inside.ticks == [1.0, 10.0, 100.0, 1000.0])
+    assert(inside.low == 0.7)
+    assert(inside.high == 1400.0)
+    let grown = log_domain_axis(2.0, 80.0)
+    assert(grown.ticks == [1.0, 10.0, 100.0])
+    assert(grown.low == 1.0)
+    assert(grown.high == 100.0)
+    let equal = log_domain_axis(10.0, 10.0)
+    assert(equal.low < 10.0)
+    assert(equal.high > 10.0)
+    assert(equal.ticks == [1.0, 10.0, 100.0])
 
 fn test_same_input_same_bytes() -> Unit:
     assert(svg_of(two_lines(true)) == svg_of(two_lines(true)))
     assert(svg_of(chart_legend(unwrap(two_lines(false)), false)) != svg_of(two_lines(false)))
+
+fn test_description_reports_the_data_not_the_domain() -> Unit:
+    let a = unwrap(series("a", floats([0.0, 1.0, 5.0]), floats([-1.0, 4.0, 7.5])))
+    let text = svg_of(chart_line(base(), a))
+    assert(has(text, "<desc id=\"plot-desc\">Line chart of 1 series; x from 0 to 5, y from -1 to 7.5</desc>"))
+    let big = unwrap(series("a", floats([1.0, 2.0]), floats([3.0, 45000.0])))
+    let logged = svg_of(chart_line(unwrap(chart_y_log(base())), big))
+    assert(has(logged, "<desc id=\"plot-desc\">Line chart of 1 series; x from 1 to 2, y from 3 to 4.5e+04</desc>"))
+    let counted = svg_of(chart_histogram(base(), "h", floats([1.0, 2.0, 2.0, 3.0, 9.0]), array_bool_zeros([0]), 2))
+    assert(has(counted, "<desc id=\"plot-desc\">Histogram of 1 sample; x from 1 to 9, y from 0 to 4</desc>"))
+
+fn test_description_of_a_constant_axis() -> Unit:
+    let flat = unwrap(series("a", floats([0.0, 1.0, 2.0]), floats([4.0, 4.0, 4.0])))
+    let text = svg_of(chart_line(base(), flat))
+    assert(has(text, "<desc id=\"plot-desc\">Line chart of 1 series; x from 0 to 2, y at 4</desc>"))
+    let one = unwrap(series("a", floats([5.0]), floats([5.0])))
+    assert(has(svg_of(chart_scatter(base(), one)), "x at 5, y at 5</desc>"))

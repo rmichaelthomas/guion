@@ -11,6 +11,15 @@ C  geometry: every rect, circle, line and path in the marks group lies inside th
    bars of bars.svg are as tall as their values (within 0.01 px)
 D  numbers: no coordinate has more than 2 decimals or is -0
 E  determinism: running each chart twice gives identical bytes, equal to the fixture
+F  margins: no mark coordinate (path vertices, circle centres, line ends, box rects) lies on the
+   plot frame (the axis lines, which the clip-path rect surrounds by 4 px) or on the clip rect;
+   only a bar or histogram rect may touch the frame, on its zero baseline (one horizontal edge)
+G  fill: on every linear numeric axis the marks span at least 1/1.15 of the plot frame (the axis
+   span is at most 1.15 x the data span, so no whole-step overshoot); the histogram's x marks
+   span at least 88 percent. Skipped: categorical axes, log axes (uneven ticks) and a dimension
+   whose marks have no extent (the degenerate widening)
+H  description: the ranges in each <desc> are the data's own extent (not the padded domain),
+   checked against a table of the data in golden.gu
 """
 import re
 import subprocess
@@ -22,6 +31,22 @@ SVG = "http://www.w3.org/2000/svg"
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?")
 COORDINATES = {"x", "y", "cx", "cy", "x1", "y1", "x2", "y2", "width", "height", "r", "d",
                "viewBox", "stroke-width", "fill-opacity", "transform"}
+# The axis ranges each golden's <desc> must report: the data in golden.gu. Histogram counts start
+# at 0; bars include 0 only when a bar is 0; time instants are 2024-03-01 09:00 UTC plus 0 and 40 days.
+DESC_RANGES = {
+    "bars": "x: 5 categories, y from 2 to 9.25",
+    "bars_grouped_negative": "x: 4 categories, y from -6.5 to 20",
+    "box": "x: 3 categories, y from -40 to 85",
+    "constant_series": "x from 0 to 3, y at 4",
+    "escaped_title": "x from 1 to 2, y from 1 to 2",
+    "histogram": "x from 0 to 995, y from 0 to 29",
+    "line_two_series": "x from 0 to 5, y from -1 to 7.5",
+    "line_with_gap": "x from 0 to 8, y from 1 to 8",
+    "log_y": "x from 0 to 6, y from 3 to 4.5e+04",
+    "scatter": "x from 0 to 98, y from 2 to 78",
+    "single_point": "x at 5, y at 5",
+    "time_x": "x from 03-01 to 04-10, y from 4 to 12",
+}
 BARS = {"north": 3.5, "south": 7.0, "east": 2.0, "west": 9.25, "centre": 5.0}
 
 
@@ -81,11 +106,129 @@ def inside(root, element, problems, name):
             check(x, y, "path point")
 
 
+def frame_of(root):
+    """(left, top, right, bottom) of the plot frame, read from the two dark axis lines, and the
+    clip-path rect as the same tuple."""
+    clip = None
+    for element in root.iter():
+        if tag(element) == "clipPath":
+            for rect in element:
+                a = rect.attrib
+                x, y, w, h = (float(a[k]) for k in ("x", "y", "width", "height"))
+                clip = (x, y, x + w, y + h)
+    axes = [e.attrib for e in root if tag(e) == "line" and e.attrib.get("stroke") == "#333333"][:2]
+    if clip is None or len(axes) < 2:
+        return None, clip
+    left, top = float(axes[0]["x1"]), float(axes[0]["y1"])
+    bottom, right = float(axes[0]["y2"]), float(axes[1]["x2"])
+    return (left, top, right, bottom), clip
+
+
+def on_frame(x, y, frames):
+    for left, top, right, bottom in frames:
+        for value, edges in ((x, (left, right)), (y, (top, bottom))):
+            if any(abs(value - edge) < 0.005 for edge in edges):
+                return True
+    return False
+
+
+def margins(root, marks, name, problems):
+    frame, clip = frame_of(root)
+    if frame is None:
+        problems.append(f"{name}: no plot frame or clip rect found")
+        return
+    frames = [frame, clip]
+
+    def check(x, y, what):
+        if on_frame(x, y, frames):
+            problems.append(f"{name}: {what} at ({x}, {y}) lies on the plot frame")
+
+    for element in marks:
+        kind, a = tag(element), element.attrib
+        if kind == "path":
+            for x, y in path_points(a["d"]):
+                check(x, y, "path vertex")
+        elif kind == "circle":
+            check(float(a["cx"]), float(a["cy"]), "circle centre")
+        elif kind == "line":
+            check(float(a["x1"]), float(a["y1"]), "line end")
+            check(float(a["x2"]), float(a["y2"]), "line end")
+        elif kind == "rect":
+            x, y, w, h = (float(a[k]) for k in ("x", "y", "width", "height"))
+            left, top, right, bottom = frame
+            baseline = "fill-opacity" not in a  # bars and histogram rects; boxes are translucent
+            sides = [abs(x - left) < 0.005,
+                     abs(x + w - right) < 0.005]
+            if any(sides):
+                problems.append(f"{name}: a rect side lies on the left or right frame edge")
+            touching = [abs(y - top) < 0.005 or abs(y - bottom) < 0.005,
+                        abs(y + h - top) < 0.005 or abs(y + h - bottom) < 0.005]
+            if baseline and all(touching):
+                problems.append(f"{name}: a rect spans from frame edge to frame edge")
+            elif not baseline and any(touching):
+                problems.append(f"{name}: a box rect edge lies on the plot frame")
+
+
+def mark_extent(marks):
+    xs, ys = [], []
+    for element in marks:
+        kind, a = tag(element), element.attrib
+        if kind == "path":
+            for x, y in path_points(a["d"]):
+                xs.append(x)
+                ys.append(y)
+        elif kind == "circle":
+            xs.append(float(a["cx"]))
+            ys.append(float(a["cy"]))
+        elif kind == "line":
+            xs += [float(a["x1"]), float(a["x2"])]
+            ys += [float(a["y1"]), float(a["y2"])]
+        elif kind == "rect":
+            x, y, w, h = (float(a[k]) for k in ("x", "y", "width", "height"))
+            xs += [x, x + w]
+            ys += [y, y + h]
+    return xs, ys
+
+
+def uneven(positions):
+    gaps = [b - a for a, b in zip(positions, positions[1:])]
+    return len(gaps) > 1 and max(gaps) - min(gaps) > 0.1
+
+
+def fill(root, marks, name, problems):
+    frame, _ = frame_of(root)
+    if frame is None:
+        return
+    left, top, right, bottom = frame
+    desc = next((e.text or "" for e in root if tag(e) == "desc"), "")
+    categorical = "categories" in desc or desc.startswith("Box")
+    ticks_y = sorted(float(e.attrib["y1"]) for e in root if tag(e) == "line"
+                     and e.attrib.get("stroke") == "#333333"
+                     and abs(float(e.attrib["x2"]) - left) < 0.005 and e.attrib["y1"] == e.attrib["y2"])
+    ticks_x = sorted(float(e.attrib["x1"]) for e in root if tag(e) == "line"
+                     and e.attrib.get("stroke") == "#333333"
+                     and abs(float(e.attrib["y1"]) - bottom) < 0.005 and e.attrib["x1"] == e.attrib["x2"]
+                     and float(e.attrib["y2"]) > bottom)
+    xs, ys = mark_extent(marks)
+    histogram = name.startswith("histogram")
+    for label, values, lo, hi, ticks, skip in (
+            ("x", xs, left, right, ticks_x, categorical), ("y", ys, top, bottom, ticks_y, False)):
+        if skip or not values or uneven(ticks):
+            continue
+        span = max(values) - min(values)
+        if span <= 0.005:
+            continue
+        share = span / (hi - lo)
+        need = 0.88 if (histogram and label == "x") else 1 / 1.15
+        if share < need:
+            problems.append(f"{name}: the marks fill {share:.3f} of the {label} axis, below {need:.3f}")
+
+
 def assertions(folder, binary):
     package = folder.resolve().parent
     names = sorted(p.stem for p in folder.glob("*.svg"))
-    results = {k: [] for k in "ABCDE"}
-    failures = {k: [] for k in "ABCDE"}
+    results = {k: [] for k in "ABCDEFGH"}
+    failures = {k: [] for k in "ABCDEFGH"}
     shapes = {}
     for name in names:
         text = (folder / f"{name}.svg").read_text(encoding="utf-8")
@@ -120,6 +263,13 @@ def assertions(folder, binary):
                         failures["D"].append(f"{name}: {attribute}={token} has {decimals} decimals")
                     if re.fullmatch(r"-0(?:\.0+)?", token):
                         failures["D"].append(f"{name}: {attribute} has {token}")
+        # H: the description reports the data
+        desc = next((e.text or "" for e in root if tag(e) == "desc"), "")
+        reported = desc.split("; ", 1)[-1]
+        if name not in DESC_RANGES:
+            failures["H"].append(f"{name}: no expected description range in the script")
+        elif reported != DESC_RANGES[name]:
+            failures["H"].append(f"{name}: desc reports '{reported}', the data gives '{DESC_RANGES[name]}'")
         # C: geometry
         marks = marks_of(root)
         if marks is None:
@@ -127,6 +277,10 @@ def assertions(folder, binary):
         else:
             for element in marks:
                 inside(root, element, failures["C"], name)
+            # F: margins
+            margins(root, marks, name, failures["F"])
+            # G: fill
+            fill(root, marks, name, failures["G"])
     # C: proportional bars
     if "bars" in shapes:
         marks = marks_of(shapes["bars"])
@@ -161,6 +315,9 @@ def main():
         ("C", "marks inside the viewBox; bars proportional to values"),
         ("D", "coordinates have at most 2 decimals and no -0"),
         ("E", "two runs identical and equal to the fixture"),
+        ("F", "no mark on the plot frame (bar baselines excepted)"),
+        ("G", "marks fill at least 1/1.15 of each linear axis (no tick overshoot)"),
+        ("H", "desc ranges are the data's extent, not the padded domain"),
     ]
     lines = [f"| # | assertion | files | result |", "|---|---|---|---|"]
     for key, label in rows:

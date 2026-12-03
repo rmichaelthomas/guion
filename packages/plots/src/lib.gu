@@ -6,4 +6,4 @@ pub import "chart.gu"
 pub import "svg.gu"
 
 pub fn plots_version() -> Text:
-    return "0.1.0"
+    return "0.1.1"
