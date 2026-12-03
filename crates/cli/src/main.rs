@@ -1177,7 +1177,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                     );
                 }
             }
-            if !artifact.externals.is_empty() {
+            if artifact.has_python_externals() {
                 println!("  Python declarations are opaque external effects; declared types do not prove behavior.");
             }
             let package_report =
@@ -1248,10 +1248,16 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 );
             }
             for external in &artifact.externals {
-                println!(
-                    "extern python {}:{} as {} (opaque external effect)",
-                    external.module, external.callable, external.name
-                );
+                match external.kind {
+                    guion_model::ExternalKind::Python => println!(
+                        "extern python {}:{} as {} (opaque external effect)",
+                        external.module, external.callable, external.name
+                    ),
+                    guion_model::ExternalKind::Host => println!(
+                        "extern host {}:{} as {} (host function)",
+                        external.module, external.callable, external.name
+                    ),
+                }
             }
         }
         "doc" if json_doc => {
@@ -1671,7 +1677,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
     let entry_text = entry.to_string_lossy().into_owned();
     let mut artifact =
         compile_project(&entry, &root).map_err(|error| render_diagnostic(&entry_text, &error))?;
-    if !has_python_project && !artifact.externals.is_empty() {
+    if !has_python_project && artifact.has_python_externals() {
         return Err(
             "this project declares Python calls but has no managed [python] project to bundle"
                 .into(),
@@ -3488,7 +3494,7 @@ fn inspection_report(
             "caller_cli_grants": "not_supplied_to_inspect",
         },
         "functions": functions,
-        "python_calls": artifact.externals.iter().enumerate().map(|(index, external)| serde_json::json!({
+        "python_calls": artifact.externals.iter().enumerate().filter(|(_, external)| external.kind == guion_model::ExternalKind::Python).map(|(index, external)| serde_json::json!({
             "name": external.name,
             "module": external.module,
             "callable": external.callable,
@@ -3581,7 +3587,7 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> serde_j
             "parameters": parameters,
             "result": display_type(&function.result),
             "effects": effects,
-            "profile_requirements": if artifact.externals.is_empty() { Vec::<String>::new() } else { vec!["python-interop".to_owned()] },
+            "profile_requirements": if !artifact.has_python_externals() { Vec::<String>::new() } else { vec!["python-interop".to_owned()] },
         });
         if let Some((source, name, _, _)) = selected {
             if let Some((since, replacement)) = deprecations.get(source).and_then(|marked| marked.get(name)) {
@@ -3617,7 +3623,7 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> serde_j
         "kind": "guion_api_report",
         "source": source,
         "functions": functions,
-        "python_functions": artifact.externals.iter().map(|external| serde_json::json!({
+        "python_functions": artifact.externals.iter().filter(|external| external.kind == guion_model::ExternalKind::Python).map(|external| serde_json::json!({
             "name": external.name,
             "module": external.module,
             "callable": external.callable,
@@ -3637,7 +3643,7 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> serde_j
         },
         "native_packages": packages,
         "package_effects": package_effects_report(&functions, &packages, project_root),
-        "optional_profiles": if artifact.externals.is_empty() { Vec::<String>::new() } else { vec!["python-interop".to_owned()] },
+        "optional_profiles": if !artifact.has_python_externals() { Vec::<String>::new() } else { vec!["python-interop".to_owned()] },
         "capabilities": inspected["network_grant"],
     })
 }

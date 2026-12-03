@@ -1,7 +1,7 @@
 pub use guion_model::Diagnostic;
 use guion_model::{
-    Artifact, BigInt, CodecFunction, ExternalFunction, Float64, Function, HigherOrderKind,
-    Instruction, Op, RecordDefinition, RecordField, Span, Type, Value,
+    Artifact, BigInt, CodecFunction, ExternalFunction, ExternalKind, Float64, Function,
+    HigherOrderKind, Instruction, Op, RecordDefinition, RecordField, Span, Type, Value,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -744,6 +744,7 @@ struct RecordAst {
 }
 #[derive(Clone, Debug)]
 struct ExternalAst {
+    kind: ExternalKind,
     name: String,
     module: String,
     callable: String,
@@ -1493,43 +1494,68 @@ impl Parser {
                 if public {
                     return Err(diagnostic(
                         "E_EXTERN_PUBLIC",
-                        "Python external declarations cannot be exported yet",
+                        "external declarations cannot be exported yet",
                         self.cur().span,
                     ));
                 }
                 let start = self.advance().span;
                 let language = self.name()?;
-                if language.text != "python" {
-                    return Err(diagnostic(
-                        "E_EXTERN_LANGUAGE",
-                        "only `extern python` declarations are supported",
-                        language.span,
-                    ));
-                }
+                let kind = match language.text.as_str() {
+                    "python" => ExternalKind::Python,
+                    "host" => ExternalKind::Host,
+                    _ => {
+                        return Err(diagnostic(
+                            "E_EXTERN_LANGUAGE",
+                            "only `extern python` and `extern host` declarations are supported",
+                            language.span,
+                        ));
+                    }
+                };
                 let target = self.advance();
                 if target.kind != Kind::Text {
                     return Err(diagnostic(
                         "E_EXTERN_TARGET",
-                        "expected a quoted Python module and callable",
+                        match kind {
+                            ExternalKind::Python => "expected a quoted Python module and callable",
+                            ExternalKind::Host => {
+                                "expected a quoted host target, `\"namespace:function\"`"
+                            }
+                        },
                         target.span,
                     ));
                 }
                 let (module, callable) = target.text.split_once(':').ok_or_else(|| {
                     diagnostic(
                         "E_EXTERN_TARGET",
-                        "Python target must use `module:callable`",
+                        match kind {
+                            ExternalKind::Python => "Python target must use `module:callable`",
+                            ExternalKind::Host => "host target must use `namespace:function`",
+                        },
                         target.span,
                     )
                 })?;
-                if module.is_empty()
-                    || callable.is_empty()
-                    || callable.split('.').any(str::is_empty)
-                {
-                    return Err(diagnostic(
-                        "E_EXTERN_TARGET",
-                        "Python module and callable must be nonempty",
-                        target.span,
-                    ));
+                match kind {
+                    ExternalKind::Python => {
+                        if module.is_empty()
+                            || callable.is_empty()
+                            || callable.split('.').any(str::is_empty)
+                        {
+                            return Err(diagnostic(
+                                "E_EXTERN_TARGET",
+                                "Python module and callable must be nonempty",
+                                target.span,
+                            ));
+                        }
+                    }
+                    ExternalKind::Host => {
+                        if !host_namespace_is_valid(module) || !host_function_is_valid(callable) {
+                            return Err(diagnostic(
+                                "E_EXTERN_TARGET",
+                                "host namespace and function must each match `[a-z][a-z0-9_]*` (a namespace may join such parts with `.`), as in `namespace:function`",
+                                target.span,
+                            ));
+                        }
+                    }
                 }
                 self.expect("fn")?;
                 let name = self.name()?;
@@ -1538,6 +1564,7 @@ impl Parser {
                 let result = self.ty()?;
                 self.expect_newline()?;
                 externals.push(ExternalAst {
+                    kind,
                     name: name.text,
                     module: module.to_owned(),
                     callable: callable.to_owned(),
@@ -3143,7 +3170,7 @@ struct Local {
     /// the program uses it as a value.
     split: Option<usize>,
 }
-type ExternalSignature = (usize, Vec<(String, Type)>, Type);
+type ExternalSignature = (usize, Vec<(String, Type)>, Type, ExternalKind);
 
 #[derive(Clone, Debug)]
 struct PendingInstance {
@@ -6550,7 +6577,7 @@ impl<'a> FnCompiler<'a> {
                     self.emit(Op::MakeRecord(record_index, ordered.len()), *s);
                     return Ok(Type::Record(name.clone()));
                 }
-                let (index, params, parameter_names, result, external) = if let Some(symbol) =
+                let (index, params, parameter_names, result, external, host) = if let Some(symbol) =
                     self.visible_functions.get(name)
                 {
                     let Some((index, params, result)) = self.signatures.get(symbol).cloned() else {
@@ -6560,9 +6587,9 @@ impl<'a> FnCompiler<'a> {
                             *s,
                         ));
                     };
-                    (index, params, None, result, false)
+                    (index, params, None, result, false, false)
                 } else if let Some(symbol) = self.visible_externals.get(name) {
-                    let Some((index, params, result)) =
+                    let Some((index, params, result, kind)) =
                         self.external_signatures.get(symbol).cloned()
                     else {
                         return Err(diagnostic(
@@ -6572,7 +6599,14 @@ impl<'a> FnCompiler<'a> {
                         ));
                     };
                     let (names, types): (Vec<_>, Vec<_>) = params.into_iter().unzip();
-                    (index, types, Some(names), result, true)
+                    (
+                        index,
+                        types,
+                        Some(names),
+                        result,
+                        true,
+                        kind == ExternalKind::Host,
+                    )
                 } else {
                     let mut candidates: Vec<&str> = builtin_catalog::names().collect();
                     candidates.extend(["map_record_get", "map_record_set"]);
@@ -6590,7 +6624,17 @@ impl<'a> FnCompiler<'a> {
                     )
                     .with_suggestions(suggest_names(name, &candidates)));
                 };
-                if !external && args.len() != params.len() {
+                if host && !keywords.is_empty() {
+                    return Err(diagnostic(
+                        "E_EXTERN_HOST_KEYWORD",
+                        format!(
+                            "host function `{name}` takes positional arguments only; remove `{}=`",
+                            keywords[0].0
+                        ),
+                        keywords[0].2,
+                    ));
+                }
+                if (!external || host) && args.len() != params.len() {
                     return Err(diagnostic(
                         "E_CALL_ARITY",
                         format!(
@@ -6601,7 +6645,7 @@ impl<'a> FnCompiler<'a> {
                         *s,
                     ));
                 }
-                if external && args.len() > params.len() {
+                if external && !host && args.len() > params.len() {
                     return Err(diagnostic(
                         "E_CALL_ARITY",
                         format!(
@@ -6688,7 +6732,9 @@ impl<'a> FnCompiler<'a> {
                         ));
                     }
                 }
-                let op = if external {
+                let op = if host {
+                    Op::HostCall(index, args.len())
+                } else if external {
                     if keywords.is_empty() && args.len() == params.len() {
                         Op::PythonCall(index, args.len())
                     } else {
@@ -8890,6 +8936,7 @@ fn compile_program_pass(
                     .map(|p| (p.0.clone(), p.1.clone()))
                     .collect(),
                 external.result.clone(),
+                external.kind,
             ),
         );
         let mut names = HashMap::new();
@@ -8905,17 +8952,44 @@ fn compile_program_pass(
                 external.span,
             ));
         }
-        if !external
-            .params
-            .iter()
-            .all(|parameter| python_bridge_type(&parameter.1))
-            || !python_bridge_type(&external.result)
-        {
-            return Err(diagnostic(
-                "E_EXTERN_TYPE",
-                "current Python declarations support scalar values, Json, and nested List/Map values",
-                external.span,
-            ));
+        match external.kind {
+            ExternalKind::Python => {
+                if !external
+                    .params
+                    .iter()
+                    .all(|parameter| python_bridge_type(&parameter.1))
+                    || !python_bridge_type(&external.result)
+                {
+                    return Err(diagnostic(
+                        "E_EXTERN_TYPE",
+                        "current Python declarations support scalar values, Json, and nested List/Map values",
+                        external.span,
+                    ));
+                }
+            }
+            ExternalKind::Host => {
+                for (parameter, ty, span) in &external.params {
+                    if let Some(reason) = host_wire_type_problem(ty, &program.records) {
+                        return Err(diagnostic(
+                            "E_EXTERN_HOST_TYPE",
+                            format!(
+                                "parameter `{parameter}` of host function `{name}` has type {ty:?}, which cannot cross the host boundary ({reason}); host signatures allow Int, Float64, Bool, Text, Bytes, Unit, List, Map, records, Option, Result and Json"
+                            ),
+                            *span,
+                        ));
+                    }
+                }
+                if let Some(reason) = host_wire_type_problem(&external.result, &program.records) {
+                    return Err(diagnostic(
+                        "E_EXTERN_HOST_TYPE",
+                        format!(
+                            "the result of host function `{name}` has type {:?}, which cannot cross the host boundary ({reason}); host signatures allow Int, Float64, Bool, Text, Bytes, Unit, List, Map, records, Option, Result and Json",
+                            external.result
+                        ),
+                        external.span,
+                    ));
+                }
+            }
         }
         for (parameter, _, span) in &external.params {
             if names.insert(parameter, ()).is_some() {
@@ -9088,6 +9162,7 @@ fn compile_program_pass(
             .externals
             .iter()
             .map(|external| ExternalFunction {
+                kind: external.kind,
                 name: external.name.clone(),
                 module: external.module.clone(),
                 callable: external.callable.clone(),
@@ -9189,6 +9264,64 @@ fn type_is_visible(ty: &Type, records: &HashSet<String>) -> bool {
         }
         _ => true,
     }
+}
+
+/// `namespace` of an `extern host` target: parts of `[a-z][a-z0-9_]*` joined by `.`.
+fn host_namespace_is_valid(namespace: &str) -> bool {
+    !namespace.is_empty() && namespace.split('.').all(host_function_is_valid)
+}
+
+/// `function` of an `extern host` target: `[a-z][a-z0-9_]*`.
+fn host_function_is_valid(part: &str) -> bool {
+    let mut chars = part.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Why `ty` cannot appear in a host function signature, or `None` if the browser ABI can carry it
+/// (`Int`, `Float64`, `Bool`, `Text`, `Bytes`, `Unit`, `List`, `Map`, records, `Option`, `Result`,
+/// `Json`). A record is checked field by field.
+fn host_wire_type_problem(ty: &Type, records: &[RecordAst]) -> Option<String> {
+    fn walk(ty: &Type, records: &[RecordAst], seen: &mut Vec<String>) -> Option<String> {
+        match ty {
+            Type::Int
+            | Type::Float64
+            | Type::Bool
+            | Type::Text
+            | Type::Bytes
+            | Type::Unit
+            | Type::Json => None,
+            Type::List(item) | Type::Map(item) | Type::Option(item) => walk(item, records, seen),
+            Type::Result(ok, err) => walk(ok, records, seen).or_else(|| walk(err, records, seen)),
+            Type::Record(name) => {
+                if seen.contains(name) {
+                    return None;
+                }
+                seen.push(name.clone());
+                let found = records.iter().find(|record| &record.name == name);
+                let problem = found.and_then(|record| {
+                    record.fields.iter().find_map(|(field, field_ty, _)| {
+                        walk(field_ty, records, seen)
+                            .map(|reason| format!("field `{field}` of record `{name}`: {reason}"))
+                    })
+                });
+                seen.pop();
+                problem
+            }
+            Type::RecordApp(_, arguments) => arguments
+                .iter()
+                .find_map(|argument| walk(argument, records, seen)),
+            Type::IntMap(_) => Some("a Map with Int keys is not a wire type".into()),
+            Type::TaskError | Type::JsonError | Type::FileError | Type::HttpError => {
+                Some("a host-error type".into())
+            }
+            Type::NativeResource(_) => Some("a native resource type".into()),
+            Type::Task(_) | Type::Channel(_) => Some("a task or channel type".into()),
+            Type::Fn(_, _) => Some("a function type".into()),
+            Type::Array(_) => Some("an array type".into()),
+        }
+    }
+    walk(ty, records, &mut Vec::new())
 }
 
 fn python_bridge_type(ty: &Type) -> bool {
