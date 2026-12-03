@@ -1918,7 +1918,513 @@ impl VmHost for Instance {
 }
 
 impl Instance {
+    /// Run one host instruction. The instructions that call guest functions (`map_list` and the
+    /// other higher-order builtins, the sorts that take a function, `merge_sorted_by_int_key`) run
+    /// in their own small function: each of them re-enters the VM, so a guest recursion through
+    /// them nests this frame once per level, and it must not carry the stack of every other host
+    /// instruction. In a release build `host_op_body` reserves about 9 KiB, which put a program
+    /// that recurses through `map_list` past a 2 MiB thread stack before `R_CALL_DEPTH`.
+    #[inline(always)]
     fn host_op_inner(&mut self, context: HostOpContext<'_>) -> Result<(), RuntimeError> {
+        if reenters_vm(&context.instruction.op) {
+            self.host_reentrant_op(context)
+        } else {
+            self.host_op_body(context)
+        }
+    }
+
+    #[inline(never)]
+    fn host_reentrant_op(&mut self, context: HostOpContext<'_>) -> Result<(), RuntimeError> {
+        let HostOpContext {
+            instruction,
+            function,
+            stack,
+            locals,
+            budget,
+            depth,
+        } = context;
+        let _profile_timer = budget
+            .runtime_profile
+            .as_ref()
+            .filter(|profile| profile.should_sample_host_operation())
+            .cloned()
+            .map(|profile| HostOperationProfileTimer {
+                profile,
+                operation: opcode_profile_name(&instruction.op),
+                started: Instant::now(),
+            });
+        let _ = (function, &locals);
+        macro_rules! push_stack {
+            ($value:expr) => {{
+                let value = $value;
+                if stack.len() == stack.capacity() {
+                    let next_capacity = if stack.capacity() == 0 {
+                        4
+                    } else {
+                        stack.capacity().saturating_mul(2)
+                    };
+                    stack.reserve_exact(next_capacity.saturating_sub(stack.len()));
+                }
+                stack.push(value);
+            }};
+        }
+        macro_rules! pop {
+            () => {
+                stack.pop().ok_or_else(|| {
+                    RuntimeError::new(
+                        "R_STACK_INVALID",
+                        "verified bytecode stack underflow",
+                        instruction.span,
+                    )
+                })?
+            };
+        }
+        // The sorts and `parallel_map` that take a function value on the stack run as the
+        // operations that carry a function index; the other higher-order builtins have their
+        // own arms below.
+        let (static_form, static_captured) = match &instruction.op {
+            Op::HigherOrder(kind) => {
+                match self.static_higher_order(*kind, stack, instruction.span)? {
+                    Some((op, captured)) => (Some(op), captured),
+                    None => (None, None),
+                }
+            }
+            _ => (None, None),
+        };
+        match *static_form.as_ref().unwrap_or(&instruction.op) {
+            Op::HigherOrder(kind) => {
+                let (target, captured) = match pop!() {
+                    Value::Function(index) => (index, None),
+                    Value::Closure(index, values) => (index, Some(values)),
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "R_FN_INVALID",
+                            "function value does not name a function of this program",
+                            instruction.span,
+                        ));
+                    }
+                };
+                let wanted = if kind == HigherOrderKind::FoldList {
+                    2
+                } else {
+                    1
+                };
+                if self.artifact.functions.get(target).is_none_or(|callee| {
+                    callee.parameters.len()
+                        != wanted + captured.as_ref().map_or(0, |values| values.len())
+                }) {
+                    return Err(RuntimeError::new(
+                        "R_FN_INVALID",
+                        "function value does not name a function of this program",
+                        instruction.span,
+                    ));
+                }
+                let initial = if kind == HigherOrderKind::FoldList {
+                    Some(pop!())
+                } else {
+                    None
+                };
+                let list = match pop!() {
+                    Value::List(values) => HigherOrderList::Values(values),
+                    Value::Float64List(values) => HigherOrderList::Floats(values),
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            format!("{} requires a List", kind.name()),
+                            instruction.span,
+                        ));
+                    }
+                };
+                let result = self.run_higher_order(
+                    HigherOrderRun {
+                        kind,
+                        target,
+                        captured,
+                        initial,
+                        list,
+                        depth,
+                        span: instruction.span,
+                    },
+                    budget,
+                )?;
+                push_stack!(result);
+            }
+            Op::SortBy(target) => {
+                let mut values = match pop!() {
+                    Value::List(values) => values.as_ref().clone(),
+                    Value::Float64List(values) => {
+                        values.iter().copied().map(Value::Float64).collect()
+                    }
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            "sort_by requires a List",
+                            instruction.span,
+                        ));
+                    }
+                };
+                let allocation = size_of::<Vec<Value>>()
+                    .saturating_add(values.len().saturating_mul(size_of::<Value>()))
+                    .saturating_add(
+                        values
+                            .iter()
+                            .map(cloned_value_allocation)
+                            .fold(0usize, usize::saturating_add),
+                    );
+                charge_allocation(budget.as_ref(), allocation, instruction.span)?;
+                let mut caller = TargetCaller::open(
+                    self,
+                    target,
+                    static_captured,
+                    2,
+                    depth + 1,
+                    budget,
+                    &|result, _| *result == Type::Int,
+                );
+                if values.len() <= 32 {
+                    for index in 1..values.len() {
+                        let value = values[index].clone();
+                        let mut position = index;
+                        while position > 0 {
+                            let ordering = match caller.call(
+                                self,
+                                budget,
+                                instruction.span,
+                                Some(&value),
+                                &values[position - 1],
+                            )? {
+                                Value::Int(ordering) => ordering,
+                                _ => {
+                                    return Err(RuntimeError::new(
+                                        "R_TYPE_INVALID",
+                                        "sort comparator must return Int",
+                                        instruction.span,
+                                    ));
+                                }
+                            };
+                            if ordering.is_negative() {
+                                values[position] = values[position - 1].clone();
+                                position -= 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        values[position] = value;
+                    }
+                } else {
+                    let length = values.len();
+                    let index_storage = size_of::<Vec<usize>>()
+                        .saturating_mul(2)
+                        .saturating_add(size_of::<Vec<bool>>())
+                        .saturating_add(length.saturating_mul(size_of::<usize>()).saturating_mul(2))
+                        .saturating_add(length);
+                    charge_allocation(budget.as_ref(), index_storage, instruction.span)?;
+
+                    let mut order: Vec<usize> = (0..length).collect();
+                    let mut merged = Vec::with_capacity(length);
+                    let mut width = 1usize;
+                    while width < length {
+                        merged.clear();
+                        let mut run_start = 0usize;
+                        while run_start < length {
+                            let middle = run_start.saturating_add(width).min(length);
+                            let run_end = middle.saturating_add(width).min(length);
+                            let (mut left, mut right) = (run_start, middle);
+                            while left < middle && right < run_end {
+                                let take_left = self.sort_by_left_before_or_equal(
+                                    &mut caller,
+                                    &values[order[left]],
+                                    &values[order[right]],
+                                    budget,
+                                    instruction.span,
+                                )?;
+                                if take_left {
+                                    merged.push(order[left]);
+                                    left += 1;
+                                } else {
+                                    merged.push(order[right]);
+                                    right += 1;
+                                }
+                            }
+                            merged.extend_from_slice(&order[left..middle]);
+                            merged.extend_from_slice(&order[right..run_end]);
+                            run_start = run_end;
+                        }
+                        std::mem::swap(&mut order, &mut merged);
+                        width = width.saturating_mul(2);
+                    }
+
+                    let mut visited = vec![false; length];
+                    for start in 0..length {
+                        if visited[start] {
+                            continue;
+                        }
+                        let mut current = start;
+                        loop {
+                            visited[current] = true;
+                            let next = order[current];
+                            if next == start {
+                                break;
+                            }
+                            values.swap(current, next);
+                            current = next;
+                        }
+                    }
+                }
+                push_stack!(Value::from_list_items(values));
+            }
+            Op::SortByIntKey(target) => {
+                let mut values = match pop!() {
+                    Value::List(values) => values.as_ref().clone(),
+                    Value::Float64List(values) => {
+                        values.iter().copied().map(Value::Float64).collect()
+                    }
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            "sort_by_int_key requires a List",
+                            instruction.span,
+                        ));
+                    }
+                };
+                let length = values.len();
+                charge_allocation(
+                    budget.as_ref(),
+                    sort_allocation(&values, size_of::<BigInt>()),
+                    instruction.span,
+                )?;
+
+                let mut keys = Vec::with_capacity(length);
+                let mut caller = TargetCaller::open(
+                    self,
+                    target,
+                    static_captured,
+                    1,
+                    depth + 1,
+                    budget,
+                    &|result, _| *result == Type::Int,
+                );
+                for value in &values {
+                    match caller.call(self, budget, instruction.span, None, value)? {
+                        Value::Int(key) => keys.push(key),
+                        _ => {
+                            return Err(RuntimeError::new(
+                                "R_TYPE_INVALID",
+                                "sort_by_int_key key function must return Int",
+                                instruction.span,
+                            ));
+                        }
+                    }
+                }
+                drop(caller);
+
+                let order = stable_sort_order(
+                    length,
+                    |left, right| keys[left].cmp(&keys[right]),
+                    budget.as_ref(),
+                    instruction.span,
+                )?;
+                apply_sort_order(&mut values, &order);
+                push_stack!(Value::from_list_items(values));
+            }
+            Op::SortByKey(target) => {
+                let mut values = match pop!() {
+                    Value::List(values) => values.as_ref().clone(),
+                    Value::Float64List(values) => {
+                        values.iter().copied().map(Value::Float64).collect()
+                    }
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            "sort_by requires a List",
+                            instruction.span,
+                        ));
+                    }
+                };
+                let length = values.len();
+                charge_allocation(
+                    budget.as_ref(),
+                    sort_allocation(&values, size_of::<SortKey>()),
+                    instruction.span,
+                )?;
+
+                // The key function runs once per item, in input order; the comparisons below
+                // read the saved keys and never call it again.
+                let mut keys: Vec<SortKey> = Vec::with_capacity(length);
+                let mut caller = TargetCaller::open(
+                    self,
+                    target,
+                    static_captured,
+                    1,
+                    depth + 1,
+                    budget,
+                    &|result, _| matches!(result, Type::Int | Type::Float64),
+                );
+                for value in &values {
+                    let key = caller.call(self, budget, instruction.span, None, value)?;
+                    let Some(key) = SortKey::from_value(&key) else {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            "sort_by key function must return Text, Int or Float64",
+                            instruction.span,
+                        ));
+                    };
+                    if keys.first().is_some_and(|first| {
+                        std::mem::discriminant(first) != std::mem::discriminant(&key)
+                    }) {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            "sort_by key function must return one key type",
+                            instruction.span,
+                        ));
+                    }
+                    keys.push(key);
+                }
+                drop(caller);
+
+                let order = stable_sort_order(
+                    length,
+                    |left, right| keys[left].compare(&keys[right]),
+                    budget.as_ref(),
+                    instruction.span,
+                )?;
+                apply_sort_order(&mut values, &order);
+                push_stack!(Value::from_list_items(values));
+            }
+            Op::MergeSortedByIntKey(target) => {
+                let input_feeds = match pop!() {
+                    Value::List(feeds) => feeds.as_ref().clone(),
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            "merge_sorted_by_int_key requires a List of Lists",
+                            instruction.span,
+                        ));
+                    }
+                };
+                let mut feeds = Vec::with_capacity(input_feeds.len());
+                let mut total = 0usize;
+                for feed in input_feeds {
+                    let values: Shared<Vec<Value>> = match feed {
+                        Value::List(values) => values,
+                        Value::Float64List(values) => {
+                            Shared::new(values.iter().copied().map(Value::Float64).collect())
+                        }
+                        _ => {
+                            return Err(RuntimeError::new(
+                                "R_TYPE_INVALID",
+                                "merge_sorted_by_int_key requires each feed to be a List",
+                                instruction.span,
+                            ));
+                        }
+                    };
+                    total = total.saturating_add(values.len());
+                    feeds.push(values);
+                }
+                if total > self.policy.max_collection_items {
+                    return Err(RuntimeError::new(
+                        "R_COLLECTION_LIMIT",
+                        "merged list exceeds the configured collection limit",
+                        instruction.span,
+                    ));
+                }
+                let value_allocation = size_of::<Vec<Value>>()
+                    .saturating_add(total.saturating_mul(size_of::<Value>()))
+                    .saturating_add(
+                        feeds
+                            .iter()
+                            .flat_map(|feed| feed.iter())
+                            .map(cloned_value_allocation)
+                            .fold(0usize, usize::saturating_add),
+                    );
+                let key_storage = size_of::<Vec<Shared<Vec<Value>>>>()
+                    .saturating_add(feeds.len().saturating_mul(size_of::<Shared<Vec<Value>>>()))
+                    .saturating_add(size_of::<Vec<Vec<BigInt>>>())
+                    .saturating_add(feeds.len().saturating_mul(size_of::<Vec<BigInt>>()))
+                    .saturating_add(total.saturating_mul(size_of::<BigInt>()))
+                    .saturating_add(size_of::<Vec<usize>>())
+                    .saturating_add(feeds.len().saturating_mul(size_of::<usize>()));
+                charge_allocation(
+                    budget.as_ref(),
+                    value_allocation.saturating_add(key_storage),
+                    instruction.span,
+                )?;
+
+                let mut keys = Vec::with_capacity(feeds.len());
+                let mut caller = TargetCaller::open(
+                    self,
+                    target,
+                    static_captured,
+                    1,
+                    depth + 1,
+                    budget,
+                    &|result, _| *result == Type::Int,
+                );
+                for feed in &feeds {
+                    let mut feed_keys = Vec::with_capacity(feed.len());
+                    for value in feed.iter() {
+                        match caller.call(self, budget, instruction.span, None, value)? {
+                            Value::Int(key) => feed_keys.push(key),
+                            _ => {
+                                return Err(RuntimeError::new(
+                                    "R_TYPE_INVALID",
+                                    "merge_sorted_by_int_key key function must return Int",
+                                    instruction.span,
+                                ));
+                            }
+                        }
+                    }
+                    for index in 1..feed_keys.len() {
+                        consume_sort_step(budget.as_ref(), instruction.span)?;
+                        if feed_keys[index] < feed_keys[index - 1] {
+                            return Err(RuntimeError::new(
+                                "R_SORT_ORDER",
+                                "merge_sorted_by_int_key feeds must already be sorted by key",
+                                instruction.span,
+                            ));
+                        }
+                    }
+                    keys.push(feed_keys);
+                }
+
+                let mut positions = vec![0usize; feeds.len()];
+                let mut output = Vec::with_capacity(total);
+                while output.len() < total {
+                    let mut selected: Option<usize> = None;
+                    for feed_index in 0..feeds.len() {
+                        let position = positions[feed_index];
+                        if position >= feeds[feed_index].len() {
+                            continue;
+                        }
+                        if let Some(best) = selected {
+                            consume_sort_step(budget.as_ref(), instruction.span)?;
+                            if keys[feed_index][position] < keys[best][positions[best]] {
+                                selected = Some(feed_index);
+                            }
+                        } else {
+                            selected = Some(feed_index);
+                        }
+                    }
+                    let feed_index = selected.expect("remaining merge item must have a feed");
+                    let position = positions[feed_index];
+                    output.push(feeds[feed_index][position].clone());
+                    positions[feed_index] = position + 1;
+                }
+                push_stack!(Value::from_list_items(output));
+            }
+            ref other => {
+                return Err(RuntimeError::new(
+                    "R_HOST_UNSUPPORTED",
+                    format!("instruction {other:?} does not call a guest function"),
+                    instruction.span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn host_op_body(&mut self, context: HostOpContext<'_>) -> Result<(), RuntimeError> {
         let HostOpContext {
             instruction,
             function,
@@ -2215,63 +2721,6 @@ impl Instance {
                     }
                 }
             }
-            Op::HigherOrder(kind) => {
-                let (target, captured) = match pop!() {
-                    Value::Function(index) => (index, None),
-                    Value::Closure(index, values) => (index, Some(values)),
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_FN_INVALID",
-                            "function value does not name a function of this program",
-                            instruction.span,
-                        ));
-                    }
-                };
-                let wanted = if kind == HigherOrderKind::FoldList {
-                    2
-                } else {
-                    1
-                };
-                if self.artifact.functions.get(target).is_none_or(|callee| {
-                    callee.parameters.len()
-                        != wanted + captured.as_ref().map_or(0, |values| values.len())
-                }) {
-                    return Err(RuntimeError::new(
-                        "R_FN_INVALID",
-                        "function value does not name a function of this program",
-                        instruction.span,
-                    ));
-                }
-                let initial = if kind == HigherOrderKind::FoldList {
-                    Some(pop!())
-                } else {
-                    None
-                };
-                let list = match pop!() {
-                    Value::List(values) => HigherOrderList::Values(values),
-                    Value::Float64List(values) => HigherOrderList::Floats(values),
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            format!("{} requires a List", kind.name()),
-                            instruction.span,
-                        ));
-                    }
-                };
-                let result = self.run_higher_order(
-                    HigherOrderRun {
-                        kind,
-                        target,
-                        captured,
-                        initial,
-                        list,
-                        depth,
-                        span: instruction.span,
-                    },
-                    budget,
-                )?;
-                push_stack!(result);
-            }
             Op::ParallelMap(target) => {
                 let limit = match pop!() {
                     Value::Int(n) => n.to_usize(),
@@ -2349,248 +2798,6 @@ impl Instance {
                         return Err(error);
                     }
                 }
-            }
-            Op::SortBy(target) => {
-                let mut values = match pop!() {
-                    Value::List(values) => values.as_ref().clone(),
-                    Value::Float64List(values) => {
-                        values.iter().copied().map(Value::Float64).collect()
-                    }
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "sort_by requires a List",
-                            instruction.span,
-                        ));
-                    }
-                };
-                let allocation = size_of::<Vec<Value>>()
-                    .saturating_add(values.len().saturating_mul(size_of::<Value>()))
-                    .saturating_add(
-                        values
-                            .iter()
-                            .map(cloned_value_allocation)
-                            .fold(0usize, usize::saturating_add),
-                    );
-                charge_allocation(budget.as_ref(), allocation, instruction.span)?;
-                let mut caller = TargetCaller::open(
-                    self,
-                    target,
-                    static_captured,
-                    2,
-                    depth + 1,
-                    budget,
-                    &|result, _| *result == Type::Int,
-                );
-                if values.len() <= 32 {
-                    for index in 1..values.len() {
-                        let value = values[index].clone();
-                        let mut position = index;
-                        while position > 0 {
-                            let ordering = match caller.call(
-                                self,
-                                budget,
-                                instruction.span,
-                                Some(&value),
-                                &values[position - 1],
-                            )? {
-                                Value::Int(ordering) => ordering,
-                                _ => {
-                                    return Err(RuntimeError::new(
-                                        "R_TYPE_INVALID",
-                                        "sort comparator must return Int",
-                                        instruction.span,
-                                    ));
-                                }
-                            };
-                            if ordering.is_negative() {
-                                values[position] = values[position - 1].clone();
-                                position -= 1;
-                            } else {
-                                break;
-                            }
-                        }
-                        values[position] = value;
-                    }
-                } else {
-                    let length = values.len();
-                    let index_storage = size_of::<Vec<usize>>()
-                        .saturating_mul(2)
-                        .saturating_add(size_of::<Vec<bool>>())
-                        .saturating_add(length.saturating_mul(size_of::<usize>()).saturating_mul(2))
-                        .saturating_add(length);
-                    charge_allocation(budget.as_ref(), index_storage, instruction.span)?;
-
-                    let mut order: Vec<usize> = (0..length).collect();
-                    let mut merged = Vec::with_capacity(length);
-                    let mut width = 1usize;
-                    while width < length {
-                        merged.clear();
-                        let mut run_start = 0usize;
-                        while run_start < length {
-                            let middle = run_start.saturating_add(width).min(length);
-                            let run_end = middle.saturating_add(width).min(length);
-                            let (mut left, mut right) = (run_start, middle);
-                            while left < middle && right < run_end {
-                                let take_left = self.sort_by_left_before_or_equal(
-                                    &mut caller,
-                                    &values[order[left]],
-                                    &values[order[right]],
-                                    budget,
-                                    instruction.span,
-                                )?;
-                                if take_left {
-                                    merged.push(order[left]);
-                                    left += 1;
-                                } else {
-                                    merged.push(order[right]);
-                                    right += 1;
-                                }
-                            }
-                            merged.extend_from_slice(&order[left..middle]);
-                            merged.extend_from_slice(&order[right..run_end]);
-                            run_start = run_end;
-                        }
-                        std::mem::swap(&mut order, &mut merged);
-                        width = width.saturating_mul(2);
-                    }
-
-                    let mut visited = vec![false; length];
-                    for start in 0..length {
-                        if visited[start] {
-                            continue;
-                        }
-                        let mut current = start;
-                        loop {
-                            visited[current] = true;
-                            let next = order[current];
-                            if next == start {
-                                break;
-                            }
-                            values.swap(current, next);
-                            current = next;
-                        }
-                    }
-                }
-                push_stack!(Value::from_list_items(values));
-            }
-            Op::SortByIntKey(target) => {
-                let mut values = match pop!() {
-                    Value::List(values) => values.as_ref().clone(),
-                    Value::Float64List(values) => {
-                        values.iter().copied().map(Value::Float64).collect()
-                    }
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "sort_by_int_key requires a List",
-                            instruction.span,
-                        ));
-                    }
-                };
-                let length = values.len();
-                charge_allocation(
-                    budget.as_ref(),
-                    sort_allocation(&values, size_of::<BigInt>()),
-                    instruction.span,
-                )?;
-
-                let mut keys = Vec::with_capacity(length);
-                let mut caller = TargetCaller::open(
-                    self,
-                    target,
-                    static_captured,
-                    1,
-                    depth + 1,
-                    budget,
-                    &|result, _| *result == Type::Int,
-                );
-                for value in &values {
-                    match caller.call(self, budget, instruction.span, None, value)? {
-                        Value::Int(key) => keys.push(key),
-                        _ => {
-                            return Err(RuntimeError::new(
-                                "R_TYPE_INVALID",
-                                "sort_by_int_key key function must return Int",
-                                instruction.span,
-                            ));
-                        }
-                    }
-                }
-                drop(caller);
-
-                let order = stable_sort_order(
-                    length,
-                    |left, right| keys[left].cmp(&keys[right]),
-                    budget.as_ref(),
-                    instruction.span,
-                )?;
-                apply_sort_order(&mut values, &order);
-                push_stack!(Value::from_list_items(values));
-            }
-            Op::SortByKey(target) => {
-                let mut values = match pop!() {
-                    Value::List(values) => values.as_ref().clone(),
-                    Value::Float64List(values) => {
-                        values.iter().copied().map(Value::Float64).collect()
-                    }
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "sort_by requires a List",
-                            instruction.span,
-                        ));
-                    }
-                };
-                let length = values.len();
-                charge_allocation(
-                    budget.as_ref(),
-                    sort_allocation(&values, size_of::<SortKey>()),
-                    instruction.span,
-                )?;
-
-                // The key function runs once per item, in input order; the comparisons below
-                // read the saved keys and never call it again.
-                let mut keys: Vec<SortKey> = Vec::with_capacity(length);
-                let mut caller = TargetCaller::open(
-                    self,
-                    target,
-                    static_captured,
-                    1,
-                    depth + 1,
-                    budget,
-                    &|result, _| matches!(result, Type::Int | Type::Float64),
-                );
-                for value in &values {
-                    let key = caller.call(self, budget, instruction.span, None, value)?;
-                    let Some(key) = SortKey::from_value(&key) else {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "sort_by key function must return Text, Int or Float64",
-                            instruction.span,
-                        ));
-                    };
-                    if keys.first().is_some_and(|first| {
-                        std::mem::discriminant(first) != std::mem::discriminant(&key)
-                    }) {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "sort_by key function must return one key type",
-                            instruction.span,
-                        ));
-                    }
-                    keys.push(key);
-                }
-                drop(caller);
-
-                let order = stable_sort_order(
-                    length,
-                    |left, right| keys[left].compare(&keys[right]),
-                    budget.as_ref(),
-                    instruction.span,
-                )?;
-                apply_sort_order(&mut values, &order);
-                push_stack!(Value::from_list_items(values));
             }
             Op::SortNatural => {
                 let list = pop!();
@@ -2672,127 +2879,6 @@ impl Instance {
                         ));
                     }
                 }
-            }
-            Op::MergeSortedByIntKey(target) => {
-                let input_feeds = match pop!() {
-                    Value::List(feeds) => feeds.as_ref().clone(),
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "merge_sorted_by_int_key requires a List of Lists",
-                            instruction.span,
-                        ));
-                    }
-                };
-                let mut feeds = Vec::with_capacity(input_feeds.len());
-                let mut total = 0usize;
-                for feed in input_feeds {
-                    let values: Shared<Vec<Value>> = match feed {
-                        Value::List(values) => values,
-                        Value::Float64List(values) => {
-                            Shared::new(values.iter().copied().map(Value::Float64).collect())
-                        }
-                        _ => {
-                            return Err(RuntimeError::new(
-                                "R_TYPE_INVALID",
-                                "merge_sorted_by_int_key requires each feed to be a List",
-                                instruction.span,
-                            ));
-                        }
-                    };
-                    total = total.saturating_add(values.len());
-                    feeds.push(values);
-                }
-                if total > self.policy.max_collection_items {
-                    return Err(RuntimeError::new(
-                        "R_COLLECTION_LIMIT",
-                        "merged list exceeds the configured collection limit",
-                        instruction.span,
-                    ));
-                }
-                let value_allocation = size_of::<Vec<Value>>()
-                    .saturating_add(total.saturating_mul(size_of::<Value>()))
-                    .saturating_add(
-                        feeds
-                            .iter()
-                            .flat_map(|feed| feed.iter())
-                            .map(cloned_value_allocation)
-                            .fold(0usize, usize::saturating_add),
-                    );
-                let key_storage = size_of::<Vec<Shared<Vec<Value>>>>()
-                    .saturating_add(feeds.len().saturating_mul(size_of::<Shared<Vec<Value>>>()))
-                    .saturating_add(size_of::<Vec<Vec<BigInt>>>())
-                    .saturating_add(feeds.len().saturating_mul(size_of::<Vec<BigInt>>()))
-                    .saturating_add(total.saturating_mul(size_of::<BigInt>()))
-                    .saturating_add(size_of::<Vec<usize>>())
-                    .saturating_add(feeds.len().saturating_mul(size_of::<usize>()));
-                charge_allocation(
-                    budget.as_ref(),
-                    value_allocation.saturating_add(key_storage),
-                    instruction.span,
-                )?;
-
-                let mut keys = Vec::with_capacity(feeds.len());
-                let mut caller = TargetCaller::open(
-                    self,
-                    target,
-                    static_captured,
-                    1,
-                    depth + 1,
-                    budget,
-                    &|result, _| *result == Type::Int,
-                );
-                for feed in &feeds {
-                    let mut feed_keys = Vec::with_capacity(feed.len());
-                    for value in feed.iter() {
-                        match caller.call(self, budget, instruction.span, None, value)? {
-                            Value::Int(key) => feed_keys.push(key),
-                            _ => {
-                                return Err(RuntimeError::new(
-                                    "R_TYPE_INVALID",
-                                    "merge_sorted_by_int_key key function must return Int",
-                                    instruction.span,
-                                ));
-                            }
-                        }
-                    }
-                    for index in 1..feed_keys.len() {
-                        consume_sort_step(budget.as_ref(), instruction.span)?;
-                        if feed_keys[index] < feed_keys[index - 1] {
-                            return Err(RuntimeError::new(
-                                "R_SORT_ORDER",
-                                "merge_sorted_by_int_key feeds must already be sorted by key",
-                                instruction.span,
-                            ));
-                        }
-                    }
-                    keys.push(feed_keys);
-                }
-
-                let mut positions = vec![0usize; feeds.len()];
-                let mut output = Vec::with_capacity(total);
-                while output.len() < total {
-                    let mut selected: Option<usize> = None;
-                    for feed_index in 0..feeds.len() {
-                        let position = positions[feed_index];
-                        if position >= feeds[feed_index].len() {
-                            continue;
-                        }
-                        if let Some(best) = selected {
-                            consume_sort_step(budget.as_ref(), instruction.span)?;
-                            if keys[feed_index][position] < keys[best][positions[best]] {
-                                selected = Some(feed_index);
-                            }
-                        } else {
-                            selected = Some(feed_index);
-                        }
-                    }
-                    let feed_index = selected.expect("remaining merge item must have a feed");
-                    let position = positions[feed_index];
-                    output.push(feeds[feed_index][position].clone());
-                    positions[feed_index] = position + 1;
-                }
-                push_stack!(Value::from_list_items(output));
             }
             Op::HttpGet => {
                 let url = match pop!() {
@@ -12477,4 +12563,26 @@ mod runtime_profile_histogram_tests {
             .sum();
         assert_eq!(total, list_set["copy_on_write_copies"].as_u64().unwrap());
     }
+}
+
+/// The host instructions that call a guest function and so re-enter the VM.
+fn reenters_vm(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::HigherOrder(
+            HigherOrderKind::MapList
+                | HigherOrderKind::FilterList
+                | HigherOrderKind::FoldList
+                | HigherOrderKind::AnyList
+                | HigherOrderKind::AllList
+                | HigherOrderKind::TryMapList
+                | HigherOrderKind::SortBy
+                | HigherOrderKind::SortByKey
+                | HigherOrderKind::SortByIntKey
+                | HigherOrderKind::MergeSortedByIntKey
+        ) | Op::SortBy(_)
+            | Op::SortByKey(_)
+            | Op::SortByIntKey(_)
+            | Op::MergeSortedByIntKey(_)
+    )
 }
