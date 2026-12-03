@@ -1605,3 +1605,61 @@ pub fn read_columns(
     }
     Ok(builders.into_iter().map(Builder::finish).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_ceiling<T>(work: impl FnOnce(&Meter<'_>) -> T) -> T {
+        let mut charge = |_: usize| true;
+        let mut release = |_: usize| {};
+        let cancelled = || false;
+        let meter = Meter {
+            charge: &mut charge,
+            release: &mut release,
+            cancelled: &cancelled,
+            decompress_limit: 1 << 20,
+        };
+        work(&meter)
+    }
+
+    /// The legacy `LZ4` codec frames each block with big-endian sizes (Hadoop's), and some
+    /// writers put a raw block under the same code; both read.
+    #[test]
+    fn hadoop_framed_and_raw_lz4_both_read_under_the_lz4_codec() {
+        let text: Vec<u8> = (0..5000u32).flat_map(|n| (n % 97).to_le_bytes()).collect();
+        let block = lz4::compress(&text);
+        let mut framed = Vec::new();
+        framed.extend_from_slice(&(text.len() as u32).to_be_bytes());
+        framed.extend_from_slice(&(block.len() as u32).to_be_bytes());
+        framed.extend_from_slice(&block);
+        with_ceiling(|meter| {
+            assert_eq!(
+                decompress(md::LZ4, &framed, text.len(), meter, "c").unwrap(),
+                text
+            );
+            assert_eq!(
+                decompress(md::LZ4, &block, text.len(), meter, "c").unwrap(),
+                text
+            );
+            // Two framed blocks are one page.
+            let half = text.len() / 2;
+            let first = lz4::compress(&text[..half]);
+            let second = lz4::compress(&text[half..]);
+            let mut two = Vec::new();
+            for (part, bytes) in [(&text[..half], &first), (&text[half..], &second)] {
+                two.extend_from_slice(&(part.len() as u32).to_be_bytes());
+                two.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+                two.extend_from_slice(bytes);
+            }
+            assert_eq!(
+                decompress(md::LZ4, &two, text.len(), meter, "c").unwrap(),
+                text
+            );
+            // A frame that lies about its size is an error, not garbage.
+            let mut lying = framed.clone();
+            lying[3] ^= 1;
+            assert!(decompress(md::LZ4, &lying, text.len(), meter, "c").is_err());
+        });
+    }
+}
