@@ -1107,7 +1107,7 @@ fn test_parquet_columns_subset_and_refusals() -> Unit:
     assert(parquet_code(frame_read_parquet_columns("fixtures/parquet/types.zstd.parquet", ["nope"])) == "E_PARQUET_COLUMN")
     assert(parquet_code(frame_read_parquet("fixtures/parquet/nested.parquet")) == "E_PARQUET_UNSUPPORTED")
     assert(parquet_code(frame_read_parquet_columns("fixtures/parquet/nested.parquet", ["id", "label"])) == "ok")
-    assert(parquet_code(frame_read_parquet("fixtures/parquet/brotli.parquet")) == "E_PARQUET_UNSUPPORTED")
+    assert(parquet_code(frame_read_parquet("fixtures/parquet/brotli.parquet")) == "ok")
     assert(parquet_code(frame_read_parquet("fixtures/parquet/uint64_big.parquet")) == "E_PARQUET_VALUE")
     assert(parquet_code(frame_read_parquet("fixtures/parquet/cut.parquet")) == "E_PARQUET_FORMAT")
     assert(parquet_code(frame_read_parquet("fixtures/parquet/not_parquet.parquet")) == "E_PARQUET_FORMAT")
