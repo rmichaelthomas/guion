@@ -370,6 +370,14 @@ impl FseEncoder {
         u32::from(self.states[index])
     }
 
+    /// The most bits encoding `symbol` can take (the table log plus one for absent symbols).
+    pub fn max_nb_bits(&self, symbol: usize) -> u32 {
+        match self.transform.get(symbol) {
+            Some(&(delta, _)) => (delta + 0xFFFF) >> 16,
+            None => self.log + 1,
+        }
+    }
+
     #[inline(always)]
     pub fn transform_of(&self, symbol: usize) -> (u32, i32) {
         self.transform[symbol]

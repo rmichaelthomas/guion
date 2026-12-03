@@ -123,6 +123,9 @@ pub struct MatchState {
     pub tags: Vec<u8>,
     pub row_hash_log: u32,
     pub hash_salt: u64,
+    /// The three-byte table of the optimal parsers (empty unless the minimum match is 3).
+    pub hash3: Vec<u32>,
+    pub hash_log3: u32,
     pub lazy_skipping: bool,
     /// Next index (not position) whose chain/tree insertion is pending.
     pub next_to_update: u32,
@@ -152,6 +155,16 @@ impl MatchState {
             },
             row_hash_log: if row { cp.hash_log - row_log } else { 0 },
             hash_salt: fresh_hash_salt(),
+            hash3: if cp.strategy >= Strategy::BtOpt && cp.min_match == 3 {
+                vec![0; 1usize << cp.window_log.min(17)]
+            } else {
+                Vec::new()
+            },
+            hash_log3: if cp.strategy >= Strategy::BtOpt && cp.min_match == 3 {
+                cp.window_log.min(17)
+            } else {
+                0
+            },
             lazy_skipping: false,
             next_to_update: 0,
             window_start: 0,
@@ -178,7 +191,12 @@ impl MatchState {
 
     /// Subtracts `delta` from every stored index, dropping entries that fall below the window.
     pub fn rebase(&mut self, delta: u32) {
-        for entry in self.hash.iter_mut().chain(self.chain.iter_mut()) {
+        for entry in self
+            .hash
+            .iter_mut()
+            .chain(self.chain.iter_mut())
+            .chain(self.hash3.iter_mut())
+        {
             *entry = entry.saturating_sub(delta);
         }
         self.next_to_update = self.next_to_update.saturating_sub(delta);

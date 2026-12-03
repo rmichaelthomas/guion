@@ -5,6 +5,7 @@ pub mod dfast;
 pub mod fast;
 pub mod lazy;
 pub mod matcher;
+pub mod opt;
 pub mod params;
 pub mod seqstore;
 
@@ -43,6 +44,9 @@ pub struct FrameEncoder {
     next: Entropy,
     rep: [u32; 3],
     first_block: bool,
+    /// Added to the caller's index base: the two-pass strategy forgets its first pass this way.
+    shift: u32,
+    opt: Option<opt::OptState>,
     consumed: u64,
     produced: u64,
 }
@@ -64,6 +68,8 @@ impl FrameEncoder {
             next: Entropy::new(),
             rep: [1, 4, 8],
             first_block: true,
+            shift: 0,
+            opt: (cp.strategy >= Strategy::BtOpt).then(opt::OptState::new),
             consumed: 0,
             produced: 0,
         }
@@ -76,6 +82,7 @@ impl FrameEncoder {
     /// Runs the parser over `buf[start..end]`; returns the repeat offsets it ended on.
     fn parse(&mut self, buf: &[u8], base: u32, start: usize, end: usize) -> [u32; 3] {
         let mut rep = self.rep;
+        let mut base = base + self.shift;
         let curr = start as u32 + base;
         if curr > self.ms.next_to_update + 384 {
             self.ms.next_to_update = curr - 192.min(curr - self.ms.next_to_update - 384);
@@ -111,7 +118,54 @@ impl FrameEncoder {
                     end,
                 )
             }
-            _ => unimplemented!("parser not built yet"),
+            Strategy::BtOpt | Strategy::BtUltra | Strategy::BtUltra2 => {
+                let os = self.opt.as_mut().expect("optimal parser state");
+                let level = if self.cp.strategy == Strategy::BtOpt {
+                    0
+                } else {
+                    2
+                };
+                let size = end - start;
+                if self.cp.strategy == Strategy::BtUltra2
+                    && os.is_fresh()
+                    && self.ms.loaded_dict_end == 0
+                    && curr == self.ms.window_start
+                    && size > 8
+                {
+                    // A first pass over the first block only seeds the statistics; its
+                    // sequences and its place in the window are then forgotten.
+                    let mut scratch = rep;
+                    opt::parse_block(
+                        &mut self.ms,
+                        os,
+                        &self.prev,
+                        &mut self.store,
+                        &mut scratch,
+                        buf,
+                        base,
+                        start,
+                        end,
+                        2,
+                    );
+                    self.store.reset();
+                    self.shift += size as u32;
+                    base += size as u32;
+                    self.ms.window_start += size as u32;
+                    self.ms.next_to_update = self.ms.window_start;
+                }
+                opt::parse_block(
+                    &mut self.ms,
+                    os,
+                    &self.prev,
+                    &mut self.store,
+                    &mut rep,
+                    buf,
+                    base,
+                    start,
+                    end,
+                    level,
+                )
+            }
         };
         self.store.store_last_literals(&buf[end - last..end]);
         rep
@@ -268,9 +322,15 @@ mod tests {
 
     #[test]
     fn every_parser_round_trips() {
-        for level in 1..=10 {
+        for level in 1..=19 {
             for (index, data) in samples().iter().enumerate() {
-                let packed = compress(data, &Options { level, checksum: level % 2 == 0 });
+                let packed = compress(
+                    data,
+                    &Options {
+                        level,
+                        checksum: level % 2 == 0,
+                    },
+                );
                 let back = crate::zstd::decompress(&packed, u64::MAX)
                     .unwrap_or_else(|error| panic!("level {level} sample {index}: {error}"));
                 assert!(&back == data, "level {level} sample {index} differs");
