@@ -24,11 +24,15 @@ pub enum NeedKind {
     Environment,
     Connect,
     Listen,
+    /// A function the embedding application provides. The command line provides none, so this
+    /// is reported but never granted or asked about.
+    HostCall,
 }
 
 impl NeedKind {
     fn grant_kind(self) -> GrantKind {
         match self {
+            NeedKind::HostCall => unreachable!("host calls have no grant kind"),
             NeedKind::Fetch => GrantKind::HttpHost,
             NeedKind::Run => GrantKind::Command,
             NeedKind::Clock => GrantKind::Clock,
@@ -39,6 +43,9 @@ impl NeedKind {
     }
 
     fn name(self) -> &'static str {
+        if self == NeedKind::HostCall {
+            return "host_function";
+        }
         self.grant_kind().name()
     }
 }
@@ -46,6 +53,12 @@ impl NeedKind {
 impl Need {
     /// Plain words, as shown in the report and in the question.
     pub fn phrase(&self) -> String {
+        if self.kind == NeedKind::HostCall {
+            return format!(
+                "call the host function {}",
+                self.target.as_deref().unwrap_or("?")
+            );
+        }
         match &self.target {
             Some(target) => self.kind.grant_kind().phrase(target),
             None => match self.kind {
@@ -57,6 +70,7 @@ impl Need {
                 NeedKind::Connect => "connect to a host chosen while running".to_owned(),
                 NeedKind::Listen => "listen on an address chosen while running".to_owned(),
                 NeedKind::Clock => "read the clock".to_owned(),
+                NeedKind::HostCall => unreachable!("handled above"),
             },
         }
     }
@@ -64,6 +78,9 @@ impl Need {
     /// The grant that would allow this need, when the target is known.
     pub fn hint(&self) -> Option<GrantHint> {
         let target = self.target.as_deref();
+        if self.kind == NeedKind::HostCall {
+            return None;
+        }
         Some(match (self.kind, target) {
             (NeedKind::Clock, _) => GrantHint::clock(),
             (NeedKind::Fetch, Some(host)) => GrantHint::network_host(host),
@@ -76,6 +93,12 @@ impl Need {
     }
 
     pub fn is_granted(&self, policy: &HostPolicy) -> bool {
+        if self.kind == NeedKind::HostCall {
+            return self
+                .target
+                .as_deref()
+                .is_some_and(|name| policy.allowed_host_functions.contains(name));
+        }
         if self.kind == NeedKind::Clock {
             return policy.allow_clock;
         }
@@ -83,6 +106,7 @@ impl Need {
             return false;
         };
         match self.kind {
+            NeedKind::HostCall => false,
             NeedKind::Clock => policy.allow_clock,
             NeedKind::Fetch => policy.allowed_http_hosts.contains(target),
             NeedKind::Run => policy.allowed_commands.contains(target),
@@ -101,6 +125,8 @@ impl Need {
             return;
         };
         match self.kind {
+            // The command line grants no host function; an embedding application does.
+            NeedKind::HostCall => {}
             NeedKind::Clock => policy.allow_clock = true,
             NeedKind::Fetch => {
                 policy.allowed_http_hosts.insert(target);
@@ -122,6 +148,9 @@ impl Need {
 
     /// Note that a person allowed this need at the question before the run.
     pub fn note_answered(&self, policy: &HostPolicy, always: bool) {
+        if self.kind == NeedKind::HostCall {
+            return;
+        }
         policy.note_answered_grant(
             self.kind.grant_kind(),
             self.target.as_deref().unwrap_or(""),
@@ -221,6 +250,14 @@ pub fn needs(artifact: &Artifact, inspected: &serde_json::Value) -> Vec<Need> {
                         }) {
                             literal_hosts.insert(host);
                         }
+                    }
+                }
+                Op::HostCall(external, _) => {
+                    if let Some(external) = artifact.externals.get(*external) {
+                        found.insert(Need {
+                            kind: NeedKind::HostCall,
+                            target: Some(format!("{}:{}", external.module, external.callable)),
+                        });
                     }
                 }
                 Op::Environment => {
@@ -326,7 +363,7 @@ pub fn report_json(source: &str, needs: &[Need], policy: &HostPolicy) -> serde_j
 /// The report as the two-column text shown by `guion inspect --grants`.
 pub fn report_text(needs: &[Need], policy: &HostPolicy) -> String {
     if needs.is_empty() {
-        return "needs no grants: nothing it can reach needs clock, network, command, socket or environment access\n"
+        return "needs no grants: nothing it can reach needs clock, network, command, socket, environment or host function access\n"
             .to_owned();
     }
     let width = needs
@@ -349,6 +386,8 @@ pub fn report_text(needs: &[Need], policy: &HostPolicy) -> String {
                 .map(|line| format!("→ {line}"))
                 .unwrap_or_else(|| format!("→ {}", hint.flag));
             format!("no   {how}")
+        } else if need.kind == NeedKind::HostCall {
+            "no   → provided and granted by the application that runs the program".to_owned()
         } else {
             "no   → known only while running".to_owned()
         };

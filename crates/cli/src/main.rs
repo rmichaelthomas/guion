@@ -1016,22 +1016,37 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
     }
     match command {
         "check" => {
-            let writes_files =
-                entry_writes_files(&inspection_report(&path, &artifact, &project_root, false));
+            let check_inspection = inspection_report(&path, &artifact, &project_root, false);
+            let writes_files = entry_writes_files(&check_inspection);
+            let host_calls = check_inspection["host_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|call| call["reachable_from_entry"] == true)
+                .filter_map(|call| call["function"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
             if json_check {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "schema_version": 1,
-                        "kind": "guion_check_report",
-                        "source": path,
-                        "status": "passed",
-                        "function_count": artifact.functions.len(),
-                        "writes_files": writes_files
-                    })
-                );
+                let mut report = serde_json::json!({
+                    "schema_version": 1,
+                    "kind": "guion_check_report",
+                    "source": path,
+                    "status": "passed",
+                    "function_count": artifact.functions.len(),
+                    "writes_files": writes_files
+                });
+                if !host_calls.is_empty() {
+                    report["effects"] = serde_json::json!(["host.call"]);
+                    report["host_calls"] = serde_json::json!(host_calls);
+                }
+                println!("{report}");
             } else {
                 println!("checked {} ({} functions)", path, artifact.functions.len());
+                if !host_calls.is_empty() {
+                    println!(
+                        "effect host.call: {} (an application that embeds Guion must provide and grant these; `guion run` provides none)",
+                        host_calls.join(", ")
+                    );
+                }
                 if writes_files {
                     println!("{}", file_write_notice(&project_root));
                 }
@@ -1045,6 +1060,12 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 {
                     let used = library_used_effects(&path, &artifact, &project_root, &exports);
                     let (mut errors, mut warnings) = declared.compare_with_effects(&used);
+                    let used_host_calls =
+                        library_used_host_calls(&path, &artifact, &project_root, &exports);
+                    let (call_errors, call_warnings) =
+                        declared.compare_with_host_calls(&used_host_calls);
+                    errors.extend(call_errors);
+                    warnings.extend(call_warnings);
                     let declared_hosts: BTreeSet<String> = declared
                         .network
                         .iter()
@@ -1172,7 +1193,17 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                         if effects.is_empty() {
                             "no known host effects".to_owned()
                         } else {
-                            effects.join(", ")
+                            let hosts = entry["host_calls"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(serde_json::Value::as_str)
+                                .collect::<Vec<_>>();
+                            if hosts.is_empty() {
+                                effects.join(", ")
+                            } else {
+                                format!("{} [host: {}]", effects.join(", "), hosts.join(", "))
+                            }
                         }
                     );
                 }
@@ -1254,8 +1285,17 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                         external.module, external.callable, external.name
                     ),
                     guion_model::ExternalKind::Host => println!(
-                        "extern host {}:{} as {} (host function)",
-                        external.module, external.callable, external.name
+                        "extern host {}:{} as {}({}) -> {} (host function)",
+                        external.module,
+                        external.callable,
+                        external.name,
+                        external
+                            .parameters
+                            .iter()
+                            .map(display_type)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        display_type(&external.result)
                     ),
                 }
             }
@@ -3119,6 +3159,24 @@ fn library_used_effects(
     used
 }
 
+/// The host functions the library's own functions can reach, as `namespace:function`.
+fn library_used_host_calls(
+    source: &str,
+    artifact: &Artifact,
+    project_root: &Path,
+    exports: &[String],
+) -> BTreeSet<String> {
+    let inspected = inspection_report(source, artifact, project_root, false);
+    let mut used = BTreeSet::new();
+    for function in library_functions(artifact, project_root, exports) {
+        if let Some(names) = inspected["functions"][function.name.as_str()]["host_calls"].as_array()
+        {
+            used.extend(names.iter().filter_map(|e| e.as_str().map(str::to_owned)));
+        }
+    }
+    used
+}
+
 /// Hosts the library's own functions name in string literals, each with the first function that
 /// names it. A literal that starts with a URL scheme (`http`, `https`, `ws`, `wss`) names its
 /// host, so a literal base such as `"https://host/api"` that a path is added to counts. A literal
@@ -3182,6 +3240,7 @@ fn inspection_report(
     let mut direct_effects = vec![BTreeSet::<String>::new(); artifact.functions.len()];
     let mut calls = vec![BTreeSet::<usize>::new(); artifact.functions.len()];
     let mut python_calls = vec![BTreeSet::<usize>::new(); artifact.functions.len()];
+    let mut host_calls = vec![BTreeSet::<usize>::new(); artifact.functions.len()];
     for (function_index, function) in artifact.functions.iter().enumerate() {
         for instruction in &function.code {
             match &instruction.op {
@@ -3294,6 +3353,10 @@ fn inspection_report(
                     direct_effects[function_index].insert("python.opaque".into());
                     python_calls[function_index].insert(*target);
                 }
+                Op::HostCall(target, _) => {
+                    direct_effects[function_index].insert("host.call".into());
+                    host_calls[function_index].insert(*target);
+                }
                 _ => {}
             }
         }
@@ -3315,6 +3378,33 @@ fn inspection_report(
             }
         }
     }
+    // Every host function a function can reach, directly or through what it calls.
+    let mut host_reach = host_calls.clone();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for index in 0..artifact.functions.len() {
+            let mut joined = host_reach[index].clone();
+            for target in &calls[index] {
+                if let Some(callee) = host_reach.get(*target) {
+                    joined.extend(callee.iter().copied());
+                }
+            }
+            if joined != host_reach[index] {
+                host_reach[index] = joined;
+                changed = true;
+            }
+        }
+    }
+    let host_names = |targets: &BTreeSet<usize>| -> Vec<String> {
+        targets
+            .iter()
+            .filter_map(|target| artifact.externals.get(*target))
+            .map(|external| format!("{}:{}", external.module, external.callable))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    };
     let mut reachable = BTreeSet::new();
     let mut pending = artifact
         .functions
@@ -3345,12 +3435,18 @@ fn inspection_report(
                 serde_json::json!({
                 "direct_effects": direct_effects[index].iter().collect::<Vec<_>>(),
                 "effects": effects[index].iter().collect::<Vec<_>>(),
+                "host_calls": host_names(&host_reach[index]),
                 "calls": names,
                 "entry_reachable": reachable.contains(&index),
                 }),
             )
         })
         .collect::<serde_json::Map<_, _>>();
+    let used_host = host_calls
+        .iter()
+        .flatten()
+        .copied()
+        .collect::<BTreeSet<_>>();
     let used_python = python_calls
         .iter()
         .flatten()
@@ -3504,6 +3600,16 @@ fn inspection_report(
             "declaration_used": used_python.contains(&index),
             "declared_types_are_not_effect_proofs": true,
         })).collect::<Vec<_>>(),
+        "host_calls": artifact.externals.iter().enumerate().filter(|(_, external)| external.kind == guion_model::ExternalKind::Host).map(|(index, external)| serde_json::json!({
+            "function": format!("{}:{}", external.module, external.callable),
+            "name": external.name,
+            "parameters": external.parameter_names.iter().zip(&external.parameters).map(|(name, ty)| serde_json::json!({"name": name, "type": display_type(ty)})).collect::<Vec<_>>(),
+            "result": display_type(&external.result),
+            "effect": "host.call",
+            "reachable_from_entry": reachable.iter().any(|function| host_calls[*function].contains(&index)),
+            "declaration_used": used_host.contains(&index),
+            "grant": {"manifest_key": "[capabilities].host", "run_option": null, "grant_model": "the embedding application grants and provides the function; guion run provides none"},
+        })).collect::<Vec<_>>(),
         "network_grant": {
             "required_for_entry": entry_network_grant_required,
             "manifest_key": "[network].hosts",
@@ -3588,6 +3694,7 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> serde_j
             "parameters": parameters,
             "result": display_type(&function.result),
             "effects": effects,
+            "host_calls": inspected["functions"].get(&function.name).and_then(|entry| entry["host_calls"].as_array()).cloned().unwrap_or_default(),
             "profile_requirements": if !artifact.has_python_externals() { Vec::<String>::new() } else { vec!["python-interop".to_owned()] },
         });
         if let Some((source, name, _, _)) = selected {
@@ -3633,6 +3740,13 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> serde_j
             "effect": "opaque_python_call",
             "profile_requirement": "python-interop",
         })).collect::<Vec<_>>(),
+        "host_functions": artifact.externals.iter().filter(|external| external.kind == guion_model::ExternalKind::Host).map(|external| serde_json::json!({
+            "function": format!("{}:{}", external.module, external.callable),
+            "name": external.name,
+            "parameters": external.parameter_names.iter().zip(&external.parameters).map(|(name, ty)| serde_json::json!({"name": name, "type": display_type(ty)})).collect::<Vec<_>>(),
+            "result": display_type(&external.result),
+            "effect": "host.call",
+        })).collect::<Vec<_>>(),
         "records": artifact.records.iter().map(|record| serde_json::json!({
             "name": record.name.as_str(),
             "fields": record.fields.iter().map(|field| serde_json::json!({"name": field.name, "type": display_type(&field.ty)})).collect::<Vec<_>>(),
@@ -3666,11 +3780,19 @@ fn package_effects_report(
     for package in packages {
         let prefix = format!("pkg:{package}/");
         let mut effects = BTreeSet::<String>::new();
+        let mut host_calls = BTreeSet::<String>::new();
         for function in functions {
             if function["source"]
                 .as_str()
                 .is_some_and(|s| s.starts_with(&prefix))
             {
+                host_calls.extend(
+                    function["host_calls"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|e| e.as_str().map(str::to_owned)),
+                );
                 effects.extend(
                     function["effects"]
                         .as_array()
@@ -3683,7 +3805,9 @@ fn package_effects_report(
         let (approved_json, beyond) = match &approved {
             Some(map) => {
                 let entry = map.get(package).cloned().unwrap_or_default();
-                (entry.to_toml_json(), entry.uncovered_effects(&effects))
+                let mut beyond = entry.uncovered_effects(&effects);
+                beyond.extend(entry.uncovered_host_calls(&host_calls));
+                (entry.to_toml_json(), beyond)
             }
             None => (serde_json::Value::Null, Vec::new()),
         };
@@ -3691,6 +3815,7 @@ fn package_effects_report(
             package.clone(),
             serde_json::json!({
                 "effects": effects.iter().collect::<Vec<_>>(),
+                "host_calls": host_calls.iter().collect::<Vec<_>>(),
                 "approved": approved_json,
                 "beyond_approved": beyond,
             }),
@@ -4120,6 +4245,29 @@ fn print_api_report_human(report: &serde_json::Value) {
     if let Some(functions) = report["functions"].as_array() {
         for function in functions {
             println!("{}", api_function_line(function));
+        }
+    }
+    if let Some(host_functions) = report["host_functions"].as_array() {
+        for host in host_functions {
+            let parameters = host["parameters"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|parameter| {
+                    format!(
+                        "{}: {}",
+                        parameter["name"].as_str().unwrap_or("arg"),
+                        parameter["type"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!(
+                "host function {}({parameters}) -> {}  (as {}; provided by the embedding application)",
+                host["function"].as_str().unwrap_or("?"),
+                host["result"].as_str().unwrap_or("?"),
+                host["name"].as_str().unwrap_or("?")
+            );
         }
     }
     println!("Standard library profile: core");
