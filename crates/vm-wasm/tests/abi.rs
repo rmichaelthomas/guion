@@ -266,3 +266,266 @@ fn v1_allow_raised_steps_lifts_the_ceiling_to_the_stated_maximum_only() {
     );
     assert_eq!(output["code"], "E_ABI_LIMIT");
 }
+
+// `limits.allowRaisedSizes`: the default size ceilings, what the option lifts, the hard
+// ceilings it stops at, and what it leaves alone.
+
+const SIZES: &str = "fn echo(t: Text) -> Text:\n    return t\n\nfn count(xs: List[Int]) -> Int:\n    return len(xs)\n\nfn total(xs: List[Text]) -> Int:\n    var n = 0\n    for x in xs:\n        set n = n + len(x)\n    return n\n\nfn five(t: Text) -> List[Text]:\n    return [t, t, t, t, t]\n\nfn long(t: Text) -> Int:\n    var i = 0\n    while i < 10000:\n        set i = i + 1\n    return len(t) + i\n\nfn main() -> Int:\n    return 0\n";
+
+fn sized_request(entry: &str, arguments: serde_json::Value, limits: &str) -> String {
+    let limits = if limits.is_empty() {
+        String::new()
+    } else {
+        format!(r#","limits":{limits}"#)
+    };
+    format!(
+        r#"{{"abi":{{"major":1,"minor":0}},"entry":"{entry}","arguments":{arguments},"capabilities":[]{limits}}}"#
+    )
+}
+
+fn run_sized(artifact: &[u8], request: &str) -> serde_json::Value {
+    serde_json::from_slice(&execute_artifact_request(artifact, request.as_bytes())).unwrap()
+}
+
+fn text_arg(bytes: usize) -> serde_json::Value {
+    serde_json::json!([{"type": "Text", "value": "a".repeat(bytes)}])
+}
+
+fn int_list_arg(items: usize) -> serde_json::Value {
+    let values: Vec<_> = (0..items)
+        .map(|_| serde_json::json!({"type": "Int", "value": "1"}))
+        .collect();
+    serde_json::json!([{"type": "List", "value": values}])
+}
+
+fn text_list_arg(items: usize, bytes: usize) -> serde_json::Value {
+    let values: Vec<_> = (0..items)
+        .map(|_| serde_json::json!({"type": "Text", "value": "b".repeat(bytes)}))
+        .collect();
+    serde_json::json!([{"type": "List", "value": values}])
+}
+
+/// The four inputs that sit just past a default ceiling, with the value each run returns.
+fn past_the_defaults() -> Vec<(&'static str, &'static str, serde_json::Value)> {
+    vec![
+        // One Text of 65,537 bytes: one over the 64 KiB value ceiling.
+        (
+            "text over 64 KiB",
+            "echo",
+            text_arg(MAX_WIRE_VALUE_BYTES + 1),
+        ),
+        // A List of 4,097 items: one over the collection ceiling.
+        (
+            "list of 4,097",
+            "count",
+            int_list_arg(MAX_WIRE_COLLECTION_ITEMS + 1),
+        ),
+        // Five 60,000-byte Texts: every value fits, the request is over 256 KiB.
+        ("request over 256 KiB", "total", text_list_arg(5, 60_000)),
+        // A 60,000-byte Text returned five times: the response is over 256 KiB.
+        ("response over 256 KiB", "five", text_arg(60_000)),
+    ]
+}
+
+#[test]
+fn v1_default_size_ceilings_are_unchanged_constants() {
+    assert_eq!(MAX_REQUEST_BYTES, 256 * 1024);
+    assert_eq!(MAX_RESPONSE_BYTES, 256 * 1024);
+    assert_eq!(MAX_WIRE_NODES, 4_096);
+    assert_eq!(MAX_WIRE_COLLECTION_ITEMS, 4_096);
+    assert_eq!(MAX_WIRE_VALUE_BYTES, 64 * 1024);
+    assert_eq!(MAX_BROWSER_ALLOCATION_BYTES, 16 * 1024 * 1024);
+}
+
+#[test]
+fn v1_size_ceilings_hold_without_the_explicit_option() {
+    let artifact = gub(SIZES);
+    for (case, entry, arguments) in past_the_defaults() {
+        for limits in ["", r#"{"allowRaisedSizes":false}"#] {
+            let request = sized_request(entry, arguments.clone(), limits);
+            let refused = run_sized(&artifact, &request);
+            assert_eq!(refused["ok"], false, "{case} {limits}");
+            assert_eq!(refused["code"], "E_ABI_LIMIT", "{case} {limits}");
+        }
+    }
+    // The request refusal is the same message as before the option existed.
+    let (_, entry, arguments) = &past_the_defaults()[2];
+    let request = sized_request(entry, arguments.clone(), "");
+    assert!(request.len() > MAX_REQUEST_BYTES);
+    assert_eq!(
+        run_sized(&artifact, &request)["message"],
+        "request exceeds the 262144-byte browser ABI limit"
+    );
+}
+
+#[test]
+fn v1_allow_raised_sizes_admits_each_past_the_default_input() {
+    let artifact = gub(SIZES);
+    let raised = r#"{"allowRaisedSizes":true}"#;
+    for (case, entry, arguments) in past_the_defaults() {
+        let request = sized_request(entry, arguments.clone(), raised);
+        let response = run_sized(&artifact, &request);
+        assert_eq!(response["ok"], true, "{case}: {response}");
+        match case {
+            "text over 64 KiB" => {
+                assert_eq!(response["value"], arguments[0], "{case}");
+            }
+            "list of 4,097" => assert_eq!(response["value"]["value"], "4097"),
+            "request over 256 KiB" => {
+                assert!(request.len() > MAX_REQUEST_BYTES);
+                assert_eq!(response["value"]["value"], "300000");
+            }
+            "response over 256 KiB" => {
+                let response_bytes = execute_artifact_request(&artifact, request.as_bytes());
+                assert!(response_bytes.len() > MAX_RESPONSE_BYTES);
+                let items = response["value"]["value"].as_array().unwrap();
+                assert_eq!(items.len(), 5);
+                for item in items {
+                    assert_eq!(item, &arguments[0]);
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn v1_allow_raised_sizes_reaches_exactly_the_hard_ceilings() {
+    let artifact = gub(SIZES);
+    let raised = r#"{"allowRaisedSizes":true}"#;
+    // At the ceilings: a 1,000,000-byte Text and a 100,000-item List both run.
+    let at_text = run_sized(
+        &artifact,
+        &sized_request("echo", text_arg(MAX_RAISED_WIRE_VALUE_BYTES), raised),
+    );
+    assert_eq!(at_text["ok"], true, "{}", at_text["code"]);
+    assert_eq!(
+        at_text["value"]["value"].as_str().unwrap().len(),
+        MAX_RAISED_WIRE_VALUE_BYTES
+    );
+    let at_list = run_sized(
+        &artifact,
+        &sized_request(
+            "count",
+            int_list_arg(MAX_RAISED_WIRE_COLLECTION_ITEMS),
+            raised,
+        ),
+    );
+    assert_eq!(at_list["ok"], true, "{}", at_list["code"]);
+    assert_eq!(at_list["value"]["value"], "100000");
+}
+
+#[test]
+fn v1_allow_raised_sizes_hard_ceilings_hold_and_name_the_refusing_layer() {
+    let artifact = gub(SIZES);
+    let raised = r#"{"allowRaisedSizes":true}"#;
+    // Refused by the wire value check (`string value is too large`), before the VM sees it.
+    let text = run_sized(
+        &artifact,
+        &sized_request("echo", text_arg(MAX_RAISED_WIRE_VALUE_BYTES + 1), raised),
+    );
+    assert_eq!(text["code"], "E_ABI_LIMIT");
+    assert_eq!(text["message"], "string value is too large");
+    // Refused by the wire collection check, before the VM sees it.
+    let list = run_sized(
+        &artifact,
+        &sized_request(
+            "count",
+            int_list_arg(MAX_RAISED_WIRE_COLLECTION_ITEMS + 1),
+            raised,
+        ),
+    );
+    assert_eq!(list["code"], "E_ABI_LIMIT");
+    assert_eq!(list["message"], "list contains too many values");
+    // Refused on length alone, before the request is parsed.
+    let mut request = sized_request("echo", text_arg(1), raised).into_bytes();
+    request.resize(MAX_RAISED_REQUEST_BYTES + 1, b' ');
+    let over: serde_json::Value =
+        serde_json::from_slice(&execute_artifact_request(&artifact, &request)).unwrap();
+    assert_eq!(over["code"], "E_ABI_LIMIT");
+    assert_eq!(
+        over["message"],
+        "request exceeds the 8388608-byte browser ABI limit"
+    );
+}
+
+#[test]
+fn v1_allow_raised_sizes_lifts_no_other_ceiling() {
+    let artifact = busy_loop(10);
+    // Steps, output: still refused.
+    let steps = run_count(&artifact, r#"{"steps":20000,"allowRaisedSizes":true}"#);
+    assert_eq!(steps["code"], "E_ABI_LIMIT");
+    let output = run_count(
+        &artifact,
+        r#"{"outputBytes":65537,"allowRaisedSizes":true}"#,
+    );
+    assert_eq!(output["code"], "E_ABI_LIMIT");
+    // Depth: a value nested 65 deep is refused. `OptionSome` adds one JSON level per wire
+    // level, so the request parses and the wire depth check is what refuses it.
+    let mut nested = serde_json::json!({"type": "Unit"});
+    for _ in 0..=MAX_WIRE_DEPTH {
+        nested = serde_json::json!({"type": "OptionSome", "value": nested});
+    }
+    let sizes = gub(SIZES);
+    let deep = run_sized(
+        &sizes,
+        &sized_request(
+            "count",
+            serde_json::json!([nested]),
+            r#"{"allowRaisedSizes":true}"#,
+        ),
+    );
+    assert_eq!(deep["code"], "E_ABI_LIMIT");
+    assert_eq!(
+        deep["message"],
+        "value nesting exceeds the browser ABI limit"
+    );
+    // Capabilities: still none.
+    let capability = run_sized(
+        &sizes,
+        r#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":["document"],"limits":{"allowRaisedSizes":true}}"#,
+    );
+    assert_eq!(capability["code"], "E_CAPABILITY_UNSUPPORTED");
+    // And `allowRaisedSteps` lifts no size ceiling.
+    let text = run_sized(
+        &sizes,
+        &sized_request(
+            "echo",
+            text_arg(MAX_WIRE_VALUE_BYTES + 1),
+            r#"{"allowRaisedSteps":true}"#,
+        ),
+    );
+    assert_eq!(text["code"], "E_ABI_LIMIT");
+}
+
+#[test]
+fn v1_allow_raised_sizes_and_steps_compose() {
+    let artifact = gub(SIZES);
+    let arguments = text_arg(500_000);
+    let alone = run_sized(
+        &artifact,
+        &sized_request("long", arguments.clone(), r#"{"allowRaisedSizes":true}"#),
+    );
+    assert_eq!(alone["code"], "R_STEP_LIMIT", "{}", alone["message"]);
+    let both = run_sized(
+        &artifact,
+        &sized_request(
+            "long",
+            arguments,
+            r#"{"steps":100000,"allowRaisedSteps":true,"allowRaisedSizes":true}"#,
+        ),
+    );
+    assert_eq!(both["ok"], true, "{}", both["message"]);
+    assert_eq!(both["value"]["value"], "510000");
+    assert!(both["steps"].as_u64().unwrap() > u64::from(MAX_BROWSER_STEPS));
+}
+
+#[test]
+fn v1_an_unknown_limits_field_is_still_a_request_error() {
+    let artifact = gub(SIZES);
+    let response = run_sized(
+        &artifact,
+        r#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":[],"limits":{"allowRaisedSizes":true,"allowRaisedEverything":true}}"#,
+    );
+    assert_eq!(response["code"], "E_ABI_REQUEST");
+}
