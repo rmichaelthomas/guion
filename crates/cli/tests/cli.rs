@@ -69,6 +69,30 @@ fn version_reports_artifact_and_pinned_timezone_data_versions() {
     );
 }
 
+/// The site prints `guion --version` from `site/src/content/cli.json`. Its own check runs only
+/// where a release binary is built, so a format bump once left the site three formats behind;
+/// this runs with every `cargo test`.
+#[test]
+fn site_cli_version_line_matches_the_binary() {
+    let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .arg("--version")
+        .output()
+        .expect("start Guion version command");
+    let cli: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../site/src/content/cli.json"),
+        )
+        .expect("site/src/content/cli.json exists"),
+    )
+    .expect("cli.json parses");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        cli["version"].as_str().unwrap(),
+        "update `version` in site/src/content/cli.json and rebuild the site with `node site/tools/build.mjs`"
+    );
+}
+
 #[test]
 fn help_lists_every_command_and_exits_successfully() {
     for flag in ["--help", "-h", "help"] {

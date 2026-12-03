@@ -235,12 +235,16 @@ fn argsort_orders_stably_and_charges_one_step_per_comparison() {
 fn a_cancelled_building_loop_stops_with_the_same_error() {
     let source = "fn main() -> Unit:\n    var total = 0\n    var round = 0\n    while round < 100000000:\n        var xs: List[Int] = []\n        var i = 0\n        while i < 1000:\n            set xs = list_push(xs, i)\n            set i = i + 1\n        set total = total + len(xs)\n        set round = round + 1\n    print(total)\n";
     let artifact = compile("cancel.gu", source).unwrap();
+    // Only the cancellation may stop the loop. Each `list_push` onto a 1,000-item list is charged
+    // as a copy, so a release-built interpreter spends the default 256 MiB allocation budget in
+    // about the 150 ms the canceller waits; both limits are lifted, not just the step limit.
     for runtime in [Runtime::new(), Runtime::vm_only()] {
         let mut instance = runtime
             .load(
                 artifact.clone(),
                 HostPolicy {
                     instruction_limit: u64::MAX / 2,
+                    allocation_limit_bytes: usize::MAX / 2,
                     ..policy()
                 },
             )
@@ -257,6 +261,8 @@ fn a_cancelled_building_loop_stops_with_the_same_error() {
             .unwrap_err();
         handle.join().unwrap();
         assert_eq!(error.code, "R_CANCELLED");
+        // The caller cancelled it; no parallel sibling failed.
+        assert_eq!(error.message, "invocation was cancelled");
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
     }
 }

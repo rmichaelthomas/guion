@@ -8,10 +8,14 @@ use guion_runtime::stdlib_services::{resolve_local_time, LocalDateTime as Servic
 use guion_runtime::{HostPolicy, Runtime};
 use std::io::Write;
 
+/// A file of its own for each call. The tests run on parallel threads, and two of them can read
+/// the same clock value, so the name carries a counter as well as the time.
 fn temp_file(contents: &[u8]) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
-        "guion-stdlib-data-{}-{}",
+        "guion-stdlib-data-{}-{}-{}",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -20,6 +24,72 @@ fn temp_file(contents: &[u8]) -> std::path::PathBuf {
     let mut file = std::fs::File::create(&path).unwrap();
     file.write_all(contents).unwrap();
     path
+}
+
+/// libical fills its zone tables, which are process-wide, the first time a zone is named. Threads
+/// that resolve local times at once must get the answers one thread gets alone.
+#[test]
+fn local_times_resolved_on_many_threads_at_once_match_one_thread() {
+    let zones = [
+        "America/Los_Angeles",
+        "America/New_York",
+        "Europe/London",
+        "Europe/Berlin",
+        "Australia/Lord_Howe",
+        "Asia/Kolkata",
+        "America/St_Johns",
+        "Pacific/Chatham",
+        "Europe/Dublin",
+        "America/Santiago",
+        "Asia/Tehran",
+        "Africa/Casablanca",
+    ];
+    let cases: Vec<(i64, i64, i64, i64, &str)> = zones
+        .iter()
+        .flat_map(|zone| {
+            [
+                (3, 8, 2),
+                (3, 29, 1),
+                (10, 5, 2),
+                (11, 1, 1),
+                (4, 5, 2),
+                (6, 15, 12),
+            ]
+            .into_iter()
+            .map(move |(month, day, hour)| (2026, month, day, hour, *zone))
+        })
+        .collect();
+    let resolve = |(year, month, day, hour, zone): (i64, i64, i64, i64, &str)| {
+        resolve_local_time(
+            ServiceLocalDateTime {
+                year,
+                month,
+                day,
+                hour,
+                minute: 30,
+                second: 0,
+                microsecond: 0,
+            },
+            zone,
+        )
+        .map(|resolution| (resolution.kind, resolution.unix_microseconds))
+        .map_err(|error| error.code)
+    };
+    let alone: Vec<_> = cases.iter().map(|case| resolve(*case)).collect();
+    for _round in 0..20 {
+        let together: Vec<Vec<_>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..16)
+                .map(|_| scope.spawn(|| cases.iter().map(|case| resolve(*case)).collect()))
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect()
+        });
+        for results in together {
+            assert_eq!(results, alone);
+        }
+    }
 }
 
 #[test]

@@ -7,11 +7,7 @@ use std::{cmp::Ordering as CmpOrdering, mem::size_of};
 
 pub fn consume_sort_step(budget: &Budget, span: Span) -> Result<(), RuntimeError> {
     if budget.is_cancelled() {
-        return Err(RuntimeError::new(
-            "R_CANCELLED",
-            "parallel task was cancelled after a sibling failed",
-            span,
-        ));
+        return Err(crate::cancelled_error(budget, false, span));
     }
     if !budget.consume() {
         return Err(step_limit_error(budget, span));

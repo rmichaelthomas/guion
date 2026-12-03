@@ -352,6 +352,30 @@ fn main() -> Unit:
     assert_eq!(code, "R_CALL_DEPTH", "{message}");
 }
 
+/// Every recursion through a function value reaches `R_CALL_DEPTH` on a thread with a 2 MiB stack
+/// (the size Rust gives a spawned thread) instead of overflowing it. Each level of a recursion
+/// through `map_list` or a sort re-enters the VM on the native stack; it cost about 17.9 KiB a
+/// level in a release build, 2.2 MiB for the 128 levels allowed, until the instructions that call
+/// guest functions ran outside the host's big instruction match.
+#[test]
+fn recursion_through_higher_order_builtins_fits_a_two_mib_thread() {
+    let programs = [
+        "fn forever(f: fn(Int) -> Int, n: Int) -> Int:\n    return f(n + 1)\n\nfn start(n: Int) -> Int:\n    return forever(start, n)\n\nfn main() -> Unit:\n    print(start(0))\n",
+        "fn again(x: Int) -> Int:\n    return len(map_list([x], again))\n\nfn main() -> Unit:\n    print(again(1))\n",
+        "fn key(x: Int) -> Int:\n    return len(sort_by_int_key([x], key))\n\nfn main() -> Unit:\n    print(key(1))\n",
+        "fn cmp(a: Int, b: Int) -> Int:\n    return len(sort_by([a, b], cmp))\n\nfn main() -> Unit:\n    print(cmp(1, 2))\n",
+    ];
+    for source in programs {
+        let code = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || try_run(source).expect_err("the recursion is cut off").0)
+            .unwrap()
+            .join()
+            .expect("the thread does not overflow its stack");
+        assert_eq!(code, "R_CALL_DEPTH", "{source}");
+    }
+}
+
 #[test]
 fn a_function_value_handed_to_a_parallel_map_worker_calls_the_right_function() {
     let source = r#"fn triple(x: Int) -> Int:
