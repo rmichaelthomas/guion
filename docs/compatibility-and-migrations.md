@@ -26,7 +26,7 @@ The rename is a pre-1.0 transition. The current CLI retains read compatibility f
 
 This compatibility is a migration aid, not a guarantee that old names will remain supported through 1.0. New projects and new outputs use Guion names. A Guion project may continue to contain a legacy-named manifest while it is being migrated; avoid creating both old and new manifest or lock files in the same project, because that makes project identity ambiguous.
 
-## Moving from 0.10.0 to the next release (unreleased)
+## Moving from 0.10.0 to 0.11.0
 
 Nothing is removed or renamed, and no word is newly reserved. Programs written for 0.10.0 compile and run unchanged.
 
