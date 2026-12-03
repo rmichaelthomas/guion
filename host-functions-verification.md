@@ -37,7 +37,8 @@ These are the build prompt's decisions D1 to D14 plus the points where the build
 | `python3 evaluation/completion/check_allherehtml.py --binary target/release/guion` | PASS | the CI step uses the debug binary |
 | `python3 evaluation/agent-choice/validate_switch_conditions.py` | PASS | |
 | `cargo build -p guion-vm-wasm --target wasm32-unknown-unknown --release --locked` | PASS | |
-| Not run | | Miri over `guion-model` shared text (`nightly-2026-10-15` is not installed; `SharedText` is untouched); the Python acceptance and evidence unittests (they need `uv`, a managed Python 3.14.8 and a Python-interop build); the release-target matrices (GitHub-only) |
+| Python acceptance and evidence unittests (`cargo build --locked -p guion-cli --features python-interop`, then `python3 -m unittest` over `evaluation/tests/test_*.py`, with the pinned uv 0.13.4 and managed CPython 3.14.8, as CI runs them) | pass | 157 tests, 10 skipped. The first run found one real gap: `docs/compatibility-and-migrations.md` and `docs/reference.md` still named format 91 (formats 92 to 94 had been added on `main` without them), so `test_artifact_format_documentation_matches_the_runtime_constant` failed on `main` as well; both now name 95, with a migration section for the unreleased changes. The feed tests also need uv 0.13.4 exactly (Homebrew's 0.13.7 is refused by their pin) |
+| Not run | | Miri over `guion-model` shared text (`nightly-2026-10-15` is not installed; `SharedText` is untouched); the release-target matrices (GitHub-only) |
 
 ## A. Language (`cargo test -p guion-compiler --test pipeline`, `-p guion-model --lib`)
 
@@ -254,6 +255,6 @@ All found. The first pass found `E_ABI_STATE` and `E_ABI_VALUE` missing from `re
 
 ## Not run, or not complete
 
-- Miri, the Python acceptance unittests and the GitHub release-target matrices were not run (see Build gates).
+- Miri and the GitHub release-target matrices were not run (see Build gates).
 - The speed gate was measured locally by the coordinator, not on a GitHub runner.
 - The full workspace test run preceded the final one-line clippy fix to the example and the regenerated agent reference; after those, formatting, clippy, `host_functions`, the `xtask` tests, the documented-example CLI test, `agent-reference --check`, `closeout --check-schema` and `npm test` were re-run and pass.
