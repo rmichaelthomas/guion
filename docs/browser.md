@@ -45,7 +45,7 @@ The request:
 }
 ```
 
-`entry` names a function of the artifact (1 to 128 bytes); it does not have to be `main`. `arguments` are typed, tagged values: `Int` is a decimal string, `Float64` is 16 hexadecimal digits of IEEE-754 bits, `Bytes` is base64, and records, lists, maps, options, results and `Json` have their own tagged forms (see the SPEC). `capabilities` must be an empty array. `limits` is optional and may only lower the module's ceilings, with one explicit exception for the step budget (see "Raising the step budget"). Unknown request fields are rejected.
+`entry` names a function of the artifact (1 to 128 bytes); it does not have to be `main`. `arguments` are typed, tagged values: `Int` is a decimal string, `Float64` is 16 hexadecimal digits of IEEE-754 bits, `Bytes` is base64, and records, lists, maps, options, results and `Json` have their own tagged forms (see the SPEC). `capabilities` must be an empty array. `limits` is optional and may only lower the module's ceilings, with two explicit exceptions: the step budget (see "Raising the step budget") and the size ceilings (see "Raising the size ceilings"). Unknown request fields are rejected.
 
 A success response:
 
@@ -100,6 +100,32 @@ The default ceiling is `MAX_BROWSER_STEPS` (10,000 steps), and a request cannot 
 ```
 
 With `allowRaisedSteps: true` the request's `steps` may be up to `MAX_RAISED_BROWSER_STEPS` (50,000,000), a hard ceiling that the option never moves. Without the option, or with `false`, a `steps` above 10,000 is `E_ABI_LIMIT` exactly as before, and a run that reaches its budget stops with `R_STEP_LIMIT`. The option leaves every other ceiling alone: output, allocation, artifact size (1 MiB) and the request size are unchanged. It is an additive request field on ABI 1.0; a module built before it rejects the unknown field with `E_ABI_REQUEST`, and the page can retry with the default budget. Choose `steps` as the program's measured cost with headroom, not the ceiling.
+
+## Raising the size ceilings
+
+By default a request is at most `MAX_REQUEST_BYTES` (256 KiB) of JSON, a response at most `MAX_RESPONSE_BYTES` (256 KiB), one text or bytes value at most 64 KiB, one collection at most 4,096 items, the wire at most 4,096 nodes, and a run may allocate 16 MiB. A document passed in as program input does not fit. A page that runs a program over a whole document opts in per run:
+
+```json
+"limits": {"allowRaisedSizes": true}
+```
+
+With `allowRaisedSizes: true` the request and response JSON may each be up to 8 MiB (`MAX_RAISED_REQUEST_BYTES`, `MAX_RAISED_RESPONSE_BYTES`), the wire up to 1,000,000 nodes (`MAX_RAISED_WIRE_NODES`), one collection up to 100,000 items (`MAX_RAISED_WIRE_COLLECTION_ITEMS`), one text or bytes value up to 1,000,000 bytes (`MAX_RAISED_WIRE_VALUE_BYTES`), and the run may allocate up to 256 MiB (`MAX_RAISED_BROWSER_ALLOCATION_BYTES`). Those are hard ceilings the option never moves. The collection, value and allocation ceilings are the native VM's own defaults, so the browser never becomes looser than the VM: the VM's limits (and any the artifact embeds) keep applying when a value crosses the boundary, and the effective ceiling for a value is the lower of the two. In particular, one `Json` value is held to the VM's 1,000,000-byte limit for one text or JSON value (`R_TEXT_LIMIT`). Without the option, or with `false`, every size ceiling applies exactly as before, with the same codes and messages.
+
+The option moves no other ceiling: steps (that is `allowRaisedSteps`, and the two compose), captured output, wire depth (64), integer digits, artifact size (1 MiB) and the number of live input buffers (16) are unchanged. One input buffer may be up to `MAX_INPUT_BUFFER_BYTES` (8 MiB) whether or not a request opts in, because a host allocates the request buffer before the module can read the request; an artifact is still refused above 1 MiB when it runs.
+
+It is an additive request field on ABI 1.0. A module built before it rejects the unknown field with `E_ABI_REQUEST` when the request is within 256 KiB, and refuses a larger request with `E_ABI_LIMIT` (or `allocate_input` returns 0 above 1 MiB), so a page can find out with a small request and fall back to the default sizes.
+
+Measured with `cargo test -p guion-vm-wasm --test document_sizes`, a stand-in workload: a find-and-replace program (an artifact of 67,844 bytes) takes a `Json` document of paragraphs and returns one edit per paragraph that holds the term, checked against the same replacement computed in Rust.
+
+| Document | Option | Outcome | Request bytes | Response bytes | Steps |
+|---|---|---|---:|---:|---:|
+| Letter, 40 paragraphs (about 12 KB of text) | none | ok | 14,760 | 5,526 | 1,485 |
+| Report, 1,500 paragraphs (about 600 KB) | none | `E_ABI_LIMIT` (request over 256 KiB) | 709,596 | 123 | - |
+| Report | `allowRaisedSizes` | `R_STEP_LIMIT` at 10,000 steps | 709,619 | 230 | 10,000 |
+| Report | `allowRaisedSizes` and `allowRaisedSteps` | ok | 709,660 | 227,227 | 54,517 |
+| Book, 12,000 paragraphs (about 5 MB) | `allowRaisedSizes` and `allowRaisedSteps` | `R_TEXT_LIMIT`: the 5.9 MB `Json` value is over the VM's 1,000,000-byte limit, before a step | 5,945,160 | 141 | 0 |
+
+A book-sized document passes every wire ceiling but not the VM's own limit on one value; pass it in parts (one `Json` or `Text` value per chapter, each within 1,000,000 bytes) rather than as one value.
 
 ## Beacon cryptography and JSON in the browser
 

@@ -23,7 +23,7 @@
 - [x] `cargo build -p guion-vm-wasm --target wasm32-unknown-unknown --release --locked --offline`.
 - [x] Inspect exports/imports from the compiled module: required legacy and v1 exports exist, imports are empty.
 - [x] Run the checked-in legacy and v1 calls from the Node Wasm smoke against the built module.
-- [ ] Run a browser-engine smoke against the same module when the browser runner is available.
+- [x] Run a browser-engine smoke against the same module: `evaluation/browser-engine/smoke.mjs` passes every assertion in WebKit 27.2 and Chromium 159.0.8154.6 (Playwright 1.65.2), 2026-12-02.
 - [ ] Review final diff, commit the branch, and open one Guion PR.
 
 The items above are release gates, not user-visible partial milestones. The AllHere native library remains independent of this ABI and can integrate the optional computation runtime only after these export/schema contracts are verified.
@@ -32,4 +32,4 @@ The items above are release gates, not user-visible partial milestones. The AllH
 
 - Browser-side source compilation remains in AllHere's existing adapter. Generalize it only after a second independent consumer is identified.
 - Event, document-state, and persistence capabilities have no demonstrated cross-project contract yet. ABI 1.0 rejects all requested capabilities.
-- A browser-engine check remains open: no Playwright/Puppeteer package is installed, the installed Chrome binary aborts in headless mode with exit 134 before page output, and the app browser policy rejected a `file://` smoke page and disallows alternate routes around that restriction. The Node runtime smoke executes the actual compiled module and checks its no-import policy; do not describe it as a Chromium/Safari check.
+- The browser-engine check is a local gate, not CI: see `evaluation/browser-engine/`.
