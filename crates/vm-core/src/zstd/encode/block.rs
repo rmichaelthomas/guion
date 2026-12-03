@@ -5,7 +5,7 @@
 use std::sync::{Arc, OnceLock};
 
 use super::params::Strategy;
-use super::seqstore::{SeqDef, SeqStore};
+use super::seqstore::SeqDef;
 use crate::zstd::bits::SliceWriter;
 use crate::zstd::entropy::{
     build_huf_table, compress_1x, compress_4x, count_bytes, cross_entropy_cost, entropy_cost,
@@ -598,7 +598,8 @@ fn encode_symbol(
 /// Encodes a block's literals and sequences. Returns `None` when the result would not be
 /// smaller than the raw block (by the reference's margin).
 pub fn compress_seqstore(
-    store: &SeqStore,
+    seqs: &[SeqDef],
+    lits: &[u8],
     prev: &Entropy,
     next: &mut Entropy,
     strategy: Strategy,
@@ -606,16 +607,9 @@ pub fn compress_seqstore(
     out: &mut Vec<u8>,
 ) -> Option<usize> {
     let start = out.len();
-    let nb_seq = store.seqs.len();
-    let suspect = nb_seq == 0 || store.lits.len() / nb_seq >= 20;
-    compress_literals(
-        out,
-        &store.lits,
-        &prev.huf,
-        &mut next.huf,
-        strategy,
-        suspect,
-    );
+    let nb_seq = seqs.len();
+    let suspect = nb_seq == 0 || lits.len() / nb_seq >= 20;
+    compress_literals(out, lits, &prev.huf, &mut next.huf, strategy, suspect);
     if nb_seq < 128 {
         out.push(nb_seq as u8);
     } else if nb_seq < 0x7F00 {
@@ -633,7 +627,7 @@ pub fn compress_seqstore(
         let mut ll_codes = Vec::with_capacity(nb_seq);
         let mut of_codes = Vec::with_capacity(nb_seq);
         let mut ml_codes = Vec::with_capacity(nb_seq);
-        for seq in &store.seqs {
+        for seq in seqs {
             ll_codes.push(ll_code(seq.lit_len));
             of_codes.push(highbit32(seq.off_base) as u8);
             ml_codes.push(ml_code(seq.ml_base));
@@ -707,7 +701,7 @@ pub fn compress_seqstore(
         let produced = encode_sequences(
             out,
             &SeqCodes {
-                seqs: &store.seqs,
+                seqs,
                 ll_codes: &ll_codes,
                 of_codes: &of_codes,
                 ml_codes: &ml_codes,
@@ -736,3 +730,182 @@ pub fn compress_seqstore(
 }
 
 pub const MIN_BLOCK_FOR_COMPRESSION: usize = MIN_CBLOCK_SIZE + 3 + 1 + 1;
+
+// ---------------------------------------------------------------------------------------------
+// Size estimates, for the post-parse block splitter
+
+/// The literals' encoding type and the table description size the reference's statistics pass
+/// settles on (a lighter pass than the one that writes the block).
+fn estimate_literals(lits: &[u8], prev: &HufState, strategy: Strategy) -> Option<usize> {
+    let size = lits.len();
+    let header = 3 + usize::from(size >= 1024) + usize::from(size >= 16384);
+    let min_lit_size = if prev.repeat == Repeat::Valid { 6 } else { 63 };
+    if size <= min_lit_size {
+        return Some(size);
+    }
+    let mut counts = [0u32; 256];
+    let (largest, max_symbol) = count_bytes(lits, &mut counts);
+    if largest as usize == size {
+        return Some(1);
+    }
+    if largest as usize <= (size >> 7) + 4 {
+        return Some(size);
+    }
+    let mut repeat = prev.repeat;
+    if repeat == Repeat::Check && !prev.table.covers(&counts, max_symbol) {
+        repeat = Repeat::None;
+    }
+    let huf_log = optimal_huf_log(
+        LIT_HUF_LOG,
+        size,
+        max_symbol,
+        &counts,
+        strategy >= Strategy::BtUltra,
+    );
+    let table = build_huf_table(&counts, max_symbol, huf_log)?;
+    let new_size = table.estimate_size(&counts, max_symbol);
+    let description = table.write()?.len();
+    let multi_stream = if size >= 256 { 6 } else { 0 };
+    if repeat != Repeat::None {
+        let old_size = prev.table.estimate_size(&counts, max_symbol);
+        if old_size < size && (old_size <= description + new_size || description + 12 >= size) {
+            return Some(old_size + multi_stream + header);
+        }
+    }
+    if new_size + description >= size {
+        return Some(size);
+    }
+    Some(new_size + description + multi_stream + header)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn estimate_stream(
+    mode: Mode,
+    codes: &[u8],
+    encoder: &FseEncoder,
+    extra_bits: Option<&[u8]>,
+    default_norm: &[i16],
+    default_log: u32,
+) -> usize {
+    let mut count = [0u32; 53];
+    let mut max = 0usize;
+    for &code in codes {
+        count[code as usize] += 1;
+        max = max.max(code as usize);
+    }
+    let mut bits = match mode {
+        Mode::Basic => cross_entropy_cost(default_norm, default_log, &count, max),
+        Mode::Rle => 0,
+        _ => match encoder.cost_of(&count, max) {
+            Some(cost) => cost,
+            None => return codes.len() * 10,
+        },
+    };
+    for &code in codes {
+        bits += match extra_bits {
+            Some(table) => usize::from(table[code as usize]),
+            None => usize::from(code),
+        };
+    }
+    bits >> 3
+}
+
+/// The reference's estimate of what `seqs` and `lits` would compress to as one block, with the
+/// tables chosen for them alone. `None` when it cannot be estimated.
+pub fn estimate_block_size(
+    seqs: &[SeqDef],
+    lits: &[u8],
+    prev: &Entropy,
+    strategy: Strategy,
+) -> Option<usize> {
+    let literals = estimate_literals(lits, &prev.huf, strategy)?;
+    let nb_seq = seqs.len();
+    let mut ll_codes = Vec::with_capacity(nb_seq);
+    let mut of_codes = Vec::with_capacity(nb_seq);
+    let mut ml_codes = Vec::with_capacity(nb_seq);
+    for seq in seqs {
+        ll_codes.push(ll_code(seq.lit_len));
+        of_codes.push(highbit32(seq.off_base) as u8);
+        ml_codes.push(ml_code(seq.ml_base));
+    }
+    let mut next = Entropy::new();
+    let mut header = Vec::new();
+    let mut last_count_size = 0;
+    let (ll_mode, ll_enc) = build_stream(
+        &StreamPlan {
+            which: 0,
+            codes: &ll_codes,
+            max_symbol_limit: MAX_LL,
+            fse_log: LL_FSE_LOG,
+            default_norm: &LL_DEFAULT_NORM,
+            default_log: LL_DEFAULT_LOG,
+            default_max: MAX_LL,
+        },
+        &prev.ll,
+        &mut next.ll,
+        nb_seq,
+        strategy,
+        &mut header,
+        &mut last_count_size,
+    );
+    let (of_mode, of_enc) = build_stream(
+        &StreamPlan {
+            which: 1,
+            codes: &of_codes,
+            max_symbol_limit: MAX_OFF,
+            fse_log: OFF_FSE_LOG,
+            default_norm: &OF_DEFAULT_NORM,
+            default_log: OF_DEFAULT_LOG,
+            default_max: DEFAULT_MAX_OFF,
+        },
+        &prev.of,
+        &mut next.of,
+        nb_seq,
+        strategy,
+        &mut header,
+        &mut last_count_size,
+    );
+    let (ml_mode, ml_enc) = build_stream(
+        &StreamPlan {
+            which: 2,
+            codes: &ml_codes,
+            max_symbol_limit: MAX_ML,
+            fse_log: ML_FSE_LOG,
+            default_norm: &ML_DEFAULT_NORM,
+            default_log: ML_DEFAULT_LOG,
+            default_max: MAX_ML,
+        },
+        &prev.ml,
+        &mut next.ml,
+        nb_seq,
+        strategy,
+        &mut header,
+        &mut last_count_size,
+    );
+    let sequences = estimate_stream(
+        of_mode,
+        &of_codes,
+        &of_enc,
+        None,
+        &OF_DEFAULT_NORM,
+        OF_DEFAULT_LOG,
+    ) + estimate_stream(
+        ll_mode,
+        &ll_codes,
+        &ll_enc,
+        Some(&LL_BITS),
+        &LL_DEFAULT_NORM,
+        LL_DEFAULT_LOG,
+    ) + estimate_stream(
+        ml_mode,
+        &ml_codes,
+        &ml_enc,
+        Some(&ML_BITS),
+        &ML_DEFAULT_NORM,
+        ML_DEFAULT_LOG,
+    ) + header.len()
+        + 2
+        + usize::from(nb_seq >= 128)
+        + usize::from(nb_seq >= 0x7F00);
+    Some(literals + sequences + 3)
+}

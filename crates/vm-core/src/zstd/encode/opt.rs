@@ -790,17 +790,12 @@ pub fn compress_block<const OPT: u32, const MLS: u32>(
         // Rewrite the stretches (a match followed by literals) as sequences (literals, then a
         // match), in reverse, from `store_end` down.
         let store_end = cur + 2;
-        let mut store_start;
         let mut stretch_pos = cur;
-        if last_stretch.litlen > 0 {
-            opt[store_end].litlen = last_stretch.litlen;
-            opt[store_end].mlen = 0;
-            store_start = store_end - 1;
-            opt[store_start] = last_stretch;
-        } else {
-            opt[store_end] = last_stretch;
-            store_start = store_end;
-        }
+        // Literals trailing the last match are not stored here: parsing resumes after the match,
+        // as the reference does (its stretch is written whole, its literal count then replaced
+        // by the one preceding the match).
+        opt[store_end] = last_stretch;
+        let mut store_start = store_end;
         loop {
             let next = opt[stretch_pos];
             opt[store_start].litlen = next.litlen;

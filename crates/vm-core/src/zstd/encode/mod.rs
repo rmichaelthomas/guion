@@ -8,6 +8,7 @@ pub mod matcher;
 pub mod opt;
 pub mod params;
 pub mod seqstore;
+pub mod split;
 
 use block::{compress_seqstore, Entropy, Repeat, MIN_BLOCK_FOR_COMPRESSION};
 use matcher::MatchState;
@@ -46,6 +47,8 @@ pub struct FrameEncoder {
     first_block: bool,
     /// Added to the caller's index base: the two-pass strategy forgets its first pass this way.
     shift: u32,
+    /// Input consumed minus output produced so far, the splitter's licence to split.
+    savings: i64,
     opt: Option<opt::OptState>,
     consumed: u64,
     produced: u64,
@@ -69,6 +72,7 @@ impl FrameEncoder {
             rep: [1, 4, 8],
             first_block: true,
             shift: 0,
+            savings: 0,
             opt: (cp.strategy >= Strategy::BtOpt).then(opt::OptState::new),
             consumed: 0,
             produced: 0,
@@ -171,7 +175,74 @@ impl FrameEncoder {
         rep
     }
 
-    /// Appends one block (header included) for `buf[start..end]`.
+    /// Whether parsed blocks may be cut where separate tables pay off.
+    fn splits_after_parse(&self) -> bool {
+        self.cp.strategy >= Strategy::BtOpt && self.cp.window_log >= 17
+    }
+
+    /// How many bytes the block starting at `data[0]` takes (`data` is everything left).
+    pub fn next_block_size(&self, data: &[u8]) -> usize {
+        split::optimal_block_size(data, self.block_size_max(), self.cp.strategy, self.savings)
+    }
+
+    /// Encodes one block's worth of parsed sequences (`seq_range`, `lit_range` into the store)
+    /// for the source bytes `src`, appending header and body. Returns the kind written:
+    /// 0 raw, 1 run-length, 2 compressed.
+    fn finish_block(
+        &mut self,
+        src: &[u8],
+        seq_range: (usize, usize),
+        lit_range: (usize, usize),
+        parsed: bool,
+        last: bool,
+        out: &mut Vec<u8>,
+    ) -> u32 {
+        let size = src.len();
+        let header_at = out.len();
+        out.extend_from_slice(&[0, 0, 0]);
+        let mut c_size = 0usize;
+        if parsed {
+            c_size = compress_seqstore(
+                &self.store.seqs[seq_range.0..seq_range.1],
+                &self.store.lits[lit_range.0..lit_range.1],
+                &self.prev,
+                &mut self.next,
+                self.cp.strategy,
+                size,
+                out,
+            )
+            .unwrap_or(0);
+            if !self.first_block && c_size < 25 && is_rle(src) {
+                out.truncate(header_at + 3);
+                out.push(src[0]);
+                c_size = 1;
+            }
+        }
+        let (kind, field) = if c_size == 0 {
+            out.truncate(header_at + 3);
+            out.extend_from_slice(src);
+            (0u32, size)
+        } else if c_size == 1 {
+            (1, size)
+        } else {
+            (2, c_size)
+        };
+        let header = u32::from(last) + (kind << 1) + ((field as u32) << 3);
+        out[header_at..header_at + 3].copy_from_slice(&header.to_le_bytes()[..3]);
+        if kind == 2 {
+            std::mem::swap(&mut self.prev, &mut self.next);
+        }
+        if self.prev.of.repeat == Repeat::Valid {
+            self.prev.of.repeat = Repeat::Check;
+        }
+        self.savings += size as i64 - (out.len() - header_at) as i64;
+        self.consumed += size as u64;
+        self.produced += (out.len() - header_at) as u64;
+        kind
+    }
+
+    /// Appends one block (header included) for `buf[start..end]`; a parsed block may become
+    /// several when the strategy splits after parsing.
     pub fn encode_block(
         &mut self,
         buf: &[u8],
@@ -182,49 +253,76 @@ impl FrameEncoder {
         out: &mut Vec<u8>,
     ) {
         let size = end - start;
-        let header_at = out.len();
-        out.extend_from_slice(&[0, 0, 0]);
-        let mut c_size = 0usize;
-        let mut rep_after = self.rep;
-        if size >= MIN_BLOCK_FOR_COMPRESSION {
-            rep_after = self.parse(buf, base, start, end);
-            c_size = compress_seqstore(
-                &self.store,
-                &self.prev,
-                &mut self.next,
-                self.cp.strategy,
-                size,
-                out,
-            )
-            .unwrap_or(0);
-            if !self.first_block && c_size < 25 && is_rle(&buf[start..end]) {
-                out.truncate(header_at + 3);
-                out.push(buf[start]);
-                c_size = 1;
-            }
+        if size < MIN_BLOCK_FOR_COMPRESSION {
+            self.finish_block(&buf[start..end], (0, 0), (0, 0), false, last, out);
+            self.first_block = false;
+            return;
         }
-        let last_flag = u32::from(last);
-        let (kind, field) = if c_size == 0 {
-            out.truncate(header_at + 3);
-            out.extend_from_slice(&buf[start..end]);
-            (0u32, size)
-        } else if c_size == 1 {
-            (1, size)
+        let rep_after = self.parse(buf, base, start, end);
+        let nb_seq = self.store.seqs.len();
+        let splits = if self.splits_after_parse() {
+            let chunks = split::Chunks::new(&self.store.seqs, &self.store.lits);
+            split::derive_block_splits(&chunks, &self.prev, self.cp.strategy)
         } else {
-            (2, c_size)
+            Vec::new()
         };
-        let header = last_flag + (kind << 1) + ((field as u32) << 3);
-        out[header_at..header_at + 3].copy_from_slice(&header.to_le_bytes()[..3]);
-        if c_size > 1 {
-            std::mem::swap(&mut self.prev, &mut self.next);
-            self.rep = rep_after;
+        if splits.is_empty() {
+            let kind = self.finish_block(
+                &buf[start..end],
+                (0, nb_seq),
+                (0, self.store.lits.len()),
+                true,
+                last,
+                out,
+            );
+            if kind == 2 {
+                self.rep = rep_after;
+            }
+            self.first_block = false;
+            return;
         }
-        if self.prev.of.repeat == Repeat::Valid {
-            self.prev.of.repeat = Repeat::Check;
+        // Several blocks: `d_rep` is the history a decoder will have, `c_rep` the one the
+        // parser assumed; partitions emitted raw or run-length make them diverge.
+        let mut d_rep = self.rep;
+        let mut c_rep = self.rep;
+        let mut seq_at = 0usize;
+        let mut lit_at = 0usize;
+        let mut src_at = start;
+        for (index, &seq_end) in splits.iter().enumerate() {
+            let is_last = index + 1 == splits.len();
+            let (lit_end, src_bytes) = {
+                let seqs = &self.store.seqs[seq_at..seq_end];
+                let lit_bytes: usize = seqs.iter().map(|seq| seq.lit_len as usize).sum();
+                let match_bytes: usize = seqs.iter().map(|seq| seq.ml_base as usize + 3).sum();
+                if is_last {
+                    (self.store.lits.len(), end - src_at)
+                } else {
+                    (lit_at + lit_bytes, lit_bytes + match_bytes)
+                }
+            };
+            let d_original = d_rep;
+            split::resolve_off_codes(
+                &mut d_rep,
+                &mut c_rep,
+                &mut self.store.seqs[seq_at..seq_end],
+            );
+            let kind = self.finish_block(
+                &buf[src_at..src_at + src_bytes],
+                (seq_at, seq_end),
+                (lit_at, lit_end),
+                true,
+                last && is_last,
+                out,
+            );
+            if kind != 2 {
+                d_rep = d_original;
+            }
+            seq_at = seq_end;
+            lit_at = lit_end;
+            src_at += src_bytes;
         }
+        self.rep = d_rep;
         self.first_block = false;
-        self.consumed += size as u64;
-        self.produced += (out.len() - header_at) as u64;
     }
 }
 
@@ -266,16 +364,21 @@ fn frame_header(cp: &CParams, content_size: u64, checksum: bool, dict_id: u32) -
 /// Compresses `data` into one frame at the given level.
 pub fn compress(data: &[u8], options: &Options) -> Vec<u8> {
     let cp = cparams_for(options.level, Some(data.len() as u64), 0);
+    compress_with_params(data, cp, options.checksum)
+}
+
+/// Compresses `data` into one frame with explicit parameters.
+pub fn compress_with_params(data: &[u8], cp: CParams, checksum: bool) -> Vec<u8> {
+    let options = Options { level: 0, checksum };
     let mut encoder = FrameEncoder::new(cp);
     let mut out = frame_header(&cp, data.len() as u64, options.checksum, 0);
-    let block_max = encoder.block_size_max();
     let base = WINDOW_START_INDEX;
     if data.is_empty() {
         out.extend_from_slice(&[1, 0, 0]);
     }
     let mut at = 0;
     while at < data.len() {
-        let size = (data.len() - at).min(block_max);
+        let size = encoder.next_block_size(&data[at..]);
         let last = at + size == data.len();
         encoder.encode_block(data, base, at, at + size, last, &mut out);
         at += size;
