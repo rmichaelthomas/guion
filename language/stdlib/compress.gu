@@ -2,7 +2,7 @@ import "std:types"
 pub import "std:http_types"
 
 # std:compress: gzip (RFC 1952), zlib (RFC 1950), zstd (RFC 8878), Snappy and LZ4 over Bytes, and
-# streamed gzip over files.
+# streamed gzip and zstd over files.
 #
 # gzip_compress and zlib_compress deflate a value held in memory at the default level and
 # return the compressed bytes. They need no grant. The output is valid for any gzip or zlib
@@ -29,8 +29,7 @@ pub import "std:http_types"
 # zstd, Snappy and LZ4 (artifact format 96). zstd_compress, snappy_compress and lz4_compress
 # take a value in memory and return the compressed bytes; they need no grant, and, as with
 # gzip, the bytes are valid for any reader of the format but not promised identical between
-# releases of Guion. zstd_compress writes one zstd frame at the encoder's fastest level (about
-# zstd level 1); snappy_compress writes the raw block format (a length preamble then literal and
+# releases of Guion. zstd_compress writes one zstd frame at level 3; snappy_compress writes the raw block format (a length preamble then literal and
 # copy elements, the format Parquet's SNAPPY codec uses, not the framing format); lz4_compress
 # writes the raw block format (the format Parquet's LZ4_RAW codec uses, not the frame format
 # `lz4` command-line files hold). zstd_decompress, snappy_decompress and lz4_decompress take
@@ -44,6 +43,29 @@ pub import "std:http_types"
 # negative ceiling). zstd_decompress returns the output of every frame concatenated and skips
 # skippable frames. The LZ4 and Snappy raw blocks carry no checksum, so a flipped bit in a
 # literal is not detected. None of them panics on any input. All six work in the browser VM.
+#
+# More zstd (artifact format 97). Our own zstd encoder has every level from 1 to 19 and writes
+# one frame with its content size and no checksum; a level outside 1 to 19 is E_COMPRESS_ARGUMENT.
+# zstd_compress_level(data, level) compresses at a chosen level. zstd_train_dictionary(samples,
+# size) learns a dictionary of about `size` bytes (at least 256) from at least 7 sample values, so
+# that many small, similar values compress far better when each is compressed with it;
+# zstd_compress_with_dictionary(data, dictionary, level) writes a frame that names the
+# dictionary, and zstd_decompress_with_dictionary(data, dictionary, max_output) reads it back.
+# A frame that names a dictionary and is read without one, or with another, is
+# E_COMPRESS_CORRUPT naming the identifiers. A dictionary may also be any bytes (raw content).
+# zstd_compress_parallel(data, level, workers) cuts the input into pieces compressed on up to
+# `workers` threads and joins them into one frame; the bytes depend on the data and level only,
+# never on `workers`. It needs the same worker allowance as parallel_map (`[runtime]
+# max_parallelism`), and in the browser VM it runs the pieces one after another to the same
+# bytes. zstd_compress_long(data, level, window_log) finds repeats up to `1 << window_log`
+# bytes apart (window_log 10 to 31) and takes inputs under 3 GiB; a frame whose window is above
+# 2^27 bytes is refused by zstd_decompress, and zstd_decompress_window(data, max_output,
+# max_window_log) raises that limit up to 31. zstd_compress takes any size of input.
+# All of these return Result[Bytes, StdError] and work in the browser VM.
+#
+# zstd_compress_file(source, destination, level) and zstd_decompress_file(source, destination)
+# are the file forms, with the grants, the sibling temporary file and rename, the ceiling and the
+# error values of the gzip file functions; memory stays bounded by the zstd window, not the file.
 #
 # gzip_compress_file(source, destination) and gzip_decompress_file(source, destination) stream
 # one file into another through fixed 64 KiB buffers, so memory stays constant for any file
@@ -103,3 +125,38 @@ pub fn lz4_compress(data: Bytes) -> Bytes:
 
 pub fn lz4_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]:
     return native_lz4_decompress(data, max_output)
+
+pub fn zstd_compress_level(data: Bytes, level: Int) -> Result[Bytes, StdError]:
+    return native_zstd_compress_level(data, level)
+
+pub fn zstd_train_dictionary(samples: List[Bytes], size: Int) -> Result[Bytes, StdError]:
+    return native_zstd_train_dictionary(samples, size)
+
+pub fn zstd_compress_with_dictionary(data: Bytes, dictionary: Bytes, level: Int) -> Result[Bytes, StdError]:
+    return native_zstd_compress_with_dictionary(data, dictionary, level)
+
+pub fn zstd_decompress_with_dictionary(data: Bytes, dictionary: Bytes, max_output: Int) -> Result[Bytes, StdError]:
+    return native_zstd_decompress_with_dictionary(data, dictionary, max_output)
+
+pub fn zstd_compress_parallel(data: Bytes, level: Int, workers: Int) -> Result[Bytes, StdError]:
+    return native_zstd_compress_parallel(data, level, workers)
+
+pub fn zstd_compress_long(data: Bytes, level: Int, window_log: Int) -> Result[Bytes, StdError]:
+    return native_zstd_compress_long(data, level, window_log)
+
+pub fn zstd_decompress_window(data: Bytes, max_output: Int, max_window_log: Int) -> Result[Bytes, StdError]:
+    return native_zstd_decompress_window(data, max_output, max_window_log)
+
+pub fn zstd_compress_file(source: Text, destination: Text, level: Int) -> Result[Int, StdError]:
+    match native_fs_zstd_compress_file(source, destination, int_to_text(level)):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))
+
+pub fn zstd_decompress_file(source: Text, destination: Text) -> Result[Int, StdError]:
+    match native_fs_zstd_decompress_file(source, destination):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))

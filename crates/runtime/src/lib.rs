@@ -2755,6 +2755,7 @@ impl Instance {
                 artifact: &self.artifact,
                 toml: &mut self.toml_documents,
                 decompress_ceiling: self.policy.decompress_limit_bytes as u64,
+                max_workers: Some(self.policy.max_parallelism),
             },
         )? {
             return Ok(());

@@ -127,7 +127,7 @@ mod tests {
         Artifact, BigInt, BuildMetadata, CodecFunction, CryptoFunction, ExternalFunction,
         ExternalKind, FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue,
         ListFunction, NetFunction, Op, PackageIdentity, ProcessFunction, RegexFunction,
-        ResourceLimits, SharedJson, Span, TlsFunction, Type, Value,
+        ResourceLimits, SharedJson, Span, TlsFunction, Type, Value, ZstdFunction,
     };
 
     #[test]
@@ -1757,6 +1757,15 @@ mod tests {
     }
 
     #[test]
+    fn zstd_extensions_are_gated_on_format_97() {
+        for function in ZstdFunction::ALL {
+            assert_gated(Op::Zstd(function), 97);
+        }
+        assert_gated(Op::Fs(FsFunction::ZstdCompressFile), 97);
+        assert_gated(Op::Fs(FsFunction::ZstdDecompressFile), 97);
+    }
+
+    #[test]
     fn radix_instructions_are_gated_on_format_90() {
         assert_gated(Op::IntToTextRadix, 90);
         assert_gated(Op::TextParseIntRadix, 90);
@@ -1789,7 +1798,7 @@ mod tests {
         assert_eq!(read, "fs_make_link requires artifact format 91");
         assert_eq!(FsFunction::MakeLink.code(), 25);
         assert_eq!(FsFunction::from_code(25), Some(FsFunction::MakeLink));
-        assert_eq!(FsFunction::from_code(26), None);
+        assert_eq!(FsFunction::from_code(28), None);
         assert_eq!(FsFunction::MakeLink.arity(), 2);
         assert!(FsFunction::MakeLink.writes());
         assert_eq!(
@@ -4662,10 +4671,16 @@ pub enum FsFunction {
     /// Creates a symbolic link holding the given target text as is (format 91); needs the
     /// file-write grant.
     MakeLink,
+    /// Streamed zstd compression of one file into another at a level given as decimal text
+    /// (format 97); needs the file-read and file-write grants.
+    ZstdCompressFile,
+    /// Streamed zstd decompression of one file into another, bounded by the runtime ceiling
+    /// (format 97).
+    ZstdDecompressFile,
 }
 
 impl FsFunction {
-    const ALL: [FsFunction; 26] = [
+    const ALL: [FsFunction; 28] = [
         FsFunction::Exists,
         FsFunction::Kind,
         FsFunction::Size,
@@ -4692,6 +4707,8 @@ impl FsFunction {
         FsFunction::FreeSpace,
         FsFunction::IsLink,
         FsFunction::MakeLink,
+        FsFunction::ZstdCompressFile,
+        FsFunction::ZstdDecompressFile,
     ];
 
     pub fn code(self) -> u8 {
@@ -4734,6 +4751,8 @@ impl FsFunction {
             FsFunction::FreeSpace => "FsOpFreeSpace",
             FsFunction::IsLink => "FsOpIsLink",
             FsFunction::MakeLink => "FsOpMakeLink",
+            FsFunction::ZstdCompressFile => "FsOpZstdCompressFile",
+            FsFunction::ZstdDecompressFile => "FsOpZstdDecompressFile",
         }
     }
 
@@ -4755,8 +4774,9 @@ impl FsFunction {
             | FsFunction::TarRead
             | FsFunction::ConfinedPath
             | FsFunction::SetMode
-            | FsFunction::MakeLink => 2,
-            FsFunction::ReadRange => 3,
+            | FsFunction::MakeLink
+            | FsFunction::ZstdDecompressFile => 2,
+            FsFunction::ReadRange | FsFunction::ZstdCompressFile => 3,
             _ => 1,
         }
     }
@@ -4789,7 +4809,81 @@ impl FsFunction {
                 | FsFunction::GzipDecompressFile
                 | FsFunction::TarWrite
                 | FsFunction::TarRead
+                | FsFunction::ZstdCompressFile
+                | FsFunction::ZstdDecompressFile
         )
+    }
+}
+
+/// The zstd operations of format 97 behind `Op::Zstd`: levels, dictionaries, parallel and
+/// long-distance compression and a window limit on decoding. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZstdFunction {
+    /// `(data, level)` to `Result[Bytes, StdError]`.
+    CompressLevel,
+    /// `(samples, size)` to `Result[Bytes, StdError]`.
+    TrainDictionary,
+    /// `(data, dictionary, level)` to `Result[Bytes, StdError]`.
+    CompressWithDictionary,
+    /// `(data, dictionary, max_output)` to `Result[Bytes, StdError]`.
+    DecompressWithDictionary,
+    /// `(data, level, workers)` to `Result[Bytes, StdError]`; the bytes do not depend on
+    /// `workers`.
+    CompressParallel,
+    /// `(data, level, window_log)` to `Result[Bytes, StdError]`.
+    CompressLong,
+    /// `(data, max_output, max_window_log)` to `Result[Bytes, StdError]`.
+    DecompressWindow,
+}
+
+impl ZstdFunction {
+    const ALL: [ZstdFunction; 7] = [
+        ZstdFunction::CompressLevel,
+        ZstdFunction::TrainDictionary,
+        ZstdFunction::CompressWithDictionary,
+        ZstdFunction::DecompressWithDictionary,
+        ZstdFunction::CompressParallel,
+        ZstdFunction::CompressLong,
+        ZstdFunction::DecompressWindow,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every zstd function is listed") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    /// The instruction name used by builtin catalogs and the textual bytecode form.
+    pub fn op_name(self) -> &'static str {
+        match self {
+            ZstdFunction::CompressLevel => "ZstdCompressLevel",
+            ZstdFunction::TrainDictionary => "ZstdTrainDictionary",
+            ZstdFunction::CompressWithDictionary => "ZstdCompressWithDictionary",
+            ZstdFunction::DecompressWithDictionary => "ZstdDecompressWithDictionary",
+            ZstdFunction::CompressParallel => "ZstdCompressParallel",
+            ZstdFunction::CompressLong => "ZstdCompressLong",
+            ZstdFunction::DecompressWindow => "ZstdDecompressWindow",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    /// Number of operands the function pops.
+    pub fn arity(self) -> usize {
+        match self {
+            ZstdFunction::CompressLevel | ZstdFunction::TrainDictionary => 2,
+            _ => 3,
+        }
     }
 }
 
@@ -5216,6 +5310,8 @@ pub enum Op {
     Codec(CodecFunction),
     Fs(FsFunction),
     Regex(RegexFunction),
+    /// zstd levels, dictionaries, parallel and long modes (format 97).
+    Zstd(ZstdFunction),
     Process(ProcessFunction),
     Net(NetFunction),
     Tls(TlsFunction),
@@ -5499,7 +5595,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 96;
+    pub const CURRENT_VERSION: u32 = 97;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -5895,6 +5991,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 97 && artifact_uses_format_97_zstd(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                ZSTD_EXTENSIONS_REQUIRE_97,
             ));
         }
         if self.format_version < 96 && artifact_uses_format_96_codecs_and_parquet(self) {
@@ -6302,6 +6404,10 @@ impl Artifact {
                     }
                     Op::Regex(function) => {
                         w.u8(184);
+                        w.u8(function.code());
+                    }
+                    Op::Zstd(function) => {
+                        w.u8(250);
                         w.u8(function.code());
                     }
                     Op::Process(function) => {
@@ -6916,6 +7022,12 @@ impl Artifact {
                                 "ranged file reads and confined paths require artifact format 73",
                             ));
                         }
+                        if code >= 26 && format_version < 97 {
+                            return Err(ArtifactError::new(
+                                "E_ARTIFACT_VERSION",
+                                ZSTD_EXTENSIONS_REQUIRE_97,
+                            ));
+                        }
                         if code == 25 && format_version < 91 {
                             return Err(ArtifactError::new(
                                 "E_ARTIFACT_VERSION",
@@ -7142,6 +7254,21 @@ impl Artifact {
                         return Err(ArtifactError::new(
                             "E_ARTIFACT_VERSION",
                             LIST_FUNCTIONS_REQUIRE_92,
+                        ));
+                    }
+                    250 if format_version >= 97 => {
+                        let code = r.u8()?;
+                        Op::Zstd(ZstdFunction::from_code(code).ok_or_else(|| {
+                            ArtifactError::new(
+                                "E_ARTIFACT_ENCODING",
+                                format!("zstd instruction has unknown function code {code}"),
+                            )
+                        })?)
+                    }
+                    250 => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_VERSION",
+                            ZSTD_EXTENSIONS_REQUIRE_97,
                         ));
                     }
                     239 if format_version >= 96 => Op::ZstdCompress,
@@ -8064,6 +8191,19 @@ fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
             .code
             .iter()
             .any(|instruction| matches!(instruction.op, Op::List(_)))
+    })
+}
+
+const ZSTD_EXTENSIONS_REQUIRE_97: &str = "zstd levels, dictionaries, parallel and long-distance compression, window limits and zstd file functions require artifact format 97";
+
+fn artifact_uses_format_97_zstd(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::Zstd(_) | Op::Fs(FsFunction::ZstdCompressFile | FsFunction::ZstdDecompressFile)
+            )
+        })
     })
 }
 

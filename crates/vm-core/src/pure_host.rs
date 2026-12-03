@@ -25,6 +25,10 @@ pub struct PureServices<'a> {
     pub artifact: &'a Artifact,
     pub toml: &'a mut TomlRegistry,
     pub decompress_ceiling: u64,
+    /// The most workers `zstd_compress_parallel` may ask for, which it runs on threads; `None`
+    /// for a host with no threads (the browser), where any positive count is accepted and the
+    /// jobs run one after another to the same bytes.
+    pub max_workers: Option<usize>,
 }
 
 /// Runs the instruction in `context` if it is one of the pure operations above. `Ok(false)` means it
@@ -39,6 +43,7 @@ pub fn run_pure_instruction(
         artifact,
         toml,
         decompress_ceiling,
+        max_workers,
     } = services;
     let instruction = context.instruction;
     let budget = context.budget;
@@ -687,6 +692,63 @@ pub fn run_pure_instruction(
             };
             charge_allocation(budget.as_ref(), packed.len(), instruction.span)?;
             push_stack!(Value::Bytes(Shared::new(packed)));
+        }
+        Op::Zstd(function) => {
+            use guion_model::ZstdFunction as Z;
+            let function = function.to_owned();
+            let span = instruction.span;
+            let type_error =
+                |what: &str| RuntimeError::new("R_TYPE_INVALID", what.to_owned(), span);
+            // Operands come off the stack last first.
+            let mut ints = [BigInt::from_i64(0), BigInt::from_i64(0)];
+            let mut int_count = 0usize;
+            let mut bytes: Vec<Shared<Vec<u8>>> = Vec::new();
+            let mut samples: Option<Vec<Shared<Vec<u8>>>> = None;
+            for _ in 0..function.arity() {
+                match pop!() {
+                    Value::Int(value) if int_count < 2 => {
+                        ints[int_count] = value;
+                        int_count += 1;
+                    }
+                    Value::Bytes(value) => bytes.push(value),
+                    Value::List(items) if function == Z::TrainDictionary => {
+                        let mut each = Vec::with_capacity(items.len());
+                        for item in items.iter() {
+                            match item {
+                                Value::Bytes(value) => each.push(value.clone()),
+                                _ => {
+                                    return Err(type_error(
+                                        "zstd_train_dictionary samples must be Bytes",
+                                    ))
+                                }
+                            }
+                        }
+                        samples = Some(each);
+                    }
+                    _ => return Err(type_error("zstd operands have the wrong types")),
+                }
+            }
+            // `ints[0]` is the last Int pushed, `bytes[0]` the last Bytes pushed.
+            let outcome = run_zstd_function(
+                function,
+                &ints,
+                &bytes,
+                samples.as_deref(),
+                decompress_ceiling,
+                max_workers,
+            );
+            match outcome {
+                Ok(packed) => {
+                    charge_allocation(budget.as_ref(), packed.len(), span)?;
+                    push_stack!(Value::ResultOk(Box::new(Value::Bytes(Shared::new(packed)))));
+                }
+                Err(ZstdOutcome::Failure(found)) => push_stack!(Value::ResultErr(Box::new(
+                    entropy_error_value(found.code, found.message)
+                ))),
+                Err(ZstdOutcome::Runtime(code, message)) => {
+                    return Err(RuntimeError::new(code, message, span));
+                }
+            }
         }
         Op::ZstdCompress | Op::SnappyCompress | Op::Lz4Compress => {
             let data = match pop!() {
@@ -1863,5 +1925,112 @@ impl serde::Serialize for JsonTextPair<'_> {
         object.serialize_entry(self.key_field, self.key)?;
         object.serialize_entry(self.value_field, self.value)?;
         object.end()
+    }
+}
+
+enum ZstdOutcome {
+    Failure(crate::compress::CompressFailure),
+    Runtime(&'static str, String),
+}
+
+impl From<crate::compress::CompressFailure> for ZstdOutcome {
+    fn from(found: crate::compress::CompressFailure) -> Self {
+        ZstdOutcome::Failure(found)
+    }
+}
+
+/// The integer a zstd operand holds, clamped into `i64` (anything larger is out of every range).
+fn zstd_int(value: &BigInt) -> i64 {
+    match value.to_i64() {
+        Some(value) => value,
+        None if value.is_negative() => i64::MIN,
+        None => i64::MAX,
+    }
+}
+
+/// Runs one zstd function on its operands: `ints` holds the Ints last pushed first, `bytes` the
+/// byte strings last pushed first.
+fn run_zstd_function(
+    function: guion_model::ZstdFunction,
+    ints: &[BigInt; 2],
+    bytes: &[Shared<Vec<u8>>],
+    samples: Option<&[Shared<Vec<u8>>]>,
+    ceiling: u64,
+    max_workers: Option<usize>,
+) -> Result<Vec<u8>, ZstdOutcome> {
+    use guion_model::ZstdFunction as Z;
+    match function {
+        Z::CompressLevel => {
+            let level = crate::zstd::check_level(zstd_int(&ints[0]))?;
+            Ok(crate::zstd::compress(&bytes[0], level))
+        }
+        Z::TrainDictionary => {
+            let size = ints[0].to_usize().ok_or_else(|| {
+                crate::compress::failure(
+                    "E_COMPRESS_ARGUMENT",
+                    "the dictionary size must be a positive machine-sized integer",
+                )
+            })?;
+            let samples = samples.unwrap_or(&[]);
+            let views: Vec<&[u8]> = samples.iter().map(|sample| sample.as_slice()).collect();
+            Ok(crate::zstd::train_dictionary(&views, size)?)
+        }
+        Z::CompressWithDictionary => {
+            // Pushed: data, dictionary, level.
+            let level = crate::zstd::check_level(zstd_int(&ints[0]))?;
+            Ok(crate::zstd::compress_with_dictionary(
+                &bytes[1], &bytes[0], level,
+            )?)
+        }
+        Z::DecompressWithDictionary => {
+            let limit = crate::compress::effective_limit(&ints[0], ceiling)?;
+            Ok(crate::zstd::decompress_with_dictionary(
+                &bytes[1], &bytes[0], limit,
+            )?)
+        }
+        Z::CompressParallel => {
+            // Pushed: data, level, workers.
+            let workers = zstd_int(&ints[0]);
+            let level = crate::zstd::check_level(zstd_int(&ints[1]))?;
+            let workers = usize::try_from(workers)
+                .ok()
+                .filter(|count| *count > 0)
+                .ok_or_else(|| {
+                    ZstdOutcome::Runtime(
+                        "R_PARALLEL_LIMIT",
+                        "zstd_compress_parallel worker count must be a positive machine-sized integer"
+                            .into(),
+                    )
+                })?;
+            if let Some(most) = max_workers {
+                if workers > most {
+                    return Err(ZstdOutcome::Runtime(
+                        "R_PARALLEL_LIMIT",
+                        format!(
+                            "worker limit {workers} is above this project's limit of {most}\n  raise it in guion.toml:   [runtime] max_parallelism = {workers}"
+                        ),
+                    ));
+                }
+            }
+            let data: &[u8] = &bytes[0];
+            let run = |count: usize, job: crate::zstd::encode::JobFn<'_>| match max_workers {
+                Some(_) => crate::zstd::run_threaded(workers, count, job),
+                None => crate::zstd::run_sequential(count, job),
+            };
+            Ok(crate::zstd::compress_parallel(data, level, &run))
+        }
+        Z::CompressLong => {
+            let window_log = crate::zstd::check_window_log(zstd_int(&ints[0]))?;
+            let level = crate::zstd::check_level(zstd_int(&ints[1]))?;
+            Ok(crate::zstd::compress_long(&bytes[0], level, window_log)?)
+        }
+        Z::DecompressWindow => {
+            // Pushed: data, max_output, max_window_log.
+            let window_log = crate::zstd::check_window_log(zstd_int(&ints[0]))?;
+            let limit = crate::compress::effective_limit(&ints[1], ceiling)?;
+            Ok(crate::zstd::decompress_window(
+                &bytes[0], limit, window_log,
+            )?)
+        }
     }
 }

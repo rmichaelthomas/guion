@@ -5488,6 +5488,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Crypto(function) => function.op_name(),
         Op::Fs(function) => function.op_name(),
         Op::Regex(function) => function.op_name(),
+        Op::Zstd(function) => function.op_name(),
         Op::Process(function) => function.op_name(),
         Op::Net(function) => function.op_name(),
         Op::Tls(function) => function.op_name(),
@@ -7290,6 +7291,7 @@ impl VmHost for PortableHost {
                 artifact: &self.artifact,
                 toml: &mut self.toml,
                 decompress_ceiling: limits.allocation_limit_bytes as u64,
+                max_workers: None,
             },
         )? {
             return Ok(());
@@ -8044,6 +8046,8 @@ fn fs_result_type(function: FsFunction) -> Type {
         FsFunction::ConfinedPath => Type::Text,
         FsFunction::GzipCompressFile
         | FsFunction::GzipDecompressFile
+        | FsFunction::ZstdCompressFile
+        | FsFunction::ZstdDecompressFile
         | FsFunction::TarWrite
         | FsFunction::TarRead => Type::Int,
         FsFunction::TarList => Type::List(Box::new(Type::Text)),

@@ -541,7 +541,7 @@ pub fn compress_with_dictionary(
 /// Runs `count` jobs, given a function that compresses job `n`, and returns their outputs in
 /// order: one after another, or on several threads.
 pub type JobFn<'a> = &'a (dyn Fn(usize) -> Vec<u8> + Sync);
-pub type JobRunner = dyn Fn(usize, JobFn<'_>) -> Vec<Vec<u8>>;
+pub type JobRunner<'a> = dyn Fn(usize, JobFn<'_>) -> Vec<Vec<u8>> + 'a;
 
 /// The size of the pieces a parallel compression splits its input into, and how much of the
 /// piece before each is shown to the next as history. Both depend only on the parameters, never

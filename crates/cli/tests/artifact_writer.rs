@@ -47,7 +47,7 @@ fn native_reader_rejects_truncated_overflow_bad_opcode_and_forged_targets() {
 
     let mut bad_opcode = base;
     let opcode_at = bad_opcode.len() - 2;
-    bad_opcode[opcode_at] = 250;
+    bad_opcode[opcode_at] = 255;
     assert_eq!(
         Artifact::from_bytes(&bad_opcode).unwrap_err().code,
         "E_ARTIFACT_OPCODE"
