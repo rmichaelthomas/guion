@@ -13,20 +13,32 @@ const END: &str = "<!-- browser-limits:end -->";
 /// What each limit is called in the page, the unit of its value, and what happens past it.
 const ROWS: &[(&str, &str, &str, &str)] = &[
     (
-        "Artifact (`.gub`) size; also the largest single input buffer",
+        "Artifact (`.gub`) size",
         "MAX_ARTIFACT_BYTES",
         "bytes",
         "`E_ABI_LIMIT`",
     ),
     (
-        "Request JSON",
+        "Request JSON (raising it takes `limits.allowRaisedSizes`)",
         "MAX_REQUEST_BYTES",
+        "bytes",
+        "`E_ABI_LIMIT`",
+    ),
+    (
+        "Request JSON with `limits.allowRaisedSizes` (the hard ceiling; a request must opt in)",
+        "MAX_RAISED_REQUEST_BYTES",
         "bytes",
         "`E_ABI_LIMIT`",
     ),
     (
         "Response JSON",
         "MAX_RESPONSE_BYTES",
+        "bytes",
+        "`E_ABI_LIMIT`",
+    ),
+    (
+        "Response JSON with `limits.allowRaisedSizes` (the hard ceiling; a request must opt in)",
+        "MAX_RAISED_RESPONSE_BYTES",
         "bytes",
         "`E_ABI_LIMIT`",
     ),
@@ -61,9 +73,21 @@ const ROWS: &[(&str, &str, &str, &str)] = &[
         "`R_ALLOCATION_LIMIT`",
     ),
     (
+        "VM allocation per run with `limits.allowRaisedSizes` (the hard ceiling; a request must opt in)",
+        "MAX_RAISED_BROWSER_ALLOCATION_BYTES",
+        "bytes",
+        "`R_ALLOCATION_LIMIT`",
+    ),
+    (
         "Live caller input buffers",
         "MAX_LIVE_INPUTS",
         "buffers",
+        "`allocate_input` returns 0",
+    ),
+    (
+        "The largest single input buffer (room for a raised request; an artifact is still held to its own limit)",
+        "MAX_INPUT_BUFFER_BYTES",
+        "bytes",
         "`allocate_input` returns 0",
     ),
     (
@@ -85,14 +109,32 @@ const ROWS: &[(&str, &str, &str, &str)] = &[
         "`E_ABI_LIMIT`",
     ),
     (
+        "Wire value nodes with `limits.allowRaisedSizes` (the hard ceiling; a request must opt in)",
+        "MAX_RAISED_WIRE_NODES",
+        "nodes",
+        "`E_ABI_LIMIT`",
+    ),
+    (
         "Items in one collection",
         "MAX_WIRE_COLLECTION_ITEMS",
         "items",
         "`E_ABI_LIMIT`",
     ),
     (
+        "Items in one collection with `limits.allowRaisedSizes` (the hard ceiling; a request must opt in)",
+        "MAX_RAISED_WIRE_COLLECTION_ITEMS",
+        "items",
+        "`E_ABI_LIMIT`",
+    ),
+    (
         "One text or bytes value",
         "MAX_WIRE_VALUE_BYTES",
+        "bytes",
+        "`E_ABI_LIMIT`",
+    ),
+    (
+        "One text or bytes value with `limits.allowRaisedSizes` (the hard ceiling; a request must opt in)",
+        "MAX_RAISED_WIRE_VALUE_BYTES",
         "bytes",
         "`E_ABI_LIMIT`",
     ),
@@ -108,10 +150,22 @@ fn read(root: &Path, path: &str) -> Result<String, String> {
     fs::read_to_string(root.join(path)).map_err(|error| format!("read {path}: {error}"))
 }
 
-/// Evaluate `a * b * 4_096 * OTHER` style constant expressions.
+/// Evaluate `a * b * 4_096 * OTHER` style constant expressions, and sums of them.
 fn evaluate(expression: &str, known: &BTreeMap<String, u128>) -> Result<u128, String> {
+    let mut sum = 0_u128;
+    for term in expression.split('+') {
+        sum += evaluate_product(term, expression, known)?;
+    }
+    Ok(sum)
+}
+
+fn evaluate_product(
+    term: &str,
+    expression: &str,
+    known: &BTreeMap<String, u128>,
+) -> Result<u128, String> {
     let mut product = 1_u128;
-    for factor in expression.split('*') {
+    for factor in term.split('*') {
         let factor = factor.trim();
         let number = if let Some(value) = known.get(factor) {
             *value
@@ -215,12 +269,13 @@ mod tests {
     #[test]
     fn evaluates_the_constant_forms_in_the_source() {
         let known = constants(
-            "pub const MAX_A_BYTES: usize = 1024 * 1024;\npub const MAX_B: u32 = 10_000;\npub const MAX_C: usize = MAX_A_BYTES * 2;\n",
+            "pub const MAX_A_BYTES: usize = 1024 * 1024;\npub const MAX_B: u32 = 10_000;\npub const MAX_C: usize = MAX_A_BYTES * 2;\npub const MAX_D: usize = MAX_A_BYTES + 8 * 1024 * 1024;\n",
         )
         .unwrap();
         assert_eq!(known["MAX_A_BYTES"], 1_048_576);
         assert_eq!(known["MAX_B"], 10_000);
         assert_eq!(known["MAX_C"], 2_097_152);
+        assert_eq!(known["MAX_D"], 1_048_576 + 8_388_608);
         assert_eq!(group(1_048_576), "1,048,576");
     }
 }

@@ -64,6 +64,8 @@ export function compile(modules, sourceText) {
  * Run an artifact. `call` names the entry and its arguments (default: `main` with none); a plain string
  * argument is sent as Text, anything else must already be an ABI value such as { type: 'Int', value: '3' }.
  * `limits.allowRaisedSteps` lets `limits.steps` go above 10,000 (the VM's ceiling is 50,000,000).
+ * `limits.allowRaisedSizes` lifts the size ceilings: request and response JSON to 8 MiB, one text or
+ * bytes value to 1,000,000 bytes, one collection to 100,000 items, VM allocation to 256 MiB.
  */
 export function run(modules, artifact, limits = {}, call = {}) {
   const { vm } = modules;
@@ -77,6 +79,7 @@ export function run(modules, artifact, limits = {}, call = {}) {
       steps: limits.steps ?? LIMITS.steps,
       outputBytes: limits.outputBytes ?? LIMITS.outputBytes,
       ...(limits.allowRaisedSteps === true ? { allowRaisedSteps: true } : {}),
+      ...(limits.allowRaisedSizes === true ? { allowRaisedSizes: true } : {}),
     },
   }));
   const artifactPointer = place(vm, vm.allocate_input, artifact);

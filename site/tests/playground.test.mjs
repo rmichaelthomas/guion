@@ -112,6 +112,18 @@ test('steps above 10,000 are refused unless allowRaisedSteps is set, and then th
   assert.ok(allowed.steps > 10000);
 });
 
+test('a Text argument over 64 KiB is refused unless allowRaisedSizes is set, and then it round-trips', async () => {
+  const compiled = compile(modules, 'fn main() -> Int:\n    return 0\n\nfn echo(t: Text) -> Text:\n    return t\n');
+  assert.equal(compiled.ok, true, JSON.stringify(compiled));
+  const big = 'x'.repeat(65537);
+  const refused = run(modules, compiled.artifact, {}, { entry: 'echo', arguments: [big] });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, 'E_ABI_LIMIT');
+  const allowed = run(modules, compiled.artifact, { allowRaisedSizes: true }, { entry: 'echo', arguments: [big] });
+  assert.equal(allowed.ok, true, JSON.stringify({ ...allowed, value: undefined }));
+  assert.equal(allowed.value, big);
+});
+
 test('the VM can be loaded without the compiler and still runs a built artifact', async () => {
   const compiled = compile(modules, 'fn main() -> Int:\n    return 7\n');
   const vmOnly = await loadModules(null, await readFile(path.join(PLAYGROUND, 'guion_vm.wasm')));

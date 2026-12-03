@@ -1,0 +1,23 @@
+import "std:json"
+import "std:text"
+
+# Find `term` in every paragraph of `document` and return one edit per paragraph that holds it:
+# the paragraph's id and its text with every occurrence replaced. Pure computation only.
+fn find_replace(document: Json, term: Text, replacement: Text) -> Json:
+    let paragraphs = json_get(document, "paragraphs")
+    let count = json_len(paragraphs)
+    var edits = json_array()
+    var i = 0
+    while i < count:
+        let paragraph = json_index(paragraphs, i)
+        let text = json_as_text(json_get(paragraph, "text"))
+        if len(text_split(text, term)) > 1:
+            var edit = json_object()
+            set edit = json_set(edit, "id", json_get(paragraph, "id"))
+            set edit = json_set(edit, "text", json_text(text_replace(text, term, replacement)))
+            set edits = json_push(edits, edit)
+        set i = i + 1
+    return edits
+
+fn main() -> Int:
+    return 0
