@@ -18,6 +18,8 @@ G  fill: on every linear numeric axis the marks span at least 1/1.15 of the plot
    span is at most 1.15 x the data span, so no whole-step overshoot); the histogram's x marks
    span at least 88 percent. Skipped: categorical axes, log axes (uneven ticks) and a dimension
    whose marks have no extent (the degenerate widening)
+H  description: the ranges in each <desc> are the data's own extent (not the padded domain),
+   checked against a table of the data in golden.gu
 """
 import re
 import subprocess
@@ -29,6 +31,22 @@ SVG = "http://www.w3.org/2000/svg"
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?")
 COORDINATES = {"x", "y", "cx", "cy", "x1", "y1", "x2", "y2", "width", "height", "r", "d",
                "viewBox", "stroke-width", "fill-opacity", "transform"}
+# The axis ranges each golden's <desc> must report: the data in golden.gu. Histogram counts start
+# at 0; bars include 0 only when a bar is 0; time instants are 2024-03-01 09:00 UTC plus 0 and 40 days.
+DESC_RANGES = {
+    "bars": "x: 5 categories, y from 2 to 9.25",
+    "bars_grouped_negative": "x: 4 categories, y from -6.5 to 20",
+    "box": "x: 3 categories, y from -40 to 85",
+    "constant_series": "x from 0 to 3, y from 4 to 4",
+    "escaped_title": "x from 1 to 2, y from 1 to 2",
+    "histogram": "x from 0 to 995, y from 0 to 29",
+    "line_two_series": "x from 0 to 5, y from -1 to 7.5",
+    "line_with_gap": "x from 0 to 8, y from 1 to 8",
+    "log_y": "x from 0 to 6, y from 3 to 4.5e+04",
+    "scatter": "x from 0 to 98, y from 2 to 78",
+    "single_point": "x from 5 to 5, y from 5 to 5",
+    "time_x": "x from 03-01 to 04-10, y from 4 to 12",
+}
 BARS = {"north": 3.5, "south": 7.0, "east": 2.0, "west": 9.25, "centre": 5.0}
 
 
@@ -209,8 +227,8 @@ def fill(root, marks, name, problems):
 def assertions(folder, binary):
     package = folder.resolve().parent
     names = sorted(p.stem for p in folder.glob("*.svg"))
-    results = {k: [] for k in "ABCDEFG"}
-    failures = {k: [] for k in "ABCDEFG"}
+    results = {k: [] for k in "ABCDEFGH"}
+    failures = {k: [] for k in "ABCDEFGH"}
     shapes = {}
     for name in names:
         text = (folder / f"{name}.svg").read_text(encoding="utf-8")
@@ -245,6 +263,13 @@ def assertions(folder, binary):
                         failures["D"].append(f"{name}: {attribute}={token} has {decimals} decimals")
                     if re.fullmatch(r"-0(?:\.0+)?", token):
                         failures["D"].append(f"{name}: {attribute} has {token}")
+        # H: the description reports the data
+        desc = next((e.text or "" for e in root if tag(e) == "desc"), "")
+        reported = desc.split("; ", 1)[-1]
+        if name not in DESC_RANGES:
+            failures["H"].append(f"{name}: no expected description range in the script")
+        elif reported != DESC_RANGES[name]:
+            failures["H"].append(f"{name}: desc reports '{reported}', the data gives '{DESC_RANGES[name]}'")
         # C: geometry
         marks = marks_of(root)
         if marks is None:
@@ -292,6 +317,7 @@ def main():
         ("E", "two runs identical and equal to the fixture"),
         ("F", "no mark on the plot frame (bar baselines excepted)"),
         ("G", "marks fill at least 1/1.15 of each linear axis (no tick overshoot)"),
+        ("H", "desc ranges are the data's extent, not the padded domain"),
     ]
     lines = [f"| # | assertion | files | result |", "|---|---|---|---|"]
     for key, label in rows:

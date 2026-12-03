@@ -301,6 +301,41 @@ fn first_of_month(year: Int, month: Int) -> Int:
 # as floats), about `target` of them, chosen from 1, 5, 15 and 30 s; 1, 5, 15 and 30 min; 1, 3, 6
 # and 12 h; 1 and 7 days; 1 and 3 months; 1, 5 and 10 years. The domain is not widened; a span with
 # fewer than two such ticks gets its two ends. Equal ends are widened by an hour each way.
+# The index in the tick ladder whose step gives a tick count closest to `wanted` over `from` to `to`.
+fn time_pick(from: Int, to: Int, wanted: Int) -> Int:
+    let units = ladder_units()
+    let sizes = ladder_sizes()
+    var pick = 0
+    var pick_gap = -1.0
+    for index in range(len(units)):
+        let approx = int_to_float(sizes[index] * unit_micros(units[index]))
+        var gap = int_to_float(to - from) / approx - int_to_float(wanted)
+        if gap < 0.0:
+            set gap = 0.0 - gap
+        if pick_gap < 0.0 or gap < pick_gap:
+            set pick_gap = gap
+            set pick = index
+    return pick
+
+# The label unit (`y`, `mo`, `d`, `s` or `min`) a time axis over `low` to `high` uses.
+pub fn time_unit(low: Float64, high: Float64, target: Int) -> Text:
+    var from = float_to_int(low)
+    var to = float_to_int(high)
+    if from > to:
+        set from = float_to_int(high)
+        set to = float_to_int(low)
+    if from == to:
+        set from = from - 3600000000
+        set to = to + 3600000000
+    var wanted = target
+    if wanted < 1:
+        set wanted = 1
+    return ladder_units()[time_pick(from, to, wanted)]
+
+# An instant (microseconds) written the way a time axis labels its ticks in `unit`.
+pub fn time_label(micros: Float64, unit: Text) -> Text:
+    return instant_label(float_to_int(micros), unit)
+
 pub fn time_axis(low: Float64, high: Float64, target: Int) -> Axis:
     var from = float_to_int(low)
     var to = float_to_int(high)
@@ -315,16 +350,7 @@ pub fn time_axis(low: Float64, high: Float64, target: Int) -> Axis:
         set wanted = 1
     let units = ladder_units()
     let sizes = ladder_sizes()
-    var pick = 0
-    var pick_gap = -1.0
-    for index in range(len(units)):
-        let approx = int_to_float(sizes[index] * unit_micros(units[index]))
-        var gap = int_to_float(to - from) / approx - int_to_float(wanted)
-        if gap < 0.0:
-            set gap = 0.0 - gap
-        if pick_gap < 0.0 or gap < pick_gap:
-            set pick_gap = gap
-            set pick = index
+    let pick = time_pick(from, to, wanted)
     let unit = units[pick]
     let size = sizes[pick]
     var moments: List[Int] = []

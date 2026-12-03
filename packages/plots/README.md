@@ -64,7 +64,7 @@ The same chart gives the same bytes on every platform, in the browser VM too. Co
 ```
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400" role="img" aria-labelledby="plot-title plot-desc" font-family="system-ui, sans-serif">
 <title id="plot-title">...</title>
-<desc id="plot-desc">Line chart of 2 series; x from 0 to 5, y from -2.5 to 7.5</desc>
+<desc id="plot-desc">Line chart of 2 series; x from 0 to 5, y from -1 to 7.5</desc>
 <defs>...</defs>
 <rect width="100%" height="100%" fill="#ffffff"/>
 gridlines, axes, ticks, tick labels, axis labels, title
@@ -73,7 +73,7 @@ legend
 </svg>
 ```
 
-- The chart has a white background, `#e5e5e5` gridlines, `#333333` axes and text, and the font family `system-ui, sans-serif`. The title is the chart title, or `Chart`; the description is generated from the layers and the axes. Every piece of text is XML-escaped (control characters other than tab and newline are dropped), and the SVG holds no script.
+- The chart has a white background, `#e5e5e5` gridlines, `#333333` axes and text, and the font family `system-ui, sans-serif`. The title is the chart title, or `Chart`; the description is generated from the layers and the data's own range on each axis (the smallest and largest value drawn, not the padded domain; histogram counts from 0; time axes as the first and last instants in the tick label format; categorical axes by their count). Every piece of text is XML-escaped (control characters other than tab and newline are dropped), and the SVG holds no script.
 - Margins: left 56 (more when y tick labels are long, at 7 px a character, and 18 more with a y label), bottom 44 (18 more with an x label), top 16 (24 more with a title), right 16 (the legend's width more when the legend shows; it sits to the right of the plot, outside the data). Tick labels are 12 px, axis labels 13 px, the title 15 px bold.
 - The y domain is the union over all layers (bars and histograms include 0); the x domain likewise except on a categorical axis. Each numeric axis gets a margin of 5 percent of its span on each side (matplotlib's default), so no line vertex, scatter point, box whisker end or outlier sits on the plot frame. The domain is exactly the data plus that margin: it is not widened to the first and last tick, and only the ticks inside it are drawn, so the data fills about 91 percent of the plot. On an axis drawn from zero (bars, histogram counts) the side pinned at 0 gets no margin, so bars rise from the frame's zero line, and the far side does. A log axis takes the margin as 5 percent of its span in log10 space; with fewer than 2 powers of ten inside the domain it grows outward to the enclosing powers of ten, and equal ends widen by a decade each side. Categorical and box-plot category axes have no margin. Linear ticks are steps of 1, 2, 2.5 or 5 times a power of ten, the step giving a tick count closest to 5, computed as a whole number of steps so no float drift shows. Equal ends are widened (by 1 each way from 0, otherwise by a tenth of the value) before the margin rule applies; the step is chosen among those that leave at least 2 ticks inside the domain. Tick labels print as many decimals as the step needs, and use exponent form from 1e6 and below 1e-4 (`1e+06`, `2.5e-05`).
 - A log axis has ticks at the powers of ten inside its domain (labels `1`, `10`, `100`, `1000`, then `1e+04`).

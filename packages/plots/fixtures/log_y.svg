@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400" role="img" aria-labelledby="plot-title plot-desc" font-family="system-ui, sans-serif">
 <title id="plot-title">Growth</title>
-<desc id="plot-desc">Line chart of 1 series; x from -0.3 to 6.3, y from 10 to 1e+04</desc>
+<desc id="plot-desc">Line chart of 1 series; x from 0 to 6, y from 3 to 4.5e+04</desc>
 <defs><clipPath id="plot-area"><rect x="52" y="36" width="576" height="306"/></clipPath></defs>
 <rect width="100%" height="100%" fill="#ffffff"/>
 <line x1="56" y1="290.53" x2="624" y2="290.53" stroke="#e5e5e5" stroke-width="1"/>

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400" role="img" aria-labelledby="plot-title plot-desc" font-family="system-ui, sans-serif">
 <title id="plot-title">Histogram</title>
-<desc id="plot-desc">Histogram of 1 sample; x from -49.75 to 1044.75, y from 0 to 30.45</desc>
+<desc id="plot-desc">Histogram of 1 sample; x from 0 to 995, y from 0 to 29</desc>
 <defs><clipPath id="plot-area"><rect x="70" y="36" width="558" height="306"/></clipPath></defs>
 <rect width="100%" height="100%" fill="#ffffff"/>
 <line x1="74" y1="338" x2="624" y2="338" stroke="#e5e5e5" stroke-width="1"/>

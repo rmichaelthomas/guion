@@ -274,7 +274,7 @@ fn test_svg_structure() -> Unit:
     assert(text_starts_with(text, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"400\" viewBox=\"0 0 640 400\" role=\"img\" aria-labelledby=\"plot-title plot-desc\""))
     assert(text_ends_with(text, "</svg>"))
     assert(has(text, "<title id=\"plot-title\">Hello</title>"))
-    assert(has(text, "<desc id=\"plot-desc\">Line chart of 2 series; x from -0.05 to 1.05, y from -0.05 to 1.05</desc>"))
+    assert(has(text, "<desc id=\"plot-desc\">Line chart of 2 series; x from 0 to 1, y from 0 to 1</desc>"))
     assert(has(text, "<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>"))
     assert(has(text, "<g clip-path=\"url(#plot-area)\">"))
     assert(has(text, "stroke=\"#0072B2\""))
@@ -331,17 +331,17 @@ fn test_axis_kinds_in_output() -> Unit:
 fn test_axis_margins_keep_points_off_the_frame() -> Unit:
     let line = unwrap(series("a", floats([0.0, 1.0, 2.0]), floats([4.0, 6.0, 10.0])))
     let text = svg_of(chart_line(base(), line))
-    assert(has(text, "x from -0.1 to 2.1, y from 3.7 to 10.3"))
+    assert(has(text, "x from 0 to 2, y from 4 to 10"))
     let bars = svg_of(chart_bars(base(), ["a", "b"], floats([10.0, 20.0])))
-    assert(has(bars, "y from 0 to 21"))
+    assert(has(bars, "Bar chart of 1 series; x: 2 categories, y from 10 to 20"))
     let logged = unwrap(series("a", floats([1.0, 2.0, 3.0]), floats([1.0, 10.0, 1000.0])))
     let log_text = svg_of(chart_line(unwrap(chart_y_log(base())), logged))
-    assert(has(log_text, "x from 0.9 to 3.1, y from 1 to 1000"))
+    assert(has(log_text, "x from 1 to 3, y from 1 to 1000"))
 
 fn test_domain_is_the_data_plus_five_percent() -> Unit:
     let wide = unwrap(series("a", floats([0.0, 5.0]), floats([0.0, 1000.0])))
     let text = svg_of(chart_line(base(), wide))
-    assert(has(text, "x from -0.25 to 5.25, y from -50 to 1050"))
+    assert(has(text, "x from 0 to 5, y from 0 to 1000"))
     let axis = domain_axis(-50.0, 1050.0, 5)
     assert(axis.low == -50.0)
     assert(axis.high == 1050.0)
@@ -372,3 +372,13 @@ fn test_log_domain_axis() -> Unit:
 fn test_same_input_same_bytes() -> Unit:
     assert(svg_of(two_lines(true)) == svg_of(two_lines(true)))
     assert(svg_of(chart_legend(unwrap(two_lines(false)), false)) != svg_of(two_lines(false)))
+
+fn test_description_reports_the_data_not_the_domain() -> Unit:
+    let a = unwrap(series("a", floats([0.0, 1.0, 5.0]), floats([-1.0, 4.0, 7.5])))
+    let text = svg_of(chart_line(base(), a))
+    assert(has(text, "<desc id=\"plot-desc\">Line chart of 1 series; x from 0 to 5, y from -1 to 7.5</desc>"))
+    let big = unwrap(series("a", floats([1.0, 2.0]), floats([3.0, 45000.0])))
+    let logged = svg_of(chart_line(unwrap(chart_y_log(base())), big))
+    assert(has(logged, "<desc id=\"plot-desc\">Line chart of 1 series; x from 1 to 2, y from 3 to 4.5e+04</desc>"))
+    let counted = svg_of(chart_histogram(base(), "h", floats([1.0, 2.0, 2.0, 3.0, 9.0]), array_bool_zeros([0]), 2))
+    assert(has(counted, "<desc id=\"plot-desc\">Histogram of 1 sample; x from 1 to 9, y from 0 to 4</desc>"))
