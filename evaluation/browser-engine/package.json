@@ -1,0 +1,12 @@
+{
+  "name": "guion-browser-engine-smoke",
+  "private": true,
+  "type": "module",
+  "description": "Runs the built Guion browser VM in real browser engines (WebKit and Chromium) through Playwright. A local gate; not part of CI or the site.",
+  "scripts": {
+    "smoke": "node smoke.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}
