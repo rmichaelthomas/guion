@@ -382,3 +382,10 @@ fn test_description_reports_the_data_not_the_domain() -> Unit:
     assert(has(logged, "<desc id=\"plot-desc\">Line chart of 1 series; x from 1 to 2, y from 3 to 4.5e+04</desc>"))
     let counted = svg_of(chart_histogram(base(), "h", floats([1.0, 2.0, 2.0, 3.0, 9.0]), array_bool_zeros([0]), 2))
     assert(has(counted, "<desc id=\"plot-desc\">Histogram of 1 sample; x from 1 to 9, y from 0 to 4</desc>"))
+
+fn test_description_of_a_constant_axis() -> Unit:
+    let flat = unwrap(series("a", floats([0.0, 1.0, 2.0]), floats([4.0, 4.0, 4.0])))
+    let text = svg_of(chart_line(base(), flat))
+    assert(has(text, "<desc id=\"plot-desc\">Line chart of 1 series; x from 0 to 2, y at 4</desc>"))
+    let one = unwrap(series("a", floats([5.0]), floats([5.0])))
+    assert(has(svg_of(chart_scatter(base(), one)), "x at 5, y at 5</desc>"))

@@ -37,14 +37,14 @@ DESC_RANGES = {
     "bars": "x: 5 categories, y from 2 to 9.25",
     "bars_grouped_negative": "x: 4 categories, y from -6.5 to 20",
     "box": "x: 3 categories, y from -40 to 85",
-    "constant_series": "x from 0 to 3, y from 4 to 4",
+    "constant_series": "x from 0 to 3, y at 4",
     "escaped_title": "x from 1 to 2, y from 1 to 2",
     "histogram": "x from 0 to 995, y from 0 to 29",
     "line_two_series": "x from 0 to 5, y from -1 to 7.5",
     "line_with_gap": "x from 0 to 8, y from 1 to 8",
     "log_y": "x from 0 to 6, y from 3 to 4.5e+04",
     "scatter": "x from 0 to 98, y from 2 to 78",
-    "single_point": "x from 5 to 5, y from 5 to 5",
+    "single_point": "x at 5, y at 5",
     "time_x": "x from 03-01 to 04-10, y from 4 to 12",
 }
 BARS = {"north": 3.5, "south": 7.0, "east": 2.0, "west": 9.25, "centre": 5.0}

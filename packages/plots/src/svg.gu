@@ -191,12 +191,17 @@ fn data_text(value: Float64, kind: Text) -> Text:
         return exponent_text(value)
     return n(value)
 
-# The data's own range (not the padded domain): the smallest and largest value drawn on the axis.
-fn range_phrase(axis: Axis, extent: Extent) -> Text:
+# The data's own range (not the padded domain) as `x from 0 to 5`, or `x at 5` when every value is
+# the same.
+fn range_phrase(name: Text, axis: Axis, extent: Extent) -> Text:
     if axis.kind == "time":
         let unit = time_unit(axis.low, axis.high, 5)
-        return time_label(extent.low, unit) + " to " + time_label(extent.high, unit)
-    return data_text(extent.low, axis.kind) + " to " + data_text(extent.high, axis.kind)
+        if extent.low == extent.high:
+            return name + " at " + time_label(extent.low, unit)
+        return name + " from " + time_label(extent.low, unit) + " to " + time_label(extent.high, unit)
+    if extent.low == extent.high:
+        return name + " at " + data_text(extent.low, axis.kind)
+    return name + " from " + data_text(extent.low, axis.kind) + " to " + data_text(extent.high, axis.kind)
 
 # --- marks --------------------------------------------------------------------------------
 
@@ -380,8 +385,8 @@ pub fn chart_svg(chart: Chart) -> Result[Text, StdError]:
     if categorical:
         set description = description + "x: " + int_to_text(len(chart.categories)) + " categories"
     else:
-        set description = description + "x from " + range_phrase(x_axis, x_extent)
-    set description = description + ", y from " + range_phrase(y_axis, y_report)
+        set description = description + range_phrase("x", x_axis, x_extent)
+    set description = description + ", " + range_phrase("y", y_axis, y_report)
     var parts: List[Text] = []
     set parts = list_push(parts, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + int_to_text(chart.width) + "\" height=\"" + int_to_text(chart.height) + "\" viewBox=\"0 0 " + int_to_text(chart.width) + " " + int_to_text(chart.height) + "\" role=\"img\" aria-labelledby=\"plot-title plot-desc\" font-family=\"system-ui, sans-serif\">")
     set parts = list_push(parts, "<title id=\"plot-title\">" + xml_escape(title) + "</title>")
