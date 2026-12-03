@@ -11,6 +11,9 @@ C  geometry: every rect, circle, line and path in the marks group lies inside th
    bars of bars.svg are as tall as their values (within 0.01 px)
 D  numbers: no coordinate has more than 2 decimals or is -0
 E  determinism: running each chart twice gives identical bytes, equal to the fixture
+F  margins: no mark coordinate (path vertices, circle centres, line ends, box rects) lies on the
+   plot frame (the axis lines, which the clip-path rect surrounds by 4 px) or on the clip rect;
+   only a bar or histogram rect may touch the frame, on its zero baseline (one horizontal edge)
 """
 import re
 import subprocess
@@ -81,11 +84,74 @@ def inside(root, element, problems, name):
             check(x, y, "path point")
 
 
+def frame_of(root):
+    """(left, top, right, bottom) of the plot frame, read from the two dark axis lines, and the
+    clip-path rect as the same tuple."""
+    clip = None
+    for element in root.iter():
+        if tag(element) == "clipPath":
+            for rect in element:
+                a = rect.attrib
+                x, y, w, h = (float(a[k]) for k in ("x", "y", "width", "height"))
+                clip = (x, y, x + w, y + h)
+    axes = [e.attrib for e in root if tag(e) == "line" and e.attrib.get("stroke") == "#333333"][:2]
+    if clip is None or len(axes) < 2:
+        return None, clip
+    left, top = float(axes[0]["x1"]), float(axes[0]["y1"])
+    bottom, right = float(axes[0]["y2"]), float(axes[1]["x2"])
+    return (left, top, right, bottom), clip
+
+
+def on_frame(x, y, frames):
+    for left, top, right, bottom in frames:
+        for value, edges in ((x, (left, right)), (y, (top, bottom))):
+            if any(abs(value - edge) < 0.005 for edge in edges):
+                return True
+    return False
+
+
+def margins(root, marks, name, problems):
+    frame, clip = frame_of(root)
+    if frame is None:
+        problems.append(f"{name}: no plot frame or clip rect found")
+        return
+    frames = [frame, clip]
+
+    def check(x, y, what):
+        if on_frame(x, y, frames):
+            problems.append(f"{name}: {what} at ({x}, {y}) lies on the plot frame")
+
+    for element in marks:
+        kind, a = tag(element), element.attrib
+        if kind == "path":
+            for x, y in path_points(a["d"]):
+                check(x, y, "path vertex")
+        elif kind == "circle":
+            check(float(a["cx"]), float(a["cy"]), "circle centre")
+        elif kind == "line":
+            check(float(a["x1"]), float(a["y1"]), "line end")
+            check(float(a["x2"]), float(a["y2"]), "line end")
+        elif kind == "rect":
+            x, y, w, h = (float(a[k]) for k in ("x", "y", "width", "height"))
+            left, top, right, bottom = frame
+            baseline = "fill-opacity" not in a  # bars and histogram rects; boxes are translucent
+            sides = [abs(x - left) < 0.005,
+                     abs(x + w - right) < 0.005]
+            if any(sides):
+                problems.append(f"{name}: a rect side lies on the left or right frame edge")
+            touching = [abs(y - top) < 0.005 or abs(y - bottom) < 0.005,
+                        abs(y + h - top) < 0.005 or abs(y + h - bottom) < 0.005]
+            if baseline and all(touching):
+                problems.append(f"{name}: a rect spans from frame edge to frame edge")
+            elif not baseline and any(touching):
+                problems.append(f"{name}: a box rect edge lies on the plot frame")
+
+
 def assertions(folder, binary):
     package = folder.resolve().parent
     names = sorted(p.stem for p in folder.glob("*.svg"))
-    results = {k: [] for k in "ABCDE"}
-    failures = {k: [] for k in "ABCDE"}
+    results = {k: [] for k in "ABCDEF"}
+    failures = {k: [] for k in "ABCDEF"}
     shapes = {}
     for name in names:
         text = (folder / f"{name}.svg").read_text(encoding="utf-8")
@@ -127,6 +193,8 @@ def assertions(folder, binary):
         else:
             for element in marks:
                 inside(root, element, failures["C"], name)
+            # F: margins
+            margins(root, marks, name, failures["F"])
     # C: proportional bars
     if "bars" in shapes:
         marks = marks_of(shapes["bars"])
@@ -161,6 +229,7 @@ def main():
         ("C", "marks inside the viewBox; bars proportional to values"),
         ("D", "coordinates have at most 2 decimals and no -0"),
         ("E", "two runs identical and equal to the fixture"),
+        ("F", "no mark on the plot frame (bar baselines excepted)"),
     ]
     lines = [f"| # | assertion | files | result |", "|---|---|---|---|"]
     for key, label in rows:

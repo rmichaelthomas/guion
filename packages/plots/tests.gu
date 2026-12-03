@@ -25,7 +25,7 @@ fn floats(values: List[Float64]) -> Array[f64]:
     return array_f64(values)
 
 fn test_version() -> Unit:
-    assert(plots_version() == "0.1.0")
+    assert(plots_version() == "0.1.1")
 
 # --- format ---
 
@@ -274,7 +274,7 @@ fn test_svg_structure() -> Unit:
     assert(text_starts_with(text, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"400\" viewBox=\"0 0 640 400\" role=\"img\" aria-labelledby=\"plot-title plot-desc\""))
     assert(text_ends_with(text, "</svg>"))
     assert(has(text, "<title id=\"plot-title\">Hello</title>"))
-    assert(has(text, "<desc id=\"plot-desc\">Line chart of 2 series; x from 0 to 1, y from 0 to 1</desc>"))
+    assert(has(text, "<desc id=\"plot-desc\">Line chart of 2 series; x from -0.5 to 1.5, y from -0.5 to 1.5</desc>"))
     assert(has(text, "<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>"))
     assert(has(text, "<g clip-path=\"url(#plot-area)\">"))
     assert(has(text, "stroke=\"#0072B2\""))
@@ -326,7 +326,17 @@ fn test_axis_kinds_in_output() -> Unit:
     let both = unwrap(chart_x_log(unwrap(chart_y_log(base()))))
     let text = svg_of(chart_line(both, a))
     assert(has(text, ">100</text>"))
-    assert(has(text, "y from 1 to 100"))
+    assert(has(text, "y from 0.1 to 1000"))
+
+fn test_axis_margins_keep_points_off_the_frame() -> Unit:
+    let line = unwrap(series("a", floats([0.0, 1.0, 2.0]), floats([4.0, 6.0, 10.0])))
+    let text = svg_of(chart_line(base(), line))
+    assert(has(text, "y from 2.5 to 12.5"))
+    let bars = svg_of(chart_bars(base(), ["a", "b"], floats([10.0, 20.0])))
+    assert(has(bars, "y from 0 to 25"))
+    let logged = unwrap(series("a", floats([1.0, 2.0, 3.0]), floats([1.0, 10.0, 1000.0])))
+    let log_text = svg_of(chart_line(unwrap(chart_y_log(base())), logged))
+    assert(has(log_text, "y from 0.1 to 1e+04"))
 
 fn test_same_input_same_bytes() -> Unit:
     assert(svg_of(two_lines(true)) == svg_of(two_lines(true)))

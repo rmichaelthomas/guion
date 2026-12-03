@@ -1,6 +1,6 @@
 [package]
 name = "plots"
-version = "0.1.0"
+version = "0.1.1"
 guion = ">=0.11.0"
 entry = "src/lib.gu"
 exports = ["src/lib.gu", "src/format.gu", "src/scale.gu", "src/marks.gu", "src/chart.gu", "src/svg.gu"]

@@ -47,7 +47,7 @@ fn package_tests_pass() {
 #[test]
 fn package_needs_no_capability_and_no_dependency() {
     let manifest = std::fs::read_to_string(package().join("guion.toml")).unwrap();
-    assert!(manifest.contains("version = \"0.1.0\""));
+    assert!(manifest.contains("version = \"0.1.1\""));
     assert!(manifest.contains("guion = \">=0.11.0\""));
     assert!(!manifest.contains("[capabilities]"), "{manifest}");
     assert!(!manifest.contains("[dependencies]"), "{manifest}");

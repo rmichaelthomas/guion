@@ -1,6 +1,6 @@
 # plots
 
-Charts as SVG for Guion (version 0.1.0): line, scatter, bar, histogram and box charts, written entirely in Guion. A chart is built with ordinary function calls and `chart_svg` returns the SVG as text, so the same code runs in the command line, in a `web` response and in the browser VM. The package writes no files and declares no capabilities, so installing it needs no `--approve-capabilities`.
+Charts as SVG for Guion (version 0.1.1): line, scatter, bar, histogram and box charts, written entirely in Guion. A chart is built with ordinary function calls and `chart_svg` returns the SVG as text, so the same code runs in the command line, in a `web` response and in the browser VM. The package writes no files and declares no capabilities, so installing it needs no `--approve-capabilities`.
 
 Use it from a project with `guion add plots --path PATH/TO/plots` (or `guion add plots` from the registry) and `import "pkg:plots/src/lib.gu"`. Check the library with `guion check tests.gu` and test it with `guion test tests.gu`.
 
@@ -75,9 +75,9 @@ legend
 
 - The chart has a white background, `#e5e5e5` gridlines, `#333333` axes and text, and the font family `system-ui, sans-serif`. The title is the chart title, or `Chart`; the description is generated from the layers and the axes. Every piece of text is XML-escaped (control characters other than tab and newline are dropped), and the SVG holds no script.
 - Margins: left 56 (more when y tick labels are long, at 7 px a character, and 18 more with a y label), bottom 44 (18 more with an x label), top 16 (24 more with a title), right 16 (the legend's width more when the legend shows; it sits to the right of the plot, outside the data). Tick labels are 12 px, axis labels 13 px, the title 15 px bold.
-- The y domain is the union over all layers (bars and histograms include 0); the x domain likewise except on a categorical axis. Both are widened to the first and last tick. Linear ticks are steps of 1, 2, 2.5 or 5 times a power of ten, the step giving a tick count closest to 5, computed as a whole number of steps so no float drift shows. Equal ends are widened (by 1 each way from 0, otherwise by a tenth of the value). Tick labels print as many decimals as the step needs, and use exponent form from 1e6 and below 1e-4 (`1e+06`, `2.5e-05`).
+- The y domain is the union over all layers (bars and histograms include 0); the x domain likewise except on a categorical axis. Before the ticks are chosen, each numeric axis gets a margin of 5 percent of its span on each side (matplotlib's default), so no line vertex, scatter point, box whisker end or outlier sits on the plot frame; then both are widened to the first and last tick. On an axis drawn from zero (bars, histogram counts) the side pinned at 0 gets no margin, so bars rise from the frame's zero line, and the far side does. A log axis takes the margin as 5 percent of its span in log10 space. Categorical and box-plot category axes have no margin. Linear ticks are steps of 1, 2, 2.5 or 5 times a power of ten, the step giving a tick count closest to 5, computed as a whole number of steps so no float drift shows. Equal ends are widened (by 1 each way from 0, otherwise by a tenth of the value). Tick labels print as many decimals as the step needs, and use exponent form from 1e6 and below 1e-4 (`1e+06`, `2.5e-05`).
 - A log axis has ticks at powers of ten (labels `1`, `10`, `100`, `1000`, then `1e+04`).
-- A time axis has ticks on UTC calendar boundaries, about 5, from 1, 5, 15 and 30 seconds; 1, 5, 15 and 30 minutes; 1, 3, 6 and 12 hours; 1 and 7 days (Mondays); 1 and 3 months; 1, 5 and 10 years. Labels are `2024`, `2024-03`, `03-01`, `03-01 10:00` or `10:20:30` by unit. The domain is the data's range plus 2 percent each side, not widened to the ticks.
+- A time axis has ticks on UTC calendar boundaries, about 5, from 1, 5, 15 and 30 seconds; 1, 5, 15 and 30 minutes; 1, 3, 6 and 12 hours; 1 and 7 days (Mondays); 1 and 3 months; 1, 5 and 10 years. Labels are `2024`, `2024-03`, `03-01`, `03-01 10:00` or `10:20:30` by unit. The domain is the data's range plus 5 percent each side, not widened to the ticks.
 - Bars and histogram rectangles are filled with the palette color and have no stroke. A box has a light fill (25 percent), a stroke in the palette color and a darker median line.
 
 The tick and scale functions are public for charts built outside `chart_svg`: `nice_ticks(low, high, target)`, `linear_axis`, `log_axis`, `time_axis` (each returns an `Axis` of `ticks`, `labels`, `low` and `high`), `scale_new(kind, domain_low, domain_high, range_low, range_high)` with `scale_map(scale, value)`, and `svg_number`, `tick_label(value, step)` and `xml_escape` for the text.
@@ -90,7 +90,7 @@ All three are `StdError` codes from `plot_error(code, message)`:
 - `E_PLOT_VALUE`: a value that is not finite, a bad color, a bad size, an empty group, no present value, fewer than 1 bin, a log axis with a value at or below zero, or an empty chart.
 - `E_PLOT_KIND`: a numeric-x layer on a categorical axis (or the reverse), or a log or time x axis on a categorical one.
 
-`plots_version()` returns the package version (`0.1.0`).
+`plots_version()` returns the package version (`0.1.1`).
 
 ## Not provided
 

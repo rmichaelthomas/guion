@@ -108,23 +108,36 @@ fn point_present(valid: Array[bool], index: Int) -> Bool:
 
 # --- axes ---------------------------------------------------------------------------------
 
+# Every value axis leaves a margin of 5 percent of the data's span on each side (matplotlib's
+# default), so no point sits on the plot frame. An axis drawn from zero (bars, histogram counts)
+# keeps the side pinned at 0 flat and pads only the far side. Linear and time axes pad the span;
+# a log axis pads it in log10 space. Equal ends keep the widening `nice_ticks` already does.
 fn value_axis(kind: Text, extent: Extent, zero: Bool, what: Text) -> Result[Axis, StdError]:
     var low = extent.low
     var high = extent.high
     if kind == "log":
         if low <= 0.0:
             return Err(plot_error("E_PLOT_VALUE", "a log " + what + " axis needs every value above zero, got " + n(low)))
+        if high > low:
+            let room = (math_log10(high) - math_log10(low)) * 0.05
+            return Ok(log_axis(low / math_pow(10.0, room), high * math_pow(10.0, room)))
         return Ok(log_axis(low, high))
+    var pin_low = false
+    var pin_high = false
     if zero:
-        if low > 0.0:
+        if low >= 0.0:
             set low = 0.0
-        if high < 0.0:
+            set pin_low = true
+        if high <= 0.0:
             set high = 0.0
+            set pin_high = true
+    let pad = (high - low) * 0.05
+    if not pin_low:
+        set low = low - pad
+    if not pin_high:
+        set high = high + pad
     if kind == "time":
-        var pad = (high - low) * 0.02
-        if high == low:
-            set pad = 0.0
-        return Ok(time_axis(low - pad, high + pad, 5))
+        return Ok(time_axis(low, high, 5))
     return Ok(linear_axis(low, high, 5))
 
 fn kind_phrase(chart: Chart) -> Text:
