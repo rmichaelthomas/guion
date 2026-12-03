@@ -9405,6 +9405,17 @@ impl GrantHint {
         Self::entry("process", "commands", name, "--allow-command")
     }
 
+    /// The entry that allows one host function: `[capabilities] host = ["namespace:function"]`.
+    /// There is no command-line flag; an embedding application grants it in its `HostPolicy`.
+    pub fn host_function(name: &str) -> Self {
+        Self {
+            table: Some("capabilities".into()),
+            key: Some("host".into()),
+            value: name.into(),
+            flag: String::new(),
+        }
+    }
+
     pub fn clock() -> Self {
         Self {
             table: Some("clock".into()),

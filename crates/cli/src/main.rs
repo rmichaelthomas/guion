@@ -1484,6 +1484,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                         EffectKind::FileWrite => "file_write",
                         EffectKind::HttpRequest => "http_request",
                         EffectKind::PythonCall => "python_call",
+                        EffectKind::HostCall => "host_call",
                         EffectKind::EnvironmentRead => "environment_read",
                         EffectKind::ClockRead => "clock_read",
                         EffectKind::ClockSleep => "clock_sleep",

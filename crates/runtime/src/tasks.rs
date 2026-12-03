@@ -108,6 +108,7 @@ struct TaskParts {
     native_compilations: Arc<AtomicUsize>,
     policy: HostPolicy,
     http: Option<Arc<HostHttpClient>>,
+    host_functions: crate::HostFunctionTable,
     sockets: net_ops::SocketTable,
     channels: Arc<ChannelTable>,
 }
@@ -124,6 +125,7 @@ impl TaskParts {
         database_roots.extend(policy.additional_file_roots.iter().cloned());
         database_roots.extend(policy.file_root_aliases.values().cloned());
         Instance {
+            host_functions: self.host_functions,
             tape: self.tape,
             tape_lane: lane,
             parallel_calls: 0,
@@ -276,6 +278,7 @@ impl Instance {
             // A task keeps its output for the parent to merge when it is waited for.
             policy: self.policy.clone().with_streaming_output(false),
             http: self.http.clone(),
+            host_functions: Arc::clone(&self.host_functions),
             sockets: self.sockets.share(),
             channels: Arc::clone(&self.channels),
         };
