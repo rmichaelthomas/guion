@@ -9,12 +9,12 @@ Fields occur in this order, without padding:
 | Field | Encoding | Meaning |
 |---|---|---|
 | Magic | 4 bytes `VRTA` | Identifies a Guion artifact. |
-| Format version | `u32` | Reader accepts versions 14 through 94. The current writer emits 94. |
+| Format version | `u32` | Reader accepts versions 14 through 95. The current writer emits 95. |
 | Source name | string | Entry source identity; relative names are portable. |
 | Entry function | string | Name of the entry function, normally `main`. |
 | Sources | count, then strings | Source graph in stable compiler order. A span's `source_id` indexes this table. |
 | Records | count, then record entries | Each entry is name, field count, then each field's name and encoded type. |
-| External declarations | count, then external entries | Each entry is symbol name, module, callable, parameter count, each parameter name and type, then result type. |
+| External declarations | count, then external entries | Each entry is, from format 95, a kind byte (0 Python, 1 host), then symbol name, module, callable, parameter count, each parameter name and type, then result type. Formats 94 and earlier have no kind byte and every entry is Python. For a host external `module` holds the namespace and `callable` the function, so the target `namespace:function` is `module` and `callable` joined by `:`. |
 | Functions | count, then function entries | Each entry is name, parameter count and types, result type, local count, instruction count, then instructions. |
 | Build metadata | versioned optional entry | Present in formats 15 and later. Its byte layout is below. |
 
@@ -320,6 +320,7 @@ Every instruction is its span followed by a one-byte opcode tag and the listed o
 | 235 | `FileOpenWriter` | — (format 94: pops a `Text` path and pushes `Result[FileWriter, FileError]`; the path resolves inside the file root as `WriteText`'s does and the file is created or emptied; needs the file-write grant, reports `filesystem.write`, charges a 64 KiB buffer to the allocation budget; a reader rejects tags 235 to 237 below format 94 with `E_ARTIFACT_VERSION`) |
 | 236 | `FileWrite` | — (format 94: pops a `Text`, then a `FileWriter`, and pushes `Result[Unit, FileError]`; appends the text through the writer's buffer; text over `max_file_bytes` is the runtime fault `R_FILE_LIMIT`, a closed writer `R_RESOURCE_CLOSED`) |
 | 237 | `FileCloseWriter` | — (format 94: pops a `FileWriter` and pushes `Result[Unit, FileError]`; writes out the buffer and closes the file, a failure to write being `Err` with code `R_FILE_WRITE`; the writer is closed either way) |
+| 238 | `HostCall` | external index, argument count (format 95: calls the host external at that index with that many positional arguments, which are on the stack in order; pushes the declared result. The external must have kind host and the count must equal its parameter count; the verifier refuses `HostCall` on a Python external and `PythonCall` or `PythonCallKw` on a host external. A reader rejects tag 238 below format 95 with `E_ARTIFACT_VERSION`) |
 
 Opcode tags are append-only within a format version. Tags 73–132 were added by successive format versions; format-version checks reject artifacts that use an instruction newer than their declared version. Format 36 adds stable generic sorting; the named comparator has signature `(T, T) -> Int` and must have a pure transitive call graph. Format 37 adds Unicode normalization/case mapping, exact-byte HMAC, instance-owned SQLite/TOML resources, and iCalendar parsing. Native resource type tag 17 is valid in format 37; resource handles remain non-serializable values. Format 38 adds byte-preserving HTTP request and response bodies through `http_request_bytes`. Format 39 adds explicit-grant wall-clock access through `unix_time_ms()` and `time_today_local()`.
 
@@ -412,6 +413,8 @@ Format 92 adds `List` (tag 233), the instruction family behind `list_slice`, `li
 Format 93 adds `JsonKeysInOrder` (tag 234), the instruction behind `json_keys_in_order`. It is pure and runs in the browser VM. An artifact below format 93 that uses it is rejected with `E_ARTIFACT_VERSION` (`json_keys_in_order requires artifact format 93`), on read and on write; formats 14 through 92 remain readable.
 
 Format 94 adds `FileOpenWriter` (tag 235), `FileWrite` (236) and `FileCloseWriter` (237), the instructions behind `fs_open_writer`, `fs_write` and `fs_close_writer`, and the native resource type `FileWriter`. An artifact below format 94 that uses any of them is rejected with `E_ARTIFACT_VERSION` (`file writers require artifact format 94`), on read and on write; formats 14 through 93 remain readable. The browser VM refuses them with `R_HOST_UNSUPPORTED`.
+
+Format 95 adds `HostCall` (tag 238) and the external kind. A source declaration `extern host "namespace:function" fn alias(parameters) -> Type` compiles to an external of kind host, and a call to it compiles to `HostCall(index, argc)`; positional arguments only. The target is two parts that each match `[a-z][a-z0-9_]*`, with `.` allowed inside the namespace. Host signatures may use `Int`, `Float64`, `Bool`, `Text`, `Bytes`, `Unit`, `List`, `Map`, records, `Option`, `Result` and `Json` and nothing else; the compiler (`E_EXTERN_HOST_TYPE`) and the verifier refuse any other type. An artifact below format 95 that has a host external or a `HostCall` is rejected with `E_ARTIFACT_VERSION` (`host functions require artifact format 95`), on read and on write; formats 14 through 94 remain readable and every external in them is Python. From format 95 every external entry carries the kind byte, so an artifact with Python externals is one byte per external longer than at format 94; an artifact with no externals differs only in its version.
 
 ## Build metadata and reproducibility
 

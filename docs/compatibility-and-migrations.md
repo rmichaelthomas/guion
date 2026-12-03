@@ -26,6 +26,13 @@ The rename is a pre-1.0 transition. The current CLI retains read compatibility f
 
 This compatibility is a migration aid, not a guarantee that old names will remain supported through 1.0. New projects and new outputs use Guion names. A Guion project may continue to contain a legacy-named manifest while it is being migrated; avoid creating both old and new manifest or lock files in the same project, because that makes project identity ambiguous.
 
+## Moving from 0.10.0 to the next release (unreleased)
+
+Nothing is removed or renamed, and no word is newly reserved. Programs written for 0.10.0 compile and run unchanged.
+
+- **Artifact format 95.** The runtime reads formats 14 through 95 and writes 95. A program that uses the list toolkit (`list_slice` and the rest) needs format 92, `json_keys_in_order` format 93, the file writer (`fs_open_writer`, `fs_write`, `fs_close_writer`) format 94, and an `extern host` declaration format 95; an older runtime refuses such an artifact with `E_ARTIFACT_VERSION`. From format 95 each external function entry carries a kind byte, so an artifact with `extern python` declarations is one byte per declaration longer than at format 94; it loads and runs the same.
+- **Browser ABI 1.1.** The browser module reports ABI 1.1. It is additive: a request that carries `abi` 1.0 gets the same response as before. A host that checks `guion_wasm_abi_version()` for an exact `0x0001_0000` should accept major version 1 with any minor version, as the SPEC says.
+
 ## Moving from 0.9.1 to 0.10.0
 
 Nothing is removed or renamed, and no word is newly reserved. Programs written for 0.9.1 compile and run unchanged.

@@ -1,0 +1,11 @@
+extern host "app:fetch_title" fn fetch_title(id: Int) -> Text
+extern host "app:save_note" fn save_note(note: Text) -> Bool
+
+fn main() -> Int:
+    print("asking the page")
+    let title = fetch_title(7)
+    print("title: " + title)
+    let saved = save_note("read " + title)
+    if saved:
+        print("saved")
+    return len(title)

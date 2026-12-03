@@ -1,0 +1,46 @@
+[
+  {
+    "name": "greet",
+    "response": "{\"abi\":{\"major\":1,\"minor\":0},\"ok\":true,\"value\":{\"type\":\"Text\",\"value\":\"Hello, Ada\"},\"stdout\":\"hi\\n\",\"steps\":6}"
+  },
+  {
+    "name": "main",
+    "response": "{\"abi\":{\"major\":1,\"minor\":0},\"ok\":true,\"value\":{\"type\":\"Int\",\"value\":\"7\"},\"stdout\":\"\",\"steps\":2}"
+  },
+  {
+    "name": "capability",
+    "response": "{\"abi\":{\"major\":1,\"minor\":0},\"ok\":false,\"code\":\"E_CAPABILITY_UNSUPPORTED\",\"message\":\"ABI 1.0 grants no host capabilities\"}"
+  },
+  {
+    "name": "runtime-error",
+    "response": "{\"abi\":{\"major\":1,\"minor\":0},\"ok\":false,\"stdout\":\"\",\"steps\":3,\"code\":\"R_DIV_ZERO\",\"message\":\"integer division by zero\"}"
+  },
+  {
+    "name": "unknown-entry",
+    "response": "{\"abi\":{\"major\":1,\"minor\":0},\"ok\":false,\"stdout\":\"\",\"steps\":0,\"code\":\"R_EXPORT_UNKNOWN\",\"message\":\"unknown function `nope`\"}"
+  },
+  {
+    "name": "version-2",
+    "response": "{\"abi\":{\"major\":1,\"minor\":0},\"ok\":false,\"code\":\"E_ABI_VERSION\",\"message\":\"unsupported ABI version 2.0; this module implements 1.0\"}"
+  },
+  {
+    "name": "version-1-2",
+    "response": "{\"abi\":{\"major\":1,\"minor\":0},\"ok\":false,\"code\":\"E_ABI_VERSION\",\"message\":\"unsupported ABI version 1.2; this module implements 1.0\"}"
+  },
+  {
+    "name": "malformed",
+    "response": "{\"abi\":{\"major\":1,\"minor\":0},\"ok\":false,\"code\":\"E_ABI_REQUEST\",\"message\":\"key must be a string at line 1 column 2\"}"
+  },
+  {
+    "name": "unknown-field",
+    "response": "{\"abi\":{\"major\":1,\"minor\":0},\"ok\":false,\"code\":\"E_ABI_REQUEST\",\"message\":\"unknown field `extra`, expected one of `abi`, `entry`, `arguments`, `capabilities`, `limits` at line 1 column 84\"}"
+  },
+  {
+    "name": "limit",
+    "response": "{\"abi\":{\"major\":1,\"minor\":0},\"ok\":false,\"code\":\"E_ABI_LIMIT\",\"message\":\"requested limits exceed this module's browser ceilings (10000 steps, 65536 output bytes)\"}"
+  },
+  {
+    "name": "bad-int",
+    "response": "{\"abi\":{\"major\":1,\"minor\":0},\"ok\":false,\"code\":\"E_ABI_VALUE\",\"message\":\"integer values must use canonical signed decimal notation\"}"
+  }
+]

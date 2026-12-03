@@ -249,6 +249,186 @@ fn compiles_typed_python_declarations_and_rejects_signature_mismatches() {
     assert_eq!(mismatch.code, "E_TYPE_ARGUMENT");
 }
 
+fn compile_host(
+    declaration: &str,
+    body: &str,
+) -> Result<guion_model::Artifact, guion_model::Diagnostic> {
+    compile(
+        "host.gu",
+        &format!("{declaration}\n\nfn main() -> Int:\n{body}\n"),
+    )
+}
+
+#[test]
+fn compiles_host_declarations_to_host_calls() {
+    use guion_model::{ExternalKind, Op};
+    let artifact = compile_host(
+        "extern host \"app.store:load_count\" fn load_count(key: Text) -> Int",
+        "    return load_count(\"a\")",
+    )
+    .expect("host declaration compiles");
+    assert_eq!(
+        artifact.format_version,
+        guion_model::Artifact::CURRENT_VERSION
+    );
+    assert_eq!(artifact.externals.len(), 1);
+    assert_eq!(artifact.externals[0].kind, ExternalKind::Host);
+    assert_eq!(artifact.externals[0].module, "app.store");
+    assert_eq!(artifact.externals[0].callable, "load_count");
+    assert!(artifact.functions[0]
+        .code
+        .iter()
+        .any(|instruction| matches!(instruction.op, Op::HostCall(0, 1))));
+    assert!(!artifact.functions[0]
+        .code
+        .iter()
+        .any(|instruction| matches!(instruction.op, Op::PythonCall(..) | Op::PythonCallKw(..))));
+    let bytes = artifact.to_bytes().unwrap();
+    let mut decoded = guion_model::Artifact::from_bytes(&bytes).unwrap();
+    decoded.compiled_source_sha256 = artifact.compiled_source_sha256.clone();
+    assert_eq!(decoded, artifact);
+
+    // Every D4 type is accepted, records included.
+    compile(
+        "host-types.gu",
+        "record Point:\n    x: Int\n    tags: List[Text]\n\nextern host \"app:all\" fn all(a: Int, b: Float64, c: Bool, d: Text, e: Bytes, f: List[Int], g: Map[Text, Int], h: Point, i: Option[Int], j: Result[Int, Text], k: Json) -> Unit\n\nfn main() -> Int:\n    return 0\n",
+    )
+    .expect("every wire type is accepted");
+}
+
+#[test]
+fn a_sort_key_that_reaches_a_host_call_is_effectful() {
+    let error = compile(
+        "host-sort.gu",
+        "extern host \"ns:rank\" fn rank(value: Int) -> Int\n\nfn key(value: Int) -> Int:\n    return rank(value)\n\nfn main() -> Int:\n    return len(sort_by_int_key([3, 1], key))\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "E_SORT_EFFECT", "{}", error.message);
+}
+
+#[test]
+fn host_declaration_errors() {
+    // Other languages still name both supported forms.
+    let language = compile_host("extern ruby \"a:b\" fn f() -> Int", "    return 0").unwrap_err();
+    assert_eq!(language.code, "E_EXTERN_LANGUAGE");
+    assert!(
+        language.message.contains("extern host"),
+        "{}",
+        language.message
+    );
+    assert!(
+        language.message.contains("extern python"),
+        "{}",
+        language.message
+    );
+
+    for target in [
+        "nocolon", ":f", "ns:", "Ns:f", "ns:Fn", "1ns:f", "ns..x:f", "ns.:f", "ns:f.g", "ns:f-g",
+    ] {
+        let error = compile_host(
+            &format!("extern host \"{target}\" fn f() -> Int"),
+            "    return 0",
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "E_EXTERN_TARGET", "{target}");
+        assert!(
+            error.message.contains("host"),
+            "{target}: {}",
+            error.message
+        );
+    }
+    let unquoted = compile_host("extern host ns fn f() -> Int", "    return 0").unwrap_err();
+    assert_eq!(unquoted.code, "E_EXTERN_TARGET");
+
+    for ty in [
+        "Task[Int]",
+        "JsonError",
+        "FileError",
+        "HttpError",
+        "TaskError",
+        "FileReader",
+        "Map[Int, Int]",
+    ] {
+        let error = compile_host(
+            &format!("extern host \"ns:f\" fn f(value: {ty}) -> Int"),
+            "    return 0",
+        )
+        .unwrap_err();
+        assert!(
+            error.code == "E_EXTERN_HOST_TYPE"
+                || error.code == "E_SYNTAX"
+                || error.code == "E_TYPE_UNKNOWN",
+            "{ty}: {} {}",
+            error.code,
+            error.message
+        );
+    }
+    let parameter = compile_host(
+        "extern host \"ns:f\" fn f(first: Int, second: JsonError) -> Int",
+        "    return 0",
+    )
+    .unwrap_err();
+    assert_eq!(parameter.code, "E_EXTERN_HOST_TYPE");
+    assert!(
+        parameter.message.contains("`second`"),
+        "{}",
+        parameter.message
+    );
+    assert!(
+        parameter.message.contains("JsonError"),
+        "{}",
+        parameter.message
+    );
+    let result =
+        compile_host("extern host \"ns:f\" fn f() -> FileError", "    return 0").unwrap_err();
+    assert_eq!(result.code, "E_EXTERN_HOST_TYPE");
+    assert!(result.message.contains("result"), "{}", result.message);
+    let nested = compile_host(
+        "extern host \"ns:f\" fn f() -> Result[Int, HttpError]",
+        "    return 0",
+    )
+    .unwrap_err();
+    assert_eq!(nested.code, "E_EXTERN_HOST_TYPE");
+    let record = compile(
+        "host-record.gu",
+        "record Holder:\n    error: JsonError\n\nextern host \"ns:f\" fn f(h: Holder) -> Int\n\nfn main() -> Int:\n    return 0\n",
+    )
+    .unwrap_err();
+    assert_eq!(record.code, "E_EXTERN_HOST_TYPE");
+    assert!(record.message.contains("Holder"), "{}", record.message);
+
+    let keyword = compile_host(
+        "extern host \"ns:f\" fn f(value: Int) -> Int",
+        "    return f(value=1)",
+    )
+    .unwrap_err();
+    assert_eq!(keyword.code, "E_EXTERN_HOST_KEYWORD");
+    let arity = compile_host(
+        "extern host \"ns:f\" fn f(value: Int) -> Int",
+        "    return f()",
+    )
+    .unwrap_err();
+    assert_eq!(arity.code, "E_CALL_ARITY");
+    let mismatch = compile_host(
+        "extern host \"ns:f\" fn f(value: Int) -> Int",
+        "    return f(\"x\")",
+    )
+    .unwrap_err();
+    assert_eq!(mismatch.code, "E_TYPE_ARGUMENT");
+
+    for language in ["python", "host"] {
+        let public = compile(
+            "pub-extern.gu",
+            &format!(
+                "pub extern {language} \"a:b\" fn f() -> Int\n\nfn main() -> Int:\n    return 0\n"
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(public.code, "E_EXTERN_PUBLIC");
+        assert!(!public.message.contains("Python"), "{}", public.message);
+    }
+}
+
 #[test]
 fn imported_module_instruction_keeps_its_own_source_id() {
     use guion_model::Op;

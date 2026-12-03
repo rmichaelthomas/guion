@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Guion WebAssembly ABI 1.1 request",
+  "description": "An ABI 1.1 request. `capabilities` lists the host functions (`extern host` names) the page will answer; a call to any other host function is R_HOST_CALL_DENIED. A request that carries abi 1.0 is validated by v1-request.schema.json instead.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["abi", "entry", "arguments", "capabilities"],
+  "properties": {
+    "abi": {"$ref": "#/$defs/version"},
+    "entry": {"type": "string", "minLength": 1, "maxLength": 128},
+    "arguments": {"type": "array", "maxItems": 100000, "description": "At most 4096 unless limits.allowRaisedSizes is true.", "items": {"$ref": "v1-request.schema.json#/$defs/value"}},
+    "capabilities": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/hostFunctionName"}
+    },
+    "limits": {"$ref": "v1-request.schema.json#/$defs/limits"}
+  },
+  "$defs": {
+    "version": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["major", "minor"],
+      "properties": {"major": {"const": 1}, "minor": {"const": 1}}
+    },
+    "hostFunctionName": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*:[a-z][a-z0-9_]*$",
+      "description": "namespace:function. Each part matches [a-z][a-z0-9_]*; a namespace may join such parts with a dot. At most 128 bytes."
+    }
+  }
+}

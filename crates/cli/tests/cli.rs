@@ -4355,3 +4355,269 @@ fn lint_counts_symbols_re_exported_through_pub_import_as_used() {
     assert!(output.status.success(), "{report}");
     assert!(!report.contains("W_UNUSED_IMPORT"), "{report}");
 }
+
+const HOST_PROGRAM: &str = "extern host \"app:lookup\" fn lookup(id: Int) -> Text\n\nfn load(path: Text) -> Text:\n    return unwrap(read_text(path))\n\nfn title(id: Int) -> Text:\n    return lookup(id)\n\nfn main() -> Int:\n    print(load(\"input.txt\"))\n    print(title(7))\n    return 0\n";
+
+fn host_scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("guion-host-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn inspect_json_reports_transitive_runtime_and_host_effects() {
+    let dir = host_scratch("inspect");
+    let file = dir.join("main.gu");
+    fs::write(&file, HOST_PROGRAM).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["inspect", "--json", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["functions"]["main"]["effects"],
+        serde_json::json!(["filesystem.read", "host.call", "output.write"])
+    );
+    assert_eq!(
+        report["functions"]["title"]["effects"],
+        serde_json::json!(["host.call"])
+    );
+    assert_eq!(
+        report["functions"]["load"]["host_calls"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        report["functions"]["main"]["host_calls"],
+        serde_json::json!(["app:lookup"])
+    );
+    assert_eq!(report["host_calls"][0]["function"], "app:lookup");
+    assert_eq!(report["host_calls"][0]["effect"], "host.call");
+    assert_eq!(report["host_calls"][0]["parameters"][0]["name"], "id");
+    assert_eq!(report["host_calls"][0]["parameters"][0]["type"], "Int");
+    assert_eq!(report["host_calls"][0]["result"], "Text");
+    assert_eq!(report["host_calls"][0]["reachable_from_entry"], true);
+    assert_eq!(report["python_calls"], serde_json::json!([]));
+    let human = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["inspect", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(human.status.success());
+    let human = String::from_utf8_lossy(&human.stdout);
+    assert!(human.contains("host.call"), "{human}");
+    assert!(human.contains("[host: app:lookup]"), "{human}");
+    assert!(
+        human.contains("extern host app:lookup as lookup(Int) -> Text (host function)"),
+        "{human}"
+    );
+    assert!(!human.contains("python-interop"), "{human}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn doc_json_reports_host_function_signatures() {
+    let dir = host_scratch("doc");
+    let source = dir.join("api.gu");
+    fs::write(&source, HOST_PROGRAM).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["doc", "--json", source.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["host_functions"][0]["function"], "app:lookup");
+    assert_eq!(report["host_functions"][0]["name"], "lookup");
+    assert_eq!(report["host_functions"][0]["parameters"][0]["name"], "id");
+    assert_eq!(report["host_functions"][0]["result"], "Text");
+    assert_eq!(report["python_functions"], serde_json::json!([]));
+    assert_eq!(report["optional_profiles"], serde_json::json!([]));
+    let title = report["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|function| function["name"] == "title")
+        .unwrap();
+    assert_eq!(title["host_calls"], serde_json::json!(["app:lookup"]));
+    let human = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["doc", source.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(human.status.success());
+    assert!(String::from_utf8_lossy(&human.stdout)
+        .contains("host function app:lookup(id: Int) -> Text"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn check_succeeds_and_reports_the_host_effect_but_run_and_test_fail_unavailable() {
+    let dir = host_scratch("run");
+    let source = dir.join("main.gu");
+    fs::write(
+        &source,
+        "extern host \"app:lookup\" fn lookup(id: Int) -> Text\n\nfn main() -> Int:\n    print(\"before\")\n    print(lookup(7))\n    return 0\n\nfn test_lookup() -> Unit:\n    assert(lookup(1) == \"x\")\n\nfn test_plain() -> Unit:\n    assert(1 + 1 == 2)\n",
+    )
+    .unwrap();
+    let guion = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_guion"))
+            .current_dir(&dir)
+            .env("GUION_NO_PROMPT", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let checked = guion(&["check", "main.gu"]);
+    assert!(checked.status.success());
+    let stdout = String::from_utf8_lossy(&checked.stdout);
+    assert!(stdout.contains("effect host.call: app:lookup"), "{stdout}");
+    let json = guion(&["check", "main.gu", "--json"]);
+    assert!(json.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(json["effects"], serde_json::json!(["host.call"]));
+    assert_eq!(json["host_calls"], serde_json::json!(["app:lookup"]));
+
+    let built = guion(&["build", "main.gu", "-o", "main.gub"]);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+
+    for target in ["main.gu", "main.gub"] {
+        let ran = guion(&["run", target]);
+        assert!(!ran.status.success());
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert!(stderr.contains("R_HOST_CALL_UNAVAILABLE"), "{stderr}");
+        assert!(stderr.contains("app:lookup"), "{stderr}");
+        assert!(
+            stderr.contains("run by an application that provides it"),
+            "{stderr}"
+        );
+        assert!(String::from_utf8_lossy(&ran.stdout).contains("before"));
+    }
+
+    let tested = guion(&["test", "main.gu"]);
+    assert!(!tested.status.success());
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&tested.stdout),
+        String::from_utf8_lossy(&tested.stderr)
+    );
+    assert!(all.contains("R_HOST_CALL_UNAVAILABLE"), "{all}");
+    assert!(all.contains("app:lookup"), "{all}");
+    assert!(all.contains("test_plain"), "{all}");
+
+    let grants = guion(&["inspect", "--grants", "--json", "main.gu"]);
+    assert!(grants.status.success());
+    let grants: serde_json::Value = serde_json::from_slice(&grants.stdout).unwrap();
+    assert_eq!(grants["needs"][0]["effect"], "host_function");
+    assert_eq!(grants["needs"][0]["target"], "app:lookup");
+    assert_eq!(grants["needs"][0]["granted"], false);
+    assert_eq!(grants["needs"][0]["grant"], serde_json::Value::Null);
+    assert_eq!(grants["missing"], serde_json::json!([]));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_manifest_host_entry_does_not_make_the_command_line_provide_the_function() {
+    let dir = host_scratch("manifest");
+    fs::write(
+        dir.join("guion.toml"),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.gu\"\n\n[capabilities]\nhost = [\"app:lookup\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.gu"),
+        "extern host \"app:lookup\" fn lookup(id: Int) -> Text\n\nfn main() -> Int:\n    print(lookup(7))\n    return 0\n",
+    )
+    .unwrap();
+    let ran = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .current_dir(&dir)
+        .env("GUION_NO_PROMPT", "1")
+        .args(["run", "main.gu"])
+        .output()
+        .unwrap();
+    assert!(!ran.status.success());
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(stderr.contains("R_HOST_CALL_UNAVAILABLE"), "{stderr}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+// The two example programs the host function documentation shows are checked and inspected
+// from the files themselves, and the `host_calls` excerpt on the page is what inspect prints.
+#[test]
+fn the_documented_host_function_examples_check_and_inspect() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let guion = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_guion"))
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap()
+    };
+    for (path, names) in [
+        (
+            "language/examples/host_functions.gu",
+            vec!["shop:price_of", "shop:record_total"],
+        ),
+        (
+            "docs/browser-wasm-abi/examples/host-call.gu",
+            vec!["app:fetch_title", "app:save_note"],
+        ),
+    ] {
+        let checked = guion(&["check", path]);
+        assert!(
+            checked.status.success(),
+            "{path}: {}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
+        let inspected = guion(&["inspect", "--json", path]);
+        assert!(inspected.status.success(), "{path}");
+        let report: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+        let found: Vec<&str> = report["host_calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|call| call["function"].as_str().unwrap())
+            .collect();
+        assert_eq!(found, names, "{path}");
+        assert!(report["required_effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e == "host.call"));
+        // `guion run` provides no host function.
+        let ran = guion(&["run", path]);
+        assert!(!ran.status.success());
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("R_HOST_CALL_UNAVAILABLE"),
+            "{path}"
+        );
+    }
+    let report: serde_json::Value = serde_json::from_slice(
+        &guion(&[
+            "inspect",
+            "--json",
+            "docs/browser-wasm-abi/examples/host-call.gu",
+        ])
+        .stdout,
+    )
+    .unwrap();
+    let excerpt = serde_json::to_string_pretty(&serde_json::json!({
+        "host_calls": report["host_calls"]
+    }))
+    .unwrap();
+    let page = fs::read_to_string(root.join("docs/host-functions.md")).unwrap();
+    assert!(
+        page.contains(&format!("```json\n{excerpt}\n```")),
+        "docs/host-functions.md must show the host_calls of `guion inspect --json`"
+    );
+}

@@ -10,6 +10,7 @@
 //! processes = ["git"]             # commands it runs
 //! clock = true                    # reads the system clock
 //! python = true                   # calls into Python
+//! host = ["app.ui:notify"]        # host functions the embedding application provides
 //! ```
 //!
 //! `guion check` compares the declaration with what static inspection finds in the library's own
@@ -20,21 +21,35 @@
 
 use std::collections::BTreeSet;
 
+/// `namespace:function`: the namespace is parts of `[a-z][a-z0-9_]*` joined by `.`, the function
+/// is one such part. The same rule the compiler applies to an `extern host` target.
+fn host_function_name_is_valid(name: &str) -> bool {
+    fn part(part: &str) -> bool {
+        let mut chars = part.chars();
+        chars.next().is_some_and(|c| c.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    }
+    name.split_once(':')
+        .is_some_and(|(namespace, function)| namespace.split('.').all(part) && part(function))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Capabilities {
     pub network: BTreeSet<String>,
     pub files: BTreeSet<String>,
     pub environment: BTreeSet<String>,
     pub processes: BTreeSet<String>,
+    pub host: BTreeSet<String>,
     pub clock: bool,
     pub python: bool,
 }
 
-const KEYS: [&str; 6] = [
+const KEYS: [&str; 7] = [
     "network",
     "files",
     "environment",
     "processes",
+    "host",
     "clock",
     "python",
 ];
@@ -91,6 +106,7 @@ impl Capabilities {
             files: list("files")?,
             environment: list("environment")?,
             processes: list("processes")?,
+            host: list("host")?,
             clock: flag("clock")?,
             python: flag("python")?,
         };
@@ -101,6 +117,15 @@ impl Capabilities {
         {
             return Err(format!(
                 "[capabilities].files entries must be \"read\" or \"write\", got `{bad}`"
+            ));
+        }
+        if let Some(bad) = capabilities
+            .host
+            .iter()
+            .find(|name| !host_function_name_is_valid(name))
+        {
+            return Err(format!(
+                "[capabilities].host entries must look like \"namespace:function\" (lowercase letters, digits and `_`; the namespace may join parts with `.`), got `{bad}`"
             ));
         }
         Ok(capabilities)
@@ -122,6 +147,9 @@ impl Capabilities {
         }
         if !self.processes.is_empty() {
             table.insert("processes".into(), list(&self.processes));
+        }
+        if !self.host.is_empty() {
+            table.insert("host".into(), list(&self.host));
         }
         if self.clock {
             table.insert("clock".into(), toml::Value::Boolean(true));
@@ -158,6 +186,7 @@ impl Capabilities {
             &self.processes,
             &approved.processes,
         );
+        extend("host", "functions", &self.host, &approved.host);
         if self.clock && !approved.clock {
             lines.push("clock: +true".into());
         }
@@ -202,6 +231,30 @@ impl Capabilities {
             .filter(|(effect, covered, _)| used.contains(*effect) && !covered)
             .map(|(effect, _, entry)| format!("{effect} ({entry})"))
             .collect()
+    }
+
+    /// The host functions in `used` that this declaration does not list, each with the entry that
+    /// would cover it, for example `host.call app:notify (host = ["app:notify"])`.
+    pub fn uncovered_host_calls(&self, used: &BTreeSet<String>) -> Vec<String> {
+        used.difference(&self.host)
+            .map(|name| format!("host.call {name} (host = [{name:?}])"))
+            .collect()
+    }
+
+    /// Compares the declared host functions with the ones the library's own modules reach.
+    /// Returns `(errors, warnings)`: reaching one that is not declared is an error, declaring one
+    /// nothing reaches is a warning.
+    pub fn compare_with_host_calls(&self, used: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
+        let errors = used
+            .difference(&self.host)
+            .map(|name| format!("the library calls the host function `{name}` but does not declare it; add `host = [\"{name}\"]` to [capabilities] in guion.toml"))
+            .collect();
+        let warnings = self
+            .host
+            .difference(used)
+            .map(|name| format!("[capabilities] declares the host function `{name}` but the library never calls it"))
+            .collect();
+        (errors, warnings)
     }
 
     /// Compares a declaration with the effects static inspection found in the library's own
@@ -343,6 +396,35 @@ mod tests {
         assert!(errors.iter().any(|e| e.contains("process.spawn")));
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("clock"));
+    }
+
+    #[test]
+    fn host_entries_are_validated_compared_and_widened() {
+        let declared = parse("[capabilities]\nhost = [\"app.ui:notify\", \"app:unused\"]\n");
+        assert_eq!(
+            Capabilities::from_toml(Some(&declared.to_toml())).unwrap(),
+            declared
+        );
+        for bad in ["notify", "App:notify", "app:", ":x", "a b:c"] {
+            let text = format!("[capabilities]\nhost = [\"{bad}\"]\n");
+            let value: toml::Value = toml::from_str(&text).unwrap();
+            assert!(
+                Capabilities::from_toml(value.get("capabilities")).is_err(),
+                "{bad}"
+            );
+        }
+        let (errors, warnings) =
+            declared.compare_with_host_calls(&effects(&["app.ui:notify", "app:other"]));
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("app:other"));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("app:unused"));
+        let wider =
+            parse("[capabilities]\nhost = [\"app.ui:notify\", \"app:more\", \"app:unused\"]\n");
+        assert_eq!(
+            wider.delta_beyond(&declared),
+            vec!["host: +functions [\"app:more\"]"]
+        );
     }
 
     #[test]

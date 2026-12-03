@@ -7,10 +7,10 @@
 //! implements it for environments such as WebAssembly by rejecting those operations.
 
 use guion_model::{
-    Artifact, BigInt, CodecFunction, CryptoFunction, FileErrorValue, Float64, FsFunction,
-    HttpErrorValue, JsonErrorValue, MathFunction, NativeResourceValue, Op, RegexFunction,
-    RuntimeError, ShareAcrossThreads, Shared, SharedJson, SharedText, Span, TaskErrorValue,
-    TextMap, Type, Value,
+    Artifact, BigInt, CodecFunction, CryptoFunction, ExternalFunction, FileErrorValue, Float64,
+    FsFunction, HttpErrorValue, JsonErrorValue, MathFunction, NativeResourceValue, Op,
+    RegexFunction, RuntimeError, ShareAcrossThreads, Shared, SharedJson, SharedText, Span,
+    TaskErrorValue, TextMap, Type, Value,
 };
 use std::{
     cell::Cell,
@@ -408,6 +408,94 @@ pub trait VmHost {
     /// Execute an instruction the portable core does not implement itself. The host must
     /// either perform it (adjusting the stack as the instruction requires) or return an error.
     fn host_op(&mut self, context: HostOpContext<'_>) -> Result<(), RuntimeError>;
+    /// Answer a call to a function the embedder provides (`extern host`). The arguments have
+    /// been checked against the declaration. Return the value, or `Pending` to pause the run
+    /// until the embedder resumes it. The default provides no host functions.
+    fn host_call(
+        &mut self,
+        external: &ExternalFunction,
+        args: &[Value],
+        span: Span,
+    ) -> Result<HostCallAnswer, RuntimeError> {
+        let _ = args;
+        Err(host_call_unavailable_error(external, span))
+    }
+}
+
+/// How the embedder answers a host call.
+pub enum HostCallAnswer {
+    /// The value is ready now.
+    Value(Value),
+    /// The embedder will answer later; pause the run.
+    Pending,
+}
+
+/// `namespace:function`, the name a program and its embedder know a host function by.
+pub fn host_function_name(external: &ExternalFunction) -> String {
+    format!("{}:{}", external.module, external.callable)
+}
+
+/// The error for a host call the embedder does not provide.
+#[cold]
+pub fn host_call_unavailable_error(external: &ExternalFunction, span: Span) -> RuntimeError {
+    RuntimeError::new(
+        "R_HOST_CALL_UNAVAILABLE",
+        format!(
+            "host function `{}` is not provided by this host; the program must be run by an application that provides it",
+            host_function_name(external)
+        ),
+        span,
+    )
+}
+
+#[cold]
+fn host_call_argument_error(
+    external: &ExternalFunction,
+    args: &[Value],
+    artifact: &Artifact,
+    limits: &VmLimits,
+    span: Span,
+) -> Option<RuntimeError> {
+    for (index, (value, ty)) in args.iter().zip(&external.parameters).enumerate() {
+        if !value_matches(value, ty, &artifact.records) {
+            return Some(RuntimeError::new(
+                "R_CALL_TYPE",
+                format!(
+                    "argument {} of host function `{}` does not match its declared type {ty:?}",
+                    index + 1,
+                    host_function_name(external)
+                ),
+                span,
+            ));
+        }
+        if let Some(error) = value_limit_error_at_boundary(value, limits, span) {
+            return Some(error);
+        }
+    }
+    None
+}
+
+/// Check what the embedder answered against the declared result type and the value limits.
+#[cold]
+fn host_call_result_error(
+    external: &ExternalFunction,
+    value: &Value,
+    artifact: &Artifact,
+    limits: &VmLimits,
+    span: Span,
+) -> Option<RuntimeError> {
+    if !value_matches(value, &external.result, &artifact.records) {
+        return Some(RuntimeError::new(
+            "R_CALL_TYPE",
+            format!(
+                "host function `{}` returned a value that does not match its declared result type {:?}",
+                host_function_name(external),
+                external.result
+            ),
+            span,
+        ));
+    }
+    value_limit_error_at_boundary(value, limits, span)
 }
 
 /// Build the interpreter frame for a call after the caller has checked depth limits.
@@ -463,12 +551,178 @@ pub fn run_frames<H: VmHost>(
     run_frames_with_stack(host, vec![initial], budget)
 }
 
-/// Drive an already active VM call stack to completion.
+/// Drive an already active VM call stack to completion. A host call the embedder answers later
+/// cannot be waited for from here: use [`run_frames_resumable`] for that.
 pub fn run_frames_with_stack<H: VmHost>(
     host: &mut H,
     frames: Vec<VmFrame>,
     budget: Arc<Budget>,
 ) -> Result<Value, RuntimeError> {
+    match drive_frames(host, frames, &budget)? {
+        LoopExit::Finished(value) => Ok(value),
+        LoopExit::Suspended {
+            mut frames,
+            external,
+            span,
+            ..
+        } => {
+            let name = host_function_name(&host.artifact().externals[external]);
+            let mut error = RuntimeError::new(
+                "R_HOST_CALL_NESTED",
+                format!(
+                    "host function `{name}` answered later, but it was called from code that cannot pause (a callback, a sort key, a parallel worker or native code); answer it immediately"
+                ),
+                span,
+            );
+            let top = frames.pop().expect("a suspended run has frames");
+            append_guest_call_trace(&mut error, top.call_site, &frames);
+            Err(error)
+        }
+    }
+}
+
+/// How a run that may pause ended.
+pub enum RunOutcome {
+    Finished(Value),
+    /// The run is paused at a host call the embedder will answer.
+    Suspended(Suspension),
+}
+
+/// A run paused at a host call. It holds the call stack and the budget it was running under.
+pub struct Suspension {
+    frames: Vec<VmFrame>,
+    budget: Arc<Budget>,
+    external: usize,
+    args: Vec<Value>,
+    span: Span,
+}
+
+impl Suspension {
+    /// The declaration being called.
+    pub fn external<'a>(&self, artifact: &'a Artifact) -> &'a ExternalFunction {
+        &artifact.externals[self.external]
+    }
+
+    pub fn external_index(&self) -> usize {
+        self.external
+    }
+
+    pub fn arguments(&self) -> &[Value] {
+        &self.args
+    }
+
+    /// Where the call is in the source.
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
+    pub fn budget(&self) -> &Arc<Budget> {
+        &self.budget
+    }
+
+    /// Continue with the embedder's answer: the value is checked against the declared result
+    /// and pushed where the call was, or the error is raised at the call.
+    pub fn resume<H: VmHost>(
+        mut self,
+        host: &mut H,
+        answer: Result<Value, RuntimeError>,
+    ) -> Result<RunOutcome, RuntimeError> {
+        let span = self.span;
+        let fail = |mut error: RuntimeError, frames: &mut Vec<VmFrame>| {
+            let top = frames.pop().expect("a suspended run has frames");
+            append_guest_call_trace(&mut error, top.call_site, frames);
+            error
+        };
+        let externally_cancelled = host.externally_cancelled();
+        if self.budget.is_cancelled() || externally_cancelled {
+            let error = cancelled_error(&self.budget, externally_cancelled, span);
+            return Err(fail(error, &mut self.frames));
+        }
+        let value = match answer {
+            Ok(value) => value,
+            Err(mut error) => {
+                if error.trace.first().copied().unwrap_or_default() == Span::default() {
+                    error.trace = vec![span];
+                } else if !error.trace.contains(&span) {
+                    error.trace.push(span);
+                }
+                return Err(fail(error, &mut self.frames));
+            }
+        };
+        let artifact = Arc::clone(host.artifact());
+        let limits = host.limits();
+        if let Some(error) = host_call_result_error(
+            &artifact.externals[self.external],
+            &value,
+            &artifact,
+            &limits,
+            span,
+        ) {
+            return Err(fail(error, &mut self.frames));
+        }
+        self.frames
+            .last_mut()
+            .expect("a suspended run has frames")
+            .stack
+            .push(value);
+        match drive_frames(host, self.frames, &self.budget)? {
+            LoopExit::Finished(value) => Ok(RunOutcome::Finished(value)),
+            LoopExit::Suspended {
+                frames,
+                external,
+                args,
+                span,
+            } => Ok(RunOutcome::Suspended(Suspension {
+                frames,
+                budget: self.budget,
+                external,
+                args,
+                span,
+            })),
+        }
+    }
+}
+
+/// Drive an active VM call stack until it finishes or pauses at a host call.
+pub fn run_frames_resumable<H: VmHost>(
+    host: &mut H,
+    frames: Vec<VmFrame>,
+    budget: Arc<Budget>,
+) -> Result<RunOutcome, RuntimeError> {
+    match drive_frames(host, frames, &budget)? {
+        LoopExit::Finished(value) => Ok(RunOutcome::Finished(value)),
+        LoopExit::Suspended {
+            frames,
+            external,
+            args,
+            span,
+        } => Ok(RunOutcome::Suspended(Suspension {
+            frames,
+            budget,
+            external,
+            args,
+            span,
+        })),
+    }
+}
+
+/// Why the frame loop stopped.
+enum LoopExit {
+    Finished(Value),
+    Suspended {
+        /// The whole call stack, innermost last; the innermost is past the host call.
+        frames: Vec<VmFrame>,
+        external: usize,
+        args: Vec<Value>,
+        span: Span,
+    },
+}
+
+fn drive_frames<H: VmHost>(
+    host: &mut H,
+    frames: Vec<VmFrame>,
+    budget: &Arc<Budget>,
+) -> Result<LoopExit, RuntimeError> {
     if budget.runtime_profile.is_some() {
         run_frames_with_stack_profiled::<true, _>(host, frames, budget)
     } else {
@@ -479,8 +733,8 @@ pub fn run_frames_with_stack<H: VmHost>(
 fn run_frames_with_stack_profiled<const PROFILED: bool, H: VmHost>(
     host: &mut H,
     mut frames: Vec<VmFrame>,
-    budget: Arc<Budget>,
-) -> Result<Value, RuntimeError> {
+    budget: &Arc<Budget>,
+) -> Result<LoopExit, RuntimeError> {
     assert!(!frames.is_empty(), "guest frame stack must not be empty");
     let fast_host_forwarders = host
         .artifact()
@@ -505,17 +759,31 @@ fn run_frames_with_stack_profiled<const PROFILED: bool, H: VmHost>(
         let frame = frames.pop().expect("guest frame stack is non-empty");
         let current_call_site = frame.call_site;
         match execute_vm_frame_with_forwarders::<PROFILED, _>(
-            host, frame, &budget, &shared, &mut pool,
+            host, frame, budget, &shared, &mut pool,
         ) {
             Err(mut error) => {
                 append_guest_call_trace(&mut error, current_call_site, &frames);
                 return Err(error);
             }
+            Ok(VmStep::HostCall {
+                frame,
+                external,
+                args,
+                span,
+            }) => {
+                frames.push(frame);
+                return Ok(LoopExit::Suspended {
+                    frames,
+                    external,
+                    args,
+                    span,
+                });
+            }
             Ok(VmStep::Return(value)) => {
                 if let Some(parent) = frames.last_mut() {
                     parent.stack.push(value);
                 } else {
-                    return Ok(value);
+                    return Ok(LoopExit::Finished(value));
                 }
             }
             Ok(VmStep::Call {
@@ -527,7 +795,7 @@ fn run_frames_with_stack_profiled<const PROFILED: bool, H: VmHost>(
                 target,
                 args,
                 frame.depth.saturating_add(1),
-                &budget,
+                budget,
                 Some(span),
             ) {
                 Ok(FrameStart::Returned(value)) => {
@@ -4076,6 +4344,53 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 pool.give(stack);
                 return Ok(VmStep::Return(result));
             }
+            Op::HostCall(index, argc) => {
+                instruction_fuel.flush();
+                let span = instruction.span;
+                let external = artifact.externals.get(*index).ok_or_else(|| {
+                    RuntimeError::new(
+                        "R_STACK_INVALID",
+                        "host call references a missing declaration",
+                        span,
+                    )
+                })?;
+                let mut call_args = Vec::with_capacity(*argc);
+                for _ in 0..*argc {
+                    call_args.push(pop!());
+                }
+                call_args.reverse();
+                if let Some(error) =
+                    host_call_argument_error(external, &call_args, artifact, limits, span)
+                {
+                    return Err(error);
+                }
+                match host.host_call(external, &call_args, span)? {
+                    HostCallAnswer::Value(value) => {
+                        if let Some(error) =
+                            host_call_result_error(external, &value, artifact, limits, span)
+                        {
+                            return Err(error);
+                        }
+                        push_stack!(value);
+                        poll_cancellation = true;
+                    }
+                    HostCallAnswer::Pending => {
+                        return Ok(VmStep::HostCall {
+                            frame: VmFrame {
+                                function_index,
+                                depth,
+                                call_site,
+                                locals,
+                                stack,
+                                ip,
+                            },
+                            external: *index,
+                            args: call_args,
+                            span,
+                        });
+                    }
+                }
+            }
             _ => {
                 instruction_fuel.flush();
                 let host_started = if PROFILED {
@@ -5107,6 +5422,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::TaskMessage => "TaskMessage",
         Op::PythonCall(_, _) => "PythonCall",
         Op::PythonCallKw(_, _, _) => "PythonCallKw",
+        Op::HostCall(_, _) => "HostCall",
         Op::HttpGet => "HttpGet",
         Op::JsonParse => "JsonParse",
         Op::JsonStringify => "JsonStringify",
@@ -5333,6 +5649,14 @@ pub enum VmStep {
         span: Span,
     },
     Return(Value),
+    /// The embedder will answer a host call later. `frame` is past the call instruction with
+    /// the arguments already popped.
+    HostCall {
+        frame: VmFrame,
+        external: usize,
+        args: Vec<Value>,
+        span: Span,
+    },
 }
 
 pub fn append_guest_call_trace(
@@ -5689,6 +6013,14 @@ impl Budget {
             local_cancellation: None,
             runtime_profile,
         }
+    }
+
+    /// Instructions consumed so far: the configured ceiling less what remains. Fuel a native
+    /// or parallel section reserved and gave back is not counted.
+    #[inline]
+    pub fn steps_used(&self) -> u64 {
+        self.instruction_limit
+            .saturating_sub(self.remaining.load(Ordering::Relaxed))
     }
 
     #[inline]
@@ -6646,6 +6978,25 @@ pub struct PortableHost {
     steps_used: u64,
     verified: Option<Result<(), RuntimeError>>,
     toml: services::TomlRegistry,
+    /// The `namespace:function` names the embedder has granted; a host call to any other
+    /// name is refused. Empty by default.
+    host_grants: std::collections::BTreeSet<String>,
+    /// The step ceiling of the run in progress, so a resumed run can report steps used.
+    run_max_steps: u64,
+    #[cfg(test)]
+    test_hooks: TestHostHooks,
+}
+
+/// What the unit tests script on a [`PortableHost`]: its answers to host calls and a register
+/// form to run with.
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct TestHostHooks {
+    /// When set, host calls are answered from `answers` instead of the grant set.
+    scripted: bool,
+    answers: std::collections::VecDeque<Result<Option<Value>, RuntimeError>>,
+    calls: Vec<(String, Vec<Value>)>,
+    registers: Option<Arc<RegisterPrograms>>,
 }
 
 impl PortableHost {
@@ -6657,7 +7008,22 @@ impl PortableHost {
             steps_used: 0,
             verified: None,
             toml: services::TomlRegistry::new(limits.max_text_bytes),
+            host_grants: std::collections::BTreeSet::new(),
+            run_max_steps: 0,
+            #[cfg(test)]
+            test_hooks: TestHostHooks::default(),
         }
+    }
+
+    /// Grant the named host functions (`namespace:function`). A granted call pauses the run
+    /// for the embedder to answer; any other host call is `R_HOST_CALL_DENIED`.
+    pub fn with_host_grants<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.host_grants = names.into_iter().map(Into::into).collect();
+        self
     }
 
     /// Instructions consumed by the latest invocation, including one that failed.
@@ -6669,6 +7035,11 @@ impl PortableHost {
         std::mem::take(&mut self.output)
     }
 
+    /// The output printed so far by the run in progress, without taking it.
+    pub fn output(&self) -> &str {
+        &self.output
+    }
+
     /// Run an exported function with at most `max_steps` instructions.
     pub fn invoke(
         &mut self,
@@ -6676,6 +7047,69 @@ impl PortableHost {
         args: Vec<Value>,
         max_steps: u64,
     ) -> Result<PortableRun, RuntimeError> {
+        let (index, args, budget) = self.begin_invocation(export, args, max_steps)?;
+        let result = match self.start_frame(index, args, 0, &budget, None) {
+            Ok(FrameStart::Returned(value)) => Ok(value),
+            Ok(FrameStart::Vm(frame)) => run_frames(self, frame, Arc::clone(&budget)),
+            Ok(FrameStart::VmFrames(frames)) => {
+                run_frames_with_stack(self, frames, Arc::clone(&budget))
+            }
+            Err(error) => Err(error),
+        };
+        self.steps_used = max_steps.saturating_sub(budget.remaining.load(Ordering::Relaxed));
+        result.map(|return_value| PortableRun {
+            return_value,
+            steps: self.steps_used,
+        })
+    }
+
+    /// Like [`PortableHost::invoke`], but a call to a granted host function pauses the run:
+    /// the outcome is then a [`Suspension`] to resume with [`PortableHost::resume`]. Output
+    /// and steps accumulate across pauses; `steps_used` is current after every call.
+    pub fn invoke_resumable(
+        &mut self,
+        export: &str,
+        args: Vec<Value>,
+        max_steps: u64,
+    ) -> Result<RunOutcome, RuntimeError> {
+        let (index, args, budget) = self.begin_invocation(export, args, max_steps)?;
+        self.run_max_steps = max_steps;
+        let result = match self.start_frame(index, args, 0, &budget, None) {
+            Ok(FrameStart::Returned(value)) => Ok(RunOutcome::Finished(value)),
+            Ok(FrameStart::Vm(frame)) => {
+                run_frames_resumable(self, vec![frame], Arc::clone(&budget))
+            }
+            Ok(FrameStart::VmFrames(frames)) => {
+                run_frames_resumable(self, frames, Arc::clone(&budget))
+            }
+            Err(error) => Err(error),
+        };
+        self.steps_used = max_steps.saturating_sub(budget.remaining.load(Ordering::Relaxed));
+        result
+    }
+
+    /// Continue a run paused by [`PortableHost::invoke_resumable`] with the embedder's answer.
+    pub fn resume(
+        &mut self,
+        suspension: Suspension,
+        answer: Result<Value, RuntimeError>,
+    ) -> Result<RunOutcome, RuntimeError> {
+        let budget = Arc::clone(suspension.budget());
+        let result = suspension.resume(self, answer);
+        self.steps_used = self
+            .run_max_steps
+            .saturating_sub(budget.remaining.load(Ordering::Relaxed));
+        result
+    }
+
+    /// The entry checks shared by every invocation: verification, export lookup, arity,
+    /// argument types and limits. Returns the function index, the arguments and the budget.
+    fn begin_invocation(
+        &mut self,
+        export: &str,
+        args: Vec<Value>,
+        max_steps: u64,
+    ) -> Result<(usize, Vec<Value>, Arc<Budget>), RuntimeError> {
         self.output.clear();
         self.steps_used = 0;
         let artifact = Arc::clone(&self.artifact);
@@ -6720,25 +7154,51 @@ impl PortableHost {
                 return Err(error);
             }
         }
-        let result = match self.start_frame(index, args, 0, &budget, None) {
-            Ok(FrameStart::Returned(value)) => Ok(value),
-            Ok(FrameStart::Vm(frame)) => run_frames(self, frame, Arc::clone(&budget)),
-            Ok(FrameStart::VmFrames(frames)) => {
-                run_frames_with_stack(self, frames, Arc::clone(&budget))
-            }
-            Err(error) => Err(error),
-        };
-        self.steps_used = max_steps.saturating_sub(budget.remaining.load(Ordering::Relaxed));
-        result.map(|return_value| PortableRun {
-            return_value,
-            steps: self.steps_used,
-        })
+        Ok((index, args, budget))
     }
 }
 
 impl VmHost for PortableHost {
     fn artifact(&self) -> &Arc<Artifact> {
         &self.artifact
+    }
+
+    #[cfg(test)]
+    fn register_programs(&self) -> Option<Arc<RegisterPrograms>> {
+        self.test_hooks.registers.clone()
+    }
+
+    fn host_call(
+        &mut self,
+        external: &ExternalFunction,
+        args: &[Value],
+        span: Span,
+    ) -> Result<HostCallAnswer, RuntimeError> {
+        #[cfg(test)]
+        if self.test_hooks.scripted {
+            self.test_hooks
+                .calls
+                .push((host_function_name(external), args.to_vec()));
+            return match self.test_hooks.answers.pop_front() {
+                Some(Ok(Some(value))) => Ok(HostCallAnswer::Value(value)),
+                Some(Ok(None)) => Ok(HostCallAnswer::Pending),
+                Some(Err(error)) => Err(error),
+                None => Err(host_call_unavailable_error(external, span)),
+            };
+        }
+        let _ = args;
+        let name = host_function_name(external);
+        if self.host_grants.contains(&name) {
+            Ok(HostCallAnswer::Pending)
+        } else {
+            Err(RuntimeError::new(
+                "R_HOST_CALL_DENIED",
+                format!(
+                    "host function `{name}` is not granted; the page must list it in `capabilities`"
+                ),
+                span,
+            ))
+        }
     }
 
     fn limits(&self) -> VmLimits {
@@ -9808,6 +10268,289 @@ mod tests {
                 size_of::<SharedJson>() + written.len(),
                 "{source}"
             );
+        }
+    }
+
+    mod host_calls {
+        use super::*;
+
+        const ASK: &str = "extern host \"app:ask\" fn ask(x: Int) -> Int\n\n";
+
+        fn int(value: i64) -> Value {
+            Value::Int(BigInt::from_i64(value))
+        }
+
+        fn host_for(source: &str) -> PortableHost {
+            let artifact = guion_compiler::compile("host-call.gu", &format!("{ASK}{source}"))
+                .expect("program compiles");
+            PortableHost::new(Arc::new(artifact), VmLimits::default())
+        }
+
+        fn answers(host: &mut PortableHost, list: Vec<Result<Option<Value>, RuntimeError>>) {
+            host.test_hooks.scripted = true;
+            host.test_hooks.answers = list.into();
+        }
+
+        fn begin(host: &mut PortableHost, steps: u64) -> (Vec<VmFrame>, Arc<Budget>) {
+            let artifact = Arc::clone(host.artifact());
+            let index = artifact
+                .functions
+                .iter()
+                .position(|f| f.name == "main")
+                .unwrap();
+            let budget = Arc::new(Budget::new(steps, 1 << 24, CancellationToken::new(), None));
+            let frame = new_vm_frame(&artifact, index, vec![], 0, None);
+            (vec![frame], budget)
+        }
+
+        fn used(budget: &Budget, steps: u64) -> u64 {
+            steps - budget.remaining.load(Ordering::Relaxed)
+        }
+
+        fn finished(outcome: RunOutcome) -> Value {
+            match outcome {
+                RunOutcome::Finished(value) => value,
+                RunOutcome::Suspended(_) => panic!("expected the run to finish"),
+            }
+        }
+
+        fn suspended(outcome: RunOutcome) -> Suspension {
+            match outcome {
+                RunOutcome::Suspended(suspension) => suspension,
+                RunOutcome::Finished(_) => panic!("expected the run to pause"),
+            }
+        }
+
+        const SIMPLE: &str = "fn main() -> Int:\n    var a = ask(20)\n    return a + 2\n";
+
+        #[test]
+        fn answered_immediately() {
+            let mut host = host_for(SIMPLE);
+            answers(&mut host, vec![Ok(Some(int(100)))]);
+            let (frames, budget) = begin(&mut host, 1000);
+            let outcome = run_frames_resumable(&mut host, frames, budget).unwrap();
+            assert_eq!(finished(outcome), int(102));
+            assert_eq!(
+                host.test_hooks.calls,
+                vec![("app:ask".to_string(), vec![int(20)])]
+            );
+        }
+
+        #[test]
+        fn paused_and_resumed_with_a_value() {
+            let mut host = host_for(SIMPLE);
+            answers(&mut host, vec![Ok(None)]);
+            let (frames, budget) = begin(&mut host, 1000);
+            let outcome = run_frames_resumable(&mut host, frames, budget).unwrap();
+            let suspension = suspended(outcome);
+            let artifact = Arc::clone(host.artifact());
+            assert_eq!(suspension.external(&artifact).callable, "ask");
+            assert_eq!(suspension.arguments(), &[int(20)]);
+            let outcome = suspension.resume(&mut host, Ok(int(5))).unwrap();
+            assert_eq!(finished(outcome), int(7));
+        }
+
+        #[test]
+        fn paused_and_resumed_with_an_error() {
+            let mut host = host_for(SIMPLE);
+            answers(&mut host, vec![Ok(None)]);
+            let (frames, budget) = begin(&mut host, 1000);
+            let suspension = suspended(run_frames_resumable(&mut host, frames, budget).unwrap());
+            let call_span = suspension.span();
+            let failure =
+                RuntimeError::new("R_HOST_CALL_FAILED", "the store is gone", Span::default());
+            let error = match suspension.resume(&mut host, Err(failure)) {
+                Err(error) => error,
+                Ok(_) => panic!("expected the error to be raised"),
+            };
+            assert_eq!(error.code, "R_HOST_CALL_FAILED");
+            assert_eq!(error.message, "the store is gone");
+            assert!(error.trace.contains(&call_span), "{:?}", error.trace);
+            assert_ne!(call_span, Span::default());
+        }
+
+        #[test]
+        fn two_pauses_in_one_run() {
+            let mut host = host_for(
+                "fn main() -> Int:\n    var a = ask(1)\n    var b = ask(2)\n    return a * 10 + b\n",
+            );
+            answers(&mut host, vec![Ok(None), Ok(None)]);
+            let (frames, budget) = begin(&mut host, 1000);
+            let first = suspended(run_frames_resumable(&mut host, frames, budget).unwrap());
+            assert_eq!(first.arguments(), &[int(1)]);
+            let second = suspended(first.resume(&mut host, Ok(int(7))).unwrap());
+            assert_eq!(second.arguments(), &[int(2)]);
+            assert_eq!(
+                finished(second.resume(&mut host, Ok(int(3))).unwrap()),
+                int(73)
+            );
+        }
+
+        #[test]
+        fn a_pause_three_frames_deep_keeps_every_frames_locals() {
+            let mut host = host_for(
+                "fn c(x: Int) -> Int:\n    var local_c = x * 3\n    var r = ask(local_c)\n    return r + local_c\n\nfn b(x: Int) -> Int:\n    var local_b = x + 1000\n    var inner = c(x)\n    return inner + local_b\n\nfn a(x: Int) -> Int:\n    var local_a = x * 100000\n    var inner = b(x)\n    return inner + local_a\n\nfn main() -> Int:\n    var base = 4\n    var total = a(2)\n    return total + base\n",
+            );
+            answers(&mut host, vec![Ok(None)]);
+            let (frames, budget) = begin(&mut host, 10_000);
+            let suspension = suspended(run_frames_resumable(&mut host, frames, budget).unwrap());
+            assert_eq!(suspension.frames.len(), 4, "main, a, b and c");
+            assert_eq!(suspension.arguments(), &[int(6)]);
+            // c: 50 + 6; b: 56 + 1002; a: 1058 + 200000; main: 201058 + 4.
+            let outcome = suspension.resume(&mut host, Ok(int(50))).unwrap();
+            assert_eq!(finished(outcome), int(201_062));
+        }
+
+        #[test]
+        fn a_pending_answer_in_a_callback_is_nested() {
+            let mut host = host_for(
+                "fn work(x: Int) -> Int:\n    return ask(x)\n\nfn main() -> Int:\n    return len(map_list([1, 2, 3], work))\n",
+            );
+            answers(&mut host, vec![Ok(None)]);
+            let (frames, budget) = begin(&mut host, 10_000);
+            let error = match run_frames_resumable(&mut host, frames, budget) {
+                Err(error) => error,
+                Ok(_) => panic!("expected R_HOST_CALL_NESTED"),
+            };
+            assert_eq!(error.code, "R_HOST_CALL_NESTED");
+            assert!(error.message.contains("app:ask"), "{}", error.message);
+        }
+
+        #[test]
+        fn a_nested_call_answered_at_once_works() {
+            let mut host = host_for(
+                "fn work(x: Int) -> Int:\n    return ask(x)\n\nfn main() -> Int:\n    return len(map_list([1, 2, 3], work))\n",
+            );
+            answers(
+                &mut host,
+                vec![Ok(Some(int(1))), Ok(Some(int(2))), Ok(Some(int(3)))],
+            );
+            let (frames, budget) = begin(&mut host, 10_000);
+            let outcome = run_frames_resumable(&mut host, frames, budget).unwrap();
+            assert_eq!(finished(outcome), int(3));
+        }
+
+        #[test]
+        fn run_frames_reports_a_pause_as_nested() {
+            let mut host = host_for(SIMPLE);
+            answers(&mut host, vec![Ok(None)]);
+            let (mut frames, budget) = begin(&mut host, 1000);
+            let error = run_frames(&mut host, frames.pop().unwrap(), budget).unwrap_err();
+            assert_eq!(error.code, "R_HOST_CALL_NESTED");
+        }
+
+        #[test]
+        fn a_pause_costs_the_same_steps_as_an_immediate_answer() {
+            let steps = 1000;
+            let mut immediate = host_for(SIMPLE);
+            answers(&mut immediate, vec![Ok(Some(int(5)))]);
+            let (frames, budget) = begin(&mut immediate, steps);
+            let outcome =
+                run_frames_resumable(&mut immediate, frames, Arc::clone(&budget)).unwrap();
+            assert_eq!(finished(outcome), int(7));
+            let immediate_steps = used(&budget, steps);
+
+            let mut paused = host_for(SIMPLE);
+            answers(&mut paused, vec![Ok(None)]);
+            let (frames, budget) = begin(&mut paused, steps);
+            let suspension =
+                suspended(run_frames_resumable(&mut paused, frames, Arc::clone(&budget)).unwrap());
+            let at_pause = used(&budget, steps);
+            assert!(at_pause > 0 && at_pause < immediate_steps);
+            let outcome = suspension.resume(&mut paused, Ok(int(5))).unwrap();
+            assert_eq!(finished(outcome), int(7));
+            assert_eq!(used(&budget, steps), immediate_steps);
+        }
+
+        #[test]
+        fn a_wrong_result_type_names_the_function() {
+            for pending in [false, true] {
+                let mut host = host_for(SIMPLE);
+                let wrong = Value::Text("nope".into());
+                if pending {
+                    answers(&mut host, vec![Ok(None)]);
+                } else {
+                    answers(&mut host, vec![Ok(Some(wrong.clone()))]);
+                }
+                let (frames, budget) = begin(&mut host, 1000);
+                let result = run_frames_resumable(&mut host, frames, budget);
+                let error = if pending {
+                    match suspended(result.unwrap()).resume(&mut host, Ok(wrong)) {
+                        Err(error) => error,
+                        Ok(_) => panic!("expected a type error"),
+                    }
+                } else {
+                    match result {
+                        Err(error) => error,
+                        Ok(_) => panic!("expected a type error"),
+                    }
+                };
+                assert_eq!(error.code, "R_CALL_TYPE");
+                assert!(error.message.contains("app:ask"), "{}", error.message);
+            }
+        }
+
+        #[test]
+        fn the_default_host_names_the_missing_function() {
+            let mut host = host_for(SIMPLE);
+            host.test_hooks.scripted = true;
+            let (frames, budget) = begin(&mut host, 1000);
+            let error = match run_frames_resumable(&mut host, frames, budget) {
+                Err(error) => error,
+                Ok(_) => panic!("expected R_HOST_CALL_UNAVAILABLE"),
+            };
+            assert_eq!(error.code, "R_HOST_CALL_UNAVAILABLE");
+            assert!(error.message.contains("`app:ask`"), "{}", error.message);
+        }
+
+        #[test]
+        fn a_host_call_runs_with_register_programs_enabled() {
+            let source = "fn work(x: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < 10:\n        set total = total + i * 2\n        set i = i + 1\n    return total + ask(x)\n\nfn main() -> Int:\n    return work(1) + work(2)\n";
+            for pause in [false, true] {
+                let mut host = host_for(source);
+                let tables = Arc::new(build_register_programs(host.artifact()));
+                let work = host
+                    .artifact()
+                    .functions
+                    .iter()
+                    .position(|f| f.name == "work")
+                    .unwrap();
+                assert!(
+                    tables
+                        .get(work, &host.artifact().functions[work])
+                        .is_some_and(|program| program.covers_instruction_ranges()),
+                    "the loop in `work` has a register program"
+                );
+                host.test_hooks.registers = Some(tables);
+                if pause {
+                    answers(&mut host, vec![Ok(None), Ok(None)]);
+                } else {
+                    answers(&mut host, vec![Ok(Some(int(100))), Ok(Some(int(200)))]);
+                }
+                let (frames, budget) = begin(&mut host, 100_000);
+                let mut outcome = run_frames_resumable(&mut host, frames, budget).unwrap();
+                let mut answers_left = vec![int(200), int(100)];
+                while let RunOutcome::Suspended(suspension) = outcome {
+                    outcome = suspension
+                        .resume(&mut host, Ok(answers_left.pop().unwrap()))
+                        .unwrap();
+                }
+                assert_eq!(finished(outcome), int(90 + 100 + 90 + 200));
+            }
+        }
+
+        #[test]
+        fn cancellation_while_suspended_stops_the_resume() {
+            let mut host = host_for(SIMPLE);
+            answers(&mut host, vec![Ok(None)]);
+            let (frames, budget) = begin(&mut host, 1000);
+            let suspension = suspended(run_frames_resumable(&mut host, frames, budget).unwrap());
+            suspension.budget().cancellation.cancel();
+            let error = match suspension.resume(&mut host, Ok(int(1))) {
+                Err(error) => error,
+                Ok(_) => panic!("expected R_CANCELLED"),
+            };
+            assert_eq!(error.code, "R_CANCELLED");
         }
     }
 }

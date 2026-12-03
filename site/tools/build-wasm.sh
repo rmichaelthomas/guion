@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the two playground modules from this repository and record their hashes.
-#   guion_vm.wasm        guion-vm-wasm (browser ABI 1.0)
+#   guion_vm.wasm        guion-vm-wasm (browser ABI 1.1)
 #   guion_compiler.wasm  site/tools/wasm-compiler (single-file compile adapter)
 # Needs Rust 1.97.1 with the wasm32-unknown-unknown target. Run from anywhere.
 set -eu

@@ -1,7 +1,7 @@
 use guion_model::{
-    Artifact, BigInt, FileErrorValue, Float64, GrantHint, HigherOrderKind, HttpErrorValue,
-    JsonErrorValue, NativeResourceValue, Op, RuntimeError, ShareAcrossThreads, Shared, SharedJson,
-    SharedText, Span, TaskErrorValue, TextMap, Type, Value,
+    Artifact, BigInt, ExternalFunction, FileErrorValue, Float64, GrantHint, HigherOrderKind,
+    HttpErrorValue, JsonErrorValue, NativeResourceValue, Op, RuntimeError, ShareAcrossThreads,
+    Shared, SharedJson, SharedText, Span, TaskErrorValue, TextMap, Type, Value,
 };
 use guion_vm_core::ordering::{
     apply_sort_order, consume_sort_step, sort_allocation, sort_allocation_of, stable_sort_order,
@@ -10,10 +10,10 @@ use guion_vm_core::ordering::{
 pub use guion_vm_core::CancellationToken;
 use guion_vm_core::{
     build_register_programs, charge_allocation, check_call_depth, cloned_value_allocation,
-    finish_json_value, finish_shared_json, map_clone_allocation, new_vm_frame, opcode_profile_name,
-    shared_json_push_local_allocation, shared_json_set_local_allocation, value_matches, verify,
-    Budget, FrameStart, HostOpContext, OutputStream, RegisterPrograms, RuntimeProfileCounters,
-    VmFrame, VmHost, VmLimits,
+    finish_json_value, finish_shared_json, host_function_name, map_clone_allocation, new_vm_frame,
+    opcode_profile_name, shared_json_push_local_allocation, shared_json_set_local_allocation,
+    value_matches, verify, Budget, FrameStart, HostCallAnswer, HostOpContext, OutputStream,
+    RegisterPrograms, RuntimeProfileCounters, VmFrame, VmHost, VmLimits,
 };
 pub use guion_vm_core::{live_memory, set_live_memory_probe};
 use std::{
@@ -358,6 +358,57 @@ pub const DEFAULT_WORKER_CEILING: usize = 64;
 /// The most `[runtime] max_parallelism` may ask for.
 pub const MAX_WORKER_CEILING: usize = 1024;
 
+/// Why a host function failed. The message reaches the program as `R_HOST_CALL_FAILED`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostFunctionError {
+    message: String,
+}
+
+impl HostFunctionError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for HostFunctionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for HostFunctionError {}
+
+type HostFunctionBox = Box<dyn FnMut(&[Value]) -> Result<Value, HostFunctionError> + Send>;
+
+struct HostFunctionSlot(HostFunctionBox);
+
+impl std::fmt::Debug for HostFunctionSlot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("HostFunction")
+    }
+}
+
+type HostFunctionClosure = Arc<std::sync::Mutex<HostFunctionSlot>>;
+pub(crate) type HostFunctionTable = Arc<std::sync::Mutex<HashMap<String, HostFunctionClosure>>>;
+
+/// `namespace:function`: the namespace is parts of `[a-z][a-z0-9_]*` joined by `.`, the function
+/// is one such part. The same rule the compiler applies to an `extern host` target.
+fn host_function_name_is_valid(name: &str) -> bool {
+    fn part(part: &str) -> bool {
+        let mut chars = part.chars();
+        chars.next().is_some_and(|c| c.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    }
+    name.split_once(':')
+        .is_some_and(|(namespace, function)| namespace.split('.').all(part) && part(function))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectKind {
     ProgramOutput,
@@ -366,6 +417,7 @@ pub enum EffectKind {
     FileWrite,
     HttpRequest,
     PythonCall,
+    HostCall,
     EnvironmentRead,
     ClockRead,
     ClockSleep,
@@ -423,6 +475,9 @@ pub struct HostPolicy {
     pub allowed_environment_variables: HashSet<String>,
     /// Whether wall-clock reads are explicitly granted to the guest.
     pub allow_clock: bool,
+    /// Host functions (`namespace:function`) the program may call. Registering a function with
+    /// the instance never grants it; empty by default.
+    pub allowed_host_functions: HashSet<String>,
     /// Optional fixed Unix-millisecond value for deterministic embedders and tests.
     pub clock_unix_time_ms_override: Option<i64>,
     /// Replacement for the OS entropy source behind `crypto_random_bytes`, for embedders and
@@ -486,6 +541,7 @@ impl Default for HostPolicy {
             arguments: Vec::new(),
             allowed_environment_variables: HashSet::new(),
             allow_clock: false,
+            allowed_host_functions: HashSet::new(),
             clock_unix_time_ms_override: None,
             entropy_source: None,
             log_level: None,
@@ -543,6 +599,22 @@ impl HostPolicy {
     }
     pub fn with_arguments(mut self, arguments: Vec<String>) -> Self {
         self.arguments = arguments;
+        self
+    }
+    /// Allow the program to call the host function `name` (`namespace:function`). Registering
+    /// the function with the instance does not allow it; this does.
+    pub fn with_host_function(mut self, name: impl Into<String>) -> Self {
+        self.allowed_host_functions.insert(name.into());
+        self
+    }
+    /// Allow the program to call each of these host functions (`namespace:function`).
+    pub fn with_host_functions<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.allowed_host_functions
+            .extend(names.into_iter().map(Into::into));
         self
     }
     pub fn with_clock_access(mut self) -> Self {
@@ -790,6 +862,7 @@ impl Runtime {
         let native_constants = native_constant_table(&artifact);
         let artifact = share_artifact(artifact);
         Ok(Instance {
+            host_functions: HostFunctionTable::default(),
             tape,
             tape_lane: String::new(),
             parallel_calls: 0,
@@ -829,6 +902,7 @@ impl Runtime {
             replay_skip_stdout: replay_skip::ReplaySkip::default(),
             replay_skip_stderr: replay_skip::ReplaySkip::default(),
             closed: false,
+            steps_used: 0,
             worker_threads: HashSet::new(),
             cancelled: None,
             #[cfg(feature = "python-interop")]
@@ -1443,6 +1517,9 @@ fn fill_record_arguments(
 
 #[derive(Debug)]
 pub struct Instance {
+    /// Functions the embedder registered; shared with `parallel_map` workers, where calls are
+    /// serialized by the lock.
+    host_functions: HostFunctionTable,
     tape: Option<Arc<tape::Tape>>,
     /// The `parallel_map` item this instance runs, as a tape lane name; empty for the program.
     tape_lane: String,
@@ -1506,9 +1583,17 @@ pub struct Instance {
     channels: Arc<tasks::ChannelTable>,
     /// The commands this instance started in the background.
     processes: background::ProcessTable,
+    /// Instructions the latest invocation consumed.
+    steps_used: u64,
 }
 
 impl Instance {
+    /// Instructions the latest invocation consumed, including one that failed. The browser
+    /// module reports the same count for the same program.
+    pub fn steps_used(&self) -> u64 {
+        self.steps_used
+    }
+
     /// Standard output so far: what is kept plus what was streamed.
     fn stdout_bytes(&self) -> usize {
         self.output.len().saturating_add(self.streamed_bytes)
@@ -1827,6 +1912,56 @@ impl VmHost for Instance {
             .as_ref()
             .is_some_and(|native| native.has_function(index) && !native.vm_call_stays_in_vm(index));
         self.start_guest_frame(index, args, depth, budget.clone(), call_site, allow_native)
+    }
+
+    fn host_call(
+        &mut self,
+        external: &ExternalFunction,
+        args: &[Value],
+        span: Span,
+    ) -> Result<HostCallAnswer, RuntimeError> {
+        let name = host_function_name(external);
+        let Some(tape) = self.tape.clone() else {
+            return self
+                .host_call_live(external, &name, args, span)
+                .map(HostCallAnswer::Value);
+        };
+        let mut before = Vec::with_capacity(args.len() + 1);
+        before.push(Value::Text(name.as_str().into()));
+        before.extend_from_slice(args);
+        if tape.is_replay() {
+            // A replay never reaches the registered function: the tape supplies the answer.
+            let (_, values) = tape.replay(&self.tape_lane, "host_call", &name, span, &before)??;
+            return match values.into_iter().next() {
+                Some(Value::List(answer)) if answer.len() == 1 => {
+                    Ok(HostCallAnswer::Value(answer[0].clone()))
+                }
+                _ => Err(RuntimeError::new(
+                    "R_TAPE",
+                    format!("the tape holds no result for host function `{name}`"),
+                    span,
+                )),
+            };
+        }
+        let result = self.host_call_live(external, &name, args, span);
+        let after = result.as_ref().map(|value| {
+            // The answer goes on the tape inside a list: a bare value equal to the name or an
+            // argument would be taken for part of the call itself.
+            vec![Value::List(Shared::new(vec![value.clone()]))]
+        });
+        tape.record(
+            &self.tape_lane,
+            "host_call",
+            &name,
+            span,
+            &before,
+            &match (&after, &result) {
+                (Ok(after), _) => Ok(after.as_slice()),
+                (Err(_), Err(error)) => Err(error),
+                (Err(_), Ok(_)) => unreachable!(),
+            },
+        )?;
+        result.map(HostCallAnswer::Value)
     }
 
     fn host_op(&mut self, context: HostOpContext<'_>) -> Result<(), RuntimeError> {
@@ -5033,7 +5168,8 @@ impl Instance {
                 Span::default(),
             )?;
         }
-        let result = self.invoke_inner(index, args, 0, budget);
+        let result = self.invoke_inner(index, args, 0, Arc::clone(&budget));
+        self.steps_used = budget.steps_used();
         // A replay that stopped early (an error before it printed everything native code had
         // written) must not swallow output written afterwards.
         self.replay_skip_stdout.clear();
@@ -5124,6 +5260,88 @@ impl Instance {
     /// Number of additional effect attempts omitted after the report reached its cap.
     pub fn omitted_effects(&self) -> usize {
         self.omitted_effects
+    }
+
+    /// Register `function` as the host function `name` (`namespace:function`), replacing any
+    /// earlier one of that name. Registering does not allow the program to call it: the policy
+    /// must name it (`HostPolicy::with_host_function`). A `name` that is not
+    /// `namespace:function` is refused.
+    pub fn register_host_function<F>(
+        &mut self,
+        name: &str,
+        function: F,
+    ) -> Result<(), HostFunctionError>
+    where
+        F: FnMut(&[Value]) -> Result<Value, HostFunctionError> + Send + 'static,
+    {
+        if !host_function_name_is_valid(name) {
+            return Err(HostFunctionError::new(format!(
+                "`{name}` is not a host function name: use `namespace:function`, each part of lowercase letters, digits and `_` starting with a letter (a namespace may join parts with `.`)"
+            )));
+        }
+        let closure: HostFunctionClosure =
+            Arc::new(std::sync::Mutex::new(HostFunctionSlot(Box::new(function))));
+        self.host_functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(name.to_owned(), closure);
+        Ok(())
+    }
+
+    /// The live answer to a host call: unavailable, denied, failed, or the closure's value.
+    fn host_call_live(
+        &mut self,
+        external: &ExternalFunction,
+        name: &str,
+        args: &[Value],
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let registered = self
+            .host_functions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(name)
+            .cloned();
+        let Some(closure) = registered else {
+            return Err(guion_vm_core::host_call_unavailable_error(external, span));
+        };
+        if !self.policy.allowed_host_functions.contains(name) {
+            let hint = GrantHint::host_function(name);
+            let message = format!(
+                "host function `{name}` is not granted; allow it with HostPolicy::with_host_function(\"{name}\") or the manifest entry `[capabilities] host = [\"{name}\"]`"
+            );
+            self.policy
+                .record_denial("R_HOST_CALL_DENIED", &message, Some(&hint));
+            return Err(RuntimeError::new("R_HOST_CALL_DENIED", message, span).with_grant(hint));
+        }
+        let effect = self.begin_effect(EffectKind::HostCall, name);
+        let answer = {
+            let mut function = closure
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (function.0)(args)
+        };
+        match answer {
+            Ok(value) => {
+                self.finish_effect(effect, EffectOutcome::Returned);
+                Ok(value)
+            }
+            Err(error) => {
+                self.finish_effect(
+                    effect,
+                    if self.externally_cancelled() {
+                        EffectOutcome::Interrupted
+                    } else {
+                        EffectOutcome::ReturnedError
+                    },
+                );
+                Err(RuntimeError::new(
+                    "R_HOST_CALL_FAILED",
+                    format!("host function `{name}` failed: {}", error.message),
+                    span,
+                ))
+            }
+        }
     }
 
     fn begin_effect(&mut self, kind: EffectKind, target: impl AsRef<str>) -> usize {
@@ -7877,6 +8095,7 @@ impl Instance {
             native_deoptimization_sites: self.native_deoptimization_sites.clone(),
             native_compilations: self.native_compilations.clone(),
             http: self.http.clone(),
+            host_functions: Arc::clone(&self.host_functions),
             channels: Arc::clone(&self.channels),
             sockets: self.sockets.share(),
             each_limit,
@@ -8288,6 +8507,7 @@ struct ParallelItems {
     native_deoptimization_sites: Arc<std::sync::Mutex<BTreeMap<(usize, usize), usize>>>,
     native_compilations: Arc<AtomicUsize>,
     http: Option<Arc<HostHttpClient>>,
+    host_functions: HostFunctionTable,
     channels: Arc<tasks::ChannelTable>,
     sockets: net_ops::SocketTable,
     each_limit: Option<Duration>,
@@ -8314,6 +8534,7 @@ fn is_outside_effect(op: &Op) -> bool {
         | Op::WriteBytes
         | Op::PythonCall(..)
         | Op::PythonCallKw(..)
+        | Op::HostCall(..)
         | Op::HttpGet
         | Op::HttpRequest
         | Op::HttpRequestWithTimeout
@@ -8469,6 +8690,7 @@ impl ParallelItems {
             native_constants: self.native_constants.clone(),
             registers: self.registers.clone(),
             policy: self.policy.clone(),
+            host_functions: Arc::clone(&self.host_functions),
             native_enabled: self.native_enabled,
             native_code: self.native_code.clone(),
             tape: self.tape.clone(),
@@ -8635,6 +8857,7 @@ impl ParallelItems {
         };
         let lane_name = lane.clone();
         let mut worker = Instance {
+            host_functions: Arc::clone(&self.host_functions),
             tape: self.tape.clone(),
             tape_lane: lane,
             parallel_calls: 0,
@@ -8679,6 +8902,7 @@ impl ParallelItems {
             replay_skip_stdout: replay_skip::ReplaySkip::default(),
             replay_skip_stderr: replay_skip::ReplaySkip::default(),
             closed: false,
+            steps_used: 0,
             worker_threads: HashSet::new(),
             cancelled: Some(cancel.clone()),
             #[cfg(feature = "python-interop")]

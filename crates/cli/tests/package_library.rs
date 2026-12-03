@@ -142,6 +142,160 @@ fn undeclared_capability_use_fails_check_and_declaring_it_passes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+const CALLS_A_HOST_FUNCTION: &str = "extern host \"app:notify\" fn notify(message: Text) -> Bool\n\npub fn tell(message: Text) -> Bool:\n    return notify(message)\n";
+
+#[test]
+fn host_calls_must_be_declared_and_declared_but_unreached_ones_warn() {
+    let dir = scratch("lib-host");
+    let library = dir.join("fetcher");
+    write_library(&library, "", CALLS_A_HOST_FUNCTION);
+    let undeclared = guion(&library, &["check", "tests.gu"]);
+    assert!(!undeclared.status.success());
+    assert!(
+        text(&undeclared).contains("app:notify")
+            && text(&undeclared).contains("host = [\"app:notify\"]"),
+        "{}",
+        text(&undeclared)
+    );
+
+    write_library(
+        &library,
+        "\n[capabilities]\nhost = [\"app:notify\"]\n",
+        CALLS_A_HOST_FUNCTION,
+    );
+    let declared = guion(&library, &["check", "tests.gu"]);
+    assert!(declared.status.success(), "{}", text(&declared));
+
+    write_library(
+        &library,
+        "\n[capabilities]\nhost = [\"app:notify\", \"app:unused\"]\n",
+        CALLS_A_HOST_FUNCTION,
+    );
+    let extra = guion(&library, &["check", "tests.gu"]);
+    assert!(extra.status.success(), "{}", text(&extra));
+    assert!(
+        text(&extra).contains("`app:unused` but the library never calls it"),
+        "{}",
+        text(&extra)
+    );
+
+    write_library(
+        &library,
+        "\n[capabilities]\nhost = [\"Notify\"]\n",
+        CALLS_A_HOST_FUNCTION,
+    );
+    let malformed = guion(&library, &["check", "tests.gu"]);
+    assert!(!malformed.status.success());
+    assert!(
+        text(&malformed).contains("namespace:function"),
+        "{}",
+        text(&malformed)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn widening_host_entries_needs_approval_like_the_other_list_entries() {
+    let dir = scratch("lib-host-widen");
+    let library = dir.join("fetcher");
+    let project = dir.join("app");
+    write_library(
+        &library,
+        "\n[capabilities]\nhost = [\"app:notify\"]\n",
+        CALLS_A_HOST_FUNCTION,
+    );
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(
+        project.join("guion.toml"),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.gu\"\n\n[approved-capabilities.fetcher]\nhost = [\"app:notify\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("src/main.gu"),
+        "fn main() -> Int:\n    return 0\n",
+    )
+    .unwrap();
+    let added = guion(
+        &project,
+        &["add", "fetcher", "--path", library.to_str().unwrap()],
+    );
+    assert!(added.status.success(), "{}", text(&added));
+
+    write_library(
+        &library,
+        "\n[capabilities]\nhost = [\"app:notify\", \"app:more\"]\n",
+        CALLS_A_HOST_FUNCTION,
+    );
+    let refused = guion(&project, &["update"]);
+    assert!(!refused.status.success());
+    assert!(
+        text(&refused).contains("host: +functions [\"app:more\"]")
+            && text(&refused).contains("--approve-capabilities"),
+        "{}",
+        text(&refused)
+    );
+    let approved = guion(&project, &["update", "--approve-capabilities"]);
+    assert!(approved.status.success(), "{}", text(&approved));
+    let manifest = std::fs::read_to_string(project.join("guion.toml")).unwrap();
+    assert!(manifest.contains("app:more"), "{manifest}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_package_that_reaches_a_host_call_beyond_its_approval_stops_the_program() {
+    let dir = scratch("lib-host-approved");
+    let library = dir.join("fetcher");
+    let project = dir.join("app");
+    write_library(
+        &library,
+        "\n[capabilities]\nhost = [\"app:notify\"]\n",
+        CALLS_A_HOST_FUNCTION,
+    );
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(
+        project.join("guion.toml"),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.gu\"\n\n[approved-capabilities.fetcher]\nfiles = [\"read\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("src/main.gu"),
+        "import \"pkg:fetcher/src/lib.gu\"\n\nfn main() -> Int:\n    if tell(\"hi\"):\n        return 1\n    return 0\n",
+    )
+    .unwrap();
+    let added = guion(
+        &project,
+        &[
+            "add",
+            "fetcher",
+            "--path",
+            library.to_str().unwrap(),
+            "--approve-capabilities",
+        ],
+    );
+    assert!(added.status.success(), "{}", text(&added));
+    // Approve only file reads for the check below.
+    std::fs::write(
+        project.join("guion.toml"),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.gu\"\n\n[approved-capabilities.fetcher]\nfiles = [\"read\"]\n",
+    )
+    .unwrap();
+    let checked = guion(&project, &["check", "src/main.gu"]);
+    assert!(!checked.status.success(), "{}", text(&checked));
+    assert!(
+        text(&checked).contains("fetcher: host.call app:notify"),
+        "{}",
+        text(&checked)
+    );
+    let inspected = guion(&project, &["inspect", "--json", "src/main.gu"]);
+    assert!(inspected.status.success(), "{}", text(&inspected));
+    let report: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    assert_eq!(
+        report["package_effects"]["fetcher"]["host_calls"],
+        serde_json::json!(["app:notify"])
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn hosts_named_in_the_code_must_be_declared() {
     let dir = scratch("lib-hosts");

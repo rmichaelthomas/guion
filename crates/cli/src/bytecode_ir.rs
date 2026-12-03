@@ -4,8 +4,8 @@ use std::{collections::BTreeMap, fs};
 
 use guion_model::{
     ArrayFunction, Artifact, BigInt, CodecFunction, CryptoFunction, ElementType, ExternalFunction,
-    Float64, FsFunction, Function, Instruction, MathFunction, NetFunction, Op, ProcessFunction,
-    RecordDefinition, RecordField, RegexFunction, Span, TlsFunction, Type, Value,
+    ExternalKind, Float64, FsFunction, Function, Instruction, MathFunction, NetFunction, Op,
+    ProcessFunction, RecordDefinition, RecordField, RegexFunction, Span, TlsFunction, Type, Value,
 };
 use serde_json::Value as Json;
 
@@ -199,6 +199,14 @@ fn parse_instruction(
                     string_array(object.get("keyword_names"), "PythonCallKw.keyword_names")?,
                 )
             }
+        }
+        "HostCall" => {
+            let name = required_str(object.get("function"), "HostCall.function")?;
+            let index = externals
+                .iter()
+                .position(|external| external.name == name)
+                .ok_or_else(|| format!("HostCall.function references unknown external `{name}`"))?;
+            Op::HostCall(index, required_usize(object.get("argc"), "HostCall.argc")?)
         }
         "MakeRecord" => {
             let name = required_str(object.get("record"), "MakeRecord.record")?;
@@ -764,7 +772,17 @@ fn parse_externals(value: Option<&Json>) -> Result<Vec<ExternalFunction>, String
                     "external `{name}` parameter names and types have different lengths"
                 ));
             }
+            let kind = match object.get("kind").map(Json::as_str) {
+                None | Some(Some("python")) => ExternalKind::Python,
+                Some(Some("host")) => ExternalKind::Host,
+                Some(_) => {
+                    return Err(format!(
+                        "external `{name}` kind must be \"python\" or \"host\""
+                    ));
+                }
+            };
             Ok(ExternalFunction {
+                kind,
                 name,
                 module: required_str(object.get("module"), "external.module")?.to_owned(),
                 callable: required_str(object.get("callable"), "external.callable")?.to_owned(),

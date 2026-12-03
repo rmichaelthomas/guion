@@ -125,9 +125,9 @@ mod tests {
     use super::Shared;
     use super::{
         Artifact, BigInt, BuildMetadata, CodecFunction, CryptoFunction, ExternalFunction,
-        FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue, ListFunction,
-        NetFunction, Op, PackageIdentity, ProcessFunction, RegexFunction, ResourceLimits,
-        SharedJson, Span, TlsFunction, Type, Value,
+        ExternalKind, FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue,
+        ListFunction, NetFunction, Op, PackageIdentity, ProcessFunction, RegexFunction,
+        ResourceLimits, SharedJson, Span, TlsFunction, Type, Value,
     };
 
     #[test]
@@ -1152,6 +1152,7 @@ mod tests {
                 ],
             }],
             externals: vec![ExternalFunction {
+                kind: ExternalKind::Python,
                 name: "factorial".into(),
                 module: "math".into(),
                 callable: "factorial".into(),
@@ -1613,6 +1614,128 @@ mod tests {
     #[test]
     fn json_keys_in_order_is_gated_on_format_93() {
         assert_gated(Op::JsonKeysInOrder, 93);
+    }
+
+    fn host_artifact(kind: ExternalKind, format_version: u32, op: Op) -> Artifact {
+        Artifact {
+            format_version,
+            build_metadata: None,
+            compiled_source_sha256: None,
+            source_name: "x".into(),
+            sources: vec!["x".into()],
+            entry: "main".into(),
+            functions: vec![Function {
+                name: "main".into(),
+                parameters: vec![],
+                result: Type::Int,
+                local_count: 0,
+                code: vec![
+                    Instruction {
+                        op: Op::Const(Value::Int(BigInt::from_usize(1))),
+                        span: Span::default(),
+                    },
+                    Instruction {
+                        op,
+                        span: Span::default(),
+                    },
+                    Instruction {
+                        op: Op::Return,
+                        span: Span::default(),
+                    },
+                ],
+            }],
+            externals: vec![ExternalFunction {
+                kind,
+                name: "ping".into(),
+                module: "app.core".into(),
+                callable: "ping".into(),
+                parameter_names: vec!["n".into()],
+                parameters: vec![Type::Int],
+                result: Type::Int,
+            }],
+            records: vec![],
+        }
+    }
+
+    #[test]
+    fn host_call_is_gated_on_format_95() {
+        assert_gated(Op::HostCall(0, 1), 95);
+    }
+
+    #[test]
+    fn host_external_round_trips_at_the_current_format() {
+        let artifact = host_artifact(
+            ExternalKind::Host,
+            Artifact::CURRENT_VERSION,
+            Op::HostCall(0, 1),
+        );
+        let bytes = artifact.to_bytes().unwrap();
+        let decoded = Artifact::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded, artifact);
+        assert_eq!(decoded.externals[0].kind, ExternalKind::Host);
+        assert_eq!(decoded.externals[0].module, "app.core");
+        assert_eq!(decoded.externals[0].callable, "ping");
+        // A Python external keeps its kind at the same format.
+        let python = host_artifact(
+            ExternalKind::Python,
+            Artifact::CURRENT_VERSION,
+            Op::PythonCall(0, 1),
+        );
+        let decoded = Artifact::from_bytes(&python.to_bytes().unwrap()).unwrap();
+        assert_eq!(decoded.externals[0].kind, ExternalKind::Python);
+    }
+
+    #[test]
+    fn host_external_alone_requires_format_95() {
+        // The declaration needs the format even when no instruction calls it.
+        let mut artifact = host_artifact(ExternalKind::Host, Artifact::CURRENT_VERSION, Op::Pop);
+        artifact.to_bytes().unwrap();
+        artifact.format_version = Artifact::CURRENT_VERSION - 1;
+        let error = artifact.to_bytes().unwrap_err();
+        assert_eq!(error.code, "E_ARTIFACT_VERSION");
+        assert!(error.message.contains("format 95"), "{}", error.message);
+    }
+
+    #[test]
+    fn host_call_below_format_95_is_refused_on_write_and_read() {
+        // Written at the current format, then the version field is lowered by hand: the
+        // reader must refuse tag 238 below format 95 as well.
+        let artifact = host_artifact(
+            ExternalKind::Host,
+            Artifact::CURRENT_VERSION,
+            Op::HostCall(0, 1),
+        );
+        let mut lowered = artifact.clone();
+        lowered.format_version = Artifact::CURRENT_VERSION - 1;
+        assert_eq!(lowered.to_bytes().unwrap_err().code, "E_ARTIFACT_VERSION");
+        let mut python_form = host_artifact(
+            ExternalKind::Python,
+            Artifact::CURRENT_VERSION - 1,
+            Op::HostCall(0, 1),
+        );
+        let write_error = python_form.to_bytes().unwrap_err();
+        assert_eq!(write_error.code, "E_ARTIFACT_VERSION");
+        assert!(write_error.message.contains("format 95"));
+        // Read side: encode the call at the current format with a Python external, then patch
+        // the version to the previous one. The layout differs (no kind byte below 95), so the
+        // read must fail on the version rule or on the layout, never succeed.
+        python_form.format_version = Artifact::CURRENT_VERSION;
+        let mut bytes = python_form.to_bytes().unwrap();
+        bytes[4..8].copy_from_slice(&(Artifact::CURRENT_VERSION - 1).to_le_bytes());
+        assert!(Artifact::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn previous_format_artifact_decodes_every_external_as_python() {
+        let artifact = host_artifact(
+            ExternalKind::Python,
+            Artifact::CURRENT_VERSION - 1,
+            Op::PythonCall(0, 1),
+        );
+        let bytes = artifact.to_bytes().unwrap();
+        let decoded = Artifact::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded, artifact);
+        assert_eq!(decoded.externals[0].kind, ExternalKind::Python);
     }
 
     #[test]
@@ -5022,6 +5145,7 @@ pub enum Op {
     TaskMessage,
     PythonCall(usize, usize),
     PythonCallKw(usize, usize, Vec<String>),
+    HostCall(usize, usize),
     HttpGet,
     JsonParse,
     JsonStringify,
@@ -5216,8 +5340,30 @@ pub struct Function {
     pub code: Vec<Instruction>,
 }
 
+/// What provides an external function (artifact format 95). Every external in a format 94 or
+/// earlier artifact is `Python`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExternalKind {
+    /// `extern python "module:callable"`: `module` and `callable` name a Python callable.
+    #[default]
+    Python,
+    /// `extern host "namespace:function"`: the application embedding Guion provides it.
+    /// `module` holds the namespace and `callable` the function.
+    Host,
+}
+
+impl ExternalKind {
+    fn tag(self) -> u8 {
+        match self {
+            ExternalKind::Python => 0,
+            ExternalKind::Host => 1,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalFunction {
+    pub kind: ExternalKind,
     pub name: String,
     pub module: String,
     pub callable: String,
@@ -5324,7 +5470,14 @@ impl Artifact {
         artifact_uses_int_map(self)
     }
 
-    pub const CURRENT_VERSION: u32 = 94;
+    /// Whether the artifact declares any `extern python` function.
+    pub fn has_python_externals(&self) -> bool {
+        self.externals
+            .iter()
+            .any(|external| external.kind == ExternalKind::Python)
+    }
+
+    pub const CURRENT_VERSION: u32 = 95;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -5722,6 +5875,12 @@ impl Artifact {
                 LIST_FUNCTIONS_REQUIRE_92,
             ));
         }
+        if self.format_version < 95 && artifact_uses_host_functions(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                HOST_FUNCTIONS_REQUIRE_95,
+            ));
+        }
         if self.format_version < 94 && artifact_uses_file_writer(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -5875,6 +6034,9 @@ impl Artifact {
                     "E_ARTIFACT_SIGNATURE",
                     "external parameter names and types have different lengths",
                 ));
+            }
+            if self.format_version >= 95 {
+                w.u8(external.kind.tag());
             }
             w.string(&external.name)?;
             w.string(&external.module)?;
@@ -6212,6 +6374,11 @@ impl Artifact {
                     Op::FileOpenWriter => w.u8(235),
                     Op::FileWrite => w.u8(236),
                     Op::FileCloseWriter => w.u8(237),
+                    Op::HostCall(target, argc) => {
+                        w.u8(238);
+                        w.count(*target)?;
+                        w.count(*argc)?;
+                    }
                     Op::RandomBytes => w.u8(201),
                     Op::SqliteBeginRead => w.u8(202),
                     Op::LogAppend => w.u8(203),
@@ -6410,6 +6577,20 @@ impl Artifact {
         let ne = r.count()?;
         let mut externals = Vec::with_capacity(ne);
         for _ in 0..ne {
+            let kind = if format_version >= 95 {
+                match r.u8()? {
+                    0 => ExternalKind::Python,
+                    1 => ExternalKind::Host,
+                    tag => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_EXTERNAL_KIND",
+                            format!("unknown external kind {tag}"),
+                        ));
+                    }
+                }
+            } else {
+                ExternalKind::Python
+            };
             let name = r.string()?;
             let module = r.string()?;
             let callable = r.string()?;
@@ -6422,6 +6603,7 @@ impl Artifact {
             }
             let result = r.ty()?;
             externals.push(ExternalFunction {
+                kind,
                 name,
                 module,
                 callable,
@@ -6921,6 +7103,13 @@ impl Artifact {
                         return Err(ArtifactError::new(
                             "E_ARTIFACT_VERSION",
                             LIST_FUNCTIONS_REQUIRE_92,
+                        ));
+                    }
+                    238 if format_version >= 95 => Op::HostCall(r.count()?, r.count()?),
+                    238 => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_VERSION",
+                            HOST_FUNCTIONS_REQUIRE_95,
                         ));
                     }
                     235 if format_version >= 94 => Op::FileOpenWriter,
@@ -7822,6 +8011,21 @@ fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
     })
 }
 
+const HOST_FUNCTIONS_REQUIRE_95: &str = "host functions require artifact format 95";
+
+fn artifact_uses_host_functions(artifact: &Artifact) -> bool {
+    artifact
+        .externals
+        .iter()
+        .any(|external| external.kind == ExternalKind::Host)
+        || artifact.functions.iter().any(|function| {
+            function
+                .code
+                .iter()
+                .any(|instruction| matches!(instruction.op, Op::HostCall(_, _)))
+        })
+}
+
 fn artifact_uses_file_writer(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function.code.iter().any(|instruction| {
@@ -8522,6 +8726,7 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                         | Op::Environment
                         | Op::PythonCall(_, _)
                         | Op::PythonCallKw(_, _, _)
+                        | Op::HostCall(_, _)
                         | Op::HttpGet
                         | Op::HttpRequest
                         | Op::HttpRequestWithTimeout
@@ -9198,6 +9403,17 @@ impl GrantHint {
 
     pub fn command(name: &str) -> Self {
         Self::entry("process", "commands", name, "--allow-command")
+    }
+
+    /// The entry that allows one host function: `[capabilities] host = ["namespace:function"]`.
+    /// There is no command-line flag; an embedding application grants it in its `HostPolicy`.
+    pub fn host_function(name: &str) -> Self {
+        Self {
+            table: Some("capabilities".into()),
+            key: Some("host".into()),
+            value: name.into(),
+            flag: String::new(),
+        }
     }
 
     pub fn clock() -> Self {

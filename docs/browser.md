@@ -13,9 +13,9 @@ A page that already has a compiled artifact needs only `guion_vm.wasm`. You can 
 
 ## ABI version and negotiation
 
-`guion_wasm_abi_version() -> u32` returns `(major << 16) | minor`. This module implements ABI 1.0 and returns `0x0001_0000`. A host should call it first and refuse a major version it does not know. A module with no such export predates version discovery and offers only the legacy integer interface.
+`guion_wasm_abi_version() -> u32` returns `(major << 16) | minor`. This module implements ABI 1.1 and returns `0x0001_0001`. ABI 1.1 is additive: a request that carries `abi` 1.0 behaves exactly as it did before. A host should call it first and refuse a major version it does not know. A module with no such export predates version discovery and offers only the legacy integer interface.
 
-Every request carries an `abi` object, and the module accepts only the exact version it implements: any other `major` or `minor` returns `E_ABI_VERSION`. The ABI version is independent of the `.gub` artifact format number; the artifact format is checked when the artifact is decoded.
+Every request carries an `abi` object, and the module accepts the versions it implements, 1.0 and 1.1: any other `major` or `minor` returns `E_ABI_VERSION`. The ABI version is independent of the `.gub` artifact format number; the artifact format is checked when the artifact is decoded.
 
 ## Running an artifact: `execute_artifact_v1`
 
@@ -27,7 +27,7 @@ result_response_len() -> u32
 ```
 
 1. Allocate one input buffer for the artifact and one for the request with `allocate_input(len)`, write the bytes into the module's memory, and call `execute_artifact_v1`. A zero from `allocate_input` means the length was zero or too large, or a live-input limit below was reached.
-2. The return value is `0` for `ok: true` and `1` for a structured error. In both cases the JSON response is at `result_response_ptr()` for `result_response_len()` bytes. Copy it before the next call.
+2. The return value is `0` for `ok: true` and `1` for a structured error. In both cases the JSON response is at `result_response_ptr()` for `result_response_len()` bytes. Copy it before the next call. An ABI 1.1 request can also get `2`, meaning the run is waiting on a host call (see "Capabilities").
 3. Release each input buffer with `release_input(ptr, len)`, using the exact pointer and length that `allocate_input` returned. A pointer or length that does not match a live buffer is `E_ABI_POINTER`.
 
 The request:
@@ -56,7 +56,7 @@ A success response:
 
 A failure has `ok: false`, a stable `code` and a readable `message`. A failure that comes from running the program (for example `R_STEP_LIMIT`) also carries `stdout` and `steps`. Branch on `code`, never on the text of `message`. The response JSON is the source of truth for a run; the legacy getters (`execute_artifact`, `result_output_ptr`, `result_return_value` and the rest) remain only for callers written before ABI 1.0 and return an `Int` result only.
 
-Stable codes include `E_ABI_REQUEST`, `E_ABI_ARTIFACT`, `E_ABI_VERSION`, `E_ABI_ENTRY`, `E_ABI_VALUE`, `E_ABI_VALUE_UNSUPPORTED`, `E_ABI_LIMIT`, `E_ABI_POINTER` and `E_CAPABILITY_UNSUPPORTED`, plus the VM's own runtime codes such as `R_CALL_ARITY`, `R_CALL_TYPE`, `R_EXPORT_UNKNOWN`, `R_STEP_LIMIT` and `R_HOST_UNSUPPORTED`. Task, host-error and live native-resource values cannot cross the boundary and return `E_ABI_VALUE_UNSUPPORTED`.
+Stable codes include `E_ABI_REQUEST`, `E_ABI_ARTIFACT`, `E_ABI_VERSION`, `E_ABI_ENTRY`, `E_ABI_VALUE`, `E_ABI_VALUE_UNSUPPORTED`, `E_ABI_LIMIT`, `E_ABI_POINTER`, `E_ABI_STATE` (ABI 1.1) and `E_CAPABILITY_UNSUPPORTED`, plus the VM's own runtime codes such as `R_CALL_ARITY`, `R_CALL_TYPE`, `R_EXPORT_UNKNOWN`, `R_STEP_LIMIT`, `R_HOST_UNSUPPORTED` and the host call codes (`R_HOST_CALL_DENIED`, `R_HOST_CALL_FAILED`, `R_HOST_CALL_NESTED`). Task, host-error and live native-resource values cannot cross the boundary and return `E_ABI_VALUE_UNSUPPORTED`.
 
 ## Limits
 
@@ -158,9 +158,13 @@ Ed25519 and RFC 3161 timestamps run in the browser on the same code as the nativ
 
 New in the browser: `crypto_ed25519_public_key`, `crypto_ed25519_sign`, `crypto_ed25519_verify`, `crypto_tsa_request`, `crypto_tsa_response_token`, `crypto_tsa_verify` and `crypto_tsa_certificates`, plus the `TsaToken` record. `process_stop_requested` runs and is always false (a page has no signals). **Native only:** `sleep_ms` (a page cannot block; it returns `R_HOST_UNSUPPORTED`) and random bytes (`crypto_random_bytes`, so the 32-byte Ed25519 seed and the timestamp nonce are drawn natively or supplied by the page from `crypto.getRandomValues`). The network round trip of a timestamp request is the program's own and is not available either.
 
-## Capabilities: none
+## Capabilities
 
-ABI 1.0 grants no capabilities. `capabilities` must be `[]`; any other value returns `E_CAPABILITY_UNSUPPORTED` before the artifact runs. The browser VM runs the same instruction loop as the native runtime, but it has no host behind it. Computation, calls, records, lists, maps, text, JSON, the beacon cryptography below and `print` to standard output work. An operation that needs the host fails when it is reached with `R_HOST_UNSUPPORTED`, and the message names the operation (for example `host operation `ReadText` is not available in this environment`). The five classes of host operation that are always unavailable are:
+Two parts: what an ABI 1.0 request gets, which has not changed, and what an ABI 1.1 request adds.
+
+### ABI 1.0: no capabilities
+
+ABI 1.0 grants no capabilities. `capabilities` must be `[]`; any other value returns `E_CAPABILITY_UNSUPPORTED` before the artifact runs, and a program that reaches a host function is `R_HOST_CALL_DENIED`. The browser VM runs the same instruction loop as the native runtime, but it has no host behind it. Computation, calls, records, lists, maps, text, JSON, the beacon cryptography above and `print` to standard output work. An operation that needs the host fails when it is reached with `R_HOST_UNSUPPORTED`, and the message names the operation (for example `host operation `ReadText` is not available in this environment`). The five classes of host operation that are always unavailable are:
 
 1. filesystem (`read_text`, `fs_*`, file readers and writers)
 2. network (HTTP, sockets, TLS)
@@ -183,14 +187,29 @@ Every operation the portable host does not implement fails the same way, and eac
 | Threads | `parallel_map`, `try_parallel_map`, `together:` blocks, tasks, channels, `first_ready` | The VM has no threads. |
 | Python | calls into Python (`python-interop`) | There is no Python in a page. |
 
-The module does not inherit permissions from `guion.toml` or the command line, and nothing is skipped silently. One difference in the operations that do run: `gzip_decompress` and `zlib_decompress` stop at the smaller of `max_output` and the run's allocation limit (`MAX_BROWSER_ALLOCATION_BYTES`), where the native runtime uses `[runtime] decompress_limit_bytes`; both fail with `E_COMPRESS_LIMIT`.
+The module does not inherit permissions from `guion.toml` or the command line, and nothing is skipped silently. A host function (below) does not make any row of this table work: answering `app:fetch` does not make `read_text` available. One difference in the operations that do run: `gzip_decompress` and `zlib_decompress` stop at the smaller of `max_output` and the run's allocation limit (`MAX_BROWSER_ALLOCATION_BYTES`), where the native runtime uses `[runtime] decompress_limit_bytes`; both fail with `E_COMPRESS_LIMIT`.
+
+### ABI 1.1: host functions the page answers
+
+An ABI 1.1 request (`"abi": {"major": 1, "minor": 1}`) may list `namespace:function` names in `capabilities`: at most 64, each at most 128 bytes, no duplicates, or the request is `E_ABI_REQUEST`. These are the host functions the page will answer. A program declares one with `extern host "namespace:function" fn name(...) -> Type`; the full description is [host-functions.md](host-functions.md). Guion defines no host function names; each page defines its own. Nothing else about the module changes: it still has no imports.
+
+- A call to a listed name pauses the run. `execute_artifact_v1` returns `2`, and the response is `{"abi": {"major": 1, "minor": 1}, "pending": {"id": 1, "call": "ns:fn", "arguments": [...], "stdout": "...", "steps": 123}}`. The arguments use the wire encoding of request arguments, under the same ceilings.
+- The page answers with `resume_artifact_v1(ptr, len) -> u32`, from a buffer made by `allocate_input` holding `{"id": n, "result": <wire value>}` or `{"id": n, "error": {"message": "..."}}`. It returns `0`, `1` or `2` again, with a response as above. An `error` ends the run with `R_HOST_CALL_FAILED` and the page's message.
+- `cancel_artifact_v1()` drops a waiting run, and is safe to call when none is waiting. One run waits per module instance.
+- A call to a name that is not listed is `R_HOST_CALL_DENIED`, and the run does not pause.
+- `resume_artifact_v1` with nothing waiting, or with an `id` that is not the waiting one, is `E_ABI_STATE`, as is `execute_artifact_v1` while a run waits (the legacy `execute_artifact` returns 1 with its error text set); the waiting run is kept. An answer that does not decode is `E_ABI_VALUE` and an answer of the wrong type is `R_CALL_TYPE`; each ends the run.
+- A pending call made from inside a callback (`map_list`, a sort key) cannot pause, and is `R_HOST_CALL_NESTED`.
+- Output and the step count are cumulative across pauses, and the step and output ceilings apply to the whole run.
+- An ABI 1.0 request to the same module behaves exactly as before.
+
+The playground loader wraps this loop as `runWithHost(modules, artifact, limits, call, hostFunctions)`, where `hostFunctions` maps names to functions that may return promises. The request, pending and resume shapes are in the SPEC, with their JSON Schemas, in the source tree.
 
 ## What the browser VM does not have
 
 - **No DOM.** A Guion program cannot read or change the page. The host page reads the response and does the drawing.
-- **No events.** There are no callbacks, timers or listeners. A run is one synchronous call from entry to result.
-- **No JavaScript imports.** The module declares no imports; it cannot call into the page, and the page cannot hand it functions.
-- **No in-browser grants.** There is no way to grant a file root, a network host or a clock from the page. A non-empty `capabilities` list is an error, not a request.
+- **No events.** There are no callbacks, timers or listeners inside the module. A run is one call from entry to result; with ABI 1.1 it can wait on the page between host calls, and the page may await a timer meanwhile.
+- **No JavaScript imports.** The module declares no imports; it cannot call into the page. A page that wants to answer a function does so through `resume_artifact_v1`, not through an import.
+- **No in-browser grants of operations.** There is no way to grant a file root, a network host or a clock from the page. On ABI 1.0 a non-empty `capabilities` list is an error; on ABI 1.1 it lists host functions the page answers, not operations of the VM.
 - **No `parallel_map`.** It needs threads, and the browser VM has none: it fails with `R_HOST_UNSUPPORTED` naming `ParallelMap`. Everything else that takes a function runs: `map_list`, `try_map_list`, `filter_list`, `fold_list`, `any_list` and `all_list` (all `HigherOrder`) accept closures that capture variables, and `sort` (`SortNatural`), `sort_by` (`SortByKey`, or `SortBy` with a comparator), `sort_by_int_key` (`SortByIntKey`) and `merge_sorted_by_int_key` (`MergeSortedByIntKey`) order values exactly as the native runtime does, with the same instruction and allocation charges. As natively, a sort takes a named function or a closure, the captured values going before the item. Use a `for` loop in place of `parallel_map` in code meant for the browser.
 - **No source compilation in the ABI.** The VM runs artifacts only. Compiling source in the browser is the separate `guion_compiler.wasm` adapter above.
 - **No persistence.** Nothing survives between calls except what the host keeps itself.
