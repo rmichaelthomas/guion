@@ -1,0 +1,273 @@
+# Scales and ticks. A scale maps a data value to a pixel position; the tick functions pick the
+# values an axis labels. Linear ticks are steps of 1, 2, 2.5 or 5 times a power of ten, computed
+# as a whole number of steps times the step (never by adding the step again and again), so
+# no float drift reaches a label. Time ticks fall on UTC calendar boundaries.
+
+pub import "std:types"
+import "std:time"
+import "std:math"
+import "format.gu"
+
+pub fn plot_error(code: Text, message: Text) -> StdError:
+    return StdError(code, message, "", 0, 0)
+
+pub record Scale:
+    kind: Text
+    domain_low: Float64
+    domain_high: Float64
+    range_low: Float64
+    range_high: Float64
+
+# One axis: where its ticks are, what they say, and the domain they span.
+pub record Axis:
+    kind: Text
+    ticks: List[Float64]
+    labels: List[Text]
+    low: Float64
+    high: Float64
+
+pub fn scale_new(kind: Text, domain_low: Float64, domain_high: Float64, range_low: Float64, range_high: Float64) -> Scale:
+    return Scale(kind, domain_low, domain_high, range_low, range_high)
+
+# The pixel position of `value`. A log scale maps the logarithm of the value. An empty domain maps
+# everything to the middle of the range.
+pub fn scale_map(scale: Scale, value: Float64) -> Float64:
+    var from = scale.domain_low
+    var to = scale.domain_high
+    var at = value
+    if scale.kind == "log":
+        set from = math_log10(scale.domain_low)
+        set to = math_log10(scale.domain_high)
+        set at = math_log10(value)
+    if to == from:
+        return (scale.range_low + scale.range_high) / 2.0
+    return scale.range_low + (at - from) / (to - from) * (scale.range_high - scale.range_low)
+
+# The exponent k with 10^k <= value < 10^(k+1), for a value above zero.
+fn decade_of(value: Float64) -> Int:
+    var k = math_floor_int(math_log10(value))
+    if power_of_ten(k + 1) <= value:
+        set k = k + 1
+    if power_of_ten(k) > value:
+        set k = k - 1
+    return k
+
+# 10^k as the float nearest it, for any integer k.
+pub fn power_of_ten(k: Int) -> Float64:
+    if k >= 0:
+        return pow10(k)
+    return 1.0 / pow10(0 - k)
+
+# `count` whole steps of `mantissa` x 10^exponent.
+fn step_value(count: Int, mantissa: Int, exponent: Int) -> Float64:
+    let whole = int_to_float(count * mantissa)
+    if exponent >= 0:
+        return whole * pow10(exponent)
+    return whole / pow10(0 - exponent)
+
+fn absolute(value: Float64) -> Float64:
+    if value < 0.0:
+        return 0.0 - value
+    return value
+
+# Ticks for the numbers from `low` to `high`, about `target` of them, the first at or below `low`
+# and the last at or above `high` (so the domain is the first tick to the last). The step is 1, 2,
+# 2.5 or 5 times a power of ten, whichever gives a tick count closest to `target` (the smaller step
+# on a tie). Equal ends are widened first: by 1 each way from 0, otherwise by a tenth of the value.
+pub fn nice_ticks(low: Float64, high: Float64, target: Int) -> List[Float64]:
+    var from = low
+    var to = high
+    if from > to:
+        set from = high
+        set to = low
+    if from == to:
+        var spread = 1.0
+        if from != 0.0:
+            set spread = absolute(from) * 0.1
+        set from = from - spread
+        set to = to + spread
+    var wanted = target
+    if wanted < 1:
+        set wanted = 1
+    let k = decade_of((to - from) / int_to_float(wanted))
+    let exponent = k - 1
+    var best_mantissa = 10
+    var best_first = 0
+    var best_last = 1
+    var best_gap = -1
+    for mantissa in [5, 10, 20, 25, 50, 100]:
+        let step = step_value(1, mantissa, exponent)
+        let first = math_floor_int(from / step + 0.000000001)
+        let last = math_ceil_int(to / step - 0.000000001)
+        var gap = last - first + 1 - wanted
+        if gap < 0:
+            set gap = 0 - gap
+        if best_gap < 0 or gap < best_gap:
+            set best_gap = gap
+            set best_mantissa = mantissa
+            set best_first = first
+            set best_last = last
+    var ticks: List[Float64] = []
+    for index in range(best_first, best_last + 1):
+        set ticks = list_push(ticks, step_value(index, best_mantissa, exponent))
+    return ticks
+
+# The gap between the first two ticks, which labels use to choose their decimals.
+pub fn ticks_step(ticks: List[Float64]) -> Float64:
+    if len(ticks) < 2:
+        return 1.0
+    return ticks[1] - ticks[0]
+
+pub fn linear_axis(low: Float64, high: Float64, target: Int) -> Axis:
+    let ticks = nice_ticks(low, high, target)
+    let step = ticks_step(ticks)
+    var labels: List[Text] = []
+    for tick in ticks:
+        set labels = list_push(labels, tick_label(tick, step))
+    return Axis("linear", ticks, labels, ticks[0], ticks[len(ticks) - 1])
+
+# A log axis label: plain through 1000, exponent form from 1e+04, decimals below 1.
+pub fn log_label(value: Float64) -> Text:
+    if value >= 10000.0:
+        return exponent_text(value)
+    return tick_label(value, value)
+
+# Powers of ten from the one at or below `low` to the one at or above `high`; every value must be
+# above zero (the caller checks). With more than 10 decades, every second, third, ... one.
+pub fn log_axis(low: Float64, high: Float64) -> Axis:
+    let first = decade_of(low)
+    var last = decade_of(high)
+    if power_of_ten(last) < high:
+        set last = last + 1
+    if last == first:
+        set last = last + 1
+    var stride = 1
+    if last - first > 10:
+        set stride = (last - first + 9) // 10
+    var ticks: List[Float64] = []
+    var labels: List[Text] = []
+    var exponent = first
+    while exponent <= last:
+        let tick = power_of_ten(exponent)
+        set ticks = list_push(ticks, tick)
+        set labels = list_push(labels, log_label(tick))
+        set exponent = exponent + stride
+    return Axis("log", ticks, labels, ticks[0], ticks[len(ticks) - 1])
+
+# --- time ---------------------------------------------------------------------------------
+
+# The tick ladder: a unit and a size in that unit. Units: s, min, h, d (fixed lengths, aligned to
+# the epoch; 7 days to Mondays), mo and y (calendar).
+fn ladder_units() -> List[Text]:
+    return ["s", "s", "s", "s", "min", "min", "min", "min", "h", "h", "h", "h", "d", "d", "mo", "mo", "y", "y", "y"]
+
+fn ladder_sizes() -> List[Int]:
+    return [1, 5, 15, 30, 1, 5, 15, 30, 1, 3, 6, 12, 1, 7, 1, 3, 1, 5, 10]
+
+fn unit_micros(unit: Text) -> Int:
+    if unit == "s":
+        return 1000000
+    if unit == "min":
+        return 60000000
+    if unit == "h":
+        return 3600000000
+    if unit == "d":
+        return 86400000000
+    if unit == "mo":
+        return 2629800000000
+    return 31557600000000
+
+fn two_digits(value: Int) -> Text:
+    if value < 10:
+        return "0" + int_to_text(value)
+    return int_to_text(value)
+
+fn four_digits(value: Int) -> Text:
+    var shown = int_to_text(value)
+    for i in range(4 - len(shown)):
+        set shown = "0" + shown
+    return shown
+
+fn instant_label(micros: Int, unit: Text) -> Text:
+    let parts = utc_datetime(Instant(micros))
+    if unit == "y":
+        return four_digits(parts.year)
+    if unit == "mo":
+        return four_digits(parts.year) + "-" + two_digits(parts.month)
+    if unit == "d":
+        return two_digits(parts.month) + "-" + two_digits(parts.day)
+    if unit == "s":
+        return two_digits(parts.hour) + ":" + two_digits(parts.minute) + ":" + two_digits(parts.second)
+    return two_digits(parts.month) + "-" + two_digits(parts.day) + " " + two_digits(parts.hour) + ":" + two_digits(parts.minute)
+
+# The instant at 00:00:00 UTC on the first of `month` (1 to 12) of `year`.
+fn first_of_month(year: Int, month: Int) -> Int:
+    match parse_timestamp(four_digits(year) + "-" + two_digits(month) + "-01T00:00:00Z"):
+        Ok(instant):
+            return instant.unix_microseconds
+        Err(problem):
+            return 0
+
+# Ticks on UTC calendar boundaries for the instants `low` to `high` (microseconds since the epoch,
+# as floats), about `target` of them, chosen from 1, 5, 15 and 30 s; 1, 5, 15 and 30 min; 1, 3, 6
+# and 12 h; 1 and 7 days; 1 and 3 months; 1, 5 and 10 years. The domain is not widened; a span with
+# fewer than two such ticks gets its two ends. Equal ends are widened by an hour each way.
+pub fn time_axis(low: Float64, high: Float64, target: Int) -> Axis:
+    var from = float_to_int(low)
+    var to = float_to_int(high)
+    if from > to:
+        set from = float_to_int(high)
+        set to = float_to_int(low)
+    if from == to:
+        set from = from - 3600000000
+        set to = to + 3600000000
+    var wanted = target
+    if wanted < 1:
+        set wanted = 1
+    let units = ladder_units()
+    let sizes = ladder_sizes()
+    var pick = 0
+    var pick_gap = -1.0
+    for index in range(len(units)):
+        let approx = int_to_float(sizes[index] * unit_micros(units[index]))
+        var gap = int_to_float(to - from) / approx - int_to_float(wanted)
+        if gap < 0.0:
+            set gap = 0.0 - gap
+        if pick_gap < 0.0 or gap < pick_gap:
+            set pick_gap = gap
+            set pick = index
+    let unit = units[pick]
+    let size = sizes[pick]
+    var moments: List[Int] = []
+    if unit == "mo" or unit == "y":
+        var months = size
+        if unit == "y":
+            set months = size * 12
+        let start = utc_datetime(Instant(from))
+        var index = start.year * 12 + start.month - 1
+        set index = ((index + months - 1) // months) * months
+        var at = first_of_month(index // 12, index % 12 + 1)
+        while at < from:
+            set index = index + months
+            set at = first_of_month(index // 12, index % 12 + 1)
+        while at <= to:
+            set moments = list_push(moments, at)
+            set index = index + months
+            set at = first_of_month(index // 12, index % 12 + 1)
+    else:
+        let length = size * unit_micros(unit)
+        var offset = 0
+        if unit == "d" and size == 7:
+            set offset = 4 * 86400000000
+        var at = ((from - offset + length - 1) // length) * length + offset
+        while at <= to:
+            set moments = list_push(moments, at)
+            set at = at + length
+    if len(moments) < 2:
+        set moments = [from, to]
+    var ticks: List[Float64] = []
+    var labels: List[Text] = []
+    for moment in moments:
+        set ticks = list_push(ticks, int_to_float(moment))
+        set labels = list_push(labels, instant_label(moment, unit))
+    return Axis("time", ticks, labels, int_to_float(from), int_to_float(to))

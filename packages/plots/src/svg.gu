@@ -1,0 +1,431 @@
+# Rendering: a `Chart` to SVG text. The output has a fixed element order and every number goes
+# through `svg_number` and every piece of text through `xml_escape`, so the same chart gives the
+# same bytes everywhere.
+
+import "std:text"
+import "std:math"
+import "format.gu"
+import "scale.gu"
+import "marks.gu"
+import "chart.gu"
+
+record Extent:
+    has: Bool
+    low: Float64
+    high: Float64
+
+fn extent_none() -> Extent:
+    return Extent(false, 0.0, 0.0)
+
+fn extent_add(extent: Extent, low: Float64, high: Float64) -> Extent:
+    if not extent.has:
+        return Extent(true, low, high)
+    var next_low = extent.low
+    var next_high = extent.high
+    if low < next_low:
+        set next_low = low
+    if high > next_high:
+        set next_high = high
+    return Extent(true, next_low, next_high)
+
+fn extent_of(values: Array[f64], valid: Array[bool], extent: Extent) -> Extent:
+    let kept = present(values, valid)
+    if array_size(kept) == 0:
+        return extent
+    return extent_add(extent, array_min(kept), array_max(kept))
+
+# The extent of the layer's x values (numeric x axes only).
+fn layer_x_extent(layer: Layer, extent: Extent) -> Extent:
+    if layer.kind == "line" or layer.kind == "scatter":
+        return extent_of(layer.xs, layer.valid, extent)
+    if layer.kind == "histogram":
+        return extent_of(layer.xs, array_bool_zeros([0]), extent)
+    return extent
+
+fn layer_y_extent(layer: Layer, extent: Extent) -> Extent:
+    if layer.kind == "line" or layer.kind == "scatter":
+        return extent_of(layer.ys, layer.valid, extent)
+    if layer.kind == "bar" or layer.kind == "histogram":
+        return extent_of(layer.ys, array_bool_zeros([0]), extent)
+    var next = extent
+    for box in layer.boxes:
+        set next = extent_add(next, box.whisker_low, box.whisker_high)
+        set next = extent_of(box.outliers, array_bool_zeros([0]), next)
+    return next
+
+fn draws_from_zero(layer: Layer) -> Bool:
+    return layer.kind == "bar" or layer.kind == "histogram"
+
+fn snap(value: Float64) -> Float64:
+    return math_round(value * 100.0) / 100.0
+
+fn n(value: Float64) -> Text:
+    return svg_number(value)
+
+fn max_float(left: Float64, right: Float64) -> Float64:
+    if left > right:
+        return left
+    return right
+
+fn longest(texts: List[Text]) -> Int:
+    var most = 0
+    for text in texts:
+        if len(text) > most:
+            set most = len(text)
+    return most
+
+fn layer_color(chart: Chart, layer: Layer, index: Int) -> Text:
+    if layer.color != "":
+        return layer.color
+    return chart.palette[index % len(chart.palette)]
+
+fn count_kind(chart: Chart, kind: Text) -> Int:
+    var count = 0
+    for layer in chart.layers:
+        if layer.kind == kind:
+            set count = count + 1
+    return count
+
+# --- small elements -----------------------------------------------------------------------
+
+fn line_element(x1: Float64, y1: Float64, x2: Float64, y2: Float64, stroke: Text, width: Text) -> Text:
+    return "<line x1=\"" + n(x1) + "\" y1=\"" + n(y1) + "\" x2=\"" + n(x2) + "\" y2=\"" + n(y2) + "\" stroke=\"" + stroke + "\" stroke-width=\"" + width + "\"/>"
+
+fn text_element(x: Float64, y: Float64, anchor: Text, size: Int, content: Text) -> Text:
+    return "<text x=\"" + n(x) + "\" y=\"" + n(y) + "\" font-size=\"" + int_to_text(size) + "\" text-anchor=\"" + anchor + "\" fill=\"#333333\">" + xml_escape(content) + "</text>"
+
+fn rect_element(x: Float64, y: Float64, width: Float64, height: Float64, style: Text) -> Text:
+    var extra = ""
+    if style != "":
+        set extra = " " + style
+    return "<rect x=\"" + n(x) + "\" y=\"" + n(y) + "\" width=\"" + n(width) + "\" height=\"" + n(height) + "\"" + extra + "/>"
+
+fn circle_element(x: Float64, y: Float64, radius: Float64, style: Text) -> Text:
+    return "<circle cx=\"" + n(x) + "\" cy=\"" + n(y) + "\" r=\"" + n(radius) + "\" " + style + "/>"
+
+fn point_present(valid: Array[bool], index: Int) -> Bool:
+    return array_size(valid) == 0 or array_get(valid, index)
+
+# --- axes ---------------------------------------------------------------------------------
+
+fn value_axis(kind: Text, extent: Extent, zero: Bool, what: Text) -> Result[Axis, StdError]:
+    var low = extent.low
+    var high = extent.high
+    if kind == "log":
+        if low <= 0.0:
+            return Err(plot_error("E_PLOT_VALUE", "a log " + what + " axis needs every value above zero, got " + n(low)))
+        return Ok(log_axis(low, high))
+    if zero:
+        if low > 0.0:
+            set low = 0.0
+        if high < 0.0:
+            set high = 0.0
+    if kind == "time":
+        var pad = (high - low) * 0.02
+        if high == low:
+            set pad = 0.0
+        return Ok(time_axis(low - pad, high + pad, 5))
+    return Ok(linear_axis(low, high, 5))
+
+fn kind_phrase(chart: Chart) -> Text:
+    let first = chart.layers[0].kind
+    for layer in chart.layers:
+        if layer.kind != first:
+            return "Chart"
+    if first == "line":
+        return "Line chart"
+    if first == "scatter":
+        return "Scatter chart"
+    if first == "bar":
+        return "Bar chart"
+    if first == "histogram":
+        return "Histogram"
+    return "Box plot"
+
+fn count_phrase(chart: Chart) -> Text:
+    let count = len(chart.layers)
+    var noun = "layers"
+    if count == 1:
+        set noun = "layer"
+    let first = chart.layers[0].kind
+    var same = true
+    for layer in chart.layers:
+        if layer.kind != first:
+            set same = false
+    if same and (first == "line" or first == "scatter" or first == "bar"):
+        set noun = "series"
+    if same and first == "histogram":
+        set noun = "samples"
+        if count == 1:
+            set noun = "sample"
+    if same and first == "box":
+        var groups = 0
+        for layer in chart.layers:
+            set groups = groups + len(layer.labels)
+        return int_to_text(groups) + " groups"
+    return int_to_text(count) + " " + noun
+
+fn range_phrase(axis: Axis) -> Text:
+    if axis.kind == "linear":
+        return n(axis.low) + " to " + n(axis.high)
+    return axis.labels[0] + " to " + axis.labels[len(axis.labels) - 1]
+
+# --- marks --------------------------------------------------------------------------------
+
+fn line_marks(layer: Layer, color: Text, x_scale: Scale, y_scale: Scale) -> List[Text]:
+    var out: List[Text] = []
+    var run: List[Text] = []
+    var run_x = 0.0
+    var run_y = 0.0
+    let count = array_size(layer.ys)
+    for index in range(count + 1):
+        var closes = true
+        if index < count:
+            if point_present(layer.valid, index):
+                set closes = false
+        if closes:
+            if len(run) == 1:
+                set out = list_push(out, circle_element(run_x, run_y, 2.0, "fill=\"" + color + "\""))
+            if len(run) > 1:
+                set out = list_push(out, "<path d=\"" + text_join(run, "") + "\" fill=\"none\" stroke=\"" + color + "\" stroke-width=\"1.5\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>")
+            set run = []
+        else:
+            let x = snap(scale_map(x_scale, array_get(layer.xs, index)))
+            let y = snap(scale_map(y_scale, array_get(layer.ys, index)))
+            var command = "L"
+            if len(run) == 0:
+                set command = "M"
+            set run = list_push(run, command + n(x) + " " + n(y))
+            set run_x = x
+            set run_y = y
+    return out
+
+fn scatter_marks(layer: Layer, color: Text, x_scale: Scale, y_scale: Scale) -> List[Text]:
+    var out: List[Text] = []
+    for index in range(array_size(layer.ys)):
+        if point_present(layer.valid, index):
+            let x = snap(scale_map(x_scale, array_get(layer.xs, index)))
+            let y = snap(scale_map(y_scale, array_get(layer.ys, index)))
+            set out = list_push(out, circle_element(x, y, 3.0, "fill=\"" + color + "\""))
+    return out
+
+# Where bars start: 0, or the low end of the axis when 0 is not on it (a log axis).
+fn bar_base(y_axis: Axis, y_scale: Scale) -> Float64:
+    if y_axis.kind == "log" or y_axis.low > 0.0:
+        return snap(scale_map(y_scale, y_axis.low))
+    if y_axis.high < 0.0:
+        return snap(scale_map(y_scale, y_axis.high))
+    return snap(scale_map(y_scale, 0.0))
+
+fn bar_rect(x: Float64, width: Float64, top: Float64, base: Float64, style: Text) -> Text:
+    var y = top
+    var height = base - top
+    if base < top:
+        set y = base
+        set height = top - base
+    return rect_element(x, y, width, height, style)
+
+fn bars_marks(layer: Layer, color: Text, slot: Float64, left: Float64, group: Int, position: Int, y_axis: Axis, y_scale: Scale) -> List[Text]:
+    var out: List[Text] = []
+    let base = bar_base(y_axis, y_scale)
+    let inner = slot * 0.8
+    let width = inner / int_to_float(group)
+    for index in range(len(layer.labels)):
+        let x = snap(left + slot * int_to_float(index) + slot * 0.1 + width * int_to_float(position))
+        let edge = snap(left + slot * int_to_float(index) + slot * 0.1 + width * int_to_float(position + 1))
+        let top = snap(scale_map(y_scale, array_get(layer.ys, index)))
+        set out = list_push(out, bar_rect(x, snap(edge - x), top, base, "fill=\"" + color + "\""))
+    return out
+
+fn histogram_marks(layer: Layer, color: Text, x_scale: Scale, y_axis: Axis, y_scale: Scale) -> List[Text]:
+    var out: List[Text] = []
+    let base = bar_base(y_axis, y_scale)
+    for index in range(array_size(layer.ys)):
+        let x = snap(scale_map(x_scale, array_get(layer.xs, index)))
+        let edge = snap(scale_map(x_scale, array_get(layer.xs, index + 1)))
+        let top = snap(scale_map(y_scale, array_get(layer.ys, index)))
+        set out = list_push(out, bar_rect(x, snap(edge - x), top, base, "fill=\"" + color + "\" shape-rendering=\"crispEdges\""))
+    return out
+
+fn box_marks(layer: Layer, color: Text, slot: Float64, left: Float64, group: Int, position: Int, y_scale: Scale) -> List[Text]:
+    var out: List[Text] = []
+    let width = slot * 0.6 / int_to_float(group)
+    let box_width = width * 0.8
+    for index in range(len(layer.labels)):
+        let box = layer.boxes[index]
+        let center = snap(left + slot * int_to_float(index) + slot * 0.2 + width * (int_to_float(position) + 0.5))
+        let half = snap(box_width / 2.0)
+        let cap = snap(box_width / 4.0)
+        let low = snap(scale_map(y_scale, box.whisker_low))
+        let first = snap(scale_map(y_scale, box.q1))
+        let middle = snap(scale_map(y_scale, box.median))
+        let third = snap(scale_map(y_scale, box.q3))
+        let high = snap(scale_map(y_scale, box.whisker_high))
+        set out = list_push(out, line_element(center, low, center, first, color, "1.5"))
+        set out = list_push(out, line_element(center, third, center, high, color, "1.5"))
+        set out = list_push(out, line_element(center - cap, low, center + cap, low, color, "1.5"))
+        set out = list_push(out, line_element(center - cap, high, center + cap, high, color, "1.5"))
+        set out = list_push(out, rect_element(center - half, third, half * 2.0, first - third, "fill=\"" + color + "\" fill-opacity=\"0.25\" stroke=\"" + color + "\" stroke-width=\"1.5\""))
+        set out = list_push(out, line_element(center - half, middle, center + half, middle, "#333333", "2"))
+        for outlier in array_to_list(box.outliers):
+            set out = list_push(out, circle_element(center, snap(scale_map(y_scale, outlier)), 3.0, "fill=\"none\" stroke=\"" + color + "\" stroke-width=\"1.5\""))
+    return out
+
+# --- the chart ----------------------------------------------------------------------------
+
+# The chart as SVG text: a white background, gray gridlines and axes, then each layer in the order
+# added, then the legend. A chart with no layers, no present value, or a log axis with a value
+# at or below zero is `E_PLOT_VALUE`.
+pub fn chart_svg(chart: Chart) -> Result[Text, StdError]:
+    if len(chart.layers) == 0:
+        return Err(plot_error("E_PLOT_VALUE", "a chart needs at least one layer"))
+    let categorical = len(chart.categories) > 0
+    var x_extent = extent_none()
+    var y_extent = extent_none()
+    var zero = false
+    for layer in chart.layers:
+        set x_extent = layer_x_extent(layer, x_extent)
+        set y_extent = layer_y_extent(layer, y_extent)
+        if draws_from_zero(layer):
+            set zero = true
+    if not y_extent.has or (not categorical and not x_extent.has):
+        return Err(plot_error("E_PLOT_VALUE", "the chart has no present values to draw"))
+    var y_axis = linear_axis(0.0, 1.0, 5)
+    match value_axis(chart.y_kind, y_extent, zero, "y"):
+        Ok(axis):
+            set y_axis = axis
+        Err(problem):
+            return Err(problem)
+    var x_axis = linear_axis(0.0, 1.0, 5)
+    if not categorical:
+        match value_axis(chart.x_kind, x_extent, false, "x"):
+            Ok(axis):
+                set x_axis = axis
+            Err(problem):
+                return Err(problem)
+    # layout
+    var legend_names: List[Text] = []
+    for layer in chart.layers:
+        if layer.name != "":
+            set legend_names = list_push(legend_names, layer.name)
+    var legend_shown = len(legend_names) >= 2
+    if chart.legend == "on":
+        set legend_shown = len(legend_names) >= 1
+    if chart.legend == "off":
+        set legend_shown = false
+    let width = int_to_float(chart.width)
+    let height = int_to_float(chart.height)
+    var left = max_float(56.0, int_to_float(longest(y_axis.labels) * 7 + 16))
+    if chart.y_label != "":
+        set left = left + 18.0
+    var top = 16.0
+    if chart.title != "":
+        set top = top + 24.0
+    var bottom = 44.0
+    if chart.x_label != "":
+        set bottom = bottom + 18.0
+    var right = 16.0
+    var legend_width = 0.0
+    if legend_shown:
+        set legend_width = int_to_float(longest(legend_names) * 7 + 34)
+        set right = right + legend_width
+    let x0 = left
+    let x1 = width - right
+    let y0 = top
+    let y1 = height - bottom
+    if x1 - x0 < 40.0 or y1 - y0 < 40.0:
+        return Err(plot_error("E_PLOT_VALUE", "a chart of " + int_to_text(chart.width) + " by " + int_to_text(chart.height) + " has no room for the plot after its labels and legend"))
+    let x_scale = scale_new(chart.x_kind, x_axis.low, x_axis.high, x0, x1)
+    let y_scale = scale_new(chart.y_kind, y_axis.low, y_axis.high, y1, y0)
+    var slot = 0.0
+    if categorical:
+        set slot = (x1 - x0) / int_to_float(len(chart.categories))
+    var title = chart.title
+    if title == "":
+        set title = "Chart"
+    var description = kind_phrase(chart) + " of " + count_phrase(chart) + "; "
+    if categorical:
+        set description = description + "x: " + int_to_text(len(chart.categories)) + " categories"
+    else:
+        set description = description + "x from " + range_phrase(x_axis)
+    set description = description + ", y from " + range_phrase(y_axis)
+    var parts: List[Text] = []
+    set parts = list_push(parts, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + int_to_text(chart.width) + "\" height=\"" + int_to_text(chart.height) + "\" viewBox=\"0 0 " + int_to_text(chart.width) + " " + int_to_text(chart.height) + "\" role=\"img\" aria-labelledby=\"plot-title plot-desc\" font-family=\"system-ui, sans-serif\">")
+    set parts = list_push(parts, "<title id=\"plot-title\">" + xml_escape(title) + "</title>")
+    set parts = list_push(parts, "<desc id=\"plot-desc\">" + xml_escape(description) + "</desc>")
+    set parts = list_push(parts, "<defs><clipPath id=\"plot-area\">" + rect_element(x0 - 4.0, y0 - 4.0, x1 - x0 + 8.0, y1 - y0 + 8.0, "") + "</clipPath></defs>")
+    set parts = list_push(parts, "<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>")
+    # gridlines
+    for tick in y_axis.ticks:
+        let y = snap(scale_map(y_scale, tick))
+        set parts = list_push(parts, line_element(x0, y, x1, y, "#e5e5e5", "1"))
+    if not categorical:
+        for tick in x_axis.ticks:
+            let x = snap(scale_map(x_scale, tick))
+            set parts = list_push(parts, line_element(x, y0, x, y1, "#e5e5e5", "1"))
+    # axes, ticks and tick labels
+    set parts = list_push(parts, line_element(x0, y0, x0, y1, "#333333", "1"))
+    set parts = list_push(parts, line_element(x0, y1, x1, y1, "#333333", "1"))
+    for index in range(len(y_axis.ticks)):
+        let y = snap(scale_map(y_scale, y_axis.ticks[index]))
+        set parts = list_push(parts, line_element(x0 - 4.0, y, x0, y, "#333333", "1"))
+        set parts = list_push(parts, text_element(x0 - 8.0, y + 4.0, "end", 12, y_axis.labels[index]))
+    if categorical:
+        for index in range(len(chart.categories)):
+            let x = snap(x0 + slot * (int_to_float(index) + 0.5))
+            set parts = list_push(parts, line_element(x, y1, x, y1 + 4.0, "#333333", "1"))
+            set parts = list_push(parts, text_element(x, y1 + 18.0, "middle", 12, chart.categories[index]))
+    else:
+        for index in range(len(x_axis.ticks)):
+            let x = snap(scale_map(x_scale, x_axis.ticks[index]))
+            set parts = list_push(parts, line_element(x, y1, x, y1 + 4.0, "#333333", "1"))
+            set parts = list_push(parts, text_element(x, y1 + 18.0, "middle", 12, x_axis.labels[index]))
+    # axis labels and title
+    if chart.x_label != "":
+        set parts = list_push(parts, text_element((x0 + x1) / 2.0, y1 + 40.0, "middle", 13, chart.x_label))
+    if chart.y_label != "":
+        set parts = list_push(parts, "<text transform=\"translate(14 " + n((y0 + y1) / 2.0) + ") rotate(-90)\" font-size=\"13\" text-anchor=\"middle\" fill=\"#333333\">" + xml_escape(chart.y_label) + "</text>")
+    if chart.title != "":
+        set parts = list_push(parts, "<text x=\"" + n((x0 + x1) / 2.0) + "\" y=\"22\" font-size=\"15\" font-weight=\"bold\" text-anchor=\"middle\" fill=\"#333333\">" + xml_escape(chart.title) + "</text>")
+    # marks
+    set parts = list_push(parts, "<g clip-path=\"url(#plot-area)\">")
+    let bar_group = count_kind(chart, "bar")
+    let box_group = count_kind(chart, "box")
+    var bar_position = 0
+    var box_position = 0
+    for index in range(len(chart.layers)):
+        let layer = chart.layers[index]
+        let color = layer_color(chart, layer, index)
+        var drawn: List[Text] = []
+        if layer.kind == "line":
+            set drawn = line_marks(layer, color, x_scale, y_scale)
+        else if layer.kind == "scatter":
+            set drawn = scatter_marks(layer, color, x_scale, y_scale)
+        else if layer.kind == "histogram":
+            set drawn = histogram_marks(layer, color, x_scale, y_axis, y_scale)
+        else if layer.kind == "bar":
+            set drawn = bars_marks(layer, color, slot, x0, bar_group, bar_position, y_axis, y_scale)
+            set bar_position = bar_position + 1
+        else:
+            set drawn = box_marks(layer, color, slot, x0, box_group, box_position, y_scale)
+            set box_position = box_position + 1
+        for element in drawn:
+            set parts = list_push(parts, element)
+    set parts = list_push(parts, "</g>")
+    # legend
+    if legend_shown:
+        var row = 0
+        for index in range(len(chart.layers)):
+            let layer = chart.layers[index]
+            if layer.name != "":
+                let color = layer_color(chart, layer, index)
+                let y = y0 + 8.0 + 20.0 * int_to_float(row)
+                let x = x1 + 16.0
+                if layer.kind == "line":
+                    set parts = list_push(parts, line_element(x, y, x + 14.0, y, color, "1.5"))
+                else:
+                    set parts = list_push(parts, rect_element(x + 2.0, y - 5.0, 10.0, 10.0, "fill=\"" + color + "\""))
+                set parts = list_push(parts, text_element(x + 20.0, y + 4.0, "start", 12, layer.name))
+                set row = row + 1
+    set parts = list_push(parts, "</svg>")
+    return Ok(text_join(parts, "\n"))

@@ -1219,6 +1219,9 @@ E_PACKAGE_SCOPE_RESERVED
 E_PACKAGE_SIGNATURE
 E_PACKAGE_VERIFY_FAILED
 E_PARALLEL_RESOURCE
+E_PLOT_KIND
+E_PLOT_SHAPE
+E_PLOT_VALUE
 E_PRINT_VALUE
 E_PROCESS_ARGUMENT
 E_PROCESS_DENIED
@@ -1733,4 +1736,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:a18e0f9cb354bb765ba4d6829221c5b092b6fb742ee392fbd458cd4029700dab. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:988e67bd303ae2e4103dd8d588428b12211f777f129ce3339a5dfb1fb100665b. Validated by `cargo xtask agent-reference --check`. -->

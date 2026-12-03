@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400" role="img" aria-labelledby="plot-title plot-desc" font-family="system-ui, sans-serif">
+<title id="plot-title">Box plot</title>
+<desc id="plot-desc">Box plot of 3 groups; x: 3 categories, y from -50 to 100</desc>
+<defs><clipPath id="plot-area"><rect x="70" y="36" width="558" height="324"/></clipPath></defs>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<line x1="74" y1="356" x2="624" y2="356" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="74" y1="250.67" x2="624" y2="250.67" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="74" y1="145.33" x2="624" y2="145.33" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="74" y1="40" x2="624" y2="40" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="74" y1="40" x2="74" y2="356" stroke="#333333" stroke-width="1"/>
+<line x1="74" y1="356" x2="624" y2="356" stroke="#333333" stroke-width="1"/>
+<line x1="70" y1="356" x2="74" y2="356" stroke="#333333" stroke-width="1"/>
+<text x="66" y="360" font-size="12" text-anchor="end" fill="#333333">-50</text>
+<line x1="70" y1="250.67" x2="74" y2="250.67" stroke="#333333" stroke-width="1"/>
+<text x="66" y="254.67" font-size="12" text-anchor="end" fill="#333333">0</text>
+<line x1="70" y1="145.33" x2="74" y2="145.33" stroke="#333333" stroke-width="1"/>
+<text x="66" y="149.33" font-size="12" text-anchor="end" fill="#333333">50</text>
+<line x1="70" y1="40" x2="74" y2="40" stroke="#333333" stroke-width="1"/>
+<text x="66" y="44" font-size="12" text-anchor="end" fill="#333333">100</text>
+<line x1="165.67" y1="356" x2="165.67" y2="360" stroke="#333333" stroke-width="1"/>
+<text x="165.67" y="374" font-size="12" text-anchor="middle" fill="#333333">low</text>
+<line x1="349" y1="356" x2="349" y2="360" stroke="#333333" stroke-width="1"/>
+<text x="349" y="374" font-size="12" text-anchor="middle" fill="#333333">mid</text>
+<line x1="532.33" y1="356" x2="532.33" y2="360" stroke="#333333" stroke-width="1"/>
+<text x="532.33" y="374" font-size="12" text-anchor="middle" fill="#333333">wide</text>
+<text transform="translate(14 198) rotate(-90)" font-size="13" text-anchor="middle" fill="#333333">score</text>
+<text x="349" y="22" font-size="15" font-weight="bold" text-anchor="middle" fill="#333333">Box plot</text>
+<g clip-path="url(#plot-area)">
+<line x1="165.67" y1="229.6" x2="165.67" y2="222.75" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="165.67" y1="213.8" x2="165.67" y2="210.64" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="143.67" y1="229.6" x2="187.67" y2="229.6" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="143.67" y1="210.64" x2="187.67" y2="210.64" stroke="#0072B2" stroke-width="1.5"/>
+<rect x="121.67" y="213.8" width="88" height="8.95" fill="#0072B2" fill-opacity="0.25" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="121.67" y1="219.07" x2="209.67" y2="219.07" stroke="#333333" stroke-width="2"/>
+<circle cx="165.67" cy="164.29" r="3" fill="none" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="349" y1="187.47" x2="349" y2="176.93" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="349" y1="164.29" x2="349" y2="155.87" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="327" y1="187.47" x2="371" y2="187.47" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="327" y1="155.87" x2="371" y2="155.87" stroke="#0072B2" stroke-width="1.5"/>
+<rect x="305" y="164.29" width="88" height="12.64" fill="#0072B2" fill-opacity="0.25" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="305" y1="170.61" x2="393" y2="170.61" stroke="#333333" stroke-width="2"/>
+<line x1="532.33" y1="334.93" x2="532.33" y2="229.6" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="532.33" y1="124.27" x2="532.33" y2="71.6" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="510.33" y1="334.93" x2="554.33" y2="334.93" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="510.33" y1="71.6" x2="554.33" y2="71.6" stroke="#0072B2" stroke-width="1.5"/>
+<rect x="488.33" y="124.27" width="88" height="105.33" fill="#0072B2" fill-opacity="0.25" stroke="#0072B2" stroke-width="1.5"/>
+<line x1="488.33" y1="176.93" x2="576.33" y2="176.93" stroke="#333333" stroke-width="2"/>
+</g>
+</svg>

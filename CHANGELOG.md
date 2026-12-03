@@ -2,6 +2,10 @@
 
 Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview.2, were published before this release. 0.2.0 is the first release with a written [stability policy](docs/stability-policy.md).
 
+## Unreleased
+
+- `plots` package 0.1.0 (`packages/plots`): charts as SVG, written entirely in Guion. `chart_default()` or `chart(width, height)` starts a chart; `chart_line`, `chart_scatter`, `chart_bars` (and `chart_bars_named`), `chart_histogram` and `chart_box` add layers; `chart_title`, `chart_x_label`, `chart_y_label`, `chart_x_log`, `chart_y_log`, `chart_x_time`, `chart_palette` and `chart_legend` set the rest; `chart_svg(chart)` returns the SVG text. Series come from `series`, `series_valid` and `series_micros` (a missing point breaks a line). Ticks are 1, 2, 2.5 or 5 times a power of ten, powers of ten on a log axis and UTC calendar boundaries on a time axis. The default palette is Okabe-Ito. The output has a fixed element order and every number to at most 2 decimals, so the same chart gives the same bytes natively and in the browser VM. It declares no capability and has no dependency (it takes the arrays and lists `frames` returns). New error codes `E_PLOT_SHAPE`, `E_PLOT_VALUE` and `E_PLOT_KIND`, collected into the agent reference. No artifact format change.
+
 ## 0.11.0 — 2026-12-03
 
 Artifact format 95 (older artifacts still load; a program that uses the list functions, `json_keys_in_order`, the file writer or a host function below needs this runtime). Nothing is removed, renamed or newly reserved. Browser ABI 1.1 (additive; a request that carries `abi` 1.0 behaves as before). The `frames` package is at 0.2.0 on the registry and needs this release.
