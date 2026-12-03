@@ -66,20 +66,27 @@ The effective limit of a run is the lowest of the request's `limits`, the module
 
 | Limit | Constant | Value | Past the limit |
 |---|---|---:|---|
-| Artifact (`.gub`) size; also the largest single input buffer | `MAX_ARTIFACT_BYTES` | 1,048,576 bytes | `E_ABI_LIMIT` |
-| Request JSON | `MAX_REQUEST_BYTES` | 262,144 bytes | `E_ABI_LIMIT` |
+| Artifact (`.gub`) size | `MAX_ARTIFACT_BYTES` | 1,048,576 bytes | `E_ABI_LIMIT` |
+| Request JSON (raising it takes `limits.allowRaisedSizes`) | `MAX_REQUEST_BYTES` | 262,144 bytes | `E_ABI_LIMIT` |
+| Request JSON with `limits.allowRaisedSizes` (the hard ceiling; a request must opt in) | `MAX_RAISED_REQUEST_BYTES` | 8,388,608 bytes | `E_ABI_LIMIT` |
 | Response JSON | `MAX_RESPONSE_BYTES` | 262,144 bytes | `E_ABI_LIMIT` |
+| Response JSON with `limits.allowRaisedSizes` (the hard ceiling; a request must opt in) | `MAX_RAISED_RESPONSE_BYTES` | 8,388,608 bytes | `E_ABI_LIMIT` |
 | Execution steps (a request may lower this; raising it takes the option below) | `MAX_BROWSER_STEPS` | 10,000 steps | `E_ABI_LIMIT` for a request above it, `R_STEP_LIMIT` when a run reaches it |
 | Execution steps with `limits.allowRaisedSteps` (the hard ceiling; a request must opt in) | `MAX_RAISED_BROWSER_STEPS` | 50,000,000 steps | `E_ABI_LIMIT` for a request above it, `R_STEP_LIMIT` when a run reaches it |
 | Captured output (a request may lower this, never raise it) | `MAX_OUTPUT_BYTES` | 65,536 bytes | `E_ABI_LIMIT` for a request above it, `R_OUTPUT_LIMIT` when a run reaches it |
 | Error text kept by the legacy getters | `MAX_ERROR_BYTES` | 1,024 bytes | none; the text is cut at a character boundary |
 | VM allocation per run | `MAX_BROWSER_ALLOCATION_BYTES` | 16,777,216 bytes | `R_ALLOCATION_LIMIT` |
+| VM allocation per run with `limits.allowRaisedSizes` (the hard ceiling; a request must opt in) | `MAX_RAISED_BROWSER_ALLOCATION_BYTES` | 268,435,456 bytes | `R_ALLOCATION_LIMIT` |
 | Live caller input buffers | `MAX_LIVE_INPUTS` | 16 buffers | `allocate_input` returns 0 |
-| Live caller input bytes in total | `MAX_LIVE_INPUT_BYTES` | 2,097,152 bytes | `allocate_input` returns 0 |
+| The largest single input buffer (room for a raised request; an artifact is still held to its own limit) | `MAX_INPUT_BUFFER_BYTES` | 8,388,608 bytes | `allocate_input` returns 0 |
+| Live caller input bytes in total | `MAX_LIVE_INPUT_BYTES` | 9,437,184 bytes | `allocate_input` returns 0 |
 | Recursive wire depth | `MAX_WIRE_DEPTH` | 64 levels | `E_ABI_LIMIT` |
 | Wire value nodes | `MAX_WIRE_NODES` | 4,096 nodes | `E_ABI_LIMIT` |
+| Wire value nodes with `limits.allowRaisedSizes` (the hard ceiling; a request must opt in) | `MAX_RAISED_WIRE_NODES` | 1,000,000 nodes | `E_ABI_LIMIT` |
 | Items in one collection | `MAX_WIRE_COLLECTION_ITEMS` | 4,096 items | `E_ABI_LIMIT` |
+| Items in one collection with `limits.allowRaisedSizes` (the hard ceiling; a request must opt in) | `MAX_RAISED_WIRE_COLLECTION_ITEMS` | 100,000 items | `E_ABI_LIMIT` |
 | One text or bytes value | `MAX_WIRE_VALUE_BYTES` | 65,536 bytes | `E_ABI_LIMIT` |
+| One text or bytes value with `limits.allowRaisedSizes` (the hard ceiling; a request must opt in) | `MAX_RAISED_WIRE_VALUE_BYTES` | 1,000,000 bytes | `E_ABI_LIMIT` |
 | Integer digits | `MAX_WIRE_INTEGER_DIGITS` | 4,096 digits | `E_ABI_LIMIT` |
 
 <!-- browser-limits:end -->

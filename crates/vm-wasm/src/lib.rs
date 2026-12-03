@@ -31,10 +31,34 @@ pub const MAX_WIRE_NODES: usize = 4_096;
 pub const MAX_WIRE_COLLECTION_ITEMS: usize = 4_096;
 pub const MAX_WIRE_VALUE_BYTES: usize = 64 * 1024;
 pub const MAX_WIRE_INTEGER_DIGITS: usize = 4_096;
+/// The hard ceiling on a typed request's JSON when the request opts in with
+/// `limits.allowRaisedSizes`. Without that flag the ceiling stays [`MAX_REQUEST_BYTES`].
+pub const MAX_RAISED_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+/// The hard ceiling on a typed response's JSON when the request opts in with
+/// `limits.allowRaisedSizes`. Without that flag the ceiling stays [`MAX_RESPONSE_BYTES`].
+pub const MAX_RAISED_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+/// The hard ceiling on wire nodes in one direction when the request opts in with
+/// `limits.allowRaisedSizes`. Without that flag the ceiling stays [`MAX_WIRE_NODES`].
+pub const MAX_RAISED_WIRE_NODES: usize = 1_000_000;
+/// The hard ceiling on items in one wire collection when the request opts in with
+/// `limits.allowRaisedSizes`; the native VM's own default. Without that flag the ceiling
+/// stays [`MAX_WIRE_COLLECTION_ITEMS`].
+pub const MAX_RAISED_WIRE_COLLECTION_ITEMS: usize = 100_000;
+/// The hard ceiling on one text or bytes value when the request opts in with
+/// `limits.allowRaisedSizes`; the native VM's own default. Without that flag the ceiling
+/// stays [`MAX_WIRE_VALUE_BYTES`].
+pub const MAX_RAISED_WIRE_VALUE_BYTES: usize = 1_000_000;
 pub const MAX_LIVE_INPUTS: usize = 16;
-pub const MAX_LIVE_INPUT_BYTES: usize = MAX_ARTIFACT_BYTES * 2;
+/// The largest single input buffer a host may allocate: room for a raised-size request.
+/// An artifact is still refused above [`MAX_ARTIFACT_BYTES`] when it is executed.
+pub const MAX_INPUT_BUFFER_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_LIVE_INPUT_BYTES: usize = MAX_ARTIFACT_BYTES + MAX_INPUT_BUFFER_BYTES;
 /// Cumulative guest allocation allowed in the browser, well below the native default.
 pub const MAX_BROWSER_ALLOCATION_BYTES: usize = 16 * 1024 * 1024;
+/// The hard ceiling on guest allocation when the request opts in with
+/// `limits.allowRaisedSizes`; the native VM's own default. Without that flag the ceiling
+/// stays [`MAX_BROWSER_ALLOCATION_BYTES`].
+pub const MAX_RAISED_BROWSER_ALLOCATION_BYTES: usize = 256 * 1024 * 1024;
 
 /// ABI version, packed as `(major << 16) | minor`. Version 1 adds typed request/response
 /// exports while preserving the legacy pointer/i64 exports.
@@ -119,10 +143,11 @@ pub fn run_artifact(bytes: &[u8], max_steps: u32) -> Result<RunOutput, String> {
 struct ResultSlot {
     output: [u8; MAX_OUTPUT_BYTES],
     error: [u8; MAX_ERROR_BYTES],
-    response: [u8; MAX_RESPONSE_BYTES],
+    /// The typed response envelope. A vector rather than a static array, so a raised-size
+    /// response does not grow the module's initial memory.
+    response: Vec<u8>,
     output_length: u32,
     error_length: u32,
-    response_length: u32,
     steps: u32,
     return_value: i64,
 }
@@ -136,10 +161,9 @@ unsafe impl Sync for SharedSlot {}
 static RESULT: SharedSlot = SharedSlot(UnsafeCell::new(ResultSlot {
     output: [0; MAX_OUTPUT_BYTES],
     error: [0; MAX_ERROR_BYTES],
-    response: [0; MAX_RESPONSE_BYTES],
+    response: Vec::new(),
     output_length: 0,
     error_length: 0,
-    response_length: 0,
     steps: 0,
     return_value: 0,
 }));
@@ -153,7 +177,7 @@ fn reset_result() {
     let slot = slot();
     slot.output_length = 0;
     slot.error_length = 0;
-    slot.response_length = 0;
+    slot.response = Vec::new();
     slot.steps = 0;
     slot.return_value = 0;
 }
@@ -221,7 +245,7 @@ fn is_live_input(pointer: u32, length: u32) -> bool {
 
 #[no_mangle]
 pub extern "C" fn allocate_input(length: u32) -> u32 {
-    if length == 0 || length as usize > MAX_ARTIFACT_BYTES {
+    if length == 0 || length as usize > MAX_INPUT_BUFFER_BYTES {
         return 0;
     }
     let state = input_allocations();
@@ -243,7 +267,7 @@ pub extern "C" fn allocate_input(length: u32) -> u32 {
 
 #[no_mangle]
 pub extern "C" fn release_input(pointer: u32, length: u32) {
-    if pointer == 0 || length == 0 || length as usize > MAX_ARTIFACT_BYTES {
+    if pointer == 0 || length == 0 || length as usize > MAX_INPUT_BUFFER_BYTES {
         return;
     }
     let state = input_allocations();
@@ -356,6 +380,52 @@ struct WireLimits {
     /// `MAX_RAISED_BROWSER_STEPS`. Absent or false keeps the default ceiling.
     #[serde(default)]
     allow_raised_steps: bool,
+    /// Explicit opt-in that lifts the request, response, wire-node, collection, value and
+    /// allocation ceilings to their `MAX_RAISED_*` hard ceilings. Absent or false keeps the
+    /// default ceilings. It moves no step, output, depth, digit or artifact-size ceiling.
+    #[serde(default)]
+    allow_raised_sizes: bool,
+}
+
+/// The size ceilings in force for one typed run: the defaults, or the raised hard ceilings
+/// when the request sets `limits.allowRaisedSizes`. Depth and integer digits never move.
+#[derive(Clone, Copy, Debug)]
+struct WireCeilings {
+    response_bytes: usize,
+    nodes: usize,
+    collection_items: usize,
+    value_bytes: usize,
+}
+
+impl WireCeilings {
+    const DEFAULT: Self = Self {
+        response_bytes: MAX_RESPONSE_BYTES,
+        nodes: MAX_WIRE_NODES,
+        collection_items: MAX_WIRE_COLLECTION_ITEMS,
+        value_bytes: MAX_WIRE_VALUE_BYTES,
+    };
+
+    const RAISED: Self = Self {
+        response_bytes: MAX_RAISED_RESPONSE_BYTES,
+        nodes: MAX_RAISED_WIRE_NODES,
+        collection_items: MAX_RAISED_WIRE_COLLECTION_ITEMS,
+        value_bytes: MAX_RAISED_WIRE_VALUE_BYTES,
+    };
+
+    fn for_request(raised: bool) -> Self {
+        if raised {
+            Self::RAISED
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
+fn requests_raised_sizes(request: &WireRequest) -> bool {
+    request
+        .limits
+        .as_ref()
+        .is_some_and(|limits| limits.allow_raised_sizes)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -443,10 +513,11 @@ fn execute_artifact_request_with_status(
     artifact_bytes: &[u8],
     request_json: &[u8],
 ) -> (Vec<u8>, u32) {
-    let result = execute_typed(artifact_bytes, request_json);
+    let mut ceilings = WireCeilings::DEFAULT;
+    let result = execute_typed(artifact_bytes, request_json, &mut ceilings);
     match result {
-        Ok(response) => serialize_response(response, 0),
-        Err(failure) => serialize_response(
+        Ok(response) => serialize_response_within(response, 0, ceilings),
+        Err(failure) => serialize_response_within(
             WireResponse {
                 abi: ABI_V1,
                 ok: false,
@@ -457,13 +528,22 @@ fn execute_artifact_request_with_status(
                 message: Some(failure.message),
             },
             1,
+            ceilings,
         ),
     }
 }
 
 fn serialize_response(response: WireResponse, success_status: u32) -> (Vec<u8>, u32) {
+    serialize_response_within(response, success_status, WireCeilings::DEFAULT)
+}
+
+fn serialize_response_within(
+    response: WireResponse,
+    success_status: u32,
+    ceilings: WireCeilings,
+) -> (Vec<u8>, u32) {
     match serde_json::to_vec(&response) {
-        Ok(bytes) if bytes.len() <= MAX_RESPONSE_BYTES => (bytes, success_status),
+        Ok(bytes) if bytes.len() <= ceilings.response_bytes => (bytes, success_status),
         Ok(_) => serialize_limit_error("serialized response exceeds the browser ABI limit"),
         Err(_) => serialize_limit_error("could not serialize the browser ABI response"),
     }
@@ -483,12 +563,31 @@ fn serialize_limit_error(message: &str) -> (Vec<u8>, u32) {
     (serde_json::to_vec(&response).unwrap_or_default(), 1)
 }
 
-fn execute_typed(artifact_bytes: &[u8], request_json: &[u8]) -> Result<WireResponse, AbiFailure> {
-    if request_json.len() > MAX_REQUEST_BYTES {
+fn execute_typed(
+    artifact_bytes: &[u8],
+    request_json: &[u8],
+    ceilings: &mut WireCeilings,
+) -> Result<WireResponse, AbiFailure> {
+    // The hard ceiling is checked on length alone, before anything is parsed.
+    if request_json.len() > MAX_RAISED_REQUEST_BYTES {
         return Err(AbiFailure::new(
             "E_ABI_LIMIT",
-            format!("request exceeds the {MAX_REQUEST_BYTES}-byte browser ABI limit"),
+            format!("request exceeds the {MAX_RAISED_REQUEST_BYTES}-byte browser ABI limit"),
         ));
+    }
+    // Above the default ceiling the request is admitted only when it opts in; otherwise the
+    // caller sees exactly the default refusal.
+    let mut parsed = None;
+    if request_json.len() > MAX_REQUEST_BYTES {
+        match serde_json::from_slice::<WireRequest>(request_json) {
+            Ok(request) if requests_raised_sizes(&request) => parsed = Some(request),
+            _ => {
+                return Err(AbiFailure::new(
+                    "E_ABI_LIMIT",
+                    format!("request exceeds the {MAX_REQUEST_BYTES}-byte browser ABI limit"),
+                ))
+            }
+        }
     }
     if artifact_bytes.is_empty() {
         return Err(AbiFailure::new("E_ABI_ARTIFACT", "artifact input is empty"));
@@ -499,8 +598,11 @@ fn execute_typed(artifact_bytes: &[u8], request_json: &[u8]) -> Result<WireRespo
             format!("artifact exceeds the {MAX_ARTIFACT_BYTES}-byte browser limit"),
         ));
     }
-    let request: WireRequest = serde_json::from_slice(request_json)
-        .map_err(|error| AbiFailure::new("E_ABI_REQUEST", error.to_string()))?;
+    let request: WireRequest = match parsed {
+        Some(request) => request,
+        None => serde_json::from_slice(request_json)
+            .map_err(|error| AbiFailure::new("E_ABI_REQUEST", error.to_string()))?,
+    };
     if request.abi != ABI_V1 {
         return Err(AbiFailure::new(
             "E_ABI_VERSION",
@@ -551,12 +653,22 @@ fn execute_typed(artifact_bytes: &[u8], request_json: &[u8]) -> Result<WireRespo
         ));
     }
 
+    let raised_sizes = requests_raised_sizes(&request);
+    *ceilings = WireCeilings::for_request(raised_sizes);
+    let wire_ceilings = *ceilings;
+
     let artifact = Artifact::from_bytes(artifact_bytes)
         .map_err(|error| AbiFailure::new(error.code, error.message))?;
     let mut nodes = 0;
     let mut args = Vec::with_capacity(request.arguments.len());
     for wire in request.arguments {
-        args.push(decode_wire_value(wire, &artifact.records, 0, &mut nodes)?);
+        args.push(decode_wire_value_within(
+            wire,
+            &artifact.records,
+            0,
+            &mut nodes,
+            wire_ceilings,
+        )?);
     }
 
     let mut limits = VmLimits::default();
@@ -576,9 +688,13 @@ fn execute_typed(artifact_bytes: &[u8], request_json: &[u8]) -> Result<WireRespo
         .output_limit_bytes
         .min(MAX_OUTPUT_BYTES)
         .min(requested_output);
-    limits.allocation_limit_bytes = limits
-        .allocation_limit_bytes
-        .min(MAX_BROWSER_ALLOCATION_BYTES);
+    // The VM's own text and collection limits, and any the artifact embeds, keep applying at
+    // the boundary: the effective ceiling for a value is the lower of the two.
+    limits.allocation_limit_bytes = limits.allocation_limit_bytes.min(if raised_sizes {
+        MAX_RAISED_BROWSER_ALLOCATION_BYTES
+    } else {
+        MAX_BROWSER_ALLOCATION_BYTES
+    });
 
     let mut host = PortableHost::new(Arc::new(artifact.clone()), limits);
     let run = host.invoke(&request.entry, args, step_budget);
@@ -586,7 +702,13 @@ fn execute_typed(artifact_bytes: &[u8], request_json: &[u8]) -> Result<WireRespo
     let steps = u32::try_from(host.steps_used()).unwrap_or(u32::MAX);
     match run {
         Ok(run) => {
-            let value = encode_wire_value(&run.return_value, &artifact.records, 0, &mut nodes)?;
+            let value = encode_wire_value_within(
+                &run.return_value,
+                &artifact.records,
+                0,
+                &mut nodes,
+                wire_ceilings,
+            )?;
             Ok(WireResponse {
                 abi: ABI_V1,
                 ok: true,
@@ -609,13 +731,24 @@ fn execute_typed(artifact_bytes: &[u8], request_json: &[u8]) -> Result<WireRespo
     }
 }
 
+#[cfg(test)]
 fn decode_wire_value(
     wire: WireValue,
     records: &[RecordDefinition],
     depth: usize,
     nodes: &mut usize,
 ) -> Result<Value, AbiFailure> {
-    count_wire_node(depth, nodes)?;
+    decode_wire_value_within(wire, records, depth, nodes, WireCeilings::DEFAULT)
+}
+
+fn decode_wire_value_within(
+    wire: WireValue,
+    records: &[RecordDefinition],
+    depth: usize,
+    nodes: &mut usize,
+    ceilings: WireCeilings,
+) -> Result<Value, AbiFailure> {
+    count_wire_node(depth, nodes, ceilings)?;
     match wire {
         WireValue::Int(decimal) => {
             let digits = decimal.strip_prefix('-').unwrap_or(&decimal);
@@ -647,24 +780,24 @@ fn decode_wire_value(
         }
         WireValue::Bool(value) => Ok(Value::Bool(value)),
         WireValue::Text(value) => {
-            check_string(&value)?;
+            check_string(&value, ceilings)?;
             Ok(Value::Text(value.into()))
         }
         WireValue::Bytes(value) => {
-            if value.len() > MAX_WIRE_VALUE_BYTES.saturating_mul(4).div_ceil(3) + 4 {
+            if value.len() > ceilings.value_bytes.saturating_mul(4).div_ceil(3) + 4 {
                 return Err(AbiFailure::new("E_ABI_LIMIT", "byte value is too large"));
             }
             let bytes = BASE64
                 .decode(value)
                 .map_err(|_| AbiFailure::new("E_ABI_VALUE", "Bytes value must be valid base64"))?;
-            if bytes.len() > MAX_WIRE_VALUE_BYTES {
+            if bytes.len() > ceilings.value_bytes {
                 return Err(AbiFailure::new("E_ABI_LIMIT", "byte value is too large"));
             }
             Ok(Value::Bytes(Shared::new(bytes)))
         }
         WireValue::Unit => Ok(Value::Unit),
         WireValue::List(items) => {
-            if items.len() > MAX_WIRE_COLLECTION_ITEMS {
+            if items.len() > ceilings.collection_items {
                 return Err(AbiFailure::new(
                     "E_ABI_LIMIT",
                     "list contains too many values",
@@ -672,12 +805,12 @@ fn decode_wire_value(
             }
             let values = items
                 .into_iter()
-                .map(|item| decode_wire_value(item, records, depth + 1, nodes))
+                .map(|item| decode_wire_value_within(item, records, depth + 1, nodes, ceilings))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Value::from_list_items(values))
         }
         WireValue::Map(entries) => {
-            if entries.len() > MAX_WIRE_COLLECTION_ITEMS {
+            if entries.len() > ceilings.collection_items {
                 return Err(AbiFailure::new(
                     "E_ABI_LIMIT",
                     "map contains too many values",
@@ -686,7 +819,7 @@ fn decode_wire_value(
             let mut values = TextMap::new();
             let mut previous: Option<String> = None;
             for entry in entries {
-                check_string(&entry.key)?;
+                check_string(&entry.key, ceilings)?;
                 if previous.as_ref().is_some_and(|key| key >= &entry.key) {
                     return Err(AbiFailure::new(
                         "E_ABI_VALUE",
@@ -694,14 +827,15 @@ fn decode_wire_value(
                     ));
                 }
                 previous = Some(entry.key.clone());
-                let value = decode_wire_value(entry.value, records, depth + 1, nodes)?;
+                let value =
+                    decode_wire_value_within(entry.value, records, depth + 1, nodes, ceilings)?;
                 values.insert(entry.key, value);
             }
             Ok(Value::Map(Shared::new(values)))
         }
         WireValue::Record(record) => {
-            check_string(&record.name)?;
-            if record.fields.len() > MAX_WIRE_COLLECTION_ITEMS {
+            check_string(&record.name, ceilings)?;
+            if record.fields.len() > ceilings.collection_items {
                 return Err(AbiFailure::new(
                     "E_ABI_LIMIT",
                     "record contains too many fields",
@@ -720,50 +854,70 @@ fn decode_wire_value(
             let mut seen = BTreeSet::new();
             let mut values = Vec::with_capacity(record.fields.len());
             for (field, declared) in record.fields.into_iter().zip(&definition.fields) {
-                check_string(&field.name)?;
+                check_string(&field.name, ceilings)?;
                 if !seen.insert(field.name.clone()) || field.name != declared.name {
                     return Err(AbiFailure::new(
                         "E_ABI_VALUE",
                         "record fields must match the declared order and names exactly",
                     ));
                 }
-                values.push(decode_wire_value(field.value, records, depth + 1, nodes)?);
+                values.push(decode_wire_value_within(
+                    field.value,
+                    records,
+                    depth + 1,
+                    nodes,
+                    ceilings,
+                )?);
             }
             Ok(Value::Record(record.name.into(), Shared::new(values)))
         }
         WireValue::OptionNone => Ok(Value::OptionNone),
-        WireValue::OptionSome(value) => Ok(Value::OptionSome(Box::new(decode_wire_value(
+        WireValue::OptionSome(value) => Ok(Value::OptionSome(Box::new(decode_wire_value_within(
             *value,
             records,
             depth + 1,
             nodes,
+            ceilings,
         )?))),
-        WireValue::ResultOk(value) => Ok(Value::ResultOk(Box::new(decode_wire_value(
+        WireValue::ResultOk(value) => Ok(Value::ResultOk(Box::new(decode_wire_value_within(
             *value,
             records,
             depth + 1,
             nodes,
+            ceilings,
         )?))),
-        WireValue::ResultErr(value) => Ok(Value::ResultErr(Box::new(decode_wire_value(
+        WireValue::ResultErr(value) => Ok(Value::ResultErr(Box::new(decode_wire_value_within(
             *value,
             records,
             depth + 1,
             nodes,
+            ceilings,
         )?))),
         WireValue::Json(value) => {
-            check_json_bounds(&value, 0, nodes)?;
+            check_json_bounds(&value, 0, nodes, ceilings)?;
             Ok(Value::Json(SharedJson::from_serde(value)))
         }
     }
 }
 
+#[cfg(test)]
 fn encode_wire_value(
     value: &Value,
     records: &[RecordDefinition],
     depth: usize,
     nodes: &mut usize,
 ) -> Result<WireValue, AbiFailure> {
-    count_wire_node(depth, nodes)?;
+    encode_wire_value_within(value, records, depth, nodes, WireCeilings::DEFAULT)
+}
+
+fn encode_wire_value_within(
+    value: &Value,
+    records: &[RecordDefinition],
+    depth: usize,
+    nodes: &mut usize,
+    ceilings: WireCeilings,
+) -> Result<WireValue, AbiFailure> {
+    count_wire_node(depth, nodes, ceilings)?;
     match value {
         Value::Int(value) => {
             let decimal = value.to_string();
@@ -781,32 +935,18 @@ fn encode_wire_value(
         ))),
         Value::Bool(value) => Ok(WireValue::Bool(*value)),
         Value::Text(value) => {
-            check_string(value)?;
+            check_string(value, ceilings)?;
             Ok(WireValue::Text(value.to_string()))
         }
         Value::Bytes(value) => {
-            if value.len() > MAX_WIRE_VALUE_BYTES {
+            if value.len() > ceilings.value_bytes {
                 return Err(AbiFailure::new("E_ABI_LIMIT", "byte result is too large"));
             }
             Ok(WireValue::Bytes(BASE64.encode(value.as_slice())))
         }
         Value::Unit => Ok(WireValue::Unit),
         Value::List(values) => {
-            if values.len() > MAX_WIRE_COLLECTION_ITEMS {
-                return Err(AbiFailure::new(
-                    "E_ABI_LIMIT",
-                    "list result contains too many values",
-                ));
-            }
-            Ok(WireValue::List(
-                values
-                    .iter()
-                    .map(|value| encode_wire_value(value, records, depth + 1, nodes))
-                    .collect::<Result<Vec<_>, _>>()?,
-            ))
-        }
-        Value::Float64List(values) => {
-            if values.len() > MAX_WIRE_COLLECTION_ITEMS {
+            if values.len() > ceilings.collection_items {
                 return Err(AbiFailure::new(
                     "E_ABI_LIMIT",
                     "list result contains too many values",
@@ -816,13 +956,35 @@ fn encode_wire_value(
                 values
                     .iter()
                     .map(|value| {
-                        encode_wire_value(&Value::Float64(*value), records, depth + 1, nodes)
+                        encode_wire_value_within(value, records, depth + 1, nodes, ceilings)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ))
+        }
+        Value::Float64List(values) => {
+            if values.len() > ceilings.collection_items {
+                return Err(AbiFailure::new(
+                    "E_ABI_LIMIT",
+                    "list result contains too many values",
+                ));
+            }
+            Ok(WireValue::List(
+                values
+                    .iter()
+                    .map(|value| {
+                        encode_wire_value_within(
+                            &Value::Float64(*value),
+                            records,
+                            depth + 1,
+                            nodes,
+                            ceilings,
+                        )
                     })
                     .collect::<Result<Vec<_>, _>>()?,
             ))
         }
         Value::Map(values) => {
-            if values.len() > MAX_WIRE_COLLECTION_ITEMS {
+            if values.len() > ceilings.collection_items {
                 return Err(AbiFailure::new(
                     "E_ABI_LIMIT",
                     "map result contains too many values",
@@ -832,10 +994,16 @@ fn encode_wire_value(
                 values
                     .iter()
                     .map(|(key, value)| {
-                        check_string(key)?;
+                        check_string(key, ceilings)?;
                         Ok(WireMapEntry {
                             key: key.to_string(),
-                            value: encode_wire_value(value, records, depth + 1, nodes)?,
+                            value: encode_wire_value_within(
+                                value,
+                                records,
+                                depth + 1,
+                                nodes,
+                                ceilings,
+                            )?,
                         })
                     })
                     .collect::<Result<Vec<_>, AbiFailure>>()?,
@@ -856,7 +1024,7 @@ fn encode_wire_value(
             for (value, field) in fields.iter().zip(&definition.fields) {
                 encoded.push(WireField {
                     name: field.name.clone(),
-                    value: encode_wire_value(value, records, depth + 1, nodes)?,
+                    value: encode_wire_value_within(value, records, depth + 1, nodes, ceilings)?,
                 });
             }
             Ok(WireValue::Record(WireRecord {
@@ -865,27 +1033,30 @@ fn encode_wire_value(
             }))
         }
         Value::OptionNone => Ok(WireValue::OptionNone),
-        Value::OptionSome(value) => Ok(WireValue::OptionSome(Box::new(encode_wire_value(
+        Value::OptionSome(value) => Ok(WireValue::OptionSome(Box::new(encode_wire_value_within(
             value,
             records,
             depth + 1,
             nodes,
+            ceilings,
         )?))),
-        Value::ResultOk(value) => Ok(WireValue::ResultOk(Box::new(encode_wire_value(
+        Value::ResultOk(value) => Ok(WireValue::ResultOk(Box::new(encode_wire_value_within(
             value,
             records,
             depth + 1,
             nodes,
+            ceilings,
         )?))),
-        Value::ResultErr(value) => Ok(WireValue::ResultErr(Box::new(encode_wire_value(
+        Value::ResultErr(value) => Ok(WireValue::ResultErr(Box::new(encode_wire_value_within(
             value,
             records,
             depth + 1,
             nodes,
+            ceilings,
         )?))),
         Value::Json(value) => {
             let json = value.to_serde();
-            check_json_bounds(&json, depth + 1, nodes)?;
+            check_json_bounds(&json, depth + 1, nodes, ceilings)?;
             Ok(WireValue::Json(json))
         }
         Value::TaskError(_)
@@ -904,7 +1075,11 @@ fn encode_wire_value(
     }
 }
 
-fn count_wire_node(depth: usize, nodes: &mut usize) -> Result<(), AbiFailure> {
+fn count_wire_node(
+    depth: usize,
+    nodes: &mut usize,
+    ceilings: WireCeilings,
+) -> Result<(), AbiFailure> {
     if depth > MAX_WIRE_DEPTH {
         return Err(AbiFailure::new(
             "E_ABI_LIMIT",
@@ -912,7 +1087,7 @@ fn count_wire_node(depth: usize, nodes: &mut usize) -> Result<(), AbiFailure> {
         ));
     }
     *nodes = nodes.saturating_add(1);
-    if *nodes > MAX_WIRE_NODES {
+    if *nodes > ceilings.nodes {
         return Err(AbiFailure::new(
             "E_ABI_LIMIT",
             "value contains too many nodes",
@@ -921,39 +1096,44 @@ fn count_wire_node(depth: usize, nodes: &mut usize) -> Result<(), AbiFailure> {
     Ok(())
 }
 
-fn check_string(value: &str) -> Result<(), AbiFailure> {
-    if value.len() > MAX_WIRE_VALUE_BYTES {
+fn check_string(value: &str, ceilings: WireCeilings) -> Result<(), AbiFailure> {
+    if value.len() > ceilings.value_bytes {
         return Err(AbiFailure::new("E_ABI_LIMIT", "string value is too large"));
     }
     Ok(())
 }
 
-fn check_json_bounds(value: &JsonValue, depth: usize, nodes: &mut usize) -> Result<(), AbiFailure> {
-    count_wire_node(depth, nodes)?;
+fn check_json_bounds(
+    value: &JsonValue,
+    depth: usize,
+    nodes: &mut usize,
+    ceilings: WireCeilings,
+) -> Result<(), AbiFailure> {
+    count_wire_node(depth, nodes, ceilings)?;
     match value {
-        JsonValue::String(value) => check_string(value),
+        JsonValue::String(value) => check_string(value, ceilings),
         JsonValue::Array(values) => {
-            if values.len() > MAX_WIRE_COLLECTION_ITEMS {
+            if values.len() > ceilings.collection_items {
                 return Err(AbiFailure::new(
                     "E_ABI_LIMIT",
                     "JSON array contains too many values",
                 ));
             }
             for value in values {
-                check_json_bounds(value, depth + 1, nodes)?;
+                check_json_bounds(value, depth + 1, nodes, ceilings)?;
             }
             Ok(())
         }
         JsonValue::Object(values) => {
-            if values.len() > MAX_WIRE_COLLECTION_ITEMS {
+            if values.len() > ceilings.collection_items {
                 return Err(AbiFailure::new(
                     "E_ABI_LIMIT",
                     "JSON object contains too many values",
                 ));
             }
             for (key, value) in values {
-                check_string(key)?;
-                check_json_bounds(value, depth + 1, nodes)?;
+                check_string(key, ceilings)?;
+                check_json_bounds(value, depth + 1, nodes, ceilings)?;
             }
             Ok(())
         }
@@ -987,7 +1167,10 @@ pub unsafe extern "C" fn execute_artifact_v1(
         store_response(&response);
         return status;
     }
-    if artifact_length as usize > MAX_ARTIFACT_BYTES || request_length as usize > MAX_REQUEST_BYTES
+    // The default request ceiling is enforced in `execute_typed`, once the request has said
+    // whether it opts in to raised sizes.
+    if artifact_length as usize > MAX_ARTIFACT_BYTES
+        || request_length as usize > MAX_RAISED_REQUEST_BYTES
     {
         let (response, status) =
             serialize_failure("E_ABI_LIMIT", "input exceeds the browser ABI limit");
@@ -1029,9 +1212,9 @@ fn serialize_failure(code: &str, message: &str) -> (Vec<u8>, u32) {
 
 fn store_response(response: &[u8]) {
     let slot = slot();
-    let length = response.len().min(MAX_RESPONSE_BYTES);
-    slot.response[..length].copy_from_slice(&response[..length]);
-    slot.response_length = length as u32;
+    let length = response.len().min(MAX_RAISED_RESPONSE_BYTES);
+    slot.response.clear();
+    slot.response.extend_from_slice(&response[..length]);
 }
 
 #[no_mangle]
@@ -1041,7 +1224,7 @@ pub extern "C" fn result_response_ptr() -> u32 {
 
 #[no_mangle]
 pub extern "C" fn result_response_len() -> u32 {
-    slot().response_length
+    slot().response.len() as u32
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
   "properties": {
     "abi": {"$ref": "#/$defs/version"},
     "entry": {"type": "string", "minLength": 1, "maxLength": 128},
-    "arguments": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/value"}},
+    "arguments": {"type": "array", "maxItems": 100000, "description": "At most 4096 unless limits.allowRaisedSizes is true.", "items": {"$ref": "#/$defs/value"}},
     "capabilities": {"const": []},
     "limits": {"$ref": "#/$defs/limits"}
   },
@@ -24,7 +24,8 @@
       "properties": {
         "steps": {"type": "integer", "minimum": 0, "maximum": 50000000, "description": "At most 10000 unless allowRaisedSteps is true."},
         "allowRaisedSteps": {"type": "boolean", "description": "Lets steps exceed 10000, up to 50000000. Absent or false keeps the 10000 ceiling."},
-        "outputBytes": {"type": "integer", "minimum": 0, "maximum": 65536}
+        "outputBytes": {"type": "integer", "minimum": 0, "maximum": 65536},
+        "allowRaisedSizes": {"type": "boolean", "description": "Lifts the request and response JSON to 8388608 bytes, wire nodes to 1000000, collection items to 100000, one text or bytes value to 1000000 bytes and VM allocation to 268435456 bytes. Absent or false keeps the default ceilings. Moves no step, output, depth, digit or artifact-size ceiling."}
       }
     },
     "value": {
@@ -59,24 +60,24 @@
     },
     "text": {
       "type": "object", "additionalProperties": false, "required": ["type", "value"],
-      "properties": {"type": {"const": "Text"}, "value": {"type": "string", "maxLength": 65536}}
+      "properties": {"type": {"const": "Text"}, "value": {"type": "string", "maxLength": 1000000, "description": "At most 65536 bytes unless limits.allowRaisedSizes is true."}}
     },
     "bytes": {
       "type": "object", "additionalProperties": false, "required": ["type", "value"],
-      "properties": {"type": {"const": "Bytes"}, "value": {"type": "string", "contentEncoding": "base64", "maxLength": 87384}}
+      "properties": {"type": {"const": "Bytes"}, "value": {"type": "string", "contentEncoding": "base64", "maxLength": 1333336, "description": "At most 87384 base64 characters (65536 bytes) unless limits.allowRaisedSizes is true."}}
     },
     "unit": {"type": "object", "additionalProperties": false, "required": ["type"], "properties": {"type": {"const": "Unit"}}},
     "list": {
       "type": "object", "additionalProperties": false, "required": ["type", "value"],
-      "properties": {"type": {"const": "List"}, "value": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/value"}}}
+      "properties": {"type": {"const": "List"}, "value": {"type": "array", "maxItems": 100000, "description": "At most 4096 unless limits.allowRaisedSizes is true.", "items": {"$ref": "#/$defs/value"}}}
     },
     "map": {
       "type": "object", "additionalProperties": false, "required": ["type", "value"],
-      "properties": {"type": {"const": "Map"}, "value": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/mapEntry"}}}
+      "properties": {"type": {"const": "Map"}, "value": {"type": "array", "maxItems": 100000, "description": "At most 4096 unless limits.allowRaisedSizes is true.", "items": {"$ref": "#/$defs/mapEntry"}}}
     },
     "mapEntry": {
       "type": "object", "additionalProperties": false, "required": ["key", "value"],
-      "properties": {"key": {"type": "string", "maxLength": 65536}, "value": {"$ref": "#/$defs/value"}}
+      "properties": {"key": {"type": "string", "maxLength": 1000000, "description": "At most 65536 bytes unless limits.allowRaisedSizes is true."}, "value": {"$ref": "#/$defs/value"}}
     },
     "record": {
       "type": "object", "additionalProperties": false, "required": ["type", "value"],
@@ -84,11 +85,11 @@
     },
     "recordValue": {
       "type": "object", "additionalProperties": false, "required": ["name", "fields"],
-      "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 65536}, "fields": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/recordField"}}}
+      "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 1000000, "description": "At most 65536 bytes unless limits.allowRaisedSizes is true."}, "fields": {"type": "array", "maxItems": 100000, "description": "At most 4096 unless limits.allowRaisedSizes is true.", "items": {"$ref": "#/$defs/recordField"}}}
     },
     "recordField": {
       "type": "object", "additionalProperties": false, "required": ["name", "value"],
-      "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 65536}, "value": {"$ref": "#/$defs/value"}}
+      "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 1000000, "description": "At most 65536 bytes unless limits.allowRaisedSizes is true."}, "value": {"$ref": "#/$defs/value"}}
     },
     "optionNone": {"type": "object", "additionalProperties": false, "required": ["type"], "properties": {"type": {"const": "OptionNone"}}},
     "optionSome": {
