@@ -1,0 +1,166 @@
+# The chart record and the builders that fill it. Every builder takes a `Chart` and returns a
+# `Result[Chart, StdError]`, so they chain with `?`. Nothing is drawn until `chart_svg`.
+
+pub import "std:types"
+import "std:text"
+import "scale.gu"
+import "marks.gu"
+
+pub record Chart:
+    width: Int
+    height: Int
+    title: Text
+    x_label: Text
+    y_label: Text
+    x_kind: Text
+    y_kind: Text
+    layers: List[Layer]
+    categories: List[Text]
+    palette: List[Text]
+    legend: Text
+
+# Okabe-Ito: eight colors told apart by people with the common kinds of color blindness.
+pub fn default_palette() -> List[Text]:
+    return ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#F0E442", "#000000"]
+
+fn no_layers() -> List[Layer]:
+    let none: List[Layer] = []
+    return none
+
+fn no_texts() -> List[Text]:
+    let none: List[Text] = []
+    return none
+
+# An empty chart `width` by `height` pixels (each from 120 to 4000, else `E_PLOT_VALUE`).
+pub fn chart(width: Int, height: Int) -> Result[Chart, StdError]:
+    if width < 120 or width > 4000 or height < 120 or height > 4000:
+        return Err(plot_error("E_PLOT_VALUE", "a chart is 120 to 4000 pixels each way, got " + int_to_text(width) + " by " + int_to_text(height)))
+    return Ok(Chart(width, height, "", "", "", "linear", "linear", no_layers(), no_texts(), default_palette(), "auto"))
+
+# A chart 640 by 400 pixels.
+pub fn chart_default() -> Result[Chart, StdError]:
+    return chart(640, 400)
+
+pub fn chart_title(source: Chart, title: Text) -> Result[Chart, StdError]:
+    return Ok(Chart(source.width, source.height, title, source.x_label, source.y_label, source.x_kind, source.y_kind, source.layers, source.categories, source.palette, source.legend))
+
+pub fn chart_x_label(source: Chart, label: Text) -> Result[Chart, StdError]:
+    return Ok(Chart(source.width, source.height, source.title, label, source.y_label, source.x_kind, source.y_kind, source.layers, source.categories, source.palette, source.legend))
+
+pub fn chart_y_label(source: Chart, label: Text) -> Result[Chart, StdError]:
+    return Ok(Chart(source.width, source.height, source.title, source.x_label, label, source.x_kind, source.y_kind, source.layers, source.categories, source.palette, source.legend))
+
+fn with_x_kind(source: Chart, kind: Text) -> Result[Chart, StdError]:
+    if len(source.categories) > 0:
+        return Err(plot_error("E_PLOT_KIND", "the x axis is categorical (bars or boxes), so it cannot be " + kind))
+    return Ok(Chart(source.width, source.height, source.title, source.x_label, source.y_label, kind, source.y_kind, source.layers, source.categories, source.palette, source.legend))
+
+# A log x axis (every x must be above zero when drawn; a categorical axis is `E_PLOT_KIND`).
+pub fn chart_x_log(source: Chart) -> Result[Chart, StdError]:
+    return with_x_kind(source, "log")
+
+# A time x axis: x values are microseconds since 1970-01-01 UTC.
+pub fn chart_x_time(source: Chart) -> Result[Chart, StdError]:
+    return with_x_kind(source, "time")
+
+# A log y axis (every y must be above zero when drawn).
+pub fn chart_y_log(source: Chart) -> Result[Chart, StdError]:
+    return Ok(Chart(source.width, source.height, source.title, source.x_label, source.y_label, source.x_kind, "log", source.layers, source.categories, source.palette, source.legend))
+
+# The colors layers take in turn, each `#rgb` or `#rrggbb` (else `E_PLOT_VALUE`); at least one.
+pub fn chart_palette(source: Chart, colors: List[Text]) -> Result[Chart, StdError]:
+    if len(colors) == 0:
+        return Err(plot_error("E_PLOT_VALUE", "a palette needs at least one color"))
+    for color in colors:
+        if not color_ok(color):
+            return Err(plot_error("E_PLOT_VALUE", "palette color `" + color + "` is not #rgb or #rrggbb"))
+    return Ok(Chart(source.width, source.height, source.title, source.x_label, source.y_label, source.x_kind, source.y_kind, source.layers, source.categories, colors, source.legend))
+
+# Turns the legend on or off. Without this call it shows when two or more layers have a name.
+pub fn chart_legend(source: Chart, shown: Bool) -> Result[Chart, StdError]:
+    var setting = "off"
+    if shown:
+        set setting = "on"
+    return Ok(Chart(source.width, source.height, source.title, source.x_label, source.y_label, source.x_kind, source.y_kind, source.layers, source.categories, source.palette, setting))
+
+fn with_layer(source: Chart, layer: Layer, categories: List[Text]) -> Chart:
+    return Chart(source.width, source.height, source.title, source.x_label, source.y_label, source.x_kind, source.y_kind, list_push(source.layers, layer), categories, source.palette, source.legend)
+
+# A numeric-x layer cannot join a categorical axis.
+fn numeric_layer(source: Chart, layer: Layer) -> Result[Chart, StdError]:
+    if len(source.categories) > 0:
+        return Err(plot_error("E_PLOT_KIND", "a " + layer.kind + " layer needs a numeric x axis, and this chart's is categorical"))
+    return Ok(with_layer(source, layer, source.categories))
+
+# A categorical layer needs the chart's x axis to be categorical with the same labels.
+fn categorical_layer(source: Chart, layer: Layer) -> Result[Chart, StdError]:
+    for existing in source.layers:
+        if existing.kind == "line" or existing.kind == "scatter" or existing.kind == "histogram":
+            return Err(plot_error("E_PLOT_KIND", "a " + layer.kind + " layer needs a categorical x axis, and this chart already has a " + existing.kind + " layer"))
+    if source.x_kind != "linear":
+        return Err(plot_error("E_PLOT_KIND", "a " + layer.kind + " layer needs a categorical x axis, and this chart's is " + source.x_kind))
+    if len(source.categories) > 0 and source.categories != layer.labels:
+        return Err(plot_error("E_PLOT_SHAPE", "this chart's categories are " + text_join(source.categories, ", ") + " and the new layer's are " + text_join(layer.labels, ", ")))
+    return Ok(with_layer(source, layer, layer.labels))
+
+# A line through the series' points in the order given (no sorting); a point that is not present
+# breaks the line there.
+pub fn chart_line(source: Chart, data: Series) -> Result[Chart, StdError]:
+    return numeric_layer(source, layer_new("line", data.name, data.color, data.xs, data.ys, data.valid))
+
+# A filled circle (radius 3) at each present point.
+pub fn chart_scatter(source: Chart, data: Series) -> Result[Chart, StdError]:
+    return numeric_layer(source, layer_new("scatter", data.name, data.color, data.xs, data.ys, data.valid))
+
+# Bars named `name` (the legend shows named layers) for `labels` and `values`: the x axis becomes
+# categorical. Bars start at 0 (at the bottom edge on a log axis); negative values hang below.
+# Another bars call with the same labels draws side by side. A different count is `E_PLOT_SHAPE`,
+# so are different labels; a value that is not finite is `E_PLOT_VALUE`; a numeric-x layer already
+# on the chart is `E_PLOT_KIND`.
+pub fn chart_bars_named(source: Chart, name: Text, labels: List[Text], values: Array[f64]) -> Result[Chart, StdError]:
+    if len(labels) != array_size(values):
+        return Err(plot_error("E_PLOT_SHAPE", "bars have " + int_to_text(len(labels)) + " labels and " + int_to_text(array_size(values)) + " values"))
+    if len(labels) == 0:
+        return Err(plot_error("E_PLOT_VALUE", "bars need at least one value"))
+    match check_finite("bars", values, array_bool_zeros([0])):
+        Ok(done):
+            pass
+        Err(problem):
+            return Err(problem)
+    return categorical_layer(source, layer_bars(name, labels, values))
+
+pub fn chart_bars(source: Chart, labels: List[Text], values: Array[f64]) -> Result[Chart, StdError]:
+    return chart_bars_named(source, "", labels, values)
+
+# A histogram of the present `values` in `bins` equal-width bins (see `histogram_counts`); the bars
+# are drawn side by side with no gap.
+pub fn chart_histogram(source: Chart, name: Text, values: Array[f64], valid: Array[bool], bins: Int) -> Result[Chart, StdError]:
+    match histogram_counts(values, valid, bins):
+        Ok(result):
+            return numeric_layer(source, layer_new("histogram", name, "", array_f64(result.edges), array_f64(list_to_floats(result.counts)), array_bool_zeros([0])))
+        Err(problem):
+            return Err(problem)
+
+fn list_to_floats(counts: List[Int]) -> List[Float64]:
+    var floats: List[Float64] = []
+    for count in counts:
+        set floats = list_push(floats, int_to_float(count))
+    return floats
+
+# One box per label, from the values in the same position of `groups`: box from the first to the
+# third quartile with the median marked, whiskers to the furthest value within 1.5 x the
+# interquartile range, outliers as circles. Counts that differ are `E_PLOT_SHAPE`; an empty group
+# is `E_PLOT_VALUE`.
+pub fn chart_box(source: Chart, labels: List[Text], groups: List[Array[f64]]) -> Result[Chart, StdError]:
+    if len(labels) != len(groups):
+        return Err(plot_error("E_PLOT_SHAPE", "a box plot has " + int_to_text(len(labels)) + " labels and " + int_to_text(len(groups)) + " groups"))
+    if len(labels) == 0:
+        return Err(plot_error("E_PLOT_VALUE", "a box plot needs at least one group"))
+    var boxes: List[BoxStat] = []
+    for group in groups:
+        match box_stat(group):
+            Ok(stat):
+                set boxes = list_push(boxes, stat)
+            Err(problem):
+                return Err(problem)
+    return categorical_layer(source, layer_boxes(labels, boxes))

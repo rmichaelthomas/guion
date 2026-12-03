@@ -1,0 +1,9 @@
+# plots: charts as SVG text, in Guion.
+pub import "format.gu"
+pub import "scale.gu"
+pub import "marks.gu"
+pub import "chart.gu"
+pub import "svg.gu"
+
+pub fn plots_version() -> Text:
+    return "0.1.0"

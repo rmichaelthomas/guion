@@ -1,0 +1,224 @@
+import "src/lib.gu"
+
+fn main() -> Int:
+    return 0
+
+fn code_of(result: Result[Chart, StdError]) -> Text:
+    match result:
+        Ok(chart):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn series_code(result: Result[Series, StdError]) -> Text:
+    match result:
+        Ok(made):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn base() -> Chart:
+    return unwrap(chart_default())
+
+fn floats(values: List[Float64]) -> Array[f64]:
+    return array_f64(values)
+
+fn test_version() -> Unit:
+    assert(plots_version() == "0.1.0")
+
+# --- format ---
+
+fn test_svg_number() -> Unit:
+    assert(svg_number(0.0) == "0")
+    assert(svg_number(-0.001) == "0")
+    assert(svg_number(1.005) == "1")
+    assert(svg_number(1000000.0) == "1000000")
+    assert(svg_number(-3.25) == "-3.25")
+    assert(svg_number(12.5) == "12.5")
+    assert(svg_number(0.25) == "0.25")
+    assert(svg_number(0.1 + 0.2) == "0.3")
+    assert(svg_number(-0.0) == "0")
+    assert(svg_number(10.0) == "10")
+
+fn test_tick_label() -> Unit:
+    assert(tick_label(0.25, 0.25) == "0.25")
+    assert(tick_label(5.0, 5.0) == "5")
+    assert(tick_label(2.5, 2.5) == "2.5")
+    assert(tick_label(0.3, 0.1) == "0.3")
+    assert(tick_label(-0.0, 5.0) == "0")
+    assert(tick_label(-0.001, 5.0) == "0")
+    assert(tick_label(1000000.0, 500000.0) == "1e+06")
+    assert(tick_label(2500000.0, 500000.0) == "2.5e+06")
+    assert(tick_label(0.000025, 0.00001) == "2.5e-05")
+    assert(tick_label(0.0001, 0.0001) == "0.0001")
+    assert(tick_label(-1500000.0, 500000.0) == "-1.5e+06")
+
+fn test_xml_escape() -> Unit:
+    assert(xml_escape("<script>") == "&lt;script&gt;")
+    assert(xml_escape("a & b") == "a &amp; b")
+    assert(xml_escape("\"q\" 'x'") == "&quot;q&quot; &#39;x&#39;")
+    assert(xml_escape("a\u{1}b\u{1f}c\td\ne") == "abc\td\ne")
+    assert(xml_escape("&lt;") == "&amp;lt;")
+    assert(xml_escape("plain") == "plain")
+
+# --- scale ---
+
+fn test_nice_ticks_table() -> Unit:
+    assert(nice_ticks(0.0, 1.0, 5) == [0.0, 0.25, 0.5, 0.75, 1.0])
+    assert(nice_ticks(0.0, 97.0, 5) == [0.0, 25.0, 50.0, 75.0, 100.0])
+    assert(nice_ticks(-3.2, 8.7, 5) == [-5.0, 0.0, 5.0, 10.0])
+    assert(nice_ticks(5.0, 5.0, 5) == [4.5, 4.75, 5.0, 5.25, 5.5])
+    assert(nice_ticks(0.001, 0.002, 5) == [0.001, 0.00125, 0.0015, 0.00175, 0.002])
+    assert(nice_ticks(0.0, 1000000000.0, 5) == [0.0, 250000000.0, 500000000.0, 750000000.0, 1000000000.0])
+
+fn test_nice_ticks_other_cases() -> Unit:
+    assert(nice_ticks(0.0, 0.0, 5) == [-1.0, -0.5, 0.0, 0.5, 1.0])
+    assert(nice_ticks(10.0, 0.0, 5) == [0.0, 2.5, 5.0, 7.5, 10.0])
+    assert(nice_ticks(0.0, 0.3, 5) == [0.0, 0.1, 0.2, 0.3])
+
+fn test_linear_axis_labels() -> Unit:
+    let axis = linear_axis(0.0, 1.0, 5)
+    assert(axis.labels == ["0.00", "0.25", "0.50", "0.75", "1.00"])
+    assert(axis.low == 0.0)
+    assert(axis.high == 1.0)
+    assert(linear_axis(-3.2, 8.7, 5).labels == ["-5", "0", "5", "10"])
+
+fn test_log_ticks() -> Unit:
+    let axis = log_axis(3.0, 4500.0)
+    assert(axis.ticks == [1.0, 10.0, 100.0, 1000.0, 10000.0])
+    assert(axis.labels == ["1", "10", "100", "1000", "1e+04"])
+    assert(axis.low == 1.0)
+    assert(axis.high == 10000.0)
+    assert(log_axis(0.02, 0.9).labels == ["0.01", "0.1", "1"])
+    assert(log_axis(5.0, 5.0).ticks == [1.0, 10.0])
+
+fn test_time_ticks_ninety_seconds() -> Unit:
+    let axis = time_axis(0.0, 90000000.0, 5)
+    assert(axis.ticks == [0.0, 15000000.0, 30000000.0, 45000000.0, 60000000.0, 75000000.0, 90000000.0])
+    assert(axis.labels == ["00:00:00", "00:00:15", "00:00:30", "00:00:45", "00:01:00", "00:01:15", "00:01:30"])
+
+fn test_time_ticks_two_days() -> Unit:
+    let axis = time_axis(1709283600000000.0, 1709456400000000.0, 5)
+    assert(axis.ticks == [1709294400000000.0, 1709337600000000.0, 1709380800000000.0, 1709424000000000.0])
+    assert(axis.labels == ["03-01 12:00", "03-02 00:00", "03-02 12:00", "03-03 00:00"])
+
+fn test_time_ticks_forty_days() -> Unit:
+    let axis = time_axis(1709283600000000.0, 1712739600000000.0, 5)
+    assert(axis.ticks == [1709510400000000.0, 1710115200000000.0, 1710720000000000.0, 1711324800000000.0, 1711929600000000.0, 1712534400000000.0])
+    assert(axis.labels == ["03-04", "03-11", "03-18", "03-25", "04-01", "04-08"])
+
+fn test_time_ticks_thirty_years() -> Unit:
+    let axis = time_axis(0.0, 946728000000000.0, 5)
+    assert(axis.labels == ["1970", "1975", "1980", "1985", "1990", "1995", "2000"])
+    assert(axis.ticks == [0.0, 157766400000000.0, 315532800000000.0, 473385600000000.0, 631152000000000.0, 788918400000000.0, 946684800000000.0])
+
+fn test_time_ticks_months_and_equal_ends() -> Unit:
+    let months = time_axis(1704067200000000.0, 1727740800000000.0, 5)
+    assert(months.labels == ["2024-01", "2024-04", "2024-07", "2024-10"])
+    let same = time_axis(0.0, 0.0, 5)
+    assert(len(same.ticks) >= 2)
+    assert(same.low == -3600000000.0)
+
+fn test_scale_map() -> Unit:
+    let linear = scale_new("linear", 0.0, 10.0, 100.0, 200.0)
+    assert(scale_map(linear, 5.0) == 150.0)
+    let flipped = scale_new("linear", 0.0, 10.0, 200.0, 100.0)
+    assert(scale_map(flipped, 10.0) == 100.0)
+    let logged = scale_new("log", 1.0, 100.0, 0.0, 100.0)
+    assert(scale_map(logged, 10.0) == 50.0)
+    let empty = scale_new("linear", 3.0, 3.0, 0.0, 10.0)
+    assert(scale_map(empty, 3.0) == 5.0)
+
+# --- series and charts: errors ---
+
+fn test_error_shape() -> Unit:
+    assert(series_code(series("a", floats([1.0, 2.0]), floats([1.0]))) == "E_PLOT_SHAPE")
+    assert(series_code(series_valid("a", floats([1.0]), floats([1.0]), array_bool([true, false]))) == "E_PLOT_SHAPE")
+    assert(code_of(chart_bars(base(), ["a", "b"], floats([1.0]))) == "E_PLOT_SHAPE")
+    assert(code_of(chart_box(base(), ["a"], [floats([1.0]), floats([2.0])])) == "E_PLOT_SHAPE")
+    let first = unwrap(chart_bars(base(), ["a", "b"], floats([1.0, 2.0])))
+    assert(code_of(chart_bars(first, ["a", "c"], floats([1.0, 2.0]))) == "E_PLOT_SHAPE")
+
+fn test_error_value() -> Unit:
+    assert(code_of(chart_palette(base(), ["red"])) == "E_PLOT_VALUE")
+    assert(code_of(chart_palette(base(), ["#12"])) == "E_PLOT_VALUE")
+    assert(code_of(chart_palette(base(), ["#12345g"])) == "E_PLOT_VALUE")
+    assert(code_of(chart_palette(base(), [])) == "E_PLOT_VALUE")
+    assert(code_of(chart_palette(base(), ["#abc", "#A1b2C3"])) == "ok")
+    assert(code_of(chart_histogram(base(), "h", floats([1.0, 2.0]), array_bool_zeros([0]), 0)) == "E_PLOT_VALUE")
+    assert(code_of(chart_histogram(base(), "h", floats([1.0]), array_bool([false]), 3)) == "E_PLOT_VALUE")
+    assert(code_of(chart_box(base(), ["a"], [array_f64_zeros([0])])) == "E_PLOT_VALUE")
+    assert(code_of(chart(10, 400)) == "E_PLOT_VALUE")
+    let made = unwrap(series("s", floats([1.0]), floats([1.0])))
+    assert(series_code(series_color(made, "blue")) == "E_PLOT_VALUE")
+    assert(series_code(series_color(made, "#00f")) == "ok")
+
+fn test_error_kind() -> Unit:
+    let line = unwrap(series("s", floats([1.0, 2.0]), floats([1.0, 2.0])))
+    let with_line = unwrap(chart_line(base(), line))
+    assert(code_of(chart_bars(with_line, ["a"], floats([1.0]))) == "E_PLOT_KIND")
+    assert(code_of(chart_box(with_line, ["a"], [floats([1.0])])) == "E_PLOT_KIND")
+    let with_bars = unwrap(chart_bars(base(), ["a"], floats([1.0])))
+    assert(code_of(chart_line(with_bars, line)) == "E_PLOT_KIND")
+    assert(code_of(chart_scatter(with_bars, line)) == "E_PLOT_KIND")
+    assert(code_of(chart_histogram(with_bars, "h", floats([1.0, 2.0]), array_bool_zeros([0]), 2)) == "E_PLOT_KIND")
+    assert(code_of(chart_x_log(with_bars)) == "E_PLOT_KIND")
+    assert(code_of(chart_x_time(with_bars)) == "E_PLOT_KIND")
+    let timed = unwrap(chart_x_time(base()))
+    assert(code_of(chart_bars(timed, ["a"], floats([1.0]))) == "E_PLOT_KIND")
+
+fn test_builders_chain() -> Unit:
+    let line = unwrap(series("s", floats([1.0, 2.0]), floats([1.0, 2.0])))
+    let titled = unwrap(chart_title(base(), "T"))
+    assert(titled.title == "T")
+    assert(len(unwrap(chart_line(titled, line)).layers) == 1)
+    assert(unwrap(chart_x_label(titled, "x")).x_label == "x")
+    assert(unwrap(chart_y_label(titled, "y")).y_label == "y")
+    assert(unwrap(chart_y_log(titled)).y_kind == "log")
+    assert(unwrap(chart(300, 200)).width == 300)
+    assert(base().width == 640)
+    assert(base().height == 400)
+    assert(base().palette[0] == "#0072B2")
+    assert(len(base().palette) == 8)
+
+# --- histogram and box statistics ---
+
+fn test_histogram_counts() -> Unit:
+    let h = unwrap(histogram_counts(floats([0.0, 1.0, 2.0, 3.0, 4.0]), array_bool_zeros([0]), 2))
+    assert(h.edges == [0.0, 2.0, 4.0])
+    assert(h.counts == [2, 3])
+    let ten = unwrap(histogram_counts(floats([1.0, 2.0, 2.0, 3.0, 10.0]), array_bool_zeros([0]), 3))
+    assert(ten.edges == [1.0, 4.0, 7.0, 10.0])
+    assert(ten.counts == [4, 0, 1])
+    let masked = unwrap(histogram_counts(floats([1.0, 99.0, 3.0]), array_bool([true, false, true]), 2))
+    assert(masked.edges == [1.0, 2.0, 3.0])
+    assert(masked.counts == [1, 1])
+
+fn test_histogram_all_equal() -> Unit:
+    let h = unwrap(histogram_counts(floats([7.0, 7.0, 7.0]), array_bool_zeros([0]), 5))
+    assert(h.edges == [6.5, 7.5])
+    assert(h.counts == [3])
+
+fn test_box_statistics() -> Unit:
+    let plain = unwrap(box_stat(floats([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])))
+    assert(plain.q1 == 3.0)
+    assert(plain.median == 5.0)
+    assert(plain.q3 == 7.0)
+    assert(plain.whisker_low == 1.0)
+    assert(plain.whisker_high == 9.0)
+    assert(array_size(plain.outliers) == 0)
+    let outlier = unwrap(box_stat(floats([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 30.0])))
+    assert(outlier.q1 == 3.25)
+    assert(outlier.median == 5.5)
+    assert(outlier.q3 == 7.75)
+    assert(outlier.whisker_low == 1.0)
+    assert(outlier.whisker_high == 9.0)
+    assert(array_to_list(outlier.outliers) == [30.0])
+    let low_outlier = unwrap(box_stat(floats([-40.0, 10.0, 11.0, 12.0, 13.0])))
+    assert(low_outlier.whisker_low == 10.0)
+    assert(array_to_list(low_outlier.outliers) == [-40.0])
+
+fn test_legend_setting() -> Unit:
+    assert(base().legend == "auto")
+    assert(unwrap(chart_legend(base(), true)).legend == "on")
+    assert(unwrap(chart_legend(base(), false)).legend == "off")

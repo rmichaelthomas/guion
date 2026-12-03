@@ -1,0 +1,216 @@
+# Series and layers: the data a chart draws, checked when it is built. A layer is one record with a
+# `kind` field (`line`, `scatter`, `bar`, `histogram` or `box`) and the fields its kind uses; the
+# others hold empty values.
+
+import "std:types"
+import "scale.gu"
+
+pub record Series:
+    name: Text
+    xs: Array[f64]
+    ys: Array[f64]
+    valid: Array[bool]
+    color: Text
+
+# One box of a box plot: whisker ends, quartiles, and the points beyond the whiskers.
+pub record BoxStat:
+    whisker_low: Float64
+    q1: Float64
+    median: Float64
+    q3: Float64
+    whisker_high: Float64
+    outliers: Array[f64]
+
+pub record Layer:
+    kind: Text
+    name: Text
+    color: Text
+    xs: Array[f64]
+    ys: Array[f64]
+    valid: Array[bool]
+    labels: List[Text]
+    boxes: List[BoxStat]
+
+# Bin edges (one more than the counts) and the number of values in each bin.
+pub record Histogram:
+    edges: List[Float64]
+    counts: List[Int]
+
+fn no_floats() -> Array[f64]:
+    return array_f64_zeros([0])
+
+fn no_flags() -> Array[bool]:
+    return array_bool_zeros([0])
+
+fn no_texts() -> List[Text]:
+    let none: List[Text] = []
+    return none
+
+fn no_boxes() -> List[BoxStat]:
+    let none: List[BoxStat] = []
+    return none
+
+pub fn layer_new(kind: Text, name: Text, color: Text, xs: Array[f64], ys: Array[f64], valid: Array[bool]) -> Layer:
+    return Layer(kind, name, color, xs, ys, valid, no_texts(), no_boxes())
+
+pub fn layer_bars(name: Text, labels: List[Text], values: Array[f64]) -> Layer:
+    return Layer("bar", name, "", no_floats(), values, no_flags(), labels, no_boxes())
+
+pub fn layer_boxes(labels: List[Text], boxes: List[BoxStat]) -> Layer:
+    return Layer("box", "", "", no_floats(), no_floats(), no_flags(), labels, boxes)
+
+# The values at the present positions (all of them when `valid` is empty).
+pub fn present(values: Array[f64], valid: Array[bool]) -> Array[f64]:
+    if array_size(valid) == 0:
+        return values
+    return array_filter(values, valid)
+
+fn is_hex_digit(character: Text) -> Bool:
+    return text_find("0123456789abcdefABCDEF", character, 0) >= 0
+
+# A color is `#rgb` or `#rrggbb`.
+pub fn color_ok(color: Text) -> Bool:
+    let size = len(color)
+    if size != 4 and size != 7:
+        return false
+    if text_slice(color, 0, 1) != "#":
+        return false
+    for character in text_chars(text_slice(color, 1, size)):
+        if not is_hex_digit(character):
+            return false
+    return true
+
+# The index of the first value that is not finite among the present ones, or -1.
+pub fn first_non_finite(values: Array[f64], valid: Array[bool]) -> Int:
+    var bad = array_or(array_ne(values, values), array_or(array_gt_scalar(values, 1.7976931348623157e308), array_lt_scalar(values, -1.7976931348623157e308)))
+    if array_size(valid) != 0:
+        set bad = array_and(bad, valid)
+    if not array_any(bad):
+        return -1
+    return array_argmax(array_to_i64(bad))
+
+# Fails with `E_PLOT_VALUE` naming `what` and the index when a present value is not finite.
+pub fn check_finite(what: Text, values: Array[f64], valid: Array[bool]) -> Result[Bool, StdError]:
+    let index = first_non_finite(values, valid)
+    if index >= 0:
+        return Err(plot_error("E_PLOT_VALUE", what + " has a value that is not finite at index " + int_to_text(index)))
+    return Ok(true)
+
+fn series_made(name: Text, xs: Array[f64], ys: Array[f64], valid: Array[bool]) -> Result[Series, StdError]:
+    if array_size(xs) != array_size(ys):
+        return Err(plot_error("E_PLOT_SHAPE", "series `" + name + "` has " + int_to_text(array_size(xs)) + " x values and " + int_to_text(array_size(ys)) + " y values"))
+    if array_size(valid) != 0 and array_size(valid) != array_size(ys):
+        return Err(plot_error("E_PLOT_SHAPE", "series `" + name + "` has " + int_to_text(array_size(ys)) + " points and a mask of " + int_to_text(array_size(valid)) + " values"))
+    match check_finite("series `" + name + "` x", xs, valid):
+        Ok(done):
+            pass
+        Err(problem):
+            return Err(problem)
+    match check_finite("series `" + name + "` y", ys, valid):
+        Ok(done):
+            pass
+        Err(problem):
+            return Err(problem)
+    var mask = valid
+    if array_size(valid) != 0 and array_all(valid):
+        set mask = no_flags()
+    return Ok(Series(name, xs, ys, mask, ""))
+
+# A series of points. The x and y arrays must be the same length (`E_PLOT_SHAPE`) and every value
+# finite (`E_PLOT_VALUE`, naming the series and the index).
+pub fn series(name: Text, xs: Array[f64], ys: Array[f64]) -> Result[Series, StdError]:
+    return series_made(name, xs, ys, no_flags())
+
+# As `series`, with a mask of present points: `valid[i]` false leaves point `i` out (a gap in a
+# line, no mark in a scatter). An empty mask means every point is present; the values at absent
+# positions are not checked.
+pub fn series_valid(name: Text, xs: Array[f64], ys: Array[f64], valid: Array[bool]) -> Result[Series, StdError]:
+    return series_made(name, xs, ys, valid)
+
+# As `series_valid`, with x as timestamps in microseconds since the epoch (a `timestamp` column's
+# `column_ints`); use it with `chart_x_time`.
+pub fn series_micros(name: Text, xs: Array[i64], ys: Array[f64], valid: Array[bool]) -> Result[Series, StdError]:
+    return series_made(name, array_to_f64(xs), ys, valid)
+
+# The series drawn in `color` (`#rgb` or `#rrggbb`, else `E_PLOT_VALUE`) instead of the palette's.
+pub fn series_color(source: Series, color: Text) -> Result[Series, StdError]:
+    if not color_ok(color):
+        return Err(plot_error("E_PLOT_VALUE", "color `" + color + "` is not #rgb or #rrggbb"))
+    return Ok(Series(source.name, source.xs, source.ys, source.valid, color))
+
+# --- histogram ----------------------------------------------------------------------------
+
+# The bins of `values` (the present ones): `bins` equal widths from the smallest to the largest
+# value, a value on an inner edge in the bin to its right, the largest value in the last bin. All
+# values equal gives one bin of width 1 centred on the value. `bins` below 1, no present value, or
+# a value that is not finite is `E_PLOT_VALUE`; a mask of another length is `E_PLOT_SHAPE`.
+pub fn histogram_counts(values: Array[f64], valid: Array[bool], bins: Int) -> Result[Histogram, StdError]:
+    if bins < 1:
+        return Err(plot_error("E_PLOT_VALUE", "a histogram needs at least 1 bin, got " + int_to_text(bins)))
+    if array_size(valid) != 0 and array_size(valid) != array_size(values):
+        return Err(plot_error("E_PLOT_SHAPE", "histogram has " + int_to_text(array_size(values)) + " values and a mask of " + int_to_text(array_size(valid)) + " values"))
+    match check_finite("histogram values", values, valid):
+        Ok(done):
+            pass
+        Err(problem):
+            return Err(problem)
+    let kept = present(values, valid)
+    if array_size(kept) == 0:
+        return Err(plot_error("E_PLOT_VALUE", "a histogram needs at least one present value"))
+    let low = array_min(kept)
+    let high = array_max(kept)
+    if low == high:
+        return Ok(Histogram([low - 0.5, low + 0.5], [array_size(kept)]))
+    var edges: List[Float64] = []
+    let width = high - low
+    for index in range(bins):
+        set edges = list_push(edges, low + width * int_to_float(index) / int_to_float(bins))
+    set edges = list_push(edges, high)
+    var counts: List[Int] = []
+    for index in range(bins):
+        var inside = array_ge_scalar(kept, edges[index])
+        if index == bins - 1:
+            set inside = array_and(inside, array_le_scalar(kept, edges[index + 1]))
+        else:
+            set inside = array_and(inside, array_lt_scalar(kept, edges[index + 1]))
+        set counts = list_push(counts, array_count(inside))
+    return Ok(Histogram(edges, counts))
+
+# --- box statistics -----------------------------------------------------------------------
+
+# The value at quantile `q` (0 to 1) of an ascending array, interpolating linearly between the two
+# nearest ranks (pandas' default, and `column_quantile` in frames).
+fn quantile_of(sorted: Array[f64], q: Float64) -> Float64:
+    let count = array_size(sorted)
+    let position = q * int_to_float(count - 1)
+    let below = float_to_int(position)
+    var above = below + 1
+    if above > count - 1:
+        set above = count - 1
+    let fraction = position - int_to_float(below)
+    let low = array_get(sorted, below)
+    let high = array_get(sorted, above)
+    let gap = high - low
+    if fraction >= 0.5:
+        return high - gap * (1.0 - fraction)
+    return low + gap * fraction
+
+# The box of one group: quartiles by linear interpolation, whiskers to the furthest value within
+# 1.5 x the interquartile range of the box, everything beyond that an outlier. An empty group or a
+# value that is not finite is `E_PLOT_VALUE`.
+pub fn box_stat(values: Array[f64]) -> Result[BoxStat, StdError]:
+    if array_size(values) == 0:
+        return Err(plot_error("E_PLOT_VALUE", "a box plot group has no values"))
+    match check_finite("box plot group", values, no_flags()):
+        Ok(done):
+            pass
+        Err(problem):
+            return Err(problem)
+    let sorted = array_sort(values)
+    let q1 = quantile_of(sorted, 0.25)
+    let median = quantile_of(sorted, 0.5)
+    let q3 = quantile_of(sorted, 0.75)
+    let fence = (q3 - q1) * 1.5
+    let inside = array_and(array_ge_scalar(sorted, q1 - fence), array_le_scalar(sorted, q3 + fence))
+    let within = array_filter(sorted, inside)
+    return Ok(BoxStat(array_min(within), q1, median, q3, array_max(within), array_filter(sorted, array_not(inside))))

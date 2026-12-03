@@ -1,0 +1,112 @@
+# Number text and XML escaping. Everything the renderer writes goes through here, so the same
+# input gives the same bytes on every platform: numbers are formatted with integer arithmetic on
+# the rounded value, never with the runtime's own float printing.
+
+import "std:text"
+import "std:math"
+
+# 10 to the power `n` (n >= 0) by repeated multiplication; exact up to 1e22.
+pub fn pow10(n: Int) -> Float64:
+    var value = 1.0
+    for i in range(n):
+        set value = value * 10.0
+    return value
+
+# `value` rounded to `decimals` places and written with exactly that many, never `-0`.
+fn fixed_text(value: Float64, decimals: Int) -> Text:
+    let scale = pow10(decimals)
+    var magnitude = value
+    if value < 0.0:
+        set magnitude = 0.0 - value
+    let scaled = math_round_int(magnitude * scale)
+    var sign = ""
+    if value < 0.0 and scaled != 0:
+        set sign = "-"
+    if decimals == 0:
+        return sign + int_to_text(scaled)
+    let unit = math_round_int(scale)
+    var fraction = int_to_text(scaled % unit)
+    for i in range(decimals - len(fraction)):
+        set fraction = "0" + fraction
+    return sign + int_to_text(scaled // unit) + "." + fraction
+
+# `value` to 2 decimals with trailing zeros and a bare point dropped: `12.5`, `12`, `0.25`.
+# Never `-0`. The builders reject a value that is not finite, so none reaches this function.
+pub fn svg_number(value: Float64) -> Text:
+    var shown = fixed_text(value, 2)
+    if text_ends_with(shown, "0"):
+        set shown = text_slice(shown, 0, len(shown) - 1)
+    if text_ends_with(shown, "0"):
+        set shown = text_slice(shown, 0, len(shown) - 2)
+    return shown
+
+# The decimals a step needs so that its multiples print exactly (0.25 needs 2, 5 needs 0).
+pub fn step_decimals(step: Float64) -> Int:
+    var magnitude = step
+    if step < 0.0:
+        set magnitude = 0.0 - step
+    if magnitude == 0.0:
+        return 0
+    var decimals = 0
+    while decimals < 12:
+        let scaled = magnitude * pow10(decimals)
+        let nearest = math_round(scaled)
+        var gap = scaled - nearest
+        if gap < 0.0:
+            set gap = 0.0 - gap
+        if gap <= scaled * 0.000000001:
+            return decimals
+        set decimals = decimals + 1
+    return decimals
+
+# Exponent form, `1e+06` and `2.5e-05`: up to 6 significant digits, two-digit exponent.
+pub fn exponent_text(value: Float64) -> Text:
+    var magnitude = value
+    var sign = ""
+    if value < 0.0:
+        set magnitude = 0.0 - value
+        set sign = "-"
+    var exponent = math_floor_int(math_log10(magnitude))
+    var mantissa = magnitude / pow10(exponent)
+    if exponent < 0:
+        set mantissa = magnitude * pow10(0 - exponent)
+    if mantissa >= 10.0:
+        set mantissa = mantissa / 10.0
+        set exponent = exponent + 1
+    if mantissa < 1.0:
+        set mantissa = mantissa * 10.0
+        set exponent = exponent - 1
+    var digits = fixed_text(mantissa, 5)
+    while text_ends_with(digits, "0"):
+        set digits = text_slice(digits, 0, len(digits) - 1)
+    if text_ends_with(digits, "."):
+        set digits = text_slice(digits, 0, len(digits) - 1)
+    var tail = int_to_text(exponent)
+    var exponent_sign = "+"
+    if exponent < 0:
+        set exponent_sign = "-"
+        set tail = int_to_text(0 - exponent)
+    if len(tail) < 2:
+        set tail = "0" + tail
+    return sign + digits + "e" + exponent_sign + tail
+
+# An axis label for `value` on an axis with ticks `step` apart: as many decimals as the step
+# needs, exponent form from 1e6 and below 1e-4 (zero stays `0`), never `-0`.
+pub fn tick_label(value: Float64, step: Float64) -> Text:
+    var magnitude = value
+    if value < 0.0:
+        set magnitude = 0.0 - value
+    if magnitude >= 1000000.0 or (magnitude > 0.0 and magnitude < 0.0001):
+        return exponent_text(value)
+    return fixed_text(value, step_decimals(step))
+
+# Text for an XML attribute or element: `&`, `<`, `>`, `"` and `'` become entities, and the
+# control characters XML 1.0 forbids (everything below U+0020 except tab and newline) are dropped.
+pub fn xml_escape(value: Text) -> Text:
+    var clean = text_replace(text_replace(text_replace(text_replace(text_replace(value, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;"), "'", "&#39;")
+    for forbidden in forbidden_controls():
+        set clean = text_replace(clean, forbidden, "")
+    return clean
+
+fn forbidden_controls() -> List[Text]:
+    return ["\u{1}", "\u{2}", "\u{3}", "\u{4}", "\u{5}", "\u{6}", "\u{7}", "\u{8}", "\u{b}", "\u{c}", "\u{e}", "\u{f}", "\u{10}", "\u{11}", "\u{12}", "\u{13}", "\u{14}", "\u{15}", "\u{16}", "\u{17}", "\u{18}", "\u{19}", "\u{1a}", "\u{1b}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{1f}"]

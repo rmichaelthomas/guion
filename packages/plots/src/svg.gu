@@ -1,0 +1,4 @@
+import "chart.gu"
+
+pub fn placeholder() -> Int:
+    return 0
