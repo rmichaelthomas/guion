@@ -1685,12 +1685,15 @@ mod tests {
         assert_eq!(decoded.externals[0].kind, ExternalKind::Python);
     }
 
+    /// The format that introduced host externals and `HostCall`; the tests below sit on its edge.
+    const HOST_FORMAT: u32 = 95;
+
     #[test]
     fn host_external_alone_requires_format_95() {
         // The declaration needs the format even when no instruction calls it.
         let mut artifact = host_artifact(ExternalKind::Host, Artifact::CURRENT_VERSION, Op::Pop);
         artifact.to_bytes().unwrap();
-        artifact.format_version = Artifact::CURRENT_VERSION - 1;
+        artifact.format_version = HOST_FORMAT - 1;
         let error = artifact.to_bytes().unwrap_err();
         assert_eq!(error.code, "E_ARTIFACT_VERSION");
         assert!(error.message.contains("format 95"), "{}", error.message);
@@ -1706,13 +1709,10 @@ mod tests {
             Op::HostCall(0, 1),
         );
         let mut lowered = artifact.clone();
-        lowered.format_version = Artifact::CURRENT_VERSION - 1;
+        lowered.format_version = HOST_FORMAT - 1;
         assert_eq!(lowered.to_bytes().unwrap_err().code, "E_ARTIFACT_VERSION");
-        let mut python_form = host_artifact(
-            ExternalKind::Python,
-            Artifact::CURRENT_VERSION - 1,
-            Op::HostCall(0, 1),
-        );
+        let mut python_form =
+            host_artifact(ExternalKind::Python, HOST_FORMAT - 1, Op::HostCall(0, 1));
         let write_error = python_form.to_bytes().unwrap_err();
         assert_eq!(write_error.code, "E_ARTIFACT_VERSION");
         assert!(write_error.message.contains("format 95"));
@@ -1721,17 +1721,13 @@ mod tests {
         // read must fail on the version rule or on the layout, never succeed.
         python_form.format_version = Artifact::CURRENT_VERSION;
         let mut bytes = python_form.to_bytes().unwrap();
-        bytes[4..8].copy_from_slice(&(Artifact::CURRENT_VERSION - 1).to_le_bytes());
+        bytes[4..8].copy_from_slice(&(HOST_FORMAT - 1).to_le_bytes());
         assert!(Artifact::from_bytes(&bytes).is_err());
     }
 
     #[test]
     fn previous_format_artifact_decodes_every_external_as_python() {
-        let artifact = host_artifact(
-            ExternalKind::Python,
-            Artifact::CURRENT_VERSION - 1,
-            Op::PythonCall(0, 1),
-        );
+        let artifact = host_artifact(ExternalKind::Python, HOST_FORMAT - 1, Op::PythonCall(0, 1));
         let bytes = artifact.to_bytes().unwrap();
         let decoded = Artifact::from_bytes(&bytes).unwrap();
         assert_eq!(decoded, artifact);
@@ -1743,6 +1739,21 @@ mod tests {
         assert_gated(Op::FileOpenWriter, 94);
         assert_gated(Op::FileWrite, 94);
         assert_gated(Op::FileCloseWriter, 94);
+    }
+
+    #[test]
+    fn codec_and_parquet_instructions_are_gated_on_format_96() {
+        assert_gated(Op::ZstdCompress, 96);
+        assert_gated(Op::ZstdDecompress, 96);
+        assert_gated(Op::SnappyCompress, 96);
+        assert_gated(Op::SnappyDecompress, 96);
+        assert_gated(Op::Lz4Compress, 96);
+        assert_gated(Op::Lz4Decompress, 96);
+        assert_gated(Op::ParquetSchema, 96);
+        assert_gated(Op::ParquetRows, 96);
+        assert_gated(Op::ParquetReadColumns, 96);
+        assert_gated(Op::ParquetReadColumnsBytes, 96);
+        assert_gated(Op::ParquetWriteColumns, 96);
     }
 
     #[test]
@@ -5239,6 +5250,17 @@ pub enum Op {
     FileOpenWriter,
     FileWrite,
     FileCloseWriter,
+    ZstdCompress,
+    ZstdDecompress,
+    SnappyCompress,
+    SnappyDecompress,
+    Lz4Compress,
+    Lz4Decompress,
+    ParquetSchema,
+    ParquetRows,
+    ParquetReadColumns,
+    ParquetReadColumnsBytes,
+    ParquetWriteColumns,
     JsonStringifyPretty,
     IntToTextRadix,
     TextParseIntRadix,
@@ -5477,7 +5499,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 95;
+    pub const CURRENT_VERSION: u32 = 96;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -5873,6 +5895,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 96 && artifact_uses_format_96_codecs_and_parquet(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                CODECS_AND_PARQUET_REQUIRE_96,
             ));
         }
         if self.format_version < 95 && artifact_uses_host_functions(self) {
@@ -6374,6 +6402,17 @@ impl Artifact {
                     Op::FileOpenWriter => w.u8(235),
                     Op::FileWrite => w.u8(236),
                     Op::FileCloseWriter => w.u8(237),
+                    Op::ZstdCompress => w.u8(239),
+                    Op::ZstdDecompress => w.u8(240),
+                    Op::SnappyCompress => w.u8(241),
+                    Op::SnappyDecompress => w.u8(242),
+                    Op::Lz4Compress => w.u8(243),
+                    Op::Lz4Decompress => w.u8(244),
+                    Op::ParquetSchema => w.u8(245),
+                    Op::ParquetRows => w.u8(246),
+                    Op::ParquetReadColumns => w.u8(247),
+                    Op::ParquetReadColumnsBytes => w.u8(248),
+                    Op::ParquetWriteColumns => w.u8(249),
                     Op::HostCall(target, argc) => {
                         w.u8(238);
                         w.count(*target)?;
@@ -7103,6 +7142,23 @@ impl Artifact {
                         return Err(ArtifactError::new(
                             "E_ARTIFACT_VERSION",
                             LIST_FUNCTIONS_REQUIRE_92,
+                        ));
+                    }
+                    239 if format_version >= 96 => Op::ZstdCompress,
+                    240 if format_version >= 96 => Op::ZstdDecompress,
+                    241 if format_version >= 96 => Op::SnappyCompress,
+                    242 if format_version >= 96 => Op::SnappyDecompress,
+                    243 if format_version >= 96 => Op::Lz4Compress,
+                    244 if format_version >= 96 => Op::Lz4Decompress,
+                    245 if format_version >= 96 => Op::ParquetSchema,
+                    246 if format_version >= 96 => Op::ParquetRows,
+                    247 if format_version >= 96 => Op::ParquetReadColumns,
+                    248 if format_version >= 96 => Op::ParquetReadColumnsBytes,
+                    249 if format_version >= 96 => Op::ParquetWriteColumns,
+                    239..=249 => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_VERSION",
+                            CODECS_AND_PARQUET_REQUIRE_96,
                         ));
                     }
                     238 if format_version >= 95 => Op::HostCall(r.count()?, r.count()?),
@@ -8011,6 +8067,30 @@ fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
     })
 }
 
+const CODECS_AND_PARQUET_REQUIRE_96: &str =
+    "zstd, Snappy and LZ4 compression and Parquet files require artifact format 96";
+
+fn artifact_uses_format_96_codecs_and_parquet(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::ZstdCompress
+                    | Op::ZstdDecompress
+                    | Op::SnappyCompress
+                    | Op::SnappyDecompress
+                    | Op::Lz4Compress
+                    | Op::Lz4Decompress
+                    | Op::ParquetSchema
+                    | Op::ParquetRows
+                    | Op::ParquetReadColumns
+                    | Op::ParquetReadColumnsBytes
+                    | Op::ParquetWriteColumns
+            )
+        })
+    })
+}
+
 const HOST_FUNCTIONS_REQUIRE_95: &str = "host functions require artifact format 95";
 
 fn artifact_uses_host_functions(artifact: &Artifact) -> bool {
@@ -8736,6 +8816,10 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                         | Op::FileOpenWriter
                         | Op::FileWrite
                         | Op::FileCloseWriter
+                        | Op::ParquetSchema
+                        | Op::ParquetRows
+                        | Op::ParquetReadColumns
+                        | Op::ParquetWriteColumns
                         | Op::CsvOpen
                         | Op::CsvNext
                         | Op::CsvReadColumns

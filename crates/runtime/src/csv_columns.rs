@@ -133,8 +133,8 @@ enum Mode {
 }
 
 /// Dictionary of the distinct texts of a column, with codes in first-seen order.
-struct Dictionary {
-    values: Vec<String>,
+pub(crate) struct Dictionary {
+    pub(crate) values: Vec<String>,
     table: Vec<usize>,
     /// Seed of the fast hash, drawn once per dictionary from the process's random state.
     seed: u64,
@@ -183,7 +183,7 @@ fn hash_bytes(seed: u64, bytes: &[u8]) -> u64 {
 const EMPTY_SLOT: usize = usize::MAX;
 
 impl Dictionary {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let state = std::collections::hash_map::RandomState::new();
         Self {
             values: Vec::new(),
@@ -214,7 +214,7 @@ impl Dictionary {
         }
     }
 
-    fn code(&mut self, text: &str) -> usize {
+    pub(crate) fn code(&mut self, text: &str) -> usize {
         if self.table.is_empty() {
             self.table = vec![EMPTY_SLOT; 16];
         }
@@ -293,7 +293,7 @@ impl Dictionary {
         }
     }
 
-    fn accounted_bytes(&self) -> usize {
+    pub(crate) fn accounted_bytes(&self) -> usize {
         self.text_bytes
             .saturating_add(self.values.capacity().saturating_mul(ENTRY_OVERHEAD))
             .saturating_add(self.table.capacity().saturating_mul(8))

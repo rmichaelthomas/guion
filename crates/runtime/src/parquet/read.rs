@@ -1,0 +1,1597 @@
+//! Reading flat Parquet files into typed columns.
+
+use super::encoding::{self as enc, Values};
+use super::metadata::{self as md, FileMetaData, LogicalType, SchemaElement, TimeUnit};
+use super::{Column, Failure, Field, Kind, Meter};
+use crate::stdlib_data::csv_columns::Dictionary;
+use guion_vm_core::compress::{gunzip_into, zstd_decompress};
+use guion_vm_core::{lz4, snappy};
+use std::borrow::Cow;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+
+const MAGIC: &[u8; 4] = b"PAR1";
+const ENCRYPTED_MAGIC: &[u8; 4] = b"PARE";
+/// What a row of a read column costs beyond its value: the validity byte.
+const VALID_BYTES: usize = 1;
+/// The deepest group nesting the schema walk follows.
+const MAX_SCHEMA_DEPTH: usize = 64;
+
+// ---- sources ----------------------------------------------------------------------------
+
+pub enum Source<'a> {
+    File { file: File, len: u64 },
+    Bytes(&'a [u8]),
+}
+
+impl<'a> Source<'a> {
+    pub fn open(path: &std::path::Path) -> Result<Source<'static>, Failure> {
+        let file = File::open(path).map_err(|error| Failure::Io(error, "open"))?;
+        let metadata = file
+            .metadata()
+            .map_err(|error| Failure::Io(error, "inspect"))?;
+        if !metadata.is_file() {
+            return Err(Failure::Io(
+                std::io::Error::other("it is not a regular file"),
+                "read",
+            ));
+        }
+        Ok(Source::File {
+            file,
+            len: metadata.len(),
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn len(&self) -> u64 {
+        match self {
+            Source::File { len, .. } => *len,
+            Source::Bytes(bytes) => bytes.len() as u64,
+        }
+    }
+
+    fn read(&mut self, offset: u64, length: usize) -> Result<Cow<'_, [u8]>, Failure> {
+        let end = offset
+            .checked_add(length as u64)
+            .filter(|end| *end <= self.len())
+            .ok_or_else(|| Failure::format("a read reaches past the end of the file"))?;
+        match self {
+            Source::Bytes(bytes) => Ok(Cow::Borrowed(&bytes[offset as usize..end as usize])),
+            Source::File { file, .. } => {
+                let mut buffer = vec![0u8; length];
+                file.seek(SeekFrom::Start(offset))?;
+                file.read_exact(&mut buffer)?;
+                Ok(Cow::Owned(buffer))
+            }
+        }
+    }
+}
+
+/// Reads and checks the footer of a file.
+pub fn read_footer(
+    source: &mut Source<'_>,
+    meter: &mut Meter<'_>,
+) -> Result<FileMetaData, Failure> {
+    let length = source.len();
+    if length < 12 {
+        return Err(Failure::format(format!(
+            "the file is {length} bytes, too short to be a Parquet file"
+        )));
+    }
+    let head = source.read(0, 4)?.into_owned();
+    if head == ENCRYPTED_MAGIC {
+        return Err(Failure::unsupported("the file is encrypted (PARE)"));
+    }
+    if head != MAGIC {
+        return Err(Failure::format("the file does not begin with PAR1"));
+    }
+    let tail = source.read(length - 8, 8)?.into_owned();
+    if &tail[4..] == ENCRYPTED_MAGIC {
+        return Err(Failure::unsupported(
+            "the file has an encrypted footer (PARE)",
+        ));
+    }
+    if &tail[4..] != MAGIC {
+        return Err(Failure::format(
+            "the file does not end with PAR1: it may be cut short",
+        ));
+    }
+    let footer = u64::from(u32::from_le_bytes(
+        tail[..4].try_into().expect("four bytes"),
+    ));
+    if footer > length - 12 {
+        return Err(Failure::format(format!(
+            "the footer claims {footer} bytes in a file of {length}"
+        )));
+    }
+    // Decoded metadata is several times the size of its encoding.
+    let held = (footer as usize).saturating_mul(8);
+    meter.take(held)?;
+    let result = (|| {
+        let bytes = source.read(length - 8 - footer, footer as usize)?;
+        md::read_file_metadata(&bytes)
+            .map_err(|error| Failure::format(format!("the footer does not decode: {error}")))
+    })();
+    meter.give(held);
+    let meta = result?;
+    if meta.encrypted {
+        return Err(Failure::unsupported(
+            "the file is encrypted (its footer names an encryption algorithm)",
+        ));
+    }
+    Ok(meta)
+}
+
+// ---- schema -----------------------------------------------------------------------------
+
+pub struct Leaf {
+    pub physical: i32,
+    pub type_length: usize,
+    pub max_def: u32,
+    pub max_rep: u32,
+    pub element: usize,
+}
+
+pub struct Top {
+    pub name: String,
+    pub element: usize,
+    pub leaves: std::ops::Range<usize>,
+    pub nested: bool,
+    pub optional: bool,
+}
+
+pub struct Layout {
+    pub tops: Vec<Top>,
+    pub leaves: Vec<Leaf>,
+}
+
+fn walk(
+    schema: &[SchemaElement],
+    index: usize,
+    depth: usize,
+    mut definition: u32,
+    mut repetition: u32,
+    leaves: &mut Vec<Leaf>,
+) -> Result<usize, Failure> {
+    if depth > MAX_SCHEMA_DEPTH {
+        return Err(Failure::format(format!(
+            "the schema nests more than {MAX_SCHEMA_DEPTH} groups deep"
+        )));
+    }
+    let element = &schema[index];
+    match element.repetition {
+        Some(md::OPTIONAL) => definition += 1,
+        Some(md::REPEATED) => {
+            definition += 1;
+            repetition += 1;
+        }
+        _ => {}
+    }
+    let children = element.num_children.unwrap_or(0);
+    if children < 0 {
+        return Err(Failure::format(format!(
+            "the schema element `{}` has a negative child count",
+            element.name
+        )));
+    }
+    if children > 0 {
+        let mut next = index + 1;
+        for _ in 0..children {
+            if next >= schema.len() {
+                return Err(Failure::format(
+                    "the schema ends before every group has its children",
+                ));
+            }
+            next = walk(schema, next, depth + 1, definition, repetition, leaves)?;
+        }
+        Ok(next)
+    } else if let Some(physical) = element.physical {
+        let type_length = element.type_length.unwrap_or(0).max(0) as usize;
+        leaves.push(Leaf {
+            physical,
+            type_length,
+            max_def: definition,
+            max_rep: repetition,
+            element: index,
+        });
+        Ok(index + 1)
+    } else {
+        Ok(index + 1)
+    }
+}
+
+pub fn parse_layout(meta: &FileMetaData) -> Result<Layout, Failure> {
+    let schema = &meta.schema;
+    let Some(root) = schema.first() else {
+        return Err(Failure::format("the schema is empty"));
+    };
+    let children = root.num_children.unwrap_or(0);
+    if children < 0 {
+        return Err(Failure::format(
+            "the schema root has a negative child count",
+        ));
+    }
+    let mut layout = Layout {
+        tops: Vec::new(),
+        leaves: Vec::new(),
+    };
+    let mut index = 1usize;
+    for _ in 0..children {
+        if index >= schema.len() {
+            return Err(Failure::format(
+                "the schema ends before the root has its children",
+            ));
+        }
+        let start = layout.leaves.len();
+        let element = &schema[index];
+        let top_index = index;
+        index = walk(schema, index, 0, 0, 0, &mut layout.leaves)?;
+        let leaves = start..layout.leaves.len();
+        let group = element.num_children.unwrap_or(0) > 0 || element.physical.is_none();
+        let repeated = leaves.clone().any(|leaf| layout.leaves[leaf].max_rep > 0);
+        layout.tops.push(Top {
+            name: element.name.clone(),
+            element: top_index,
+            nested: group || repeated,
+            optional: element.repetition != Some(md::REQUIRED),
+            leaves,
+        });
+    }
+    if index != schema.len() {
+        return Err(Failure::format("the schema holds elements no group claims"));
+    }
+    let chunks_per_group = layout.leaves.len();
+    for group in &meta.row_groups {
+        if group.columns.len() != chunks_per_group {
+            return Err(Failure::format(format!(
+                "a row group has {} column chunks for {} columns",
+                group.columns.len(),
+                chunks_per_group
+            )));
+        }
+    }
+    Ok(layout)
+}
+
+/// How the values of one physical column are turned into a frames column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Conv {
+    Bool,
+    Signed32,
+    Unsigned32,
+    Signed64,
+    Unsigned64,
+    Float32,
+    Float64,
+    Date,
+    Timestamp(TimeUnit),
+    Time(TimeUnit),
+    Int96,
+    Decimal {
+        scale: i32,
+    },
+    Float16,
+    Uuid,
+    /// Text with an annotation: invalid UTF-8 is an error in the value.
+    Text,
+    /// Binary with no annotation: text when every value is UTF-8.
+    Binary,
+}
+
+impl Conv {
+    fn kind(self) -> Kind {
+        match self {
+            Conv::Bool => Kind::Bool,
+            Conv::Signed32
+            | Conv::Unsigned32
+            | Conv::Signed64
+            | Conv::Unsigned64
+            | Conv::Time(_) => Kind::I64,
+            Conv::Float32 | Conv::Float64 | Conv::Decimal { .. } | Conv::Float16 => Kind::F64,
+            Conv::Date | Conv::Timestamp(_) | Conv::Int96 => Kind::Timestamp,
+            Conv::Uuid | Conv::Text | Conv::Binary => Kind::Text,
+        }
+    }
+}
+
+/// The conversion for a leaf, or the reason it has none.
+fn conversion(leaf: &Leaf, element: &SchemaElement) -> Result<Conv, String> {
+    let physical = leaf.physical;
+    let name = md::physical_name(physical);
+    let logical = element.logical.as_ref();
+    let converted = element.converted;
+    let bad = |what: &str| Err(format!("{what} cannot be stored in a {name} column"));
+    // The logical type decides; the older converted type fills in when there is none.
+    if let Some(logical) = logical {
+        return match (logical, physical) {
+            (LogicalType::String | LogicalType::Enum | LogicalType::Json, md::BYTE_ARRAY) => {
+                Ok(Conv::Text)
+            }
+            (LogicalType::Integer { bits, signed }, md::INT32) => match (bits, signed) {
+                (8 | 16 | 32, true) => Ok(Conv::Signed32),
+                (8 | 16 | 32, false) => Ok(Conv::Unsigned32),
+                _ => bad("an integer of that width"),
+            },
+            (LogicalType::Integer { bits, signed }, md::INT64) => match (bits, signed) {
+                (64, true) => Ok(Conv::Signed64),
+                (64, false) => Ok(Conv::Unsigned64),
+                _ => bad("an integer of that width"),
+            },
+            (LogicalType::Date, md::INT32) => Ok(Conv::Date),
+            (LogicalType::Timestamp { unit, .. }, md::INT64) => Ok(Conv::Timestamp(*unit)),
+            (LogicalType::Time { unit, .. }, md::INT32 | md::INT64) => Ok(Conv::Time(*unit)),
+            (
+                LogicalType::Decimal { scale, .. },
+                md::INT32 | md::INT64 | md::BYTE_ARRAY | md::FIXED_LEN_BYTE_ARRAY,
+            ) => Ok(Conv::Decimal { scale: *scale }),
+            (LogicalType::Uuid, md::FIXED_LEN_BYTE_ARRAY) if leaf.type_length == 16 => {
+                Ok(Conv::Uuid)
+            }
+            (LogicalType::Float16, md::FIXED_LEN_BYTE_ARRAY) if leaf.type_length == 2 => {
+                Ok(Conv::Float16)
+            }
+            (LogicalType::Bson, _) => Err("BSON values have no frames kind".into()),
+            (LogicalType::Unknown, _) => Err("a column of only nulls (UNKNOWN) has no kind".into()),
+            (LogicalType::Other(_), _) | (LogicalType::Map | LogicalType::List, _) => Err(format!(
+                "the logical type {} is not supported",
+                logical.describe()
+            )),
+            (other, _) => bad(&other.describe()),
+        };
+    }
+    if let Some(converted) = converted {
+        return match (converted, physical) {
+            (md::CONVERTED_UTF8 | md::CONVERTED_ENUM | md::CONVERTED_JSON, md::BYTE_ARRAY) => {
+                Ok(Conv::Text)
+            }
+            (md::CONVERTED_INT_8 | md::CONVERTED_INT_16 | md::CONVERTED_INT_32, md::INT32) => {
+                Ok(Conv::Signed32)
+            }
+            (md::CONVERTED_UINT_8 | md::CONVERTED_UINT_16 | md::CONVERTED_UINT_32, md::INT32) => {
+                Ok(Conv::Unsigned32)
+            }
+            (md::CONVERTED_INT_64, md::INT64) => Ok(Conv::Signed64),
+            (md::CONVERTED_UINT_64, md::INT64) => Ok(Conv::Unsigned64),
+            (md::CONVERTED_DATE, md::INT32) => Ok(Conv::Date),
+            (md::CONVERTED_TIMESTAMP_MILLIS, md::INT64) => Ok(Conv::Timestamp(TimeUnit::Millis)),
+            (md::CONVERTED_TIMESTAMP_MICROS, md::INT64) => Ok(Conv::Timestamp(TimeUnit::Micros)),
+            (md::CONVERTED_TIME_MILLIS, md::INT32) => Ok(Conv::Time(TimeUnit::Millis)),
+            (md::CONVERTED_TIME_MICROS, md::INT64) => Ok(Conv::Time(TimeUnit::Micros)),
+            (
+                md::CONVERTED_DECIMAL,
+                md::INT32 | md::INT64 | md::BYTE_ARRAY | md::FIXED_LEN_BYTE_ARRAY,
+            ) => Ok(Conv::Decimal {
+                scale: element.scale.unwrap_or(0),
+            }),
+            (md::CONVERTED_BSON, _) => Err("BSON values have no frames kind".into()),
+            (md::CONVERTED_INTERVAL, _) => Err("INTERVAL values have no frames kind".into()),
+            (md::CONVERTED_MAP | md::CONVERTED_MAP_KEY_VALUE | md::CONVERTED_LIST, _) => {
+                Err("maps and lists are nested".into())
+            }
+            (other, _) => bad(&format!("the converted type {other}")),
+        };
+    }
+    Ok(match physical {
+        md::BOOLEAN => Conv::Bool,
+        md::INT32 => Conv::Signed32,
+        md::INT64 => Conv::Signed64,
+        md::INT96 => Conv::Int96,
+        md::FLOAT => Conv::Float32,
+        md::DOUBLE => Conv::Float64,
+        md::BYTE_ARRAY | md::FIXED_LEN_BYTE_ARRAY => Conv::Binary,
+        other => return Err(format!("the physical type {other} is not known")),
+    })
+}
+
+fn describe_logical(element: &SchemaElement) -> String {
+    if let Some(logical) = &element.logical {
+        return logical.describe();
+    }
+    match element.converted {
+        None => String::new(),
+        Some(md::CONVERTED_UTF8) => "STRING".into(),
+        Some(md::CONVERTED_MAP | md::CONVERTED_MAP_KEY_VALUE) => "MAP".into(),
+        Some(md::CONVERTED_LIST) => "LIST".into(),
+        Some(md::CONVERTED_ENUM) => "ENUM".into(),
+        Some(md::CONVERTED_DECIMAL) => format!(
+            "DECIMAL({},{})",
+            element.precision.unwrap_or(0),
+            element.scale.unwrap_or(0)
+        ),
+        Some(md::CONVERTED_DATE) => "DATE".into(),
+        Some(md::CONVERTED_TIME_MILLIS) => "TIME(MILLIS,true)".into(),
+        Some(md::CONVERTED_TIME_MICROS) => "TIME(MICROS,true)".into(),
+        Some(md::CONVERTED_TIMESTAMP_MILLIS) => "TIMESTAMP(MILLIS,true)".into(),
+        Some(md::CONVERTED_TIMESTAMP_MICROS) => "TIMESTAMP(MICROS,true)".into(),
+        Some(md::CONVERTED_UINT_8) => "INT(8,false)".into(),
+        Some(md::CONVERTED_UINT_16) => "INT(16,false)".into(),
+        Some(md::CONVERTED_UINT_32) => "INT(32,false)".into(),
+        Some(md::CONVERTED_UINT_64) => "INT(64,false)".into(),
+        Some(md::CONVERTED_INT_8) => "INT(8,true)".into(),
+        Some(md::CONVERTED_INT_16) => "INT(16,true)".into(),
+        Some(md::CONVERTED_INT_32) => "INT(32,true)".into(),
+        Some(md::CONVERTED_INT_64) => "INT(64,true)".into(),
+        Some(md::CONVERTED_JSON) => "JSON".into(),
+        Some(md::CONVERTED_BSON) => "BSON".into(),
+        Some(md::CONVERTED_INTERVAL) => "INTERVAL".into(),
+        Some(other) => format!("CONVERTED({other})"),
+    }
+}
+
+/// The top-level fields of a file, as `parquet_schema` reports them.
+pub fn fields(meta: &FileMetaData, layout: &Layout) -> Vec<Field> {
+    layout
+        .tops
+        .iter()
+        .map(|top| {
+            let element = &meta.schema[top.element];
+            if top.nested {
+                return Field {
+                    name: top.name.clone(),
+                    physical: element
+                        .physical
+                        .map_or("GROUP", md::physical_name)
+                        .to_owned(),
+                    logical: describe_logical(element),
+                    kind: String::new(),
+                    optional: top.optional,
+                    nested: true,
+                };
+            }
+            let leaf = &layout.leaves[top.leaves.start];
+            let kind = conversion(leaf, element)
+                .map(|conv| conv.kind().name().to_owned())
+                .unwrap_or_default();
+            Field {
+                name: top.name.clone(),
+                physical: md::physical_name(leaf.physical).to_owned(),
+                logical: describe_logical(element),
+                kind,
+                optional: top.optional,
+                nested: false,
+            }
+        })
+        .collect()
+}
+
+pub fn schema(source: &mut Source<'_>, meter: &mut Meter<'_>) -> Result<Vec<Field>, Failure> {
+    let meta = read_footer(source, meter)?;
+    let layout = parse_layout(&meta)?;
+    Ok(fields(&meta, &layout))
+}
+
+pub fn rows(source: &mut Source<'_>, meter: &mut Meter<'_>) -> Result<i64, Failure> {
+    let meta = read_footer(source, meter)?;
+    parse_layout(&meta)?;
+    check_row_counts(&meta)?;
+    Ok(meta.num_rows)
+}
+
+fn check_row_counts(meta: &FileMetaData) -> Result<(), Failure> {
+    let mut total = 0i64;
+    for group in &meta.row_groups {
+        if group.num_rows < 0 {
+            return Err(Failure::format("a row group has a negative row count"));
+        }
+        total = total
+            .checked_add(group.num_rows)
+            .ok_or_else(|| Failure::format("the row counts overflow"))?;
+    }
+    if meta.num_rows < 0 || total != meta.num_rows {
+        return Err(Failure::format(format!(
+            "the footer says {} rows and its row groups hold {total}",
+            meta.num_rows
+        )));
+    }
+    Ok(())
+}
+
+// ---- decoded page values ----------------------------------------------------------------
+
+/// A page's (or dictionary's) values after conversion to the column's kind.
+enum Out {
+    Ints(Vec<i64>),
+    Floats(Vec<f64>),
+    Flags(Vec<bool>),
+    /// Codes into the column's dictionary.
+    Codes(Vec<i64>),
+}
+
+/// A dictionary page, converted once. Text entries are interned into the column's dictionary
+/// the first time a page refers to them, so codes follow first appearance in the rows.
+enum DictOut {
+    Ints(Vec<i64>),
+    Floats(Vec<f64>),
+    Flags(Vec<bool>),
+    Texts {
+        strings: Vec<String>,
+        remap: Vec<i64>,
+    },
+}
+
+struct Builder {
+    name: String,
+    kind: Kind,
+    ints: Vec<i64>,
+    floats: Vec<f64>,
+    flags: Vec<bool>,
+    codes: Vec<i64>,
+    dictionary: Dictionary,
+    valid: Vec<bool>,
+    /// What the dictionary has been charged so far.
+    dictionary_charged: usize,
+}
+
+impl Builder {
+    fn new(name: &str, kind: Kind, rows: usize) -> Self {
+        let mut builder = Builder {
+            name: name.to_owned(),
+            kind,
+            ints: Vec::new(),
+            floats: Vec::new(),
+            flags: Vec::new(),
+            codes: Vec::new(),
+            dictionary: Dictionary::new(),
+            valid: Vec::with_capacity(rows),
+            dictionary_charged: 0,
+        };
+        match kind {
+            Kind::I64 | Kind::Timestamp => builder.ints.reserve_exact(rows),
+            Kind::F64 => builder.floats.reserve_exact(rows),
+            Kind::Bool => builder.flags.reserve_exact(rows),
+            Kind::Text => builder.codes.reserve_exact(rows),
+        }
+        builder
+    }
+
+    fn bytes_per_row(kind: Kind) -> usize {
+        match kind {
+            Kind::Bool => 1,
+            _ => 8,
+        }
+    }
+
+    /// Adds the values of a page; `valid` is `None` when every row has one.
+    fn append(&mut self, out: Out, valid: Option<&[bool]>, rows: usize) {
+        macro_rules! scatter {
+            ($target:expr, $values:expr, $zero:expr) => {{
+                match valid {
+                    None => $target.extend_from_slice(&$values),
+                    Some(valid) => {
+                        let mut next = $values.iter();
+                        for present in valid {
+                            if *present {
+                                $target.push(*next.next().expect("one value per valid row"));
+                            } else {
+                                $target.push($zero);
+                            }
+                        }
+                    }
+                }
+            }};
+        }
+        match out {
+            Out::Ints(values) => scatter!(self.ints, values, 0),
+            Out::Floats(values) => scatter!(self.floats, values, 0.0),
+            Out::Flags(values) => scatter!(self.flags, values, false),
+            Out::Codes(values) => scatter!(self.codes, values, 0),
+        }
+        match valid {
+            None => self.valid.extend(std::iter::repeat_n(true, rows)),
+            Some(valid) => self.valid.extend_from_slice(valid),
+        }
+    }
+
+    /// Charges the dictionary's growth since the last call.
+    fn settle(&mut self, meter: &mut Meter<'_>) -> Result<(), Failure> {
+        let held = self.dictionary.accounted_bytes();
+        if held > self.dictionary_charged {
+            meter.take(held - self.dictionary_charged)?;
+            self.dictionary_charged = held;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Column {
+        Column {
+            name: self.name,
+            kind: self.kind,
+            ints: self.ints,
+            floats: self.floats,
+            flags: self.flags,
+            codes: self.codes,
+            dictionary: self.dictionary.values,
+            valid: self.valid,
+        }
+    }
+}
+
+// ---- conversion -------------------------------------------------------------------------
+
+fn value_error(column: &str, message: impl std::fmt::Display) -> Failure {
+    Failure::value(format!("column `{column}`: {message}"))
+}
+
+fn half_to_f64(bits: u16) -> f64 {
+    let sign = if bits >> 15 == 1 { -1.0 } else { 1.0 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let fraction = f64::from(bits & 0x3ff);
+    match exponent {
+        0 => sign * fraction * 2f64.powi(-24),
+        31 => {
+            if fraction == 0.0 {
+                sign * f64::INFINITY
+            } else {
+                f64::NAN
+            }
+        }
+        _ => sign * (1.0 + fraction / 1024.0) * 2f64.powi(exponent - 15),
+    }
+}
+
+/// A decimal with unscaled value `unscaled` and `scale` digits after the point, as the nearest
+/// `f64`. Exact in a single division when the unscaled value fits 53 bits and the power of
+/// ten is at most 10^22; otherwise parsed from its decimal text, which rounds correctly.
+fn decimal_to_f64(unscaled: i128, scale: i32) -> f64 {
+    if scale == 0 && unscaled.unsigned_abs() < (1u128 << 53) {
+        return unscaled as f64;
+    }
+    if (0..=22).contains(&scale) && unscaled.unsigned_abs() < (1u128 << 53) {
+        return unscaled as f64 / 10f64.powi(scale);
+    }
+    format!("{unscaled}e{}", -i64::from(scale))
+        .parse()
+        .unwrap_or(f64::NAN)
+}
+
+fn big_endian_i128(bytes: &[u8], column: &str) -> Result<i128, Failure> {
+    if bytes.is_empty() {
+        return Ok(0);
+    }
+    let negative = bytes[0] & 0x80 != 0;
+    let fill = if negative { 0xff } else { 0x00 };
+    // Leading bytes beyond 16 must only extend the sign.
+    let (extension, body) = if bytes.len() > 16 {
+        bytes.split_at(bytes.len() - 16)
+    } else {
+        (&bytes[..0], bytes)
+    };
+    if extension.iter().any(|byte| *byte != fill) {
+        return Err(value_error(column, "a decimal does not fit 128 bits"));
+    }
+    let mut buffer = [fill; 16];
+    buffer[16 - body.len()..].copy_from_slice(body);
+    Ok(i128::from_be_bytes(buffer))
+}
+
+fn uuid_text(bytes: &[u8]) -> String {
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+const MICROS_PER_DAY: i64 = 86_400_000_000;
+/// The Julian day number of 1970-01-01.
+const UNIX_EPOCH_JULIAN_DAY: i64 = 2_440_588;
+
+struct Converter<'a> {
+    column: &'a str,
+    conv: Conv,
+}
+
+impl Converter<'_> {
+    fn overflow(&self, what: &str) -> Failure {
+        value_error(
+            self.column,
+            format!("{what} is outside the range of microseconds in 64 bits"),
+        )
+    }
+
+    /// Converts non-text values. `index` is what an error reports as the offending value.
+    fn scalars(&self, values: &Values) -> Result<Out, Failure> {
+        let column = self.column;
+        Ok(match (self.conv, values) {
+            (Conv::Bool, Values::Bool(values)) => Out::Flags(values.clone()),
+            (Conv::Signed32, Values::I32(values)) => {
+                Out::Ints(values.iter().map(|value| i64::from(*value)).collect())
+            }
+            (Conv::Unsigned32, Values::I32(values)) => Out::Ints(
+                values
+                    .iter()
+                    .map(|value| i64::from(*value as u32))
+                    .collect(),
+            ),
+            (Conv::Signed64, Values::I64(values)) => Out::Ints(values.clone()),
+            (Conv::Unsigned64, Values::I64(values)) => {
+                let mut out = Vec::with_capacity(values.len());
+                for (index, value) in values.iter().enumerate() {
+                    if *value < 0 {
+                        return Err(value_error(
+                            column,
+                            format!(
+                                "value {index} of the page, {}, is above the largest i64",
+                                *value as u64
+                            ),
+                        ));
+                    }
+                    out.push(*value);
+                }
+                Out::Ints(out)
+            }
+            (Conv::Float32, Values::F32(values)) => {
+                Out::Floats(values.iter().map(|value| f64::from(*value)).collect())
+            }
+            (Conv::Float64, Values::F64(values)) => Out::Floats(values.clone()),
+            (Conv::Date, Values::I32(values)) => {
+                let mut out = Vec::with_capacity(values.len());
+                for value in values {
+                    out.push(
+                        i64::from(*value)
+                            .checked_mul(MICROS_PER_DAY)
+                            .ok_or_else(|| self.overflow("a date"))?,
+                    );
+                }
+                Out::Ints(out)
+            }
+            (Conv::Timestamp(unit), Values::I64(values)) => {
+                let mut out = Vec::with_capacity(values.len());
+                for value in values {
+                    out.push(match unit {
+                        TimeUnit::Micros => *value,
+                        TimeUnit::Millis => value
+                            .checked_mul(1000)
+                            .ok_or_else(|| self.overflow("a timestamp"))?,
+                        TimeUnit::Nanos => value.div_euclid(1000),
+                    });
+                }
+                Out::Ints(out)
+            }
+            (Conv::Time(unit), Values::I32(values)) => {
+                // Only TIME(MILLIS) is stored in an INT32.
+                let _ = unit;
+                Out::Ints(
+                    values
+                        .iter()
+                        .map(|value| i64::from(*value) * 1000)
+                        .collect(),
+                )
+            }
+            (Conv::Time(unit), Values::I64(values)) => {
+                let mut out = Vec::with_capacity(values.len());
+                for value in values {
+                    out.push(match unit {
+                        TimeUnit::Micros => *value,
+                        TimeUnit::Millis => value
+                            .checked_mul(1000)
+                            .ok_or_else(|| self.overflow("a time"))?,
+                        TimeUnit::Nanos => value.div_euclid(1000),
+                    });
+                }
+                Out::Ints(out)
+            }
+            (Conv::Int96, Values::Bytes(values)) => {
+                let mut out = Vec::with_capacity(values.len());
+                for index in 0..values.len() {
+                    let bytes = values.get(index);
+                    if bytes.len() != 12 {
+                        return Err(Failure::format(format!(
+                            "column `{column}`: an INT96 value is {} bytes",
+                            bytes.len()
+                        )));
+                    }
+                    let nanos = u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes"));
+                    let day = i64::from(u32::from_le_bytes(
+                        bytes[8..12].try_into().expect("four bytes"),
+                    ));
+                    let micros = (day - UNIX_EPOCH_JULIAN_DAY)
+                        .checked_mul(MICROS_PER_DAY)
+                        .and_then(|days| days.checked_add((nanos / 1000) as i64))
+                        .ok_or_else(|| self.overflow("an INT96 timestamp"))?;
+                    out.push(micros);
+                }
+                Out::Ints(out)
+            }
+            (Conv::Decimal { scale }, Values::I32(values)) => Out::Floats(
+                values
+                    .iter()
+                    .map(|value| decimal_to_f64(i128::from(*value), scale))
+                    .collect(),
+            ),
+            (Conv::Decimal { scale }, Values::I64(values)) => Out::Floats(
+                values
+                    .iter()
+                    .map(|value| decimal_to_f64(i128::from(*value), scale))
+                    .collect(),
+            ),
+            (Conv::Decimal { scale }, Values::Bytes(values)) => {
+                let mut out = Vec::with_capacity(values.len());
+                for index in 0..values.len() {
+                    out.push(decimal_to_f64(
+                        big_endian_i128(values.get(index), column)?,
+                        scale,
+                    ));
+                }
+                Out::Floats(out)
+            }
+            (Conv::Float16, Values::Bytes(values)) => {
+                let mut out = Vec::with_capacity(values.len());
+                for index in 0..values.len() {
+                    let bytes = values.get(index);
+                    out.push(half_to_f64(u16::from_le_bytes([bytes[0], bytes[1]])));
+                }
+                Out::Floats(out)
+            }
+            _ => {
+                return Err(Failure::format(format!(
+                    "column `{column}`: the page values do not match the column's type"
+                )))
+            }
+        })
+    }
+
+    /// The text of each value of a text column.
+    fn texts(&self, values: &Values) -> Result<Vec<String>, Failure> {
+        let Values::Bytes(values) = values else {
+            return Err(Failure::format(format!(
+                "column `{}`: the page values do not match the column's type",
+                self.column
+            )));
+        };
+        let mut out = Vec::with_capacity(values.len());
+        for index in 0..values.len() {
+            out.push(self.text(values.get(index), index)?.into_owned());
+        }
+        Ok(out)
+    }
+
+    fn text<'v>(&self, bytes: &'v [u8], index: usize) -> Result<Cow<'v, str>, Failure> {
+        if self.conv == Conv::Uuid {
+            if bytes.len() != 16 {
+                return Err(Failure::format(format!(
+                    "column `{}`: a UUID value is {} bytes",
+                    self.column,
+                    bytes.len()
+                )));
+            }
+            return Ok(Cow::Owned(uuid_text(bytes)));
+        }
+        match std::str::from_utf8(bytes) {
+            Ok(text) => Ok(Cow::Borrowed(text)),
+            Err(_) if self.conv == Conv::Binary => Err(Failure::unsupported(format!(
+                "column `{}` has no STRING annotation and holds bytes that are not UTF-8, and \
+                 frames has no bytes kind",
+                self.column
+            ))),
+            Err(_) => Err(value_error(
+                self.column,
+                format!("value {index} of the page is not valid UTF-8"),
+            )),
+        }
+    }
+}
+
+// ---- page decoding ----------------------------------------------------------------------
+
+fn decompress(
+    codec: i32,
+    data: &[u8],
+    expected: usize,
+    meter: &Meter<'_>,
+    column: &str,
+) -> Result<Vec<u8>, Failure> {
+    if expected as u64 > meter.decompress_limit {
+        return Err(Failure::Code(
+            "E_COMPRESS_LIMIT",
+            format!(
+                "column `{column}`: a page decompresses to {expected} bytes, over the \
+                 `decompress_limit_bytes` ceiling of {}",
+                meter.decompress_limit
+            ),
+        ));
+    }
+    let failed = |error: guion_vm_core::compress::CompressFailure| {
+        Failure::format(format!(
+            "column `{column}`: a page does not decompress ({}): {}",
+            md::codec_name(codec),
+            error.message
+        ))
+    };
+    let out = match codec {
+        md::SNAPPY => snappy::decompress(data, expected as u64).map_err(failed)?,
+        md::GZIP => {
+            let mut out = Vec::with_capacity(expected.min(1 << 24));
+            let mut input = data;
+            let mut sink = |chunk: &[u8]| {
+                out.extend_from_slice(chunk);
+                Ok(())
+            };
+            gunzip_into(&mut input, &mut sink, expected as u64).map_err(failed)?;
+            out
+        }
+        md::ZSTD => zstd_decompress(data, expected as u64).map_err(failed)?,
+        md::LZ4_RAW => lz4::decompress(data, expected as u64).map_err(failed)?,
+        md::LZ4 => match hadoop_lz4(data, expected) {
+            Some(out) => out,
+            None => lz4::decompress(data, expected as u64).map_err(failed)?,
+        },
+        other => {
+            return Err(Failure::unsupported(format!(
+                "column `{column}` uses the {} codec",
+                md::codec_name(other)
+            )))
+        }
+    };
+    if out.len() != expected {
+        return Err(Failure::format(format!(
+            "column `{column}`: a page decompresses to {} bytes and its header says {expected}",
+            out.len()
+        )));
+    }
+    Ok(out)
+}
+
+/// The Hadoop framing of LZ4 pages: big-endian decompressed and compressed sizes before each
+/// block. `None` when the data is not framed that way, so the caller reads it as a raw block.
+fn hadoop_lz4(data: &[u8], expected: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(expected.min(1 << 24));
+    let mut rest = data;
+    while !rest.is_empty() {
+        if rest.len() < 8 {
+            return None;
+        }
+        let decompressed = u32::from_be_bytes(rest[..4].try_into().ok()?) as usize;
+        let compressed = u32::from_be_bytes(rest[4..8].try_into().ok()?) as usize;
+        rest = &rest[8..];
+        if compressed > rest.len() || out.len().checked_add(decompressed)? > expected {
+            return None;
+        }
+        let block = lz4::decompress(&rest[..compressed], decompressed as u64).ok()?;
+        if block.len() != decompressed {
+            return None;
+        }
+        out.extend_from_slice(&block);
+        rest = &rest[compressed..];
+    }
+    (out.len() == expected).then_some(out)
+}
+
+/// Definition levels of a page: which rows have a value.
+fn levels_to_valid(levels: &[u32], max: u32, column: &str) -> Result<Vec<bool>, Failure> {
+    let mut valid = Vec::with_capacity(levels.len());
+    for level in levels {
+        if *level > max {
+            return Err(Failure::format(format!(
+                "column `{column}`: a definition level of {level} is above the maximum {max}"
+            )));
+        }
+        valid.push(*level == max);
+    }
+    Ok(valid)
+}
+
+fn physical_values(
+    physical: i32,
+    type_length: usize,
+    encoding: i32,
+    data: &[u8],
+    count: usize,
+    column: &str,
+) -> Result<Values, Failure> {
+    let format = |message: String| Failure::format(format!("column `{column}`: {message}"));
+    let unsupported = || {
+        Failure::unsupported(format!(
+            "column `{column}` uses the {} encoding for {} values",
+            md::encoding_name(encoding),
+            md::physical_name(physical)
+        ))
+    };
+    let fixed_width = match physical {
+        md::INT32 | md::FLOAT => 4,
+        md::INT64 | md::DOUBLE => 8,
+        md::INT96 => 12,
+        md::FIXED_LEN_BYTE_ARRAY => type_length,
+        _ => 0,
+    };
+    if physical == md::FIXED_LEN_BYTE_ARRAY && type_length == 0 {
+        return Err(format("a FIXED_LEN_BYTE_ARRAY column has no length".into()));
+    }
+    Ok(match (encoding, physical) {
+        (md::PLAIN, md::BOOLEAN) => Values::Bool(enc::plain_bool(data, count).map_err(format)?),
+        (md::PLAIN, md::INT32) => Values::I32(enc::plain_i32(data, count).map_err(format)?),
+        (md::PLAIN, md::INT64) => Values::I64(enc::plain_i64(data, count).map_err(format)?),
+        (md::PLAIN, md::FLOAT) => Values::F32(enc::plain_f32(data, count).map_err(format)?),
+        (md::PLAIN, md::DOUBLE) => Values::F64(enc::plain_f64(data, count).map_err(format)?),
+        (md::PLAIN, md::BYTE_ARRAY) => {
+            Values::Bytes(enc::plain_byte_array(data, count).map_err(format)?)
+        }
+        (md::PLAIN, md::INT96 | md::FIXED_LEN_BYTE_ARRAY) => {
+            Values::Bytes(enc::plain_fixed(data, count, fixed_width).map_err(format)?)
+        }
+        (md::RLE, md::BOOLEAN) => {
+            if data.len() < 4 {
+                return Err(format("an RLE boolean page ends early".into()));
+            }
+            let length = u32::from_le_bytes(data[..4].try_into().expect("four bytes")) as usize;
+            let body = data
+                .get(4..4 + length)
+                .ok_or_else(|| format("an RLE boolean run is longer than the page".into()))?;
+            let (levels, _) = enc::rle_hybrid(body, 1, count).map_err(format)?;
+            Values::Bool(levels.into_iter().map(|bit| bit == 1).collect())
+        }
+        (md::DELTA_BINARY_PACKED, md::INT32) => {
+            let (values, _) = enc::delta_binary_packed(data, count).map_err(format)?;
+            Values::I32(values.into_iter().map(|value| value as i32).collect())
+        }
+        (md::DELTA_BINARY_PACKED, md::INT64) => {
+            Values::I64(enc::delta_binary_packed(data, count).map_err(format)?.0)
+        }
+        (md::DELTA_LENGTH_BYTE_ARRAY, md::BYTE_ARRAY) => {
+            Values::Bytes(enc::delta_length_byte_array(data, count).map_err(format)?.0)
+        }
+        (md::DELTA_BYTE_ARRAY, md::BYTE_ARRAY | md::FIXED_LEN_BYTE_ARRAY) => {
+            Values::Bytes(enc::delta_byte_array(data, count).map_err(format)?)
+        }
+        (md::BYTE_STREAM_SPLIT, md::FLOAT | md::DOUBLE | md::INT32 | md::INT64) => {
+            let joined = enc::byte_stream_split(data, count, fixed_width).map_err(format)?;
+            match physical {
+                md::FLOAT => Values::F32(enc::plain_f32(&joined, count).map_err(format)?),
+                md::DOUBLE => Values::F64(enc::plain_f64(&joined, count).map_err(format)?),
+                md::INT32 => Values::I32(enc::plain_i32(&joined, count).map_err(format)?),
+                _ => Values::I64(enc::plain_i64(&joined, count).map_err(format)?),
+            }
+        }
+        (md::BYTE_STREAM_SPLIT, md::FIXED_LEN_BYTE_ARRAY) => {
+            let joined = enc::byte_stream_split(data, count, fixed_width).map_err(format)?;
+            Values::Bytes(enc::plain_fixed(&joined, count, fixed_width).map_err(format)?)
+        }
+        _ => return Err(unsupported()),
+    })
+}
+
+/// Everything one column chunk needs while its pages are read.
+struct ChunkReader<'a> {
+    column: &'a str,
+    leaf: &'a Leaf,
+    conv: Conv,
+    codec: i32,
+    dictionary: Option<DictOut>,
+}
+
+impl ChunkReader<'_> {
+    fn converter(&self) -> Converter<'_> {
+        Converter {
+            column: self.column,
+            conv: self.conv,
+        }
+    }
+
+    fn read_dictionary(
+        &mut self,
+        data: &[u8],
+        header: &md::DictionaryPageHeader,
+    ) -> Result<(), Failure> {
+        if self.dictionary.is_some() {
+            return Err(Failure::format(format!(
+                "column `{}` has more than one dictionary page",
+                self.column
+            )));
+        }
+        if !matches!(header.encoding, md::PLAIN | md::PLAIN_DICTIONARY) {
+            return Err(Failure::unsupported(format!(
+                "column `{}` has a dictionary page in the {} encoding",
+                self.column,
+                md::encoding_name(header.encoding)
+            )));
+        }
+        let count = usize::try_from(header.num_values).map_err(|_| {
+            Failure::format(format!(
+                "column `{}` has a dictionary page with a negative count",
+                self.column
+            ))
+        })?;
+        let values = physical_values(
+            self.leaf.physical,
+            self.leaf.type_length,
+            md::PLAIN,
+            data,
+            count,
+            self.column,
+        )?;
+        let converter = self.converter();
+        self.dictionary = Some(if self.conv.kind() == Kind::Text {
+            let strings = converter.texts(&values)?;
+            let remap = vec![-1; strings.len()];
+            DictOut::Texts { strings, remap }
+        } else {
+            match converter.scalars(&values)? {
+                Out::Ints(values) => DictOut::Ints(values),
+                Out::Floats(values) => DictOut::Floats(values),
+                Out::Flags(values) => DictOut::Flags(values),
+                Out::Codes(_) => unreachable!("scalars never give codes"),
+            }
+        });
+        Ok(())
+    }
+
+    /// Decodes `count` values from `data` into the page's output.
+    fn page_values(
+        &mut self,
+        encoding: i32,
+        data: &[u8],
+        count: usize,
+        builder: &mut Builder,
+    ) -> Result<Out, Failure> {
+        let column = self.column;
+        if encoding == md::PLAIN_DICTIONARY || encoding == md::RLE_DICTIONARY {
+            let Some(dictionary) = self.dictionary.as_mut() else {
+                return Err(Failure::format(format!(
+                    "column `{column}` has a dictionary-encoded page and no dictionary page"
+                )));
+            };
+            let Some((&width, body)) = data.split_first() else {
+                return Err(Failure::format(format!(
+                    "column `{column}`: a dictionary index page is empty"
+                )));
+            };
+            let (indices, _) = enc::rle_hybrid(body, u32::from(width), count)
+                .map_err(|message| Failure::format(format!("column `{column}`: {message}")))?;
+            let outside = || {
+                Failure::format(format!(
+                    "column `{column}`: a dictionary index is outside the dictionary"
+                ))
+            };
+            return Ok(match dictionary {
+                DictOut::Ints(values) => Out::Ints(
+                    indices
+                        .iter()
+                        .map(|index| values.get(*index as usize).copied().ok_or_else(outside))
+                        .collect::<Result<_, _>>()?,
+                ),
+                DictOut::Floats(values) => Out::Floats(
+                    indices
+                        .iter()
+                        .map(|index| values.get(*index as usize).copied().ok_or_else(outside))
+                        .collect::<Result<_, _>>()?,
+                ),
+                DictOut::Flags(values) => Out::Flags(
+                    indices
+                        .iter()
+                        .map(|index| values.get(*index as usize).copied().ok_or_else(outside))
+                        .collect::<Result<_, _>>()?,
+                ),
+                DictOut::Texts { strings, remap } => {
+                    let mut codes = Vec::with_capacity(indices.len());
+                    for index in &indices {
+                        let index = *index as usize;
+                        let Some(code) = remap.get_mut(index) else {
+                            return Err(outside());
+                        };
+                        if *code < 0 {
+                            *code = builder.dictionary.code(&strings[index]) as i64;
+                        }
+                        codes.push(*code);
+                    }
+                    Out::Codes(codes)
+                }
+            });
+        }
+        let values = physical_values(
+            self.leaf.physical,
+            self.leaf.type_length,
+            encoding,
+            data,
+            count,
+            column,
+        )?;
+        let converter = self.converter();
+        if self.conv.kind() == Kind::Text {
+            let Values::Bytes(bytes) = &values else {
+                return Err(Failure::format(format!(
+                    "column `{column}`: the page values do not match the column's type"
+                )));
+            };
+            let mut codes = Vec::with_capacity(bytes.len());
+            for index in 0..bytes.len() {
+                let text = converter.text(bytes.get(index), index)?;
+                codes.push(builder.dictionary.code(&text) as i64);
+            }
+            return Ok(Out::Codes(codes));
+        }
+        converter.scalars(&values)
+    }
+}
+
+struct Chunk<'a> {
+    leaf: &'a Leaf,
+    conv: Conv,
+    meta: &'a md::ColumnMetaData,
+    rows: usize,
+}
+
+/// Reads every page of one column chunk into `builder`.
+fn read_chunk(
+    source: &mut Source<'_>,
+    chunk: &Chunk<'_>,
+    builder: &mut Builder,
+    meter: &mut Meter<'_>,
+) -> Result<(), Failure> {
+    let column = builder.name.clone();
+    let meta = chunk.meta;
+    if chunk.rows == 0 && meta.num_values == 0 {
+        return Ok(());
+    }
+    let file_length = source.len();
+    let data_start = u64::try_from(meta.data_page_offset).unwrap_or(u64::MAX);
+    let start = match meta.dictionary_page_offset {
+        Some(offset) if offset > 0 && (offset as u64) < data_start => offset as u64,
+        _ => data_start,
+    };
+    let size = u64::try_from(meta.total_compressed_size)
+        .map_err(|_| Failure::format(format!("column `{column}` has a negative size")))?;
+    let end = start
+        .checked_add(size)
+        .filter(|end| *end <= file_length.saturating_sub(8) && start >= 4)
+        .ok_or_else(|| {
+            Failure::format(format!(
+                "column `{column}`: its pages (offset {start}, {size} bytes) are outside the file"
+            ))
+        })?;
+    if meta.num_values < 0 || meta.num_values as usize != chunk.rows {
+        return Err(Failure::format(format!(
+            "column `{column}` holds {} values in a row group of {} rows",
+            meta.num_values, chunk.rows
+        )));
+    }
+    let mut reader = ChunkReader {
+        column: &column,
+        leaf: chunk.leaf,
+        conv: chunk.conv,
+        codec: meta.codec,
+        dictionary: None,
+    };
+    let mut position = start;
+    let mut values_read = 0usize;
+    let max_def = chunk.leaf.max_def;
+    while position < end && values_read < chunk.rows {
+        meter.check_cancelled()?;
+        // The header is a few dozen bytes; read generously and grow if it does not fit.
+        let mut window = 256usize;
+        let (header, header_len) = loop {
+            let available = (end - position).min(window as u64) as usize;
+            let bytes = source.read(position, available)?;
+            match md::read_page_header(&bytes) {
+                Ok(found) => break found,
+                Err(error) if available < (end - position) as usize && window < 1 << 20 => {
+                    let _ = error;
+                    window *= 8;
+                }
+                Err(error) => {
+                    return Err(Failure::format(format!(
+                        "column `{column}`: a page header does not decode: {error}"
+                    )))
+                }
+            }
+        };
+        let compressed = usize::try_from(header.compressed_page_size).map_err(|_| {
+            Failure::format(format!("column `{column}`: a page has a negative size"))
+        })?;
+        let uncompressed = usize::try_from(header.uncompressed_page_size).map_err(|_| {
+            Failure::format(format!("column `{column}`: a page has a negative size"))
+        })?;
+        let body_start = position + header_len as u64;
+        if body_start
+            .checked_add(compressed as u64)
+            .is_none_or(|body_end| body_end > end)
+        {
+            return Err(Failure::format(format!(
+                "column `{column}`: a page of {compressed} bytes runs past its column chunk"
+            )));
+        }
+        let transient = compressed
+            .saturating_add(uncompressed)
+            .saturating_add(uncompressed / 2);
+        meter.take(transient)?;
+        let outcome = (|| -> Result<usize, Failure> {
+            let body = source.read(body_start, compressed)?;
+            match header.kind {
+                md::DICTIONARY_PAGE => {
+                    let Some(page) = header.dictionary.as_ref() else {
+                        return Err(Failure::format(format!(
+                            "column `{column}`: a dictionary page has no dictionary header"
+                        )));
+                    };
+                    let data = unpack_page(reader.codec, &body, uncompressed, meter, &column)?;
+                    reader.read_dictionary(&data, page)?;
+                    builder.settle(meter)?;
+                    Ok(0)
+                }
+                md::DATA_PAGE | md::DATA_PAGE_V2 => {
+                    let (count, nulls, encoding, values) = if header.kind == md::DATA_PAGE {
+                        let Some(page) = header.data.as_ref() else {
+                            return Err(Failure::format(format!(
+                                "column `{column}`: a data page has no data page header"
+                            )));
+                        };
+                        let count = usize::try_from(page.num_values).map_err(|_| {
+                            Failure::format(format!(
+                                "column `{column}`: a page has a negative count"
+                            ))
+                        })?;
+                        if count > chunk.rows - values_read {
+                            return Err(Failure::format(format!(
+                                "column `{column}`: pages hold more values than the row group has rows"
+                            )));
+                        }
+                        let data = unpack_page(reader.codec, &body, uncompressed, meter, &column)?;
+                        let mut offset = 0usize;
+                        let valid = if max_def > 0 {
+                            let width = enc::bit_width(max_def);
+                            let (levels, used) = match page.definition_level_encoding {
+                                md::RLE => {
+                                    if data.len() < 4 {
+                                        return Err(Failure::format(format!(
+                                            "column `{column}`: a page ends inside its levels"
+                                        )));
+                                    }
+                                    let length = u32::from_le_bytes(
+                                        data[..4].try_into().expect("four bytes"),
+                                    ) as usize;
+                                    let body = data.get(4..4 + length).ok_or_else(|| {
+                                        Failure::format(format!(
+                                            "column `{column}`: definition levels run past the page"
+                                        ))
+                                    })?;
+                                    let (levels, _) =
+                                        enc::rle_hybrid(body, width, count).map_err(|message| {
+                                            Failure::format(format!("column `{column}`: {message}"))
+                                        })?;
+                                    (levels, 4 + length)
+                                }
+                                md::BIT_PACKED => enc::bit_packed_msb(&data, width, count)
+                                    .map_err(|message| {
+                                        Failure::format(format!("column `{column}`: {message}"))
+                                    })?,
+                                other => {
+                                    return Err(Failure::unsupported(format!(
+                                        "column `{column}` has levels in the {} encoding",
+                                        md::encoding_name(other)
+                                    )))
+                                }
+                            };
+                            offset = used;
+                            Some(levels_to_valid(&levels, max_def, &column)?)
+                        } else {
+                            None
+                        };
+                        (
+                            count,
+                            valid,
+                            page.encoding,
+                            Cow::Owned(data[offset.min(data.len())..].to_vec()),
+                        )
+                    } else {
+                        let Some(page) = header.data_v2.as_ref() else {
+                            return Err(Failure::format(format!(
+                                "column `{column}`: a version 2 data page has no header"
+                            )));
+                        };
+                        let count = usize::try_from(page.num_values).map_err(|_| {
+                            Failure::format(format!(
+                                "column `{column}`: a page has a negative count"
+                            ))
+                        })?;
+                        if count > chunk.rows - values_read {
+                            return Err(Failure::format(format!(
+                                "column `{column}`: pages hold more values than the row group has rows"
+                            )));
+                        }
+                        let repetition = usize::try_from(page.repetition_levels_byte_length)
+                            .map_err(|_| {
+                                Failure::format(format!("column `{column}`: negative level length"))
+                            })?;
+                        let definition = usize::try_from(page.definition_levels_byte_length)
+                            .map_err(|_| {
+                                Failure::format(format!("column `{column}`: negative level length"))
+                            })?;
+                        let levels_len = repetition + definition;
+                        if levels_len > compressed || levels_len > uncompressed {
+                            return Err(Failure::format(format!(
+                                "column `{column}`: a page's levels are longer than the page"
+                            )));
+                        }
+                        let valid = if max_def > 0 {
+                            let width = enc::bit_width(max_def);
+                            let (levels, _) =
+                                enc::rle_hybrid(&body[repetition..levels_len], width, count)
+                                    .map_err(|message| {
+                                        Failure::format(format!("column `{column}`: {message}"))
+                                    })?;
+                            Some(levels_to_valid(&levels, max_def, &column)?)
+                        } else {
+                            None
+                        };
+                        let values = if page.is_compressed && reader.codec != md::UNCOMPRESSED {
+                            unpack_page(
+                                reader.codec,
+                                &body[levels_len..],
+                                uncompressed - levels_len,
+                                meter,
+                                &column,
+                            )?
+                        } else {
+                            if compressed != uncompressed {
+                                return Err(Failure::format(format!(
+                                    "column `{column}`: an uncompressed page's sizes differ"
+                                )));
+                            }
+                            body[levels_len..].to_vec()
+                        };
+                        (count, valid, page.encoding, Cow::Owned(values))
+                    };
+                    let valid = nulls;
+                    let present = valid.as_ref().map_or(count, |valid| {
+                        valid.iter().filter(|present| **present).count()
+                    });
+                    let out = reader.page_values(encoding, &values, present, builder)?;
+                    builder.append(out, valid.as_deref(), count);
+                    builder.settle(meter)?;
+                    Ok(count)
+                }
+                _ => Ok(0),
+            }
+        })();
+        meter.give(transient);
+        values_read += outcome?;
+        position = body_start + compressed as u64;
+    }
+    if values_read != chunk.rows {
+        return Err(Failure::format(format!(
+            "column `{column}`: its pages hold {values_read} values and the row group has {} rows",
+            chunk.rows
+        )));
+    }
+    Ok(())
+}
+
+/// The decompressed bytes of a page body.
+fn unpack_page(
+    codec: i32,
+    body: &[u8],
+    uncompressed: usize,
+    meter: &Meter<'_>,
+    column: &str,
+) -> Result<Vec<u8>, Failure> {
+    if codec == md::UNCOMPRESSED {
+        if body.len() != uncompressed {
+            return Err(Failure::format(format!(
+                "column `{column}`: an uncompressed page is {} bytes and its header says {uncompressed}",
+                body.len()
+            )));
+        }
+        return Ok(body.to_vec());
+    }
+    decompress(codec, body, uncompressed, meter, column)
+}
+
+/// Reads the named columns (all of them when `names` is empty), in the order given.
+pub fn read_columns(
+    source: &mut Source<'_>,
+    names: &[String],
+    meter: &mut Meter<'_>,
+) -> Result<Vec<Column>, Failure> {
+    let meta = read_footer(source, meter)?;
+    let layout = parse_layout(&meta)?;
+    check_row_counts(&meta)?;
+    let selected: Vec<usize> = if names.is_empty() {
+        (0..layout.tops.len()).collect()
+    } else {
+        let mut selected = Vec::with_capacity(names.len());
+        for name in names {
+            let Some(index) = layout.tops.iter().position(|top| &top.name == name) else {
+                return Err(Failure::Code(
+                    "E_PARQUET_COLUMN",
+                    format!("the file has no column named `{name}`"),
+                ));
+            };
+            selected.push(index);
+        }
+        selected
+    };
+    // Each column's conversion, or the reason it has none, before anything is read.
+    let mut conversions = Vec::with_capacity(selected.len());
+    for &index in &selected {
+        let top = &layout.tops[index];
+        if top.nested {
+            return Err(Failure::unsupported(format!(
+                "column `{}` is nested (a list, a map or a group); frames has no nested kind, \
+                 so name the columns to read with `frame_read_parquet_columns`",
+                top.name
+            )));
+        }
+        let leaf = &layout.leaves[top.leaves.start];
+        let element = &meta.schema[leaf.element];
+        let conv = conversion(leaf, element)
+            .map_err(|reason| Failure::unsupported(format!("column `{}`: {reason}", top.name)))?;
+        for group in &meta.row_groups {
+            let chunk = &group.columns[top.leaves.start];
+            if chunk.encrypted {
+                return Err(Failure::unsupported(format!(
+                    "column `{}` is encrypted",
+                    top.name
+                )));
+            }
+            if chunk
+                .file_path
+                .as_deref()
+                .is_some_and(|path| !path.is_empty())
+            {
+                return Err(Failure::unsupported(format!(
+                    "column `{}` is stored in another file",
+                    top.name
+                )));
+            }
+            let Some(chunk_meta) = &chunk.meta else {
+                return Err(Failure::format(format!(
+                    "column `{}` has a chunk without metadata",
+                    top.name
+                )));
+            };
+            if chunk_meta.physical != leaf.physical {
+                return Err(Failure::format(format!(
+                    "column `{}` has a chunk of type {} in a {} column",
+                    top.name,
+                    md::physical_name(chunk_meta.physical),
+                    md::physical_name(leaf.physical)
+                )));
+            }
+            if !matches!(
+                chunk_meta.codec,
+                md::UNCOMPRESSED | md::SNAPPY | md::GZIP | md::ZSTD | md::LZ4_RAW | md::LZ4
+            ) {
+                return Err(Failure::unsupported(format!(
+                    "column `{}` is compressed with {}, which this reader does not decode",
+                    top.name,
+                    md::codec_name(chunk_meta.codec)
+                )));
+            }
+        }
+        conversions.push(conv);
+    }
+    let total_rows = usize::try_from(meta.num_rows)
+        .map_err(|_| Failure::format("the footer has a negative row count"))?;
+    let mut builders = Vec::with_capacity(selected.len());
+    for (position, &index) in selected.iter().enumerate() {
+        let kind = conversions[position].kind();
+        let bytes = total_rows.saturating_mul(Builder::bytes_per_row(kind) + VALID_BYTES);
+        meter.take(bytes)?;
+        builders.push(Builder::new(&layout.tops[index].name, kind, total_rows));
+    }
+    for group in &meta.row_groups {
+        let rows = group.num_rows as usize;
+        for (position, &index) in selected.iter().enumerate() {
+            let top = &layout.tops[index];
+            let leaf = &layout.leaves[top.leaves.start];
+            let chunk_meta = group.columns[top.leaves.start]
+                .meta
+                .as_ref()
+                .expect("checked above");
+            let chunk = Chunk {
+                leaf,
+                conv: conversions[position],
+                meta: chunk_meta,
+                rows,
+            };
+            read_chunk(source, &chunk, &mut builders[position], meter)?;
+        }
+    }
+    Ok(builders.into_iter().map(Builder::finish).collect())
+}

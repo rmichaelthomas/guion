@@ -2099,6 +2099,101 @@
       "operation": "ZlibDecompress"
     },
     {
+      "name": "native_zstd_compress",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Bytes",
+      "operation": "ZstdCompress"
+    },
+    {
+      "name": "native_zstd_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ZstdDecompress"
+    },
+    {
+      "name": "native_snappy_compress",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Bytes",
+      "operation": "SnappyCompress"
+    },
+    {
+      "name": "native_snappy_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "SnappyDecompress"
+    },
+    {
+      "name": "native_lz4_compress",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Bytes",
+      "operation": "Lz4Compress"
+    },
+    {
+      "name": "native_lz4_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "Lz4Decompress"
+    },
+    {
+      "name": "native_parquet_schema",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Result[List[Record[ParquetField]], FileError]",
+      "operation": "ParquetSchema"
+    },
+    {
+      "name": "native_parquet_rows",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "ParquetRows"
+    },
+    {
+      "name": "native_parquet_read_columns",
+      "parameters": [
+        "Text",
+        "List[Text]"
+      ],
+      "result": "Result[List[Record[ParquetColumn]], FileError]",
+      "operation": "ParquetReadColumns"
+    },
+    {
+      "name": "native_parquet_read_columns_bytes",
+      "parameters": [
+        "Bytes",
+        "List[Text]"
+      ],
+      "result": "Result[List[Record[ParquetColumn]], FileError]",
+      "operation": "ParquetReadColumnsBytes"
+    },
+    {
+      "name": "native_parquet_write_columns",
+      "parameters": [
+        "Text",
+        "List[Record[ParquetColumn]]",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "ParquetWriteColumns"
+    },
+    {
       "name": "native_yaml_parse",
       "parameters": [
         "Text"

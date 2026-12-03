@@ -33,6 +33,7 @@ const STDLIB_MODULE_NAMES: &[&str] = &[
     "log",
     "math",
     "net",
+    "parquet",
     "path",
     "process",
     "random",
