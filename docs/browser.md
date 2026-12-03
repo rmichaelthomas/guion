@@ -145,7 +145,7 @@ The pure cryptography of `std:crypto` and `std:encoding` runs in the browser VM,
 | Numbers and errors | `text_parse_int`, `text_parse_float`, the `file_error_*` and `http_error_*` accessors, `task_code`, `task_index`, `task_message` (a `TaskError` comes from `try_map_list`) |
 | Lookups and data | `list_get`, `map_get`, `csv_encode`, `time_parse_date`, `time_parse_timestamp`, `time_format_utc`, `time_format_utc_date`, `time_zone_data_version`, `semver_parse`, `semver_compare`, `cli_parse` |
 | Unicode | `text_casefold`, `text_collapse_whitespace`, `text_normalize` |
-| Compression and formats | `gzip_compress`, `gzip_decompress`, `zlib_compress`, `zlib_decompress` (in memory), `yaml_parse`, the `toml_*` functions |
+| Compression and formats | `gzip_compress`, `gzip_decompress`, `zlib_compress`, `zlib_decompress`, `zstd_compress`, `zstd_decompress`, `snappy_compress`, `snappy_decompress`, `lz4_compress`, `lz4_decompress` (in memory), `yaml_parse`, the `toml_*` functions |
 | HTTP responses | `http_response_text`, `http_response_json` (decoding a response a page already holds) |
 | Processor cores | `core_count` answers 1 |
 | JSON | `json_parse`, `json_stringify`, `json_stringify_pretty`, `json_keys`, `json_keys_in_order`, `json_get`, `json_index`, `json_has`, `json_len`, `json_set`, `json_push`, the `json_as_*` and `json_try_*` accessors and the JSON constructors, with native limits and error codes; and the data-library projections `json_int_column`, `json_as_int_list`, `json_text_categories`, `json_text_categories_values`, `json_project_columns` and `json_stringify_pairs` |
@@ -176,7 +176,7 @@ Every operation the portable host does not implement fails the same way, and eac
 
 | Still unsupported | Operations (builtin names) | Why |
 |---|---|---|
-| Files | `read_text`, `write_text`, `write_text_atomic`, `read_bytes`, `write_bytes`, `file_open_lines`, `file_open_writer` and the line and CSV readers (`csv_open`, `csv_read_columns`), `fs_walk`, every `std:fs` (`fs_disk_usage`, `fs_free_space`, `fs_is_link` and `fs_make_link` included), `std:tar`, `std:compress` file function (`fs_*`, including `fs_confined_path`, which resolves symlinks) | A page has no filesystem. |
+| Files | `read_text`, `write_text`, `write_text_atomic`, `read_bytes`, `write_bytes`, `file_open_lines`, `file_open_writer` and the line, CSV and Parquet readers (`csv_open`, `csv_read_columns`, `parquet_read_columns`, `parquet_schema`, `parquet_rows`, `parquet_read_columns_bytes`) and `parquet_write_columns`, `fs_walk`, every `std:fs` (`fs_disk_usage`, `fs_free_space`, `fs_is_link` and `fs_make_link` included), `std:tar`, `std:compress` file function (`fs_*`, including `fs_confined_path`, which resolves symlinks) | A page has no filesystem. |
 | Network | `http_get`, `http_request*`, `std:net`, `std:tls` and the web server | A page has no sockets; use `fetch` and pass the bytes in as program input. `http_response_text` and `http_response_json` work on a response the program already holds. |
 | Database | `sqlite_*` | SQLite opens a file. |
 | Clock and sleep | `unix_time_ms`, `time_today_local`, `sleep_ms` | There is no clock to read and no thread to block. Pass the time in as input. |

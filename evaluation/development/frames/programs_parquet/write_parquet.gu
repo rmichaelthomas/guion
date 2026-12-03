@@ -1,0 +1,19 @@
+import "pkg:frames/src/lib.gu"
+
+# Times frame_write_parquet (Snappy, the default) on a frame read from the CSV, then reads the
+# last file back for the checksum.
+fn main() -> Unit:
+    let frame = unwrap(frame_read_csv("data/rows.csv"))
+    let warm = unwrap(frame_write_parquet(frame, "data/out_guion.parquet"))
+    var round = 0
+    while round < 7:
+        let start = unix_time_ms()
+        let rows = unwrap(frame_write_parquet(frame, "data/out_guion.parquet"))
+        print(unix_time_ms() - start)
+        set round = round + 1
+    let back = unwrap(frame_read_parquet("data/out_guion.parquet"))
+    let x = unwrap(frame_column(back, "x"))
+    print(frame_rows(back))
+    print(column_sum(x))
+    print(column_count(x))
+    print(array_sum(column_ints(unwrap(frame_column(back, "id")))))

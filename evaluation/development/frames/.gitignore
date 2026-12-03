@@ -10,3 +10,6 @@ programs_breadth/data/
 programs_breadth/guion.lock
 programs_breadth/.guion/
 programs_breadth/out_*.jsonl
+programs_parquet/data/
+programs_parquet/guion.lock
+programs_parquet/.guion/

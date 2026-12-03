@@ -1149,25 +1149,19 @@ impl ChunkReader<'_> {
                     "column `{column}`: a dictionary index is outside the dictionary"
                 ))
             };
+            fn gather<T: Copy>(values: &[T], indices: &[u32]) -> Option<Vec<T>> {
+                let mut out = Vec::with_capacity(indices.len());
+                for index in indices {
+                    out.push(*values.get(*index as usize)?);
+                }
+                Some(out)
+            }
             return Ok(match dictionary {
-                DictOut::Ints(values) => Out::Ints(
-                    indices
-                        .iter()
-                        .map(|index| values.get(*index as usize).copied().ok_or_else(outside))
-                        .collect::<Result<_, _>>()?,
-                ),
-                DictOut::Floats(values) => Out::Floats(
-                    indices
-                        .iter()
-                        .map(|index| values.get(*index as usize).copied().ok_or_else(outside))
-                        .collect::<Result<_, _>>()?,
-                ),
-                DictOut::Flags(values) => Out::Flags(
-                    indices
-                        .iter()
-                        .map(|index| values.get(*index as usize).copied().ok_or_else(outside))
-                        .collect::<Result<_, _>>()?,
-                ),
+                DictOut::Ints(values) => Out::Ints(gather(values, &indices).ok_or_else(outside)?),
+                DictOut::Floats(values) => {
+                    Out::Floats(gather(values, &indices).ok_or_else(outside)?)
+                }
+                DictOut::Flags(values) => Out::Flags(gather(values, &indices).ok_or_else(outside)?),
                 DictOut::Texts { strings, remap } => {
                     let mut codes = Vec::with_capacity(indices.len());
                     for index in &indices {
@@ -1315,7 +1309,9 @@ fn read_chunk(
                     Ok(0)
                 }
                 md::DATA_PAGE | md::DATA_PAGE_V2 => {
-                    let (count, nulls, encoding, values) = if header.kind == md::DATA_PAGE {
+                    let (count, nulls, present, encoding, values, skip) = if header.kind
+                        == md::DATA_PAGE
+                    {
                         let Some(page) = header.data.as_ref() else {
                             return Err(Failure::format(format!(
                                 "column `{column}`: a data page has no data page header"
@@ -1333,9 +1329,10 @@ fn read_chunk(
                         }
                         let data = unpack_page(reader.codec, &body, uncompressed, meter, &column)?;
                         let mut offset = 0usize;
+                        let mut present = count;
                         let valid = if max_def > 0 {
                             let width = enc::bit_width(max_def);
-                            let (levels, used) = match page.definition_level_encoding {
+                            let flags = match page.definition_level_encoding {
                                 md::RLE => {
                                     if data.len() < 4 {
                                         return Err(Failure::format(format!(
@@ -1350,16 +1347,26 @@ fn read_chunk(
                                             "column `{column}`: definition levels run past the page"
                                         ))
                                     })?;
-                                    let (levels, _) =
-                                        enc::rle_hybrid(body, width, count).map_err(|message| {
-                                            Failure::format(format!("column `{column}`: {message}"))
-                                        })?;
-                                    (levels, 4 + length)
-                                }
-                                md::BIT_PACKED => enc::bit_packed_msb(&data, width, count)
+                                    let (flags, found, _) = enc::rle_hybrid_valid(
+                                        body, max_def, count,
+                                    )
                                     .map_err(|message| {
                                         Failure::format(format!("column `{column}`: {message}"))
-                                    })?,
+                                    })?;
+                                    offset = 4 + length;
+                                    present = found;
+                                    flags
+                                }
+                                md::BIT_PACKED => {
+                                    let (levels, used) = enc::bit_packed_msb(&data, width, count)
+                                        .map_err(|message| {
+                                        Failure::format(format!("column `{column}`: {message}"))
+                                    })?;
+                                    offset = used;
+                                    let flags = levels_to_valid(&levels, max_def, &column)?;
+                                    present = flags.iter().filter(|has| **has).count();
+                                    flags
+                                }
                                 other => {
                                     return Err(Failure::unsupported(format!(
                                         "column `{column}` has levels in the {} encoding",
@@ -1367,16 +1374,18 @@ fn read_chunk(
                                     )))
                                 }
                             };
-                            offset = used;
-                            Some(levels_to_valid(&levels, max_def, &column)?)
+                            (present < count).then_some(flags)
                         } else {
                             None
                         };
+                        let skip = offset.min(data.len());
                         (
                             count,
                             valid,
+                            present,
                             page.encoding,
-                            Cow::Owned(data[offset.min(data.len())..].to_vec()),
+                            Cow::<[u8]>::Owned(data),
+                            skip,
                         )
                     } else {
                         let Some(page) = header.data_v2.as_ref() else {
@@ -1408,14 +1417,18 @@ fn read_chunk(
                                 "column `{column}`: a page's levels are longer than the page"
                             )));
                         }
+                        let mut present = count;
                         let valid = if max_def > 0 {
-                            let width = enc::bit_width(max_def);
-                            let (levels, _) =
-                                enc::rle_hybrid(&body[repetition..levels_len], width, count)
-                                    .map_err(|message| {
-                                        Failure::format(format!("column `{column}`: {message}"))
-                                    })?;
-                            Some(levels_to_valid(&levels, max_def, &column)?)
+                            let (flags, found, _) = enc::rle_hybrid_valid(
+                                &body[repetition..levels_len],
+                                max_def,
+                                count,
+                            )
+                            .map_err(|message| {
+                                Failure::format(format!("column `{column}`: {message}"))
+                            })?;
+                            present = found;
+                            (present < count).then_some(flags)
                         } else {
                             None
                         };
@@ -1435,13 +1448,10 @@ fn read_chunk(
                             }
                             body[levels_len..].to_vec()
                         };
-                        (count, valid, page.encoding, Cow::Owned(values))
+                        (count, valid, present, page.encoding, Cow::Owned(values), 0)
                     };
                     let valid = nulls;
-                    let present = valid.as_ref().map_or(count, |valid| {
-                        valid.iter().filter(|present| **present).count()
-                    });
-                    let out = reader.page_values(encoding, &values, present, builder)?;
+                    let out = reader.page_values(encoding, &values[skip..], present, builder)?;
                     builder.append(out, valid.as_deref(), count);
                     builder.settle(meter)?;
                     Ok(count)

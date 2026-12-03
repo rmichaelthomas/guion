@@ -269,6 +269,71 @@ pub fn rle_hybrid(data: &[u8], width: u32, count: usize) -> Result<(Vec<u32>, us
     Ok((out, position))
 }
 
+/// Decodes `count` definition levels of the RLE and bit-packed hybrid straight to "has a value"
+/// flags (a level equal to `max` has one; a level above it is an error). Returns the flags, the
+/// number of present values and the bytes consumed.
+pub fn rle_hybrid_valid(data: &[u8], max: u32, count: usize) -> Result<(Vec<bool>, usize, usize)> {
+    let width = bit_width(max);
+    let value_bytes = width.div_ceil(8) as usize;
+    let mut out: Vec<bool> = Vec::with_capacity(count);
+    let mut present = 0usize;
+    let mut position = 0usize;
+    let mut scratch: Vec<u32> = Vec::new();
+    while out.len() < count {
+        let header = read_uleb(data, &mut position)?;
+        let need = count - out.len();
+        if header & 1 == 0 {
+            let run = usize::try_from(header >> 1).unwrap_or(usize::MAX);
+            let Some(bytes) = data.get(position..position + value_bytes) else {
+                return short("RLE run");
+            };
+            position += value_bytes;
+            let mut value = 0u32;
+            for (index, byte) in bytes.iter().enumerate() {
+                value |= u32::from(*byte) << (8 * index);
+            }
+            if value > max {
+                return Err(format!(
+                    "a definition level of {value} is above the maximum {max}"
+                ));
+            }
+            let take = run.min(need);
+            let has = value == max;
+            out.extend(std::iter::repeat_n(has, take));
+            if has {
+                present += take;
+            }
+        } else {
+            let groups = usize::try_from(header >> 1).unwrap_or(usize::MAX);
+            let values = groups.saturating_mul(8);
+            let bytes = groups.saturating_mul(width as usize);
+            let take = values.min(need);
+            let needed_bytes = (take * width as usize).div_ceil(8);
+            if position
+                .checked_add(needed_bytes)
+                .is_none_or(|end| end > data.len())
+            {
+                return short("bit-packed run");
+            }
+            let end = position.saturating_add(bytes).min(data.len());
+            scratch.clear();
+            unpack(&data[position..end], width, take, &mut scratch);
+            for &level in &scratch {
+                if level > max {
+                    return Err(format!(
+                        "a definition level of {level} is above the maximum {max}"
+                    ));
+                }
+                let has = level == max;
+                present += usize::from(has);
+                out.push(has);
+            }
+            position = end;
+        }
+    }
+    Ok((out, present, position))
+}
+
 /// The deprecated BIT_PACKED encoding of levels: values packed most significant bit first.
 pub fn bit_packed_msb(data: &[u8], width: u32, count: usize) -> Result<(Vec<u32>, usize)> {
     let bytes = (count * width as usize).div_ceil(8);
