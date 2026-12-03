@@ -1,44 +1,41 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400" role="img" aria-labelledby="plot-title plot-desc" font-family="system-ui, sans-serif">
 <title id="plot-title">A line with gaps</title>
-<desc id="plot-desc">Line chart of 1 series; x from 0 to 8, y from 0 to 8</desc>
+<desc id="plot-desc">Line chart of 1 series; x from 0 to 8, y from 1 to 8</desc>
 <defs><clipPath id="plot-area"><rect x="52" y="36" width="576" height="324"/></clipPath></defs>
 <rect width="100%" height="100%" fill="#ffffff"/>
-<line x1="56" y1="356" x2="624" y2="356" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="56" y1="277" x2="624" y2="277" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="56" y1="198" x2="624" y2="198" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="56" y1="119" x2="624" y2="119" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="56" y1="40" x2="624" y2="40" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="56" y1="40" x2="56" y2="356" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="198" y1="40" x2="198" y2="356" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="56" y1="300.6" x2="624" y2="300.6" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="56" y1="218.52" x2="624" y2="218.52" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="56" y1="136.44" x2="624" y2="136.44" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="56" y1="54.36" x2="624" y2="54.36" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="81.82" y1="40" x2="81.82" y2="356" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="210.91" y1="40" x2="210.91" y2="356" stroke="#e5e5e5" stroke-width="1"/>
 <line x1="340" y1="40" x2="340" y2="356" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="482" y1="40" x2="482" y2="356" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="624" y1="40" x2="624" y2="356" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="469.09" y1="40" x2="469.09" y2="356" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="598.18" y1="40" x2="598.18" y2="356" stroke="#e5e5e5" stroke-width="1"/>
 <line x1="56" y1="40" x2="56" y2="356" stroke="#333333" stroke-width="1"/>
 <line x1="56" y1="356" x2="624" y2="356" stroke="#333333" stroke-width="1"/>
-<line x1="52" y1="356" x2="56" y2="356" stroke="#333333" stroke-width="1"/>
-<text x="48" y="360" font-size="12" text-anchor="end" fill="#333333">0</text>
-<line x1="52" y1="277" x2="56" y2="277" stroke="#333333" stroke-width="1"/>
-<text x="48" y="281" font-size="12" text-anchor="end" fill="#333333">2</text>
-<line x1="52" y1="198" x2="56" y2="198" stroke="#333333" stroke-width="1"/>
-<text x="48" y="202" font-size="12" text-anchor="end" fill="#333333">4</text>
-<line x1="52" y1="119" x2="56" y2="119" stroke="#333333" stroke-width="1"/>
-<text x="48" y="123" font-size="12" text-anchor="end" fill="#333333">6</text>
-<line x1="52" y1="40" x2="56" y2="40" stroke="#333333" stroke-width="1"/>
-<text x="48" y="44" font-size="12" text-anchor="end" fill="#333333">8</text>
-<line x1="56" y1="356" x2="56" y2="360" stroke="#333333" stroke-width="1"/>
-<text x="56" y="374" font-size="12" text-anchor="middle" fill="#333333">0</text>
-<line x1="198" y1="356" x2="198" y2="360" stroke="#333333" stroke-width="1"/>
-<text x="198" y="374" font-size="12" text-anchor="middle" fill="#333333">2</text>
+<line x1="52" y1="300.6" x2="56" y2="300.6" stroke="#333333" stroke-width="1"/>
+<text x="48" y="304.6" font-size="12" text-anchor="end" fill="#333333">2</text>
+<line x1="52" y1="218.52" x2="56" y2="218.52" stroke="#333333" stroke-width="1"/>
+<text x="48" y="222.52" font-size="12" text-anchor="end" fill="#333333">4</text>
+<line x1="52" y1="136.44" x2="56" y2="136.44" stroke="#333333" stroke-width="1"/>
+<text x="48" y="140.44" font-size="12" text-anchor="end" fill="#333333">6</text>
+<line x1="52" y1="54.36" x2="56" y2="54.36" stroke="#333333" stroke-width="1"/>
+<text x="48" y="58.36" font-size="12" text-anchor="end" fill="#333333">8</text>
+<line x1="81.82" y1="356" x2="81.82" y2="360" stroke="#333333" stroke-width="1"/>
+<text x="81.82" y="374" font-size="12" text-anchor="middle" fill="#333333">0</text>
+<line x1="210.91" y1="356" x2="210.91" y2="360" stroke="#333333" stroke-width="1"/>
+<text x="210.91" y="374" font-size="12" text-anchor="middle" fill="#333333">2</text>
 <line x1="340" y1="356" x2="340" y2="360" stroke="#333333" stroke-width="1"/>
 <text x="340" y="374" font-size="12" text-anchor="middle" fill="#333333">4</text>
-<line x1="482" y1="356" x2="482" y2="360" stroke="#333333" stroke-width="1"/>
-<text x="482" y="374" font-size="12" text-anchor="middle" fill="#333333">6</text>
-<line x1="624" y1="356" x2="624" y2="360" stroke="#333333" stroke-width="1"/>
-<text x="624" y="374" font-size="12" text-anchor="middle" fill="#333333">8</text>
+<line x1="469.09" y1="356" x2="469.09" y2="360" stroke="#333333" stroke-width="1"/>
+<text x="469.09" y="374" font-size="12" text-anchor="middle" fill="#333333">6</text>
+<line x1="598.18" y1="356" x2="598.18" y2="360" stroke="#333333" stroke-width="1"/>
+<text x="598.18" y="374" font-size="12" text-anchor="middle" fill="#333333">8</text>
 <text x="340" y="22" font-size="15" font-weight="bold" text-anchor="middle" fill="#333333">A line with gaps</text>
 <g clip-path="url(#plot-area)">
-<path d="M56 316.5L127 277L198 237.5" fill="none" stroke="#0072B2" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
-<path d="M411 119L482 158.5" fill="none" stroke="#0072B2" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="624" cy="40" r="2" fill="#0072B2"/>
+<path d="M81.82 341.64L146.36 300.6L210.91 259.56" fill="none" stroke="#0072B2" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M404.55 136.44L469.09 177.48" fill="none" stroke="#0072B2" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="598.18" cy="54.36" r="2" fill="#0072B2"/>
 </g>
 </svg>
