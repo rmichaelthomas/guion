@@ -358,3 +358,211 @@ fn zero_and_ones_inputs_do_not_panic() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Hand-built frames: the sequence count's three-byte form and the repeat-offset rules.
+
+/// A frame with an optional raw history block, then one compressed block whose three FSE tables
+/// are all RLE (one symbol each), so the sequences differ only by the extra bits of their offset
+/// code. `literals` is raw (under 32 bytes) or, when `rle` is set, that many copies of its first
+/// byte.
+struct Built {
+    history: Vec<u8>,
+    literals: Vec<u8>,
+    rle: Option<usize>,
+    ll_symbol: u8,
+    of_code: u8,
+    ml_symbol: u8,
+    extras: Vec<u64>,
+}
+
+impl Built {
+    fn frame(&self) -> Vec<u8> {
+        use guion_vm_core::zstd::bits::BitWriter;
+        let mut out = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x58];
+        if !self.history.is_empty() {
+            let header = (self.history.len() as u32) << 3;
+            out.extend_from_slice(&header.to_le_bytes()[..3]);
+            out.extend_from_slice(&self.history);
+        }
+        let mut body = Vec::new();
+        match self.rle {
+            Some(size) => {
+                let header = 1u32 | (3 << 2) | ((size as u32) << 4);
+                body.extend_from_slice(&header.to_le_bytes()[..3]);
+                body.push(self.literals[0]);
+            }
+            None => {
+                assert!(self.literals.len() < 32);
+                body.push((self.literals.len() as u8) << 3);
+                body.extend_from_slice(&self.literals);
+            }
+        }
+        let count = self.extras.len();
+        if count < 128 {
+            body.push(count as u8);
+        } else if count < 0x7F00 {
+            body.push((count >> 8) as u8 + 128);
+            body.push(count as u8);
+        } else {
+            body.push(255);
+            body.extend_from_slice(&((count - 0x7F00) as u16).to_le_bytes());
+        }
+        body.push(0x54);
+        body.extend_from_slice(&[self.ll_symbol, self.of_code, self.ml_symbol]);
+        // Read first, written last: the first sequence's bits sit at the top of the stream.
+        let mut writer = BitWriter::new();
+        for extra in self.extras.iter().rev() {
+            writer.add(*extra, u32::from(self.of_code));
+            writer.flush();
+        }
+        body.extend_from_slice(&writer.finish_with_sentinel());
+        let header = ((body.len() as u32) << 3) | (2 << 1) | 1;
+        out.extend_from_slice(&header.to_le_bytes()[..3]);
+        out.extend_from_slice(&body);
+        out
+    }
+}
+
+/// The RFC 8878 section 3.1.1.5 rules, written out plainly: what a sequence's offset value means
+/// given the three recent offsets and whether its literal length is zero.
+fn resolve(reps: &mut [usize; 3], value: usize, literal_length: usize) -> usize {
+    if value > 3 {
+        let offset = value - 3;
+        *reps = [offset, reps[0], reps[1]];
+        return offset;
+    }
+    let slot = value - 1 + usize::from(literal_length == 0);
+    if slot == 3 {
+        let offset = reps[0] - 1;
+        *reps = [offset, reps[0], reps[1]];
+        return offset;
+    }
+    let offset = reps[slot];
+    let others: Vec<usize> = (0..3).filter(|n| *n != slot).map(|n| reps[n]).collect();
+    *reps = [offset, others[0], others[1]];
+    offset
+}
+
+/// What a frame built by [`Built`] must decode to, by simulating its sequences.
+fn simulate(spec: &Built) -> Vec<u8> {
+    let mut out = spec.history.clone();
+    let mut reps = [1usize, 4, 8];
+    let ll = if spec.ll_symbol == 0 {
+        0
+    } else {
+        spec.ll_symbol as usize
+    };
+    let ml = 3 + usize::from(spec.ml_symbol);
+    let mut used = 0usize;
+    for extra in &spec.extras {
+        for _ in 0..ll {
+            out.push(match spec.rle {
+                Some(_) => spec.literals[0],
+                None => spec.literals[used],
+            });
+            used += 1;
+        }
+        let value = (1usize << spec.of_code) + *extra as usize;
+        let offset = resolve(&mut reps, value, ll);
+        for _ in 0..ml {
+            out.push(out[out.len() - offset]);
+        }
+    }
+    out
+}
+
+fn history() -> Vec<u8> {
+    (0..16u8).map(|n| b'a' + n).collect()
+}
+
+#[test]
+fn a_sequence_count_of_32512_or_more_uses_three_bytes() {
+    let count = 32_600;
+    let spec = Built {
+        history: Vec::new(),
+        literals: vec![b'A'],
+        rle: Some(count),
+        ll_symbol: 1,
+        of_code: 2,
+        ml_symbol: 0,
+        // Offsets 1 to 4 from the second sequence on; the first has only its own literal behind it.
+        extras: (0..count)
+            .map(|n| if n == 0 { 0 } else { (n % 4) as u64 })
+            .collect(),
+    };
+    let frame = spec.frame();
+    assert_eq!(frame[6 + 3 + 3 + 1..][..3], [255, 88, 0]);
+    let output = decompress(&frame, u64::MAX).unwrap();
+    assert_eq!(output.len(), count * 4);
+    assert!(output == simulate(&spec));
+    assert!(output.iter().all(|byte| *byte == b'A'));
+    // The same count through the two-byte form's last value, 32511, and one past the three-byte
+    // start, 32513, both decode.
+    for count in [32_511usize, 32_512, 32_513] {
+        let spec = Built {
+            rle: Some(count),
+            extras: (0..count)
+                .map(|n| if n == 0 { 0 } else { (n % 4) as u64 })
+                .collect(),
+            literals: vec![b'A'],
+            history: Vec::new(),
+            ll_symbol: 1,
+            of_code: 2,
+            ml_symbol: 0,
+        };
+        assert_eq!(
+            decompress(&spec.frame(), u64::MAX).unwrap().len(),
+            count * 4
+        );
+    }
+}
+
+#[test]
+fn repeat_offsets_follow_the_three_rules_of_the_format() {
+    // (literal length symbol, offset code, extra bits per sequence). Literal length 1 sends the
+    // codes 1 to 3 to the first, second and third recent offset; length 0 shifts them by one, so
+    // 3 means the first recent offset minus one.
+    let cases: Vec<(u8, u8, Vec<u64>)> = vec![
+        (1, 1, vec![0, 1, 1, 0, 0, 1]),
+        (0, 1, vec![0, 1, 1, 0, 0, 1]),
+        (0, 0, vec![0, 0, 0]),
+        (1, 0, vec![0, 0, 0, 0]),
+        (1, 2, vec![0, 3, 1, 2, 0, 1]),
+        (0, 2, vec![3, 1, 0, 2, 1]),
+        (0, 1, vec![0, 1, 1, 1]),
+    ];
+    for (index, (ll_symbol, of_code, extras)) in cases.into_iter().enumerate() {
+        let literals: Vec<u8> = (0..extras.len() as u8).map(|n| b'A' + n).collect();
+        let spec = Built {
+            history: history(),
+            literals: if ll_symbol == 1 { literals } else { Vec::new() },
+            rle: None,
+            ll_symbol,
+            of_code,
+            ml_symbol: 0,
+            extras,
+        };
+        let output = decompress(&spec.frame(), u64::MAX)
+            .unwrap_or_else(|error| panic!("case {index}: {error}"));
+        assert_eq!(output, simulate(&spec), "case {index}");
+    }
+}
+
+#[test]
+fn a_repeat_offset_that_works_out_to_zero_is_corrupt() {
+    // Literal length 0, offset value 3: the first recent offset (1) minus one is zero.
+    let spec = Built {
+        history: history(),
+        literals: Vec::new(),
+        rle: None,
+        ll_symbol: 0,
+        of_code: 1,
+        ml_symbol: 0,
+        extras: vec![1],
+    };
+    assert_eq!(
+        code(decompress(&spec.frame(), u64::MAX)),
+        "E_COMPRESS_CORRUPT"
+    );
+}
