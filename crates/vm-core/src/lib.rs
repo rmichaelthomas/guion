@@ -5107,6 +5107,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::TaskMessage => "TaskMessage",
         Op::PythonCall(_, _) => "PythonCall",
         Op::PythonCallKw(_, _, _) => "PythonCallKw",
+        Op::HostCall(_, _) => "HostCall",
         Op::HttpGet => "HttpGet",
         Op::JsonParse => "JsonParse",
         Op::JsonStringify => "JsonStringify",

@@ -1,6 +1,7 @@
 //! Artifact verifier: checks structure and types of every function before it runs.
 
 use super::*;
+use guion_model::ExternalKind;
 
 pub fn verify(artifact: &Artifact) -> Result<(), RuntimeError> {
     if artifact.uses_int_map() {
@@ -127,6 +128,30 @@ fn verify_erased(artifact: &Artifact) -> Result<(), RuntimeError> {
                 external.name
             )));
         }
+        if external.kind == ExternalKind::Host {
+            let part_ok = |part: &str| {
+                let mut chars = part.chars();
+                chars.next().is_some_and(|c| c.is_ascii_lowercase())
+                    && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            };
+            if !external.module.split('.').all(part_ok) || !part_ok(&external.callable) {
+                return Err(fail(format!(
+                    "host function `{}` has an invalid target `{}:{}`",
+                    external.name, external.module, external.callable
+                )));
+            }
+            if external
+                .parameters
+                .iter()
+                .chain(std::iter::once(&external.result))
+                .any(|ty| !host_wire_type(ty, &artifact.records, &mut Vec::new()))
+            {
+                return Err(fail(format!(
+                    "host function `{}` has a type that cannot cross the host boundary",
+                    external.name
+                )));
+            }
+        }
     }
     let entry = artifact
         .functions
@@ -250,6 +275,7 @@ fn verify_erased(artifact: &Artifact) -> Result<(), RuntimeError> {
                 }
                 Op::PythonCall(target, argc)
                     if target >= artifact.externals.len()
+                        || artifact.externals[target].kind != ExternalKind::Python
                         || argc != artifact.externals[target].parameters.len() =>
                 {
                     return Err(fail(format!(
@@ -257,8 +283,19 @@ fn verify_erased(artifact: &Artifact) -> Result<(), RuntimeError> {
                         f.name
                     )));
                 }
+                Op::HostCall(target, argc)
+                    if target >= artifact.externals.len()
+                        || artifact.externals[target].kind != ExternalKind::Host
+                        || argc != artifact.externals[target].parameters.len() =>
+                {
+                    return Err(fail(format!(
+                        "function `{}` contains an invalid host call",
+                        f.name
+                    )));
+                }
                 Op::PythonCallKw(target, positional_count, ref names)
                     if target >= artifact.externals.len()
+                        || artifact.externals[target].kind != ExternalKind::Python
                         || positional_count > artifact.externals[target].parameters.len()
                         || positional_count + names.len()
                             > artifact.externals[target].parameters.len() =>
@@ -1594,10 +1631,38 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                 }
                 state.stack.push(callee.result.clone());
             }
+            Op::HostCall(target, argc) => {
+                let external = artifact.externals.get(*target).ok_or_else(|| {
+                    format!("host call references missing declaration at instruction {pc}")
+                })?;
+                if external.kind != ExternalKind::Host {
+                    return Err(format!(
+                        "host call targets a declaration that is not a host function at instruction {pc}"
+                    ));
+                }
+                if argc != &external.parameters.len() {
+                    return Err(format!(
+                        "host call argument count mismatch at instruction {pc}"
+                    ));
+                }
+                for expected in external.parameters.iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != expected {
+                        return Err(format!(
+                            "host call argument type mismatch at instruction {pc}"
+                        ));
+                    }
+                }
+                state.stack.push(external.result.clone());
+            }
             Op::PythonCall(target, argc) => {
                 let external = artifact.externals.get(*target).ok_or_else(|| {
                     format!("Python call references missing declaration at instruction {pc}")
                 })?;
+                if external.kind != ExternalKind::Python {
+                    return Err(format!(
+                        "Python call targets a declaration that is not Python at instruction {pc}"
+                    ));
+                }
                 if argc != &external.parameters.len() {
                     return Err(format!(
                         "Python call argument count mismatch at instruction {pc}"
@@ -1616,6 +1681,11 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                 let external = artifact.externals.get(*target).ok_or_else(|| {
                     format!("Python call references missing declaration at instruction {pc}")
                 })?;
+                if external.kind != ExternalKind::Python {
+                    return Err(format!(
+                        "Python call targets a declaration that is not Python at instruction {pc}"
+                    ));
+                }
                 if *positional_count > external.parameters.len()
                     || positional_count + keyword_names.len() > external.parameters.len()
                 {
@@ -2821,4 +2891,197 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
         return Err("no reachable return".into());
     }
     Ok(())
+}
+
+/// Whether `ty` is one the browser ABI can carry across a host call: `Int`, `Float64`, `Bool`,
+/// `Text`, `Bytes`, `Unit`, `List`, `Map`, records, `Option`, `Result` and `Json`.
+fn host_wire_type(
+    ty: &Type,
+    records: &[guion_model::RecordDefinition],
+    seen: &mut Vec<String>,
+) -> bool {
+    match ty {
+        Type::Int
+        | Type::Float64
+        | Type::Bool
+        | Type::Text
+        | Type::Bytes
+        | Type::Unit
+        | Type::Json => true,
+        Type::List(item) | Type::Map(item) | Type::Option(item) => {
+            host_wire_type(item, records, seen)
+        }
+        Type::Result(ok, err) => {
+            host_wire_type(ok, records, seen) && host_wire_type(err, records, seen)
+        }
+        Type::Record(name) => {
+            if seen.iter().any(|known| known == name) {
+                return true;
+            }
+            seen.push(name.clone());
+            let ok = records
+                .iter()
+                .find(|record| record.name == *name)
+                .is_none_or(|record| {
+                    record
+                        .fields
+                        .iter()
+                        .all(|field| host_wire_type(&field.ty, records, seen))
+                });
+            seen.pop();
+            ok
+        }
+        Type::RecordApp(_, arguments) => arguments
+            .iter()
+            .all(|argument| host_wire_type(argument, records, seen)),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod host_call_tests {
+    use super::*;
+    use guion_model::{BigInt, ExternalFunction, Function, Instruction, Span};
+
+    fn artifact(kind: ExternalKind, ops: Vec<Op>, parameters: Vec<Type>) -> Artifact {
+        let mut code = vec![Instruction {
+            op: Op::Const(Value::Int(BigInt::from_usize(1))),
+            span: Span::default(),
+        }];
+        code.extend(ops.into_iter().map(|op| Instruction {
+            op,
+            span: Span::default(),
+        }));
+        code.push(Instruction {
+            op: Op::Return,
+            span: Span::default(),
+        });
+        Artifact {
+            format_version: Artifact::CURRENT_VERSION,
+            build_metadata: None,
+            compiled_source_sha256: None,
+            source_name: "x".into(),
+            sources: vec!["x".into()],
+            entry: "main".into(),
+            functions: vec![Function {
+                name: "main".into(),
+                parameters: vec![],
+                result: Type::Int,
+                local_count: 0,
+                code,
+            }],
+            externals: vec![ExternalFunction {
+                kind,
+                name: "ping".into(),
+                module: "app".into(),
+                callable: "ping".into(),
+                parameter_names: (0..parameters.len()).map(|i| format!("p{i}")).collect(),
+                parameters,
+                result: Type::Int,
+            }],
+            records: vec![],
+        }
+    }
+
+    #[test]
+    fn host_call_on_a_host_external_verifies() {
+        verify(&artifact(
+            ExternalKind::Host,
+            vec![Op::HostCall(0, 1)],
+            vec![Type::Int],
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn host_call_on_a_python_external_is_invalid() {
+        let error = verify(&artifact(
+            ExternalKind::Python,
+            vec![Op::HostCall(0, 1)],
+            vec![Type::Int],
+        ))
+        .unwrap_err();
+        assert!(error.message.contains("host call"), "{}", error.message);
+    }
+
+    #[test]
+    fn python_calls_on_a_host_external_are_invalid() {
+        let call = verify(&artifact(
+            ExternalKind::Host,
+            vec![Op::PythonCall(0, 1)],
+            vec![Type::Int],
+        ))
+        .unwrap_err();
+        assert!(call.message.contains("Python call"), "{}", call.message);
+        let keyword = verify(&artifact(
+            ExternalKind::Host,
+            vec![Op::PythonCallKw(0, 1, vec![])],
+            vec![Type::Int],
+        ))
+        .unwrap_err();
+        assert!(keyword.message.contains("Python"), "{}", keyword.message);
+    }
+
+    #[test]
+    fn host_call_argument_count_and_index_are_checked() {
+        let too_many = verify(&artifact(
+            ExternalKind::Host,
+            vec![Op::HostCall(0, 2)],
+            vec![Type::Int],
+        ))
+        .unwrap_err();
+        assert!(
+            too_many.message.contains("host call"),
+            "{}",
+            too_many.message
+        );
+        let too_few = verify(&artifact(
+            ExternalKind::Host,
+            vec![Op::HostCall(0, 0)],
+            vec![Type::Int],
+        ))
+        .unwrap_err();
+        assert!(too_few.message.contains("host call"), "{}", too_few.message);
+        let missing = verify(&artifact(
+            ExternalKind::Host,
+            vec![Op::HostCall(3, 1)],
+            vec![Type::Int],
+        ))
+        .unwrap_err();
+        assert!(missing.message.contains("host call"), "{}", missing.message);
+    }
+
+    #[test]
+    fn host_call_argument_types_are_checked_on_the_stack() {
+        let error = verify(&artifact(
+            ExternalKind::Host,
+            vec![Op::HostCall(0, 1)],
+            vec![Type::Text],
+        ))
+        .unwrap_err();
+        assert!(error.message.contains("type mismatch"), "{}", error.message);
+    }
+
+    #[test]
+    fn host_external_signatures_and_targets_are_checked() {
+        let error = verify(&artifact(
+            ExternalKind::Host,
+            vec![Op::HostCall(0, 1)],
+            vec![Type::JsonError],
+        ))
+        .unwrap_err();
+        assert!(error.message.contains("host boundary"), "{}", error.message);
+        let mut bad_target = artifact(
+            ExternalKind::Host,
+            vec![Op::HostCall(0, 1)],
+            vec![Type::Int],
+        );
+        bad_target.externals[0].callable = "Ping".into();
+        let error = verify(&bad_target).unwrap_err();
+        assert!(
+            error.message.contains("invalid target"),
+            "{}",
+            error.message
+        );
+    }
 }

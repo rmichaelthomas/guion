@@ -8314,6 +8314,7 @@ fn is_outside_effect(op: &Op) -> bool {
         | Op::WriteBytes
         | Op::PythonCall(..)
         | Op::PythonCallKw(..)
+        | Op::HostCall(..)
         | Op::HttpGet
         | Op::HttpRequest
         | Op::HttpRequestWithTimeout
