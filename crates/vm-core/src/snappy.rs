@@ -44,6 +44,9 @@ pub fn uncompressed_length(data: &[u8]) -> Result<(u64, usize), CompressFailure>
     }
 }
 
+/// Bytes past the end of the output that a fixed-size copy may write into.
+const SLACK: usize = 16;
+
 /// Decompresses one Snappy block, producing at most `limit` bytes.
 pub fn decompress(data: &[u8], limit: u64) -> Result<Vec<u8>, CompressFailure> {
     if data.is_empty() {
@@ -57,102 +60,133 @@ pub fn decompress(data: &[u8], limit: u64) -> Result<Vec<u8>, CompressFailure> {
         return Err(limit_failure(limit));
     }
     let declared = declared as usize;
-    let mut input = &data[header..];
-    // The declared size is not trusted for the allocation: it can be no larger than the input
-    // could expand to.
-    let mut out: Vec<u8> =
-        Vec::with_capacity(declared.min(input.len().saturating_mul(MAX_EXPANSION)));
-    while !input.is_empty() {
-        let tag = input[0];
-        input = &input[1..];
+    let input = &data[header..];
+    // The declared size is not trusted for the allocation: no valid block expands more than
+    // `MAX_EXPANSION` times, so a larger claim can only end in an error below.
+    let cap = declared.min(input.len().saturating_mul(MAX_EXPANSION));
+    let mut out = vec![0u8; cap + SLACK];
+    let mut pos = 0usize;
+    let mut at = 0usize;
+    while at < input.len() {
+        let tag = input[at];
+        at += 1;
         match tag & 3 {
             0 => {
                 let mut length = usize::from(tag >> 2);
                 if length >= 60 {
                     let extra = length - 59;
-                    if input.len() < extra {
+                    if input.len() - at < extra {
                         return Err(truncated("a literal length"));
                     }
                     length = 0;
-                    for (index, byte) in input[..extra].iter().enumerate() {
+                    for (index, byte) in input[at..at + extra].iter().enumerate() {
                         length |= usize::from(*byte) << (8 * index);
                     }
-                    input = &input[extra..];
+                    at += extra;
                 }
                 let length = length.checked_add(1).ok_or_else(overrun)?;
-                if input.len() < length {
+                if input.len() - at < length {
                     return Err(truncated("a literal"));
                 }
-                if out.len() + length > declared {
+                if length > cap - pos {
                     return Err(overrun());
                 }
-                out.extend_from_slice(&input[..length]);
-                input = &input[length..];
+                if length <= SLACK && input.len() - at >= SLACK {
+                    out[pos..pos + SLACK].copy_from_slice(&input[at..at + SLACK]);
+                } else {
+                    out[pos..pos + length].copy_from_slice(&input[at..at + length]);
+                }
+                pos += length;
+                at += length;
             }
             kind => {
                 let (length, offset) = match kind {
                     1 => {
-                        let Some((&low, rest)) = input.split_first() else {
+                        let Some(&low) = input.get(at) else {
                             return Err(truncated("a copy offset"));
                         };
-                        input = rest;
+                        at += 1;
                         (
                             4 + usize::from((tag >> 2) & 7),
                             (usize::from(tag >> 5) << 8) | usize::from(low),
                         )
                     }
                     2 => {
-                        if input.len() < 2 {
+                        if input.len() - at < 2 {
                             return Err(truncated("a copy offset"));
                         }
-                        let offset = usize::from(u16::from_le_bytes([input[0], input[1]]));
-                        input = &input[2..];
+                        let offset = usize::from(u16::from_le_bytes([input[at], input[at + 1]]));
+                        at += 2;
                         (1 + usize::from(tag >> 2), offset)
                     }
                     _ => {
-                        if input.len() < 4 {
+                        if input.len() - at < 4 {
                             return Err(truncated("a copy offset"));
                         }
-                        let offset =
-                            u32::from_le_bytes([input[0], input[1], input[2], input[3]]) as usize;
-                        input = &input[4..];
+                        let offset = u32::from_le_bytes([
+                            input[at],
+                            input[at + 1],
+                            input[at + 2],
+                            input[at + 3],
+                        ]) as usize;
+                        at += 4;
                         (1 + usize::from(tag >> 2), offset)
                     }
                 };
-                if offset == 0 || offset > out.len() {
+                if offset == 0 || offset > pos {
                     return Err(failure(
                         "E_COMPRESS_CORRUPT",
                         format!(
-                            "a Snappy copy reaches {offset} bytes back with {} bytes written",
-                            out.len()
+                            "a Snappy copy reaches {offset} bytes back with {pos} bytes written"
                         ),
                     ));
                 }
-                if out.len() + length > declared {
+                if length > cap - pos {
                     return Err(overrun());
                 }
-                let start = out.len() - offset;
-                if offset >= length {
-                    out.extend_from_within(start..start + length);
+                if length <= SLACK && offset >= SLACK {
+                    out.copy_within(pos - offset..pos - offset + SLACK, pos);
                 } else {
-                    for index in 0..length {
-                        let byte = out[start + index];
-                        out.push(byte);
-                    }
+                    copy_match(&mut out, pos, offset, length);
                 }
+                pos += length;
             }
         }
     }
-    if out.len() < declared {
+    if pos < declared {
         return Err(failure(
             "E_COMPRESS_TRUNCATED",
-            format!(
-                "the Snappy data ends after {} of the {declared} bytes it declares",
-                out.len()
-            ),
+            format!("the Snappy data ends after {pos} of the {declared} bytes it declares"),
         ));
     }
+    out.truncate(pos);
     Ok(out)
+}
+
+/// Copies `length` bytes from `offset` back to `pos` in `out`, which has `SLACK` spare bytes
+/// past `pos + length`. The caller has checked `0 < offset <= pos`.
+#[inline(never)]
+fn copy_match(out: &mut [u8], pos: usize, offset: usize, length: usize) {
+    let start = pos - offset;
+    if offset >= length {
+        if length <= SLACK && offset >= SLACK {
+            out.copy_within(start..start + SLACK, pos);
+        } else {
+            out.copy_within(start..start + length, pos);
+        }
+    } else if offset == 1 {
+        let byte = out[start];
+        out[pos..pos + length].fill(byte);
+    } else {
+        // The source overlaps the destination: each pass copies what is already written, so
+        // the span doubles.
+        let mut done = 0usize;
+        while done < length {
+            let chunk = (length - done).min(offset + done);
+            out.copy_within(start..start + chunk, pos + done);
+            done += chunk;
+        }
+    }
 }
 
 fn truncated(what: &str) -> CompressFailure {

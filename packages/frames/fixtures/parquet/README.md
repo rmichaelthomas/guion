@@ -30,8 +30,9 @@ Written by `evaluation/development/frames/generate_parquet.py` with pyarrow 26.0
 | `types.v2.parquet` | 140408 | `2f8945f27e0ddb3801907017fb544b4d7833dd8f0ea4a9d964f95650de8ce42d` |
 | `types.zstd.parquet` | 111564 | `d9887d47e98bfca834188eeb718f0e89e4695a322ae779c9bb9953800363754f` |
 | `uint64_big.parquet` | 465 | `789e0899e4856c50e93fa03080ef8e2e2f5575a42951e215f022676535257059` |
+| `uint64_big_late.parquet` | 649 | `b928b6d60ff3926c1e1722e266c6f6a2519c1f9a6e3545477b603ce5df73c38a` |
 
-Total: 1392108 bytes.
+Total: 1392757 bytes.
 
 What each group of files is for:
 
@@ -41,6 +42,6 @@ What each group of files is for:
 - `types.pages`: small pages and a dictionary that overflows, so one chunk holds pages of two encodings.
 - `types.duckdb.default`, `types.duckdb.zstd`: the same table without `float16`, `uuid`, `time_ms` and `uint64` (DuckDB writes none of them from Arrow), written by DuckDB.
 - `int96`: legacy INT96 timestamps. `empty`: two columns, no rows.
-- Refusals: `nested` (a list column), `brotli`, `uint64_big` (a value above the largest i64), `binary` (bytes that are not UTF-8, no annotation), `cut` (70 percent of `types.pages`), `corrupt_footer`, `footer_too_long`, `not_parquet`, `encrypted` and `encrypted_plain_footer`. `binary_utf8` is the same shape with bytes that are UTF-8, and reads as text.
+- Refusals: `nested` (a list column), `brotli`, `uint64_big` and `uint64_big_late` (a value above the largest i64, the second after a null and a row-group boundary), `binary` (bytes that are not UTF-8, no annotation), `cut` (70 percent of `types.pages`), `corrupt_footer`, `footer_too_long`, `not_parquet`, `encrypted` and `encrypted_plain_footer`. `binary_utf8` is the same shape with bytes that are UTF-8, and reads as text.
 - encrypted: written with an in-memory KMS client (footer encrypted)
 - encrypted_plain_footer: written with a plaintext footer; the id column is encrypted

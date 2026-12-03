@@ -356,6 +356,30 @@ fn column_of<'a>(columns: &'a [Column], name: &str) -> &'a Column {
 }
 
 #[test]
+fn an_oversized_uint64_names_its_column_and_its_row_in_the_file() {
+    let message = |name: &str| match read_path(name, &[]) {
+        Err(Failure::Code(code, message)) => {
+            assert_eq!(code, "E_PARQUET_VALUE", "{name}");
+            message
+        }
+        other => panic!(
+            "{name}: wanted a value error, got {:?}",
+            other.map(|c| c.len())
+        ),
+    };
+    // [1, 2**63, 3]: the second row.
+    let first = message("uint64_big");
+    assert!(first.contains("column `big`"), "{first}");
+    assert!(first.contains("row 1 of the file"), "{first}");
+    assert!(first.contains("9223372036854775808"), "{first}");
+    // [1, null, 3 | 4, null, 2**63] in two row groups: the sixth row, not the third value of
+    // its page or of its row group.
+    let late = message("uint64_big_late");
+    assert!(late.contains("column `big`"), "{late}");
+    assert!(late.contains("row 5 of the file"), "{late}");
+}
+
+#[test]
 fn legacy_int96_and_delta_byte_arrays_read() {
     let columns = read_path("int96", &[]).unwrap();
     assert_eq!(columns.len(), 1);
@@ -405,6 +429,7 @@ fn the_refusal_fixtures_give_their_exact_codes() {
         ("nested", "E_PARQUET_UNSUPPORTED"),
         ("brotli", "E_PARQUET_UNSUPPORTED"),
         ("uint64_big", "E_PARQUET_VALUE"),
+        ("uint64_big_late", "E_PARQUET_VALUE"),
         ("binary", "E_PARQUET_UNSUPPORTED"),
         ("cut", "E_PARQUET_FORMAT"),
         ("corrupt_footer", "E_PARQUET_FORMAT"),

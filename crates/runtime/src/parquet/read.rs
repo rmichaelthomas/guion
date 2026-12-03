@@ -711,22 +711,9 @@ impl Converter<'_> {
                     .collect(),
             ),
             (Conv::Signed64, Values::I64(values)) => Out::Ints(values.clone()),
-            (Conv::Unsigned64, Values::I64(values)) => {
-                let mut out = Vec::with_capacity(values.len());
-                for (index, value) in values.iter().enumerate() {
-                    if *value < 0 {
-                        return Err(value_error(
-                            column,
-                            format!(
-                                "value {index} of the page, {}, is above the largest i64",
-                                *value as u64
-                            ),
-                        ));
-                    }
-                    out.push(*value);
-                }
-                Out::Ints(out)
-            }
+            // Values above the largest i64 stay as their wrapped bits here; `read_chunk` finds
+            // them once the page's place in the file is known, so the error can name the row.
+            (Conv::Unsigned64, Values::I64(values)) => Out::Ints(values.clone()),
             (Conv::Float32, Values::F32(values)) => {
                 Out::Floats(values.iter().map(|value| f64::from(*value)).collect())
             }
@@ -1452,6 +1439,30 @@ fn read_chunk(
                     };
                     let valid = nulls;
                     let out = reader.page_values(encoding, &values[skip..], present, builder)?;
+                    if reader.conv == Conv::Unsigned64 {
+                        if let Out::Ints(ints) = &out {
+                            if let Some(bad) = ints.iter().position(|value| *value < 0) {
+                                // The page's values skip its null rows; the error names the row.
+                                let in_page = match valid.as_deref() {
+                                    None => bad,
+                                    Some(flags) => flags
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, present)| **present)
+                                        .nth(bad)
+                                        .map_or(bad, |(row, _)| row),
+                                };
+                                return Err(value_error(
+                                    &column,
+                                    format!(
+                                        "row {} of the file (counting from 0) holds {}, which is above the largest i64",
+                                        builder.valid.len() + in_page,
+                                        ints[bad] as u64
+                                    ),
+                                ));
+                            }
+                        }
+                    }
                     builder.append(out, valid.as_deref(), count);
                     builder.settle(meter)?;
                     Ok(count)

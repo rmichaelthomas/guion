@@ -56,19 +56,19 @@ Run `python3 generate.py` and then `python3 bench_parquet.py [path-to-pandas-pyt
 
 | Operation | Guion ms | pandas ms | Guion / pandas |
 |---|---:|---:|---:|
-| `frame_read_parquet` (1,000,000 rows, 5 columns, Snappy) | 27 | 15 | 1.80 |
-| `frame_read_csv` (the same data) | 38 | 17 | 2.24 |
-| `frame_write_parquet` (Snappy; 20.9 MB against pandas' 22.1 MB) | 88 | 84 | 1.05 |
+| `frame_read_parquet` (1,000,000 rows, 5 columns, Snappy) | 25 | 15 | 1.67 |
+| `frame_read_csv` (the same data) | 31 | 16 | 1.94 |
+| `frame_write_parquet` (Snappy; 20.9 MB against pandas' 22.1 MB) | 84 | 80 | 1.05 |
 
-`frame_read_parquet` takes 0.71 of `frame_read_csv` on the same data. The Parquet read is single-threaded; pyarrow decodes the columns on several threads.
+`frame_read_parquet` takes 0.81 of `frame_read_csv` on the same data. The Parquet read is single-threaded; pyarrow decodes the columns on several threads.
 
 Codecs on the 35.8 MB `rows.csv` (`programs_parquet/codecs.gu`, and `programs_parquet/codecs_pd.py` for the libraries pyarrow wraps), best of 3 calls:
 
 | Codec | Guion bytes | Guion compress ms | Guion decompress ms | Library bytes | Library compress ms | Library decompress ms |
 |---|---:|---:|---:|---:|---:|---:|
-| gzip | 13,794,545 | 1,355 | 122 | 13,731,503 | 3,139 | 95 |
-| zstd | 16,410,133 | 427 | 152 | 13,445,569 | 73 | 23 |
-| Snappy | 22,848,408 | 128 | 79 | 22,287,240 | 76 | 20 |
-| LZ4 | 21,416,483 | 136 | 71 | 23,042,444 | 66 | 8 |
+| gzip | 13,794,545 | 1,295 | 117 | 13,731,503 | 2,997 | 91 |
+| zstd | 16,410,133 | 399 | 146 | 13,445,569 | 70 | 22 |
+| Snappy | 22,848,408 | 121 | 36 | 22,287,240 | 73 | 20 |
+| LZ4 | 22,165,966 | 93 | 11 | 23,042,444 | 63 | 7 |
 
-The zstd encoder is `ruzstd`'s fast level, so it makes a larger file, more slowly, than libzstd; its decoder reads libzstd's files.
+Snappy and LZ4 are within 2 times of the libraries on both sides (Snappy 1.7 times to compress and 1.8 to decode, LZ4 1.5 and 1.6) and LZ4 makes the smaller file. The zstd lane is `ruzstd` 0.9.1, which implements only `Uncompressed` and `Fastest` (zstd level 1; its `Default`, `Better` and `Best` are `unimplemented!()`), so the encoder makes a 22 percent larger file in 5.7 times libzstd's time, and its decoder, which adds no overhead of ours (calling `FrameDecoder` directly into a preallocated vector takes the same time), takes 6.6 times libzstd's; that gap is ruzstd's own (known issue 55).

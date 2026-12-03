@@ -185,6 +185,10 @@ def main():
     pq.write_table(table.select(["id", "text_missing", "f64_missing"]), OUT / "brotli.parquet",
                    row_group_size=GROUP, compression="brotli")
     pq.write_table(pa.table({"big": pa.array([1, 2**63, 3], pa.uint64())}), OUT / "uint64_big.parquet")
+    # The offending value is the sixth row, after a null and a row-group boundary: the error
+    # must name row 5 of the file (from 0), not its place in the page or the row group.
+    pq.write_table(pa.table({"big": pa.array([1, None, 3, 4, None, 2**63], pa.uint64())}),
+                   OUT / "uint64_big_late.parquet", row_group_size=3)
     pq.write_table(pa.table({"raw": pa.array([b"ok", b"\xff\xfe\x00bad", None], pa.binary()),
                              "n": pa.array([1, 2, 3], pa.int64())}), OUT / "binary.parquet")
     pq.write_table(pa.table({"raw": pa.array([b"plain", b"ascii", None], pa.binary()),
@@ -275,8 +279,8 @@ def write_readme(notes):
         "- `types.duckdb.default`, `types.duckdb.zstd`: the same table without `float16`, `uuid`, "
         "`time_ms` and `uint64` (DuckDB writes none of them from Arrow), written by DuckDB.",
         "- `int96`: legacy INT96 timestamps. `empty`: two columns, no rows.",
-        "- Refusals: `nested` (a list column), `brotli`, `uint64_big` (a value above the largest "
-        "i64), `binary` (bytes that are not UTF-8, no annotation), `cut` (70 percent of "
+        "- Refusals: `nested` (a list column), `brotli`, `uint64_big` and `uint64_big_late` (a value above the largest "
+        "i64, the second after a null and a row-group boundary), `binary` (bytes that are not UTF-8, no annotation), `cut` (70 percent of "
         "`types.pages`), `corrupt_footer`, `footer_too_long`, `not_parquet`, `encrypted` and "
         "`encrypted_plain_footer`. `binary_utf8` is the same shape with bytes that are UTF-8, "
         "and reads as text.",

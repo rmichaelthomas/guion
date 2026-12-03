@@ -2,9 +2,10 @@
 
 Run in the virtual environment of requirements.txt, with a built `guion` binary:
 
-    .venv/bin/python3 verify_parquet.py [--guion PATH] [--work DIR]
+    .venv/bin/python3 verify_parquet.py [--guion PATH] [--work DIR] [--report FILE]
 
-Prints a pass/fail table and writes parquet-verification.md at the repository root. The
+Prints a pass/fail table and writes the report (default: parquet-verification.md in the work
+directory, never the repository). The
 sections are A (Guion reads every fixture; every cell is compared with pyarrow), B (Guion
 writes the types table with every codec; pyarrow, pandas, DuckDB and Guion read it back
 identically), C (every refusal fixture gives its exact code), D (parquet_schema agrees with
@@ -43,6 +44,7 @@ REFUSALS = {
     "nested": "E_PARQUET_UNSUPPORTED",
     "brotli": "E_PARQUET_UNSUPPORTED",
     "uint64_big": "E_PARQUET_VALUE",
+    "uint64_big_late": "E_PARQUET_VALUE",
     "binary": "E_PARQUET_UNSUPPORTED",
     "cut": "E_PARQUET_FORMAT",
     "corrupt_footer": "E_PARQUET_FORMAT",
@@ -51,6 +53,11 @@ REFUSALS = {
     "encrypted": "E_PARQUET_UNSUPPORTED",
     "encrypted_plain_footer": "E_PARQUET_UNSUPPORTED",
 }
+
+
+# Where the oversized UINT64 value sits: the error must name the column and the row in the
+# file (counting from 0), not its place in a page or a row group.
+VALUE_ROWS = {"uint64_big": ("big", 1), "uint64_big_late": ("big", 5)}
 
 
 def kind_of(arrow_type):
@@ -280,6 +287,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--guion", default=str(ROOT / "target" / "debug" / "guion"))
     parser.add_argument("--work", default=None)
+    parser.add_argument("--report", default=None)
     arguments = parser.parse_args()
     work = pathlib.Path(arguments.work or tempfile.mkdtemp(prefix="parquet-verify-"))
     shutil.rmtree(work, ignore_errors=True)
@@ -410,9 +418,14 @@ def main():
     for name, code in REFUSALS.items():
         got = errors.get(name)
         record("C", f"{name}", got is not None and got[0] == code, f"wanted {code}, got {got}")
+        if name in VALUE_ROWS:
+            column, row = VALUE_ROWS[name]
+            said = got[1] if got else ""
+            record("C", f"{name} names its column and row",
+                   f"`{column}`" in said and f"row {row} of the file" in said, f"message: {said!r}")
 
     # D. Schema.
-    for name in READABLE + [n for n in REFUSALS if n in ("nested", "brotli", "uint64_big", "binary")]:
+    for name in READABLE + [n for n in REFUSALS if n in ("nested", "brotli", "uint64_big", "uint64_big_late", "binary")]:
         mine = schemas.get(name, [])
         try:
             theirs = pq.ParquetFile(fx / f"{name}.parquet").schema
@@ -467,7 +480,7 @@ def main():
         summary + ".",
         "",
     ]
-    (ROOT / "parquet-verification.md").write_text("\n".join(report))
+    pathlib.Path(arguments.report or work / "parquet-verification.md").write_text("\n".join(report))
     return 1 if failed else 0
 
 
