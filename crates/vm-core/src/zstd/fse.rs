@@ -353,6 +353,28 @@ impl FseEncoder {
         }
     }
 
+    /// A table of a single repeated symbol: no bits are ever written.
+    pub fn rle(symbol: usize) -> Self {
+        let mut norm = vec![0i16; symbol + 1];
+        norm[symbol] = 1;
+        FseEncoder {
+            log: 0,
+            transform: vec![(0, 0); symbol + 1],
+            states: vec![0, 0],
+            norm,
+        }
+    }
+
+    #[inline(always)]
+    pub fn state_at(&self, index: usize) -> u32 {
+        u32::from(self.states[index])
+    }
+
+    #[inline(always)]
+    pub fn transform_of(&self, symbol: usize) -> (u32, i32) {
+        self.transform[symbol]
+    }
+
     /// The state to start from for the first symbol encoded (the last symbol of the data).
     #[inline(always)]
     pub fn init_state(&self, symbol: usize) -> EncodeState {

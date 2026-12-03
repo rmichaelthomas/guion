@@ -230,6 +230,79 @@ impl BitWriter {
     }
 }
 
+/// A forward bit writer over a caller-owned buffer, for the hot encoding loops. The buffer must
+/// be at least `limit + 16` bytes; once the output would pass `limit` the writer stops
+/// advancing and reports [`SliceWriter::overflowed`].
+pub struct SliceWriter<'a> {
+    buf: &'a mut [u8],
+    pos: usize,
+    limit: usize,
+    container: u64,
+    count: u32,
+}
+
+impl<'a> SliceWriter<'a> {
+    pub fn new(buf: &'a mut [u8], limit: usize) -> Self {
+        assert!(buf.len() >= limit + 16);
+        SliceWriter {
+            buf,
+            pos: 0,
+            limit,
+            container: 0,
+            count: 0,
+        }
+    }
+
+    /// Adds the low `bits` bits of `value`. The container holds at most 63 bits between flushes.
+    #[inline(always)]
+    pub fn add(&mut self, value: u64, bits: u32) {
+        self.container |= (value & ((1u64 << bits) - 1)) << self.count;
+        self.count += bits;
+    }
+
+    /// Adds `bits` bits of `value`, which the caller guarantees has no higher bits set.
+    #[inline(always)]
+    pub fn add_clean(&mut self, value: u64, bits: u32) {
+        self.container |= value << self.count;
+        self.count += bits;
+    }
+
+    #[inline(always)]
+    pub fn flush(&mut self) {
+        let at = self.pos.min(self.limit);
+        self.buf[at..at + 8].copy_from_slice(&self.container.to_le_bytes());
+        let whole = self.count >> 3;
+        self.pos += whole as usize;
+        self.container >>= whole * 8;
+        self.count &= 7;
+    }
+
+    pub fn overflowed(&self) -> bool {
+        self.pos > self.limit
+    }
+
+    /// Ends a backward stream (sentinel bit, padding) and returns its length, or `None` when it
+    /// did not fit in `limit` bytes.
+    pub fn finish_with_sentinel(mut self) -> Option<usize> {
+        self.add(1, 1);
+        self.flush();
+        if self.count > 0 {
+            let at = self.pos.min(self.limit);
+            self.buf[at] = self.container as u8;
+            self.pos += 1;
+        }
+        (self.pos <= self.limit).then_some(self.pos)
+    }
+
+    pub fn len(&self) -> usize {
+        self.pos
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pos == 0 && self.count == 0
+    }
+}
+
 impl Default for BitWriter {
     fn default() -> Self {
         Self::new()

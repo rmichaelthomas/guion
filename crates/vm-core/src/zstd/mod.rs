@@ -4,6 +4,8 @@
 
 pub mod bits;
 pub mod decode;
+pub mod encode;
+pub mod entropy;
 pub mod fse;
 pub mod huffman;
 pub mod xxhash;
