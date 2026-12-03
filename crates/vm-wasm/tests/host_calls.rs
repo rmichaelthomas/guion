@@ -596,6 +596,7 @@ fn paused_and_native_synchronous_runs_agree() {
         .unwrap();
     let native_value = runtime.invoke("main", vec![]).unwrap();
     let native_output = runtime.take_output();
+    let native_steps = runtime.steps_used();
 
     let (mut response, mut status) = execute(
         &artifact_bytes,
@@ -621,4 +622,45 @@ fn paused_and_native_synchronous_runs_agree() {
         response["value"]["value"].as_str().unwrap()
     );
     assert_eq!(native_output, response["stdout"].as_str().unwrap());
+    assert_eq!(
+        native_steps,
+        response["steps"].as_u64().unwrap(),
+        "step count, native (synchronous) against browser (paused): {response}"
+    );
+}
+
+/// The same comparison with the native backend off: the bytecode VM on both sides.
+#[test]
+fn paused_and_vm_only_synchronous_runs_agree_on_steps() {
+    let program = "extern host \"app:double\" fn double(x: Int) -> Int\n\nfn main() -> Int:\n    var total = 0\n    for i in range(1, 4):\n        set total = total + double(i)\n    return total\n";
+    let artifact_bytes = gub(program);
+    let mut runtime = Runtime::vm_only()
+        .load(
+            Artifact::from_bytes(&artifact_bytes).unwrap(),
+            HostPolicy::default().with_host_function("app:double"),
+        )
+        .unwrap();
+    runtime
+        .register_host_function("app:double", |args| match &args[0] {
+            Value::Int(n) => Ok(Value::Int(BigInt::from_i64(n.to_i64().unwrap() * 2))),
+            _ => Err(HostFunctionError::new("not an Int")),
+        })
+        .unwrap();
+    runtime.invoke("main", vec![]).unwrap();
+    let (mut response, mut status) = execute(
+        &artifact_bytes,
+        &request("main", json!([]), &["app:double"]),
+    );
+    let mut id = 0;
+    while status == 2 {
+        id += 1;
+        let n: i64 = response["pending"]["arguments"][0]["value"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        (response, status) = resume(json!({"id": id, "result": int(&(n * 2).to_string())}));
+    }
+    assert_eq!(status, 0, "{response}");
+    assert_eq!(runtime.steps_used(), response["steps"].as_u64().unwrap());
 }

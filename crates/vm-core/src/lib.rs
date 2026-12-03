@@ -6015,6 +6015,14 @@ impl Budget {
         }
     }
 
+    /// Instructions consumed so far: the configured ceiling less what remains. Fuel a native
+    /// or parallel section reserved and gave back is not counted.
+    #[inline]
+    pub fn steps_used(&self) -> u64 {
+        self.instruction_limit
+            .saturating_sub(self.remaining.load(Ordering::Relaxed))
+    }
+
     #[inline]
     pub fn is_cancelled(&self) -> bool {
         self.cancellation.is_cancelled()

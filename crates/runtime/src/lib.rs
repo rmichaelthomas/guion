@@ -902,6 +902,7 @@ impl Runtime {
             replay_skip_stdout: replay_skip::ReplaySkip::default(),
             replay_skip_stderr: replay_skip::ReplaySkip::default(),
             closed: false,
+            steps_used: 0,
             worker_threads: HashSet::new(),
             cancelled: None,
             #[cfg(feature = "python-interop")]
@@ -1582,9 +1583,17 @@ pub struct Instance {
     channels: Arc<tasks::ChannelTable>,
     /// The commands this instance started in the background.
     processes: background::ProcessTable,
+    /// Instructions the latest invocation consumed.
+    steps_used: u64,
 }
 
 impl Instance {
+    /// Instructions the latest invocation consumed, including one that failed. The browser
+    /// module reports the same count for the same program.
+    pub fn steps_used(&self) -> u64 {
+        self.steps_used
+    }
+
     /// Standard output so far: what is kept plus what was streamed.
     fn stdout_bytes(&self) -> usize {
         self.output.len().saturating_add(self.streamed_bytes)
@@ -5159,7 +5168,8 @@ impl Instance {
                 Span::default(),
             )?;
         }
-        let result = self.invoke_inner(index, args, 0, budget);
+        let result = self.invoke_inner(index, args, 0, Arc::clone(&budget));
+        self.steps_used = budget.steps_used();
         // A replay that stopped early (an error before it printed everything native code had
         // written) must not swallow output written afterwards.
         self.replay_skip_stdout.clear();
@@ -8892,6 +8902,7 @@ impl ParallelItems {
             replay_skip_stdout: replay_skip::ReplaySkip::default(),
             replay_skip_stderr: replay_skip::ReplaySkip::default(),
             closed: false,
+            steps_used: 0,
             worker_threads: HashSet::new(),
             cancelled: Some(cancel.clone()),
             #[cfg(feature = "python-interop")]

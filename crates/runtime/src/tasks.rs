@@ -165,6 +165,7 @@ impl TaskParts {
             replay_skip_stdout: Default::default(),
             replay_skip_stderr: Default::default(),
             closed: false,
+            steps_used: 0,
             worker_threads: HashSet::new(),
             cancelled: Some(cancelled),
             #[cfg(feature = "python-interop")]
