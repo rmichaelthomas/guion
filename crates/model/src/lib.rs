@@ -5145,8 +5145,6 @@ pub enum Op {
     TaskMessage,
     PythonCall(usize, usize),
     PythonCallKw(usize, usize, Vec<String>),
-    /// `HostCall(external, argc)` (format 95): call the host external at that index with `argc`
-    /// positional arguments.
     HostCall(usize, usize),
     HttpGet,
     JsonParse,

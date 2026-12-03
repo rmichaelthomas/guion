@@ -9,6 +9,7 @@ Generated from the current Guion language contract, builtin signature catalog, s
 - Source is UTF-8. Newlines separate statements. Four spaces define one indentation level; tabs and mixed indentation are errors. `#` begins a line comment.
 - A source file is a module. It contains one or more `fn name(parameter: Type, ...) -> Type:` declarations and may declare records with `record Name:` followed by indented `field: Type` declarations. `import "relative-path.gu"` loads another source file; `pub import "relative-path.gu"` also re-exports that module's public declarations to downstream importers. The imported module's `pub fn` and `pub record` declarations become available by their declared names. Private declarations remain local to their module. Imports are resolved from the importing file and must stay inside the project root. The graph is limited to 512 files, 128 import levels, 8 MiB per source file, and 64 MiB total source text. Duplicate declaration names and cycles are errors. Types in this executable subset are `Int`, `Float64`, `Bool`, `Text`, `Bytes`, `Unit`, `Json`, `JsonError`, `FileError`, `HttpError`, `TaskError`, `List[T]`, `Map[Text, T]`, `Option[T]`, `Result[T, E]`, `Array[e]` (artifact format 62; see Runtime rules), and declared record names.
 - The entry point is `fn main() -> Int:` or `fn main() -> Unit:` in the project entry module. Calls resolve statically to local declarations, explicitly imported public declarations, or host functions such as `print(value)`. A single source file can be compiled without a project only when it has no imports.
+- `extern host "namespace:function" fn alias(parameter: Type, ...) -> Type` (artifact format 95) declares a function the application embedding Guion provides. The target is a quoted `namespace:function`; each part matches `[a-z][a-z0-9_]*` and the namespace may join such parts with `.`. The signature may use `Int`, `Float64`, `Bool`, `Text`, `Bytes`, `Unit`, `List`, `Map`, records, `Option`, `Result` and `Json`; any other type (a task, `JsonError`, `FileError`, `HttpError`, `TaskError`, a native resource, a function value, an array, a `Map` with `Int` keys) is `E_EXTERN_HOST_TYPE`. A call passes every declared argument positionally; a keyword argument is `E_EXTERN_HOST_KEYWORD`, and arity and argument types are checked as for any call. A malformed target is `E_EXTERN_TARGET`, a language other than `python` or `host` is `E_EXTERN_LANGUAGE`, and `pub extern` is `E_EXTERN_PUBLIC`. The call compiles to `HostCall`, which counts as an outside effect wherever the compiler or runtime asks whether a function is pure (for example a sort key function). Running a host call is not described here: this format defines the declaration and the instruction.
 - Function parameters and results are annotated. Local types are inferred unless an optional local annotation is supplied, as in `let pending: List[Int] = []`. `let` creates an immutable local; `var` creates a mutable local; `set name = expression` changes only a mutable local. An annotation supplies context for empty collection literals and must exactly match the initializer type.
 
 ## Statements and expressions
@@ -1018,6 +1019,7 @@ E_ARCHIVE_EMPTY
 E_ARCHIVE_TOO_LARGE
 E_ARTIFACT_BOOL
 E_ARTIFACT_ENCODING
+E_ARTIFACT_EXTERNAL_KIND
 E_ARTIFACT_FLOAT
 E_ARTIFACT_INT
 E_ARTIFACT_JSON
@@ -1090,6 +1092,8 @@ E_ENUM_FIELD_TYPE
 E_ENUM_UNCLOSED
 E_ENUM_VARIANT_DUPLICATE
 E_ENUM_VARIANT_NAME
+E_EXTERN_HOST_KEYWORD
+E_EXTERN_HOST_TYPE
 E_EXTERN_LANGUAGE
 E_EXTERN_PUBLIC
 E_EXTERN_TARGET
@@ -1724,4 +1728,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:d2fbef6d2a1974ef4ff0f29f2c097f19c7eb13bf6c0c3f5cc94ceee1be69e490. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:b3ae7e235cbb4e2f06c4e8c7143e8765b9d335b3c5ee86ca83cff5e01ec942dc. Validated by `cargo xtask agent-reference --check`. -->
