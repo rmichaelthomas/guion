@@ -1,0 +1,163 @@
+# The charts behind the golden files in this folder: `guion run golden.gu NAME` prints
+# the SVG for NAME. `scripts/verify-plots.py` and the package tests compare it with `NAME.svg`.
+
+import "src/lib.gu"
+
+fn spread(count: Int, seed: Int, modulus: Int) -> Array[f64]:
+    var values: List[Float64] = []
+    var state = seed
+    for i in range(count):
+        set state = (state * 1103515245 + 12345) % 2147483648
+        set values = list_push(values, int_to_float(state % modulus))
+    return array_f64(values)
+
+fn line_two_series() -> Result[Text, StdError]:
+    var c = chart_default()?
+    set c = chart_title(c, "Two lines")?
+    set c = chart_x_label(c, "step")?
+    set c = chart_y_label(c, "value")?
+    let a = series("alpha", array_f64([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]), array_f64([1.0, 3.0, 2.0, 5.0, 4.0, 7.5]))?
+    let b = series("beta", array_f64([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]), array_f64([2.0, 2.5, 4.0, 3.0, 6.0, -1.0]))?
+    set c = chart_line(c, a)?
+    set c = chart_line(c, b)?
+    return chart_svg(c)
+
+fn line_with_gap() -> Result[Text, StdError]:
+    var c = chart_default()?
+    set c = chart_title(c, "A line with gaps")?
+    let a = series_valid("sensor", array_f64([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]), array_f64([1.0, 2.0, 3.0, 0.0, 0.0, 6.0, 5.0, 0.0, 8.0]), array_bool([true, true, true, false, false, true, true, false, true]))?
+    set c = chart_line(c, a)?
+    return chart_svg(c)
+
+fn scatter() -> Result[Text, StdError]:
+    var c = chart_default()?
+    set c = chart_title(c, "Scatter")?
+    set c = chart_x_label(c, "x")?
+    set c = chart_y_label(c, "y")?
+    let first = series("group one", spread(24, 7, 100), spread(24, 11, 60))?
+    let second = series("group two", spread(24, 5, 100), array_add_scalar(spread(24, 3, 60), 20.0))?
+    set c = chart_scatter(c, first)?
+    set c = chart_scatter(c, second)?
+    return chart_svg(c)
+
+fn bars() -> Result[Text, StdError]:
+    var c = chart_default()?
+    set c = chart_title(c, "Bars")?
+    set c = chart_y_label(c, "count")?
+    set c = chart_bars(c, ["north", "south", "east", "west", "centre"], array_f64([3.5, 7.0, 2.0, 9.25, 5.0]))?
+    return chart_svg(c)
+
+fn bars_grouped_negative() -> Result[Text, StdError]:
+    var c = chart_default()?
+    set c = chart_title(c, "Profit by quarter")?
+    set c = chart_y_label(c, "profit")?
+    let quarters = ["Q1", "Q2", "Q3", "Q4"]
+    set c = chart_bars_named(c, "2023", quarters, array_f64([12.0, -4.0, 8.0, 15.0]))?
+    set c = chart_bars_named(c, "2024", quarters, array_f64([9.0, 3.0, -6.5, 20.0]))?
+    return chart_svg(c)
+
+fn histogram() -> Result[Text, StdError]:
+    var c = chart_default()?
+    set c = chart_title(c, "Histogram")?
+    set c = chart_x_label(c, "value")?
+    set c = chart_y_label(c, "count")?
+    set c = chart_histogram(c, "sample", spread(200, 42, 1000), array_bool_zeros([0]), 8)?
+    return chart_svg(c)
+
+fn box() -> Result[Text, StdError]:
+    var c = chart_default()?
+    set c = chart_title(c, "Box plot")?
+    set c = chart_y_label(c, "score")?
+    let low = array_f64([10.0, 12.0, 13.0, 14.0, 15.0, 15.0, 16.0, 18.0, 19.0, 41.0])
+    let mid = array_f64([30.0, 32.0, 35.0, 36.0, 38.0, 40.0, 41.0, 44.0, 45.0])
+    let wide = array_f64([-5.0, 5.0, 15.0, 25.0, 35.0, 45.0, 55.0, 65.0, 75.0, 85.0, -40.0])
+    set c = chart_box(c, ["low", "mid", "wide"], [low, mid, wide])?
+    return chart_svg(c)
+
+fn log_y() -> Result[Text, StdError]:
+    var c = chart_default()?
+    set c = chart_title(c, "Growth")?
+    set c = chart_y_log(c)?
+    set c = chart_x_label(c, "step")?
+    let a = series("size", array_f64([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), array_f64([3.0, 12.0, 90.0, 400.0, 2100.0, 9000.0, 45000.0]))?
+    set c = chart_line(c, a)?
+    return chart_svg(c)
+
+fn time_x() -> Result[Text, StdError]:
+    var c = chart_default()?
+    set c = chart_title(c, "Readings over 40 days")?
+    set c = chart_x_time(c)?
+    let day = 86400000000
+    let start = 1709283600000000
+    let a = series_micros("reading", array_i64([start, start + 3 * day, start + 9 * day, start + 15 * day, start + 22 * day, start + 31 * day, start + 40 * day]), array_f64([4.0, 6.5, 5.0, 9.0, 7.5, 12.0, 10.0]), array_bool_zeros([0]))?
+    set c = chart_line(c, a)?
+    return chart_svg(c)
+
+fn escaped_title() -> Result[Text, StdError]:
+    var c = chart_default()?
+    set c = chart_title(c, "A <b>&</b> \"test\"")?
+    set c = chart_x_label(c, "<x> & 'y'")?
+    let a = series("a<b", array_f64([1.0, 2.0]), array_f64([2.0, 1.0]))?
+    let b = series("c&d", array_f64([1.0, 2.0]), array_f64([1.0, 2.0]))?
+    set c = chart_line(c, a)?
+    set c = chart_line(c, b)?
+    return chart_svg(c)
+
+fn single_point() -> Result[Text, StdError]:
+    var c = chart_default()?
+    let a = series("one", array_f64([5.0]), array_f64([5.0]))?
+    set c = chart_scatter(c, a)?
+    set c = chart_line(c, a)?
+    return chart_svg(c)
+
+fn constant_series() -> Result[Text, StdError]:
+    var c = chart_default()?
+    set c = chart_title(c, "Constant")?
+    let a = series("flat", array_f64([0.0, 1.0, 2.0, 3.0]), array_f64([4.0, 4.0, 4.0, 4.0]))?
+    set c = chart_line(c, a)?
+    return chart_svg(c)
+
+# The names of the charts, in the order the golden files are listed.
+pub fn chart_names() -> List[Text]:
+    return ["line_two_series", "line_with_gap", "scatter", "bars", "bars_grouped_negative", "histogram", "box", "log_y", "time_x", "escaped_title", "single_point", "constant_series"]
+
+pub fn chart_named(name: Text) -> Result[Text, StdError]:
+    if name == "line_two_series":
+        return line_two_series()
+    if name == "line_with_gap":
+        return line_with_gap()
+    if name == "scatter":
+        return scatter()
+    if name == "bars":
+        return bars()
+    if name == "bars_grouped_negative":
+        return bars_grouped_negative()
+    if name == "histogram":
+        return histogram()
+    if name == "box":
+        return box()
+    if name == "log_y":
+        return log_y()
+    if name == "time_x":
+        return time_x()
+    if name == "escaped_title":
+        return escaped_title()
+    if name == "single_point":
+        return single_point()
+    if name == "constant_series":
+        return constant_series()
+    return Err(plot_error("E_PLOT_VALUE", "no chart named " + name))
+
+fn main() -> Int:
+    let given = args()
+    if len(given) == 0:
+        for name in chart_names():
+            print(name)
+        return 0
+    match chart_named(given[0]):
+        Ok(svg):
+            print(svg)
+            return 0
+        Err(problem):
+            print(problem.message)
+            return 1

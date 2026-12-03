@@ -1,3 +1,4 @@
+import "std:text"
 import "src/lib.gu"
 
 fn main() -> Int:
@@ -222,3 +223,111 @@ fn test_legend_setting() -> Unit:
     assert(base().legend == "auto")
     assert(unwrap(chart_legend(base(), true)).legend == "on")
     assert(unwrap(chart_legend(base(), false)).legend == "off")
+
+# --- rendering ---
+
+fn svg_of(result: Result[Chart, StdError]) -> Text:
+    match chart_svg(unwrap(result)):
+        Ok(text):
+            return text
+        Err(problem):
+            return problem.code
+
+fn svg_code(result: Result[Chart, StdError]) -> Text:
+    match result:
+        Ok(chart):
+            match chart_svg(chart):
+                Ok(text):
+                    return "ok"
+                Err(problem):
+                    return problem.code
+        Err(problem):
+            return problem.code
+
+fn has(text: Text, part: Text) -> Bool:
+    return text_find(text, part, 0) >= 0
+
+fn two_lines(legend: Bool) -> Result[Chart, StdError]:
+    let a = series("a", floats([0.0, 1.0]), floats([0.0, 1.0]))?
+    let b = series("b", floats([0.0, 1.0]), floats([1.0, 0.0]))?
+    var c = chart_default()?
+    set c = chart_line(c, a)?
+    set c = chart_line(c, b)?
+    if legend:
+        return chart_legend(c, true)
+    return Ok(c)
+
+fn test_svg_needs_a_layer_and_values() -> Unit:
+    assert(svg_code(chart_default()) == "E_PLOT_VALUE")
+    let a = series("a", floats([0.0, 1.0]), floats([0.0, 1.0]))
+    let empty = series_valid("e", floats([0.0]), floats([0.0]), array_bool([false]))
+    assert(svg_code(chart_line(unwrap(chart_y_log(base())), unwrap(a))) == "E_PLOT_VALUE")
+    assert(svg_code(chart_line(base(), unwrap(empty))) == "E_PLOT_VALUE")
+    assert(svg_code(chart_line(unwrap(chart_x_log(base())), unwrap(a))) == "E_PLOT_VALUE")
+    assert(svg_code(chart_bars(unwrap(chart_y_log(base())), ["a"], floats([0.0]))) == "E_PLOT_VALUE")
+    let crowded = unwrap(chart_legend(unwrap(chart_y_label(unwrap(chart(120, 120)), "y")), true))
+    let named = unwrap(series("a long series name", floats([0.0, 1.0]), floats([0.0, 1.0])))
+    assert(svg_code(chart_line(crowded, named)) == "E_PLOT_VALUE")
+
+fn test_svg_structure() -> Unit:
+    let text = svg_of(chart_title(unwrap(two_lines(false)), "Hello"))
+    assert(text_starts_with(text, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"400\" viewBox=\"0 0 640 400\" role=\"img\" aria-labelledby=\"plot-title plot-desc\""))
+    assert(text_ends_with(text, "</svg>"))
+    assert(has(text, "<title id=\"plot-title\">Hello</title>"))
+    assert(has(text, "<desc id=\"plot-desc\">Line chart of 2 series; x from 0 to 1, y from 0 to 1</desc>"))
+    assert(has(text, "<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>"))
+    assert(has(text, "<g clip-path=\"url(#plot-area)\">"))
+    assert(has(text, "stroke=\"#0072B2\""))
+    assert(has(text, "stroke=\"#E69F00\""))
+    assert(not has(text, "script"))
+
+fn test_untitled_chart_is_called_chart() -> Unit:
+    assert(has(svg_of(two_lines(false)), "<title id=\"plot-title\">Chart</title>"))
+
+fn test_legend_defaults() -> Unit:
+    assert(has(svg_of(two_lines(false)), ">a</text>"))
+    let one = unwrap(series("only", floats([0.0, 1.0]), floats([0.0, 1.0])))
+    assert(not has(svg_of(chart_line(base(), one)), ">only</text>"))
+    let off = unwrap(chart_legend(unwrap(two_lines(false)), false))
+    assert(not has(svg_of(Ok(off)), ">a</text>"))
+    assert(has(svg_of(chart_legend(unwrap(chart_line(base(), one)), true)), ">only</text>"))
+
+fn test_text_is_escaped() -> Unit:
+    let a = unwrap(series("a<b", floats([0.0, 1.0]), floats([0.0, 1.0])))
+    let titled = unwrap(chart_title(base(), "A <b>&</b> \"x\""))
+    let text = svg_of(chart_line(titled, a))
+    assert(has(text, "A &lt;b&gt;&amp;&lt;/b&gt; &quot;x&quot;"))
+    assert(not has(text, "<b>"))
+
+fn test_palette_and_series_color() -> Unit:
+    let a = unwrap(series_color(unwrap(series("a", floats([0.0, 1.0]), floats([0.0, 1.0]))), "#123456"))
+    let custom = unwrap(chart_palette(base(), ["#abcdef"]))
+    assert(has(svg_of(chart_line(custom, a)), "stroke=\"#123456\""))
+    let plain = unwrap(series("a", floats([0.0, 1.0]), floats([0.0, 1.0])))
+    assert(has(svg_of(chart_line(custom, plain)), "stroke=\"#abcdef\""))
+
+fn test_a_gap_makes_two_paths() -> Unit:
+    let gappy = unwrap(series_valid("g", floats([0.0, 1.0, 2.0, 3.0, 4.0]), floats([1.0, 2.0, 0.0, 3.0, 4.0]), array_bool([true, true, false, true, true])))
+    let text = svg_of(chart_line(base(), gappy))
+    assert(len(text_split(text, "<path ")) == 3)
+
+fn test_scatter_skips_absent_points() -> Unit:
+    let some = unwrap(series_valid("g", floats([0.0, 1.0, 2.0]), floats([1.0, 2.0, 3.0]), array_bool([true, false, true])))
+    let text = svg_of(chart_scatter(base(), some))
+    assert(len(text_split(text, "<circle ")) == 3)
+
+fn test_bars_start_at_zero_and_hang_below() -> Unit:
+    let text = svg_of(chart_bars(base(), ["a", "b"], floats([10.0, -10.0])))
+    assert(len(text_split(text, "<rect x=")) == 4)
+    assert(has(text, ">-10</text>") or has(text, ">-10.0</text>"))
+
+fn test_axis_kinds_in_output() -> Unit:
+    let a = unwrap(series("a", floats([1.0, 10.0, 100.0]), floats([1.0, 10.0, 100.0])))
+    let both = unwrap(chart_x_log(unwrap(chart_y_log(base()))))
+    let text = svg_of(chart_line(both, a))
+    assert(has(text, ">100</text>"))
+    assert(has(text, "y from 1 to 100"))
+
+fn test_same_input_same_bytes() -> Unit:
+    assert(svg_of(two_lines(true)) == svg_of(two_lines(true)))
+    assert(svg_of(chart_legend(unwrap(two_lines(false)), false)) != svg_of(two_lines(false)))
