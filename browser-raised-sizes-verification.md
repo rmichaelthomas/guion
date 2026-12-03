@@ -106,4 +106,35 @@ Each new constant's value, as it appears in each place:
 
 `git diff main --stat -- crates/vm-core crates/compiler crates/cli packages` is empty.
 
-__DIFFSTAT__
+`git diff --stat main`:
+
+```
+ CHANGELOG.md                                       |   1 +
+ browser-raised-sizes-verification.md               | 109 +++++++
+ crates/vm-wasm/src/lib.rs                          | 325 ++++++++++++++++-----
+ crates/vm-wasm/tests/abi.rs                        | 263 +++++++++++++++++
+ crates/vm-wasm/tests/browser_docs.rs               |  13 +
+ crates/vm-wasm/tests/document_sizes.rs             | 188 ++++++++++++
+ .../vm-wasm/tests/fixtures/document_transform.gu   |  23 ++
+ docs/browser-wasm-abi/EXECUTION_PLAN.md            |   4 +-
+ docs/browser-wasm-abi/SPEC.md                      |  26 +-
+ .../browser-wasm-abi/schema/v1-request.schema.json |  19 +-
+ docs/browser.md                                    |  41 ++-
+ docs/known-issues.md                               |   1 +
+ evaluation/browser-engine/.gitignore               |   1 +
+ evaluation/browser-engine/README.md                |  31 ++
+ evaluation/browser-engine/package-lock.json        |  42 +++
+ evaluation/browser-engine/package.json             |  12 +
+ evaluation/browser-engine/smoke.mjs                | 126 ++++++++
+ site/public/developer/index.html                   |  12 +-
+ site/public/index.html                             |  12 +-
+ site/public/playground/guion_compiler.wasm         | Bin 1015319 -> 1025860 bytes
+ site/public/playground/guion_vm.wasm               | Bin 5604347 -> 5721158 bytes
+ site/public/playground/loader.mjs                  |   3 +
+ site/public/playground/wasm.build.json             |   8 +-
+ site/src/playground/loader.mjs                     |   3 +
+ site/tests/playground.test.mjs                     |  12 +
+ site/tests/wasm-build.test.mjs                     |  14 +-
+ xtask/src/browser_docs.rs                          |  65 ++++-
+ 27 files changed, 1233 insertions(+), 121 deletions(-)
+```
