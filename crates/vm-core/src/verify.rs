@@ -2352,6 +2352,80 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                     Box::new(Type::Record("StdError".into())),
                 ));
             }
+            Op::ZstdCompress | Op::SnappyCompress | Op::Lz4Compress => {
+                if pop_type(&mut state.stack, pc)? != Type::Bytes {
+                    return Err(format!(
+                        "compression requires Bytes input at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Bytes);
+            }
+            Op::ZstdDecompress | Op::SnappyDecompress | Op::Lz4Decompress => {
+                if pop_type(&mut state.stack, pc)? != Type::Int
+                    || pop_type(&mut state.stack, pc)? != Type::Bytes
+                {
+                    return Err(format!(
+                        "decompression requires Bytes input and an Int output ceiling at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::Bytes),
+                    Box::new(Type::Record("StdError".into())),
+                ));
+            }
+            Op::ParquetSchema => {
+                if pop_type(&mut state.stack, pc)? != Type::Text {
+                    return Err(format!(
+                        "parquet_schema requires a Text path at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::List(Box::new(Type::Record("ParquetField".into())))),
+                    Box::new(Type::FileError),
+                ));
+            }
+            Op::ParquetRows => {
+                if pop_type(&mut state.stack, pc)? != Type::Text {
+                    return Err(format!(
+                        "parquet_rows requires a Text path at instruction {pc}"
+                    ));
+                }
+                state
+                    .stack
+                    .push(Type::Result(Box::new(Type::Int), Box::new(Type::FileError)));
+            }
+            Op::ParquetReadColumns | Op::ParquetReadColumnsBytes => {
+                let source = if matches!(instruction.op, Op::ParquetReadColumns) {
+                    Type::Text
+                } else {
+                    Type::Bytes
+                };
+                if pop_type(&mut state.stack, pc)? != Type::List(Box::new(Type::Text))
+                    || pop_type(&mut state.stack, pc)? != source
+                {
+                    return Err(format!(
+                        "parquet reads require a source and a List[Text] of columns at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::List(Box::new(Type::Record("ParquetColumn".into())))),
+                    Box::new(Type::FileError),
+                ));
+            }
+            Op::ParquetWriteColumns => {
+                if pop_type(&mut state.stack, pc)? != Type::Text
+                    || pop_type(&mut state.stack, pc)?
+                        != Type::List(Box::new(Type::Record("ParquetColumn".into())))
+                    || pop_type(&mut state.stack, pc)? != Type::Text
+                {
+                    return Err(format!(
+                        "parquet_write_columns requires a Text path, a List[ParquetColumn] and a Text codec at instruction {pc}"
+                    ));
+                }
+                state
+                    .stack
+                    .push(Type::Result(Box::new(Type::Int), Box::new(Type::FileError)));
+            }
             Op::YamlParse => {
                 if pop_type(&mut state.stack, pc)? != Type::Text {
                     return Err(format!("yaml_parse requires Text at instruction {pc}"));

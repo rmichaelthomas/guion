@@ -688,6 +688,65 @@ pub fn run_pure_instruction(
             charge_allocation(budget.as_ref(), packed.len(), instruction.span)?;
             push_stack!(Value::Bytes(Shared::new(packed)));
         }
+        Op::ZstdCompress | Op::SnappyCompress | Op::Lz4Compress => {
+            let data = match pop!() {
+                Value::Bytes(value) => value,
+                _ => {
+                    return Err(RuntimeError::new(
+                        "R_TYPE_INVALID",
+                        "compression input must be Bytes",
+                        instruction.span,
+                    ));
+                }
+            };
+            let packed = match instruction.op {
+                Op::ZstdCompress => crate::compress::zstd_compress(&data),
+                Op::SnappyCompress => crate::snappy::compress(&data),
+                _ => crate::lz4::compress(&data),
+            };
+            charge_allocation(budget.as_ref(), packed.len(), instruction.span)?;
+            push_stack!(Value::Bytes(Shared::new(packed)));
+        }
+        Op::ZstdDecompress | Op::SnappyDecompress | Op::Lz4Decompress => {
+            let max_output = match pop!() {
+                Value::Int(value) => value,
+                _ => {
+                    return Err(RuntimeError::new(
+                        "R_TYPE_INVALID",
+                        "max_output must be Int",
+                        instruction.span,
+                    ));
+                }
+            };
+            let data = match pop!() {
+                Value::Bytes(value) => value,
+                _ => {
+                    return Err(RuntimeError::new(
+                        "R_TYPE_INVALID",
+                        "compressed input must be Bytes",
+                        instruction.span,
+                    ));
+                }
+            };
+            let outcome = crate::compress::effective_limit(&max_output, decompress_ceiling)
+                .and_then(|limit| match instruction.op {
+                    Op::ZstdDecompress => crate::compress::zstd_decompress(&data, limit),
+                    Op::SnappyDecompress => crate::snappy::decompress(&data, limit),
+                    _ => crate::lz4::decompress(&data, limit),
+                });
+            match outcome {
+                Ok(unpacked) => {
+                    charge_allocation(budget.as_ref(), unpacked.len(), instruction.span)?;
+                    push_stack!(Value::ResultOk(Box::new(Value::Bytes(Shared::new(
+                        unpacked
+                    )))));
+                }
+                Err(found) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                    found.code,
+                    found.message,
+                )))),
+            }
+        }
         Op::GzipDecompress | Op::ZlibDecompress => {
             let max_output = match pop!() {
                 Value::Int(value) => value,

@@ -35,7 +35,9 @@ mod text_host;
 pub use text_host::{run_radix_instruction, run_text_case_instruction};
 pub mod compress;
 pub mod data;
+pub mod lz4;
 mod pure_host;
+pub mod snappy;
 pub use pure_host::{
     entropy_error_value, file_error_result, http_error, run_pure_instruction,
     runtime_service_resource, runtime_text_path, service_error_value, service_result_value,
@@ -5522,6 +5524,17 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::FileOpenWriter => "FileOpenWriter",
         Op::FileWrite => "FileWrite",
         Op::FileCloseWriter => "FileCloseWriter",
+        Op::ZstdCompress => "ZstdCompress",
+        Op::ZstdDecompress => "ZstdDecompress",
+        Op::SnappyCompress => "SnappyCompress",
+        Op::SnappyDecompress => "SnappyDecompress",
+        Op::Lz4Compress => "Lz4Compress",
+        Op::Lz4Decompress => "Lz4Decompress",
+        Op::ParquetSchema => "ParquetSchema",
+        Op::ParquetRows => "ParquetRows",
+        Op::ParquetReadColumns => "ParquetReadColumns",
+        Op::ParquetReadColumnsBytes => "ParquetReadColumnsBytes",
+        Op::ParquetWriteColumns => "ParquetWriteColumns",
         Op::JsonStringifyPretty => "JsonStringifyPretty",
         Op::IntToTextRadix => "IntToTextRadix",
         Op::TextParseIntRadix => "TextParseIntRadix",

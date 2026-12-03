@@ -300,6 +300,42 @@ fn main() -> Int:
 }
 
 #[test]
+fn browser_zstd_snappy_and_lz4_match_native() {
+    agree(
+        "compress-codecs",
+        r##"import "std:compress"
+import "std:encoding"
+
+fn failure(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let data = bytes_from_text("hello hello hello hello, snappy and lz4 and zstd!")
+    let z = zstd_compress(data)
+    let s = snappy_compress(data)
+    let l = lz4_compress(data)
+    let back = text_from_bytes_lossy(unwrap(zstd_decompress(z, 1000))) + "|" + text_from_bytes_lossy(unwrap(snappy_decompress(s, 1000))) + "|" + text_from_bytes_lossy(unwrap(lz4_decompress(l, 1000)))
+    let limits = failure(zstd_decompress(z, 5)) + " " + failure(snappy_decompress(s, 5)) + " " + failure(lz4_decompress(l, 5))
+    let arguments = failure(zstd_decompress(z, -1)) + " " + failure(snappy_decompress(s, -1)) + " " + failure(lz4_decompress(l, -1))
+    let junk = failure(zstd_decompress(bytes_from_text("junk"), 100)) + " " + failure(snappy_decompress(bytes_from_text(""), 100)) + " " + failure(lz4_decompress(bytes_from_text(""), 100))
+    return back + "#" + limits + "#" + arguments + "#" + junk
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "hello hello hello hello, snappy and lz4 and zstd!|hello hello hello hello, snappy and lz4 and zstd!|hello hello hello hello, snappy and lz4 and zstd!#",
+            "#E_COMPRESS_LIMIT E_COMPRESS_LIMIT E_COMPRESS_LIMIT#E_COMPRESS_ARGUMENT E_COMPRESS_ARGUMENT E_COMPRESS_ARGUMENT#E_COMPRESS_CORRUPT E_COMPRESS_TRUNCATED E_COMPRESS_TRUNCATED",
+        ],
+    );
+}
+
+#[test]
 fn browser_yaml_and_toml_match_native() {
     agree(
         "yaml-toml",

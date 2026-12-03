@@ -10,6 +10,7 @@ license.workspace = true
 guion-model.workspace = true
 guion-crypto.workspace = true
 flate2.workspace = true
+ruzstd.workspace = true
 hmac.workspace = true
 icu_casemap.workspace = true
 icu_normalizer.workspace = true
