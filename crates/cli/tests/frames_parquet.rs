@@ -114,7 +114,7 @@ fn an_application_reads_and_writes_parquet_through_frames() {
             "E_PARQUET_COLUMN",
             "E_PARQUET_UNSUPPORTED",
             "ok 10",
-            "E_PARQUET_UNSUPPORTED",
+            "ok 3000",
             "E_PARQUET_FORMAT",
             "E_PARQUET_UNSUPPORTED",
             "R_FILE_NOT_FOUND",
