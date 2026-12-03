@@ -1,4 +1,4 @@
-import "std:types"
+pub import "std:http_types"
 
 # std:parquet: flat Parquet files, read and written natively (artifact format 96).
 #
