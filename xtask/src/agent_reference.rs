@@ -254,10 +254,10 @@ pub fn render(root: &Path) -> Result<String, String> {
     let digest = Sha256::digest(output.as_bytes());
     output.push_str(&format!("<!-- Generated reference content digest: sha256:{digest:x}. Validated by `cargo xtask agent-reference --check`. -->\n"));
     let bytes = output.len();
-    // The cap was raised from 128 KiB when std:crypto gained the beacon primitives (signatures are embedded automatically), to 148 KiB for format 91, to 152 KiB for `parse_timestamp_with`, and to 160 KiB for the file writer and the parallel limit rules.
-    if bytes > 160 * 1024 {
+    // The cap was raised from 128 KiB when std:crypto gained the beacon primitives (signatures are embedded automatically), to 148 KiB for format 91, to 152 KiB for `parse_timestamp_with`, to 160 KiB for the file writer and the parallel limit rules, and to 164 KiB for the format 97 zstd functions (nine built-ins and nine wrappers).
+    if bytes > 164 * 1024 {
         return Err(format!(
-            "generated agent reference is {bytes} bytes; limit is 163840"
+            "generated agent reference is {bytes} bytes; limit is 167936"
         ));
     }
     Ok(output)

@@ -50,7 +50,7 @@ The Guion lanes call the package as it is (`pkg:frames`, copied into `programs_b
 
 ## Parquet
 
-Machine: Apple M1 Pro, macOS 27.0.1 (arm64), shared with other work while this ran (load average about 6). Guion `guion 0.11.0 (artifact format 96)`, built with `cargo build --release`; pandas 3.1.1, NumPy 2.5.4, PyArrow 26.0.1, DuckDB 2.0.1 (`pip install -r requirements.txt`).
+Machine: Apple M1 Pro, macOS 27.0.1 (arm64), shared with other work while this ran (load average about 6; the zstd rows below were measured at a load average of about 16). Guion `guion 0.11.0 (artifact format 97)`, built with `cargo build --release`; pandas 3.1.1, NumPy 2.5.4, PyArrow 26.0.1, DuckDB 2.0.1 (`pip install -r requirements.txt`).
 
 Run `python3 generate.py` and then `python3 bench_parquet.py [path-to-pandas-python]`. `rows.csv` is converted to `programs_parquet/data/rows.parquet` with pyarrow (Snappy). Each lane times one call inside the process after one warm-up call: the median of 7 calls, the whole program run three times, the table holding the median of the three medians (the three agree within 4 percent; `results_parquet.json` has every run). Each lane prints a checksum (rows, the sum and count of `x`, the sum of `id`) and a Guion checksum must match pandas' to a relative 1e-9 or the run stops. The pandas lanes are `pandas.read_parquet(..., engine="pyarrow")`, `pandas.read_csv` and `DataFrame.to_parquet(..., engine="pyarrow")` (Snappy).
 
@@ -59,6 +59,8 @@ Run `python3 generate.py` and then `python3 bench_parquet.py [path-to-pandas-pyt
 | `frame_read_parquet` (1,000,000 rows, 5 columns, Snappy) | 25 | 15 | 1.67 |
 | `frame_read_csv` (the same data) | 31 | 16 | 1.94 |
 | `frame_write_parquet` (Snappy; 20.9 MB against pandas' 22.1 MB) | 84 | 80 | 1.05 |
+| `frame_read_parquet` (the same file with zstd pages, level 3) | 56 | 17 | 3.29 |
+| `frame_write_parquet_with(..., "zstd")` (level 3; 15.4 MB against pandas' 16.2 MB) | 179 | 165 | 1.08 |
 
 `frame_read_parquet` takes 0.81 of `frame_read_csv` on the same data. The Parquet read is single-threaded; pyarrow decodes the columns on several threads.
 
@@ -67,8 +69,8 @@ Codecs on the 35.8 MB `rows.csv` (`programs_parquet/codecs.gu`, and `programs_pa
 | Codec | Guion bytes | Guion compress ms | Guion decompress ms | Library bytes | Library compress ms | Library decompress ms |
 |---|---:|---:|---:|---:|---:|---:|
 | gzip | 13,794,545 | 1,295 | 117 | 13,731,503 | 2,997 | 91 |
-| zstd | 16,410,133 | 399 | 146 | 13,445,569 | 70 | 22 |
+| zstd (level 3) | 14,601,849 | 221 | 49 | 14,601,849 | 175 | 31 |
 | Snappy | 22,848,408 | 121 | 36 | 22,287,240 | 73 | 20 |
 | LZ4 | 22,165,966 | 93 | 11 | 23,042,444 | 63 | 7 |
 
-Snappy and LZ4 are within 2 times of the libraries on both sides (Snappy 1.7 times to compress and 1.8 to decode, LZ4 1.5 and 1.6) and LZ4 makes the smaller file. The zstd lane is `ruzstd` 0.9.1, which implements only `Uncompressed` and `Fastest` (zstd level 1; its `Default`, `Better` and `Best` are `unimplemented!()`), so the encoder makes a 22 percent larger file in 5.7 times libzstd's time, and its decoder, which adds no overhead of ours (calling `FrameDecoder` directly into a preallocated vector takes the same time), takes 6.6 times libzstd's; that gap is ruzstd's own (known issue 55).
+Snappy and LZ4 are within 2 times of the libraries on both sides (Snappy 1.7 times to compress and 1.8 to decode, LZ4 1.5 and 1.6) and LZ4 makes the smaller file. The zstd lane is Guion's own zstd at level 3: its frame is byte for byte the one libzstd 1.5.7 makes at level 3 (14,601,849 bytes; `bench_zstd.py` in `../compress` compares every level), in 1.26 times libzstd's time to compress and 1.6 to decode (single-threaded on both sides; the pyarrow row above decodes the columns on several threads). The Parquet reader also reads Brotli pages now (`brotli.parquet` of `verify_parquet.py`).

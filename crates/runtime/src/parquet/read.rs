@@ -1692,6 +1692,24 @@ mod tests {
         work(&meter)
     }
 
+    /// Brotli pages (`brotli.compress(b"hello")` from Python brotli 1.2.0) read through the
+    /// codec dispatch, and a page whose size is not the header's, a stream that stops short and
+    /// bytes after the stream are each refused.
+    #[test]
+    fn brotli_pages_read_and_a_wrong_size_or_a_broken_stream_is_refused() {
+        let hello = [0x0B, 0x02, 0x80, 0x68, 0x65, 0x6C, 0x6C, 0x6F, 0x03];
+        with_ceiling(|meter| {
+            let page = decompress(md::BROTLI, &hello, 5, meter, "c").unwrap();
+            assert_eq!(page, b"hello");
+            for (data, expected) in [(&hello[..], 4usize), (&hello[..], 6), (&hello[..8], 5)] {
+                assert!(decompress(md::BROTLI, data, expected, meter, "c").is_err());
+            }
+            let mut trailing = hello.to_vec();
+            trailing.push(0);
+            assert!(decompress(md::BROTLI, &trailing, 5, meter, "c").is_err());
+        });
+    }
+
     /// The legacy `LZ4` codec frames each block with big-endian sizes (Hadoop's), and some
     /// writers put a raw block under the same code; both read.
     #[test]

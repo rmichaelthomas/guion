@@ -38,11 +38,10 @@ CODECS = ["none", "snappy", "gzip", "zstd", "lz4_raw"]
 READABLE = [
     "types.none", "types.snappy", "types.gzip", "types.zstd", "types.lz4", "types.v2",
     "types.v2.none", "types.nodict", "types.encodings", "types.pages", "types.duckdb.default",
-    "types.duckdb.zstd", "bytearray.delta", "int96", "empty", "binary_utf8",
+    "types.duckdb.zstd", "bytearray.delta", "int96", "empty", "binary_utf8", "brotli",
 ]
 REFUSALS = {
     "nested": "E_PARQUET_UNSUPPORTED",
-    "brotli": "E_PARQUET_UNSUPPORTED",
     "uint64_big": "E_PARQUET_VALUE",
     "uint64_big_late": "E_PARQUET_VALUE",
     "binary": "E_PARQUET_UNSUPPORTED",
@@ -425,7 +424,7 @@ def main():
                    f"`{column}`" in said and f"row {row} of the file" in said, f"message: {said!r}")
 
     # D. Schema.
-    for name in READABLE + [n for n in REFUSALS if n in ("nested", "brotli", "uint64_big", "uint64_big_late", "binary")]:
+    for name in READABLE + [n for n in REFUSALS if n in ("nested", "uint64_big", "uint64_big_late", "binary")]:
         mine = schemas.get(name, [])
         try:
             theirs = pq.ParquetFile(fx / f"{name}.parquet").schema

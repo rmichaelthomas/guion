@@ -4,7 +4,7 @@ import pyarrow as pa
 data = open("data/rows.csv", "rb").read()
 print("raw", len(data))
 for name in ("gzip", "zstd", "snappy", "lz4_raw"):
-    codec = pa.Codec(name)
+    codec = pa.Codec(name, compression_level=3) if name == "zstd" else pa.Codec(name)
     best_pack = best_unpack = 1e9
     packed = codec.compress(data, asbytes=True)
     for _ in range(3):

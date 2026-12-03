@@ -1,0 +1,334 @@
+{
+  "machine": {
+    "cpu": "Apple M1 Pro",
+    "os": "macOS-27.0.1-arm64-arm-64bit",
+    "load_average": [
+      3.40478515625,
+      4.6162109375,
+      5.50146484375
+    ],
+    "zstandard": "0.25.0",
+    "libzstd": "1.5.7"
+  },
+  "inputs": {
+    "rows.csv": {
+      "bytes": 35818077,
+      "levels": {
+        "1": {
+          "libzstd_bytes": 13445569,
+          "libzstd_compress_ms": 72.45745899854228,
+          "libzstd_decode_ms": 24.901083001168445,
+          "guion_bytes": 13445569,
+          "guion_compress_ms": 113,
+          "guion_decode_of_libzstd_frame_ms": 45,
+          "guion_decode_of_own_frame_ms": 44,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 1.5595357822618838,
+          "decode_time_ratio": 1.807150315425576
+        },
+        "3": {
+          "libzstd_bytes": 14601849,
+          "libzstd_compress_ms": 175.71704200236127,
+          "libzstd_decode_ms": 37.06887498265132,
+          "guion_bytes": 14601849,
+          "guion_compress_ms": 223,
+          "guion_decode_of_libzstd_frame_ms": 46,
+          "guion_decode_of_own_frame_ms": 46,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 1.2690857839332588,
+          "decode_time_ratio": 1.2409332633247854
+        },
+        "9": {
+          "libzstd_bytes": 13451643,
+          "libzstd_compress_ms": 772.8358750173356,
+          "libzstd_decode_ms": 32.664583006408066,
+          "guion_bytes": 13451643,
+          "guion_compress_ms": 1786,
+          "guion_decode_of_libzstd_frame_ms": 48,
+          "guion_decode_of_own_frame_ms": 47,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 2.3109693244505993,
+          "decode_time_ratio": 1.469481486740041
+        },
+        "19": {
+          "libzstd_bytes": 11653854,
+          "libzstd_compress_ms": 25619.276874989737,
+          "libzstd_decode_ms": 40.55345800588839,
+          "guion_bytes": 11653854,
+          "guion_compress_ms": 24401,
+          "guion_decode_of_libzstd_frame_ms": 45,
+          "guion_decode_of_own_frame_ms": 47,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.9524468672189943,
+          "decode_time_ratio": 1.1096464324562896
+        }
+      },
+      "before_ruzstd": {
+        "bytes": 16410133,
+        "compress_ms": 429,
+        "decode_of_libzstd_level1_frame_ms": 152,
+        "decode_of_own_frame_ms": 153,
+        "libzstd_level1_bytes": 13445569,
+        "libzstd_level1_compress_ms": 72.45745899854228,
+        "libzstd_level1_decode_ms": 24.901083001168445
+      },
+      "all_levels": {
+        "1": {
+          "libzstd_bytes": 13445569,
+          "guion_bytes": 13445569,
+          "size_ratio": 1.0
+        },
+        "2": {
+          "libzstd_bytes": 13732598,
+          "guion_bytes": 13732598,
+          "size_ratio": 1.0
+        },
+        "3": {
+          "libzstd_bytes": 14601849,
+          "guion_bytes": 14601849,
+          "size_ratio": 1.0
+        },
+        "4": {
+          "libzstd_bytes": 14567496,
+          "guion_bytes": 14567496,
+          "size_ratio": 1.0
+        },
+        "5": {
+          "libzstd_bytes": 14117598,
+          "guion_bytes": 14117598,
+          "size_ratio": 1.0
+        },
+        "6": {
+          "libzstd_bytes": 13742740,
+          "guion_bytes": 13742740,
+          "size_ratio": 1.0
+        },
+        "7": {
+          "libzstd_bytes": 13632174,
+          "guion_bytes": 13632174,
+          "size_ratio": 1.0
+        },
+        "8": {
+          "libzstd_bytes": 13407179,
+          "guion_bytes": 13407179,
+          "size_ratio": 1.0
+        },
+        "9": {
+          "libzstd_bytes": 13451643,
+          "guion_bytes": 13451643,
+          "size_ratio": 1.0
+        },
+        "10": {
+          "libzstd_bytes": 13306705,
+          "guion_bytes": 13306705,
+          "size_ratio": 1.0
+        },
+        "11": {
+          "libzstd_bytes": 13204983,
+          "guion_bytes": 13204983,
+          "size_ratio": 1.0
+        },
+        "12": {
+          "libzstd_bytes": 13172754,
+          "guion_bytes": 13172754,
+          "size_ratio": 1.0
+        },
+        "13": {
+          "libzstd_bytes": 13169426,
+          "guion_bytes": 13169426,
+          "size_ratio": 1.0
+        },
+        "14": {
+          "libzstd_bytes": 13142299,
+          "guion_bytes": 13142299,
+          "size_ratio": 1.0
+        },
+        "15": {
+          "libzstd_bytes": 13053412,
+          "guion_bytes": 13053412,
+          "size_ratio": 1.0
+        },
+        "16": {
+          "libzstd_bytes": 12289076,
+          "guion_bytes": 12289076,
+          "size_ratio": 1.0
+        },
+        "17": {
+          "libzstd_bytes": 12158899,
+          "guion_bytes": 12158899,
+          "size_ratio": 1.0
+        },
+        "18": {
+          "libzstd_bytes": 11872741,
+          "guion_bytes": 11872741,
+          "size_ratio": 1.0
+        },
+        "19": {
+          "libzstd_bytes": 11653854,
+          "guion_bytes": 11653854,
+          "size_ratio": 1.0
+        }
+      }
+    },
+    "rows.parquet": {
+      "bytes": 25307470,
+      "levels": {
+        "1": {
+          "libzstd_bytes": 17290747,
+          "libzstd_compress_ms": 35.78116701100953,
+          "libzstd_decode_ms": 21.038458013208583,
+          "guion_bytes": 17290747,
+          "guion_compress_ms": 58,
+          "guion_decode_of_libzstd_frame_ms": 31,
+          "guion_decode_of_own_frame_ms": 33,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 1.6209644582624694,
+          "decode_time_ratio": 1.4734920202106665
+        },
+        "3": {
+          "libzstd_bytes": 15227186,
+          "libzstd_compress_ms": 91.68737501022406,
+          "libzstd_decode_ms": 26.070708001498133,
+          "guion_bytes": 15227186,
+          "guion_compress_ms": 137,
+          "guion_decode_of_libzstd_frame_ms": 39,
+          "guion_decode_of_own_frame_ms": 42,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 1.4942078992306533,
+          "decode_time_ratio": 1.495931755967613
+        },
+        "9": {
+          "libzstd_bytes": 10573196,
+          "libzstd_compress_ms": 331.3102090032771,
+          "libzstd_decode_ms": 23.85358398896642,
+          "guion_bytes": 10573196,
+          "guion_compress_ms": 617,
+          "guion_decode_of_libzstd_frame_ms": 36,
+          "guion_decode_of_own_frame_ms": 36,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 1.8623030115981032,
+          "decode_time_ratio": 1.5092071705724373
+        },
+        "19": {
+          "libzstd_bytes": 9489186,
+          "libzstd_compress_ms": 7894.965541985584,
+          "libzstd_decode_ms": 28.827791014919057,
+          "guion_bytes": 9489186,
+          "guion_compress_ms": 10143,
+          "guion_decode_of_libzstd_frame_ms": 40,
+          "guion_decode_of_own_frame_ms": 40,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 1.2847427827340503,
+          "decode_time_ratio": 1.38754995064655
+        }
+      },
+      "before_ruzstd": {
+        "bytes": 17678294,
+        "compress_ms": 334,
+        "decode_of_libzstd_level1_frame_ms": 101,
+        "decode_of_own_frame_ms": 54,
+        "libzstd_level1_bytes": 17290747,
+        "libzstd_level1_compress_ms": 35.78116701100953,
+        "libzstd_level1_decode_ms": 21.038458013208583
+      },
+      "all_levels": {
+        "1": {
+          "libzstd_bytes": 17290747,
+          "guion_bytes": 17290747,
+          "size_ratio": 1.0
+        },
+        "2": {
+          "libzstd_bytes": 15131150,
+          "guion_bytes": 15131150,
+          "size_ratio": 1.0
+        },
+        "3": {
+          "libzstd_bytes": 15227186,
+          "guion_bytes": 15227186,
+          "size_ratio": 1.0
+        },
+        "4": {
+          "libzstd_bytes": 13240606,
+          "guion_bytes": 13240606,
+          "size_ratio": 1.0
+        },
+        "5": {
+          "libzstd_bytes": 11111712,
+          "guion_bytes": 11111712,
+          "size_ratio": 1.0
+        },
+        "6": {
+          "libzstd_bytes": 10965033,
+          "guion_bytes": 10965033,
+          "size_ratio": 1.0
+        },
+        "7": {
+          "libzstd_bytes": 10687809,
+          "guion_bytes": 10687809,
+          "size_ratio": 1.0
+        },
+        "8": {
+          "libzstd_bytes": 10684683,
+          "guion_bytes": 10684683,
+          "size_ratio": 1.0
+        },
+        "9": {
+          "libzstd_bytes": 10573196,
+          "guion_bytes": 10573196,
+          "size_ratio": 1.0
+        },
+        "10": {
+          "libzstd_bytes": 10449312,
+          "guion_bytes": 10449312,
+          "size_ratio": 1.0
+        },
+        "11": {
+          "libzstd_bytes": 10415862,
+          "guion_bytes": 10415862,
+          "size_ratio": 1.0
+        },
+        "12": {
+          "libzstd_bytes": 10390858,
+          "guion_bytes": 10390858,
+          "size_ratio": 1.0
+        },
+        "13": {
+          "libzstd_bytes": 10482820,
+          "guion_bytes": 10482820,
+          "size_ratio": 1.0
+        },
+        "14": {
+          "libzstd_bytes": 10481602,
+          "guion_bytes": 10481602,
+          "size_ratio": 1.0
+        },
+        "15": {
+          "libzstd_bytes": 10455370,
+          "guion_bytes": 10455370,
+          "size_ratio": 1.0
+        },
+        "16": {
+          "libzstd_bytes": 9411013,
+          "guion_bytes": 9411013,
+          "size_ratio": 1.0
+        },
+        "17": {
+          "libzstd_bytes": 9397879,
+          "guion_bytes": 9397879,
+          "size_ratio": 1.0
+        },
+        "18": {
+          "libzstd_bytes": 9523086,
+          "guion_bytes": 9523086,
+          "size_ratio": 1.0
+        },
+        "19": {
+          "libzstd_bytes": 9489186,
+          "guion_bytes": 9489186,
+          "size_ratio": 1.0
+        }
+      }
+    }
+  },
+  "guion_version": "guion 0.11.0 (artifact format 97, timezone data 2026c)"
+}

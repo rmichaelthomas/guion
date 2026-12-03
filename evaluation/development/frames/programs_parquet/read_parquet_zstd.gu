@@ -1,0 +1,17 @@
+import "pkg:frames/src/lib.gu"
+
+# The read_parquet lane on a file of zstd pages. One warm-up call and seven timed calls of frame_read_parquet, in this process. Prints the
+# milliseconds of each timed call, then a checksum of the last frame.
+fn main() -> Unit:
+    var frame = unwrap(frame_read_parquet("data/rows.zstd.parquet"))
+    var round = 0
+    while round < 7:
+        let start = unix_time_ms()
+        set frame = unwrap(frame_read_parquet("data/rows.zstd.parquet"))
+        print(unix_time_ms() - start)
+        set round = round + 1
+    let x = unwrap(frame_column(frame, "x"))
+    print(frame_rows(frame))
+    print(column_sum(x))
+    print(column_count(x))
+    print(array_sum(column_ints(unwrap(frame_column(frame, "id")))))
