@@ -1221,7 +1221,8 @@ hosts = [&quot;api.example.test&quot;]
         &quot;output.write&quot;,
         &quot;process.arguments&quot;
       ],
-      <span class="k">&quot;entry_reachable&quot;</span>: true
+      <span class="k">&quot;entry_reachable&quot;</span>: true,
+      <span class="k">&quot;host_calls&quot;</span>: []
     }
   },
   <span class="k">&quot;grant_assessment&quot;</span>: {
@@ -1231,6 +1232,7 @@ hosts = [&quot;api.example.test&quot;]
     <span class="k">&quot;filesystem_write&quot;</span>: &quot;not_required&quot;,
     <span class="k">&quot;network_http&quot;</span>: &quot;present_but_target_dynamic&quot;
   },
+  <span class="k">&quot;host_calls&quot;</span>: [],
   <span class="k">&quot;kind&quot;</span>: &quot;guion_inspection_report&quot;,
   <span class="k">&quot;manifest_grants&quot;</span>: {
     <span class="k">&quot;clock_enabled&quot;</span>: false,

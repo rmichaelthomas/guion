@@ -1012,6 +1012,7 @@ E_ABI_ENTRY
 E_ABI_LIMIT
 E_ABI_POINTER
 E_ABI_REQUEST
+E_ABI_STATE
 E_ABI_VALUE
 E_ABI_VALUE_UNSUPPORTED
 E_ABI_VERSION
@@ -1411,6 +1412,10 @@ R_FILE_WRITE
 R_FLOAT_NONFINITE
 R_FN_CLOSURE
 R_FN_INVALID
+R_HOST_CALL_DENIED
+R_HOST_CALL_FAILED
+R_HOST_CALL_NESTED
+R_HOST_CALL_UNAVAILABLE
 R_HOST_DENIED
 R_HOST_UNSUPPORTED
 R_HTTP_CANCELLED
@@ -1728,4 +1733,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:b3ae7e235cbb4e2f06c4e8c7143e8765b9d335b3c5ee86ca83cff5e01ec942dc. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:f6f2e06274284d9ef575a0838a0ba0f01c20b3d166271b2827e96e8a3057d969. Validated by `cargo xtask agent-reference --check`. -->

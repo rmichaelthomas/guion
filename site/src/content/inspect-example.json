@@ -30,7 +30,8 @@
           "output.write",
           "process.arguments"
         ],
-        "entry_reachable": true
+        "entry_reachable": true,
+        "host_calls": []
       }
     },
     "grant_assessment": {
@@ -40,6 +41,7 @@
       "filesystem_write": "not_required",
       "network_http": "present_but_target_dynamic"
     },
+    "host_calls": [],
     "kind": "guion_inspection_report",
     "manifest_grants": {
       "clock_enabled": false,
