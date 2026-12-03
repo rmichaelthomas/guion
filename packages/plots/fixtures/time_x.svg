@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400" role="img" aria-labelledby="plot-title plot-desc" font-family="system-ui, sans-serif">
 <title id="plot-title">Readings over 40 days</title>
-<desc id="plot-desc">Line chart of 1 series; x from 03-04 to 04-08, y from 2.5 to 12.5</desc>
+<desc id="plot-desc">Line chart of 1 series; x from 03-04 to 04-08, y from 3.6 to 12.4</desc>
 <defs><clipPath id="plot-area"><rect x="52" y="36" width="576" height="324"/></clipPath></defs>
 <rect width="100%" height="100%" fill="#ffffff"/>
-<line x1="56" y1="356" x2="624" y2="356" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="56" y1="277" x2="624" y2="277" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="56" y1="341.64" x2="624" y2="341.64" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="56" y1="269.82" x2="624" y2="269.82" stroke="#e5e5e5" stroke-width="1"/>
 <line x1="56" y1="198" x2="624" y2="198" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="56" y1="119" x2="624" y2="119" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="56" y1="40" x2="624" y2="40" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="56" y1="126.18" x2="624" y2="126.18" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="56" y1="54.36" x2="624" y2="54.36" stroke="#e5e5e5" stroke-width="1"/>
 <line x1="115.7" y1="40" x2="115.7" y2="356" stroke="#e5e5e5" stroke-width="1"/>
 <line x1="206.07" y1="40" x2="206.07" y2="356" stroke="#e5e5e5" stroke-width="1"/>
 <line x1="296.43" y1="40" x2="296.43" y2="356" stroke="#e5e5e5" stroke-width="1"/>
@@ -16,16 +16,16 @@
 <line x1="567.52" y1="40" x2="567.52" y2="356" stroke="#e5e5e5" stroke-width="1"/>
 <line x1="56" y1="40" x2="56" y2="356" stroke="#333333" stroke-width="1"/>
 <line x1="56" y1="356" x2="624" y2="356" stroke="#333333" stroke-width="1"/>
-<line x1="52" y1="356" x2="56" y2="356" stroke="#333333" stroke-width="1"/>
-<text x="48" y="360" font-size="12" text-anchor="end" fill="#333333">2.5</text>
-<line x1="52" y1="277" x2="56" y2="277" stroke="#333333" stroke-width="1"/>
-<text x="48" y="281" font-size="12" text-anchor="end" fill="#333333">5.0</text>
+<line x1="52" y1="341.64" x2="56" y2="341.64" stroke="#333333" stroke-width="1"/>
+<text x="48" y="345.64" font-size="12" text-anchor="end" fill="#333333">4</text>
+<line x1="52" y1="269.82" x2="56" y2="269.82" stroke="#333333" stroke-width="1"/>
+<text x="48" y="273.82" font-size="12" text-anchor="end" fill="#333333">6</text>
 <line x1="52" y1="198" x2="56" y2="198" stroke="#333333" stroke-width="1"/>
-<text x="48" y="202" font-size="12" text-anchor="end" fill="#333333">7.5</text>
-<line x1="52" y1="119" x2="56" y2="119" stroke="#333333" stroke-width="1"/>
-<text x="48" y="123" font-size="12" text-anchor="end" fill="#333333">10.0</text>
-<line x1="52" y1="40" x2="56" y2="40" stroke="#333333" stroke-width="1"/>
-<text x="48" y="44" font-size="12" text-anchor="end" fill="#333333">12.5</text>
+<text x="48" y="202" font-size="12" text-anchor="end" fill="#333333">8</text>
+<line x1="52" y1="126.18" x2="56" y2="126.18" stroke="#333333" stroke-width="1"/>
+<text x="48" y="130.18" font-size="12" text-anchor="end" fill="#333333">10</text>
+<line x1="52" y1="54.36" x2="56" y2="54.36" stroke="#333333" stroke-width="1"/>
+<text x="48" y="58.36" font-size="12" text-anchor="end" fill="#333333">12</text>
 <line x1="115.7" y1="356" x2="115.7" y2="360" stroke="#333333" stroke-width="1"/>
 <text x="115.7" y="374" font-size="12" text-anchor="middle" fill="#333333">03-04</text>
 <line x1="206.07" y1="356" x2="206.07" y2="360" stroke="#333333" stroke-width="1"/>
@@ -40,6 +40,6 @@
 <text x="567.52" y="374" font-size="12" text-anchor="middle" fill="#333333">04-08</text>
 <text x="340" y="22" font-size="15" font-weight="bold" text-anchor="middle" fill="#333333">Readings over 40 days</text>
 <g clip-path="url(#plot-area)">
-<path d="M81.82 308.6L120.55 229.6L198 277L275.45 150.6L365.82 198L482 55.8L598.18 119" fill="none" stroke="#0072B2" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M81.82 341.64L120.55 251.86L198 305.73L275.45 162.09L365.82 215.95L482 54.36L598.18 126.18" fill="none" stroke="#0072B2" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
 </g>
 </svg>

@@ -126,6 +126,56 @@ pub fn linear_axis(low: Float64, high: Float64, target: Int) -> Axis:
         set labels = list_push(labels, tick_label(tick, step))
     return Axis("linear", ticks, labels, ticks[0], ticks[len(ticks) - 1])
 
+# An axis whose domain is exactly `low` to `high` (no widening to ticks, except that equal ends are
+# widened as `nice_ticks` does). The ticks are whole steps of 1, 2, 2.5 or 5 times a power of ten
+# that fall inside the domain, the step giving a tick count closest to `target` among the steps
+# that leave at least 2 ticks inside (a step that leaves fewer is skipped, so the step halves down
+# the ladder; the smaller step wins a tie).
+pub fn domain_axis(low: Float64, high: Float64, target: Int) -> Axis:
+    var from = low
+    var to = high
+    if from > to:
+        set from = high
+        set to = low
+    if from == to:
+        var spread = 1.0
+        if from != 0.0:
+            set spread = absolute(from) * 0.1
+        set from = from - spread
+        set to = to + spread
+    var wanted = target
+    if wanted < 1:
+        set wanted = 1
+    let k = decade_of((to - from) / int_to_float(wanted))
+    let exponent = k - 1
+    var best_mantissa = 0
+    var best_first = 0
+    var best_last = 0
+    var best_gap = -1
+    for mantissa in [5, 10, 20, 25, 50, 100]:
+        let step = step_value(1, mantissa, exponent)
+        let first = math_ceil_int(from / step - 0.000000001)
+        let last = math_floor_int(to / step + 0.000000001)
+        if last - first + 1 >= 2:
+            var gap = last - first + 1 - wanted
+            if gap < 0:
+                set gap = 0 - gap
+            if best_gap < 0 or gap < best_gap:
+                set best_gap = gap
+                set best_mantissa = mantissa
+                set best_first = first
+                set best_last = last
+    if best_mantissa == 0:
+        return Axis("linear", [from, to], [tick_label(from, to - from), tick_label(to, to - from)], from, to)
+    var ticks: List[Float64] = []
+    for index in range(best_first, best_last + 1):
+        set ticks = list_push(ticks, step_value(index, best_mantissa, exponent))
+    let step = ticks_step(ticks)
+    var labels: List[Text] = []
+    for tick in ticks:
+        set labels = list_push(labels, tick_label(tick, step))
+    return Axis("linear", ticks, labels, from, to)
+
 # A log axis label: plain through 1000, exponent form from 1e+04, decimals below 1.
 pub fn log_label(value: Float64) -> Text:
     if value >= 10000.0:
@@ -153,6 +203,45 @@ pub fn log_axis(low: Float64, high: Float64) -> Axis:
         set labels = list_push(labels, log_label(tick))
         set exponent = exponent + stride
     return Axis("log", ticks, labels, ticks[0], ticks[len(ticks) - 1])
+
+# A log axis whose domain is exactly `low` to `high`, both above zero, with ticks at the powers of
+# ten inside it (every second, third, ... one when there are more than 10 decades). When fewer
+# than 2 powers of ten fall inside, the domain grows outward to the enclosing powers of ten. Equal
+# ends are widened by a decade each side first.
+pub fn log_domain_axis(low: Float64, high: Float64) -> Axis:
+    var from = low
+    var to = high
+    if from > to:
+        set from = high
+        set to = low
+    if from == to:
+        set from = from / 10.0
+        set to = to * 10.0
+    var first = decade_of(from)
+    if power_of_ten(first) < from:
+        set first = first + 1
+    var last = decade_of(to)
+    if last - first + 1 < 2:
+        set first = decade_of(from)
+        set last = decade_of(to)
+        if power_of_ten(last) < to:
+            set last = last + 1
+        if last == first:
+            set last = last + 1
+        set from = power_of_ten(first)
+        set to = power_of_ten(last)
+    var stride = 1
+    if last - first > 10:
+        set stride = (last - first + 9) // 10
+    var ticks: List[Float64] = []
+    var labels: List[Text] = []
+    var exponent = first
+    while exponent <= last:
+        let tick = power_of_ten(exponent)
+        set ticks = list_push(ticks, tick)
+        set labels = list_push(labels, log_label(tick))
+        set exponent = exponent + stride
+    return Axis("log", ticks, labels, from, to)
 
 # --- time ---------------------------------------------------------------------------------
 

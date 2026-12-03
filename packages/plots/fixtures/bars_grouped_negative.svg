@@ -1,25 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400" role="img" aria-labelledby="plot-title plot-desc" font-family="system-ui, sans-serif">
 <title id="plot-title">Profit by quarter</title>
-<desc id="plot-desc">Bar chart of 2 series; x: 4 categories, y from -10 to 30</desc>
+<desc id="plot-desc">Bar chart of 2 series; x: 4 categories, y from -7.83 to 21.33</desc>
 <defs><clipPath id="plot-area"><rect x="70" y="36" width="496" height="324"/></clipPath></defs>
 <rect width="100%" height="100%" fill="#ffffff"/>
-<line x1="74" y1="356" x2="562" y2="356" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="74" y1="277" x2="562" y2="277" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="74" y1="198" x2="562" y2="198" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="74" y1="119" x2="562" y2="119" stroke="#e5e5e5" stroke-width="1"/>
-<line x1="74" y1="40" x2="562" y2="40" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="74" y1="325.38" x2="562" y2="325.38" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="74" y1="271.17" x2="562" y2="271.17" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="74" y1="216.97" x2="562" y2="216.97" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="74" y1="162.77" x2="562" y2="162.77" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="74" y1="108.57" x2="562" y2="108.57" stroke="#e5e5e5" stroke-width="1"/>
+<line x1="74" y1="54.36" x2="562" y2="54.36" stroke="#e5e5e5" stroke-width="1"/>
 <line x1="74" y1="40" x2="74" y2="356" stroke="#333333" stroke-width="1"/>
 <line x1="74" y1="356" x2="562" y2="356" stroke="#333333" stroke-width="1"/>
-<line x1="70" y1="356" x2="74" y2="356" stroke="#333333" stroke-width="1"/>
-<text x="66" y="360" font-size="12" text-anchor="end" fill="#333333">-10</text>
-<line x1="70" y1="277" x2="74" y2="277" stroke="#333333" stroke-width="1"/>
-<text x="66" y="281" font-size="12" text-anchor="end" fill="#333333">0</text>
-<line x1="70" y1="198" x2="74" y2="198" stroke="#333333" stroke-width="1"/>
-<text x="66" y="202" font-size="12" text-anchor="end" fill="#333333">10</text>
-<line x1="70" y1="119" x2="74" y2="119" stroke="#333333" stroke-width="1"/>
-<text x="66" y="123" font-size="12" text-anchor="end" fill="#333333">20</text>
-<line x1="70" y1="40" x2="74" y2="40" stroke="#333333" stroke-width="1"/>
-<text x="66" y="44" font-size="12" text-anchor="end" fill="#333333">30</text>
+<line x1="70" y1="325.38" x2="74" y2="325.38" stroke="#333333" stroke-width="1"/>
+<text x="66" y="329.38" font-size="12" text-anchor="end" fill="#333333">-5</text>
+<line x1="70" y1="271.17" x2="74" y2="271.17" stroke="#333333" stroke-width="1"/>
+<text x="66" y="275.17" font-size="12" text-anchor="end" fill="#333333">0</text>
+<line x1="70" y1="216.97" x2="74" y2="216.97" stroke="#333333" stroke-width="1"/>
+<text x="66" y="220.97" font-size="12" text-anchor="end" fill="#333333">5</text>
+<line x1="70" y1="162.77" x2="74" y2="162.77" stroke="#333333" stroke-width="1"/>
+<text x="66" y="166.77" font-size="12" text-anchor="end" fill="#333333">10</text>
+<line x1="70" y1="108.57" x2="74" y2="108.57" stroke="#333333" stroke-width="1"/>
+<text x="66" y="112.57" font-size="12" text-anchor="end" fill="#333333">15</text>
+<line x1="70" y1="54.36" x2="74" y2="54.36" stroke="#333333" stroke-width="1"/>
+<text x="66" y="58.36" font-size="12" text-anchor="end" fill="#333333">20</text>
 <line x1="135" y1="356" x2="135" y2="360" stroke="#333333" stroke-width="1"/>
 <text x="135" y="374" font-size="12" text-anchor="middle" fill="#333333">Q1</text>
 <line x1="257" y1="356" x2="257" y2="360" stroke="#333333" stroke-width="1"/>
@@ -31,14 +34,14 @@
 <text transform="translate(14 198) rotate(-90)" font-size="13" text-anchor="middle" fill="#333333">profit</text>
 <text x="318" y="22" font-size="15" font-weight="bold" text-anchor="middle" fill="#333333">Profit by quarter</text>
 <g clip-path="url(#plot-area)">
-<rect x="86.2" y="182.2" width="48.8" height="94.8" fill="#0072B2"/>
-<rect x="208.2" y="277" width="48.8" height="31.6" fill="#0072B2"/>
-<rect x="330.2" y="213.8" width="48.8" height="63.2" fill="#0072B2"/>
-<rect x="452.2" y="158.5" width="48.8" height="118.5" fill="#0072B2"/>
-<rect x="135" y="205.9" width="48.8" height="71.1" fill="#E69F00"/>
-<rect x="257" y="253.3" width="48.8" height="23.7" fill="#E69F00"/>
-<rect x="379" y="277" width="48.8" height="51.35" fill="#E69F00"/>
-<rect x="501" y="119" width="48.8" height="158" fill="#E69F00"/>
+<rect x="86.2" y="141.09" width="48.8" height="130.08" fill="#0072B2"/>
+<rect x="208.2" y="271.17" width="48.8" height="43.37" fill="#0072B2"/>
+<rect x="330.2" y="184.45" width="48.8" height="86.72" fill="#0072B2"/>
+<rect x="452.2" y="108.57" width="48.8" height="162.6" fill="#0072B2"/>
+<rect x="135" y="173.61" width="48.8" height="97.56" fill="#E69F00"/>
+<rect x="257" y="238.65" width="48.8" height="32.52" fill="#E69F00"/>
+<rect x="379" y="271.17" width="48.8" height="70.47" fill="#E69F00"/>
+<rect x="501" y="54.36" width="48.8" height="216.81" fill="#E69F00"/>
 </g>
 <rect x="580" y="43" width="10" height="10" fill="#0072B2"/>
 <text x="598" y="52" font-size="12" text-anchor="start" fill="#333333">2023</text>

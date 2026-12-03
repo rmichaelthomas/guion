@@ -14,6 +14,10 @@ E  determinism: running each chart twice gives identical bytes, equal to the fix
 F  margins: no mark coordinate (path vertices, circle centres, line ends, box rects) lies on the
    plot frame (the axis lines, which the clip-path rect surrounds by 4 px) or on the clip rect;
    only a bar or histogram rect may touch the frame, on its zero baseline (one horizontal edge)
+G  fill: on every linear numeric axis the marks span at least 1/1.15 of the plot frame (the axis
+   span is at most 1.15 x the data span, so no whole-step overshoot); the histogram's x marks
+   span at least 88 percent. Skipped: categorical axes, log axes (uneven ticks) and a dimension
+   whose marks have no extent (the degenerate widening)
 """
 import re
 import subprocess
@@ -147,11 +151,66 @@ def margins(root, marks, name, problems):
                 problems.append(f"{name}: a box rect edge lies on the plot frame")
 
 
+def mark_extent(marks):
+    xs, ys = [], []
+    for element in marks:
+        kind, a = tag(element), element.attrib
+        if kind == "path":
+            for x, y in path_points(a["d"]):
+                xs.append(x)
+                ys.append(y)
+        elif kind == "circle":
+            xs.append(float(a["cx"]))
+            ys.append(float(a["cy"]))
+        elif kind == "line":
+            xs += [float(a["x1"]), float(a["x2"])]
+            ys += [float(a["y1"]), float(a["y2"])]
+        elif kind == "rect":
+            x, y, w, h = (float(a[k]) for k in ("x", "y", "width", "height"))
+            xs += [x, x + w]
+            ys += [y, y + h]
+    return xs, ys
+
+
+def uneven(positions):
+    gaps = [b - a for a, b in zip(positions, positions[1:])]
+    return len(gaps) > 1 and max(gaps) - min(gaps) > 0.1
+
+
+def fill(root, marks, name, problems):
+    frame, _ = frame_of(root)
+    if frame is None:
+        return
+    left, top, right, bottom = frame
+    desc = next((e.text or "" for e in root if tag(e) == "desc"), "")
+    categorical = "categories" in desc or desc.startswith("Box")
+    ticks_y = sorted(float(e.attrib["y1"]) for e in root if tag(e) == "line"
+                     and e.attrib.get("stroke") == "#333333"
+                     and abs(float(e.attrib["x2"]) - left) < 0.005 and e.attrib["y1"] == e.attrib["y2"])
+    ticks_x = sorted(float(e.attrib["x1"]) for e in root if tag(e) == "line"
+                     and e.attrib.get("stroke") == "#333333"
+                     and abs(float(e.attrib["y1"]) - bottom) < 0.005 and e.attrib["x1"] == e.attrib["x2"]
+                     and float(e.attrib["y2"]) > bottom)
+    xs, ys = mark_extent(marks)
+    histogram = name.startswith("histogram")
+    for label, values, lo, hi, ticks, skip in (
+            ("x", xs, left, right, ticks_x, categorical), ("y", ys, top, bottom, ticks_y, False)):
+        if skip or not values or uneven(ticks):
+            continue
+        span = max(values) - min(values)
+        if span <= 0.005:
+            continue
+        share = span / (hi - lo)
+        need = 0.88 if (histogram and label == "x") else 1 / 1.15
+        if share < need:
+            problems.append(f"{name}: the marks fill {share:.3f} of the {label} axis, below {need:.3f}")
+
+
 def assertions(folder, binary):
     package = folder.resolve().parent
     names = sorted(p.stem for p in folder.glob("*.svg"))
-    results = {k: [] for k in "ABCDEF"}
-    failures = {k: [] for k in "ABCDEF"}
+    results = {k: [] for k in "ABCDEFG"}
+    failures = {k: [] for k in "ABCDEFG"}
     shapes = {}
     for name in names:
         text = (folder / f"{name}.svg").read_text(encoding="utf-8")
@@ -195,6 +254,8 @@ def assertions(folder, binary):
                 inside(root, element, failures["C"], name)
             # F: margins
             margins(root, marks, name, failures["F"])
+            # G: fill
+            fill(root, marks, name, failures["G"])
     # C: proportional bars
     if "bars" in shapes:
         marks = marks_of(shapes["bars"])
@@ -230,6 +291,7 @@ def main():
         ("D", "coordinates have at most 2 decimals and no -0"),
         ("E", "two runs identical and equal to the fixture"),
         ("F", "no mark on the plot frame (bar baselines excepted)"),
+        ("G", "marks fill at least 1/1.15 of each linear axis (no tick overshoot)"),
     ]
     lines = [f"| # | assertion | files | result |", "|---|---|---|---|"]
     for key, label in rows:
