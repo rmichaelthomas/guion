@@ -1,6 +1,6 @@
 # Build and verify
 
-All commands run from the repository root. Node 22 or later; Python is invoked as `python3`, never `python`. Rust 1.97.1 with the `wasm32-unknown-unknown` target is needed only to rebuild the playground (`export PATH="$HOME/.cargo/bin:$PATH"`).
+All commands run from the repository root. Node 22 or later; Python is invoked as `python3`, never `python`. Binaryen's `wasm-opt` (`brew install binaryen`) is needed by `site/tools/build-wasm.sh`. Rust 1.97.1 with the `wasm32-unknown-unknown` target is needed only to rebuild the playground (`export PATH="$HOME/.cargo/bin:$PATH"`).
 
 ## Commands
 

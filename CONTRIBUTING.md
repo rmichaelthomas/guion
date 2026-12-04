@@ -4,7 +4,7 @@ Guion is a pre-release project. Contributions should keep the implemented langua
 
 ## Development setup
 
-Install Rust and Cargo, clone the repository, and use the locked dependency versions. The default core build does not require Python. Python interoperability is an explicit feature for work that needs the bridge.
+Install Rust and Cargo, clone the repository, and use the locked dependency versions. Rebuilding the browser modules (`site/tools/build-wasm.sh`) also needs Binaryen's `wasm-opt` (`brew install binaryen`, or the `binaryen` package of your distribution), and `scripts/verify-vm-size.sh` needs `twiggy` (`cargo install twiggy --locked`) as well. The default core build does not require Python. Python interoperability is an explicit feature for work that needs the bridge.
 
 ## Before submitting a change
 
@@ -36,7 +36,7 @@ Artifact-format assertions in Rust tests must compare against `guion_model::Arti
 
 These keep a MINOR release additive (see [VERSIONING.md](VERSIONING.md)).
 
-- **Standard-library surface.** `language/surface-0.4.0.json` is the output of `guion doc --all --json` for 0.4.0, kept as the snapshot later releases are compared against (`language/surface-0.3.0.json` stays as the previous one, and 0.4.0 is checked against it). To check a build: `guion doc --all --json > /tmp/now.json`, then `cargo xtask surface-diff --from language/surface-0.4.0.json --to /tmp/now.json`. The command lists additions and exits 0; it exits 1 and names each module, function, record or record field that was removed or re-signed. A function is re-signed when its parameter names, parameter types, result type or effects differ. The `deprecated` note, `source` and summaries are not compared.
+- **Standard-library surface.** `language/surface-0.4.0.json` is the output of `guion doc --all --json` for 0.4.0, kept as the snapshot later releases are compared against (`language/surface-0.3.0.json` stays as the previous one, and 0.4.0 is checked against it). To check a build: `guion doc --all --json > /tmp/now.json`, then `cargo xtask surface-diff --from language/surface-0.4.0.json --to /tmp/now.json --allow-resign std:http_server.http_request_value`. `http_request_value` was re-signed on purpose in 0.9.0, when it gained the `network.socket` effect for `Request.peer` (the "Breaking, `std:http_response`" entry under 0.9.0 in `CHANGELOG.md`), so it is the one allowed re-signing; any other re-signing is still a failure. The command lists additions and exits 0; it exits 1 and names each module, function, record or record field that was removed or re-signed. A function is re-signed when its parameter names, parameter types, result type or effects differ. The `deprecated` note, `source` and summaries are not compared.
 
 - **Docs name the release.** `shipped_getting_started_names_this_release` (`crates/cli/tests/release_hygiene.rs`) requires every version `docs/getting-started.md` names to be the `X.Y.Z` core of `[workspace.package].version` in `Cargo.toml`, so `0.4.0-rc.1` is documented as `0.4.0`. While the changelog's top section is marked `(unreleased)`, the page may also name that section's version, so it can be updated before the version bump. Anything else fails.
 
