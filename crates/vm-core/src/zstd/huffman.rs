@@ -18,6 +18,10 @@ pub struct HufTable {
     /// The weights the table was built from (symbol 0 up to the last symbol), kept so the
     /// encoder can reuse a dictionary's table.
     pub weights: Vec<u8>,
+    /// Built the first time four streams are decoded: for each `max_bits`-bit prefix, the
+    /// first symbol, a second symbol when its code fits in the bits left, the bits both take
+    /// and how many symbols there are: `s1 | s2 << 8 | bits << 16 | count << 24`.
+    pairs: std::cell::OnceCell<Box<[u32; 4096]>>,
 }
 
 /// Decodes the FSE-compressed weights of a Huffman tree description.
@@ -51,6 +55,42 @@ fn decode_compressed_weights(table: &FseTable, stream: &[u8]) -> Fallible<Vec<u8
         return Err("a Huffman tree describes more than 255 weights");
     }
     Ok(weights)
+}
+
+/// One round of one stream's fast path: reloads the word the next bits sit in and reads four
+/// lookups from it by an offset (7 bits already read plus 4 * 12 fit in 64); a lookup gives two
+/// symbols when both codes fit in the bits it looks at. Does nothing and returns false when the
+/// stream has no whole word left or the segment has no room for 16 more bytes. The four streams
+/// are taken one after another, so each needs few registers, and the processor overlaps them.
+#[inline(always)]
+fn pair_round(
+    pairs: &[u32; 4096],
+    data: &[u8],
+    place: &mut (usize, u32),
+    segment: &mut [u8],
+    op: &mut usize,
+) -> bool {
+    let end = place.0.wrapping_sub((place.1 >> 3) as usize);
+    if end < 8 || *op + 16 > segment.len() {
+        return false;
+    }
+    let mut read = place.1 & 7;
+    let value = u64::from_le_bytes(data[end - 8..end].try_into().expect("eight bytes"));
+    let window: &mut [u8; 16] = (&mut segment[*op..*op + 16])
+        .try_into()
+        .expect("sixteen bytes");
+    let mut at = 0usize;
+    for _ in 0..4 {
+        let entry = pairs[(value.wrapping_shl(read) >> 52) as usize];
+        // The high bits of `read` collect the symbol counts; only its low six bits are used.
+        read = read.wrapping_add(entry >> 16);
+        at &= 7;
+        window[at..at + 2].copy_from_slice(&(entry as u16).to_le_bytes());
+        at += (entry >> 24) as usize;
+    }
+    *op += at;
+    *place = (end, read & 63);
+    true
 }
 
 impl HufTable {
@@ -107,6 +147,7 @@ impl HufTable {
             max_bits: log,
             entries,
             weights,
+            pairs: std::cell::OnceCell::new(),
         })
     }
 
@@ -166,6 +207,36 @@ impl HufTable {
         Ok(())
     }
 
+    fn build_pairs(&self) -> Box<[u32; 4096]> {
+        // Indexed by 12 bits whatever the longest code is: a table of fewer bits is read at the
+        // prefix of the index.
+        let spare = MAX_BITS - self.max_bits;
+        let mut pairs = Box::new([0u32; 4096]);
+        for (index, slot) in pairs.iter_mut().enumerate() {
+            let first = self.entries[index >> spare];
+            let first_bits = u32::from(first >> 8);
+            let mut bits = first_bits;
+            let mut count = 1u32;
+            let mut second = 0u32;
+            let left = MAX_BITS - first_bits;
+            if left > 0 {
+                // What follows the first code is known only in its top `left` bits; a code
+                // that fits in them is the same whatever the bits after it are.
+                let next = self.entries[((index << first_bits) & 0xFFF) >> spare];
+                if u32::from(next >> 8) <= left {
+                    second = u32::from(next & 0xFF);
+                    bits += u32::from(next >> 8);
+                    count = 2;
+                }
+            }
+            // The two symbols in the low half; the bits both codes take, then how many symbols.
+            // The count sits above the bits so that the bits can be added up with the count
+            // riding along: only the low six bits of a sum are ever used.
+            *slot = u32::from(first & 0xFF) | (second << 8) | ((bits | (count << 8)) << 16);
+        }
+        pairs
+    }
+
     /// Decodes four streams whose outputs are consecutive segments of `out`.
     pub fn decode_4x(&self, streams: [&[u8]; 4], out: &mut [u8]) -> Fallible<()> {
         let segment = out.len().div_ceil(4);
@@ -179,43 +250,47 @@ impl HufTable {
         let mut r1 = RevReader::new(streams[1]).ok_or("a literals stream has no end marker")?;
         let mut r2 = RevReader::new(streams[2]).ok_or("a literals stream has no end marker")?;
         let mut r3 = RevReader::new(streams[3]).ok_or("a literals stream has no end marker")?;
-        let shift = 64 - self.max_bits;
         let table = &self.entries;
-        let rounds = fourth.len() / 4;
-        let mut lanes = first
-            .chunks_exact_mut(4)
-            .zip(second.chunks_exact_mut(4))
-            .zip(third.chunks_exact_mut(4))
-            .zip(fourth.chunks_exact_mut(4));
-        // Four symbols per stream per round: 4 * 12 bits fit in the 56 a refill guarantees.
-        for _ in 0..rounds {
-            let (((o0, o1), o2), o3) = lanes.next().expect("rounds fit the segments");
-            r0.refill();
-            r1.refill();
-            r2.refill();
-            r3.refill();
-            for step in 0..4 {
-                let e0 = table[(r0.top() >> shift) as usize & 0xFFF];
-                let e1 = table[(r1.top() >> shift) as usize & 0xFFF];
-                let e2 = table[(r2.top() >> shift) as usize & 0xFFF];
-                let e3 = table[(r3.top() >> shift) as usize & 0xFFF];
-                r0.consume(u32::from(e0 >> 8));
-                r1.consume(u32::from(e1 >> 8));
-                r2.consume(u32::from(e2 >> 8));
-                r3.consume(u32::from(e3 >> 8));
-                o0[step] = e0 as u8;
-                o1[step] = e1 as u8;
-                o2[step] = e2 as u8;
-                o3[step] = e3 as u8;
+        let mut ops = [0usize; 4];
+        // While every stream holds a whole word and room for 16 more bytes, a round reloads the
+        // word the next bits sit in and reads four lookups from it by an offset (7 bits already
+        // read plus 4 * 12 fit in 64); a lookup gives two symbols when both codes fit in the
+        // bits it looks at.
+        if let (Some(mut p0), Some(mut p1), Some(mut p2), Some(mut p3)) = (
+            r0.word_position(),
+            r1.word_position(),
+            r2.word_position(),
+            r3.word_position(),
+        ) {
+            let pairs = self.pairs.get_or_init(|| self.build_pairs());
+            let mut alive = true;
+            while alive {
+                alive = pair_round(pairs, streams[0], &mut p0, first, &mut ops[0]);
+                alive |= pair_round(pairs, streams[1], &mut p1, second, &mut ops[1]);
+                alive |= pair_round(pairs, streams[2], &mut p2, third, &mut ops[2]);
+                alive |= pair_round(pairs, streams[3], &mut p3, fourth, &mut ops[3]);
             }
+            r0 = RevReader::at_word_position(streams[0], p0.0, p0.1);
+            r1 = RevReader::at_word_position(streams[1], p1.0, p1.1);
+            r2 = RevReader::at_word_position(streams[2], p2.0, p2.1);
+            r3 = RevReader::at_word_position(streams[3], p3.0, p3.1);
         }
-        let at = rounds * 4;
         let max = self.max_bits;
-        for (reader, segment_out) in [&mut r0, &mut r1, &mut r2, &mut r3]
+        for ((reader, segment_out), op) in [&mut r0, &mut r1, &mut r2, &mut r3]
             .into_iter()
             .zip([first, second, third, fourth])
+            .zip(ops)
         {
-            for slot in segment_out[at..].iter_mut() {
+            let mut chunks = segment_out[op..].chunks_exact_mut(4);
+            for chunk in &mut chunks {
+                reader.refill();
+                for slot in chunk.iter_mut() {
+                    let entry = table[reader.peek(max) as usize & 0xFFF];
+                    reader.consume(u32::from(entry >> 8));
+                    *slot = entry as u8;
+                }
+            }
+            for slot in chunks.into_remainder() {
                 reader.refill();
                 let entry = table[reader.peek(max) as usize & 0xFFF];
                 reader.consume(u32::from(entry >> 8));

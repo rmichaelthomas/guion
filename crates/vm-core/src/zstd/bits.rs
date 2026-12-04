@@ -7,6 +7,7 @@
 
 /// Reads a stream backward from its sentinel bit. The next bits to read sit at the top of
 /// `container`.
+#[derive(Clone, Copy)]
 pub struct RevReader<'a> {
     data: &'a [u8],
     /// Bytes `data[..pos]` have not been loaded into `container` yet.
@@ -52,18 +53,20 @@ impl<'a> RevReader<'a> {
             self.pos -= take as usize;
             self.bits += (take * 8) as i32;
         } else {
-            self.refill_slow();
+            *self = self.refilled_slow();
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn refill_slow(&mut self) {
+    fn refilled_slow(mut self) -> Self {
+        // By value, so that a reader in a loop stays in registers.
         while self.bits <= 56 && self.pos > 0 {
             self.pos -= 1;
             self.container |= u64::from(self.data[self.pos]) << (56 - self.bits);
             self.bits += 8;
         }
+        self
     }
 
     /// The container: the next bits to read are at its top.
@@ -102,6 +105,39 @@ impl<'a> RevReader<'a> {
     #[inline(always)]
     pub fn at_start(&self) -> bool {
         self.pos == 0 && self.bits == 0
+    }
+
+    /// The reader taken apart into its stream, the bytes not yet loaded, the container and the
+    /// bits valid in it, for a loop that keeps them in registers.
+    #[inline(always)]
+    pub fn into_parts(self) -> (&'a [u8], usize, u64, i32) {
+        (self.data, self.pos, self.container, self.bits)
+    }
+
+    /// The place reached, as (bytes before the end of the word the next bits sit in, bits of
+    /// that word's top already read), for loops that reload a whole word each round. `None`
+    /// when reads ran past the start.
+    #[inline]
+    pub fn word_position(&self) -> Option<(usize, u32)> {
+        if self.bits < 0 {
+            return None;
+        }
+        let total = self.pos * 8 + self.bits as usize;
+        let end = total.div_ceil(8);
+        Some((end, (end * 8 - total) as u32))
+    }
+
+    /// The reader positioned where [`word_position`](Self::word_position) said.
+    pub fn at_word_position(data: &'a [u8], end: usize, read: u32) -> Self {
+        let mut reader = RevReader {
+            data,
+            pos: end,
+            container: 0,
+            bits: 0,
+        };
+        reader.refill();
+        reader.consume(read);
+        reader
     }
 
     /// Bits left in the stream, when none were over-read.

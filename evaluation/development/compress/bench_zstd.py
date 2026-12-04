@@ -8,8 +8,8 @@ Inputs: `rows.csv` (35.8 MB, from `evaluation/development/frames/generate.py`) a
 uncompressed Parquet file Guion writes from it (`frame_write_parquet_with(frame, path, "none")`,
 about 30 MB; made here when `--parquet` is not given).
 
-For each level, both sides compress the input three times and keep the best time, and both
-decode libzstd's frame three times and keep the best time (so the decoders read the same bytes).
+For each level, both sides compress the input five times and keep the best time, and both
+decode libzstd's frame five times and keep the best time (so the decoders read the same bytes).
 Guion's times are taken inside a Guion program with `unix_time_ms()`, so they cover the
 `std:compress` call and nothing else. With `--before-guion` (a build of the previous release,
 whose encoder is `ruzstd`'s only level) the same measurement is made with `zstd_compress`.
@@ -54,7 +54,7 @@ def guion_program(call, lib_frames, name, levels):
         "    var best_o = 1000000000",
         "    var size = 0",
         "    var round = 0",
-        "    while round < 3:",
+        "    while round < 5:",
         "        let start = unix_time_ms()",
         f"        let packed = {call}",
         "        let middle = unix_time_ms()",
@@ -93,13 +93,13 @@ def libzstd_row(data, level):
     cctx = zstandard.ZstdCompressor(level=level)
     best_c = 1e9
     frame = b""
-    for _ in range(3):
+    for _ in range(5):
         started = time.perf_counter()
         frame = cctx.compress(data)
         best_c = min(best_c, time.perf_counter() - started)
     dctx = zstandard.ZstdDecompressor()
     best_d = 1e9
-    for _ in range(3):
+    for _ in range(5):
         started = time.perf_counter()
         dctx.decompress(frame)
         best_d = min(best_d, time.perf_counter() - started)

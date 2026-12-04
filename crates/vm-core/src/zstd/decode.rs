@@ -6,9 +6,10 @@
 
 use super::bits::RevReader;
 use super::fse::{
-    build_table, predefined_table, read_norm_count, rle_table, SeqKind, SeqTable, LL_DEFAULT_LOG,
-    LL_DEFAULT_NORM, LL_MAX_LOG, LL_MAX_SYMBOL, ML_DEFAULT_LOG, ML_DEFAULT_NORM, ML_MAX_LOG,
-    ML_MAX_SYMBOL, OF_DEFAULT_LOG, OF_DEFAULT_NORM, OF_MAX_LOG, OF_MAX_SYMBOL, SEQ_CELLS,
+    build_table, predefined_table, read_norm_count, rle_table, SeqCell, SeqKind, SeqTable,
+    LL_DEFAULT_LOG, LL_DEFAULT_NORM, LL_MAX_LOG, LL_MAX_SYMBOL, ML_DEFAULT_LOG, ML_DEFAULT_NORM,
+    ML_MAX_LOG, ML_MAX_SYMBOL, OF_DEFAULT_LOG, OF_DEFAULT_NORM, OF_MAX_LOG, OF_MAX_SYMBOL,
+    SEQ_CELLS,
 };
 use super::huffman::HufTable;
 use super::xxhash::{xxh64, Xxh64};
@@ -455,9 +456,14 @@ fn copy16(buf: &mut [u8], from: usize, to: usize) {
 /// `SLACK` bytes of room past the end of the copy.
 #[inline(always)]
 fn copy_match(out: &mut Out, offset: usize, length: usize) {
-    let pos = out.pos;
+    copy_match_at(&mut out.buf[..], out.pos, offset, length);
+    out.pos += length;
+}
+
+/// Copies `length` bytes from `offset` back of `pos` to `pos` in `buf` (it may overlap).
+#[inline(always)]
+fn copy_match_at(buf: &mut [u8], pos: usize, offset: usize, length: usize) {
     let start = pos - offset;
-    let buf = &mut out.buf[..];
     if offset >= 16 {
         if length <= 16 {
             copy16(buf, start, pos);
@@ -513,25 +519,22 @@ fn copy_match(out: &mut Out, offset: usize, length: usize) {
             }
         }
     }
-    out.pos = pos + length;
 }
 
 /// Appends literals, in 16-byte steps that may write up to 15 bytes past their end.
 #[inline(always)]
-fn copy_literals(out: &mut Out, lits: &[u8], at: usize, length: usize) {
-    let pos = out.pos;
+fn copy_literals_at(buf: &mut [u8], pos: usize, lits: &[u8], at: usize, length: usize) {
     if length <= 16 {
         let chunk: [u8; 16] = lits[at..at + 16].try_into().expect("16 bytes");
-        out.buf[pos..pos + 16].copy_from_slice(&chunk);
+        buf[pos..pos + 16].copy_from_slice(&chunk);
     } else {
         let rounded = (length + 15) & !15;
         let source = &lits[at..at + rounded];
-        let target = &mut out.buf[pos..pos + rounded];
+        let target = &mut buf[pos..pos + rounded];
         for (to, from) in target.chunks_exact_mut(16).zip(source.chunks_exact(16)) {
             to.copy_from_slice(from);
         }
     }
-    out.pos = pos + length;
 }
 
 /// What a block needs to know about where it writes.
@@ -548,6 +551,185 @@ struct Place<'a> {
     window: u64,
     /// The caller's limit, for the error message.
     limit: u64,
+}
+
+/// Why a block's sequences could not be carried out.
+#[derive(Clone, Copy)]
+enum SeqError {
+    RepeatZero,
+    Literals,
+    Exceeded(usize),
+    Window,
+    BeforeStart,
+    StreamEnd,
+}
+
+/// What a block's sequences are executed against.
+struct Sequences<'a> {
+    ll_cells: &'a [SeqCell],
+    of_cells: &'a [SeqCell],
+    ml_cells: &'a [SeqCell],
+    lits: &'a [u8],
+    lit_len: usize,
+    count: usize,
+    cap: usize,
+    frame_start: usize,
+    fast_offset: usize,
+}
+
+/// A match that is not the common one: one that reaches into a dictionary, or one that is
+/// refused.
+#[cold]
+#[inline(never)]
+fn match_slow(out: &mut Out, offset: usize, ml: usize, place: &Place<'_>) -> Result<(), SeqError> {
+    let in_frame = out.pos - place.frame_start;
+    if offset <= in_frame {
+        if place.dict.is_empty() && offset as u64 > place.window {
+            return Err(SeqError::Window);
+        }
+        copy_match(out, offset, ml);
+        return Ok(());
+    }
+    // The match starts in the dictionary, and may run on into the output.
+    let dict = place.dict;
+    let into_dict = offset - in_frame;
+    if place.flushed > 0 || into_dict > dict.len() {
+        return Err(SeqError::BeforeStart);
+    }
+    let from_dict = into_dict.min(ml);
+    let begin = dict.len() - into_dict;
+    out.push(&dict[begin..begin + from_dict]);
+    if ml > from_dict {
+        copy_match(out, offset, ml - from_dict);
+    }
+    Ok(())
+}
+
+/// Carries out a block's sequences: for each, its literals and then its match. Returns how many
+/// literals were used. Kept apart from the block's setup so that its few live values stay in
+/// registers.
+#[inline(never)]
+fn run_sequences(
+    run: &Sequences<'_>,
+    reader: RevReader<'_>,
+    states: [usize; 3],
+    out: &mut Out,
+    reps: &mut [u32; 3],
+    place: &Place<'_>,
+) -> Result<usize, SeqError> {
+    let [mut ll_state, mut of_state, mut ml_state] = states;
+    // The reader's state lives in local variables, so that it stays in registers.
+    let (data, mut pos, mut container, mut bits) = reader.into_parts();
+    macro_rules! refill {
+        () => {{
+            if pos >= 8 {
+                let word = u64::from_le_bytes(data[pos - 8..pos].try_into().expect("eight bytes"));
+                let have = bits as u32;
+                container |= word >> have;
+                let take = (63 - have) >> 3;
+                pos -= take as usize;
+                bits += (take * 8) as i32;
+            } else {
+                while bits <= 56 && pos > 0 {
+                    pos -= 1;
+                    container |= u64::from(data[pos]) << (56 - bits);
+                    bits += 8;
+                }
+            }
+        }};
+    }
+    macro_rules! read {
+        ($count:expr) => {{
+            let count: u32 = $count;
+            let value = (container >> 1) >> (63 - count);
+            container <<= count;
+            bits -= count as i32;
+            value
+        }};
+    }
+    let lits = run.lits;
+    let lit_len = run.lit_len;
+    let mut lit_pos = 0usize;
+    let mut remaining = run.count;
+    let mut recent = *reps;
+    let mut out_pos = out.pos;
+    loop {
+        // Symbols first, then the extra bits: offset, match length, literal length.
+        let ll_cell = run.ll_cells[ll_state & (SEQ_CELLS - 1)];
+        let of_cell = run.of_cells[of_state & (SEQ_CELLS - 1)];
+        let ml_cell = run.ml_cells[ml_state & (SEQ_CELLS - 1)];
+        refill!();
+        let extra_total = u32::from(of_cell.extra_bits)
+            + u32::from(ml_cell.extra_bits)
+            + u32::from(ll_cell.extra_bits);
+        let of_value = of_cell.value_base as u64 + read!(u32::from(of_cell.extra_bits));
+        if extra_total > 30 {
+            refill!();
+        }
+        let ml = (ml_cell.value_base + read!(u32::from(ml_cell.extra_bits)) as u32) as usize;
+        let ll = (ll_cell.value_base + read!(u32::from(ll_cell.extra_bits)) as u32) as usize;
+        // Resolve the offset and keep the three recent ones.
+        let offset: usize;
+        if of_value > 3 {
+            offset = (of_value - 3) as usize;
+            recent[2] = recent[1];
+            recent[1] = recent[0];
+            recent[0] = offset as u32;
+        } else {
+            let index = of_value as usize - 1 + usize::from(ll == 0);
+            let value = if index == 3 {
+                recent[0].wrapping_sub(1)
+            } else {
+                recent[index]
+            };
+            if value == 0 {
+                return Err(SeqError::RepeatZero);
+            }
+            if index != 1 && index != 0 {
+                recent[2] = recent[1];
+            }
+            if index != 0 {
+                recent[1] = recent[0];
+                recent[0] = value;
+            }
+            offset = value as usize;
+        }
+        // Literals, then the match.
+        if ll > lit_len - lit_pos {
+            return Err(SeqError::Literals);
+        }
+        let after = out_pos + ll + ml;
+        if after > run.cap {
+            return Err(SeqError::Exceeded(after));
+        }
+        copy_literals_at(&mut out.buf[..], out_pos, lits, lit_pos, ll);
+        out_pos += ll;
+        lit_pos += ll;
+        if offset <= out_pos - run.frame_start && offset <= run.fast_offset {
+            copy_match_at(&mut out.buf[..], out_pos, offset, ml);
+            out_pos += ml;
+        } else {
+            out.pos = out_pos;
+            match_slow(out, offset, ml, place)?;
+            out_pos = out.pos;
+        }
+        remaining -= 1;
+        if remaining == 0 {
+            break;
+        }
+        if extra_total > 30 {
+            refill!();
+        }
+        ll_state = ll_cell.base_state as usize + read!(u32::from(ll_cell.nbits)) as usize;
+        ml_state = ml_cell.base_state as usize + read!(u32::from(ml_cell.nbits)) as usize;
+        of_state = of_cell.base_state as usize + read!(u32::from(of_cell.nbits)) as usize;
+    }
+    if pos != 0 || bits != 0 {
+        return Err(SeqError::StreamEnd);
+    }
+    out.pos = out_pos;
+    *reps = recent;
+    Ok(lit_pos)
 }
 
 pub struct BlockDecoder {
@@ -853,106 +1035,47 @@ impl BlockDecoder {
         let mut reader =
             RevReader::new(stream).ok_or_else(|| bad("a sequence stream has no end marker"))?;
         reader.refill();
-        let mut ll_state = reader.read(ll_table.log) as usize;
-        let mut of_state = reader.read(of_table.log) as usize;
-        let mut ml_state = reader.read(ml_table.log) as usize;
-        let ll_cells = &ll_table.cells[..];
-        let of_cells = &of_table.cells[..];
-        let ml_cells = &ml_table.cells[..];
-        let lits = &self.lits[..];
-        let lit_len = self.lit_len;
-        let mut lit_pos = 0usize;
+        let states = [
+            reader.read(ll_table.log) as usize,
+            reader.read(of_table.log) as usize,
+            reader.read(ml_table.log) as usize,
+        ];
         out.ensure(cap, place.cap);
         let mut reps = self.reps;
-        let history_limit = place.window;
-        let dict = place.dict;
-        let mut remaining = count;
-        loop {
-            // Symbols first, then the extra bits: offset, match length, literal length.
-            let ll_cell = ll_cells[ll_state & (SEQ_CELLS - 1)];
-            let of_cell = of_cells[of_state & (SEQ_CELLS - 1)];
-            let ml_cell = ml_cells[ml_state & (SEQ_CELLS - 1)];
-            reader.refill();
-            let extra_total = u32::from(of_cell.extra_bits)
-                + u32::from(ml_cell.extra_bits)
-                + u32::from(ll_cell.extra_bits);
-            let of_value = of_cell.value_base as u64 + reader.read(u32::from(of_cell.extra_bits));
-            if extra_total > 30 {
-                reader.refill();
-            }
-            let ml =
-                (ml_cell.value_base + reader.read(u32::from(ml_cell.extra_bits)) as u32) as usize;
-            let ll =
-                (ll_cell.value_base + reader.read(u32::from(ll_cell.extra_bits)) as u32) as usize;
-            // Resolve the offset and keep the three recent ones.
-            let offset: usize;
-            if of_value > 3 {
-                offset = (of_value - 3) as usize;
-                reps[2] = reps[1];
-                reps[1] = reps[0];
-                reps[0] = offset as u32;
+        let run = Sequences {
+            ll_cells: &ll_table.cells[..],
+            of_cells: &of_table.cells[..],
+            ml_cells: &ml_table.cells[..],
+            lits: &self.lits[..],
+            lit_len: self.lit_len,
+            count,
+            cap,
+            frame_start: place.frame_start,
+            // Offsets past this are refused, and so is anything reaching before the frame or into
+            // a dictionary: those go the slow way.
+            fast_offset: if place.dict.is_empty() {
+                usize::try_from(place.window).unwrap_or(usize::MAX)
             } else {
-                let index = of_value as usize - 1 + usize::from(ll == 0);
-                let value = if index == 3 {
-                    reps[0].wrapping_sub(1)
-                } else {
-                    reps[index]
-                };
-                if value == 0 {
-                    return Err(bad("a repeat offset resolves to zero"));
-                }
-                if index != 1 && index != 0 {
-                    reps[2] = reps[1];
-                }
-                if index != 0 {
-                    reps[1] = reps[0];
-                    reps[0] = value;
-                }
-                offset = value as usize;
+                usize::MAX
+            },
+        };
+        let lit_pos = match run_sequences(&run, reader, states, out, &mut reps, place) {
+            Ok(lit_pos) => lit_pos,
+            Err(SeqError::RepeatZero) => return Err(bad("a repeat offset resolves to zero")),
+            Err(SeqError::Literals) => {
+                return Err(bad("a sequence takes more literals than the block holds"))
             }
-            // Literals, then the match.
-            if ll > lit_len - lit_pos {
-                return Err(bad("a sequence takes more literals than the block holds"));
+            Err(SeqError::Exceeded(wanted)) => return Err(exceeded(wanted)),
+            Err(SeqError::Window) => return Err(bad("an offset reaches back past the window")),
+            Err(SeqError::StreamEnd) => {
+                return Err(bad("a sequence stream does not end where its sequences do"))
             }
-            let after = out.pos + ll + ml;
-            if after > cap {
-                return Err(exceeded(after));
+            Err(SeqError::BeforeStart) => {
+                return Err(bad("an offset reaches back before the start of the data"))
             }
-            copy_literals(out, lits, lit_pos, ll);
-            lit_pos += ll;
-            let in_frame = out.pos - place.frame_start;
-            if offset <= in_frame {
-                if place.dict.is_empty() && offset as u64 > history_limit {
-                    return Err(bad("an offset reaches back past the window"));
-                }
-                copy_match(out, offset, ml);
-            } else {
-                // The match starts in the dictionary, and may run on into the output.
-                let into_dict = offset - in_frame;
-                if place.flushed > 0 || into_dict > dict.len() {
-                    return Err(bad("an offset reaches back before the start of the data"));
-                }
-                let from_dict = into_dict.min(ml);
-                let begin = dict.len() - into_dict;
-                out.push(&dict[begin..begin + from_dict]);
-                if ml > from_dict {
-                    copy_match(out, offset, ml - from_dict);
-                }
-            }
-            remaining -= 1;
-            if remaining == 0 {
-                break;
-            }
-            if extra_total > 30 {
-                reader.refill();
-            }
-            ll_state = ll_cell.base_state as usize + reader.read(u32::from(ll_cell.nbits)) as usize;
-            ml_state = ml_cell.base_state as usize + reader.read(u32::from(ml_cell.nbits)) as usize;
-            of_state = of_cell.base_state as usize + reader.read(u32::from(of_cell.nbits)) as usize;
-        }
-        if !reader.at_start() {
-            return Err(bad("a sequence stream does not end where its sequences do"));
-        }
+        };
+        let lits = &self.lits[..];
+        let lit_len = self.lit_len;
         let rest = lit_len - lit_pos;
         if out.pos + rest > cap {
             return Err(exceeded(out.pos + rest));
