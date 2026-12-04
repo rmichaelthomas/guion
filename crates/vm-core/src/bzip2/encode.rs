@@ -459,12 +459,45 @@ fn make_code_lengths(len: &mut [u8], freq: &[u32], max_len: u8) {
 /// The last column of the sorted rotations of `block`, and the row of the unrotated block.
 pub fn bwt(block: &[u8]) -> (Vec<u8>, usize) {
     let n = block.len();
-    if n >= 4 * WRAP {
+    if n >= 4 * WRAP && !repeats_over_wrap(block) {
         if let Some(found) = bwt_wrapped(block) {
             return found;
         }
     }
     bwt_doubled(block)
+}
+
+/// Whether some `WRAP` bytes of the block occur twice (found by sampling: positions whose
+/// eight-byte hash has its low six bits clear are anchors, and two anchors whose next 32 bytes
+/// agree are compared in full). When they do, the wrapped sort would give up after the work is
+/// done, so the block goes straight to the doubled sort. A repeat this misses costs only the
+/// wasted wrapped sort.
+fn repeats_over_wrap(block: &[u8]) -> bool {
+    use std::collections::HashMap;
+    let n = block.len();
+    let mut seen: HashMap<u64, usize> = HashMap::with_capacity(n / 32);
+    let word = |at: usize| u64::from_le_bytes(block[at..at + 8].try_into().expect("eight bytes"));
+    for at in 0..n.saturating_sub(WRAP) {
+        let h = word(at).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        if (h >> 40) & 31 != 0 {
+            continue;
+        }
+        let key = (0..4).fold(0u64, |acc, k| {
+            (acc ^ word(at + 8 * k))
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .rotate_left(23)
+        });
+        match seen.get(&key) {
+            Some(&earlier) if block[earlier..earlier + WRAP] == block[at..at + WRAP] => {
+                return true
+            }
+            Some(_) => {}
+            None => {
+                seen.insert(key, at);
+            }
+        }
+    }
+    false
 }
 
 /// Sorts the suffixes of the block followed by its own first `WRAP` bytes. That orders the
