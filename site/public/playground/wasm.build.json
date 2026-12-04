@@ -8,8 +8,8 @@
       "sha256": "59150cd235fb140800f5f20c0cf480d86dfee0881d9ff7fd095f3e404499e1b0"
     },
     "guion_vm.wasm": {
-      "bytes": 5534446,
-      "sha256": "d5e0ffc7c3e6fcba84749ec8e98b0ee2561d6440ea9962623236d7c40d9fe88e"
+      "bytes": 5535943,
+      "sha256": "336fcdbd740667ecc85a76e409c37ebe324b57d3ef61843d34dcaa5789b735d4"
     }
   }
 }
