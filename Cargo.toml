@@ -53,3 +53,8 @@ opt-level = 1
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+# The browser VM (site/tools/build-wasm.sh). Its settings are chosen in vm-size-verification.md.
+[profile.wasm-release]
+inherits = "release"
+strip = true

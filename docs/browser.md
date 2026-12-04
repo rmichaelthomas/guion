@@ -9,6 +9,8 @@ Guion programs can run in a browser through WebAssembly. This page describes wha
 | `guion_compiler.wasm` | Compiles one in-memory `.gu` file (at most 65,536 bytes, no project imports) into `.gub` artifact bytes. It is a convenience adapter for single-file pages such as the playground and is not part of the browser ABI. | `site/tools/wasm-compiler` |
 | `guion_vm.wasm` | Runs a `.gub` artifact on the same instruction loop as the native runtime (`guion-vm-core`), through the browser ABI described here. Built from `crates/vm-wasm`. | `crates/vm-wasm` |
 
+`site/tools/build-wasm.sh` builds both modules. `guion_vm.wasm` is built with the `wasm-release` profile in the workspace `Cargo.toml` (the `release` profile with `strip = true`) and then `wasm-opt -Oz` from Binaryen, and is 4,922,763 bytes; the same source built with the plain `release` profile is 6,239,894 bytes. `guion_compiler.wasm` gets the same two steps and is 825,562 bytes (1,042,835 as a plain release build). The script records the Binaryen version in `wasm.build.json`. `vm-size-verification.md` has the candidates that were measured, the check that each gave the same answers, and their timings.
+
 A page that already has a compiled artifact needs only `guion_vm.wasm`. You can produce an artifact with `guion build FILE.gu` on a machine and ship the bytes. The VM module has no imports: a host instantiates it with an empty import object.
 
 ## ABI version and negotiation
