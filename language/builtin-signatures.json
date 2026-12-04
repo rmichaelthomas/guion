@@ -3889,6 +3889,7 @@
       "parameters": [
         "Text",
         "Text",
+        "Text",
         "Text"
       ],
       "result": "Result[Int, FileError]",
@@ -3921,7 +3922,9 @@
         "List[Bytes]",
         "List[Int]",
         "List[Int]",
-        "Int"
+        "List[Text]",
+        "Int",
+        "Text"
       ],
       "result": "Result[Bytes, Record[StdError]]",
       "operation": "ArchiveZipPack"

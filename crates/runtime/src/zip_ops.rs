@@ -43,7 +43,8 @@ fn password_bytes(password: &str) -> Option<&[u8]> {
     }
 }
 
-/// The nine fields `zip_list` reports for each entry, in order.
+/// The ten fields `zip_list` reports for each entry, in order. The list ends with one more item,
+/// the archive comment, which `zip_comment` reads.
 fn describe(entry: &Entry, out: &mut Vec<Value>) {
     out.push(text(&entry.name));
     out.push(text(entry.size.to_string()));
@@ -58,6 +59,7 @@ fn describe(entry: &Entry, out: &mut Vec<Value>) {
         Kind::Symlink => "symlink",
     }));
     out.push(text(if entry.encrypted { "1" } else { "0" }));
+    out.push(text(&entry.comment));
 }
 
 fn find<'a>(entries: &'a [Entry], name: &str) -> Result<&'a Entry, CompressFailure> {
@@ -140,10 +142,13 @@ pub(crate) fn run(
             let mut reader = open_archive(policy, archive, span)?;
             let entries = zip::read_directory(&mut reader, policy.max_collection_items)
                 .map_err(|error| collection_limit(error, archive, span))?;
-            let mut out = Vec::with_capacity(entries.len() * 9);
+            let comment =
+                zip::read_comment(&mut reader).map_err(|error| zip_error(error, archive, span))?;
+            let mut out = Vec::with_capacity(entries.len() * 10 + 1);
             for entry in &entries {
                 describe(entry, &mut out);
             }
+            out.push(text(comment));
             Ok(ok(Value::from_list_items(out)))
         }
         FsFunction::ZipReadEntry => {
@@ -176,9 +181,43 @@ fn extract(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Value
     // leaves nothing behind.
     let mut planned = Vec::with_capacity(entries.len());
     let mut declared = 0u64;
+    let mut links: Vec<Vec<String>> = Vec::new();
     for entry in &entries {
         let parts = safe_relative(&entry.name, "entry", "E_ZIP_PATH")
             .map_err(|found| failure_error(found, span))?;
+        // An entry below an earlier link entry would be written through that link, wherever
+        // it points, so the archive is refused whole.
+        if links
+            .iter()
+            .any(|link| parts.len() > link.len() && parts.starts_with(link))
+        {
+            return Err(failure_error(
+                failure(
+                    "E_ZIP_PATH",
+                    format!(
+                        "entry `{}` lies below a symbolic link in the archive",
+                        entry.name
+                    ),
+                ),
+                span,
+            ));
+        }
+        if entry.kind == Kind::Symlink {
+            let target = read_into_vec(&mut reader, entry, password, 4096)
+                .map_err(|error| zip_error(error, archive, span))?;
+            let target = String::from_utf8(target).map_err(|_| {
+                failure_error(
+                    failure(
+                        "E_ZIP_PATH",
+                        format!("the target of link `{}` is not valid UTF-8", entry.name),
+                    ),
+                    span,
+                )
+            })?;
+            safe_link_target(&target, &entry.name, "E_ZIP_PATH")
+                .map_err(|found| failure_error(found, span))?;
+            links.push(parts.clone());
+        }
         declared = declared.saturating_add(entry.size);
         planned.push(parts);
     }
@@ -386,6 +425,7 @@ fn write_directory(
         .unwrap_or(i64::MAX);
     let level =
         guion_vm_core::deflate::check_level(level).map_err(|found| failure_error(found, span))?;
+    let archive_comment = operands[3].as_str();
     let root = host_file_path(policy, directory, false, span)?;
     if !root.is_dir() {
         return Err(RuntimeError::new(
@@ -422,6 +462,7 @@ fn write_directory(
             )
         })?;
     let mut writer = zip::Writer::new(file);
+    writer.archive_comment = archive_comment.to_owned();
     add_tree(
         &mut writer,
         &root,
@@ -470,10 +511,12 @@ pub(crate) fn run_archive(
             let mut reader = Cursor::new(data.as_slice());
             let entries = zip::read_directory(&mut reader, policy.max_collection_items)
                 .map_err(engine_failure)?;
-            let mut out = Vec::with_capacity(entries.len() * 9);
+            let comment = zip::read_comment(&mut reader).map_err(engine_failure)?;
+            let mut out = Vec::with_capacity(entries.len() * 10 + 1);
             for entry in &entries {
                 describe(entry, &mut out);
             }
+            out.push(text(comment));
             Ok(Value::from_list_items(out))
         }
         ArchiveFunction::ZipReadEntryBytes => {
@@ -506,8 +549,12 @@ pub(crate) fn run_archive(
                 Some(Value::List(datas)),
                 Some(Value::List(modes)),
                 Some(Value::List(times)),
+                Some(Value::List(comments)),
                 Some(Value::Int(level)),
+                Some(Value::Text(archive_comment)),
             ) = (
+                operands.next(),
+                operands.next(),
                 operands.next(),
                 operands.next(),
                 operands.next(),
@@ -520,6 +567,7 @@ pub(crate) fn run_archive(
             if names.len() != datas.len()
                 || names.len() != modes.len()
                 || names.len() != times.len()
+                || names.len() != comments.len()
             {
                 return Err(failure(
                     "E_ZIP_FORMAT",
@@ -528,12 +576,25 @@ pub(crate) fn run_archive(
             }
             let level = guion_vm_core::deflate::check_level(level.to_i64().unwrap_or(i64::MAX))?;
             let mut writer = zip::Writer::new(Cursor::new(Vec::new()));
+            writer.archive_comment = archive_comment.as_ref().to_owned();
             for index in 0..names.len() {
-                let (Value::Text(name), Value::Bytes(data), Value::Int(mode), Value::Int(time)) =
-                    (&names[index], &datas[index], &modes[index], &times[index])
+                let (
+                    Value::Text(name),
+                    Value::Bytes(data),
+                    Value::Int(mode),
+                    Value::Int(time),
+                    Value::Text(comment),
+                ) = (
+                    &names[index],
+                    &datas[index],
+                    &modes[index],
+                    &times[index],
+                    &comments[index],
+                )
                 else {
                     return Err(bad("zip_pack"));
                 };
+                writer.comment_next(comment.as_ref());
                 let parts = safe_relative(name.as_ref(), "entry", "E_ZIP_PATH")?;
                 if parts.is_empty() {
                     return Err(failure("E_ZIP_PATH", "an entry name is empty"));

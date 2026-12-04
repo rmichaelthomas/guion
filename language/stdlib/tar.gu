@@ -30,7 +30,11 @@ pub import "std:http_types"
 # destination). Relative links that stay below the destination are created (symbolic links on
 # Unix hosts only). Device, FIFO and other special entries are E_TAR_UNSUPPORTED_ENTRY. The
 # archive path and `destination` are also confined to the granted file roots. Entries are
-# extracted in archive order, so entries before a refused one stay on disk.
+# extracted in archive order, so entries before a refused one stay on disk: tar streams, so it
+# refuses at the offending entry rather than before the first write (zip_extract, which reads the
+# whole directory first, refuses before writing anything). An entry below an earlier link entry
+# in the archive, or a link that points through one, is E_TAR_UNSAFE_PATH too. Nothing outside the
+# destination is ever written; Python's tarfile extraction filters work the same way.
 #
 # Memory and ceilings: entries stream through fixed buffers. The total bytes extracted, and the
 # bytes inflated from a gzip-compressed archive, are capped by `[runtime]

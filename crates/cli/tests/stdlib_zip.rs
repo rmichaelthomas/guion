@@ -357,14 +357,14 @@ fn zip_bytes_forms_pack_list_read_and_extract() {
     let scratch = Scratch::new("zip-bytes");
     let root = scratch.root();
     let source = program(
-        r#"    let entries = [ZipInput("a.txt", bytes_from_text("alpha"), 0, 0), ZipInput("dir/", bytes_from_text(""), 0, 0), ZipInput("dir/b.txt", bytes_from_text("beta beta beta beta"), 493, 1700000000)]
+        r#"    let entries = [ZipInput("a.txt", bytes_from_text("alpha"), 0, 0, ""), ZipInput("dir/", bytes_from_text(""), 0, 0, ""), ZipInput("dir/b.txt", bytes_from_text("beta beta beta beta"), 493, 1700000000, "")]
     let packed = unwrap(zip_pack(entries, 6))
     let listed = unwrap(zip_list_bytes(packed))
     print(int_to_text(len(listed)) + " " + listed[2].name + " " + int_to_text(listed[2].mode) + " " + int_to_text(listed[2].modified) + " " + listed[1].kind)
     print(text_from_bytes_lossy(unwrap(zip_read_entry_bytes(packed, "dir/b.txt", 100))))
     print(int_to_text(unwrap(zip_extract_bytes(packed, "out"))))
     unwrap(write_bytes("mem.zip", packed))
-    match zip_pack([ZipInput("../x", bytes_from_text("x"), 0, 0)], 6):
+    match zip_pack([ZipInput("../x", bytes_from_text("x"), 0, 0, "")], 6):
         Ok(b):
             print("unexpected")
         Err(p):
@@ -512,4 +512,215 @@ make('gnu.tar', tarfile.GNU_FORMAT)
     );
     let out = ok(&run(&scratch, &source));
     assert!(out.contains(&format!("{long}/{long}.txt")), "{out}");
+}
+
+#[test]
+fn zip_and_tar_refuse_entries_below_links_and_links_that_climb_before_any_write() {
+    let scratch = Scratch::new("below-links");
+    let root = scratch.root();
+    std::fs::create_dir_all(root.join("victim")).unwrap();
+    let victim = root.join("victim");
+    python(
+        r#"
+import zipfile, tarfile, io, sys
+r = sys.argv[1]
+def zlink(name, target):
+    i = zipfile.ZipInfo(name)
+    i.create_system = 3
+    i.external_attr = (0o120777 << 16)
+    return (i, target)
+# a link to a directory, then an entry below it; a link that climbs; a link below a link
+for name, entries in {
+    'below.zip': [('first.txt', 'x'), zlink('d', 'sub'), ('d/payload.txt', 'x')],
+    'climb.zip': [('first.txt', 'x'), zlink('l', 'a/../..')],
+    'chain.zip': [('first.txt', 'x'), zlink('a', 'b'), zlink('a/c', 'e')],
+}.items():
+    with zipfile.ZipFile(r + '/' + name, 'w') as z:
+        for e in entries:
+            z.writestr(*e)
+def tlink(t, name, target):
+    i = tarfile.TarInfo(name)
+    i.type = tarfile.SYMTYPE
+    i.linkname = target
+    t.addfile(i)
+for name, links in {
+    'below.tar': [('d', 'sub', 'dir')],
+    'climb.tar': [('l', 'a/../..', None)],
+}.items():
+    with tarfile.open(r + '/' + name, 'w', format=tarfile.GNU_FORMAT) as t:
+        i = tarfile.TarInfo('first.txt'); i.size = 1; t.addfile(i, io.BytesIO(b'x'))
+        for n, target, extra in links:
+            tlink(t, n, target)
+        if name == 'below.tar':
+            i = tarfile.TarInfo('d/payload.txt'); i.size = 1; t.addfile(i, io.BytesIO(b'x'))
+"#,
+        &[root.to_str().unwrap()],
+    );
+    let source = program(
+        r#"    for name in ["below.zip", "climb.zip", "chain.zip"]:
+        match zip_extract(name, "z-" + name):
+            Ok(n):
+                print("unexpected ok " + name)
+            Err(p):
+                print(name + " " + p.code)
+    for name in ["below.tar", "climb.tar"]:
+        match tar_read(name, "t-" + name):
+            Ok(n):
+                print("unexpected ok " + name)
+            Err(p):
+                print(name + " " + p.code)
+"#,
+    );
+    let out = ok(&run(&scratch, &source));
+    assert!(!out.contains("unexpected"), "{out}");
+    for name in ["below.zip", "climb.zip", "chain.zip"] {
+        assert!(out.contains(&format!("{name} E_ZIP_PATH")), "{name}: {out}");
+    }
+    for name in ["below.tar", "climb.tar"] {
+        assert!(
+            out.contains(&format!("{name} E_TAR_UNSAFE_PATH")),
+            "{name}: {out}"
+        );
+    }
+    // The zip is refused whole, before anything is written; the tar is refused at the entry.
+    for name in ["below.zip", "climb.zip", "chain.zip"] {
+        assert!(!root.join(format!("z-{name}")).join("first.txt").exists());
+    }
+    assert!(!root.join("t-below.tar/d/payload.txt").exists());
+    assert!(std::fs::read_dir(&victim).unwrap().next().is_none());
+}
+
+#[test]
+fn zip_names_from_info_zip_are_read_as_utf8_and_a_unicode_path_field_wins() {
+    let scratch = Scratch::new("zip-names");
+    let root = scratch.root();
+    std::fs::write(root.join("caf\u{e9}.txt"), "x").unwrap();
+    let made = Command::new("/usr/bin/zip")
+        .args(["-q", "info.zip", "caf\u{e9}.txt"])
+        .current_dir(&root)
+        .output()
+        .expect("zip starts");
+    assert!(made.status.success());
+    python(
+        r#"
+import zipfile, struct, zlib, sys
+r = sys.argv[1]
+header = b'cafe.txt'
+body = 'café.txt'.encode()
+extra = struct.pack('<HHBL', 0x7075, 5 + len(body), 1, zlib.crc32(header)) + body
+with zipfile.ZipFile(r + '/field.zip', 'w') as z:
+    i = zipfile.ZipInfo('cafe.txt')
+    i.create_system = 0
+    i.extra = extra
+    z.writestr(i, 'x')
+"#,
+        &[root.to_str().unwrap()],
+    );
+    let source = program(
+        r#"    for name in ["info.zip", "field.zip"]:
+        match zip_extract(name, "out-" + name):
+            Ok(n):
+                print(name + " " + int_to_text(n))
+            Err(p):
+                print(name + " " + p.code)
+"#,
+    );
+    let out = ok(&run(&scratch, &source));
+    assert!(
+        out.contains("info.zip 1") && out.contains("field.zip 1"),
+        "{out}"
+    );
+    assert!(root.join("out-info.zip/caf\u{e9}.txt").exists());
+    assert!(root.join("out-field.zip/caf\u{e9}.txt").exists());
+}
+
+#[test]
+fn zip_comments_are_read_and_written_in_both_directions() {
+    let scratch = Scratch::new("zip-comments");
+    let root = scratch.root();
+    python(
+        r#"
+import zipfile, struct, zlib, sys
+r = sys.argv[1]
+with zipfile.ZipFile(r + '/py.zip', 'w') as z:
+    z.writestr(zipfile.ZipInfo('a.txt'), 'a')
+    z.filelist[-1].comment = b'first comment'
+    z.writestr(zipfile.ZipInfo('b.txt'), 'b')
+    z.filelist[-1].comment = 'café 中文'.encode()
+    z.writestr(zipfile.ZipInfo('c.txt'), 'c')
+    z.comment = 'archive é comment'.encode()
+# a 0x6375 field beside CP437 bytes on a DOS-made entry
+comment = 'café'.encode()
+raw = b'cafe'
+extra = struct.pack('<HHBL', 0x6375, 5 + len(comment), 1, zlib.crc32(raw)) + comment
+with zipfile.ZipFile(r + '/field.zip', 'w') as z:
+    i = zipfile.ZipInfo('f.txt')
+    i.create_system = 0
+    i.extra = extra
+    i.comment = raw
+    z.writestr(i, 'f')
+"#,
+        &[root.to_str().unwrap()],
+    );
+    let source = program(
+        r#"    for name in ["py.zip", "field.zip"]:
+        match zip_list(name):
+            Ok(entries):
+                for e in entries:
+                    print(name + " " + e.name + "=" + e.comment)
+            Err(p):
+                print(name + " " + p.code)
+        match zip_comment(name):
+            Ok(c):
+                print(name + " archive=" + c)
+            Err(p):
+                print(name + " " + p.code)
+    let inputs = [ZipInput("x.txt", bytes_from_text("x"), 0, 0, "entry x"), ZipInput("y/", bytes_from_text(""), 0, 0, ""), ZipInput("y/z.txt", bytes_from_text("zzz"), 0, 0, "z é")]
+    unwrap(zip_write_entries_comment("mine.zip", inputs, 6, "whole é archive"))
+    match zip_comment_bytes(unwrap(zip_pack_comment(inputs, 0, "packed"))):
+        Ok(c):
+            print("packed=" + c)
+        Err(p):
+            print(p.code)
+    print("plain=" + unwrap(zip_comment_bytes(unwrap(zip_pack(inputs, 6)))) + "|")
+    unwrap(zip_write_comment("tree", "tree.zip", 6, "tree comment"))
+"#,
+    );
+    make_tree(&root);
+    let out = ok(&run(&scratch, &source));
+    assert!(out.contains("py.zip a.txt=first comment"), "{out}");
+    assert!(
+        out.contains("py.zip b.txt=caf\u{e9} \u{4e2d}\u{6587}"),
+        "{out}"
+    );
+    assert!(out.contains("py.zip c.txt=\n"), "{out}");
+    assert!(
+        out.contains("py.zip archive=archive \u{e9} comment"),
+        "{out}"
+    );
+    assert!(out.contains("field.zip f.txt=caf\u{e9}"), "{out}");
+    assert!(out.contains("packed=packed"), "{out}");
+    assert!(out.contains("plain=|"), "{out}");
+    let seen = python(
+        r#"
+import zipfile, sys
+r = sys.argv[1]
+z = zipfile.ZipFile(r + '/mine.zip')
+print(z.comment.decode())
+print([(i.filename, i.comment.decode()) for i in z.infolist()])
+print(zipfile.ZipFile(r + '/tree.zip').comment.decode(), zipfile.ZipFile(r + '/tree.zip').testzip())
+"#,
+        &[root.to_str().unwrap()],
+    );
+    assert!(seen.contains("whole \u{e9} archive"), "{seen}");
+    assert!(
+        seen.contains("('x.txt', 'entry x'), ('y/', ''), ('y/z.txt', 'z \u{e9}')"),
+        "{seen}"
+    );
+    assert!(seen.contains("tree comment None"), "{seen}");
+    let unzip = Command::new("/usr/bin/unzip")
+        .args(["-z", root.join("mine.zip").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&unzip.stdout).contains("whole"));
 }

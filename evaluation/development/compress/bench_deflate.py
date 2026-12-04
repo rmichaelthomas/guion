@@ -103,12 +103,12 @@ def guion_program(name, frames, levels, rounds, reps, default_level_only=False):
     return "\n".join(lines) + "\n"
 
 
-def run_guion(binary, root, source):
+def run_guion(binary, root, source, env=None):
     (root / "main.gu").write_text(source)
     (root / "guion.toml").write_text(
         "[runtime]\nmax_file_bytes = 2000000000\nallocation_limit_bytes = 4000000000\n"
         "decompress_limit_bytes = 4000000000\n")
-    return sh([binary, "run", "--allow-clock", "--file-root", str(root), "main.gu"], cwd=root)
+    return sh([binary, "run", "--allow-clock", "--file-root", str(root), "main.gu"], cwd=root, env=env)
 
 
 def reference_row(data, level, rounds, reps):
@@ -167,6 +167,9 @@ def main():
     parser.add_argument("--small-reps", type=int, default=40,
                         help="a file under 5 MB is compressed and decoded this many times per round, so the 1 ms clock is enough")
     parser.add_argument("--before-guion", default="", help="the guion binary of the build with flate2")
+    parser.add_argument("--before-stdlib", default="",
+                        help="the language/stdlib directory of the build with flate2 (the binary otherwise reads the "
+                             "standard library path it was built from, which is this tree's)")
     parser.add_argument("--flate2-bench", default="", help="flate2bench binary: times flate2 at every level")
     args = parser.parse_args()
 
@@ -214,7 +217,8 @@ def main():
         entry["load_high"] = max(entry["load_average_start"][0], started_load[0], entry["load_average_end"][0]) > 6
         if args.before_guion:
             before = run_guion(args.before_guion, work,
-                               guion_program(name, {6: frames[6]}, [6], args.rounds, reps, default_level_only=True))
+                               guion_program(name, {6: frames[6]}, [6], args.rounds, reps, default_level_only=True),
+                               env=dict(os.environ, GUION_STDLIB_ROOT=args.before_stdlib) if args.before_stdlib else None)
             level, size, c_ms, d_ms, own_ms = before.strip().split()
             entry["before_flate2_guion_level_6"] = {
                 "bytes": int(size), "compress_ms": int(c_ms) / reps,

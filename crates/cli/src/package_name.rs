@@ -50,6 +50,7 @@ const STDLIB_MODULE_NAMES: &[&str] = &[
     "url",
     "websocket",
     "yaml",
+    "zip",
 ];
 
 /// Names reserved in addition to the standard-library modules.

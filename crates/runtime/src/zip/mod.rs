@@ -73,6 +73,8 @@ pub struct Entry {
     pub mode: u32,
     pub kind: Kind,
     pub encrypted: bool,
+    /// The entry's comment (empty when it has none), decoded like its name.
+    pub comment: String,
 }
 
 pub fn method_name(method: u16) -> String {
@@ -169,11 +171,9 @@ fn read_exact_at<R: Read + Seek>(reader: &mut R, at: u64, buf: &mut [u8]) -> Res
     reader.read_exact(buf).map_err(read_error)
 }
 
-/// Reads the central directory. `max_entries` bounds how many entries are accepted.
-pub fn read_directory<R: Read + Seek>(
-    reader: &mut R,
-    max_entries: usize,
-) -> Result<Vec<Entry>, ZipError> {
+/// Finds the end-of-central-directory record: the file length, where the tail read starts, the
+/// tail itself, and the record's offset within it.
+fn locate_end<R: Read + Seek>(reader: &mut R) -> Result<(u64, u64, Vec<u8>, usize), ZipError> {
     let length = reader.seek(SeekFrom::End(0)).map_err(ZipError::Read)?;
     if length < 22 {
         return Err(format_error("the file is too short to be a zip archive").into());
@@ -199,6 +199,29 @@ pub fn read_directory<R: Read + Seek>(
         at -= 1;
     }
     let at = found.ok_or_else(|| format_error("no end-of-central-directory record was found"))?;
+    Ok((length, tail_start, tail, at))
+}
+
+/// The archive comment: UTF-8 when it is valid, CP437 otherwise (the format names no flag for it).
+pub fn read_comment<R: Read + Seek>(reader: &mut R) -> Result<String, ZipError> {
+    let (_, _, tail, at) = locate_end(reader)?;
+    let bytes = &tail[at + 22..];
+    Ok(decode_text(bytes))
+}
+
+fn decode_text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => cp437(bytes),
+    }
+}
+
+/// Reads the central directory. `max_entries` bounds how many entries are accepted.
+pub fn read_directory<R: Read + Seek>(
+    reader: &mut R,
+    max_entries: usize,
+) -> Result<Vec<Entry>, ZipError> {
+    let (length, tail_start, tail, at) = locate_end(reader)?;
     let eocd_pos = tail_start + at as u64;
     let eocd = &tail[at..];
     let mut count = u64::from(u16_at(eocd, 10));
@@ -274,6 +297,8 @@ pub fn read_directory<R: Read + Seek>(
         let extra = &directory[pos + 46 + name_len..pos + 46 + name_len + extra_len];
         let mut modified = dos_to_unix(date, time);
         let mut unicode_name: Option<String> = None;
+        let mut unicode_comment: Option<String> = None;
+        let comment_bytes = &directory[pos + 46 + name_len + extra_len..record_end];
         let mut at = 0;
         while at + 4 <= extra.len() {
             let id = u16_at(extra, at);
@@ -314,17 +339,42 @@ pub fn read_directory<R: Read + Seek>(
                 {
                     unicode_name = String::from_utf8(body[5..].to_vec()).ok();
                 }
+                0x6375
+                    if body.len() >= 5
+                        && body[0] == 1
+                        && u32_at(body, 1) == crc32_update(0, comment_bytes) =>
+                {
+                    unicode_comment = String::from_utf8(body[5..].to_vec()).ok();
+                }
                 _ => {}
             }
             at += 4 + len;
         }
+        let unix = made_by >> 8 == 3;
+        // Order: a valid Info-ZIP unicode path field, then the language flag, then (for an
+        // archive made on a Unix host, whose tools such as Info-ZIP's `zip` write their UTF-8
+        // names without a flag) a name that is valid non-ASCII UTF-8, and only then CP437.
         let name = match unicode_name {
             Some(name) => name,
             None if flags & 0x800 != 0 => String::from_utf8(name_bytes.to_vec())
                 .map_err(|_| format_error("an entry name is not valid UTF-8"))?,
+            None if unix && !name_bytes.is_ascii() && std::str::from_utf8(name_bytes).is_ok() => {
+                String::from_utf8_lossy(name_bytes).into_owned()
+            }
             None => cp437(name_bytes),
         };
-        let unix = made_by >> 8 == 3;
+        let comment = match unicode_comment {
+            Some(comment) => comment,
+            None if flags & 0x800 != 0 => String::from_utf8(comment_bytes.to_vec())
+                .map_err(|_| format_error("an entry comment is not valid UTF-8"))?,
+            None if unix
+                && !comment_bytes.is_ascii()
+                && std::str::from_utf8(comment_bytes).is_ok() =>
+            {
+                String::from_utf8_lossy(comment_bytes).into_owned()
+            }
+            None => cp437(comment_bytes),
+        };
         let mode = if unix { external >> 16 } else { 0 };
         let kind = if unix && mode & 0o170_000 == 0o120_000 {
             Kind::Symlink
@@ -349,6 +399,7 @@ pub fn read_directory<R: Read + Seek>(
             mode: mode & 0o7777,
             kind,
             encrypted: flags & 1 != 0,
+            comment,
         });
         pos = record_end;
     }
@@ -548,6 +599,7 @@ struct Central {
     directory: bool,
     zip64: bool,
     modified: i64,
+    comment: Vec<u8>,
 }
 
 pub struct Writer<W: Write + Seek> {
@@ -555,6 +607,9 @@ pub struct Writer<W: Write + Seek> {
     entries: Vec<Central>,
     /// Write ZIP64 structures even when nothing needs them (for testing readers).
     pub force_zip64: bool,
+    /// The archive comment, written with the end record (UTF-8, at most 65,535 bytes).
+    pub archive_comment: String,
+    next_comment: String,
 }
 
 fn write_error(error: io::Error) -> ZipError {
@@ -576,7 +631,14 @@ impl<W: Write + Seek> Writer<W> {
             inner,
             entries: Vec::new(),
             force_zip64: false,
+            archive_comment: String::new(),
+            next_comment: String::new(),
         }
+    }
+
+    /// The comment of the next entry added (UTF-8; the language-encoding flag marks it).
+    pub fn comment_next(&mut self, comment: &str) {
+        self.next_comment = comment.to_owned();
     }
 
     pub fn len(&self) -> usize {
@@ -604,7 +666,15 @@ impl<W: Write + Seek> Writer<W> {
         let stored = directory || level == 0 || size_hint == 0;
         let method: u16 = if stored { 0 } else { 8 };
         let zip64 = self.force_zip64 || size_hint >= 0xFFFF_0000;
-        let flags: u16 = if name.is_ascii() { 0 } else { 0x800 };
+        let comment = std::mem::take(&mut self.next_comment).into_bytes();
+        if comment.len() > 0xFFFF {
+            return Err(format_error("an entry comment is longer than 65,535 bytes").into());
+        }
+        let flags: u16 = if name.is_ascii() && comment.is_ascii() {
+            0
+        } else {
+            0x800
+        };
         let (date, time) = unix_to_dos(modified);
         let offset = self.inner.stream_position().map_err(write_error)?;
         let stamp = timestamp_extra(modified);
@@ -717,6 +787,7 @@ impl<W: Write + Seek> Writer<W> {
             directory,
             zip64,
             modified,
+            comment,
         });
         Ok(())
     }
@@ -767,7 +838,7 @@ impl<W: Write + Seek> Writer<W> {
             directory.extend_from_slice(&size.to_le_bytes());
             directory.extend_from_slice(&(entry.name.len() as u16).to_le_bytes());
             directory.extend_from_slice(&(extra_len as u16).to_le_bytes());
-            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&(entry.comment.len() as u16).to_le_bytes());
             directory.extend_from_slice(&0u16.to_le_bytes());
             directory.extend_from_slice(&0u16.to_le_bytes());
             let external = (entry.mode << 16) | if entry.directory { 0x10 } else { 0 };
@@ -785,6 +856,7 @@ impl<W: Write + Seek> Writer<W> {
                 directory.extend_from_slice(&zip64_extra);
             }
             directory.extend_from_slice(&stamp);
+            directory.extend_from_slice(&entry.comment);
         }
         let count = self.entries.len() as u64;
         let end_zip64 = self.force_zip64
@@ -834,7 +906,12 @@ impl<W: Write + Seek> Writer<W> {
             })
             .to_le_bytes(),
         );
-        end.extend_from_slice(&0u16.to_le_bytes());
+        let archive_comment = self.archive_comment.as_bytes();
+        if archive_comment.len() > 0xFFFF {
+            return Err(format_error("the archive comment is longer than 65,535 bytes").into());
+        }
+        end.extend_from_slice(&(archive_comment.len() as u16).to_le_bytes());
+        end.extend_from_slice(archive_comment);
         self.inner.write_all(&end).map_err(write_error)?;
         Ok(self.inner)
     }
@@ -921,6 +998,139 @@ mod tests {
             check(build(false, level));
             check(build(true, level));
         }
+    }
+
+    /// One empty stored entry whose central header carries `name`, `flags`, the made-by host and
+    /// `extra`, so the name rules can be tried without a tool that writes each case.
+    fn one_entry(name: &[u8], flags: u16, host: u8, extra: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&[20, 0]);
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&[0; 2 + 4 + 4 + 4 + 4]);
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(name);
+        let directory = out.len();
+        out.extend_from_slice(b"PK\x01\x02");
+        out.extend_from_slice(&[30, host, 20, 0]);
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&[0; 2 + 4 + 4 + 4 + 4]);
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+        out.extend_from_slice(&[0; 2 + 2 + 2 + 4]);
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(extra);
+        let size = out.len() - directory;
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&(size as u32).to_le_bytes());
+        out.extend_from_slice(&(directory as u32).to_le_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out
+    }
+
+    fn name_of(bytes: Vec<u8>) -> String {
+        read_directory(&mut Cursor::new(bytes), 100).unwrap()[0]
+            .name
+            .clone()
+    }
+
+    #[test]
+    fn names_follow_the_unicode_field_the_flag_the_host_and_cp437() {
+        let utf8 = "caf\u{e9}.txt".as_bytes();
+        // no flag, made on Unix: Info-ZIP's `zip` writes UTF-8 like this
+        assert_eq!(name_of(one_entry(utf8, 0, 3, &[])), "caf\u{e9}.txt");
+        // no flag, made on DOS or Windows: CP437
+        assert_eq!(
+            name_of(one_entry(utf8, 0, 0, &[])),
+            "caf\u{251c}\u{2310}.txt"
+        );
+        // the language flag
+        assert_eq!(name_of(one_entry(utf8, 0x800, 0, &[])), "caf\u{e9}.txt");
+        // a valid 0x7075 field wins over CP437 bytes
+        let header = b"cafe.txt";
+        let mut field = vec![0x75, 0x70];
+        let body = "caf\u{e9}.txt".as_bytes();
+        field.extend_from_slice(&((5 + body.len()) as u16).to_le_bytes());
+        field.push(1);
+        field.extend_from_slice(&crc32_update(0, header).to_le_bytes());
+        field.extend_from_slice(body);
+        assert_eq!(name_of(one_entry(header, 0, 0, &field)), "caf\u{e9}.txt");
+        // a field whose CRC does not match the header name is ignored
+        let mut stale = field.clone();
+        stale[5] ^= 0xFF;
+        assert_eq!(name_of(one_entry(header, 0, 0, &stale)), "cafe.txt");
+        // bytes that are not UTF-8 are CP437 even on Unix
+        assert_eq!(
+            name_of(one_entry(b"\x80\x81.txt", 0, 3, &[])),
+            "\u{c7}\u{fc}.txt"
+        );
+    }
+
+    #[test]
+    fn an_archive_of_more_than_65535_entries_round_trips() {
+        let mut writer = Writer::new(Cursor::new(Vec::new()));
+        let count = 70_000usize;
+        for n in 0..count {
+            writer
+                .add(
+                    &format!("d/{n}"),
+                    Kind::File,
+                    0o644,
+                    0,
+                    0,
+                    &mut io::empty(),
+                    0,
+                )
+                .unwrap();
+        }
+        let bytes = writer.finish().unwrap().into_inner();
+        let entries = read_directory(&mut Cursor::new(bytes), 1_000_000).unwrap();
+        assert_eq!(entries.len(), count);
+        assert_eq!(entries[count - 1].name, format!("d/{}", count - 1));
+    }
+
+    /// An entry of 4.5 GiB of zeros deflates to a few megabytes, so this needs no disk: it is
+    /// written to memory and read back through the CRC and size checks without being stored.
+    /// Set `GUION_ZIP64_OUT` to also keep the archive, for outside tools to check.
+    #[test]
+    #[ignore = "inflates 4.5 GiB; run with --ignored"]
+    fn an_entry_over_4_gib_is_written_and_read_as_zip64() {
+        let size: u64 = 4_500_000_000;
+        let mut writer = Writer::new(Cursor::new(Vec::new()));
+        writer
+            .add(
+                "zeros.bin",
+                Kind::File,
+                0o644,
+                0,
+                size,
+                &mut io::repeat(0).take(size),
+                1,
+            )
+            .unwrap();
+        writer
+            .add("after.txt", Kind::File, 0o644, 0, 5, &mut &b"after"[..], 6)
+            .unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+        assert!(bytes.len() < 20_000_000, "{}", bytes.len());
+        if let Ok(path) = std::env::var("GUION_ZIP64_OUT") {
+            std::fs::write(path, &bytes).unwrap();
+        }
+        let mut cursor = Cursor::new(bytes);
+        let entries = read_directory(&mut cursor, 100).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].size, size);
+        let produced =
+            read_entry(&mut cursor, &entries[0], None, u64::MAX, &mut io::sink()).unwrap();
+        assert_eq!(produced, size);
+        let mut small = Vec::new();
+        read_entry(&mut cursor, &entries[1], None, 100, &mut small).unwrap();
+        assert_eq!(small, b"after");
     }
 
     #[test]

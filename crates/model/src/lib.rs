@@ -4860,9 +4860,8 @@ impl FsFunction {
             | FsFunction::BrotliCompressFile
             | FsFunction::GzipCompressFileLevel
             | FsFunction::TarReadCompressed
-            | FsFunction::ZipExtract
-            | FsFunction::ZipWrite => 3,
-            FsFunction::TarWriteCompressed | FsFunction::ZipReadEntry => 4,
+            | FsFunction::ZipExtract => 3,
+            FsFunction::TarWriteCompressed | FsFunction::ZipReadEntry | FsFunction::ZipWrite => 4,
             _ => 1,
         }
     }
@@ -5169,7 +5168,7 @@ impl ArchiveFunction {
         match self {
             ArchiveFunction::ZipListBytes => 2,
             ArchiveFunction::ZipReadEntryBytes => 4,
-            ArchiveFunction::ZipPack => 5,
+            ArchiveFunction::ZipPack => 7,
             ArchiveFunction::ZipSafePath => 1,
         }
     }
@@ -5600,9 +5599,7 @@ pub enum Op {
     Regex(RegexFunction),
     Zstd(ZstdFunction),
     Brotli(BrotliFunction),
-    /// Deflate levels, raw deflate and the checksums (format 99).
     Deflate(DeflateFunction),
-    /// In-memory zip archives (format 99).
     Archive(ArchiveFunction),
     Process(ProcessFunction),
     Net(NetFunction),

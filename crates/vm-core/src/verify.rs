@@ -1276,7 +1276,9 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                         list(Type::Bytes),
                         list(Type::Int),
                         list(Type::Int),
+                        list(Type::Text),
                         Type::Int,
+                        Type::Text,
                     ],
                     A::ZipSafePath => vec![Type::Text],
                 };

@@ -994,6 +994,7 @@ fn read_tar(
     let mut entries = TarReader::new(reader);
     let limit = policy.decompress_limit_bytes as u64;
     let mut written_total = 0u64;
+    let mut links: Vec<Vec<String>> = Vec::new();
     let mut count = 0usize;
     loop {
         let entry: TarEntry = match entries.next() {
@@ -1018,6 +1019,18 @@ fn read_tar(
             return Err(RuntimeError::new(
                 "R_COLLECTION_LIMIT",
                 "tar archive exceeds the configured collection limit",
+                span,
+            ));
+        }
+        // An entry below an earlier link entry would be written through that link.
+        if links
+            .iter()
+            .any(|link| parts.len() > link.len() && parts.starts_with(link))
+        {
+            return Err(failure_error(
+                unsafe_path(format!(
+                    "entry `{name}` lies below a symbolic link in the archive"
+                )),
                 span,
             ));
         }
@@ -1076,6 +1089,20 @@ fn read_tar(
                 })?;
                 let target_parts = safe_link_target(&link, &name, "E_TAR_UNSAFE_PATH")
                     .map_err(|found| failure_error(found, span))?;
+                if links
+                    .iter()
+                    .any(|earlier| target_parts.starts_with(earlier))
+                {
+                    return Err(failure_error(
+                        unsafe_path(format!(
+                            "link `{name}` points through another link in the archive"
+                        )),
+                        span,
+                    ));
+                }
+                if entry.kind == TarKind::Symlink {
+                    links.push(parts.clone());
+                }
                 if parts.len() > 1 {
                     let parent = join_destination(destination, &parts[..parts.len() - 1]);
                     fs_ops::make_dir_all(policy, &parent, span)?;

@@ -8,7 +8,9 @@ import "std:fs"
 # A zip archive is read through its central directory, so the entries are known without reading
 # the data. Reading handles stored and deflate entries (the deflate of std:compress), ZIP64
 # archives and entries over 4 GiB, data descriptors, UTF-8 names (the language flag and the
-# Info-ZIP unicode path field) and CP437 names, Unix modes, times and symbolic links, and
+# Info-ZIP unicode path field, checked against the header name's CRC-32; a name with neither,
+# written on a Unix host, is UTF-8 when it is valid UTF-8, as Info-ZIP's own tool writes it) and
+# CP437 names, Unix modes, times and symbolic links, and
 # traditional PKWARE encryption when a password is given. An entry stored with another method
 # (bzip2, lzma, zstd, xz, PPMd) or with AES encryption is E_ZIP_UNSUPPORTED, naming the method;
 # an archive spread over several disks is E_ZIP_UNSUPPORTED too. Writing makes stored (level 0)
@@ -43,9 +45,24 @@ import "std:fs"
 # executable bit) so the same tree gives the same archive. A symbolic link in the tree is
 # E_ZIP_PATH, and so is an archive path inside `directory`. Files are streamed.
 #
-# zip_write_entries(archive, entries, level) writes a List[ZipInput] (name, data, mode, modified)
-# as an archive, and returns the count. A mode of 0 means 0644 (0755 for a name ending in `/`)
+# zip_write_entries(archive, entries, level) writes a List[ZipInput] (name, data, mode, modified,
+# comment) as an archive, and returns the count. A mode of 0 means 0644 (0755 for a name ending in `/`)
 # and a modified of 0 means 1980-01-01; names go through the same path check as zip_extract.
+#
+# Comments. Each ZipEntry has a `comment` (empty when there is none), read from the Info-ZIP
+# unicode comment field (0x6375, checked against the comment's CRC-32) when it is valid, else
+# decoded like a name (the language flag, then UTF-8 from a Unix host, then CP437).
+# zip_comment(archive) and zip_comment_bytes(data) return the archive comment (UTF-8 when valid,
+# CP437 otherwise). Writing sets both: ZipInput.comment is an entry's comment, and the
+# `_comment` forms take the archive comment as the last argument: zip_write_comment(directory,
+# archive, level, comment), zip_write_entries_comment(archive, entries, level, comment) and
+# zip_pack_comment(entries, level, comment). zip_write, zip_write_entries and zip_pack write none.
+# Comments are written as UTF-8 under the language-encoding flag; each is at most 65,535 bytes.
+#
+# Tar and zip confinement differ in when they refuse. zip_extract reads the whole directory and
+# every link first, so an unsafe archive writes nothing. tar_read streams, so it refuses at the
+# offending entry; entries before it are already extracted, and nothing outside the destination
+# is ever written (Python's tarfile filters work the same way).
 #
 # The in-memory forms need no grant: zip_list_bytes, zip_read_entry_bytes and zip_pack take and
 # return Bytes, and zip_extract_bytes(data, destination) extracts files and directories (a
@@ -71,12 +88,14 @@ pub record ZipEntry:
     mode: Int
     kind: Text
     encrypted: Bool
+    comment: Text
 
 pub record ZipInput:
     name: Text
     data: Bytes
     mode: Int
     modified: Int
+    comment: Text
 
 fn zip_problem(problem: FileError, path: Text) -> StdError:
     return StdError(file_error_code(problem), file_error_message(problem), path, 0, 0)
@@ -91,11 +110,16 @@ fn zip_int(value: Text) -> Int:
 fn zip_entries(fields: List[Text]) -> List[ZipEntry]:
     var entries: List[ZipEntry] = []
     var at = 0
-    while at + 9 <= len(fields):
-        let entry = ZipEntry(fields[at], zip_int(fields[at + 1]), zip_int(fields[at + 2]), fields[at + 3], zip_int(fields[at + 4]), zip_int(fields[at + 5]), zip_int(fields[at + 6]), fields[at + 7], fields[at + 8] == "1")
+    while at + 10 <= len(fields):
+        let entry = ZipEntry(fields[at], zip_int(fields[at + 1]), zip_int(fields[at + 2]), fields[at + 3], zip_int(fields[at + 4]), zip_int(fields[at + 5]), zip_int(fields[at + 6]), fields[at + 7], fields[at + 8] == "1", fields[at + 9])
         set entries = list_push(entries, entry)
-        set at = at + 9
+        set at = at + 10
     return entries
+
+fn zip_archive_comment(fields: List[Text]) -> Text:
+    if len(fields) % 10 == 1:
+        return fields[len(fields) - 1]
+    return ""
 
 pub fn zip_list(archive: Text) -> Result[List[ZipEntry], StdError]:
     return zip_list_password(archive, "")
@@ -104,6 +128,13 @@ pub fn zip_list_password(archive: Text, password: Text) -> Result[List[ZipEntry]
     match native_fs_zip_list(archive, password):
         Ok(fields):
             return Ok(zip_entries(fields))
+        Err(problem):
+            return Err(zip_problem(problem, archive))
+
+pub fn zip_comment(archive: Text) -> Result[Text, StdError]:
+    match native_fs_zip_list(archive, ""):
+        Ok(fields):
+            return Ok(zip_archive_comment(fields))
         Err(problem):
             return Err(zip_problem(problem, archive))
 
@@ -128,13 +159,20 @@ pub fn zip_extract_password(archive: Text, destination: Text, password: Text) ->
             return Err(zip_problem(problem, archive))
 
 pub fn zip_write(directory: Text, archive: Text, level: Int) -> Result[Int, StdError]:
-    match native_fs_zip_write(directory, archive, int_to_text(level)):
+    return zip_write_comment(directory, archive, level, "")
+
+pub fn zip_write_comment(directory: Text, archive: Text, level: Int, comment: Text) -> Result[Int, StdError]:
+    match native_fs_zip_write(directory, archive, int_to_text(level), comment):
         Ok(count):
             return Ok(count)
         Err(problem):
             return Err(zip_problem(problem, archive))
 
 pub fn zip_pack(entries: List[ZipInput], level: Int) -> Result[Bytes, StdError]:
+    return zip_pack_comment(entries, level, "")
+
+pub fn zip_pack_comment(entries: List[ZipInput], level: Int, comment: Text) -> Result[Bytes, StdError]:
+    var comments: List[Text] = []
     var names: List[Text] = []
     var datas: List[Bytes] = []
     var modes: List[Int] = []
@@ -145,11 +183,15 @@ pub fn zip_pack(entries: List[ZipInput], level: Int) -> Result[Bytes, StdError]:
         set datas = list_push(datas, entries[at].data)
         set modes = list_push(modes, entries[at].mode)
         set times = list_push(times, entries[at].modified)
+        set comments = list_push(comments, entries[at].comment)
         set at = at + 1
-    return native_archive_zip_pack(names, datas, modes, times, level)
+    return native_archive_zip_pack(names, datas, modes, times, comments, level, comment)
 
 pub fn zip_write_entries(archive: Text, entries: List[ZipInput], level: Int) -> Result[Int, StdError]:
-    match zip_pack(entries, level):
+    return zip_write_entries_comment(archive, entries, level, "")
+
+pub fn zip_write_entries_comment(archive: Text, entries: List[ZipInput], level: Int, comment: Text) -> Result[Int, StdError]:
+    match zip_pack_comment(entries, level, comment):
         Ok(data):
             match write_bytes(archive, data):
                 Ok(done):
@@ -163,6 +205,13 @@ pub fn zip_list_bytes(data: Bytes) -> Result[List[ZipEntry], StdError]:
     match native_archive_zip_list_bytes(data, ""):
         Ok(fields):
             return Ok(zip_entries(fields))
+        Err(problem):
+            return Err(problem)
+
+pub fn zip_comment_bytes(data: Bytes) -> Result[Text, StdError]:
+    match native_archive_zip_list_bytes(data, ""):
+        Ok(fields):
+            return Ok(zip_archive_comment(fields))
         Err(problem):
             return Err(problem)
 
