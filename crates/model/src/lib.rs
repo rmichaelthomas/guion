@@ -5310,7 +5310,6 @@ pub enum Op {
     Codec(CodecFunction),
     Fs(FsFunction),
     Regex(RegexFunction),
-    /// zstd levels, dictionaries, parallel and long modes (format 97).
     Zstd(ZstdFunction),
     Process(ProcessFunction),
     Net(NetFunction),
