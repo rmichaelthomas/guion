@@ -3,35 +3,38 @@
   "unit": "milliseconds per call: median of 7 calls after one warm-up, median of 3 runs",
   "machine": {
     "cpu": "Apple M1 Pro",
-    "os": "macOS-27.0.1-arm64-arm-64bit-Mach-O"
+    "os": "macOS-27.0.1-arm64-arm-64bit"
   },
   "versions": {
-    "guion": "guion 0.11.0 (artifact format 96, timezone data 2026c)",
+    "guion": "guion 0.11.0 (artifact format 97, timezone data 2026c)",
     "pandas": "3.1.1",
     "pyarrow": "26.0.1"
   },
   "file_bytes": {
     "out_guion.parquet": 20948027,
+    "out_guion_zstd.parquet": 15355856,
     "out_pandas.parquet": 22063406,
+    "out_pandas_zstd.parquet": 16201486,
     "rows.csv": 35818077,
-    "rows.parquet": 22063406
+    "rows.parquet": 22063406,
+    "rows.zstd.parquet": 16201486
   },
   "lanes": {
     "read_parquet": {
-      "guion_ms": 25.0,
-      "pandas_ms": 15.0,
+      "guion_ms": 22.0,
+      "pandas_ms": 14.0,
       "guion_runs": [
         {
           "samples_ms": [
-            26.0,
-            26.0,
-            25.0,
-            26.0,
-            25.0,
-            25.0,
-            26.0
+            24.0,
+            23.0,
+            22.0,
+            22.0,
+            22.0,
+            23.0,
+            22.0
           ],
-          "median_ms": 26.0,
+          "median_ms": 22.0,
           "checksum": {
             "rows": 1000000,
             "x_sum": 494764.345556,
@@ -41,15 +44,15 @@
         },
         {
           "samples_ms": [
-            26.0,
-            26.0,
-            25.0,
-            25.0,
-            25.0,
-            26.0,
-            25.0
+            24.0,
+            22.0,
+            22.0,
+            22.0,
+            22.0,
+            22.0,
+            22.0
           ],
-          "median_ms": 25.0,
+          "median_ms": 22.0,
           "checksum": {
             "rows": 1000000,
             "x_sum": 494764.345556,
@@ -59,15 +62,15 @@
         },
         {
           "samples_ms": [
-            27.0,
-            26.0,
-            25.0,
-            25.0,
-            25.0,
-            25.0,
-            25.0
+            24.0,
+            22.0,
+            21.0,
+            22.0,
+            22.0,
+            21.0,
+            22.0
           ],
-          "median_ms": 25.0,
+          "median_ms": 22.0,
           "checksum": {
             "rows": 1000000,
             "x_sum": 494764.345556,
@@ -79,15 +82,15 @@
       "pandas_runs": [
         {
           "samples_ms": [
-            16.0,
             15.0,
+            14.0,
+            14.0,
             15.0,
-            15.0,
-            16.0,
-            15.0,
-            15.0
+            14.0,
+            14.0,
+            14.0
           ],
-          "median_ms": 15.0,
+          "median_ms": 14.0,
           "checksum": {
             "rows": 1000000,
             "x_sum": 494764.345556,
@@ -100,7 +103,25 @@
             16.0,
             15.0,
             14.0,
+            14.0,
+            14.0,
+            14.0,
+            15.0
+          ],
+          "median_ms": 14.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
             15.0,
+            15.0,
+            14.0,
+            14.0,
             15.0,
             15.0,
             14.0
@@ -112,13 +133,76 @@
             "x_count": 990132,
             "id_sum": 499999500000
           }
+        }
+      ],
+      "guion_over_pandas": 1.5714285714285714
+    },
+    "read_parquet_zstd": {
+      "guion_ms": 29.0,
+      "pandas_ms": 16.0,
+      "guion_runs": [
+        {
+          "samples_ms": [
+            31.0,
+            30.0,
+            28.0,
+            29.0,
+            29.0,
+            29.0,
+            29.0
+          ],
+          "median_ms": 29.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
         },
         {
           "samples_ms": [
+            30.0,
+            29.0,
+            29.0,
+            30.0,
+            29.0,
+            29.0,
+            29.0
+          ],
+          "median_ms": 29.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            30.0,
+            30.0,
+            29.0,
+            30.0,
+            29.0,
+            29.0,
+            30.0
+          ],
+          "median_ms": 30.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        }
+      ],
+      "pandas_runs": [
+        {
+          "samples_ms": [
+            17.0,
+            17.0,
+            15.0,
             16.0,
-            15.0,
-            15.0,
-            15.0,
             15.0,
             15.0,
             15.0
@@ -130,23 +214,77 @@
             "x_count": 990132,
             "id_sum": 499999500000
           }
+        },
+        {
+          "samples_ms": [
+            16.0,
+            15.0,
+            16.0,
+            15.0,
+            15.0,
+            16.0,
+            16.0
+          ],
+          "median_ms": 16.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            16.0,
+            16.0,
+            15.0,
+            16.0,
+            16.0,
+            15.0,
+            15.0
+          ],
+          "median_ms": 16.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
         }
       ],
-      "guion_over_pandas": 1.6666666666666667
+      "guion_over_pandas": 1.8125
     },
     "read_csv": {
-      "guion_ms": 31.0,
+      "guion_ms": 30.0,
       "pandas_ms": 16.0,
       "guion_runs": [
         {
           "samples_ms": [
+            30.0,
+            30.0,
+            29.0,
+            30.0,
             31.0,
             30.0,
-            30.0,
-            30.0,
+            30.0
+          ],
+          "median_ms": 30.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
             32.0,
+            31.0,
             32.0,
-            32.0
+            30.0,
+            29.0,
+            31.0,
+            30.0
           ],
           "median_ms": 31.0,
           "checksum": {
@@ -159,32 +297,14 @@
         {
           "samples_ms": [
             32.0,
-            31.0,
+            30.0,
+            30.0,
+            30.0,
             30.0,
             31.0,
-            30.0,
-            30.0,
-            31.0
+            30.0
           ],
-          "median_ms": 31.0,
-          "checksum": {
-            "rows": 1000000,
-            "x_sum": 494764.345556,
-            "x_count": 990132,
-            "id_sum": 499999500000
-          }
-        },
-        {
-          "samples_ms": [
-            31.0,
-            31.0,
-            31.0,
-            31.0,
-            34.0,
-            31.0,
-            31.0
-          ],
-          "median_ms": 31.0,
+          "median_ms": 30.0,
           "checksum": {
             "rows": 1000000,
             "x_sum": 494764.345556,
@@ -196,25 +316,7 @@
       "pandas_runs": [
         {
           "samples_ms": [
-            24.0,
-            21.0,
-            16.0,
-            16.0,
-            16.0,
-            16.0,
-            16.0
-          ],
-          "median_ms": 16.0,
-          "checksum": {
-            "rows": 1000000,
-            "x_sum": 494764.345556,
-            "x_count": 990132,
-            "id_sum": 499999500000
-          }
-        },
-        {
-          "samples_ms": [
-            18.0,
+            19.0,
             17.0,
             16.0,
             16.0,
@@ -237,7 +339,25 @@
             16.0,
             16.0,
             16.0,
-            17.0,
+            16.0,
+            16.0
+          ],
+          "median_ms": 16.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            18.0,
+            16.0,
+            16.0,
+            16.0,
+            16.0,
+            16.0,
             16.0
           ],
           "median_ms": 16.0,
@@ -249,23 +369,23 @@
           }
         }
       ],
-      "guion_over_pandas": 1.9375
+      "guion_over_pandas": 1.875
     },
     "write_parquet": {
-      "guion_ms": 84.0,
-      "pandas_ms": 80.0,
+      "guion_ms": 90.0,
+      "pandas_ms": 79.0,
       "guion_runs": [
         {
           "samples_ms": [
-            82.0,
+            80.0,
             79.0,
             79.0,
             80.0,
-            92.0,
-            90.0,
-            94.0
+            87.0,
+            88.0,
+            91.0
           ],
-          "median_ms": 82.0,
+          "median_ms": 80.0,
           "checksum": {
             "rows": 1000000,
             "x_sum": 494764.345556,
@@ -275,13 +395,51 @@
         },
         {
           "samples_ms": [
+            87.0,
+            83.0,
             93.0,
-            82.0,
-            91.0,
-            88.0,
-            86.0,
+            97.0,
             90.0,
-            80.0
+            89.0,
+            96.0
+          ],
+          "median_ms": 90.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            98.0,
+            92.0,
+            93.0,
+            88.0,
+            84.0,
+            87.0,
+            91.0
+          ],
+          "median_ms": 91.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        }
+      ],
+      "pandas_runs": [
+        {
+          "samples_ms": [
+            84.0,
+            88.0,
+            96.0,
+            88.0,
+            89.0,
+            93.0,
+            81.0
           ],
           "median_ms": 88.0,
           "checksum": {
@@ -293,50 +451,12 @@
         },
         {
           "samples_ms": [
-            88.0,
-            84.0,
-            90.0,
-            82.0,
-            89.0,
-            84.0,
-            81.0
-          ],
-          "median_ms": 84.0,
-          "checksum": {
-            "rows": 1000000,
-            "x_sum": 494764.345556,
-            "x_count": 990132,
-            "id_sum": 499999500000
-          }
-        }
-      ],
-      "pandas_runs": [
-        {
-          "samples_ms": [
-            86.0,
             80.0,
-            83.0,
-            90.0,
-            81.0,
             79.0,
-            79.0
-          ],
-          "median_ms": 81.0,
-          "checksum": {
-            "rows": 1000000,
-            "x_sum": 494764.345556,
-            "x_count": 990132,
-            "id_sum": 499999500000
-          }
-        },
-        {
-          "samples_ms": [
-            88.0,
-            92.0,
-            78.0,
-            78.0,
             79.0,
-            78.0,
+            79.0,
+            79.0,
+            79.0,
             79.0
           ],
           "median_ms": 79.0,
@@ -350,14 +470,14 @@
         {
           "samples_ms": [
             80.0,
-            81.0,
-            79.0,
-            81.0,
             79.0,
             79.0,
-            81.0
+            79.0,
+            79.0,
+            79.0,
+            79.0
           ],
-          "median_ms": 80.0,
+          "median_ms": 79.0,
           "checksum": {
             "rows": 1000000,
             "x_sum": 494764.345556,
@@ -366,27 +486,144 @@
           }
         }
       ],
-      "guion_over_pandas": 1.05
+      "guion_over_pandas": 1.139240506329114
     },
-    "parquet_vs_csv_read": 0.8064516129032258
+    "write_parquet_zstd": {
+      "guion_ms": 161.0,
+      "pandas_ms": 149.0,
+      "guion_runs": [
+        {
+          "samples_ms": [
+            161.0,
+            160.0,
+            161.0,
+            161.0,
+            161.0,
+            160.0,
+            162.0
+          ],
+          "median_ms": 161.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            160.0,
+            161.0,
+            163.0,
+            162.0,
+            161.0,
+            163.0,
+            163.0
+          ],
+          "median_ms": 162.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            162.0,
+            161.0,
+            161.0,
+            160.0,
+            161.0,
+            160.0,
+            161.0
+          ],
+          "median_ms": 161.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        }
+      ],
+      "pandas_runs": [
+        {
+          "samples_ms": [
+            150.0,
+            149.0,
+            149.0,
+            148.0,
+            149.0,
+            150.0,
+            150.0
+          ],
+          "median_ms": 149.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            149.0,
+            149.0,
+            149.0,
+            149.0,
+            149.0,
+            152.0,
+            151.0
+          ],
+          "median_ms": 149.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        },
+        {
+          "samples_ms": [
+            150.0,
+            150.0,
+            149.0,
+            149.0,
+            149.0,
+            150.0,
+            150.0
+          ],
+          "median_ms": 150.0,
+          "checksum": {
+            "rows": 1000000,
+            "x_sum": 494764.345556,
+            "x_count": 990132,
+            "id_sum": 499999500000
+          }
+        }
+      ],
+      "guion_over_pandas": 1.080536912751678
+    },
+    "parquet_vs_csv_read": 0.7333333333333333
   },
   "codecs_on_rows_csv": {
     "guion": {
       "raw_bytes": 35818077,
       "gzip": {
         "bytes": 13794545,
-        "compress_ms": 1295.0,
+        "compress_ms": 1296.0,
         "decompress_ms": 117.0
       },
       "zstd": {
-        "bytes": 16410133,
-        "compress_ms": 399.0,
-        "decompress_ms": 146.0
+        "bytes": 14601849,
+        "compress_ms": 213.0,
+        "decompress_ms": 45.0
       },
       "snappy": {
         "bytes": 22848408,
-        "compress_ms": 121.0,
-        "decompress_ms": 36.0
+        "compress_ms": 122.0,
+        "decompress_ms": 37.0
       },
       "lz4": {
         "bytes": 22165966,
@@ -402,14 +639,14 @@
         "decompress_ms": 91.0
       },
       "zstd": {
-        "bytes": 13445569,
-        "compress_ms": 70.0,
-        "decompress_ms": 22.0
+        "bytes": 14601849,
+        "compress_ms": 173.0,
+        "decompress_ms": 31.0
       },
       "snappy": {
         "bytes": 22287240,
         "compress_ms": 73.0,
-        "decompress_ms": 20.0
+        "decompress_ms": 19.0
       },
       "lz4": {
         "bytes": 23042444,

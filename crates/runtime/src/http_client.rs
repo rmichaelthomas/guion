@@ -205,49 +205,21 @@ fn invalid_encoding(name: &str) -> HttpErrorValue {
 const DECODE_BLOCK: usize = 64 * 1024;
 
 fn decode_zstd(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
-    let encoding_error = || invalid_encoding("zstd");
-    // A body is one or more concatenated frames (RFC 8878 section 3.1), possibly with skippable frames
-    // in between; every frame is decoded, the limit applies to the total, and anything after the last
-    // frame that is not a frame is the same decode error as a corrupt frame.
-    use std::io::Read as _;
-    let mut rest: &[u8] = body;
-    let mut decoded = Vec::new();
-    let mut frames = 0usize;
-    while !rest.is_empty() || frames == 0 {
-        if let Some(after) = skip_skippable_frame(rest).map_err(|_| encoding_error())? {
-            rest = after;
-            continue;
+    // A body is one or more concatenated frames (RFC 8878 section 3.1), possibly with skippable
+    // frames in between; the limit applies to the total, and anything after the last frame that is
+    // not a frame is the same decode error as a corrupt frame.
+    guion_vm_core::zstd::decompress(body, limit as u64).map_err(|found| {
+        if found.code == "E_COMPRESS_LIMIT" {
+            response_limit_error()
+        } else if found.message.contains("content checksum") {
+            http_error(
+                "R_HTTP_ENCODING",
+                "HTTP response body failed the zstd content checksum",
+            )
+        } else {
+            invalid_encoding("zstd")
         }
-        let mut decoder =
-            ruzstd::decoding::StreamingDecoder::new(rest).map_err(|_| encoding_error())?;
-        // Read one byte past the limit so an over-limit body is told apart from one that fits exactly.
-        let room = (limit as u64)
-            .saturating_add(1)
-            .saturating_sub(decoded.len() as u64);
-        (&mut decoder)
-            .take(room)
-            .read_to_end(&mut decoded)
-            .map_err(|_| encoding_error())?;
-        if decoded.len() > limit {
-            return Err(response_limit_error());
-        }
-        // The decoder reads the frame's content checksum but does not compare it. The frame has been
-        // read to its end here (the output fit the limit), so the checksum calculated while decoding
-        // and the one the frame carries are both final. A frame without a checksum has nothing to
-        // compare.
-        let (remaining, frame) = decoder.into_parts();
-        if let Some(expected) = frame.get_checksum_from_data() {
-            if frame.get_calculated_checksum() != Some(expected) {
-                return Err(http_error(
-                    "R_HTTP_ENCODING",
-                    "HTTP response body failed the zstd content checksum",
-                ));
-            }
-        }
-        rest = remaining;
-        frames += 1;
-    }
-    Ok(decoded)
+    })
 }
 
 /// RFC 7932 brotli, one stream. The decoder is driven one output block at a time; it must report the
@@ -354,23 +326,6 @@ fn inflate(body: &[u8], zlib_header: bool, limit: usize) -> Result<Vec<u8>, Http
         return Err(invalid_encoding("deflate"));
     }
     Ok(decoded)
-}
-
-/// When `data` starts with a skippable zstd frame (magic 0x184D2A50 to 0x184D2A5F, little endian, then a
-/// 4-byte size and that many bytes), the bytes after it. `Ok(None)` when it starts with anything else;
-/// an error for a skippable frame cut short.
-fn skip_skippable_frame(data: &[u8]) -> Result<Option<&[u8]>, ()> {
-    let Some(magic) = data.get(..4) else {
-        return Ok(None);
-    };
-    let magic = u32::from_le_bytes([magic[0], magic[1], magic[2], magic[3]]);
-    if magic & 0xFFFF_FFF0 != 0x184D_2A50 {
-        return Ok(None);
-    }
-    let size = data.get(4..8).ok_or(())?;
-    let size = u32::from_le_bytes([size[0], size[1], size[2], size[3]]) as usize;
-    let end = 8usize.checked_add(size).ok_or(())?;
-    data.get(end..).map(Some).ok_or(())
 }
 
 async fn execute_http_bytes(

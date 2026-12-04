@@ -2755,6 +2755,7 @@ impl Instance {
                 artifact: &self.artifact,
                 toml: &mut self.toml_documents,
                 decompress_ceiling: self.policy.decompress_limit_bytes as u64,
+                max_workers: Some(self.policy.max_parallelism),
             },
         )? {
             return Ok(());
@@ -3682,10 +3683,13 @@ impl Instance {
                     let budget = budget.as_ref();
                     let mut charge = |bytes: usize| budget.allocate(bytes);
                     let mut release = |bytes: usize| budget.refund_allocation(bytes);
+                    let mut try_charge = |bytes: usize| budget.try_allocate(bytes);
                     let cancelled = || budget.is_cancelled();
                     let mut meter = parquet::Meter {
                         charge: &mut charge,
                         release: &mut release,
+                        try_charge: &mut try_charge,
+                        workers: self.policy.max_parallelism,
                         cancelled: &cancelled,
                         decompress_limit: limit,
                     };
@@ -3765,10 +3769,13 @@ impl Instance {
                     let budget = budget.as_ref();
                     let mut charge = |bytes: usize| budget.allocate(bytes);
                     let mut release = |bytes: usize| budget.refund_allocation(bytes);
+                    let mut try_charge = |bytes: usize| budget.try_allocate(bytes);
                     let cancelled = || budget.is_cancelled();
                     let mut meter = parquet::Meter {
                         charge: &mut charge,
                         release: &mut release,
+                        try_charge: &mut try_charge,
+                        workers: self.policy.max_parallelism,
                         cancelled: &cancelled,
                         decompress_limit: limit,
                     };
@@ -3857,10 +3864,13 @@ impl Instance {
                     let budget = budget.as_ref();
                     let mut charge = |bytes: usize| budget.allocate(bytes);
                     let mut release = |bytes: usize| budget.refund_allocation(bytes);
+                    let mut try_charge = |bytes: usize| budget.try_allocate(bytes);
                     let cancelled = || budget.is_cancelled();
                     let mut meter = parquet::Meter {
                         charge: &mut charge,
                         release: &mut release,
+                        try_charge: &mut try_charge,
+                        workers: self.policy.max_parallelism,
                         cancelled: &cancelled,
                         decompress_limit: limit,
                     };

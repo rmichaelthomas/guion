@@ -279,7 +279,8 @@ def write_readme(notes):
         "- `types.duckdb.default`, `types.duckdb.zstd`: the same table without `float16`, `uuid`, "
         "`time_ms` and `uint64` (DuckDB writes none of them from Arrow), written by DuckDB.",
         "- `int96`: legacy INT96 timestamps. `empty`: two columns, no rows.",
-        "- Refusals: `nested` (a list column), `brotli`, `uint64_big` and `uint64_big_late` (a value above the largest "
+        "- `brotli`: three columns written with Brotli pages, which read like any other codec.",
+        "- Refusals: `nested` (a list column), `uint64_big` and `uint64_big_late` (a value above the largest "
         "i64, the second after a null and a row-group boundary), `binary` (bytes that are not UTF-8, no annotation), `cut` (70 percent of "
         "`types.pages`), `corrupt_footer`, `footer_too_long`, `not_parquet`, `encrypted` and "
         "`encrypted_plain_footer`. `binary_utf8` is the same shape with bytes that are UTF-8, "

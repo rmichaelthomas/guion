@@ -2116,6 +2116,74 @@
       "operation": "ZstdDecompress"
     },
     {
+      "name": "native_zstd_compress_level",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ZstdCompressLevel"
+    },
+    {
+      "name": "native_zstd_train_dictionary",
+      "parameters": [
+        "List[Bytes]",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ZstdTrainDictionary"
+    },
+    {
+      "name": "native_zstd_compress_with_dictionary",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ZstdCompressWithDictionary"
+    },
+    {
+      "name": "native_zstd_decompress_with_dictionary",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ZstdDecompressWithDictionary"
+    },
+    {
+      "name": "native_zstd_compress_parallel",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ZstdCompressParallel"
+    },
+    {
+      "name": "native_zstd_compress_long",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ZstdCompressLong"
+    },
+    {
+      "name": "native_zstd_decompress_window",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ZstdDecompressWindow"
+    },
+    {
       "name": "native_snappy_compress",
       "parameters": [
         "Bytes"
@@ -3574,6 +3642,25 @@
       ],
       "result": "Result[Int, FileError]",
       "operation": "FsOpGzipDecompressFile"
+    },
+    {
+      "name": "native_fs_zstd_compress_file",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpZstdCompressFile"
+    },
+    {
+      "name": "native_fs_zstd_decompress_file",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpZstdDecompressFile"
     },
     {
       "name": "native_fs_tar_write",

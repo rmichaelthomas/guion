@@ -1202,6 +1202,21 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                 }
                 state.stack.push(regex_result_type(*function));
             }
+            Op::Zstd(function) => {
+                let expected = zstd_operand_types(*function);
+                for want in expected.iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "{} has the wrong operand types at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::Bytes),
+                    Box::new(Type::Record("StdError".into())),
+                ));
+            }
             Op::Fs(function) => {
                 for _ in 0..function.arity() {
                     if pop_type(&mut state.stack, pc)? != Type::Text {
@@ -3009,6 +3024,21 @@ fn host_wire_type(
             .iter()
             .all(|argument| host_wire_type(argument, records, seen)),
         _ => false,
+    }
+}
+
+/// Operand types of a zstd function, in push order.
+fn zstd_operand_types(function: guion_model::ZstdFunction) -> Vec<Type> {
+    use guion_model::ZstdFunction as Z;
+    match function {
+        Z::CompressLevel => vec![Type::Bytes, Type::Int],
+        Z::TrainDictionary => vec![Type::List(Box::new(Type::Bytes)), Type::Int],
+        Z::CompressWithDictionary | Z::DecompressWithDictionary => {
+            vec![Type::Bytes, Type::Bytes, Type::Int]
+        }
+        Z::CompressParallel | Z::CompressLong | Z::DecompressWindow => {
+            vec![Type::Bytes, Type::Int, Type::Int]
+        }
     }
 }
 

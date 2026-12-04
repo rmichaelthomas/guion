@@ -10,7 +10,9 @@ repeated 3 times:
 
 - `read_parquet`: `frame_read_parquet` against `pandas.read_parquet` (pyarrow engine);
 - `read_csv`: `frame_read_csv` against `pandas.read_csv`, the same data in CSV;
-- `write_parquet`: `frame_write_parquet` against `DataFrame.to_parquet` (pyarrow, Snappy).
+- `write_parquet`: `frame_write_parquet` against `DataFrame.to_parquet` (pyarrow, Snappy);
+- `read_parquet_zstd` and `write_parquet_zstd`: the same two on zstd pages, level 3 on both sides
+  (pyarrow's `compression_level=3`).
 
 It also compresses `rows.csv` (35.8 MB) with each `std:compress` codec and with the reference
 libraries pyarrow wraps (best of 3 calls; sizes in bytes): `codecs.gu` and `codecs_pd.py`.
@@ -37,8 +39,10 @@ PANDAS_PYTHON = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, ".venv"
 RUNS = 3
 LANES = {
     "read_parquet": "read_parquet.gu",
+    "read_parquet_zstd": "read_parquet_zstd.gu",
     "read_csv": "read_csv.gu",
     "write_parquet": "write_parquet.gu",
+    "write_parquet_zstd": "write_parquet_zstd.gu",
 }
 
 
@@ -72,7 +76,7 @@ def prepare():
     shutil.copyfile(source, os.path.join(DATA, "rows.csv"))
     run([
         PANDAS_PYTHON, "-I", "-c",
-        "import pandas as pd; pd.read_csv('data/rows.csv').to_parquet('data/rows.parquet', engine='pyarrow', compression='snappy', index=False)",
+        "import pandas as pd; frame = pd.read_csv('data/rows.csv'); frame.to_parquet('data/rows.parquet', engine='pyarrow', compression='snappy', index=False); frame.to_parquet('data/rows.zstd.parquet', engine='pyarrow', compression='zstd', compression_level=3, index=False)",
     ])
 
 

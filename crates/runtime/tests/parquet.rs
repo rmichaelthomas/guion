@@ -31,10 +31,21 @@ fn with_meter<T>(
         }
     };
     let mut release = |bytes: usize| used.set(used.get().saturating_sub(bytes));
+    let mut try_charge = |bytes: usize| {
+        let total = used.get().saturating_add(bytes);
+        if total > limit {
+            false
+        } else {
+            used.set(total);
+            true
+        }
+    };
     let cancelled = || false;
     let mut meter = Meter {
         charge: &mut charge,
         release: &mut release,
+        try_charge: &mut try_charge,
+        workers: 4,
         cancelled: &cancelled,
         decompress_limit: 1 << 30,
     };
@@ -427,7 +438,6 @@ fn an_empty_file_has_columns_and_no_rows() {
 fn the_refusal_fixtures_give_their_exact_codes() {
     for (name, wanted) in [
         ("nested", "E_PARQUET_UNSUPPORTED"),
-        ("brotli", "E_PARQUET_UNSUPPORTED"),
         ("uint64_big", "E_PARQUET_VALUE"),
         ("uint64_big_late", "E_PARQUET_VALUE"),
         ("binary", "E_PARQUET_UNSUPPORTED"),
@@ -440,6 +450,8 @@ fn the_refusal_fixtures_give_their_exact_codes() {
     ] {
         assert_eq!(code(read_path(name, &[])), wanted, "{name}");
     }
+    // Brotli pages read.
+    assert!(code(read_path("brotli", &[])).starts_with("ok:"));
     // The refused column can be left out: the rest of the file reads.
     assert_eq!(code(read_path("nested", &["id", "label"])), "ok:2");
     assert_eq!(code(read_path("binary", &["n"])), "ok:1");
@@ -506,10 +518,13 @@ fn the_allocation_budget_stops_a_large_read_with_a_failure_and_not_an_abort() {
 fn a_page_that_decompresses_past_the_ceiling_is_refused() {
     let mut charge = |_: usize| true;
     let mut release = |_: usize| {};
+    let mut try_charge = |_: usize| true;
     let cancelled = || false;
     let mut meter = Meter {
         charge: &mut charge,
         release: &mut release,
+        try_charge: &mut try_charge,
+        workers: 4,
         cancelled: &cancelled,
         decompress_limit: 100,
     };
@@ -978,4 +993,86 @@ fn main() -> Unit:
     .unwrap();
     let _ = std::fs::remove_dir_all(&root);
     assert!(output.starts_with("R_HOST_DENIED"), "{output}");
+}
+
+/// Reads `name` with `workers` threads allowed and a budget of `limit` bytes; returns the
+/// columns and the bytes still charged at the end (the columns' own storage is charged to the
+/// builders and not given back, so the reading's transient charges are what is compared).
+fn read_with_workers(
+    name: &str,
+    workers: usize,
+    limit: usize,
+) -> (Result<Vec<Column>, Failure>, usize) {
+    let used = std::cell::Cell::new(0usize);
+    let take = |bytes: usize| {
+        let total = used.get().saturating_add(bytes);
+        if total > limit {
+            false
+        } else {
+            used.set(total);
+            true
+        }
+    };
+    let mut charge = take;
+    let mut try_charge = take;
+    let mut release = |bytes: usize| used.set(used.get().saturating_sub(bytes));
+    let cancelled = || false;
+    let mut meter = Meter {
+        charge: &mut charge,
+        release: &mut release,
+        try_charge: &mut try_charge,
+        workers,
+        cancelled: &cancelled,
+        decompress_limit: 1 << 30,
+    };
+    let result = Source::open(&fixture(name))
+        .and_then(|mut source| read::read_columns(&mut source, &[], &mut meter));
+    (result, used.get())
+}
+
+#[test]
+fn pages_decompressed_on_several_threads_give_the_same_columns_and_charges() {
+    for name in [
+        "types.zstd",
+        "types.snappy",
+        "types.gzip",
+        "types.lz4",
+        "types.pages",
+        "types.duckdb.zstd",
+        "types.v2",
+        "brotli",
+    ] {
+        let (serial, serial_used) = read_with_workers(name, 1, usize::MAX / 2);
+        let serial = serial.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        for workers in [2, 4, 64] {
+            let (parallel, used) = read_with_workers(name, workers, usize::MAX / 2);
+            assert_eq!(
+                parallel.unwrap_or_else(|error| panic!("{name}: {error:?}")),
+                serial,
+                "{name} with {workers} workers"
+            );
+            // Nothing a page was charged is left charged, whichever way it was read.
+            assert_eq!(used, serial_used, "{name} with {workers} workers");
+        }
+    }
+}
+
+#[test]
+fn a_budget_too_small_for_read_ahead_still_reads_and_a_smaller_one_still_refuses() {
+    let (whole, used) = read_with_workers("types.pages", 1, usize::MAX / 2);
+    let whole = whole.unwrap();
+    // The tightest budget the serial read passes is passed with threads too: read-ahead that
+    // does not fit is skipped rather than refused.
+    let mut tight = used + 1;
+    while read_with_workers("types.pages", 1, tight).0.is_err() {
+        tight += tight / 8 + 1;
+    }
+    let (parallel, _) = read_with_workers("types.pages", 8, tight);
+    assert_eq!(parallel.unwrap(), whole);
+    let (refused, left) = read_with_workers("types.pages", 8, 1000);
+    assert!(
+        matches!(refused, Err(Failure::Allocation(_))),
+        "{refused:?}"
+    );
+    assert_eq!(left, 0);
 }

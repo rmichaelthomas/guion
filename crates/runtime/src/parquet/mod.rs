@@ -7,8 +7,8 @@
 //! Snappy compression.
 //!
 //! Everything here is written in this tree: the Thrift compact protocol, the metadata
-//! structures, every encoding and the codecs (zstd through the `ruzstd` the runtime already
-//! uses for HTTP, Snappy, LZ4 and gzip through `guion-vm-core`).
+//! structures, every encoding and the codecs (zstd, Snappy, LZ4 and gzip through `guion-vm-core`, Brotli through
+//! `brotli-decompressor`).
 
 pub mod encoding;
 pub mod metadata;
@@ -154,6 +154,11 @@ pub struct Meter<'a> {
     pub charge: &'a mut dyn FnMut(usize) -> bool,
     /// Gives back bytes that were charged for buffers since freed.
     pub release: &'a mut dyn FnMut(usize),
+    /// Like `charge`, but a refusal is not the program's limit being reached (a read-ahead that
+    /// does not fit is skipped).
+    pub try_charge: &'a mut dyn FnMut(usize) -> bool,
+    /// How many threads may decompress pages at once (`[runtime] max_parallelism`).
+    pub workers: usize,
     pub cancelled: &'a dyn Fn() -> bool,
     /// The most bytes a page may decompress to (`[runtime] decompress_limit_bytes`).
     pub decompress_limit: u64,
@@ -166,6 +171,10 @@ impl Meter<'_> {
         } else {
             Err(Failure::Allocation(bytes))
         }
+    }
+
+    pub fn try_take(&mut self, bytes: usize) -> bool {
+        (self.try_charge)(bytes)
     }
 
     pub fn give(&mut self, bytes: usize) {

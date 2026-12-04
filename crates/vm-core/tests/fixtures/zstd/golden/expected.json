@@ -1,0 +1,18 @@
+{
+ "block-128k": {
+  "bytes": 131068,
+  "sha256": "672003418993584239ec5c79232de911699178ad820cd3ca9779abbfe7f7ba7d"
+ },
+ "empty-block": {
+  "bytes": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "rle-first-block": {
+  "bytes": 1048576,
+  "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+ },
+ "zeroSeq_2B": {
+  "bytes": 13,
+  "sha256": "03ba204e50d126e4674c005e04d82e84c21366780af1f43bd54a37816b6ab340"
+ }
+}

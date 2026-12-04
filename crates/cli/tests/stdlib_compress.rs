@@ -681,6 +681,24 @@ fn tar_list_reports_corrupt_archives_as_typed_errors() {
 #[test]
 #[ignore = "writes 200 MB; run with `cargo test --release -p guion-cli --test stdlib_compress -- --ignored`"]
 fn a_two_hundred_megabyte_file_streams_through_gzip_with_bounded_memory() {
+    two_hundred_megabyte_round_trip(
+        "gzip",
+        "gzip_compress_file(\"big.txt\", \"big.txt.gz\")",
+        "gzip_decompress_file(\"big.txt.gz\", \"big.out\")",
+    );
+}
+
+#[test]
+#[ignore = "writes 200 MB; run with `cargo test --release -p guion-cli --test stdlib_compress -- --ignored`"]
+fn a_two_hundred_megabyte_file_streams_through_zstd_with_bounded_memory() {
+    two_hundred_megabyte_round_trip(
+        "zstd",
+        "zstd_compress_file(\"big.txt\", \"big.txt.zst\", 3)",
+        "zstd_decompress_file(\"big.txt.zst\", \"big.out\")",
+    );
+}
+
+fn two_hundred_megabyte_round_trip(codec: &str, compress: &str, decompress: &str) {
     let scratch = Scratch::new("compress-200mb");
     let root = scratch.root();
     {
@@ -690,9 +708,9 @@ fn a_two_hundred_megabyte_file_streams_through_gzip_with_bounded_memory() {
             file.write_all(&block).unwrap();
         }
     }
-    let source = program(
-        "    let packed = unwrap(gzip_compress_file(\"big.txt\", \"big.txt.gz\"))\n    let unpacked = unwrap(gzip_decompress_file(\"big.txt.gz\", \"big.out\"))\n    print(int_to_text(packed) + \" \" + int_to_text(unpacked))\n",
-    );
+    let source = program(&format!(
+        "    let packed = unwrap({compress})\n    let unpacked = unwrap({decompress})\n    print(int_to_text(packed) + \" \" + int_to_text(unpacked))\n"
+    ));
     std::fs::write(scratch.0.join("main.gu"), &source).unwrap();
     let flag = if cfg!(target_os = "macos") {
         "-l"
@@ -728,7 +746,7 @@ fn a_two_hundred_megabyte_file_streams_through_gzip_with_bounded_memory() {
             }
         })
         .expect("a peak resident size is reported");
-    println!("peak resident size: {peak} bytes for a 200 MB gzip round trip");
+    println!("peak resident size: {peak} bytes for a 200 MB {codec} round trip");
     assert!(
         peak < 64 * 1024 * 1024,
         "peak {peak} bytes is not under 64 MB"
@@ -743,4 +761,96 @@ fn a_two_hundred_megabyte_file_streams_through_gzip_with_bounded_memory() {
         .status()
         .unwrap();
     assert!(same.success(), "the round trip changed the bytes");
+}
+
+#[test]
+fn zstd_files_stream_both_ways_and_the_level_is_checked() {
+    let scratch = Scratch::new("compress-zstd-files");
+    let root = scratch.root();
+    let data = sample(3_000_000);
+    std::fs::write(root.join("plain.txt"), &data).unwrap();
+    let source = program(
+        r#"    let packed = unwrap(zstd_compress_file("plain.txt", "plain.txt.zst", 3))
+    let unpacked = unwrap(zstd_decompress_file("plain.txt.zst", "again.txt"))
+    print(int_to_text(packed) + " " + int_to_text(unpacked))
+    let best = unwrap(zstd_compress_file("plain.txt", "best.zst", 19))
+    print(int_to_text(best))
+    match zstd_compress_file("plain.txt", "bad.zst", 20):
+        Ok(count):
+            print("unexpected ok")
+        Err(problem):
+            print("level " + problem.code)
+    match zstd_decompress_file("absent.zst", "x.txt"):
+        Ok(count):
+            print("unexpected ok")
+        Err(problem):
+            print("missing " + problem.code)
+    match zstd_compress_file("plain.txt", "../outside.zst", 3):
+        Ok(count):
+            print("unexpected ok")
+        Err(problem):
+            print("escape " + problem.code)
+    match zstd_decompress_file("plain.txt", "junk.out"):
+        Ok(count):
+            print("unexpected ok")
+        Err(problem):
+            print("corrupt " + problem.code)
+"#,
+    );
+    let out = ok(&run(&scratch, None, &source));
+    assert!(!out.contains("unexpected"), "{out}");
+    assert!(out.contains(&format!(" {}", data.len())), "{out}");
+    assert!(out.contains("level E_COMPRESS_ARGUMENT"), "{out}");
+    assert!(out.contains("missing "), "{out}");
+    assert!(out.contains("escape R_HOST_DENIED"), "{out}");
+    assert!(out.contains("corrupt E_COMPRESS_CORRUPT"), "{out}");
+    assert_eq!(std::fs::read(root.join("again.txt")).unwrap(), data);
+    assert!(!root.join("bad.zst").exists());
+    assert!(!root.join("junk.out").exists());
+    assert!(!scratch.0.join("outside.zst").exists());
+    // A level 19 file is smaller than a level 3 one.
+    let packed = std::fs::read(root.join("plain.txt.zst")).unwrap();
+    assert!(std::fs::metadata(root.join("best.zst")).unwrap().len() < packed.len() as u64);
+    if Path::new("/opt/homebrew/bin/zstd").exists() {
+        let status = Command::new("/opt/homebrew/bin/zstd")
+            .args(["-d", "-q", "-f", "-o"])
+            .arg(root.join("cli.out"))
+            .arg(root.join("best.zst"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(std::fs::read(root.join("cli.out")).unwrap(), data);
+    }
+}
+
+#[test]
+fn the_zstd_functions_work_from_a_program() {
+    let scratch = Scratch::new("compress-zstd-functions");
+    let data = sample(3_000_000);
+    std::fs::write(scratch.root().join("data.bin"), &data).unwrap();
+    let head = r#"    let data = unwrap(read_bytes("data.bin"))
+"#;
+    let good = program(&format!(
+        "{head}{}",
+        r#"    let one = unwrap(zstd_compress_parallel(data, 3, 1))
+    let many = unwrap(zstd_compress_parallel(data, 3, 8))
+    assert(one == many)
+    assert(unwrap(zstd_decompress(many, 4000000)) == data)
+    let long = unwrap(zstd_compress_long(data, 5, 24))
+    assert(unwrap(zstd_decompress_window(long, 4000000, 27)) == data)
+    let level = unwrap(zstd_compress_level(data, 9))
+    assert(unwrap(zstd_decompress(level, 4000000)) == data)
+    print("ok")
+"#
+    ));
+    assert_eq!(ok(&run(&scratch, None, &good)).trim(), "ok");
+    // A worker count of zero is a fault, as parallel_map's is.
+    let zero = program(&format!(
+        "{head}{}",
+        "    let nothing = zstd_compress_parallel(data, 3, 0)
+"
+    ));
+    let output = run(&scratch, None, &zero);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("R_PARALLEL_LIMIT"));
 }

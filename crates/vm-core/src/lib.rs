@@ -53,6 +53,7 @@ mod register;
 pub mod services;
 mod verify;
 pub mod yaml;
+pub mod zstd;
 pub use verify::{verify, FlowState};
 
 pub use register::{build_register_programs, RegisterProgram, RegisterPrograms};
@@ -5487,6 +5488,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Crypto(function) => function.op_name(),
         Op::Fs(function) => function.op_name(),
         Op::Regex(function) => function.op_name(),
+        Op::Zstd(function) => function.op_name(),
         Op::Process(function) => function.op_name(),
         Op::Net(function) => function.op_name(),
         Op::Tls(function) => function.op_name(),
@@ -6099,6 +6101,24 @@ impl Budget {
         if !allocated {
             self.allocation.note_refusal();
         }
+        if allocated {
+            if self.allocation.tallies.load(Ordering::Relaxed) != 0 {
+                tally_add(bytes as i64);
+            }
+            if let Some(profile) = &self.runtime_profile {
+                profile.record_allocation_charge(bytes);
+            }
+        }
+        allocated
+    }
+
+    /// Charges `bytes` if they fit, without noting a refusal when they do not: for work that can
+    /// do without (a read-ahead), where running out is not the program's limit being reached.
+    pub fn try_allocate(&self, bytes: usize) -> bool {
+        if bytes == 0 {
+            return true;
+        }
+        let allocated = self.allocation.take(bytes, self.allocation_floor);
         if allocated {
             if self.allocation.tallies.load(Ordering::Relaxed) != 0 {
                 tally_add(bytes as i64);
@@ -7289,6 +7309,7 @@ impl VmHost for PortableHost {
                 artifact: &self.artifact,
                 toml: &mut self.toml,
                 decompress_ceiling: limits.allocation_limit_bytes as u64,
+                max_workers: None,
             },
         )? {
             return Ok(());
@@ -8043,6 +8064,8 @@ fn fs_result_type(function: FsFunction) -> Type {
         FsFunction::ConfinedPath => Type::Text,
         FsFunction::GzipCompressFile
         | FsFunction::GzipDecompressFile
+        | FsFunction::ZstdCompressFile
+        | FsFunction::ZstdDecompressFile
         | FsFunction::TarWrite
         | FsFunction::TarRead => Type::Int,
         FsFunction::TarList => Type::List(Box::new(Type::Text)),

@@ -385,7 +385,10 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
                                 Some(function) => Op::Net(function),
                                 None => match CryptoFunction::from_op_name(other) {
                                     Some(function) => Op::Crypto(function),
-                                    None => Op::Tls(TlsFunction::from_op_name(other)?),
+                                    None => match guion_model::ZstdFunction::from_op_name(other) {
+                                        Some(function) => Op::Zstd(function),
+                                        None => Op::Tls(TlsFunction::from_op_name(other)?),
+                                    },
                                 },
                             },
                         },

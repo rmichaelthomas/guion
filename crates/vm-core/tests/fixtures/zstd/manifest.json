@@ -1,0 +1,869 @@
+{
+ "generator": "evaluation/development/compress/generate_zstd_fixtures.py",
+ "libzstd": "1.5.7",
+ "zstandard": "0.25.0",
+ "fixtures": [
+  {
+   "name": "level-01",
+   "bytes": 4186,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-02",
+   "bytes": 3941,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-03",
+   "bytes": 3950,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-04",
+   "bytes": 3912,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-05",
+   "bytes": 3854,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-06",
+   "bytes": 3825,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-07",
+   "bytes": 3825,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-08",
+   "bytes": 3825,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-09",
+   "bytes": 3828,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-10",
+   "bytes": 3828,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-11",
+   "bytes": 3823,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-12",
+   "bytes": 3823,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-13",
+   "bytes": 3772,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-14",
+   "bytes": 3764,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-15",
+   "bytes": 3764,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-16",
+   "bytes": 3738,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-17",
+   "bytes": 3738,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-18",
+   "bytes": 3738,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-19",
+   "bytes": 3711,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-01-checksum",
+   "bytes": 4190,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "checksum",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-01-no-size",
+   "bytes": 4456,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "no-content-size",
+    "of:fse",
+    "seq:count-long",
+    "window:19"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-03-checksum",
+   "bytes": 3954,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "checksum",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-03-no-size",
+   "bytes": 3950,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "no-content-size",
+    "of:fse",
+    "seq:count-long",
+    "window:21"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-09-checksum",
+   "bytes": 3832,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "checksum",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-09-no-size",
+   "bytes": 3879,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "no-content-size",
+    "of:fse",
+    "seq:count-long",
+    "window:22"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-19-checksum",
+   "bytes": 3715,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "checksum",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "level-19-no-size",
+   "bytes": 3710,
+   "source_bytes": 24000,
+   "features": [
+    "block:compressed",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "no-content-size",
+    "of:fse",
+    "seq:count-long",
+    "window:23"
+   ],
+   "note": ""
+  },
+  {
+   "name": "empty",
+   "bytes": 9,
+   "source_bytes": 0,
+   "features": [
+    "block:raw",
+    "content-size",
+    "no-checksum",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "one-byte",
+   "bytes": 10,
+   "source_bytes": 1,
+   "features": [
+    "block:raw",
+    "content-size",
+    "no-checksum",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "block-raw",
+   "bytes": 3010,
+   "source_bytes": 3000,
+   "features": [
+    "block:raw",
+    "content-size",
+    "no-checksum",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "block-rle",
+   "bytes": 19,
+   "source_bytes": 5000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:raw",
+    "ll:predefined",
+    "ml:predefined",
+    "no-checksum",
+    "of:predefined",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "block-rle-multi",
+   "bytes": 26,
+   "source_bytes": 136073,
+   "features": [
+    "block:compressed",
+    "block:rle",
+    "content-size",
+    "lit:raw",
+    "ll:predefined",
+    "ml:predefined",
+    "no-checksum",
+    "of:predefined",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "mode-l01-s005",
+   "bytes": 132,
+   "source_bytes": 3864,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-1x",
+    "ll:predefined",
+    "ml:predefined",
+    "no-checksum",
+    "of:predefined",
+    "single-segment"
+   ],
+   "note": "covers lit:huf-1x"
+  },
+  {
+   "name": "mode-l01-s006",
+   "bytes": 29253,
+   "source_bytes": 150000,
+   "features": [
+    "block:compressed",
+    "checksum",
+    "content-size",
+    "lit:huf-4x",
+    "lit:treeless-4x",
+    "ll:fse",
+    "ml:fse",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": "covers lit:treeless-4x"
+  },
+  {
+   "name": "mode-l01-s020",
+   "bytes": 51504,
+   "source_bytes": 270000,
+   "features": [
+    "block:compressed",
+    "checksum",
+    "content-size",
+    "lit:huf-4x",
+    "lit:treeless-1x",
+    "lit:treeless-4x",
+    "ll:fse",
+    "ml:fse",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": "covers lit:treeless-1x"
+  },
+  {
+   "name": "mode-l09-s006",
+   "bytes": 25021,
+   "source_bytes": 150000,
+   "features": [
+    "block:compressed",
+    "checksum",
+    "content-size",
+    "lit:huf-4x",
+    "lit:treeless-4x",
+    "ll:fse",
+    "ml:fse",
+    "ml:repeat",
+    "of:fse",
+    "of:repeat",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": "covers ml:repeat,of:repeat"
+  },
+  {
+   "name": "mode-l09-s017",
+   "bytes": 44474,
+   "source_bytes": 150000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "lit:raw",
+    "ll:fse",
+    "ll:repeat",
+    "ml:fse",
+    "ml:repeat",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": "covers ll:repeat"
+  },
+  {
+   "name": "many-sequences-l01",
+   "bytes": 24619,
+   "source_bytes": 36000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "no-checksum",
+    "seq:none",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "many-sequences-l03",
+   "bytes": 18801,
+   "source_bytes": 36000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:rle",
+    "no-checksum",
+    "of:fse",
+    "seq:count-long",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "many-sequences-l19",
+   "bytes": 24616,
+   "source_bytes": 36000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "no-checksum",
+    "seq:none",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "large-lengths",
+   "bytes": 33051,
+   "source_bytes": 66004,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:raw",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:predefined",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "tables-rle",
+   "bytes": 32,
+   "source_bytes": 438,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:raw",
+    "ll:rle",
+    "ml:rle",
+    "no-checksum",
+    "of:rle",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "literals-rle",
+   "bytes": 2230,
+   "source_bytes": 3685,
+   "features": [
+    "block:compressed",
+    "block:raw",
+    "content-size",
+    "lit:rle",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "of:fse",
+    "window:11"
+   ],
+   "note": ""
+  },
+  {
+   "name": "window-10",
+   "bytes": 10040,
+   "source_bytes": 31845,
+   "features": [
+    "block:compressed",
+    "lit:huf-4x",
+    "lit:raw",
+    "lit:treeless-4x",
+    "ll:predefined",
+    "ml:predefined",
+    "no-checksum",
+    "no-content-size",
+    "of:fse",
+    "of:predefined",
+    "window:10"
+   ],
+   "note": ""
+  },
+  {
+   "name": "window-12",
+   "bytes": 7446,
+   "source_bytes": 31899,
+   "features": [
+    "block:compressed",
+    "lit:huf-4x",
+    "lit:treeless-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "no-content-size",
+    "of:fse",
+    "seq:count-long",
+    "window:12"
+   ],
+   "note": ""
+  },
+  {
+   "name": "window-16",
+   "bytes": 6482,
+   "source_bytes": 31890,
+   "features": [
+    "block:compressed",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "no-content-size",
+    "of:fse",
+    "seq:count-long",
+    "window:16"
+   ],
+   "note": ""
+  },
+  {
+   "name": "window-20",
+   "bytes": 6464,
+   "source_bytes": 31850,
+   "features": [
+    "block:compressed",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "no-content-size",
+    "of:fse",
+    "seq:count-long",
+    "window:20"
+   ],
+   "note": ""
+  },
+  {
+   "name": "window-24",
+   "bytes": 6426,
+   "source_bytes": 31910,
+   "features": [
+    "block:compressed",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "no-content-size",
+    "of:fse",
+    "seq:count-long",
+    "window:24"
+   ],
+   "note": ""
+  },
+  {
+   "name": "window-27",
+   "bytes": 6477,
+   "source_bytes": 31885,
+   "features": [
+    "block:compressed",
+    "lit:huf-4x",
+    "ll:fse",
+    "ml:fse",
+    "no-checksum",
+    "no-content-size",
+    "of:fse",
+    "seq:count-long",
+    "window:27"
+   ],
+   "note": ""
+  },
+  {
+   "name": "window-10-sized",
+   "bytes": 13780,
+   "source_bytes": 30000,
+   "features": [
+    "block:compressed",
+    "content-size",
+    "lit:huf-4x",
+    "lit:treeless-1x",
+    "lit:treeless-4x",
+    "ll:fse",
+    "ll:predefined",
+    "ml:fse",
+    "ml:predefined",
+    "no-checksum",
+    "of:fse",
+    "of:predefined",
+    "window:10"
+   ],
+   "note": ""
+  },
+  {
+   "name": "multi-frame",
+   "bytes": 1787,
+   "source_bytes": 5027,
+   "features": [
+    "block:raw",
+    "content-size",
+    "no-checksum",
+    "single-segment"
+   ],
+   "note": ""
+  },
+  {
+   "name": "skippable",
+   "bytes": 1081,
+   "source_bytes": 27,
+   "features": [
+    "skippable"
+   ],
+   "note": ""
+  }
+ ]
+}

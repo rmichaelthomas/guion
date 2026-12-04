@@ -336,6 +336,48 @@ fn main() -> Int:
 }
 
 #[test]
+fn browser_zstd_levels_dictionaries_parallel_and_long_match_native() {
+    agree(
+        "compress-zstd-levels",
+        r##"import "std:compress"
+import "std:encoding"
+
+fn hex_of(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return hex_encode(data)
+        Err(problem):
+            return problem.code
+
+fn sample(n: Int) -> Bytes:
+    return bytes_from_text("record " + int_to_text(n) + ": the quick brown fox jumps over the lazy dog, id=" + int_to_text(n * 7919 % 1000) + ";")
+
+fn transcript() -> Text:
+    let data = bytes_from_text("hello hello hello hello, the quick brown fox jumps over the lazy dog; the quick brown fox again and again, hello hello hello!")
+    let low = hex_of(zstd_compress_level(data, 1))
+    let mid = hex_of(zstd_compress_level(data, 3))
+    let high = hex_of(zstd_compress_level(data, 19))
+    let round = text_from_bytes_lossy(unwrap(zstd_decompress(unwrap(zstd_compress_level(data, 19)), 1000)))
+    let parallel = hex_of(zstd_compress_parallel(data, 7, 3))
+    let long = hex_of(zstd_compress_long(data, 5, 12))
+    let window = text_from_bytes_lossy(unwrap(zstd_decompress_window(unwrap(zstd_compress_long(data, 5, 12)), 1000, 12)))
+    let samples = [sample(1), sample(2), sample(3), sample(4), sample(5), sample(6), sample(7), sample(8), sample(9), sample(10), sample(11), sample(12)]
+    let dictionary = hex_of(zstd_train_dictionary(samples, 512))
+    let errors = hex_of(zstd_compress_level(data, 0)) + " " + hex_of(zstd_compress_level(data, 20)) + " " + hex_of(zstd_compress_long(data, 3, 9)) + " " + hex_of(zstd_decompress_window(unwrap(zstd_compress_level(data, 3)), 1000, 40))
+    return low + "#" + mid + "#" + high + "#" + round + "#" + parallel + "#" + long + "#" + window + "#" + dictionary + "#" + errors
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "#hello hello hello hello, the quick brown fox jumps over the lazy dog; the quick brown fox again and again, hello hello hello!#",
+            "E_COMPRESS_ARGUMENT E_COMPRESS_ARGUMENT E_COMPRESS_ARGUMENT E_COMPRESS_ARGUMENT",
+        ],
+    );
+}
+
+#[test]
 fn browser_yaml_and_toml_match_native() {
     agree(
         "yaml-toml",

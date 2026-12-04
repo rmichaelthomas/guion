@@ -132,6 +132,8 @@ pub(crate) fn run_file_function(
     match function {
         FsFunction::GzipCompressFile => gzip_compress_file(policy, operands, span),
         FsFunction::GzipDecompressFile => gzip_decompress_file(policy, operands, span),
+        FsFunction::ZstdCompressFile => zstd_compress_file(policy, operands, span),
+        FsFunction::ZstdDecompressFile => zstd_decompress_file(policy, operands, span),
         FsFunction::TarWrite => tar_write(policy, operands, span),
         FsFunction::TarRead => tar_read(policy, operands, span),
         FsFunction::TarList => tar_list(policy, operands, span),
@@ -212,6 +214,114 @@ fn gzip_decompress_file(
                     destination,
                     span,
                 ));
+            }
+            return Err(failure_error(found, span));
+        }
+    };
+    writer
+        .flush()
+        .map_err(|error| file_error(&error, "R_FILE_WRITE", "write", destination, span))?;
+    drop(writer);
+    part.commit()
+        .map_err(|error| file_error(&error, "R_FILE_WRITE", "write", destination, span))?;
+    Ok(ok(int(produced)))
+}
+
+fn zstd_compress_file(
+    policy: &HostPolicy,
+    operands: &[String],
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let (source, destination) = (operands[0].as_str(), operands[1].as_str());
+    // The wrapper passes the Int level as its decimal text, as `fs_set_mode` passes its mode.
+    let level = BigInt::parse(operands[2].as_str())
+        .map_err(|_| RuntimeError::new("R_TYPE_INVALID", "zstd level must be an Int", span))?;
+    let level = guion_vm_core::zstd::check_level(level.to_i64().unwrap_or(i64::MAX))
+        .map_err(|found| failure_error(found, span))?;
+    let (source_path, input) = open_input(policy, source, span)?;
+    let destination_path = host_file_path(policy, destination, true, span)?;
+    if same_file(&source_path, &destination_path) {
+        return Err(RuntimeError::new(
+            "R_FILE_WRITE",
+            "the source and destination are the same file",
+            span,
+        ));
+    }
+    let size = input
+        .get_ref()
+        .metadata()
+        .map_err(|error| file_error(&error, "R_FILE_READ", "inspect", source, span))?
+        .len();
+    let (part, mut writer) = create_part(&destination_path, destination, span)?;
+    let written =
+        guion_vm_core::zstd::compress_stream(input, size, level, &mut writer).map_err(|error| {
+            match error {
+                guion_vm_core::zstd::StreamError::Read(error) => {
+                    file_error(&error, "R_FILE_READ", "read", source, span)
+                }
+                guion_vm_core::zstd::StreamError::Write(error) => {
+                    file_error(&error, "R_FILE_WRITE", "write", destination, span)
+                }
+                guion_vm_core::zstd::StreamError::Shrank => RuntimeError::new(
+                    "R_FILE_READ",
+                    format!("`{source}` became shorter while it was being compressed"),
+                    span,
+                ),
+            }
+        })?;
+    writer
+        .flush()
+        .map_err(|error| file_error(&error, "R_FILE_WRITE", "write", destination, span))?;
+    drop(writer);
+    part.commit()
+        .map_err(|error| file_error(&error, "R_FILE_WRITE", "write", destination, span))?;
+    Ok(ok(int(written)))
+}
+
+fn zstd_decompress_file(
+    policy: &HostPolicy,
+    operands: &[String],
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let (source, destination) = (operands[0].as_str(), operands[1].as_str());
+    let (source_path, input) = open_input(policy, source, span)?;
+    let destination_path = host_file_path(policy, destination, true, span)?;
+    if same_file(&source_path, &destination_path) {
+        return Err(RuntimeError::new(
+            "R_FILE_WRITE",
+            "the source and destination are the same file",
+            span,
+        ));
+    }
+    let (part, mut writer) = create_part(&destination_path, destination, span)?;
+    let mut write_failure: Option<io::Error> = None;
+    let mut sink = |chunk: &[u8]| match writer.write_all(chunk) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let message = format!("cannot write `{destination}`: {error}");
+            write_failure = Some(error);
+            Err(failure("R_FILE_WRITE", message))
+        }
+    };
+    let (produced, read_failure) = guion_vm_core::zstd::decompress_stream(
+        input,
+        policy.decompress_limit_bytes as u64,
+        &mut sink,
+    );
+    let produced = match produced {
+        Ok(produced) => produced,
+        Err(found) => {
+            if let Some(error) = write_failure {
+                return Err(file_error(
+                    &error,
+                    "R_FILE_WRITE",
+                    "write",
+                    destination,
+                    span,
+                ));
+            }
+            if let Some(error) = read_failure {
+                return Err(file_error(&error, "R_FILE_READ", "read", source, span));
             }
             return Err(failure_error(found, span));
         }

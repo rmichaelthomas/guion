@@ -875,13 +875,23 @@ fn decompress(
     meter: &Meter<'_>,
     column: &str,
 ) -> Result<Vec<u8>, Failure> {
-    if expected as u64 > meter.decompress_limit {
+    decompress_limited(codec, data, expected, meter.decompress_limit, column)
+}
+
+/// [`decompress`] with the ceiling given, so threads that hold no meter can call it.
+fn decompress_limited(
+    codec: i32,
+    data: &[u8],
+    expected: usize,
+    decompress_limit: u64,
+    column: &str,
+) -> Result<Vec<u8>, Failure> {
+    if expected as u64 > decompress_limit {
         return Err(Failure::Code(
             "E_COMPRESS_LIMIT",
             format!(
                 "column `{column}`: a page decompresses to {expected} bytes, over the \
-                 `decompress_limit_bytes` ceiling of {}",
-                meter.decompress_limit
+                 `decompress_limit_bytes` ceiling of {decompress_limit}"
             ),
         ));
     }
@@ -905,6 +915,11 @@ fn decompress(
             out
         }
         md::ZSTD => zstd_decompress(data, expected as u64).map_err(failed)?,
+        md::BROTLI => brotli_page(data, expected).map_err(|message| {
+            Failure::format(format!(
+                "column `{column}`: a page does not decompress (BROTLI): {message}"
+            ))
+        })?,
         md::LZ4_RAW => lz4::decompress(data, expected as u64).map_err(failed)?,
         md::LZ4 => match hadoop_lz4(data, expected) {
             Some(out) => out,
@@ -922,6 +937,53 @@ fn decompress(
             "column `{column}`: a page decompresses to {} bytes and its header says {expected}",
             out.len()
         )));
+    }
+    Ok(out)
+}
+
+/// One Brotli stream (RFC 7932) that must hold exactly `expected` bytes: output past it stops the
+/// read, and input left over after the stream ends is refused.
+fn brotli_page(data: &[u8], expected: usize) -> Result<Vec<u8>, String> {
+    use brotli_decompressor::{BrotliDecompressStream, BrotliResult, BrotliState, StandardAlloc};
+    let mut state = BrotliState::new(
+        StandardAlloc::default(),
+        StandardAlloc::default(),
+        StandardAlloc::default(),
+    );
+    state.large_window = false;
+    let mut available_in = data.len();
+    let mut input_offset = 0usize;
+    let mut block = vec![0u8; 64 * 1024];
+    let mut out = Vec::with_capacity(expected.min(1 << 24));
+    let mut total_out = 0usize;
+    loop {
+        let mut available_out = block.len();
+        let mut output_offset = 0usize;
+        let result = BrotliDecompressStream(
+            &mut available_in,
+            &mut input_offset,
+            data,
+            &mut available_out,
+            &mut output_offset,
+            &mut block,
+            &mut total_out,
+            &mut state,
+        );
+        out.extend_from_slice(&block[..output_offset]);
+        if out.len() > expected {
+            return Err(format!(
+                "the data holds more than the {expected} bytes the page header says"
+            ));
+        }
+        match result {
+            BrotliResult::ResultSuccess => break,
+            BrotliResult::NeedsMoreOutput => continue,
+            BrotliResult::NeedsMoreInput => return Err("the stream ends early".into()),
+            BrotliResult::ResultFailure => return Err("the stream is not valid".into()),
+        }
+    }
+    if available_in != 0 {
+        return Err("data follows the end of the stream".into());
     }
     Ok(out)
 }
@@ -1199,11 +1261,267 @@ struct Chunk<'a> {
 }
 
 /// Reads every page of one column chunk into `builder`.
+/// Threads that decompress pages for one read, started when the first compressed page needs
+/// them and stopped (and joined) when the read ends.
+struct Pool {
+    tasks: Option<std::sync::mpsc::Sender<Task>>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+struct Task {
+    index: usize,
+    codec: i32,
+    body: Vec<u8>,
+    expected: usize,
+    limit: u64,
+    column: String,
+    reply: std::sync::mpsc::Sender<(usize, Result<Vec<u8>, Failure>)>,
+}
+
+impl Pool {
+    fn start(threads: usize) -> Self {
+        let (tasks, queue) = std::sync::mpsc::channel::<Task>();
+        let queue = std::sync::Arc::new(std::sync::Mutex::new(queue));
+        let threads = (0..threads)
+            .filter_map(|_| {
+                let queue = std::sync::Arc::clone(&queue);
+                std::thread::Builder::new()
+                    .name("parquet-pages".into())
+                    .spawn(move || loop {
+                        let next = queue
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .recv();
+                        let Ok(task) = next else { break };
+                        let page = decompress_limited(
+                            task.codec,
+                            &task.body,
+                            task.expected,
+                            task.limit,
+                            &task.column,
+                        );
+                        let _ = task.reply.send((task.index, page));
+                    })
+                    .ok()
+            })
+            .collect();
+        Pool {
+            tasks: Some(tasks),
+            threads,
+        }
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.tasks = None;
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Pages decompressed ahead of the one being read (see [`fill_lookahead`]).
+struct Ready {
+    body_start: u64,
+    /// What was charged to the allocation budget for the page, given back when it is read.
+    charged: usize,
+    page: Result<Vec<u8>, Failure>,
+}
+
+/// Most pages decompressed at once, and most bytes held ahead of the page being read.
+const LOOKAHEAD_PAGES: usize = 8;
+const LOOKAHEAD_BYTES: usize = 64 << 20;
+
+/// What a page holds in memory while it is read: its body and what it decompresses to.
+fn transient_bytes(compressed: usize, uncompressed: usize) -> usize {
+    compressed
+        .saturating_add(uncompressed)
+        .saturating_add(uncompressed / 2)
+}
+
+/// The header of the page that starts at `position`, and how many bytes it takes.
+fn page_header_at(
+    source: &mut Source<'_>,
+    position: u64,
+    end: u64,
+    column: &str,
+) -> Result<(md::PageHeader, usize), Failure> {
+    // The header is a few dozen bytes; read generously and grow if it does not fit.
+    let mut window = 256usize;
+    loop {
+        let available = (end - position).min(window as u64) as usize;
+        let bytes = source.read(position, available)?;
+        match md::read_page_header(&bytes) {
+            Ok(found) => return Ok(found),
+            Err(_) if available < (end - position) as usize && window < 1 << 20 => {
+                window *= 8;
+            }
+            Err(error) => {
+                return Err(Failure::format(format!(
+                    "column `{column}`: a page header does not decode: {error}"
+                )))
+            }
+        }
+    }
+}
+
+/// Decompresses the page that starts at `first` together with the pages after it, on several
+/// threads, and queues the results in `ahead`. Pages are charged to the allocation budget as
+/// the serial path charges them; the ones after the first only when they fit, and only up to a
+/// bounded number and size. Work stops at the first page that is not a plain compressed one.
+#[allow(clippy::too_many_arguments)]
+fn fill_lookahead(
+    source: &mut Source<'_>,
+    meter: &mut Meter<'_>,
+    ahead: &mut std::collections::VecDeque<Ready>,
+    pool: &mut Option<Pool>,
+    codec: i32,
+    column: &str,
+    end: u64,
+    first: (u64, usize, usize),
+) -> Result<(), Failure> {
+    struct Job {
+        body_start: u64,
+        uncompressed: usize,
+        charged: usize,
+        body: Vec<u8>,
+    }
+    let (body_start, compressed, uncompressed) = first;
+    let charged = transient_bytes(compressed, uncompressed);
+    meter.take(charged)?;
+    let mut jobs = vec![Job {
+        body_start,
+        uncompressed,
+        charged,
+        body: match source.read(body_start, compressed) {
+            Ok(body) => body.into_owned(),
+            Err(error) => {
+                meter.give(charged);
+                return Err(error);
+            }
+        },
+    }];
+    let pages = meter.workers.min(LOOKAHEAD_PAGES);
+    let mut held = uncompressed;
+    let mut position = body_start + compressed as u64;
+    while jobs.len() < pages && position < end && !(meter.cancelled)() {
+        let Ok((header, header_len)) = page_header_at(source, position, end, column) else {
+            break;
+        };
+        if !matches!(header.kind, md::DICTIONARY_PAGE | md::DATA_PAGE) {
+            break;
+        }
+        let (Ok(compressed), Ok(uncompressed)) = (
+            usize::try_from(header.compressed_page_size),
+            usize::try_from(header.uncompressed_page_size),
+        ) else {
+            break;
+        };
+        let body_start = position + header_len as u64;
+        if body_start
+            .checked_add(compressed as u64)
+            .is_none_or(|body_end| body_end > end)
+            || held.saturating_add(uncompressed) > LOOKAHEAD_BYTES
+        {
+            break;
+        }
+        let charged = transient_bytes(compressed, uncompressed);
+        if !meter.try_take(charged) {
+            break;
+        }
+        let Ok(body) = source.read(body_start, compressed).map(Cow::into_owned) else {
+            meter.give(charged);
+            break;
+        };
+        held += uncompressed;
+        position = body_start + compressed as u64;
+        jobs.push(Job {
+            body_start,
+            uncompressed,
+            charged,
+            body,
+        });
+    }
+    let limit = meter.decompress_limit;
+    let pages: Vec<Result<Vec<u8>, Failure>> = if jobs.len() == 1 {
+        vec![decompress_limited(
+            codec,
+            &jobs[0].body,
+            jobs[0].uncompressed,
+            limit,
+            column,
+        )]
+    } else {
+        let pool = pool.get_or_insert_with(|| Pool::start(meter.workers.min(LOOKAHEAD_PAGES)));
+        let (reply, replies) = std::sync::mpsc::channel();
+        for (index, job) in jobs.iter_mut().enumerate() {
+            let task = Task {
+                index,
+                codec,
+                body: std::mem::take(&mut job.body),
+                expected: job.uncompressed,
+                limit,
+                column: column.to_string(),
+                reply: reply.clone(),
+            };
+            if let Some(tasks) = &pool.tasks {
+                let _ = tasks.send(task);
+            }
+        }
+        drop(reply);
+        let mut pages: Vec<Option<Result<Vec<u8>, Failure>>> = jobs.iter().map(|_| None).collect();
+        while let Ok((index, page)) = replies.recv() {
+            pages[index] = Some(page);
+        }
+        pages
+            .into_iter()
+            .map(|page| {
+                page.unwrap_or_else(|| {
+                    Err(Failure::format(format!(
+                        "column `{column}`: decompressing a page stopped unexpectedly"
+                    )))
+                })
+            })
+            .collect()
+    };
+    for (job, page) in jobs.into_iter().zip(pages) {
+        ahead.push_back(Ready {
+            body_start: job.body_start,
+            charged: job.charged,
+            page,
+        });
+    }
+    Ok(())
+}
+
+/// Gives back what pages decompressed ahead were charged and drops them.
+fn drain_lookahead(ahead: &mut std::collections::VecDeque<Ready>, meter: &mut Meter<'_>) {
+    for ready in ahead.drain(..) {
+        meter.give(ready.charged);
+    }
+}
+
 fn read_chunk(
     source: &mut Source<'_>,
     chunk: &Chunk<'_>,
     builder: &mut Builder,
     meter: &mut Meter<'_>,
+    pool: &mut Option<Pool>,
+) -> Result<(), Failure> {
+    let mut ahead = std::collections::VecDeque::new();
+    let result = read_chunk_pages(source, chunk, builder, meter, pool, &mut ahead);
+    drain_lookahead(&mut ahead, meter);
+    result
+}
+
+fn read_chunk_pages(
+    source: &mut Source<'_>,
+    chunk: &Chunk<'_>,
+    builder: &mut Builder,
+    meter: &mut Meter<'_>,
+    pool: &mut Option<Pool>,
+    ahead: &mut std::collections::VecDeque<Ready>,
 ) -> Result<(), Failure> {
     let column = builder.name.clone();
     let meta = chunk.meta;
@@ -1244,24 +1562,7 @@ fn read_chunk(
     let max_def = chunk.leaf.max_def;
     while position < end && values_read < chunk.rows {
         meter.check_cancelled()?;
-        // The header is a few dozen bytes; read generously and grow if it does not fit.
-        let mut window = 256usize;
-        let (header, header_len) = loop {
-            let available = (end - position).min(window as u64) as usize;
-            let bytes = source.read(position, available)?;
-            match md::read_page_header(&bytes) {
-                Ok(found) => break found,
-                Err(error) if available < (end - position) as usize && window < 1 << 20 => {
-                    let _ = error;
-                    window *= 8;
-                }
-                Err(error) => {
-                    return Err(Failure::format(format!(
-                        "column `{column}`: a page header does not decode: {error}"
-                    )))
-                }
-            }
-        };
+        let (header, header_len) = page_header_at(source, position, end, &column)?;
         let compressed = usize::try_from(header.compressed_page_size).map_err(|_| {
             Failure::format(format!("column `{column}`: a page has a negative size"))
         })?;
@@ -1277,12 +1578,46 @@ fn read_chunk(
                 "column `{column}`: a page of {compressed} bytes runs past its column chunk"
             )));
         }
-        let transient = compressed
-            .saturating_add(uncompressed)
-            .saturating_add(uncompressed / 2);
-        meter.take(transient)?;
+        let transient = transient_bytes(compressed, uncompressed);
+        // A compressed page of a kind that is only decompressed is decompressed together with
+        // the pages after it, on several threads; the page then arrives charged and ready.
+        let mut prepared: Option<Result<Vec<u8>, Failure>> = None;
+        if meter.workers > 1
+            && reader.codec != md::UNCOMPRESSED
+            && matches!(header.kind, md::DICTIONARY_PAGE | md::DATA_PAGE)
+        {
+            if ahead
+                .front()
+                .is_some_and(|ready| ready.body_start != body_start)
+            {
+                drain_lookahead(ahead, meter);
+            }
+            if ahead.is_empty() {
+                fill_lookahead(
+                    source,
+                    meter,
+                    ahead,
+                    pool,
+                    reader.codec,
+                    &column,
+                    end,
+                    (body_start, compressed, uncompressed),
+                )?;
+            }
+            if let Some(ready) = ahead.pop_front() {
+                prepared = Some(ready.page);
+            }
+        }
+        if prepared.is_none() {
+            meter.take(transient)?;
+        }
         let outcome = (|| -> Result<usize, Failure> {
-            let body = source.read(body_start, compressed)?;
+            // A page decompressed ahead has been read already.
+            let body = if prepared.is_some() {
+                Cow::Borrowed(&[][..])
+            } else {
+                source.read(body_start, compressed)?
+            };
             match header.kind {
                 md::DICTIONARY_PAGE => {
                     let Some(page) = header.dictionary.as_ref() else {
@@ -1290,7 +1625,10 @@ fn read_chunk(
                             "column `{column}`: a dictionary page has no dictionary header"
                         )));
                     };
-                    let data = unpack_page(reader.codec, &body, uncompressed, meter, &column)?;
+                    let data = match prepared.take() {
+                        Some(page) => page?,
+                        None => unpack_page(reader.codec, &body, uncompressed, meter, &column)?,
+                    };
                     reader.read_dictionary(&data, page)?;
                     builder.settle(meter)?;
                     Ok(0)
@@ -1314,7 +1652,10 @@ fn read_chunk(
                                 "column `{column}`: pages hold more values than the row group has rows"
                             )));
                         }
-                        let data = unpack_page(reader.codec, &body, uncompressed, meter, &column)?;
+                        let data = match prepared.take() {
+                            Some(page) => page?,
+                            None => unpack_page(reader.codec, &body, uncompressed, meter, &column)?,
+                        };
                         let mut offset = 0usize;
                         let mut present = count;
                         let valid = if max_def > 0 {
@@ -1576,7 +1917,13 @@ pub fn read_columns(
             }
             if !matches!(
                 chunk_meta.codec,
-                md::UNCOMPRESSED | md::SNAPPY | md::GZIP | md::ZSTD | md::LZ4_RAW | md::LZ4
+                md::UNCOMPRESSED
+                    | md::SNAPPY
+                    | md::GZIP
+                    | md::ZSTD
+                    | md::LZ4_RAW
+                    | md::LZ4
+                    | md::BROTLI
             ) {
                 return Err(Failure::unsupported(format!(
                     "column `{}` is compressed with {}, which this reader does not decode",
@@ -1596,6 +1943,8 @@ pub fn read_columns(
         meter.take(bytes)?;
         builders.push(Builder::new(&layout.tops[index].name, kind, total_rows));
     }
+    // Threads for decompressing pages, started on first use and ended with the read.
+    let mut pool: Option<Pool> = None;
     for group in &meta.row_groups {
         let rows = group.num_rows as usize;
         for (position, &index) in selected.iter().enumerate() {
@@ -1611,7 +1960,7 @@ pub fn read_columns(
                 meta: chunk_meta,
                 rows,
             };
-            read_chunk(source, &chunk, &mut builders[position], meter)?;
+            read_chunk(source, &chunk, &mut builders[position], meter, &mut pool)?;
         }
     }
     Ok(builders.into_iter().map(Builder::finish).collect())
@@ -1624,14 +1973,35 @@ mod tests {
     fn with_ceiling<T>(work: impl FnOnce(&Meter<'_>) -> T) -> T {
         let mut charge = |_: usize| true;
         let mut release = |_: usize| {};
+        let mut try_charge = |_: usize| true;
         let cancelled = || false;
         let meter = Meter {
             charge: &mut charge,
             release: &mut release,
+            try_charge: &mut try_charge,
+            workers: 1,
             cancelled: &cancelled,
             decompress_limit: 1 << 20,
         };
         work(&meter)
+    }
+
+    /// Brotli pages (`brotli.compress(b"hello")` from Python brotli 1.2.0) read through the
+    /// codec dispatch, and a page whose size is not the header's, a stream that stops short and
+    /// bytes after the stream are each refused.
+    #[test]
+    fn brotli_pages_read_and_a_wrong_size_or_a_broken_stream_is_refused() {
+        let hello = [0x0B, 0x02, 0x80, 0x68, 0x65, 0x6C, 0x6C, 0x6F, 0x03];
+        with_ceiling(|meter| {
+            let page = decompress(md::BROTLI, &hello, 5, meter, "c").unwrap();
+            assert_eq!(page, b"hello");
+            for (data, expected) in [(&hello[..], 4usize), (&hello[..], 6), (&hello[..8], 5)] {
+                assert!(decompress(md::BROTLI, data, expected, meter, "c").is_err());
+            }
+            let mut trailing = hello.to_vec();
+            trailing.push(0);
+            assert!(decompress(md::BROTLI, &trailing, 5, meter, "c").is_err());
+        });
     }
 
     /// The legacy `LZ4` codec frames each block with big-endian sizes (Hadoop's), and some
