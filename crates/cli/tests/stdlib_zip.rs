@@ -534,6 +534,7 @@ for name, entries in {
     'below.zip': [('first.txt', 'x'), zlink('d', 'sub'), ('d/payload.txt', 'x')],
     'climb.zip': [('first.txt', 'x'), zlink('l', 'a/../..')],
     'chain.zip': [('first.txt', 'x'), zlink('a', 'b'), zlink('a/c', 'e')],
+    'through.zip': [zlink('d', 'missing/dir'), ('d/x.txt', 'x')],
 }.items():
     with zipfile.ZipFile(r + '/' + name, 'w') as z:
         for e in entries:
@@ -557,7 +558,7 @@ for name, links in {
         &[root.to_str().unwrap()],
     );
     let source = program(
-        r#"    for name in ["below.zip", "climb.zip", "chain.zip"]:
+        r#"    for name in ["below.zip", "climb.zip", "chain.zip", "through.zip"]:
         match zip_extract(name, "z-" + name):
             Ok(n):
                 print("unexpected ok " + name)
@@ -573,7 +574,7 @@ for name, links in {
     );
     let out = ok(&run(&scratch, &source));
     assert!(!out.contains("unexpected"), "{out}");
-    for name in ["below.zip", "climb.zip", "chain.zip"] {
+    for name in ["below.zip", "climb.zip", "chain.zip", "through.zip"] {
         assert!(out.contains(&format!("{name} E_ZIP_PATH")), "{name}: {out}");
     }
     for name in ["below.tar", "climb.tar"] {
@@ -583,7 +584,7 @@ for name, links in {
         );
     }
     // The zip is refused whole, before anything is written; the tar is refused at the entry.
-    for name in ["below.zip", "climb.zip", "chain.zip"] {
+    for name in ["below.zip", "climb.zip", "chain.zip", "through.zip"] {
         assert!(!root.join(format!("z-{name}")).join("first.txt").exists());
     }
     assert!(!root.join("t-below.tar/d/payload.txt").exists());
