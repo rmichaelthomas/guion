@@ -8,6 +8,9 @@ use guion_runtime::{HostPolicy, Runtime};
 use guion_vm_wasm::*;
 use std::path::PathBuf;
 
+#[path = "common/dump.rs"]
+mod dump;
+
 fn gub(source: &str) -> Vec<u8> {
     compile("fixture.gu", source)
         .expect("fixture compiles")
@@ -92,6 +95,11 @@ fn browser_response(artifact: &[u8], entry: &str, steps: u64) -> serde_json::Val
         "abi": {"major": 1, "minor": 0}, "entry": entry, "arguments": [],
         "capabilities": [], "limits": {"steps": steps, "allowRaisedSteps": true},
     });
+    dump::dump_case(
+        &format!("crypto-{entry}-{steps}"),
+        artifact,
+        &request.to_string(),
+    );
     let response = execute_artifact_request(artifact, request.to_string().as_bytes());
     serde_json::from_slice(&response).unwrap()
 }
@@ -457,6 +465,7 @@ fn browser_receipt(
         "abi": {"major": 1, "minor": 0}, "entry": "check_receipt",
         "arguments": arguments, "capabilities": [], "limits": limits,
     });
+    dump::dump_case("crypto-beacon-receipt", artifact, &request.to_string());
     let response = execute_artifact_request(artifact, request.to_string().as_bytes());
     serde_json::from_slice(&response).unwrap()
 }

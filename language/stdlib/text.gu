@@ -85,3 +85,16 @@ pub fn text_ends_with(value: Text, suffix: Text) -> Bool:
     if size > total:
         return false
     return text_slice(value, total - size, total) == suffix
+
+# Whether `value` contains `needle`, comparing Unicode scalar values as `len` and `text_slice`
+# count them. An empty needle is always a match, as it is for text_starts_with.
+pub fn text_contains(value: Text, needle: Text) -> Bool:
+    return text_find(value, needle, 0) >= 0
+
+# The scalar index of the first place `needle` appears in `value`, or None. An empty needle is at
+# index 0. To search from a later position, or to get -1 instead of None, use the builtin text_find.
+pub fn text_index_of(value: Text, needle: Text) -> Option[Int]:
+    let at = text_find(value, needle, 0)
+    if at < 0:
+        return None
+    return Some(at)

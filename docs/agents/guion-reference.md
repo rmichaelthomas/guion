@@ -870,6 +870,8 @@ std:text — pub fn int_to_text_radix(value: Int, radix: Int) -> Text
 std:text — pub fn text_parse_int_radix(text: Text, radix: Int) -> Result[Int, FileError]
 std:text — pub fn text_starts_with(value: Text, prefix: Text) -> Bool
 std:text — pub fn text_ends_with(value: Text, suffix: Text) -> Bool
+std:text — pub fn text_contains(value: Text, needle: Text) -> Bool
+std:text — pub fn text_index_of(value: Text, needle: Text) -> Option[Int]
 std:time — pub fn today_local() -> Date
 std:time — pub fn parse_date(value: Text) -> Result[Date, FileError]
 std:time — pub fn parse_timestamp(value: Text) -> Result[Instant, FileError]
@@ -1788,4 +1790,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:50c1c2c9c13ad1ba714800882a07e63db3e2bf60810e0d66e6bb0b562fa8c307. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:49ea9075d4ed4d14dcdb02cd9c7fd1f5b662da68f56b6c1a48de432ec4dec8f0. Validated by `cargo xtask agent-reference --check`. -->

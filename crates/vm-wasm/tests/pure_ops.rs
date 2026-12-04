@@ -8,6 +8,9 @@ use guion_runtime::{HostPolicy, Runtime};
 use guion_vm_wasm::*;
 use std::path::PathBuf;
 
+#[path = "common/dump.rs"]
+mod dump;
+
 fn repository() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -76,6 +79,15 @@ fn browser(artifact: &[u8], entry: &str) -> Outcome {
 /// must contain every expected fragment (so each case is pinned to a value, not just to agreement).
 fn agree(name: &str, source: &str, entry: &str, fragments: &[&str]) {
     let artifact = gub_project(name, source);
+    dump::dump_case(
+        &format!("pure-{name}"),
+        &artifact,
+        &serde_json::json!({
+            "abi": {"major": 1, "minor": 0}, "entry": entry, "arguments": [],
+            "capabilities": [], "limits": {"steps": 5_000_000u64, "allowRaisedSteps": true},
+        })
+        .to_string(),
+    );
     let native_run = native(&artifact, entry);
     let browser_run = browser(&artifact, entry);
     assert_eq!(
@@ -850,5 +862,46 @@ fn main() -> Int:
 "#,
         "transcript",
         &["[b|a|c][][\u{e9}|B]R_JSON_TYPER_JSON_DUPLICATE_KEYR_JSON_PARSE"],
+    );
+}
+
+// `text_contains` and `text_index_of` run in the browser VM with the answers of the native runtime,
+// and both agree with `text_find` on every case.
+#[test]
+fn browser_text_contains_and_index_of_match_native() {
+    agree(
+        "text-search",
+        r#"import "std:text"
+
+fn flag(value: Bool) -> Text:
+    if value:
+        return "true"
+    return "false"
+
+fn show(value: Text, needle: Text) -> Text:
+    let found = text_find(value, needle, 0)
+    var index = "none"
+    match text_index_of(value, needle):
+        Some(at):
+            set index = int_to_text(at)
+        None:
+            set index = "none"
+    var agrees = "ok"
+    if text_contains(value, needle) != (found >= 0):
+        set agrees = "CONTAINS-DISAGREES"
+    if found >= 0 and index != int_to_text(found):
+        set agrees = "INDEX-DISAGREES"
+    if found < 0 and index != "none":
+        set agrees = "INDEX-DISAGREES"
+    return flag(text_contains(value, needle)) + ":" + index + ":" + int_to_text(found) + ":" + agrees
+
+fn transcript() -> Text:
+    return show("banana", "ban") + "|" + show("banana", "nan") + "|" + show("banana", "ana") + "|" + show("banana", "a") + "|" + show("banana", "x") + "|" + show("banana", "") + "|" + show("", "") + "|" + show("", "a") + "|" + show("ab", "abc") + "|" + show("banana", "nana") + "|" + show("banana", "bananas") + "|" + show("naïve café", "é") + "|" + show("naïve café", "café") + "|" + show("naïve café", "ïve") + "|" + show("a🙂b🙂c", "🙂c") + "|" + show("a🙂b🙂c", "b🙂") + "|" + show("ïïx", "x") + "|" + show("ïïx", "ïx")
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["true:0:0:ok|true:2:2:ok|true:1:1:ok|true:1:1:ok|false:none:-1:ok|true:0:0:ok|true:0:0:ok|false:none:-1:ok|false:none:-1:ok|true:2:2:ok|false:none:-1:ok|true:9:9:ok|true:6:6:ok|true:2:2:ok|true:3:3:ok|true:2:2:ok|true:2:2:ok|true:1:1:ok"],
     );
 }

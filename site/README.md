@@ -10,7 +10,7 @@ node site/tools/check-site.mjs site/public
 node site/tools/agent-docs.mjs          # regenerate the generated agent documents
 node site/tools/serve.mjs               # preview at http://127.0.0.1:8080/guion/
 node site/tools/publish-branch.mjs      # publish origin/main:site/public to the gh-pages branch (--dry-run to preview)
-sh site/tools/build-wasm.sh             # rebuild the playground .wasm files (Rust 1.97.1 + wasm32 target)
+sh site/tools/build-wasm.sh             # rebuild the playground .wasm files (Rust 1.97.1 + wasm32 target + Binaryen's wasm-opt: brew install binaryen)
 ```
 
 What it is: one landing page with a Plain English view and a Developer view (a native radio switch, no script), an in-browser playground that compiles and runs Guion in WebAssembly when the visitor presses Run, a set of "receipts" where every figure is tied to the report it came from, and a plain evidence page that publishes those reports with their SHA-256. It makes no request to anyone else and uses no remote fonts.
