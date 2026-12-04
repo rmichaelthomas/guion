@@ -6112,6 +6112,24 @@ impl Budget {
         allocated
     }
 
+    /// Charges `bytes` if they fit, without noting a refusal when they do not: for work that can
+    /// do without (a read-ahead), where running out is not the program's limit being reached.
+    pub fn try_allocate(&self, bytes: usize) -> bool {
+        if bytes == 0 {
+            return true;
+        }
+        let allocated = self.allocation.take(bytes, self.allocation_floor);
+        if allocated {
+            if self.allocation.tallies.load(Ordering::Relaxed) != 0 {
+                tally_add(bytes as i64);
+            }
+            if let Some(profile) = &self.runtime_profile {
+                profile.record_allocation_charge(bytes);
+            }
+        }
+        allocated
+    }
+
     /// Starts counting the bytes this thread charges to the allocation pool.
     pub fn begin_tally(&self) -> ChargeTally<'_> {
         self.allocation.tallies.fetch_add(1, Ordering::Relaxed);
