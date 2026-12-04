@@ -331,7 +331,7 @@ check)
   cargo build --locked --offline -p guion-cli >/dev/null
   ./target/debug/guion doc --all --json > "$OUT/now.json"
   if cargo xtask surface-diff --from language/surface-0.4.0.json --to "$OUT/now.json" --allow-resign std:http_server.http_request_value >"$OUT/surface-diff.txt" 2>&1; then row A2 "surface-diff: additions only ($(tail -1 "$OUT/surface-diff.txt"))" PASS; else row A2 "surface-diff: additions only" FAIL; fi
-  if grep -q '^version = "0.11.0"' Cargo.toml && [ -z "$(git tag --points-at HEAD)" ] && [ "$(git tag | wc -l)" = "$(git ls-remote --tags origin | grep -vc '\^{}')" ]; then row A5 "version 0.11.0, no tag created" PASS; else row A5 "version 0.11.0, no tag created" FAIL; fi
+  if grep -q '^version = "0.11.0"' Cargo.toml && [ -z "$(git tag --points-at HEAD)" ] && [ "$(git tag | wc -l | tr -d ' ')" = "$(git ls-remote --tags origin | grep -vc '\^{}' | tr -d ' ')" ]; then row A5 "version 0.11.0, no tag created" PASS; else row A5 "version 0.11.0, no tag created" FAIL; fi
   if [ -z "$(git diff --name-only "$BASE" | grep -i '^AGENTS.md$' || true)" ]; then row A6 "AGENTS.md not added or edited" PASS; else row A6 "AGENTS.md not added or edited" FAIL; fi
   # B: invariant 3, native and browser
   if cargo test --locked --offline -p guion-cli --test text_search >/dev/null 2>&1; then row B1 "text_contains/text_index_of agree with text_find (native)" PASS; else row B1 "text search tests (native)" FAIL; fi
