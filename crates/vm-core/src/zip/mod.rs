@@ -5,10 +5,11 @@
 //!
 //! The same deflate that serves `std:compress`, HTTP and Parquet reads and writes the entries.
 
+pub mod bytes;
 mod crypt;
 
-use guion_vm_core::compress::{failure, CompressFailure};
-use guion_vm_core::deflate::{crc32_update, Encoder, Format, InflateReader};
+use crate::compress::{failure, CompressFailure};
+use crate::deflate::{crc32_update, Encoder, Format, InflateReader};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 const LOCAL_SIG: u32 = 0x0403_4b50;
@@ -438,7 +439,7 @@ pub fn read_entry<R: Read + Seek>(
         .into());
     }
     if entry.size > limit {
-        return Err(guion_vm_core::compress::limit_failure(limit).into());
+        return Err(crate::compress::limit_failure(limit).into());
     }
     let mut local = [0u8; 30];
     read_exact_at(reader, entry.offset, &mut local)?;
@@ -643,6 +644,10 @@ impl<W: Write + Seek> Writer<W> {
 
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// Adds one entry. `size_hint` is the data's expected length (it decides whether ZIP64 is

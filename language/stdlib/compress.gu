@@ -100,6 +100,19 @@ pub import "std:http_types"
 # same ceiling and typed errors as gzip_decompress; bytes after its last block are
 # E_COMPRESS_TRAILING_DATA. All of these work in the browser VM.
 #
+# Preset dictionaries (zlib's `zdict`). zlib_compress_with_dictionary(data, dictionary, level) and
+# deflate_compress_with_dictionary(data, dictionary, level) start the 32 KiB window with the
+# dictionary (its last 32 KiB when longer), so text that resembles it compresses to matches. The
+# zlib form sets the FDICT flag and writes the dictionary's Adler-32 after the header, as RFC 1950
+# says; the raw form carries no mark. zlib_decompress_with_dictionary(data, dictionary,
+# max_output) and deflate_decompress_with_dictionary(data, dictionary, max_output) read them back
+# with the same ceiling as the others. A zlib stream that names a dictionary and is read with
+# another is E_COMPRESS_CORRUPT naming both Adler-32 values; zlib_decompress on it is
+# E_COMPRESS_CORRUPT ("a preset dictionary is needed"). The streams are byte for byte what
+# Python's zlib writes with `zdict` at levels 1 to 9, and Python reads them. There is no
+# streaming object API: the in-memory functions take the whole value. All of these work in the
+# browser VM.
+#
 # crc32(data) and adler32(data) return the checksum as an Int from 0 to 4294967295, the values
 # Python's zlib.crc32 and zlib.adler32 return. crc32_update(crc, data) and adler32_update(adler,
 # data) continue one over more bytes, so a large input can be summed in pieces: start a CRC-32
@@ -238,6 +251,18 @@ pub fn deflate_compress(data: Bytes, level: Int) -> Result[Bytes, StdError]:
 
 pub fn deflate_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]:
     return native_deflate_decompress(data, max_output)
+
+pub fn zlib_compress_with_dictionary(data: Bytes, dictionary: Bytes, level: Int) -> Result[Bytes, StdError]:
+    return native_zlib_compress_with_dictionary(data, dictionary, level)
+
+pub fn zlib_decompress_with_dictionary(data: Bytes, dictionary: Bytes, max_output: Int) -> Result[Bytes, StdError]:
+    return native_zlib_decompress_with_dictionary(data, dictionary, max_output)
+
+pub fn deflate_compress_with_dictionary(data: Bytes, dictionary: Bytes, level: Int) -> Result[Bytes, StdError]:
+    return native_deflate_compress_with_dictionary(data, dictionary, level)
+
+pub fn deflate_decompress_with_dictionary(data: Bytes, dictionary: Bytes, max_output: Int) -> Result[Bytes, StdError]:
+    return native_deflate_decompress_with_dictionary(data, dictionary, max_output)
 
 pub fn crc32(data: Bytes) -> Int:
     return native_deflate_crc32(data)

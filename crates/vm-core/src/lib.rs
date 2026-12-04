@@ -61,6 +61,7 @@ mod register;
 pub mod services;
 mod verify;
 pub mod yaml;
+pub mod zip;
 pub mod zstd;
 pub use verify::{verify, FlowState};
 

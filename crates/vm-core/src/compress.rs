@@ -189,6 +189,65 @@ pub fn zstd_decompress(data: &[u8], limit: u64) -> Result<Vec<u8>, CompressFailu
     crate::zstd::decompress(data, limit)
 }
 
+/// An entry name made relative to the extraction directory, or an error naming the problem.
+pub fn safe_relative(
+    name: &str,
+    what: &str,
+    code: &'static str,
+) -> Result<Vec<String>, CompressFailure> {
+    if name.starts_with('/') || name.starts_with('\\') {
+        return Err(failure(
+            code,
+            format!("{what} `{name}` is an absolute path"),
+        ));
+    }
+    let mut parts = Vec::new();
+    for part in name.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                return Err(failure(
+                    code,
+                    format!("{what} `{name}` climbs out of the destination with `..`"),
+                ));
+            }
+            other if other.contains('\\') || other.contains('\0') || other.ends_with(':') => {
+                return Err(failure(
+                    code,
+                    format!("{what} `{name}` has a component that is not a plain name"),
+                ));
+            }
+            other => parts.push(other.to_owned()),
+        }
+    }
+    Ok(parts)
+}
+
+/// A link target that stays below the destination whatever else is extracted: relative, and
+/// with no `..` component at all (so a chain of links cannot climb out).
+pub fn safe_link_target(
+    target: &str,
+    name: &str,
+    code: &'static str,
+) -> Result<Vec<String>, CompressFailure> {
+    if target.is_empty() {
+        return Err(failure(code, format!("link `{name}` has an empty target")));
+    }
+    if target.starts_with('/') {
+        return Err(failure(
+            code,
+            format!("link `{name}` points at the absolute path `{target}`"),
+        ));
+    }
+    if target.split('/').any(|part| part == "..") {
+        return Err(failure(
+            code,
+            format!("link `{name}` points at `{target}`, which climbs with `..`"),
+        ));
+    }
+    safe_relative(target, "link target", code)
+}
+
 #[cfg(test)]
 mod zstd_header_tests {
     use super::*;

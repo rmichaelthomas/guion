@@ -2257,6 +2257,46 @@
       "operation": "DeflateDecompress"
     },
     {
+      "name": "native_zlib_compress_with_dictionary",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateZlibCompressDict"
+    },
+    {
+      "name": "native_zlib_decompress_with_dictionary",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateZlibDecompressDict"
+    },
+    {
+      "name": "native_deflate_compress_with_dictionary",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateCompressDict"
+    },
+    {
+      "name": "native_deflate_decompress_with_dictionary",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateDecompressDict"
+    },
+    {
       "name": "native_deflate_crc32",
       "parameters": [
         "Bytes"

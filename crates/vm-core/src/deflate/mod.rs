@@ -67,6 +67,28 @@ impl Encoder {
         }
     }
 
+    /// A zlib or raw encoder whose window starts with `dictionary` (zlib's `zdict`). A zlib
+    /// stream names the dictionary: the FDICT flag and the dictionary's Adler-32 follow the header.
+    pub fn with_dictionary(level: u32, format: Format, dictionary: &[u8]) -> Encoder {
+        let mut deflater = Deflater::new(level);
+        if format == Format::Zlib {
+            deflater
+                .out
+                .extend_from_slice(&frame::zlib_header_flags(level as usize, true));
+            deflater
+                .out
+                .extend_from_slice(&adler32(dictionary).to_be_bytes());
+        }
+        deflater.set_dictionary(dictionary);
+        Encoder {
+            deflater,
+            format,
+            crc: 0,
+            adler: 1,
+            total: 0,
+        }
+    }
+
     pub fn write(&mut self, data: &[u8]) {
         match self.format {
             Format::Raw => {}
@@ -147,6 +169,19 @@ impl<W: std::io::Write> std::io::Write for EncodeWriter<W> {
 pub fn compress(data: &[u8], level: u32, format: Format) -> Vec<u8> {
     let mut encoder = Encoder::new(level, format);
     encoder.out().reserve(data.len() / 2 + 64);
+    encoder.write(data);
+    encoder.finish();
+    std::mem::take(encoder.out())
+}
+
+/// Compresses with a preset dictionary: a zlib stream (`Format::Zlib`) or a raw one.
+pub fn compress_with_dictionary(
+    data: &[u8],
+    level: u32,
+    format: Format,
+    dictionary: &[u8],
+) -> Vec<u8> {
+    let mut encoder = Encoder::with_dictionary(level, format, dictionary);
     encoder.write(data);
     encoder.finish();
     std::mem::take(encoder.out())
@@ -273,6 +308,114 @@ pub fn inflate_zlib(data: &[u8], limit: u64) -> Result<Vec<u8>, CompressFailure>
         ));
     }
     inf.out.truncate(inf.op);
+    Ok(inf.out)
+}
+
+/// Starts an inflater whose window holds the last 32 KiB of `dictionary`; its bytes are not output.
+fn inflater_with_dictionary(dictionary: &[u8], size: usize) -> (Inflater, usize) {
+    let dictionary = if dictionary.len() > 32768 {
+        &dictionary[dictionary.len() - 32768..]
+    } else {
+        dictionary
+    };
+    let mut inf = Inflater::new();
+    inf.reserve_to(dictionary.len() + size);
+    inf.out[..dictionary.len()].copy_from_slice(dictionary);
+    inf.op = dictionary.len();
+    (inf, dictionary.len())
+}
+
+fn dictionary_limit(error: CompressFailure, limit: u64) -> CompressFailure {
+    if error.code == "E_COMPRESS_LIMIT" {
+        limit_failure(limit)
+    } else {
+        error
+    }
+}
+
+/// Inflates a raw deflate stream that was made with a preset dictionary.
+pub fn inflate_raw_with_dictionary(
+    data: &[u8],
+    limit: u64,
+    dictionary: &[u8],
+) -> Result<Vec<u8>, CompressFailure> {
+    if data.is_empty() {
+        return Err(failure(
+            "E_COMPRESS_TRUNCATED",
+            "the deflate data is empty: a deflate stream has at least one block",
+        ));
+    }
+    let (mut inf, skip) =
+        inflater_with_dictionary(dictionary, initial_size(None, data.len(), limit));
+    let used = inflate_stream(&mut inf, data, limit.saturating_add(skip as u64), "deflate")
+        .map_err(|error| dictionary_limit(error, limit))?;
+    if used != data.len() {
+        return Err(failure(
+            "E_COMPRESS_TRAILING_DATA",
+            "data follows the end of the deflate stream",
+        ));
+    }
+    inf.out.truncate(inf.op);
+    inf.out.drain(..skip);
+    Ok(inf.out)
+}
+
+/// Inflates one zlib stream with a preset dictionary. A stream that names a dictionary must be
+/// read with the one whose Adler-32 it names (`E_COMPRESS_CORRUPT` otherwise); a stream that
+/// names none is read as usual and the dictionary is not used, as zlib does.
+pub fn inflate_zlib_with_dictionary(
+    data: &[u8],
+    limit: u64,
+    dictionary: &[u8],
+) -> Result<Vec<u8>, CompressFailure> {
+    if data.is_empty() {
+        return Err(failure(
+            "E_COMPRESS_TRUNCATED",
+            "the zlib data is empty: a zlib stream has at least a header",
+        ));
+    }
+    let (header, wanted) = match frame::parse_zlib_header_dict(data)? {
+        Some(found) => found,
+        None => return Err(frame::truncated("zlib")),
+    };
+    let (mut inf, skip) = match wanted {
+        Some(id) => {
+            let have = adler32(dictionary);
+            if id != have {
+                return Err(frame::corrupt(
+                    "zlib",
+                    &format!(
+                        "the stream needs the dictionary with Adler-32 {id:#010x}, not {have:#010x}"
+                    ),
+                ));
+            }
+            inflater_with_dictionary(dictionary, initial_size(None, data.len(), limit))
+        }
+        None => inflater_with_dictionary(&[], initial_size(None, data.len(), limit)),
+    };
+    let used = inflate_stream(
+        &mut inf,
+        &data[header..],
+        limit.saturating_add(skip as u64),
+        "zlib",
+    )
+    .map_err(|error| dictionary_limit(error, limit))?;
+    let end = header + used;
+    if data.len() < end + 4 {
+        return Err(frame::truncated("zlib"));
+    }
+    let expected = u32::from_be_bytes([data[end], data[end + 1], data[end + 2], data[end + 3]]);
+    if adler32(&inf.out[skip..inf.op]) != expected {
+        return Err(frame::corrupt("zlib", "incorrect data check"));
+    }
+    if data.len() != end + 4 {
+        return Err(failure(
+            "E_COMPRESS_TRAILING_DATA",
+            "data follows the end of the zlib stream",
+        ));
+    }
+    inf.out.truncate(inf.op);
+    inf.out.drain(..skip);
     Ok(inf.out)
 }
 
@@ -405,5 +548,33 @@ mod tests {
         );
         let error = inflate(&packed, Format::Gzip, 99_999).unwrap_err();
         assert_eq!(error.code, "E_COMPRESS_LIMIT");
+    }
+
+    #[test]
+    fn dictionaries_round_trip_and_name_themselves() {
+        let dictionary = sample(50_000, 11);
+        let data = [&dictionary[10_000..30_000], &sample(30_000, 5)[..]].concat();
+        for level in 0..=9 {
+            for format in [Format::Zlib, Format::Raw] {
+                let packed = compress_with_dictionary(&data, level, format, &dictionary);
+                let back = match format {
+                    Format::Zlib => inflate_zlib_with_dictionary(&packed, 1 << 20, &dictionary),
+                    _ => inflate_raw_with_dictionary(&packed, 1 << 20, &dictionary),
+                };
+                assert_eq!(back.unwrap(), data, "level {level}");
+                if format == Format::Zlib {
+                    assert_eq!(packed[1] & 0x20, 0x20);
+                    assert_eq!(packed[2..6], adler32(&dictionary).to_be_bytes());
+                    assert!(inflate_zlib(&packed, 1 << 20).is_err());
+                    let wrong = inflate_zlib_with_dictionary(&packed, 1 << 20, b"another");
+                    assert_eq!(wrong.unwrap_err().code, "E_COMPRESS_CORRUPT");
+                }
+            }
+        }
+        let packed = compress_with_dictionary(&data, 6, Format::Zlib, &dictionary);
+        let error = inflate_zlib_with_dictionary(&packed, 100, &dictionary).unwrap_err();
+        assert_eq!(error.code, "E_COMPRESS_LIMIT");
+        let error = inflate_zlib_with_dictionary(&packed[..5], 100, &dictionary).unwrap_err();
+        assert_eq!(error.code, "E_COMPRESS_TRUNCATED");
     }
 }

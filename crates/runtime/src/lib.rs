@@ -34,7 +34,7 @@ mod compress;
 mod fs_ops;
 mod grants;
 mod tar;
-mod zip;
+pub(crate) use guion_vm_core::zip;
 mod zip_ops;
 pub use grants::{
     DenialRecord, GrantAnswer, GrantAnswerRecord, GrantAsker, GrantBroker, GrantKind, GrantRequest,
@@ -4131,35 +4131,6 @@ impl Instance {
                     guion_vm_core::cloned_value_allocation(&value),
                     instruction.span,
                 )?;
-                push_stack!(value);
-            }
-            Op::Archive(function) => {
-                let mut operands = Vec::with_capacity(function.arity());
-                for _ in 0..function.arity() {
-                    operands.push(pop!());
-                }
-                operands.reverse();
-                let value = match zip_ops::run_archive(function, operands, &self.policy) {
-                    Ok(value) => {
-                        charge_allocation(
-                            budget.as_ref(),
-                            guion_vm_core::cloned_value_allocation(&value),
-                            instruction.span,
-                        )?;
-                        Value::ResultOk(Box::new(value))
-                    }
-                    Err(found) if found.code == "R_COLLECTION_LIMIT" => {
-                        return Err(RuntimeError::new(
-                            "R_COLLECTION_LIMIT",
-                            found.message,
-                            instruction.span,
-                        ));
-                    }
-                    Err(found) => Value::ResultErr(Box::new(guion_vm_core::entropy_error_value(
-                        found.code,
-                        found.message,
-                    ))),
-                };
                 push_stack!(value);
             }
             Op::Tls(function) => {

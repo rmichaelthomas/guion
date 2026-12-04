@@ -1244,6 +1244,10 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                     }
                     D::Crc32 | D::Adler32 => vec![Type::Bytes],
                     D::Crc32Update | D::Adler32Update => vec![Type::Int, Type::Bytes],
+                    D::ZlibCompressDict
+                    | D::ZlibDecompressDict
+                    | D::CompressDict
+                    | D::DecompressDict => vec![Type::Bytes, Type::Bytes, Type::Int],
                 };
                 for want in expected.iter().rev() {
                     if &pop_type(&mut state.stack, pc)? != want {

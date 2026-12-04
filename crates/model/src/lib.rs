@@ -5061,10 +5061,18 @@ pub enum DeflateFunction {
     Crc32Update,
     /// `(adler, data)` to `Int`: an Adler-32 continued over more bytes.
     Adler32Update,
+    /// `(data, dictionary, level)` to `Result[Bytes, StdError]`: a zlib stream that names the dictionary.
+    ZlibCompressDict,
+    /// `(data, dictionary, max_output)` to `Result[Bytes, StdError]`: a zlib stream.
+    ZlibDecompressDict,
+    /// `(data, dictionary, level)` to `Result[Bytes, StdError]`: a raw deflate stream.
+    CompressDict,
+    /// `(data, dictionary, max_output)` to `Result[Bytes, StdError]`: a raw deflate stream.
+    DecompressDict,
 }
 
 impl DeflateFunction {
-    pub const ALL: [DeflateFunction; 8] = [
+    pub const ALL: [DeflateFunction; 12] = [
         DeflateFunction::GzipCompressLevel,
         DeflateFunction::ZlibCompressLevel,
         DeflateFunction::Compress,
@@ -5073,6 +5081,10 @@ impl DeflateFunction {
         DeflateFunction::Adler32,
         DeflateFunction::Crc32Update,
         DeflateFunction::Adler32Update,
+        DeflateFunction::ZlibCompressDict,
+        DeflateFunction::ZlibDecompressDict,
+        DeflateFunction::CompressDict,
+        DeflateFunction::DecompressDict,
     ];
 
     pub fn code(self) -> u8 {
@@ -5097,6 +5109,10 @@ impl DeflateFunction {
             DeflateFunction::Adler32 => "DeflateAdler32",
             DeflateFunction::Crc32Update => "DeflateCrc32Update",
             DeflateFunction::Adler32Update => "DeflateAdler32Update",
+            DeflateFunction::ZlibCompressDict => "DeflateZlibCompressDict",
+            DeflateFunction::ZlibDecompressDict => "DeflateZlibDecompressDict",
+            DeflateFunction::CompressDict => "DeflateCompressDict",
+            DeflateFunction::DecompressDict => "DeflateDecompressDict",
         }
     }
 
@@ -5111,6 +5127,10 @@ impl DeflateFunction {
     pub fn arity(self) -> usize {
         match self {
             DeflateFunction::Crc32 | DeflateFunction::Adler32 => 1,
+            DeflateFunction::ZlibCompressDict
+            | DeflateFunction::ZlibDecompressDict
+            | DeflateFunction::CompressDict
+            | DeflateFunction::DecompressDict => 3,
             _ => 2,
         }
     }

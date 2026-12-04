@@ -413,7 +413,16 @@ fn transcript() -> Text:
     let round = text_from_bytes_lossy(unwrap(deflate_decompress(unwrap(deflate_compress(data, 9)), 1000)))
     let sums = int_to_text(crc32(data)) + " " + int_to_text(adler32(data)) + " " + int_to_text(crc32_update(crc32(bytes_slice(data, 0, 7)), bytes_slice(data, 7, 100)) - crc32(bytes_slice(data, 0, 100)))
     let errors = hex_of(deflate_compress(data, 10)) + " " + hex_of(deflate_decompress(unwrap(deflate_compress(data, 6)), 5)) + " " + hex_of(deflate_decompress(bytes_from_text(""), 100))
-    return streams + "#" + round + "#" + sums + "#" + errors
+    let dictionary = bytes_from_text("the quick brown fox jumps over the lazy dog; hello hello")
+    var dicts = ""
+    var dl = 0
+    while dl <= 9:
+        set dicts = dicts + hex_of(zlib_compress_with_dictionary(data, dictionary, dl)) + "," + hex_of(deflate_compress_with_dictionary(data, dictionary, dl)) + ";"
+        set dl = dl + 1
+    let packed = unwrap(zlib_compress_with_dictionary(data, dictionary, 6))
+    let back = text_from_bytes_lossy(unwrap(zlib_decompress_with_dictionary(packed, dictionary, 1000))) + "|" + text_from_bytes_lossy(unwrap(deflate_decompress_with_dictionary(unwrap(deflate_compress_with_dictionary(data, dictionary, 6)), dictionary, 1000)))
+    let dict_errors = hex_of(zlib_decompress_with_dictionary(packed, bytes_from_text("other"), 1000)) + " " + hex_of(zlib_decompress(packed, 1000)) + " " + hex_of(zlib_decompress_with_dictionary(packed, dictionary, 5)) + " " + hex_of(zlib_compress_with_dictionary(data, dictionary, 10))
+    return streams + "#" + round + "#" + sums + "#" + errors + "#" + dicts + "#" + back + "#" + dict_errors
 
 fn main() -> Int:
     return 0
@@ -421,7 +430,62 @@ fn main() -> Int:
         "transcript",
         &[
             "#hello hello hello hello, the quick brown fox jumps over the lazy dog; the quick brown fox again and again, hello hello hello!#",
-            "#E_COMPRESS_ARGUMENT E_COMPRESS_LIMIT E_COMPRESS_TRUNCATED",
+            "#E_COMPRESS_ARGUMENT E_COMPRESS_LIMIT E_COMPRESS_TRUNCATED#",
+            "E_COMPRESS_CORRUPT E_COMPRESS_CORRUPT E_COMPRESS_LIMIT E_COMPRESS_ARGUMENT",
+        ],
+    );
+}
+
+#[test]
+fn browser_zip_bytes_functions_match_native() {
+    agree(
+        "zip-bytes",
+        r##"import "std:zip"
+import "std:encoding"
+import "std:crypto"
+
+fn describe(result: Result[List[ZipEntry], StdError]) -> Text:
+    match result:
+        Ok(entries):
+            var out = ""
+            for e in entries:
+                set out = out + e.name + "|" + int_to_text(e.size) + "|" + e.method + "|" + e.kind + "|" + int_to_text(e.mode) + "|" + int_to_text(e.modified) + "|" + e.comment + ";"
+            return out
+        Err(problem):
+            return problem.code
+
+fn hex_of(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return hex_encode(crypto_sha256(data)) + "/" + int_to_text(len(data))
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let entries = [ZipInput("a.txt", bytes_from_text("alpha alpha alpha alpha"), 0, 0, "first"), ZipInput("d/", bytes_from_text(""), 0, 0, ""), ZipInput("d/b.txt", bytes_from_text("beta beta beta beta beta beta beta beta"), 493, 1700000000, "second \u{e9}")]
+    let stored = zip_pack_comment(entries, 0, "archive comment")
+    let packed = zip_pack_comment(entries, 6, "archive comment")
+    let plain = zip_pack(entries, 9)
+    var out = hex_of(stored) + "#" + hex_of(packed) + "#" + hex_of(plain) + "#"
+    set out = out + describe(zip_list_bytes(unwrap(packed))) + "#" + unwrap(zip_comment_bytes(unwrap(packed))) + "#"
+    set out = out + hex_of(zip_read_entry_bytes(unwrap(packed), "d/b.txt", 1000)) + "#" + hex_of(zip_read_entry_bytes(unwrap(packed), "d/b.txt", 5)) + "#" + hex_of(zip_read_entry_bytes(unwrap(packed), "missing", 5)) + "#"
+    let encrypted = unwrap(hex_decode("504b03040a00090000009b2c845dd21b9af5190000000d00000005001c00612e7478745554090003f6c1126bf6c1126b75780b000104f50100000400000000ff4316363c5c92e86dea890447ea31dc25b60845dc35ef510f504b0708d21b9af5190000000d000000504b01021e030a00090000009b2c845dd21b9af5190000000d000000050018000000000001000000a48100000000612e7478745554050003f6c1126b75780b000104f50100000400000000504b050600000000010001004b000000680000000000"))
+    set out = out + hex_of(zip_read_entry_bytes_password(encrypted, "a.txt", 100, "hunter2")) + "#" + hex_of(zip_read_entry_bytes_password(encrypted, "a.txt", 100, "wrong")) + "#" + hex_of(zip_read_entry_bytes(encrypted, "a.txt", 100)) + "#"
+    set out = out + hex_of(zip_pack([ZipInput("../x", bytes_from_text("x"), 0, 0, "")], 6)) + "#" + describe(zip_list_bytes(bytes_from_text("not a zip file at all, just some text")))
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "archive comment",
+            "E_ZIP_PASSWORD",
+            "E_ZIP_PATH",
+            "E_COMPRESS_LIMIT",
+            "E_ZIP_NOT_FOUND",
+            "E_ZIP_FORMAT",
+            "d/b.txt|",
         ],
     );
 }

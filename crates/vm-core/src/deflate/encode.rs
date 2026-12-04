@@ -1015,6 +1015,43 @@ impl Deflater {
     // ----- the interface ------------------------------------------------------------------
 
     /// Compresses `input`, appending what is ready to `self.out`.
+    /// Presets the window with `dictionary` (zlib's `deflateSetDictionary`): only its last 32 KiB
+    /// matters. Call it before any data is written. A stored stream has no window and ignores it.
+    pub fn set_dictionary(&mut self, dictionary: &[u8]) {
+        if matches!(self.kind, Kind::Stored) {
+            return;
+        }
+        let dictionary = if dictionary.len() >= W_SIZE {
+            &dictionary[dictionary.len() - W_SIZE..]
+        } else {
+            dictionary
+        };
+        let mut input = dictionary;
+        self.fill_window(&mut input);
+        while self.lookahead >= MIN_MATCH {
+            let mut position = self.strstart;
+            let mut n = self.lookahead - (MIN_MATCH - 1);
+            while n > 0 {
+                self.ins_h = Self::update_hash(self.ins_h, self.window[position + MIN_MATCH - 1]);
+                self.prev[position & W_MASK] = self.head[self.ins_h];
+                self.head[self.ins_h] = position as u16;
+                position += 1;
+                n -= 1;
+            }
+            self.strstart = position;
+            self.lookahead = MIN_MATCH - 1;
+            let mut empty: &[u8] = &[];
+            self.fill_window(&mut empty);
+        }
+        self.strstart += self.lookahead;
+        self.block_start = self.strstart as isize;
+        self.insert = self.lookahead;
+        self.lookahead = 0;
+        self.match_length = MIN_MATCH - 1;
+        self.prev_length = MIN_MATCH - 1;
+        self.match_available = false;
+    }
+
     pub fn write(&mut self, mut input: &[u8]) {
         match self.kind {
             Kind::Stored => {

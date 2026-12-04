@@ -258,6 +258,97 @@ def section_a(guion, work, count):
     shutil.rmtree(base, ignore_errors=True)
 
 
+def dict_make(data, level, fmt, dictionary):
+    c = zlib.compressobj(level, zlib.DEFLATED, WBITS[fmt], 8, zlib.Z_DEFAULT_STRATEGY, dictionary)
+    return c.compress(data) + c.flush()
+
+
+def dict_read(stream, fmt, dictionary):
+    d = zlib.decompressobj(WBITS[fmt], zdict=dictionary)
+    try:
+        out = d.decompress(stream) + d.flush()
+    except zlib.error:
+        return None
+    return out if d.eof and not d.unused_data else None
+
+
+def section_a_dictionaries(guion, work, count):
+    """zlib preset dictionaries (zdict) both ways, at every level, for raw and zlib streams."""
+    base = work / "ad"
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    rng = random.Random(991)
+    cases = []
+    for i in range(count):
+        data = make_input(i)
+        other = make_input(i + 1000)
+        size = rng.choice([1, 7, 300, 5000, 32768, 32769, 40000, 70000])
+        dictionary = (other + data * 2)[:size] if rng.random() < 0.5 else (data[: size // 2] + other)[:size]
+        if not dictionary:
+            dictionary = b"x"
+        cases.append((data, dictionary))
+        (base / f"{i}.in").write_bytes(data)
+        (base / f"{i}.dict").write_bytes(dictionary)
+        for level in range(10):
+            for fmt in ("raw", "zlib"):
+                (base / f"{i}.{level}.{fmt}.z").write_bytes(dict_make(data, level, fmt, dictionary))
+    source = program(f'''    var bad = 0
+    var i = 0
+    while i < {count}:
+        let name = int_to_text(i)
+        let data = unwrap(read_bytes("ad/" + name + ".in"))
+        let dictionary = unwrap(read_bytes("ad/" + name + ".dict"))
+        var level = 0
+        while level <= 9:
+            let base = "ad/" + name + "." + int_to_text(level)
+            let rawz = unwrap(read_bytes(base + ".raw.z"))
+            let zlibz = unwrap(read_bytes(base + ".zlib.z"))
+            if not (unwrap(deflate_decompress_with_dictionary(rawz, dictionary, 2000000000)) == data):
+                print("DECODE-MISMATCH " + name + " " + int_to_text(level) + " raw")
+                set bad = bad + 1
+            if not (unwrap(zlib_decompress_with_dictionary(zlibz, dictionary, 2000000000)) == data):
+                print("DECODE-MISMATCH " + name + " " + int_to_text(level) + " zlib")
+                set bad = bad + 1
+            unwrap(write_bytes(base + ".raw.o", unwrap(deflate_compress_with_dictionary(data, dictionary, level))))
+            unwrap(write_bytes(base + ".zlib.o", unwrap(zlib_compress_with_dictionary(data, dictionary, level))))
+            set level = level + 1
+        set i = i + 1
+    print("bad " + int_to_text(bad))
+''')
+    out = guion.run(source)
+    mismatch = [line for line in out.splitlines() if line.startswith("DECODE-MISMATCH")]
+    record("A", f"zlib dictionary streams (raw, zlib x levels 0-9 x {count} inputs) decode through Guion",
+           not mismatch, f"{len(mismatch)} mismatches: {mismatch[:3]}")
+    unread, different = [], []
+    for i, (data, dictionary) in enumerate(cases):
+        for level in range(10):
+            for fmt in ("raw", "zlib"):
+                ours = (base / f"{i}.{level}.{fmt}.o").read_bytes()
+                if dict_read(ours, fmt, dictionary) != data:
+                    unread.append((i, level, fmt))
+                if level > 0 and ours != (base / f"{i}.{level}.{fmt}.z").read_bytes():
+                    different.append((i, level, fmt))
+    record("A", "Guion's dictionary streams are read by zlib's zdict to the input",
+           not unread, f"{len(unread)} failures: {unread[:3]}")
+    record("A", "Guion's dictionary streams byte-identical to zlib's at levels 1 to 9 (level 0 only differs in stored block size)",
+           not different, f"{len(different)} differ: {different[:3]}")
+    # typed errors: the dictionary a stream names, a stream that names none, and the ceiling
+    errors = guion.run(program(f'''    let z = unwrap(read_bytes("ad/3.6.zlib.z"))
+    let dictionary = unwrap(read_bytes("ad/3.dict"))
+    let other = unwrap(read_bytes("ad/4.dict"))
+    for result in [zlib_decompress_with_dictionary(z, other, 100000), zlib_decompress(z, 100000), zlib_decompress_with_dictionary(z, dictionary, 1), zlib_decompress_with_dictionary(bytes_slice(z, 0, 8), dictionary, 100000), zlib_compress_with_dictionary(z, dictionary, 11)]:
+        match result:
+            Ok(_):
+                print("OK")
+            Err(problem):
+                print(problem.code)
+''')).split()
+    record("A", "a missing or wrong dictionary, the ceiling, truncation and a bad level are typed errors",
+           errors == ["E_COMPRESS_CORRUPT", "E_COMPRESS_CORRUPT", "E_COMPRESS_LIMIT", "E_COMPRESS_TRUNCATED", "E_COMPRESS_ARGUMENT"],
+           str(errors))
+    shutil.rmtree(base, ignore_errors=True)
+
+
 # ------------------------------------------------------------------------------------ B
 
 def section_b(guion, work):
@@ -1176,6 +1267,7 @@ def main():
         check_disk("section A")
         try:
             section_a(guion, work, args.inputs)
+            section_a_dictionaries(guion, work, min(args.inputs, 80))
         finally:
             shutil.rmtree(work / "a", ignore_errors=True)
     if "B" in args.only:

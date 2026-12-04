@@ -108,6 +108,32 @@ pub fn parse_zlib_header(data: &[u8]) -> Result<Option<usize>, CompressFailure> 
     Ok(Some(2))
 }
 
+/// Parses a zlib header that may name a preset dictionary: the header's length and the
+/// dictionary's Adler-32 when the FDICT flag is set. `Ok(None)` means more bytes are needed.
+pub fn parse_zlib_header_dict(
+    data: &[u8],
+) -> Result<Option<(usize, Option<u32>)>, CompressFailure> {
+    if !data.is_empty() && (data[0] & 0x0f != 8 || data[0] >> 4 > 7) {
+        return Err(corrupt("zlib", "incorrect header check"));
+    }
+    if data.len() < 2 {
+        return Ok(None);
+    }
+    if (u16::from(data[0]) << 8 | u16::from(data[1])) % 31 != 0 {
+        return Err(corrupt("zlib", "incorrect header check"));
+    }
+    if data[1] & 0x20 == 0 {
+        return Ok(Some((2, None)));
+    }
+    if data.len() < 6 {
+        return Ok(None);
+    }
+    Ok(Some((
+        6,
+        Some(u32::from_be_bytes([data[2], data[3], data[4], data[5]])),
+    )))
+}
+
 /// The 10-byte gzip header this encoder writes, for `level`.
 pub fn gzip_header(level: usize) -> [u8; 10] {
     let xfl = if level == 9 {
@@ -122,6 +148,11 @@ pub fn gzip_header(level: usize) -> [u8; 10] {
 
 /// The 2-byte zlib header this encoder writes, for `level`.
 pub fn zlib_header(level: usize) -> [u8; 2] {
+    zlib_header_flags(level, false)
+}
+
+/// The zlib header with the FDICT flag set when `dictionary` is true.
+pub fn zlib_header_flags(level: usize, dictionary: bool) -> [u8; 2] {
     let level_flags: u16 = if level < 2 {
         0
     } else if level < 6 {
@@ -131,7 +162,8 @@ pub fn zlib_header(level: usize) -> [u8; 2] {
     } else {
         3
     };
-    let mut header = (8u16 + (7 << 4)) << 8 | (level_flags << 6);
+    let mut header =
+        (8u16 + (7 << 4)) << 8 | (level_flags << 6) | if dictionary { 0x20 } else { 0 };
     header += 31 - (header % 31);
     header.to_be_bytes()
 }
