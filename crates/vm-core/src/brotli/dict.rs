@@ -80,19 +80,21 @@ pub fn transform_into(out: &mut Vec<u8>, word: &[u8], index: usize) -> usize {
     // The reference changes bytes in place and may touch up to two bytes past the word (a
     // truncated multi-byte character); give it zeroed room so the same bytes come out.
     out.extend_from_slice(suffix);
-    out.extend_from_slice(&[0, 0, 0]);
-    if kind == TRANSFORM_UPPERCASE_FIRST {
-        to_upper(&mut out[body..]);
-    } else if kind == TRANSFORM_UPPERCASE_ALL {
-        let mut at = body;
-        let mut left = len;
-        while left > 0 {
-            let step = to_upper(&mut out[at..]);
-            at += step;
-            left = left.saturating_sub(step);
+    if kind == TRANSFORM_UPPERCASE_FIRST || kind == TRANSFORM_UPPERCASE_ALL {
+        out.extend_from_slice(&[0, 0, 0]);
+        if kind == TRANSFORM_UPPERCASE_FIRST {
+            to_upper(&mut out[body..]);
+        } else {
+            let mut at = body;
+            let mut left = len;
+            while left > 0 {
+                let step = to_upper(&mut out[at..]);
+                at += step;
+                left = left.saturating_sub(step);
+            }
         }
+        out.truncate(out.len() - 3);
     }
-    out.truncate(out.len() - 3);
     out.len() - start
 }
 

@@ -2,7 +2,7 @@
 //! An entry is `symbol << 8 | bits`; for a root entry that points at a second-level table, the
 //! entry is `start << 8 | (8 + bits of the table)`, `start` being an index into the same vector.
 
-pub const ROOT_BITS: u32 = 8;
+pub const ROOT_BITS: u32 = 10;
 pub const MAX_CODE_LENGTH: usize = 15;
 
 /// Appends the table for a code with one symbol (it takes no bits) and returns its root.
@@ -43,7 +43,7 @@ pub fn build(table: &mut Vec<u32>, lens: &[u8]) -> usize {
             let reversed = (code as u16).reverse_bits() >> (16 - len);
             codes[at] = reversed;
             if len > ROOT_BITS as usize {
-                let prefix = (reversed & 0xFF) as usize;
+                let prefix = (reversed & ((1 << ROOT_BITS) - 1)) as usize;
                 sub_bits[prefix] = sub_bits[prefix].max(len as u8 - ROOT_BITS as u8);
             }
             code += 1;
@@ -76,7 +76,7 @@ pub fn build(table: &mut Vec<u32>, lens: &[u8]) -> usize {
                     index += 1 << len;
                 }
             } else {
-                let prefix = reversed & 0xFF;
+                let prefix = reversed & ((1 << ROOT_BITS) - 1);
                 let size = 1usize << sub_bits[prefix];
                 let entry = (symbol << 8) | (len as u32 - ROOT_BITS);
                 let mut index = reversed >> ROOT_BITS;
@@ -96,7 +96,7 @@ pub fn build(table: &mut Vec<u32>, lens: &[u8]) -> usize {
 /// number of bits it took.
 #[inline(always)]
 pub fn decode(table: &[u32], root: usize, bits: u64) -> (u32, u32) {
-    let entry = table[root + (bits & 0xFF) as usize];
+    let entry = table[root + (bits & ((1 << ROOT_BITS) - 1)) as usize];
     let first = entry & 0xFF;
     if first <= ROOT_BITS {
         return (entry >> 8, first);

@@ -311,9 +311,16 @@ fn bit_length(value: u32) -> u32 {
 // ---------------------------------------------------------------------------------------------
 // The decoder
 
+/// Zeroed bytes kept after the output, for the sixteen-byte copies.
+const OUT_SLACK: usize = 32;
+
 struct Context<'a, S: Source> {
     bits: Bits<S>,
+    /// The output so far in `out[..pos]`; the rest is zeroed room, so a copy can run past its end.
     out: Vec<u8>,
+    pos: usize,
+    /// A word of the static dictionary after its transform.
+    scratch: Vec<u8>,
     /// Bytes already handed to the sink and dropped from `out`.
     flushed: u64,
     sink: Option<&'a mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>>,
@@ -336,6 +343,8 @@ struct Block {
     context_map: Vec<u8>,
     dist_context_map: Vec<u8>,
     literal: Group,
+    /// The root of the literal table for each context of each literal block type.
+    literal_roots: Vec<u32>,
     command: Group,
     distance: Group,
     npostfix: u32,
@@ -346,7 +355,7 @@ struct Block {
 
 impl<S: Source> Context<'_, S> {
     fn total(&self) -> u64 {
-        self.flushed + self.out.len() as u64
+        self.flushed + self.pos as u64
     }
 
     fn format_error(&self, message: &str) -> CompressFailure {
@@ -679,6 +688,7 @@ impl<S: Source> Context<'_, S> {
             context_map: Vec::new(),
             dist_context_map: Vec::new(),
             literal: Group::default(),
+            literal_roots: Vec::new(),
             command: Group::default(),
             distance: Group::default(),
             npostfix: 0,
@@ -725,6 +735,18 @@ impl<S: Source> Context<'_, S> {
             NUM_LITERAL_SYMBOLS as u32,
             literal_trees,
         )?;
+        block.literal_roots = block
+            .context_map
+            .iter()
+            .map(|&tree| {
+                block
+                    .literal
+                    .roots
+                    .get(usize::from(tree))
+                    .copied()
+                    .unwrap_or(0)
+            })
+            .collect();
         block.command = self.read_group(
             NUM_COMMAND_SYMBOLS as u32,
             NUM_COMMAND_SYMBOLS as u32,
@@ -791,7 +813,7 @@ impl<S: Source> Context<'_, S> {
         }
         let window = 1usize << self.window_bits.min(30);
         let trim_at = (window * 2).max(4 << 20);
-        if self.out.len() >= trim_at {
+        if self.pos >= trim_at {
             self.flush_to(window)?;
         }
         Ok(())
@@ -799,14 +821,15 @@ impl<S: Source> Context<'_, S> {
 
     /// Hands all but the last `keep` bytes to the sink.
     fn flush_to(&mut self, keep: usize) -> Result<(), CompressFailure> {
-        if self.sink.is_none() || self.out.len() <= keep {
+        if self.sink.is_none() || self.pos <= keep {
             return Ok(());
         }
-        let cut = self.out.len() - keep;
+        let cut = self.pos - keep;
         if let Some(sink) = self.sink.as_mut() {
             sink(&self.out[..cut])?;
         }
-        self.out.drain(..cut);
+        self.out.copy_within(cut..self.pos, 0);
+        self.pos = keep;
         self.flushed += cut as u64;
         Ok(())
     }
@@ -859,11 +882,15 @@ impl<S: Source> Context<'_, S> {
                 if self.total().saturating_add(insert_len as u64) > self.limit {
                     return Err(limit_failure(self.limit));
                 }
-                self.out.reserve(insert_len as usize);
+                self.ensure(insert_len as usize);
                 let mut left = insert_len as u64;
-                let mut p1 = self.out.last().copied().unwrap_or(0);
-                let mut p2 = if self.out.len() >= 2 {
-                    self.out[self.out.len() - 2]
+                let mut p1 = if self.pos >= 1 {
+                    self.out[self.pos - 1]
+                } else {
+                    0
+                };
+                let mut p2 = if self.pos >= 2 {
+                    self.out[self.pos - 2]
                 } else {
                     0
                 };
@@ -878,9 +905,8 @@ impl<S: Source> Context<'_, S> {
                     let take = (block.block_length[0] as u64).min(left) as u32;
                     let literal = &block.literal;
                     let count = take as usize;
-                    let base = self.out.len();
-                    self.out.resize(base + count, 0);
-                    let dst = &mut self.out[base..];
+                    let base = self.pos;
+                    let dst = &mut self.out[base..base + count];
                     let bits = &mut self.bits;
                     let mut at = 0usize;
                     // Three literals (at most 45 bits) for each load of the bit buffer.
@@ -889,9 +915,9 @@ impl<S: Source> Context<'_, S> {
                         for slot in &mut dst[at..at + 3] {
                             let context = CONTEXT_LOOKUP[lut_base + p1 as usize]
                                 | CONTEXT_LOOKUP[lut_base + 256 + p2 as usize];
-                            let tree = block.context_map[slice_base + context as usize] as usize;
+                            let root = block.literal_roots[slice_base + context as usize] as usize;
                             let (symbol, used) =
-                                huffman::decode(&literal.table, literal.root(tree), bits.peek(15));
+                                huffman::decode(&literal.table, root, bits.peek(15));
                             bits.consume(used);
                             p2 = p1;
                             p1 = symbol as u8;
@@ -903,15 +929,15 @@ impl<S: Source> Context<'_, S> {
                         bits.fill();
                         let context = CONTEXT_LOOKUP[lut_base + p1 as usize]
                             | CONTEXT_LOOKUP[lut_base + 256 + p2 as usize];
-                        let tree = block.context_map[slice_base + context as usize] as usize;
-                        let (symbol, used) =
-                            huffman::decode(&literal.table, literal.root(tree), bits.peek(15));
+                        let root = block.literal_roots[slice_base + context as usize] as usize;
+                        let (symbol, used) = huffman::decode(&literal.table, root, bits.peek(15));
                         bits.consume(used);
                         p2 = p1;
                         p1 = symbol as u8;
                         dst[at] = p1;
                         at += 1;
                     }
+                    self.pos += count;
                     block.block_length[0] -= take;
                     left -= u64::from(take);
                     self.check_input()?;
@@ -972,7 +998,11 @@ impl<S: Source> Context<'_, S> {
                     ));
                 }
                 let word = dict::word(copy_len, word_index);
-                let length = dict::transform_into(&mut self.out, word, transform);
+                self.scratch.clear();
+                let length = dict::transform_into(&mut self.scratch, word, transform);
+                self.ensure(length);
+                self.out[self.pos..self.pos + length].copy_from_slice(&self.scratch);
+                self.pos += length;
                 if length == 0 && distance_code <= 120 {
                     return Err(corrupt(
                         "the Brotli data is not valid: a dictionary word transforms to nothing",
@@ -1043,23 +1073,51 @@ impl<S: Source> Context<'_, S> {
     /// Appends `length` bytes copied from `distance` bytes back.
     #[inline(always)]
     fn copy_back(&mut self, distance: usize, length: usize) -> Result<(), CompressFailure> {
-        if distance > self.out.len() {
+        if distance > self.pos {
             return Err(corrupt(
                 "the Brotli data is not valid: a reference reaches before the start of the data",
             ));
         }
-        let start = self.out.len() - distance;
-        if distance >= length {
-            self.out.extend_from_within(start..start + length);
+        self.ensure(length);
+        let pos = self.pos;
+        let start = pos - distance;
+        if distance >= 16 {
+            // Sixteen bytes at a time, running up to fifteen bytes past the end into the room
+            // `ensure` keeps; a source 16 or more bytes back has been written before it is read.
+            let mut done = 0;
+            while done < length {
+                self.out
+                    .copy_within(start + done..start + done + 16, pos + done);
+                done += 16;
+            }
         } else {
-            let mut left = length;
-            while left > 0 {
-                let step = left.min(self.out.len() - start);
-                self.out.extend_from_within(start..start + step);
-                left -= step;
+            // The pattern of the last `distance` bytes repeats; each step copies what is there.
+            let mut done = 0;
+            while done < length {
+                let step = (distance + done).min(length - done);
+                self.out.copy_within(start..start + step, pos + done);
+                done += step;
             }
         }
+        self.pos = pos + length;
         Ok(())
+    }
+
+    /// Makes room for `extra` more bytes after `pos`, and a little past them.
+    #[inline(always)]
+    fn ensure(&mut self, extra: usize) {
+        if self.pos + extra + OUT_SLACK > self.out.len() {
+            self.grow(extra);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, extra: usize) {
+        let wanted = (self.pos + extra + OUT_SLACK)
+            .max(self.out.len() * 2)
+            .max(1 << 16);
+        self.out.resize(wanted, 0);
     }
 
     // --- meta-blocks -------------------------------------------------------------------
@@ -1127,7 +1185,9 @@ impl<S: Source> Context<'_, S> {
                         let step = left.min(1 << 20);
                         chunk.clear();
                         self.bits.take_bytes(step, &mut chunk);
-                        self.out.extend_from_slice(&chunk);
+                        self.ensure(chunk.len());
+                        self.out[self.pos..self.pos + chunk.len()].copy_from_slice(&chunk);
+                        self.pos += chunk.len();
                         left -= step;
                         self.check_input()?;
                         self.flush_if_needed()?;
@@ -1166,6 +1226,8 @@ fn new_context<'a, S: Source>(
     Context {
         bits: Bits::new(src),
         out: Vec::new(),
+        pos: 0,
+        scratch: Vec::new(),
         flushed: 0,
         sink,
         limit,
@@ -1185,6 +1247,7 @@ pub fn decompress(
 ) -> Result<Vec<u8>, CompressFailure> {
     let mut context = new_context(SliceSource::new(data), limit, max_window_log, None);
     context.run()?;
+    context.out.truncate(context.pos);
     Ok(context.out)
 }
 
