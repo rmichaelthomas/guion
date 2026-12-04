@@ -10,6 +10,7 @@ import "std:process"
 import "std:encoding"
 import "std:types"
 import "std:url"
+import "std:compress"
 import "std:cookie"
 import "src/lib.gu"
 
@@ -1140,3 +1141,157 @@ fn test_static_files_refuse_escapes_and_answer_head_and_validators() -> Unit:
     assert(app_respond(site, request_new("POST", "/assets/app.css")).status == 404)
     let cleaned = fs_remove_all(dir)
     let removed = fs_remove(secret_path)
+
+# Response compression.
+
+fn big_text() -> Text:
+    var out = ""
+    var n = 0
+    while n < 200:
+        set out = out + "the quick brown fox jumps over the lazy dog " + int_to_text(n) + "\n"
+        set n = n + 1
+    return out
+
+fn page(request: Request) -> Result[Response, HttpFailure]:
+    return Ok(response_text(200, big_text()))
+
+fn tiny(request: Request) -> Result[Response, HttpFailure]:
+    return Ok(response_text(200, "small"))
+
+fn picture(request: Request) -> Result[Response, HttpFailure]:
+    let data = bytes_from_text(big_text())
+    return response_add_header(response_bytes(200, data), "Content-Type", "image/png")
+
+fn already_packed(request: Request) -> Result[Response, HttpFailure]:
+    let packed = response_add_header(response_text(200, big_text()), "Content-Encoding", "identity")?
+    return Ok(packed)
+
+fn partial(request: Request) -> Result[Response, HttpFailure]:
+    return Ok(Response(206, [Header("Content-Type", "text/plain")], body_text(big_text())))
+
+fn tagged(request: Request) -> Result[Response, HttpFailure]:
+    let base = response_add_header(response_text(200, big_text()), "ETag", "\"abc\"")?
+    return response_add_header(base, "Vary", "Cookie")
+
+fn compressed_app() -> App:
+    let table = unwrap(router([route("GET", "/page", page), route("GET", "/tiny", tiny), route("GET", "/picture", picture), route("GET", "/packed", already_packed), route("GET", "/partial", partial), route("GET", "/tagged", tagged)]))
+    return app_with(table, [compression()])
+
+fn accepting(path: Text, value: Text) -> Request:
+    return Request("GET", path, {}, [Header("Accept-Encoding", value)], bytes_from_text(""), {}, "")
+
+fn test_compression_chooses_by_q_value_and_server_preference() -> Unit:
+    assert(compression_choose("gzip, br, zstd") == "br")
+    assert(compression_choose("gzip, zstd") == "zstd")
+    assert(compression_choose("gzip") == "gzip")
+    assert(compression_choose("br;q=0.5, gzip;q=0.9") == "gzip")
+    assert(compression_choose("br;q=0, zstd;q=0, gzip") == "gzip")
+    assert(compression_choose("*") == "br")
+    assert(compression_choose("*;q=0.1, gzip;q=0.5") == "gzip")
+    assert(compression_choose("br;q=0, *") == "zstd")
+    assert(compression_choose("identity") == "")
+    assert(compression_choose("") == "")
+    assert(compression_choose("deflate, compress") == "")
+    assert(compression_choose("BR;Q=1.0") == "br")
+    assert(compression_choose("br;q=banana, gzip") == "gzip")
+    assert(compression_ranked("gzip;q=0.5, br;q=0.4, zstd;q=0.4") == ["gzip", "br", "zstd"])
+
+fn test_compression_types() -> Unit:
+    assert(compression_type_ok("text/html; charset=utf-8"))
+    assert(compression_type_ok("application/json"))
+    assert(compression_type_ok("application/ld+json"))
+    assert(compression_type_ok("image/svg+xml"))
+    assert(compression_type_ok("Application/JavaScript"))
+    assert(not compression_type_ok("image/png"))
+    assert(not compression_type_ok("application/zip"))
+    assert(not compression_type_ok("font/woff2"))
+
+fn test_a_page_is_compressed_in_each_coding_and_round_trips() -> Unit:
+    let site = compressed_app()
+    let plain = bytes_from_text(big_text())
+    let br = app_respond(site, accepting("/page", "br, gzip"))
+    assert(unwrap(response_header(br, "content-encoding")) == "br")
+    assert(unwrap(response_header(br, "vary")) == "Accept-Encoding")
+    assert(len(response_header_values(br, "content-length")) == 0)
+    assert(len(br.body.data) < len(plain))
+    assert(unwrap(brotli_decompress(br.body.data, 100000)) == plain)
+    let zs = app_respond(site, accepting("/page", "zstd, gzip"))
+    assert(unwrap(response_header(zs, "content-encoding")) == "zstd")
+    assert(unwrap(zstd_decompress(zs.body.data, 100000)) == plain)
+    let gz = app_respond(site, accepting("/page", "gzip"))
+    assert(unwrap(response_header(gz, "content-encoding")) == "gzip")
+    assert(unwrap(gzip_decompress(gz.body.data, 100000)) == plain)
+
+fn test_compression_leaves_responses_that_should_not_change() -> Unit:
+    let site = compressed_app()
+    let none = app_respond(site, request_new("GET", "/page"))
+    assert(len(response_header_values(none, "content-encoding")) == 0)
+    assert(unwrap(response_header(none, "vary")) == "Accept-Encoding")
+    assert(len(none.body.data) == len(bytes_from_text(big_text())))
+    let refused = app_respond(site, accepting("/page", "br;q=0, gzip;q=0, zstd;q=0"))
+    assert(len(response_header_values(refused, "content-encoding")) == 0)
+    let small = app_respond(site, accepting("/tiny", "br"))
+    assert(len(response_header_values(small, "content-encoding")) == 0)
+    assert(len(response_header_values(small, "vary")) == 0)
+    let image = app_respond(site, accepting("/picture", "br"))
+    assert(len(response_header_values(image, "content-encoding")) == 0)
+    let packed = app_respond(site, accepting("/packed", "br"))
+    assert(unwrap(response_header(packed, "content-encoding")) == "identity")
+    assert(len(packed.body.data) == len(bytes_from_text(big_text())))
+    let ranged = app_respond(site, accepting("/partial", "br"))
+    assert(ranged.status == 206)
+    assert(len(response_header_values(ranged, "content-encoding")) == 0)
+    assert(app_respond(site, accepting("/nowhere", "br")).status == 404)
+
+fn test_compression_adjusts_etag_and_vary_and_honours_the_minimum() -> Unit:
+    let site = compressed_app()
+    let answer = app_respond(site, accepting("/tagged", "gzip"))
+    assert(unwrap(response_header(answer, "etag")) == "W/\"abc\"")
+    assert(unwrap(response_header(answer, "vary")) == "Cookie, Accept-Encoding")
+    let table = unwrap(router([route("GET", "/tiny", tiny)]))
+    let low = app_with(table, [compression_configured(3, 5, 3)])
+    let squeezed = app_respond(low, accepting("/tiny", "br"))
+    assert(len(response_header_values(squeezed, "content-encoding")) == 0)
+    assert(unwrap(response_header(squeezed, "vary")) == "Accept-Encoding")
+
+fn precompressed_fixture(dir: Text) -> Text:
+    let gone = fs_remove_all(dir)
+    let made = fs_make_dir(dir)
+    let plain = bytes_from_text(big_text())
+    let a = write_bytes(dir + "/app.css", plain)
+    let b = write_bytes(dir + "/app.css.br", unwrap(brotli_compress_level(plain, 5, 22)))
+    let c = write_bytes(dir + "/app.css.gz", gzip_compress(plain))
+    let d = write_bytes(dir + "/only.css.br", unwrap(brotli_compress_level(plain, 5, 22)))
+    let e = write_bytes(dir + "/plain.css", plain)
+    return dir
+
+fn precompressed_app(dir: Text) -> App:
+    let table = unwrap(router([route("GET", "/hello", hello)]))
+    return app_with(table, [compression(), static_files_precompressed("/assets", precompressed_fixture(dir))])
+
+fn test_precompressed_siblings_are_served_and_not_compressed_again() -> Unit:
+    let dir = scratch("static-c")
+    let site = precompressed_app(dir)
+    let plain = bytes_from_text(big_text())
+    let br = app_respond(site, accepting("/assets/app.css", "gzip, br"))
+    assert(br.status == 200)
+    assert(unwrap(response_header(br, "content-encoding")) == "br")
+    assert(unwrap(response_header(br, "content-type")) == "text/css; charset=utf-8")
+    assert(unwrap(response_header(br, "vary")) == "Accept-Encoding")
+    let gz = app_respond(site, accepting("/assets/app.css", "zstd, gzip"))
+    assert(unwrap(response_header(gz, "content-encoding")) == "gzip")
+    let none = app_respond(site, get("/assets/app.css"))
+    assert(len(response_header_values(none, "content-encoding")) == 0)
+    assert(unwrap(response_header(none, "vary")) == "Accept-Encoding")
+    let ranged = Request("GET", "/assets/app.css", {}, [Header("Accept-Encoding", "br"), Header("Range", "bytes=0-9")], bytes_from_text(""), {}, "")
+    let part = app_respond(site, ranged)
+    assert(part.status == 206)
+    assert(len(response_header_values(part, "content-encoding")) == 0)
+    assert(app_respond(site, accepting("/assets/only.css", "br")).status == 404)
+    let bare = app_respond(site, accepting("/assets/plain.css", "br"))
+    assert(bare.status == 200)
+    assert(len(response_header_values(bare, "content-encoding")) == 0)
+    let tag = unwrap(response_header(br, "etag"))
+    let again = Request("GET", "/assets/app.css", {}, [Header("Accept-Encoding", "br"), Header("If-None-Match", tag)], bytes_from_text(""), {}, "")
+    assert(app_respond(site, again).status == 304)
+    let cleaned = fs_remove_all(dir)

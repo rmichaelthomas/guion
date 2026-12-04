@@ -122,6 +122,20 @@ fn main() -> Int:
     return 0
 ```
 
+## Response compression
+
+`compression()` is an opt-in middleware (`compression_configured(min_size, brotli_quality, zstd_level)` sets the minimum body size and the levels; new in 0.4.0, needs the Guion release that has `brotli_compress_level`). It reads `Accept-Encoding` as a list of codings with q-values, `*` and `identity`, refuses any coding with `q=0`, and picks the highest q-value, a tie going to Brotli, then zstd, then gzip. With no `Accept-Encoding` header nothing changes.
+
+```
+let site = app_with(table, [compression(), static_files_precompressed("/assets", "public")])
+```
+
+- The response gets `Content-Encoding`, `Vary: Accept-Encoding` (added to an existing `Vary`, and also set on a response that qualifies but is sent as it is, so a cache keeps the forms apart) and no `Content-Length` (the server writes the new one). A strong `ETag` becomes weak.
+- It never compresses a response that already has a `Content-Encoding`, a 1xx, 204, 206 or 304 response, a file stream, a body under the minimum (1024 bytes by default), a `Cache-Control: no-transform` response, a media type that is already compressed (images other than SVG and icons, archives, WOFF fonts), or a result that is not smaller than the original.
+- Defaults: Brotli quality 4 with a 4 MiB window, zstd level 3 and gzip at its library default (level 6). `compression_choose(header)`, `compression_ranked(header)` and `compression_type_ok(content_type)` are the parts, for a handler that wants to decide itself.
+- List it outermost so it sees what the other layers produced.
+- `static_files_precompressed(prefix, root)` is `static_files` that also serves a precompressed sibling when the client accepts it: `app.css.br`, `app.css.zst` or `app.css.gz` next to `app.css`, the best accepted coding first. The answer carries the plain file's `Content-Type`, `Content-Encoding`, `Vary: Accept-Encoding` and the sibling's `ETag`, `Last-Modified` and length. The plain file must exist, a request with a `Range` header is answered from the plain file, and `compression()` does not compress such an answer again. Make the siblings with `brotli_compress_file`, `zstd_compress_file` and `gzip_compress_file` of `std:compress`.
+
 ## Checked templates
 
 A project that depends on `web` writes `NAME.gut` files; `guion check`, `build`, `run` and `test` compile them to Guion functions returning `Rendered` (syntax in `docs/templates.md`). `html_response(status, rendered)` turns a `Rendered` into a `text/html; charset=utf-8` response. `html_escape_text`, `html_escape_attr`, `html_escape_url` and `html_script_string` are the escapers generated code calls; `html_finish` and `html_embed_rendered` are for generated code only. Templates take `Text` parameters and lists of records; they do not take a `Rendered` from an arbitrary string.
@@ -147,6 +161,7 @@ Every public function declares its effects in `guion doc --json`.
 | `route`, `router`, `router_handle`, `path_param`, `app`, `wrap`, escapers, `html_response` | none |
 | `serve`, `serve_for` | `network.socket`, `concurrency.parallel`, `process.signals` |
 | `static_files` | `filesystem.read` |
+| `static_files_precompressed` | `filesystem.read` |
 | `session_*` and `csrf_*` that read the time | `clock.read` |
 | `app_respond` | `filesystem.write` (the standard-error log path) |
 

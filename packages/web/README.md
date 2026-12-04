@@ -2,7 +2,7 @@
 
 Routing, middleware and serving for Guion applications, built on `std:http_response`, `std:http_server` and `std:log`.
 
-Use it from a project with `guion add web --path PATH/TO/web --approve-capabilities` and `import "pkg:web/src/lib.gu"`. Check the package with `guion check tests.gu` and test it with `guion test tests.gu`. The package declares `guion = ">=0.9.0"`, so older toolchains refuse it with `E_PACKAGE_GUION_VERSION` (and `guion add web` skips it for an older release where the registry knows the requirement). The package is published to the registry as `web` 0.3.0, so `guion add web --approve-capabilities` installs it without a checkout. The user guide is `docs/web.md` in the repository.
+Use it from a project with `guion add web --path PATH/TO/web --approve-capabilities` and `import "pkg:web/src/lib.gu"`. Check the package with `guion check tests.gu` and test it with `guion test tests.gu`. The package declares `guion = ">=0.11.0"`, so older toolchains refuse it with `E_PACKAGE_GUION_VERSION` (and `guion add web` skips it for an older release where the registry knows the requirement). The registry has `web` 0.3.0; 0.4.0 (response compression) needs the Guion release that adds Brotli and is published with it. The user guide is `docs/web.md` in the repository.
 
 ```
 import "pkg:web/src/lib.gu"
@@ -76,6 +76,20 @@ fn build(table: Router) -> App:
 ```
 let site = app_with(table, [static_files("/assets", "public")])
 ```
+
+## Response compression
+
+`compression()` is an opt-in middleware (`compression_configured(min_size, brotli_quality, zstd_level)` sets the minimum body size and the levels; new in 0.4.0, needs the Guion release that has `brotli_compress_level`). It reads `Accept-Encoding` as a list of codings with q-values, `*` and `identity`, refuses any coding with `q=0`, and picks the highest q-value, a tie going to Brotli, then zstd, then gzip. With no `Accept-Encoding` header nothing changes.
+
+```
+let site = app_with(table, [compression(), static_files_precompressed("/assets", "public")])
+```
+
+- The response gets `Content-Encoding`, `Vary: Accept-Encoding` (added to an existing `Vary`, and also set on a response that qualifies but is sent as it is, so a cache keeps the forms apart) and no `Content-Length` (the server writes the new one). A strong `ETag` becomes weak.
+- It never compresses a response that already has a `Content-Encoding`, a 1xx, 204, 206 or 304 response, a file stream, a body under the minimum (1024 bytes by default), a `Cache-Control: no-transform` response, a media type that is already compressed (images other than SVG and icons, archives, WOFF fonts), or a result that is not smaller than the original.
+- Defaults: Brotli quality 4 with a 4 MiB window, zstd level 3 and gzip at its library default (level 6). `compression_choose(header)`, `compression_ranked(header)` and `compression_type_ok(content_type)` are the parts, for a handler that wants to decide itself.
+- List it outermost so it sees what the other layers produced.
+- `static_files_precompressed(prefix, root)` is `static_files` that also serves a precompressed sibling when the client accepts it: `app.css.br`, `app.css.zst` or `app.css.gz` next to `app.css`, the best accepted coding first. The answer carries the plain file's `Content-Type`, `Content-Encoding`, `Vary: Accept-Encoding` and the sibling's `ETag`, `Last-Modified` and length. The plain file must exist, a request with a `Range` header is answered from the plain file, and `compression()` does not compress such an answer again. Make the siblings with `brotli_compress_file`, `zstd_compress_file` and `gzip_compress_file` of `std:compress`.
 
 ## Sessions
 
