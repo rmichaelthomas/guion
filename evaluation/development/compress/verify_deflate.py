@@ -869,7 +869,7 @@ def section_d(guion, work, skip_big):
         # archive it makes is then read to the end by Python's zipfile and unzip -t, no disk used.
         kept = base / "guion-big.zip"
         env = dict(os.environ, GUION_ZIP64_OUT=str(kept))
-        done = subprocess.run(["cargo", "test", "--locked", "--release", "-p", "guion-runtime", "--lib", "--",
+        done = subprocess.run(["cargo", "test", "--locked", "--release", "-p", "guion-vm-core", "--lib", "--",
                                "--ignored", "an_entry_over_4_gib"], cwd=ROOT, capture_output=True, text=True, env=env)
         ran = done.returncode == 0 and "1 passed" in done.stdout
         record("D", "ZIP64: Guion writes a 4.5 GiB member to a few MB and reads it back through the CRC and size checks", ran, done.stdout[-200:] + done.stderr[-200:])
@@ -1102,11 +1102,11 @@ def section_f(guion, work, skip_cargo):
     if skip_cargo:
         record("F", "browser VM gives the same bytes as the native runtime (skipped by --skip-cargo)", True, "skipped")
     else:
-        done = subprocess.run(["cargo", "test", "--locked", "-p", "guion-vm-wasm", "--test", "pure_ops", "--", "browser_deflate", "browser_gzip_and_zlib"],
+        done = subprocess.run(["cargo", "test", "--locked", "-p", "guion-vm-wasm", "--test", "pure_ops", "--", "browser_deflate", "browser_gzip_and_zlib", "browser_zip_bytes"],
                               cwd=ROOT, capture_output=True, text=True)
         match = re.findall(r"test result: (\w+)\. (\d+) passed; (\d+) failed", done.stdout)
-        record("F", "browser VM gives the same bytes as the native runtime (vm-wasm pure_ops tests)",
-               done.returncode == 0 and bool(match) and sum(int(m[1]) for m in match) >= 2, done.stdout[-200:] + done.stderr[-200:])
+        record("F", "browser VM gives the same bytes as the native runtime (deflate, gzip and zlib, dictionaries, in-memory zip: vm-wasm pure_ops tests)",
+               done.returncode == 0 and bool(match) and sum(int(m[1]) for m in match) >= 3, done.stdout[-200:] + done.stderr[-200:])
     shutil.rmtree(base, ignore_errors=True)
 
 
