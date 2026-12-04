@@ -641,12 +641,13 @@ def section_d(guion, work, skip_big):
         want = base / "tree" if name.startswith("zip-") else None
         extracted = base / "out" / name
         if name.startswith("zip-"):
-            # Info-ZIP writes UTF-8 names without the language flag; the format says CP437 then, and
-            # Python's zipfile reads them the same way, so the unicode file is checked under that name.
+            # Info-ZIP writes UTF-8 names without the language flag or a unicode path field; a name
+            # from a Unix-made entry that is valid UTF-8 is read as UTF-8 (Python's zipfile reads it
+            # as CP437), so the file is extracted under its real name.
             uni = "sub/caf\u00e9 \u4e2d\u6587.txt"
             same = all((extracted / got_rel).read_bytes() == (base / "tree" / rel).read_bytes()
                        for rel, got_rel in (("a.txt", "a.txt"), ("sub/big.bin", "sub/big.bin"), ("rnd.bin", "rnd.bin"),
-                                            ("sub/deeper/run.sh", "sub/deeper/run.sh"), (uni, uni.encode("utf-8").decode("cp437"))))
+                                            ("sub/deeper/run.sh", "sub/deeper/run.sh"), (uni, uni)))
             link = (extracted / "link-to-a").is_symlink() and os.readlink(extracted / "link-to-a") == "a.txt"
             exe = os.access(extracted / "sub/deeper/run.sh", os.X_OK)
             record("D", f"{name}.zip (zip tool) extracts to the tree, with its link and its mode", same and link and exe and (extracted / "emptydir").is_dir(), f"{same} {link} {exe}")

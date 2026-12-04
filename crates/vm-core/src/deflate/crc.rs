@@ -165,49 +165,44 @@ const NMAX: usize = 5552;
 
 /// Continues an Adler-32 from `adler` (1 to start) over `data`.
 ///
-/// Each block is read as four interleaved quarters whose sums are independent chains, then
-/// joined: a quarter that starts `o` bytes into a block of `N` has each of its bytes weighted by
-/// `N - o` more in b than its own sums say.
 pub fn adler32_update(adler: u32, data: &[u8]) -> u32 {
-    let mut a = u64::from(adler & 0xffff);
-    let mut b = u64::from(adler >> 16);
-    for block in data.chunks(NMAX) {
-        let n = block.len() / 4;
-        let (q0, rest) = block.split_at(n);
-        let (q1, rest) = rest.split_at(n);
-        let (q2, rest) = rest.split_at(n);
-        let (q3, tail) = rest.split_at(n);
-        let (mut a0, mut a1, mut a2, mut a3) = (0u32, 0u32, 0u32, 0u32);
-        let (mut b0, mut b1, mut b2, mut b3) = (0u32, 0u32, 0u32, 0u32);
-        for (((&x0, &x1), &x2), &x3) in q0.iter().zip(q1).zip(q2).zip(q3) {
-            a0 += u32::from(x0);
-            b0 += a0;
-            a1 += u32::from(x1);
-            b1 += a1;
-            a2 += u32::from(x2);
-            b2 += a2;
-            a3 += u32::from(x3);
-            b3 += a3;
+    // Per 128-byte chunk: a grows by the byte sum, and b by 128 * a (before the chunk) plus the
+    // sum of byte * (128 - position). Both sums are plain widening multiply-adds over a fixed-size
+    // array, which the compiler turns into vector code without any intrinsics.
+    const LANES: usize = 128;
+    const WEIGHTS: [u32; LANES] = {
+        let mut weights = [0u32; LANES];
+        let mut i = 0;
+        while i < LANES {
+            weights[i] = (LANES - i) as u32;
+            i += 1;
         }
-        let total = (4 * n) as u64;
-        let n = n as u64;
-        b += total * a
-            + u64::from(b0)
-            + u64::from(b1)
-            + u64::from(b2)
-            + u64::from(b3)
-            + 3 * n * u64::from(a0)
-            + 2 * n * u64::from(a1)
-            + n * u64::from(a2);
-        a += u64::from(a0) + u64::from(a1) + u64::from(a2) + u64::from(a3);
-        for &byte in tail {
-            a += u64::from(byte);
+        weights
+    };
+    let mut a = adler & 0xffff;
+    let mut b = adler >> 16;
+    for block in data.chunks(NMAX) {
+        let mut chunks = block.chunks_exact(LANES);
+        for chunk in &mut chunks {
+            let chunk: &[u8; LANES] = chunk.try_into().unwrap();
+            let mut sum = 0u32;
+            let mut weighted = 0u32;
+            for i in 0..LANES {
+                let x = u32::from(chunk[i]);
+                sum += x;
+                weighted += x * WEIGHTS[i];
+            }
+            b += (LANES as u32) * a + weighted;
+            a += sum;
+        }
+        for &byte in chunks.remainder() {
+            a += u32::from(byte);
             b += a;
         }
-        a %= u64::from(MOD_ADLER);
-        b %= u64::from(MOD_ADLER);
+        a %= MOD_ADLER;
+        b %= MOD_ADLER;
     }
-    ((b as u32) << 16) | a as u32
+    (b << 16) | a
 }
 
 /// The Adler-32 of `data`.
