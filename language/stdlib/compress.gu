@@ -89,6 +89,39 @@ pub import "std:http_types"
 # ceiling and the error values of the gzip file functions; memory stays bounded by the window,
 # not the file, and the stream written has the 4 MiB window.
 #
+# bzip2, xz and LZMA (artifact format 100). Our own bzip2 reads every stream bzip2 1.0.8 and Python's
+# bz2 write (block sizes 1 to 9, several streams in one file, the old randomised blocks) and
+# writes streams any bzip2 reader reads. bzip2_compress(data) writes block size 9 and returns
+# Bytes; bzip2_compress_level(data, level) takes 1 to 9 (or -1 for 9) and anything else is
+# E_COMPRESS_ARGUMENT. bzip2_decompress(data, max_output) joins every stream and has the typed
+# errors E_COMPRESS_LIMIT, E_COMPRESS_TRUNCATED, E_COMPRESS_CORRUPT and E_COMPRESS_TRAILING_DATA.
+# bzip2_compress_file(source, destination, level) and bzip2_decompress_file(source, destination)
+# are the file forms, streamed through bounded memory like the gzip file functions.
+#
+# xz_compress(data) writes one .xz stream at preset 6 with a CRC-64 check. xz_compress_preset(data,
+# preset, extreme, check) takes a preset 0 to 9 (-1 for 6), the extreme flag and a check named
+# "none", "crc32", "crc64", "sha256" or "default" (crc64). xz_compress_filters(data, filters,
+# check) takes a filter chain as text: items separated by commas, each `name` or `name:key=value`
+# options joined by colons. The names are delta (dist=1 to 256), x86, powerpc, ia64, arm,
+# armthumb, sparc, arm64 and riscv (start=), then lzma2 (or lzma1 for the other formats) with
+# preset=6 or preset=6e, dict=, lc=, lp=, pb=, mode=fast or normal, nice=, mf=hc3, hc4, bt2, bt3
+# or bt4, and depth=. The chain ends with lzma2, as in Python's lzma. A malformed chain or option
+# is E_COMPRESS_ARGUMENT; one this build does not offer is E_COMPRESS_UNSUPPORTED.
+# xz_decompress(data, max_output) reads every stream (with padding between them) and verifies the
+# block, index and footer checks; xz_decompress_memlimit(data, max_output, memlimit) also refuses,
+# with E_COMPRESS_MEMLIMIT, a stream whose dictionary needs more than memlimit bytes (negative
+# is E_COMPRESS_ARGUMENT). A check kind it cannot compute is E_COMPRESS_UNSUPPORTED.
+# lzma_alone_compress(data, preset, extreme) writes the legacy .lzma file,
+# lzma_alone_compress_filters(data, filters) takes one lzma1 filter, and
+# lzma_alone_decompress(data, max_output, memlimit) reads one. lzma_raw_compress(data, filters) and
+# lzma_raw_decompress(data, filters, max_output, memlimit) read and write raw filter chains with
+# no container, as Python's FORMAT_RAW. lzma_is_check_supported(check) is true for the four
+# checks above. The file forms are xz_compress_file(source, destination, preset, extreme) and
+# xz_decompress_file, lzma_alone_compress_file and lzma_alone_decompress_file, and
+# lzma_raw_compress_file(source, destination, filters) and lzma_raw_decompress_file(source,
+# destination, filters); the compressors and xz_decompress_file stream, the other two read the
+# compressed file whole. The decompress ceiling is `[runtime] decompress_limit_bytes`.
+
 # Deflate levels, raw deflate and checksums (artifact format 99). Guion's own deflate (RFC 1951)
 # follows zlib's strategy at every level from 0 to 9 and writes streams as small as zlib's:
 # level 0 stores the data in blocks, levels 1 to 3 take the first match found, and levels 4 to
@@ -235,6 +268,109 @@ pub fn brotli_compress_file(source: Text, destination: Text, quality: Int) -> Re
 
 pub fn brotli_decompress_file(source: Text, destination: Text) -> Result[Int, StdError]:
     match native_fs_brotli_decompress_file(source, destination):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))
+
+pub fn bzip2_compress(data: Bytes) -> Bytes:
+    return native_bzip2_compress(data)
+
+pub fn bzip2_compress_level(data: Bytes, level: Int) -> Result[Bytes, StdError]:
+    return native_bzip2_compress_level(data, level)
+
+pub fn bzip2_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]:
+    return native_bzip2_decompress(data, max_output)
+
+pub fn bzip2_compress_file(source: Text, destination: Text, level: Int) -> Result[Int, StdError]:
+    match native_fs_bzip2_compress_file(source, destination, int_to_text(level)):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))
+
+pub fn bzip2_decompress_file(source: Text, destination: Text) -> Result[Int, StdError]:
+    match native_fs_bzip2_decompress_file(source, destination):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))
+
+pub fn xz_compress(data: Bytes) -> Bytes:
+    return native_xz_compress(data)
+
+pub fn xz_compress_preset(data: Bytes, preset: Int, extreme: Bool, check: Text) -> Result[Bytes, StdError]:
+    return native_xz_compress_preset(data, preset, extreme, check)
+
+pub fn xz_compress_filters(data: Bytes, filters: Text, check: Text) -> Result[Bytes, StdError]:
+    return native_xz_compress_filters(data, filters, check)
+
+pub fn xz_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]:
+    return native_xz_decompress(data, max_output)
+
+pub fn xz_decompress_memlimit(data: Bytes, max_output: Int, memlimit: Int) -> Result[Bytes, StdError]:
+    return native_xz_decompress_memlimit(data, max_output, memlimit)
+
+pub fn lzma_alone_compress(data: Bytes, preset: Int, extreme: Bool) -> Result[Bytes, StdError]:
+    return native_xz_alone_compress(data, preset, extreme)
+
+pub fn lzma_alone_compress_filters(data: Bytes, filters: Text) -> Result[Bytes, StdError]:
+    return native_xz_alone_compress_filters(data, filters)
+
+pub fn lzma_alone_decompress(data: Bytes, max_output: Int, memlimit: Int) -> Result[Bytes, StdError]:
+    return native_xz_alone_decompress(data, max_output, memlimit)
+
+pub fn lzma_raw_compress(data: Bytes, filters: Text) -> Result[Bytes, StdError]:
+    return native_xz_raw_compress(data, filters)
+
+pub fn lzma_raw_decompress(data: Bytes, filters: Text, max_output: Int, memlimit: Int) -> Result[Bytes, StdError]:
+    return native_xz_raw_decompress(data, filters, max_output, memlimit)
+
+pub fn lzma_is_check_supported(check: Text) -> Bool:
+    return check == "none" or check == "crc32" or check == "crc64" or check == "sha256" or check == "default"
+
+fn lzma_preset_text(preset: Int, extreme: Bool) -> Text:
+    if extreme:
+        return int_to_text(preset) + "e"
+    return int_to_text(preset)
+
+pub fn xz_compress_file(source: Text, destination: Text, preset: Int, extreme: Bool) -> Result[Int, StdError]:
+    match native_fs_xz_compress_file(source, destination, lzma_preset_text(preset, extreme)):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))
+
+pub fn xz_decompress_file(source: Text, destination: Text) -> Result[Int, StdError]:
+    match native_fs_xz_decompress_file(source, destination):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))
+
+pub fn lzma_alone_compress_file(source: Text, destination: Text, preset: Int, extreme: Bool) -> Result[Int, StdError]:
+    match native_fs_lzma_alone_compress_file(source, destination, lzma_preset_text(preset, extreme)):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))
+
+pub fn lzma_alone_decompress_file(source: Text, destination: Text) -> Result[Int, StdError]:
+    match native_fs_lzma_alone_decompress_file(source, destination):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))
+
+pub fn lzma_raw_compress_file(source: Text, destination: Text, filters: Text) -> Result[Int, StdError]:
+    match native_fs_lzma_raw_compress_file(source, destination, filters):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))
+
+pub fn lzma_raw_decompress_file(source: Text, destination: Text, filters: Text) -> Result[Int, StdError]:
+    match native_fs_lzma_raw_decompress_file(source, destination, filters):
         Ok(size):
             return Ok(size)
         Err(problem):

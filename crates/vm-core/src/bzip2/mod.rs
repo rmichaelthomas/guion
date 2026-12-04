@@ -12,6 +12,7 @@ mod sais;
 use crate::compress::{failure, CompressFailure};
 
 pub use decode::{decompress, decompress_stream};
+pub use encode::Encoder;
 
 /// The block size `bzip2_compress` uses: 9, bzip2's default.
 pub const DEFAULT_LEVEL: u32 = 9;

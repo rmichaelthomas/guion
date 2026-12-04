@@ -3978,6 +3978,233 @@
       "operation": "ArchiveZipSafePath"
     },
     {
+      "name": "native_bzip2_compress",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Bytes",
+      "operation": "Bzip2Compress"
+    },
+    {
+      "name": "native_bzip2_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "Bzip2Decompress"
+    },
+    {
+      "name": "native_bzip2_compress_level",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "Bzip2CompressLevel"
+    },
+    {
+      "name": "native_xz_compress",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Bytes",
+      "operation": "XzCompress"
+    },
+    {
+      "name": "native_xz_compress_preset",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Bool",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "XzCompressPreset"
+    },
+    {
+      "name": "native_xz_compress_filters",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "XzCompressFilters"
+    },
+    {
+      "name": "native_xz_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "XzDecompress"
+    },
+    {
+      "name": "native_xz_decompress_memlimit",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "XzDecompressMemlimit"
+    },
+    {
+      "name": "native_xz_alone_compress",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Bool"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "XzAloneCompress"
+    },
+    {
+      "name": "native_xz_alone_compress_filters",
+      "parameters": [
+        "Bytes",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "XzAloneCompressFilters"
+    },
+    {
+      "name": "native_xz_alone_decompress",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "XzAloneDecompress"
+    },
+    {
+      "name": "native_xz_raw_compress",
+      "parameters": [
+        "Bytes",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "XzRawCompress"
+    },
+    {
+      "name": "native_xz_raw_decompress",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "XzRawDecompress"
+    },
+    {
+      "name": "native_fs_bzip2_compress_file",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpBzip2CompressFile"
+    },
+    {
+      "name": "native_fs_bzip2_decompress_file",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpBzip2DecompressFile"
+    },
+    {
+      "name": "native_fs_xz_compress_file",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpXzCompressFile"
+    },
+    {
+      "name": "native_fs_xz_decompress_file",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpXzDecompressFile"
+    },
+    {
+      "name": "native_fs_lzma_alone_compress_file",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpLzmaAloneCompressFile"
+    },
+    {
+      "name": "native_fs_lzma_alone_decompress_file",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpLzmaAloneDecompressFile"
+    },
+    {
+      "name": "native_fs_lzma_raw_compress_file",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpLzmaRawCompressFile"
+    },
+    {
+      "name": "native_fs_lzma_raw_decompress_file",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpLzmaRawDecompressFile"
+    },
+    {
+      "name": "native_fs_zip_write_method",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpZipWriteMethod"
+    },
+    {
+      "name": "native_archive_zip_pack_method",
+      "parameters": [
+        "List[Text]",
+        "List[Bytes]",
+        "List[Int]",
+        "List[Int]",
+        "List[Text]",
+        "Text",
+        "Int",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ArchiveZipPackMethod"
+    },
+    {
       "name": "native_fs_read_range",
       "parameters": [
         "Text",

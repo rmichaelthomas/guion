@@ -135,6 +135,18 @@ pub(crate) fn run_file_function(
         FsFunction::ZstdDecompressFile => zstd_decompress_file(policy, operands, span),
         FsFunction::BrotliCompressFile => brotli_compress_file(policy, operands, span),
         FsFunction::BrotliDecompressFile => brotli_decompress_file(policy, operands, span),
+        FsFunction::Bzip2CompressFile
+        | FsFunction::XzCompressFile
+        | FsFunction::LzmaAloneCompressFile
+        | FsFunction::LzmaRawCompressFile => {
+            lzma_family_compress_file(policy, function, operands, span)
+        }
+        FsFunction::Bzip2DecompressFile
+        | FsFunction::XzDecompressFile
+        | FsFunction::LzmaAloneDecompressFile
+        | FsFunction::LzmaRawDecompressFile => {
+            lzma_family_decompress_file(policy, function, operands, span)
+        }
         FsFunction::TarWrite => tar_write(policy, operands, span),
         FsFunction::TarRead => tar_read(policy, operands, span),
         FsFunction::TarList => tar_list(policy, operands, span),
@@ -144,7 +156,8 @@ pub(crate) fn run_file_function(
         FsFunction::ZipList
         | FsFunction::ZipReadEntry
         | FsFunction::ZipExtract
-        | FsFunction::ZipWrite => crate::zip_ops::run(policy, function, operands, span),
+        | FsFunction::ZipWrite
+        | FsFunction::ZipWriteMethod => crate::zip_ops::run(policy, function, operands, span),
         _ => unreachable!("not a compression function"),
     }
 }
@@ -469,6 +482,234 @@ fn brotli_decompress_file(
 }
 
 // ---------------------------------------------------------------------------------------------
+// bzip2, xz and LZMA files
+
+/// Why a compression job over a file stopped.
+enum JobError {
+    Read(io::Error),
+    Write(io::Error),
+    Shrank,
+    Failure(CompressFailure),
+}
+
+fn text_int(text: &str, what: &str, span: Span) -> Result<i64, RuntimeError> {
+    BigInt::parse(text)
+        .map_err(|_| RuntimeError::new("R_TYPE_INVALID", format!("{what} must be an Int"), span))
+        .map(|value| value.to_i64().unwrap_or(i64::MAX))
+}
+
+fn lzma_family_compress_file(
+    policy: &HostPolicy,
+    function: FsFunction,
+    operands: &[String],
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let (source, destination) = (operands[0].as_str(), operands[1].as_str());
+    let setting = operands[2].as_str();
+    // Check the setting before touching either file.
+    enum Job {
+        Bzip2(u32),
+        Xz(u32, bool),
+        Alone(u32, bool),
+        Raw(String),
+    }
+    let job = match function {
+        FsFunction::Bzip2CompressFile => Job::Bzip2(
+            guion_vm_core::bzip2::check_level(text_int(setting, "the bzip2 level", span)?)
+                .map_err(|found| failure_error(found, span))?,
+        ),
+        FsFunction::XzCompressFile | FsFunction::LzmaAloneCompressFile => {
+            let (preset, extreme) = if setting == "-1" {
+                (guion_vm_core::lzma::DEFAULT_PRESET, false)
+            } else {
+                guion_vm_core::lzma::parse_preset_text(setting)
+                    .map_err(|found| failure_error(found, span))?
+            };
+            if function == FsFunction::XzCompressFile {
+                Job::Xz(preset, extreme)
+            } else {
+                Job::Alone(preset, extreme)
+            }
+        }
+        _ => {
+            // Validate the chain now so a bad one is E_COMPRESS_ARGUMENT before any file work.
+            guion_vm_core::lzma::parse_filters(setting)
+                .map_err(|found| failure_error(found, span))?;
+            Job::Raw(setting.to_owned())
+        }
+    };
+    let (source_path, mut input) = open_input(policy, source, span)?;
+    let destination_path = host_file_path(policy, destination, true, span)?;
+    if same_file(&source_path, &destination_path) {
+        return Err(RuntimeError::new(
+            "R_FILE_WRITE",
+            "the source and destination are the same file",
+            span,
+        ));
+    }
+    let size = input
+        .get_ref()
+        .metadata()
+        .map_err(|error| file_error(&error, "R_FILE_READ", "inspect", source, span))?
+        .len();
+    let (part, mut writer) = create_part(&destination_path, destination, span)?;
+    let outcome: Result<u64, JobError> = match job {
+        Job::Bzip2(level) => guion_vm_core::bzip2::compress_stream(input, size, level, &mut writer)
+            .map_err(|error| match error {
+                guion_vm_core::bzip2::StreamError::Read(error) => JobError::Read(error),
+                guion_vm_core::bzip2::StreamError::Write(error) => JobError::Write(error),
+                guion_vm_core::bzip2::StreamError::Shrank => JobError::Shrank,
+            }),
+        Job::Xz(preset, extreme) => guion_vm_core::lzma::compress_stream(
+            input,
+            size,
+            preset,
+            extreme,
+            guion_vm_core::lzma::CheckKind::Crc64,
+            &mut writer,
+        )
+        .map_err(lzma_stream_error),
+        Job::Alone(preset, extreme) => {
+            guion_vm_core::lzma::alone_compress_stream(input, size, preset, extreme, &mut writer)
+                .map_err(lzma_stream_error)
+        }
+        Job::Raw(filters) => {
+            let mut data = Vec::new();
+            match input.read_to_end(&mut data) {
+                Err(error) => Err(JobError::Read(error)),
+                Ok(_) => guion_vm_core::lzma::raw_compress_filters(&data, &filters)
+                    .map_err(JobError::Failure)
+                    .and_then(|packed| {
+                        writer
+                            .write_all(&packed)
+                            .map(|()| packed.len() as u64)
+                            .map_err(JobError::Write)
+                    }),
+            }
+        }
+    };
+    let written = outcome.map_err(|error| match error {
+        JobError::Read(error) => file_error(&error, "R_FILE_READ", "read", source, span),
+        JobError::Write(error) => file_error(&error, "R_FILE_WRITE", "write", destination, span),
+        JobError::Shrank => RuntimeError::new(
+            "R_FILE_READ",
+            format!("`{source}` became shorter while it was being compressed"),
+            span,
+        ),
+        JobError::Failure(found) => failure_error(found, span),
+    })?;
+    writer
+        .flush()
+        .map_err(|error| file_error(&error, "R_FILE_WRITE", "write", destination, span))?;
+    drop(writer);
+    part.commit()
+        .map_err(|error| file_error(&error, "R_FILE_WRITE", "write", destination, span))?;
+    Ok(ok(int(written)))
+}
+
+fn lzma_stream_error(error: guion_vm_core::lzma::StreamError) -> JobError {
+    match error {
+        guion_vm_core::lzma::StreamError::Read(error) => JobError::Read(error),
+        guion_vm_core::lzma::StreamError::Write(error) => JobError::Write(error),
+        guion_vm_core::lzma::StreamError::Shrank => JobError::Shrank,
+    }
+}
+
+fn lzma_family_decompress_file(
+    policy: &HostPolicy,
+    function: FsFunction,
+    operands: &[String],
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let (source, destination) = (operands[0].as_str(), operands[1].as_str());
+    let filters = operands.get(2).cloned();
+    if let Some(chain) = &filters {
+        guion_vm_core::lzma::parse_filters(chain).map_err(|found| failure_error(found, span))?;
+    }
+    let (source_path, mut input) = open_input(policy, source, span)?;
+    let destination_path = host_file_path(policy, destination, true, span)?;
+    if same_file(&source_path, &destination_path) {
+        return Err(RuntimeError::new(
+            "R_FILE_WRITE",
+            "the source and destination are the same file",
+            span,
+        ));
+    }
+    let (part, mut writer) = create_part(&destination_path, destination, span)?;
+    let mut write_failure: Option<io::Error> = None;
+    let mut sink = |chunk: &[u8]| match writer.write_all(chunk) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let message = format!("cannot write `{destination}`: {error}");
+            write_failure = Some(error);
+            Err(failure("R_FILE_WRITE", message))
+        }
+    };
+    let limit = policy.decompress_limit_bytes as u64;
+    let (produced, read_failure) = match function {
+        FsFunction::Bzip2DecompressFile => {
+            guion_vm_core::bzip2::decompress_stream(input, limit, &mut sink)
+        }
+        FsFunction::XzDecompressFile => {
+            guion_vm_core::lzma::xz_decompress_stream(input, limit, u64::MAX, &mut sink)
+        }
+        _ => {
+            // `.lzma` and raw streams have no block structure to stream by: the compressed file
+            // is read whole, the output goes to the file as it is produced.
+            let mut packed = Vec::new();
+            match input.read_to_end(&mut packed) {
+                Err(error) => (Err(failure("R_FILE_READ", "read failed")), Some(error)),
+                Ok(_) => {
+                    let result = if function == FsFunction::LzmaAloneDecompressFile {
+                        guion_vm_core::lzma::legacy::alone_decode(
+                            &packed,
+                            false,
+                            limit,
+                            u64::MAX,
+                            &mut sink,
+                        )
+                    } else {
+                        guion_vm_core::lzma::raw_decompress_to(
+                            &packed,
+                            filters.as_deref().unwrap_or(""),
+                            limit,
+                            u64::MAX,
+                            &mut sink,
+                        )
+                    };
+                    (result, None)
+                }
+            }
+        }
+    };
+    let produced = match produced {
+        Ok(produced) => produced,
+        Err(found) => {
+            if let Some(error) = write_failure {
+                return Err(file_error(
+                    &error,
+                    "R_FILE_WRITE",
+                    "write",
+                    destination,
+                    span,
+                ));
+            }
+            if let Some(error) = read_failure {
+                return Err(file_error(&error, "R_FILE_READ", "read", source, span));
+            }
+            return Err(failure_error(found, span));
+        }
+    };
+    writer
+        .flush()
+        .map_err(|error| file_error(&error, "R_FILE_WRITE", "write", destination, span))?;
+    drop(writer);
+    part.commit()
+        .map_err(|error| file_error(&error, "R_FILE_WRITE", "write", destination, span))?;
+    Ok(ok(int(produced)))
+}
+
+// ---------------------------------------------------------------------------------------------
 // tar
 
 use crate::tar::{Entry as TarEntry, Kind as TarKind, Reader as TarReader, Writer as TarWriter};
@@ -480,6 +721,8 @@ enum Codec {
     Gzip,
     Zstd,
     Brotli,
+    Bzip2,
+    Xz,
     /// Reading only: gzip or zstd by magic number, otherwise plain tar.
     Auto,
 }
@@ -490,12 +733,14 @@ fn parse_codec(name: &str, reading: bool, span: Span) -> Result<Codec, RuntimeEr
         "gzip" => Ok(Codec::Gzip),
         "zstd" => Ok(Codec::Zstd),
         "brotli" => Ok(Codec::Brotli),
+        "bzip2" => Ok(Codec::Bzip2),
+        "xz" => Ok(Codec::Xz),
         "auto" if reading => Ok(Codec::Auto),
         other => Err(failure_error(
             failure(
                 "E_COMPRESS_ARGUMENT",
                 format!(
-                    "the compression must be \"gzip\", \"zstd\", \"brotli\" or \"none\"{}, not `{other}`",
+                    "the compression must be \"gzip\", \"zstd\", \"brotli\", \"bzip2\", \"xz\" or \"none\"{}, not `{other}`",
                     if reading { " (or \"auto\")" } else { "" }
                 ),
             ),
@@ -649,6 +894,8 @@ fn tar_write_compressed(
         match codec {
             Codec::Gzip => guion_vm_core::deflate::DEFAULT_LEVEL as i64,
             Codec::Zstd => i64::from(guion_vm_core::zstd::DEFAULT_LEVEL),
+            Codec::Bzip2 => i64::from(guion_vm_core::bzip2::DEFAULT_LEVEL),
+            Codec::Xz => i64::from(guion_vm_core::lzma::DEFAULT_PRESET),
             _ => 5,
         }
     } else {
@@ -665,6 +912,12 @@ fn tar_write_compressed(
         Codec::Brotli => {
             guion_vm_core::brotli::check_quality(level)
                 .map_err(|found| failure_error(found, span))?;
+        }
+        Codec::Bzip2 => {
+            guion_vm_core::bzip2::check_level(level).map_err(|found| failure_error(found, span))?;
+        }
+        Codec::Xz => {
+            guion_vm_core::lzma::check_level(level).map_err(|found| failure_error(found, span))?;
         }
         _ => {}
     }
@@ -713,7 +966,7 @@ fn write_tar(
                 },
             )
         }
-        Codec::Zstd | Codec::Brotli => {
+        Codec::Zstd | Codec::Brotli | Codec::Bzip2 | Codec::Xz => {
             // The plain tar goes to a sibling temporary file, then through the compressor.
             let (scratch, scratch_writer) = create_part(&archive_path, archive, span)?;
             (|| -> Result<BufWriter<fs::File>, CompressFailure> {
@@ -733,7 +986,45 @@ fn write_tar(
                     .map_err(|error| file_error_failure(&error, archive))?
                     .len();
                 let mut writer = writer;
-                let outcome = if codec == Codec::Zstd {
+                let outcome = if codec == Codec::Bzip2 {
+                    guion_vm_core::bzip2::compress_stream(
+                        BufReader::with_capacity(CHUNK, input),
+                        size,
+                        level as u32,
+                        &mut writer,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| match error {
+                        guion_vm_core::bzip2::StreamError::Read(error)
+                        | guion_vm_core::bzip2::StreamError::Write(error) => {
+                            file_error_failure(&error, archive)
+                        }
+                        guion_vm_core::bzip2::StreamError::Shrank => {
+                            failure("R_FILE_READ", "the archive became shorter while compressed")
+                        }
+                    })
+                } else if codec == Codec::Xz {
+                    let (preset, extreme) =
+                        guion_vm_core::lzma::check_level(level).expect("the level was checked");
+                    guion_vm_core::lzma::compress_stream(
+                        BufReader::with_capacity(CHUNK, input),
+                        size,
+                        preset,
+                        extreme,
+                        guion_vm_core::lzma::CheckKind::Crc64,
+                        &mut writer,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| match error {
+                        guion_vm_core::lzma::StreamError::Read(error)
+                        | guion_vm_core::lzma::StreamError::Write(error) => {
+                            file_error_failure(&error, archive)
+                        }
+                        guion_vm_core::lzma::StreamError::Shrank => {
+                            failure("R_FILE_READ", "the archive became shorter while compressed")
+                        }
+                    })
+                } else if codec == Codec::Zstd {
                     guion_vm_core::zstd::compress_stream(
                         BufReader::with_capacity(CHUNK, input),
                         size,
@@ -841,6 +1132,10 @@ fn pipe_decompressor(
         };
         let (result, read_failure) = if codec == Codec::Zstd {
             guion_vm_core::zstd::decompress_stream(input, limit, &mut sink)
+        } else if codec == Codec::Bzip2 {
+            guion_vm_core::bzip2::decompress_stream(input, limit, &mut sink)
+        } else if codec == Codec::Xz {
+            guion_vm_core::lzma::xz_decompress_stream(input, limit, u64::MAX, &mut sink)
         } else {
             guion_vm_core::brotli::decompress_stream(
                 input,
@@ -870,7 +1165,7 @@ fn pipe_decompressor(
 }
 
 /// Opens an archive for reading, undoing the compression named (or, for `Auto`, found by magic
-/// number: gzip or zstd).
+/// number: gzip, zstd, bzip2 or xz).
 fn open_archive(
     policy: &HostPolicy,
     path: &str,
@@ -885,12 +1180,20 @@ fn open_archive(
     let codec = match codec {
         Codec::Auto if magic.len() >= 2 && magic[0] == 0x1f && magic[1] == 0x8b => Codec::Gzip,
         Codec::Auto if magic.len() >= 4 && magic[..4] == [0x28, 0xb5, 0x2f, 0xfd] => Codec::Zstd,
+        Codec::Auto
+            if magic.len() >= 4 && &magic[..3] == b"BZh" && (b'1'..=b'9').contains(&magic[3]) =>
+        {
+            Codec::Bzip2
+        }
+        Codec::Auto if magic.len() >= 6 && magic[..6] == [0xfd, b'7', b'z', b'X', b'Z', 0] => {
+            Codec::Xz
+        }
         Codec::Auto => Codec::None,
         other => other,
     };
     Ok(match codec {
         Codec::Gzip => Box::new(InflateReader::new(file, Format::Gzip, limit)),
-        Codec::Zstd | Codec::Brotli => {
+        Codec::Zstd | Codec::Brotli | Codec::Bzip2 | Codec::Xz => {
             Box::new(pipe_decompressor(file, codec, limit, path.to_owned()))
         }
         _ => Box::new(file),

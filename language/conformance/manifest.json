@@ -10708,6 +10708,62 @@
       }
     },
     {
+      "id": "opcode-bzip2",
+      "kind": "opcode",
+      "name": "Bzip2",
+      "owner_task": 5,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "implemented_current_subset"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-bzip2.positive",
+          "state": "implemented",
+          "owner_task": 5
+        },
+        "negative": {
+          "case_id": "opcode-bzip2.negative",
+          "state": "implemented",
+          "owner_task": 5
+        },
+        "interaction": {
+          "case_id": "opcode-bzip2.interaction",
+          "state": "implemented",
+          "owner_task": 5
+        }
+      }
+    },
+    {
+      "id": "opcode-xz",
+      "kind": "opcode",
+      "name": "Xz",
+      "owner_task": 5,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "implemented_current_subset"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-xz.positive",
+          "state": "implemented",
+          "owner_task": 5
+        },
+        "negative": {
+          "case_id": "opcode-xz.negative",
+          "state": "implemented",
+          "owner_task": 5
+        },
+        "interaction": {
+          "case_id": "opcode-xz.interaction",
+          "state": "implemented",
+          "owner_task": 5
+        }
+      }
+    },
+    {
       "id": "opcode-deflate",
       "kind": "opcode",
       "name": "Deflate",
@@ -12142,7 +12198,8 @@
       },
       "source_signature": "`json_keys(value: Json) -> Result[List[Text], JsonError]`",
       "declared_status": "Implemented in artifact format 90; no grant, no effect; runs in the browser VM"
-    },    {
+    },
+    {
       "id": "host_operation-json-keys-in-order",
       "kind": "host_operation",
       "name": "JSON keys in document order",
@@ -12525,7 +12582,8 @@
           "owner_task": 3
         }
       }
-    },    {
+    },
+    {
       "id": "opcode-json-keys-in-order",
       "kind": "opcode",
       "name": "JsonKeysInOrder",

@@ -38,6 +38,14 @@ import "std:fs"
 # extracted are capped by `[runtime] decompress_limit_bytes`. The entry count is capped by
 # `[runtime] max_collection_items`.
 #
+# Methods (artifact format 100). Reading also handles bzip2 (method 12) and LZMA (method 14)
+# entries. zip_write_method(directory, archive, method, level, comment) and zip_pack_method(
+# entries, method, level, comment) write every entry with `method`: "deflate", "bzip2" or "lzma"
+# (anything else is E_COMPRESS_ARGUMENT). The level is deflate 0 to 9, bzip2 1 to 9, or lzma 0 to
+# 9 (10 to 19 are the extreme presets); -1 is the method's default (6, 9, 6). Empty files and
+# directories are stored. Entries are written with the methods' own version-needed numbers, so
+# Info-ZIP, 7-Zip and Python's zipfile read them.
+#
 # zip_write(directory, archive, level) archives the contents of `directory` (recursively) into
 # `archive` at a deflate level 0 to 9 (or -1 for 6; 0 stores) and returns the number of entries.
 # Entry names are relative to `directory`, directories end in `/`, entries are sorted, and the
@@ -167,6 +175,29 @@ pub fn zip_write_comment(directory: Text, archive: Text, level: Int, comment: Te
             return Ok(count)
         Err(problem):
             return Err(zip_problem(problem, archive))
+
+pub fn zip_write_method(directory: Text, archive: Text, method: Text, level: Int, comment: Text) -> Result[Int, StdError]:
+    match native_fs_zip_write_method(directory, archive, method, int_to_text(level), comment):
+        Ok(count):
+            return Ok(count)
+        Err(problem):
+            return Err(zip_problem(problem, archive))
+
+pub fn zip_pack_method(entries: List[ZipInput], method: Text, level: Int, comment: Text) -> Result[Bytes, StdError]:
+    var comments: List[Text] = []
+    var names: List[Text] = []
+    var datas: List[Bytes] = []
+    var modes: List[Int] = []
+    var times: List[Int] = []
+    var at = 0
+    while at < len(entries):
+        set names = list_push(names, entries[at].name)
+        set datas = list_push(datas, entries[at].data)
+        set modes = list_push(modes, entries[at].mode)
+        set times = list_push(times, entries[at].modified)
+        set comments = list_push(comments, entries[at].comment)
+        set at = at + 1
+    return native_archive_zip_pack_method(names, datas, modes, times, comments, method, level, comment)
 
 pub fn zip_pack(entries: List[ZipInput], level: Int) -> Result[Bytes, StdError]:
     return zip_pack_comment(entries, level, "")

@@ -109,6 +109,7 @@ pub(crate) fn run(
         }
         FsFunction::ZipExtract => extract(policy, operands, span),
         FsFunction::ZipWrite => write_directory(policy, operands, span),
+        FsFunction::ZipWriteMethod => write_directory(policy, operands, span),
         _ => unreachable!("not a zip function"),
     }
 }
@@ -363,12 +364,31 @@ fn write_directory(
     span: Span,
 ) -> Result<Value, RuntimeError> {
     let (directory, archive) = (operands[0].as_str(), operands[1].as_str());
-    let level = parse_int_operand(&operands[2], "zip level", span)?
+    // `zip_write` has (level, comment); `zip_write_method` has (method, level, comment).
+    let named = operands.len() == 5;
+    let method = if named {
+        zip::Method::from_name(operands[2].as_str()).ok_or_else(|| {
+            failure_error(
+                failure(
+                    "E_COMPRESS_ARGUMENT",
+                    format!(
+                        "the zip method must be \"deflate\", \"bzip2\" or \"lzma\", not `{}`",
+                        operands[2]
+                    ),
+                ),
+                span,
+            )
+        })?
+    } else {
+        zip::Method::Deflate
+    };
+    let first = if named { 3 } else { 2 };
+    let level = parse_int_operand(&operands[first], "zip level", span)?
         .to_i64()
         .unwrap_or(i64::MAX);
     let level =
-        guion_vm_core::deflate::check_level(level).map_err(|found| failure_error(found, span))?;
-    let archive_comment = operands[3].as_str();
+        zip::check_method_level(method, level).map_err(|found| failure_error(found, span))?;
+    let archive_comment = operands[first + 1].as_str();
     let root = host_file_path(policy, directory, false, span)?;
     if !root.is_dir() {
         return Err(RuntimeError::new(
@@ -405,6 +425,7 @@ fn write_directory(
             )
         })?;
     let mut writer = zip::Writer::new(file);
+    writer.method = method;
     writer.archive_comment = archive_comment.to_owned();
     add_tree(
         &mut writer,

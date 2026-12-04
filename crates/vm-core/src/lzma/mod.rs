@@ -3,6 +3,7 @@
 //! branch filters. Everything here is safe Rust with no outside library, and the same code
 //! serves `std:compress`, zip method 14 and `.tar.xz` archives.
 
+mod api;
 mod crc64;
 mod decode;
 pub mod filters;
@@ -72,3 +73,10 @@ pub use lzma2enc::{LzmaOpts, DICT_SIZE_MAX, DICT_SIZE_MIN};
 pub use matchfinder::MfKind;
 pub use xzdec::CheckKind;
 pub use xzenc::{alone_compress, raw_compress, xz_compress, FilterSpec};
+
+pub use api::{
+    alone_compress_filters, alone_compress_preset, alone_compress_stream, check_from_name,
+    check_level, check_preset, compress_stream, parse_filters, parse_preset_text,
+    raw_compress_filters, raw_decompress, raw_decompress_to, xz_compress_filters,
+    xz_compress_preset, zip_lzma_decode, StreamError, ZipLzma, DEFAULT_PRESET,
+};

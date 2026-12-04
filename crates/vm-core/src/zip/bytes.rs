@@ -127,18 +127,15 @@ pub fn run_archive(
                 .map_err(engine_failure)?;
             Ok(Value::Bytes(Shared::new(bytes)))
         }
-        ArchiveFunction::ZipPack => {
+        ArchiveFunction::ZipPack | ArchiveFunction::ZipPackMethod => {
+            let named = function == ArchiveFunction::ZipPackMethod;
             let (
                 Some(Value::List(names)),
                 Some(Value::List(datas)),
                 Some(Value::List(modes)),
                 Some(Value::List(times)),
                 Some(Value::List(comments)),
-                Some(Value::Int(level)),
-                Some(Value::Text(archive_comment)),
             ) = (
-                operands.next(),
-                operands.next(),
                 operands.next(),
                 operands.next(),
                 operands.next(),
@@ -148,6 +145,25 @@ pub fn run_archive(
             else {
                 return Err(bad("zip_pack"));
             };
+            let method_name = if named {
+                match operands.next() {
+                    Some(Value::Text(method)) => method.as_ref().to_owned(),
+                    _ => return Err(bad("zip_pack_method")),
+                }
+            } else {
+                "deflate".to_owned()
+            };
+            let (Some(Value::Int(level)), Some(Value::Text(archive_comment))) =
+                (operands.next(), operands.next())
+            else {
+                return Err(bad("zip_pack"));
+            };
+            let method = super::Method::from_name(&method_name).ok_or_else(|| {
+                failure(
+                    "E_COMPRESS_ARGUMENT",
+                    format!("the zip method must be \"deflate\", \"bzip2\" or \"lzma\", not `{method_name}`"),
+                )
+            })?;
             if names.len() != datas.len()
                 || names.len() != modes.len()
                 || names.len() != times.len()
@@ -158,8 +174,9 @@ pub fn run_archive(
                     "the entry lists must all have the same length",
                 ));
             }
-            let level = crate::deflate::check_level(level.to_i64().unwrap_or(i64::MAX))?;
+            let level = super::check_method_level(method, level.to_i64().unwrap_or(i64::MAX))?;
             let mut writer = super::Writer::new(Cursor::new(Vec::new()));
+            writer.method = method;
             writer.archive_comment = archive_comment.as_ref().to_owned();
             for index in 0..names.len() {
                 let (

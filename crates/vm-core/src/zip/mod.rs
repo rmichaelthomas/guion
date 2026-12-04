@@ -423,7 +423,7 @@ pub fn read_entry<R: Read + Seek>(
         ))
         .into());
     }
-    if entry.method != 0 && entry.method != 8 {
+    if !matches!(entry.method, 0 | 8 | 12 | 14) {
         return Err(unsupported(format!(
             "`{}` uses the {} method, which is not supported",
             entry.name,
@@ -538,7 +538,7 @@ pub fn read_entry<R: Read + Seek>(
             }
             check(&buffer[..got], &mut crc, &mut produced)?;
         }
-    } else {
+    } else if entry.method == 8 {
         // One more than the declared size, so a stream that runs long is seen as running long.
         let mut inflater = InflateReader::new(
             packed,
@@ -564,6 +564,60 @@ pub fn read_entry<R: Read + Seek>(
                     return Err(wrong_password(found).into());
                 }
             }
+        }
+    } else {
+        // bzip2 (12) and LZMA (14): the decoders deliver pieces to the same check.
+        let bound = entry.size.saturating_add(1).min(limit.saturating_add(1));
+        let mut failed: Option<ZipError> = None;
+        let mut deliver = |chunk: &[u8]| -> Result<(), CompressFailure> {
+            match check(chunk, &mut crc, &mut produced) {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    let message = format!("`{}` could not be written", entry.name);
+                    failed = Some(error);
+                    Err(failure("E_ZIP_FORMAT", message))
+                }
+            }
+        };
+        let outcome: Result<u64, CompressFailure> = if entry.method == 12 {
+            let (result, read_failure) =
+                crate::bzip2::decompress_stream(packed, bound, &mut deliver);
+            if let Some(error) = read_failure {
+                return Err(ZipError::Read(error));
+            }
+            result
+        } else {
+            let mut body = Vec::new();
+            packed
+                .by_ref()
+                .take(data_size)
+                .read_to_end(&mut body)
+                .map_err(read_error)?;
+            let size = if entry.flags & 2 != 0 {
+                None
+            } else {
+                Some(entry.size)
+            };
+            crate::lzma::zip_lzma_decode(&body, size, bound, &mut deliver)
+        };
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        if let Err(found) = outcome {
+            let found = match found.code {
+                "E_COMPRESS_TRAILING_DATA" | "E_COMPRESS_LIMIT" => format_error(format!(
+                    "`{}` holds more data than its declared size",
+                    entry.name
+                )),
+                "E_COMPRESS_CORRUPT" | "E_COMPRESS_TRUNCATED" => format_error(format!(
+                    "the {} data of `{}` is damaged: {}",
+                    method_name(entry.method),
+                    entry.name,
+                    found.message
+                )),
+                _ => found,
+            };
+            return Err(wrong_password(found).into());
         }
     }
     if produced != entry.size {
@@ -603,14 +657,81 @@ struct Central {
     comment: Vec<u8>,
 }
 
+/// The method a writer compresses its entries with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Deflate,
+    Bzip2,
+    Lzma,
+}
+
+impl Method {
+    pub fn from_name(name: &str) -> Option<Method> {
+        match name {
+            "deflate" => Some(Method::Deflate),
+            "bzip2" => Some(Method::Bzip2),
+            "lzma" => Some(Method::Lzma),
+            _ => None,
+        }
+    }
+
+    fn code(self) -> u16 {
+        match self {
+            Method::Deflate => 8,
+            Method::Bzip2 => 12,
+            Method::Lzma => 14,
+        }
+    }
+}
+
+/// The encoder one entry's data goes through.
+#[allow(clippy::large_enum_variant)]
+enum EntryEncoder {
+    Deflate(Encoder),
+    Bzip2(crate::bzip2::Encoder),
+    Lzma(Box<crate::lzma::ZipLzma>),
+}
+
 pub struct Writer<W: Write + Seek> {
     inner: W,
+    /// The method of entries that are compressed (deflate unless set).
+    pub method: Method,
     entries: Vec<Central>,
     /// Write ZIP64 structures even when nothing needs them (for testing readers).
     pub force_zip64: bool,
     /// The archive comment, written with the end record (UTF-8, at most 65,535 bytes).
     pub archive_comment: String,
     next_comment: String,
+}
+
+/// Checks a level for a writer's method and maps -1 to that method's default: deflate 0 to 9
+/// (6 by default), bzip2 1 to 9 (9), lzma 0 to 9, or 10 to 19 for the extreme presets (6).
+pub fn check_method_level(method: Method, level: i64) -> Result<u32, CompressFailure> {
+    match method {
+        Method::Deflate => crate::deflate::check_level(level),
+        Method::Bzip2 => crate::bzip2::check_level(level),
+        Method::Lzma => {
+            crate::lzma::check_level(level).map(
+                |(preset, extreme)| {
+                    if extreme {
+                        preset + 10
+                    } else {
+                        preset
+                    }
+                },
+            )
+        }
+    }
+}
+
+/// The version of the format an entry's method needs, for the headers.
+fn version_needed(method: u16) -> u16 {
+    match method {
+        8 => 20,
+        12 => 46,
+        14 => 63,
+        _ => 10,
+    }
 }
 
 fn write_error(error: io::Error) -> ZipError {
@@ -630,6 +751,7 @@ impl<W: Write + Seek> Writer<W> {
     pub fn new(inner: W) -> Self {
         Writer {
             inner,
+            method: Method::Deflate,
             entries: Vec::new(),
             force_zip64: false,
             archive_comment: String::new(),
@@ -668,34 +790,30 @@ impl<W: Write + Seek> Writer<W> {
             return Err(format_error(format!("the entry name `{name}` is too long")).into());
         }
         let directory = kind == Kind::Directory;
-        let stored = directory || level == 0 || size_hint == 0;
-        let method: u16 = if stored { 0 } else { 8 };
+        let stored = directory || size_hint == 0 || (self.method == Method::Deflate && level == 0);
+        let method: u16 = if stored { 0 } else { self.method.code() };
         let zip64 = self.force_zip64 || size_hint >= 0xFFFF_0000;
         let comment = std::mem::take(&mut self.next_comment).into_bytes();
         if comment.len() > 0xFFFF {
             return Err(format_error("an entry comment is longer than 65,535 bytes").into());
         }
-        let flags: u16 = if name.is_ascii() && comment.is_ascii() {
+        let mut flags: u16 = if name.is_ascii() && comment.is_ascii() {
             0
         } else {
             0x800
         };
+        if method == 14 {
+            // The LZMA data ends with an end marker.
+            flags |= 2;
+        }
         let (date, time) = unix_to_dos(modified);
         let offset = self.inner.stream_position().map_err(write_error)?;
         let stamp = timestamp_extra(modified);
         let extra_len = stamp.len() + if zip64 { 20 } else { 0 };
         let mut header = Vec::with_capacity(30 + name.len() + extra_len);
         header.extend_from_slice(&LOCAL_SIG.to_le_bytes());
-        header.extend_from_slice(
-            &(if zip64 {
-                45u16
-            } else if method == 8 {
-                20
-            } else {
-                10
-            })
-            .to_le_bytes(),
-        );
+        header
+            .extend_from_slice(&(if zip64 { 45u16 } else { version_needed(method) }).to_le_bytes());
         header.extend_from_slice(&flags.to_le_bytes());
         header.extend_from_slice(&method.to_le_bytes());
         header.extend_from_slice(&time.to_le_bytes());
@@ -718,7 +836,18 @@ impl<W: Write + Seek> Writer<W> {
         let mut size = 0u64;
         let data_start = offset + header.len() as u64;
         let mut buffer = vec![0u8; 64 * 1024];
-        let mut encoder = (method == 8).then(|| Encoder::new(level, Format::Raw));
+        let level_check = |found: CompressFailure| ZipError::Failure(found);
+        let mut encoder = match method {
+            8 => Some(EntryEncoder::Deflate(Encoder::new(level, Format::Raw))),
+            12 => Some(EntryEncoder::Bzip2(crate::bzip2::Encoder::new(
+                crate::bzip2::check_level(i64::from(level)).map_err(level_check)?,
+            ))),
+            14 => Some(EntryEncoder::Lzma(Box::new(
+                crate::lzma::ZipLzma::new(i64::from(level), size_hint).map_err(level_check)?,
+            ))),
+            _ => None,
+        };
+        let mut packed_out: Vec<u8> = Vec::new();
         loop {
             let got = data.read(&mut buffer).map_err(ZipError::Read)?;
             if got == 0 {
@@ -732,20 +861,43 @@ impl<W: Write + Seek> Writer<W> {
                 );
             }
             match &mut encoder {
-                Some(encoder) => {
+                Some(EntryEncoder::Deflate(encoder)) => {
                     encoder.write(&buffer[..got]);
                     let out = encoder.out();
                     self.inner.write_all(out).map_err(write_error)?;
                     out.clear();
                 }
+                Some(EntryEncoder::Bzip2(encoder)) => {
+                    packed_out.clear();
+                    encoder.write(&buffer[..got], &mut packed_out);
+                    self.inner.write_all(&packed_out).map_err(write_error)?;
+                }
+                Some(EntryEncoder::Lzma(encoder)) => {
+                    packed_out.clear();
+                    encoder.write(&buffer[..got], &mut packed_out);
+                    self.inner.write_all(&packed_out).map_err(write_error)?;
+                }
                 None => self.inner.write_all(&buffer[..got]).map_err(write_error)?,
             }
         }
-        if let Some(encoder) = &mut encoder {
-            encoder.finish();
-            let out = encoder.out();
-            self.inner.write_all(out).map_err(write_error)?;
-            out.clear();
+        match &mut encoder {
+            Some(EntryEncoder::Deflate(encoder)) => {
+                encoder.finish();
+                let out = encoder.out();
+                self.inner.write_all(out).map_err(write_error)?;
+                out.clear();
+            }
+            Some(EntryEncoder::Bzip2(encoder)) => {
+                packed_out.clear();
+                encoder.finish(&mut packed_out);
+                self.inner.write_all(&packed_out).map_err(write_error)?;
+            }
+            Some(EntryEncoder::Lzma(encoder)) => {
+                packed_out.clear();
+                encoder.finish(&mut packed_out);
+                self.inner.write_all(&packed_out).map_err(write_error)?;
+            }
+            None => {}
         }
         let end = self.inner.stream_position().map_err(write_error)?;
         let compressed = end - data_start;
@@ -822,10 +974,8 @@ impl<W: Write + Seek> Writer<W> {
             directory.extend_from_slice(&CENTRAL_SIG.to_le_bytes());
             let version: u16 = if needs64 {
                 45
-            } else if entry.method == 8 {
-                20
             } else {
-                10
+                version_needed(entry.method)
             };
             directory.extend_from_slice(&((3u16 << 8) | version).to_le_bytes());
             directory.extend_from_slice(&version.to_le_bytes());
@@ -932,8 +1082,13 @@ mod tests {
     }
 
     fn build(force_zip64: bool, level: u32) -> Vec<u8> {
+        build_with(force_zip64, level, Method::Deflate)
+    }
+
+    fn build_with(force_zip64: bool, level: u32, method: Method) -> Vec<u8> {
         let mut writer = Writer::new(Cursor::new(Vec::new()));
         writer.force_zip64 = force_zip64;
+        writer.method = method;
         writer
             .add(
                 "dir/",
@@ -1003,6 +1158,25 @@ mod tests {
             check(build(false, level));
             check(build(true, level));
         }
+    }
+
+    #[test]
+    fn archives_round_trip_with_bzip2_and_lzma_entries() {
+        for (method, levels) in [
+            (Method::Bzip2, vec![1u32, 9]),
+            (Method::Lzma, vec![0, 6, 9, 16]),
+        ] {
+            for level in levels {
+                check(build_with(false, level, method));
+                check(build_with(true, level, method));
+            }
+        }
+        let bytes = build_with(false, 9, Method::Bzip2);
+        let entries = read_directory(&mut Cursor::new(bytes), 100).unwrap();
+        assert_eq!(entries[2].method, 12);
+        let bytes = build_with(false, 6, Method::Lzma);
+        let entries = read_directory(&mut Cursor::new(bytes), 100).unwrap();
+        assert_eq!(entries[2].method, 14);
     }
 
     /// One empty stored entry whose central header carries `name`, `flags`, the made-by host and

@@ -184,7 +184,7 @@ with zipfile.ZipFile(r + '/py-lzma.zip', 'w', zipfile.ZIP_LZMA) as z:
     for name in ["py-bzip2.zip", "py-lzma.zip"]:
         match zip_read_entry(name, "a.txt", 1000):
             Ok(b):
-                print("unexpected")
+                print(name + " " + int_to_text(len(b)) + " " + int_to_text(crc32(b)))
             Err(p):
                 print(name + " " + p.code + " " + p.message)
     match zip_read_entry("enc.zip", "secret.txt", 1000):
@@ -221,10 +221,8 @@ with zipfile.ZipFile(r + '/py-lzma.zip', 'w', zipfile.ZIP_LZMA) as z:
         "102400 ",
         "limit E_COMPRESS_LIMIT",
         "missing E_ZIP_NOT_FOUND",
-        "py-bzip2.zip E_ZIP_UNSUPPORTED",
-        "bzip2",
-        "py-lzma.zip E_ZIP_UNSUPPORTED",
-        "lzma",
+        "py-bzip2.zip 500 ",
+        "py-lzma.zip 500 ",
         "nopass E_ZIP_PASSWORD",
         "wrong E_ZIP_PASSWORD",
         "top secret text",
@@ -428,7 +426,7 @@ make('gnu.tar', tarfile.GNU_FORMAT)
                 print(name + " " + int_to_text(n))
             Err(p):
                 print(name + " " + p.code + " " + p.message)
-    for codec in ["gzip", "zstd", "brotli", "none"]:
+    for codec in ["gzip", "zstd", "brotli", "bzip2", "xz", "none"]:
         let archive = "t-" + codec + ".tar"
         match tar_write_compressed("tree", archive, codec, -1):
             Ok(n):
@@ -468,6 +466,10 @@ make('gnu.tar', tarfile.GNU_FORMAT)
         "zstd read 4",
         "brotli wrote 4",
         "brotli read 4",
+        "bzip2 wrote 4",
+        "bzip2 read 4",
+        "xz wrote 4",
+        "xz read 4",
         "none wrote 4",
         "auto 4",
         "bad E_COMPRESS_ARGUMENT",
@@ -483,7 +485,7 @@ make('gnu.tar', tarfile.GNU_FORMAT)
             .unwrap(),
         b"very long name"
     );
-    for codec in ["gzip", "zstd", "brotli", "none"] {
+    for codec in ["gzip", "zstd", "brotli", "bzip2", "xz", "none"] {
         let extracted = root.join(format!("r-{codec}"));
         assert_eq!(std::fs::read(extracted.join("a.txt")).unwrap(), b"hello\n");
         assert_eq!(
@@ -724,4 +726,99 @@ print(zipfile.ZipFile(r + '/tree.zip').comment.decode(), zipfile.ZipFile(r + '/t
         .output()
         .unwrap();
     assert!(String::from_utf8_lossy(&unzip.stdout).contains("whole"));
+}
+
+#[test]
+fn zip_writes_bzip2_and_lzma_entries_and_tar_bzip2_xz_are_read_by_other_tools() {
+    let scratch = Scratch::new("zip-methods");
+    let root = scratch.root();
+    make_tree(&root);
+    let source = program(
+        r#"    for method in ["deflate", "bzip2", "lzma"]:
+        match zip_write_method("tree", method + ".zip", method, -1, "note"):
+            Ok(n):
+                print(method + " " + int_to_text(n))
+            Err(p):
+                print(method + " " + p.code)
+    match zip_write_method("tree", "bad.zip", "zstd", 1, ""):
+        Ok(n):
+            print("unexpected")
+        Err(p):
+            print("bad " + p.code)
+    match zip_write_method("tree", "bad.zip", "bzip2", 0, ""):
+        Ok(n):
+            print("unexpected")
+        Err(p):
+            print("level " + p.code)
+    let entries = [ZipInput("m.txt", bytes_from_text("memory memory memory"), 420, 315532800, "")]
+    let packed = unwrap(zip_pack_method(entries, "lzma", 9, ""))
+    match zip_read_entry_bytes(packed, "m.txt", 100):
+        Ok(b):
+            print(text_from_bytes_lossy(b))
+        Err(p):
+            print(p.code)
+    match zip_read_entry("bzip2.zip", "sub/big.bin", 400000):
+        Ok(b):
+            print(int_to_text(len(b)))
+        Err(p):
+            print(p.code)
+    match zip_extract("lzma.zip", "x-lzma"):
+        Ok(n):
+            print("extracted " + int_to_text(n))
+        Err(p):
+            print(p.code)
+"#,
+    );
+    let out = ok(&run(&scratch, &source));
+    assert!(!out.contains("unexpected"), "{out}");
+    for expected in [
+        "deflate 4",
+        "bzip2 4",
+        "lzma 4",
+        "bad E_COMPRESS_ARGUMENT",
+        "level E_COMPRESS_ARGUMENT",
+        "memory memory memory",
+        "300000",
+        "extracted 4",
+    ] {
+        assert!(out.contains(expected), "{expected} missing from {out}");
+    }
+    assert_eq!(
+        std::fs::read(root.join("x-lzma/sub/big.bin"))
+            .unwrap()
+            .len(),
+        300_000
+    );
+    for name in ["bzip2.zip", "lzma.zip"] {
+        let shown = python(
+            "import zipfile,sys\nz=zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\nassert z.read('a.txt')==b'hello\\n'\nassert z.read('sub/big.bin')==b'\\x07'*300000\nprint(sorted({i.compress_type for i in z.infolist() if not i.is_dir()}), z.comment)",
+            &[root.join(name).to_str().unwrap()],
+        );
+        assert!(shown.contains("note"), "{shown}");
+    }
+    // macOS's unzip stops at PK 4.5 (no bzip2 or lzma); bsdtar reads both.
+    for name in ["bzip2.zip", "lzma.zip"] {
+        let t = Command::new("bsdtar")
+            .args(["-xOf", root.join(name).to_str().unwrap(), "a.txt"])
+            .output()
+            .unwrap();
+        assert_eq!(t.stdout, b"hello\n", "{name}: {t:?}");
+    }
+    // Other tools read the tar.bz2 and tar.xz Guion writes.
+    let source = program(
+        "    unwrap(tar_write_compressed(\"tree\", \"t.tar.bz2\", \"bzip2\", 5))\n    unwrap(tar_write_compressed(\"tree\", \"t.tar.xz\", \"xz\", 16))\n",
+    );
+    ok(&run(&scratch, &source));
+    for name in ["t.tar.bz2", "t.tar.xz"] {
+        let listed = Command::new("tar")
+            .args(["tf", root.join(name).to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(listed.status.success(), "{name}: {listed:?}");
+        let shown = python(
+            "import tarfile,sys\nt=tarfile.open(sys.argv[1])\nassert t.extractfile('a.txt').read()==b'hello\\n'\nprint(len(t.getnames()))",
+            &[root.join(name).to_str().unwrap()],
+        );
+        assert!(shown.contains('4'), "{shown}");
+    }
 }

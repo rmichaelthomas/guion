@@ -915,6 +915,66 @@ pub fn run_pure_instruction(
                 }
             }
         }
+        Op::Bzip2(function) => {
+            let function = function.to_owned();
+            let span = instruction.span;
+            let mut operands = Vec::with_capacity(function.arity());
+            for _ in 0..function.arity() {
+                operands.push(pop!());
+            }
+            operands.reverse();
+            match crate::compress_ops::run_bzip2(function, operands, decompress_ceiling) {
+                Ok(value) => {
+                    charge_allocation(
+                        budget.as_ref(),
+                        crate::cloned_value_allocation(&value),
+                        span,
+                    )?;
+                    if function == guion_model::Bzip2Function::Compress {
+                        push_stack!(value);
+                    } else {
+                        push_stack!(Value::ResultOk(Box::new(value)));
+                    }
+                }
+                Err(found) if found.code == "R_TYPE_INVALID" => {
+                    return Err(RuntimeError::new("R_TYPE_INVALID", found.message, span));
+                }
+                Err(found) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                    found.code,
+                    found.message
+                )))),
+            }
+        }
+        Op::Xz(function) => {
+            let function = function.to_owned();
+            let span = instruction.span;
+            let mut operands = Vec::with_capacity(function.arity());
+            for _ in 0..function.arity() {
+                operands.push(pop!());
+            }
+            operands.reverse();
+            match crate::compress_ops::run_xz(function, operands, decompress_ceiling) {
+                Ok(value) => {
+                    charge_allocation(
+                        budget.as_ref(),
+                        crate::cloned_value_allocation(&value),
+                        span,
+                    )?;
+                    if function == guion_model::XzFunction::Compress {
+                        push_stack!(value);
+                    } else {
+                        push_stack!(Value::ResultOk(Box::new(value)));
+                    }
+                }
+                Err(found) if found.code == "R_TYPE_INVALID" => {
+                    return Err(RuntimeError::new("R_TYPE_INVALID", found.message, span));
+                }
+                Err(found) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                    found.code,
+                    found.message
+                )))),
+            }
+        }
         Op::Archive(function) => {
             let function = function.to_owned();
             let span = instruction.span;
