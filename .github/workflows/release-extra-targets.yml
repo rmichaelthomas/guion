@@ -11,6 +11,8 @@ on:
     paths:
       - ".github/workflows/release-extra-targets.yml"
       - "crates/runtime/build.rs"
+      - "xtask/src/release.rs"
+      - "evaluation/tests/test_shipped_docs_repair.py"
   workflow_dispatch:
 
 permissions:
@@ -75,6 +77,14 @@ jobs:
           OUT=$("$BIN" run std_smoke.gu | tr -d '\r')
           echo "output: $OUT"
           test "$OUT" = "std ok"
+
+      - name: Installed-archive test
+        run: |
+          # The same test the release-target matrix runs on the archives it builds.
+          PY=$(command -v python3 || command -v python)
+          ROOT="$PWD/stage/guion-${{ matrix.target }}"
+          if command -v cygpath >/dev/null; then ROOT=$(cygpath -w "$ROOT"); fi
+          GUION_INSTALL_ROOT="$ROOT" "$PY" evaluation/tests/test_shipped_docs_repair.py -v
 
       - name: Retain the package
         uses: actions/upload-artifact@v7.0.2
