@@ -1209,7 +1209,13 @@ fn the_web_package_packs_installs_from_a_local_registry_and_tests_itself_there()
     assert!(ran.status.success(), "{}", text(&ran));
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "200\n");
 
-    let installed = app.join(".guion/packages/web/0.3.0");
+    let manifest = std::fs::read_to_string(library.join("guion.toml")).unwrap();
+    let version = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("version = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .expect("the web package declares its version");
+    let installed = app.join(format!(".guion/packages/web/{version}"));
     assert!(installed.join("tests.gu").is_file());
     assert!(installed.join("src/static.gu").is_file());
     let tested = guion(&installed, &registry, None, &["test", "tests.gu"]);

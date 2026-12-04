@@ -124,10 +124,10 @@ mod shared_text_tests {
 mod tests {
     use super::Shared;
     use super::{
-        Artifact, BigInt, BuildMetadata, CodecFunction, CryptoFunction, ExternalFunction,
-        ExternalKind, FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue,
-        ListFunction, NetFunction, Op, PackageIdentity, ProcessFunction, RegexFunction,
-        ResourceLimits, SharedJson, Span, TlsFunction, Type, Value, ZstdFunction,
+        Artifact, BigInt, BrotliFunction, BuildMetadata, CodecFunction, CryptoFunction,
+        ExternalFunction, ExternalKind, FileErrorValue, FsFunction, Function, Instruction,
+        JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity, ProcessFunction,
+        RegexFunction, ResourceLimits, SharedJson, Span, TlsFunction, Type, Value, ZstdFunction,
     };
 
     #[test]
@@ -1766,6 +1766,15 @@ mod tests {
     }
 
     #[test]
+    fn brotli_functions_are_gated_on_the_format_that_added_them() {
+        for function in BrotliFunction::ALL {
+            assert_gated(Op::Brotli(function), 98);
+        }
+        assert_gated(Op::Fs(FsFunction::BrotliCompressFile), 98);
+        assert_gated(Op::Fs(FsFunction::BrotliDecompressFile), 98);
+    }
+
+    #[test]
     fn radix_instructions_are_gated_on_format_90() {
         assert_gated(Op::IntToTextRadix, 90);
         assert_gated(Op::TextParseIntRadix, 90);
@@ -1798,7 +1807,7 @@ mod tests {
         assert_eq!(read, "fs_make_link requires artifact format 91");
         assert_eq!(FsFunction::MakeLink.code(), 25);
         assert_eq!(FsFunction::from_code(25), Some(FsFunction::MakeLink));
-        assert_eq!(FsFunction::from_code(28), None);
+        assert_eq!(FsFunction::from_code(30), None);
         assert_eq!(FsFunction::MakeLink.arity(), 2);
         assert!(FsFunction::MakeLink.writes());
         assert_eq!(
@@ -4677,10 +4686,16 @@ pub enum FsFunction {
     /// Streamed zstd decompression of one file into another, bounded by the runtime ceiling
     /// (format 97).
     ZstdDecompressFile,
+    /// Streamed Brotli compression of one file into another at a quality given as decimal
+    /// text (format 98); needs the file-read and file-write grants.
+    BrotliCompressFile,
+    /// Streamed Brotli decompression of one file into another, bounded by the runtime ceiling
+    /// (format 98).
+    BrotliDecompressFile,
 }
 
 impl FsFunction {
-    const ALL: [FsFunction; 28] = [
+    const ALL: [FsFunction; 30] = [
         FsFunction::Exists,
         FsFunction::Kind,
         FsFunction::Size,
@@ -4709,6 +4724,8 @@ impl FsFunction {
         FsFunction::MakeLink,
         FsFunction::ZstdCompressFile,
         FsFunction::ZstdDecompressFile,
+        FsFunction::BrotliCompressFile,
+        FsFunction::BrotliDecompressFile,
     ];
 
     pub fn code(self) -> u8 {
@@ -4753,6 +4770,8 @@ impl FsFunction {
             FsFunction::MakeLink => "FsOpMakeLink",
             FsFunction::ZstdCompressFile => "FsOpZstdCompressFile",
             FsFunction::ZstdDecompressFile => "FsOpZstdDecompressFile",
+            FsFunction::BrotliCompressFile => "FsOpBrotliCompressFile",
+            FsFunction::BrotliDecompressFile => "FsOpBrotliDecompressFile",
         }
     }
 
@@ -4775,8 +4794,11 @@ impl FsFunction {
             | FsFunction::ConfinedPath
             | FsFunction::SetMode
             | FsFunction::MakeLink
-            | FsFunction::ZstdDecompressFile => 2,
-            FsFunction::ReadRange | FsFunction::ZstdCompressFile => 3,
+            | FsFunction::ZstdDecompressFile
+            | FsFunction::BrotliDecompressFile => 2,
+            FsFunction::ReadRange
+            | FsFunction::ZstdCompressFile
+            | FsFunction::BrotliCompressFile => 3,
             _ => 1,
         }
     }
@@ -4811,6 +4833,8 @@ impl FsFunction {
                 | FsFunction::TarRead
                 | FsFunction::ZstdCompressFile
                 | FsFunction::ZstdDecompressFile
+                | FsFunction::BrotliCompressFile
+                | FsFunction::BrotliDecompressFile
         )
     }
 }
@@ -4882,6 +4906,65 @@ impl ZstdFunction {
     pub fn arity(self) -> usize {
         match self {
             ZstdFunction::CompressLevel | ZstdFunction::TrainDictionary => 2,
+            _ => 3,
+        }
+    }
+}
+
+/// The Brotli operations of format 98 behind `Op::Brotli`. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrotliFunction {
+    /// `(data)` to `Bytes`: quality 11, window 22.
+    Compress,
+    /// `(data, max_output)` to `Result[Bytes, StdError]`.
+    Decompress,
+    /// `(data, quality, window_log)` to `Result[Bytes, StdError]`.
+    CompressLevel,
+    /// `(data, max_output, max_window_log)` to `Result[Bytes, StdError]`.
+    DecompressWindow,
+}
+
+impl BrotliFunction {
+    pub const ALL: [BrotliFunction; 4] = [
+        BrotliFunction::Compress,
+        BrotliFunction::Decompress,
+        BrotliFunction::CompressLevel,
+        BrotliFunction::DecompressWindow,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every Brotli function is listed") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    /// The instruction name used by builtin catalogs and the textual bytecode form.
+    pub fn op_name(self) -> &'static str {
+        match self {
+            BrotliFunction::Compress => "BrotliCompress",
+            BrotliFunction::Decompress => "BrotliDecompress",
+            BrotliFunction::CompressLevel => "BrotliCompressLevel",
+            BrotliFunction::DecompressWindow => "BrotliDecompressWindow",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    /// Number of operands the function pops.
+    pub fn arity(self) -> usize {
+        match self {
+            BrotliFunction::Compress => 1,
+            BrotliFunction::Decompress => 2,
             _ => 3,
         }
     }
@@ -5311,6 +5394,7 @@ pub enum Op {
     Fs(FsFunction),
     Regex(RegexFunction),
     Zstd(ZstdFunction),
+    Brotli(BrotliFunction),
     Process(ProcessFunction),
     Net(NetFunction),
     Tls(TlsFunction),
@@ -5594,7 +5678,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 97;
+    pub const CURRENT_VERSION: u32 = 98;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -5990,6 +6074,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 98 && artifact_uses_format_98_brotli(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                BROTLI_FUNCTIONS_REQUIRE_98,
             ));
         }
         if self.format_version < 97 && artifact_uses_format_97_zstd(self) {
@@ -6407,6 +6497,10 @@ impl Artifact {
                     }
                     Op::Zstd(function) => {
                         w.u8(250);
+                        w.u8(function.code());
+                    }
+                    Op::Brotli(function) => {
+                        w.u8(251);
                         w.u8(function.code());
                     }
                     Op::Process(function) => {
@@ -7021,6 +7115,12 @@ impl Artifact {
                                 "ranged file reads and confined paths require artifact format 73",
                             ));
                         }
+                        if code >= 28 && format_version < 98 {
+                            return Err(ArtifactError::new(
+                                "E_ARTIFACT_VERSION",
+                                BROTLI_FUNCTIONS_REQUIRE_98,
+                            ));
+                        }
                         if code >= 26 && format_version < 97 {
                             return Err(ArtifactError::new(
                                 "E_ARTIFACT_VERSION",
@@ -7268,6 +7368,21 @@ impl Artifact {
                         return Err(ArtifactError::new(
                             "E_ARTIFACT_VERSION",
                             ZSTD_EXTENSIONS_REQUIRE_97,
+                        ));
+                    }
+                    251 if format_version >= 98 => {
+                        let code = r.u8()?;
+                        Op::Brotli(BrotliFunction::from_code(code).ok_or_else(|| {
+                            ArtifactError::new(
+                                "E_ARTIFACT_ENCODING",
+                                format!("Brotli instruction has unknown function code {code}"),
+                            )
+                        })?)
+                    }
+                    251 => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_VERSION",
+                            BROTLI_FUNCTIONS_REQUIRE_98,
                         ));
                     }
                     239 if format_version >= 96 => Op::ZstdCompress,
@@ -8190,6 +8305,21 @@ fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
             .code
             .iter()
             .any(|instruction| matches!(instruction.op, Op::List(_)))
+    })
+}
+
+const BROTLI_FUNCTIONS_REQUIRE_98: &str =
+    "Brotli compression, decompression and the Brotli file functions require artifact format 98";
+
+fn artifact_uses_format_98_brotli(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::Brotli(_)
+                    | Op::Fs(FsFunction::BrotliCompressFile | FsFunction::BrotliDecompressFile)
+            )
+        })
     })
 }
 

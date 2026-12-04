@@ -1,8 +1,8 @@
 import "std:types"
 pub import "std:http_types"
 
-# std:compress: gzip (RFC 1952), zlib (RFC 1950), zstd (RFC 8878), Snappy and LZ4 over Bytes, and
-# streamed gzip and zstd over files.
+# std:compress: gzip (RFC 1952), zlib (RFC 1950), zstd (RFC 8878), Brotli (RFC 7932), Snappy and
+# LZ4 over Bytes, and streamed gzip, zstd and Brotli over files.
 #
 # gzip_compress and zlib_compress deflate a value held in memory at the default level and
 # return the compressed bytes. They need no grant. The output is valid for any gzip or zlib
@@ -66,6 +66,27 @@ pub import "std:http_types"
 # zstd_compress_file(source, destination, level) and zstd_decompress_file(source, destination)
 # are the file forms, with the grants, the sibling temporary file and rename, the ceiling and the
 # error values of the gzip file functions; memory stays bounded by the zstd window, not the file.
+#
+# Brotli (artifact format 98). Our own Brotli (RFC 7932) has every quality from 0 to 11 and every
+# window from 10 to 24 bits, and the large-window extension for 25 to 30. brotli_compress(data)
+# writes one stream at quality 11 with a 4 MiB window (a stream any Brotli reader reads, and the
+# densest this encoder writes); it needs no grant and returns Bytes. brotli_compress_level(data,
+# quality, window_log) picks both: quality 0 and 1 are the fast one-pass and two-pass coders, 2 to
+# 9 trade speed for density, 10 and 11 search for the cheapest commands. A quality outside 0 to 11
+# or a window outside 10 to 30 is E_COMPRESS_ARGUMENT. A window above 24 is the large-window
+# extension, which only Brotli readers that ask for it accept (at quality 0 to 2 it is 24).
+# brotli_decompress(data, max_output) reads one stream with the gzip ceiling and the same typed
+# errors, naming what is wrong: E_COMPRESS_LIMIT, E_COMPRESS_TRUNCATED (the stream ends early,
+# including empty input), E_COMPRESS_CORRUPT (a bad header, prefix code, context map, distance or
+# dictionary reference) and E_COMPRESS_TRAILING_DATA (bytes after the last meta-block). It refuses
+# a stream whose window is above 2^24 bytes; brotli_decompress_window(data, max_output,
+# max_window_log) raises that limit up to 30. The output depends on the data, quality and window
+# only, and is not promised identical between releases of Guion. All four work in the browser VM.
+#
+# brotli_compress_file(source, destination, quality) and brotli_decompress_file(source,
+# destination) are the file forms, with the grants, the sibling temporary file and rename, the
+# ceiling and the error values of the gzip file functions; memory stays bounded by the window,
+# not the file, and the stream written has the 4 MiB window.
 #
 # gzip_compress_file(source, destination) and gzip_decompress_file(source, destination) stream
 # one file into another through fixed 64 KiB buffers, so memory stays constant for any file
@@ -156,6 +177,32 @@ pub fn zstd_compress_file(source: Text, destination: Text, level: Int) -> Result
 
 pub fn zstd_decompress_file(source: Text, destination: Text) -> Result[Int, StdError]:
     match native_fs_zstd_decompress_file(source, destination):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))
+
+pub fn brotli_compress(data: Bytes) -> Bytes:
+    return native_brotli_compress(data)
+
+pub fn brotli_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]:
+    return native_brotli_decompress(data, max_output)
+
+pub fn brotli_compress_level(data: Bytes, quality: Int, window_log: Int) -> Result[Bytes, StdError]:
+    return native_brotli_compress_level(data, quality, window_log)
+
+pub fn brotli_decompress_window(data: Bytes, max_output: Int, max_window_log: Int) -> Result[Bytes, StdError]:
+    return native_brotli_decompress_window(data, max_output, max_window_log)
+
+pub fn brotli_compress_file(source: Text, destination: Text, quality: Int) -> Result[Int, StdError]:
+    match native_fs_brotli_compress_file(source, destination, int_to_text(quality)):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))
+
+pub fn brotli_decompress_file(source: Text, destination: Text) -> Result[Int, StdError]:
+    match native_fs_brotli_decompress_file(source, destination):
         Ok(size):
             return Ok(size)
         Err(problem):

@@ -20,9 +20,7 @@ SPDX_LICENSE_TEXTS = {
 }
 # Packages that ship no license file of their own. The text comes from the same upstream repository
 # and copyright holder; see distribution/licenses/UPSTREAM-NOTICES.md.
-PACKAGE_LICENSE_TEXTS = {
-    ("alloc-stdlib", "0.3.0"): ROOT / "distribution/licenses/alloc-stdlib-LICENSE.txt",
-}
+PACKAGE_LICENSE_TEXTS = {}
 
 
 def main(destination, target):

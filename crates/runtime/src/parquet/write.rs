@@ -16,6 +16,12 @@ pub const ROW_GROUP_ROWS: usize = 1_048_576;
 const PAGE_BYTES: usize = 1 << 20;
 const DICTIONARY_LIMIT_BYTES: usize = 1 << 20;
 
+/// The Brotli quality and window of pages written with the `"brotli"` codec: quality 4 with the
+/// 4 MiB window. (pyarrow's own default is quality 8; quality 4 writes several times faster for a
+/// page of a few percent more bytes, and every Brotli reader reads either.)
+const BROTLI_QUALITY: u32 = 4;
+const BROTLI_WINDOW_LOG: u32 = 22;
+
 pub fn codec_code(name: &str) -> Result<i32, Failure> {
     Ok(match name {
         "none" => md::UNCOMPRESSED,
@@ -23,11 +29,12 @@ pub fn codec_code(name: &str) -> Result<i32, Failure> {
         "gzip" => md::GZIP,
         "zstd" => md::ZSTD,
         "lz4_raw" => md::LZ4_RAW,
+        "brotli" => md::BROTLI,
         other => {
             return Err(Failure::Code(
                 "E_PARQUET_ARGUMENT",
                 format!(
-                    "unknown codec `{other}`: use \"none\", \"snappy\", \"gzip\", \"zstd\" or \"lz4_raw\""
+                    "unknown codec `{other}`: use \"none\", \"snappy\", \"gzip\", \"zstd\", \"brotli\" or \"lz4_raw\""
                 ),
             ))
         }
@@ -40,6 +47,7 @@ fn compress(codec: i32, data: &[u8]) -> Vec<u8> {
         md::GZIP => gzip_compress(data),
         md::ZSTD => zstd_compress(data),
         md::LZ4_RAW => lz4::compress(data),
+        md::BROTLI => guion_vm_core::brotli::compress(data, BROTLI_QUALITY, BROTLI_WINDOW_LOG),
         _ => data.to_vec(),
     }
 }

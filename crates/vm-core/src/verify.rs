@@ -1217,6 +1217,25 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                     Box::new(Type::Record("StdError".into())),
                 ));
             }
+            Op::Brotli(function) => {
+                let expected = brotli_operand_types(*function);
+                for want in expected.iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "{} has the wrong operand types at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                if *function == guion_model::BrotliFunction::Compress {
+                    state.stack.push(Type::Bytes);
+                } else {
+                    state.stack.push(Type::Result(
+                        Box::new(Type::Bytes),
+                        Box::new(Type::Record("StdError".into())),
+                    ));
+                }
+            }
             Op::Fs(function) => {
                 for _ in 0..function.arity() {
                     if pop_type(&mut state.stack, pc)? != Type::Text {
@@ -3024,6 +3043,16 @@ fn host_wire_type(
             .iter()
             .all(|argument| host_wire_type(argument, records, seen)),
         _ => false,
+    }
+}
+
+/// Operand types of a Brotli function, in push order.
+fn brotli_operand_types(function: guion_model::BrotliFunction) -> Vec<Type> {
+    use guion_model::BrotliFunction as B;
+    match function {
+        B::Compress => vec![Type::Bytes],
+        B::Decompress => vec![Type::Bytes, Type::Int],
+        B::CompressLevel | B::DecompressWindow => vec![Type::Bytes, Type::Int, Type::Int],
     }
 }
 

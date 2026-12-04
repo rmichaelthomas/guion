@@ -1,0 +1,258 @@
+# Response compression for the web package: an opt-in middleware that compresses a response body
+# with Brotli, zstd or gzip when the client's Accept-Encoding allows it.
+#
+#     app_with(table, [compression()])
+#     app_with(table, [compression_configured(2048, 5, 6)])     # minimum bytes, Brotli quality, zstd level
+#
+# Negotiation (RFC 9110). Accept-Encoding is read as a list of codings with optional q-values; `*`
+# stands for every coding not named; q=0 refuses a coding; a coding that is not listed and not
+# covered by `*` is not accepted (identity is always allowed). Among the accepted codings the highest
+# q-value wins and a tie goes to br, then zstd, then gzip. No Accept-Encoding header means no
+# compression.
+#
+# A response is compressed only when all of these hold: its body is in memory (a file stream is left
+# alone), its status is not 1xx, 204, 206 or 304, it has no Content-Encoding already, its
+# Cache-Control has no `no-transform`, the body is at least the minimum size (1024 bytes by default),
+# and its media type is compressible (text/*, JSON, JavaScript, XML, SVG, WebAssembly, fonts that are
+# not already compressed, and any `+json` or `+xml` type; a response with no Content-Type counts as
+# text/plain when its body is text). Compression is done once per response and kept only when it is
+# smaller than the original.
+#
+# What changes: `Content-Encoding` names the coding, `Vary` gains `Accept-Encoding` (also on a
+# response that qualifies but is sent as it is, so a cache never serves the wrong form), Content-Length
+# is dropped (the server writes the new one) and a strong `ETag` becomes weak, because the bytes now
+# depend on the coding. Default levels: Brotli quality 4 with a 4 MiB window, zstd level 3, gzip at
+# the library default (level 6).
+#
+# Order: list it outermost, so it sees what the other layers produced. Effects: none; it reads no file
+# and no clock.
+
+import "std:types"
+import "std:text"
+import "std:compress"
+import "std:http_response"
+import "middleware.gu"
+
+fn cm_setting(config: Map[Text, Text], key: Text, fallback: Int) -> Int:
+    match map_get(config, key):
+        Some(value):
+            match text_parse_int(value):
+                Ok(parsed):
+                    return parsed
+                Err(problem):
+                    return fallback
+        None:
+            return fallback
+
+# The q-value of an Accept-Encoding parameter text such as `q=0.8`, in thousandths; -1 when malformed.
+fn cm_q_thousandths(value: Text) -> Int:
+    let parts = text_split(value, ".")
+    if len(parts) > 2:
+        return -1
+    var whole = 0
+    match text_parse_int(parts[0]):
+        Ok(parsed):
+            set whole = parsed
+        Err(problem):
+            return -1
+    if whole < 0 or whole > 1:
+        return -1
+    var thousandths = whole * 1000
+    if len(parts) == 2:
+        var fraction = parts[1]
+        if len(fraction) > 3 or len(fraction) == 0:
+            return -1
+        while len(fraction) < 3:
+            set fraction = fraction + "0"
+        match text_parse_int(fraction):
+            Ok(parsed):
+                set thousandths = thousandths + parsed
+            Err(problem):
+                return -1
+    if thousandths > 1000:
+        return -1
+    return thousandths
+
+# The q-value a header gives `coding`, in thousandths: its own entry, else `*`'s, else 0.
+fn cm_weight(header: Text, coding: Text) -> Int:
+    var star = 0
+    var own = -1
+    let entries = text_split(header, ",")
+    var index = 0
+    while index < len(entries):
+        let pieces = text_split(entries[index], ";")
+        let name = text_casefold(text_trim(pieces[0]))
+        var weight = 1000
+        var piece = 1
+        while piece < len(pieces):
+            let parameter = text_trim(pieces[piece])
+            if len(parameter) > 2 and text_casefold(text_slice(parameter, 0, 2)) == "q=":
+                set weight = cm_q_thousandths(text_trim(text_slice(parameter, 2, len(parameter))))
+                if weight < 0:
+                    set weight = 0
+            set piece = piece + 1
+        if name == coding:
+            set own = weight
+        if name == "*":
+            set star = weight
+        set index = index + 1
+    if own >= 0:
+        return own
+    return star
+
+# The codings an Accept-Encoding header accepts, best first: "br", "zstd" and "gzip" ordered by
+# q-value, a tie going to the earlier of those three; a refused or unlisted coding is left out.
+pub fn compression_ranked(header: Text) -> List[Text]:
+    var names = ["br", "zstd", "gzip"]
+    var ranked: List[Text] = []
+    while len(names) > 0:
+        var pick = 0
+        var pick_weight = cm_weight(header, names[0])
+        var index = 1
+        while index < len(names):
+            let weight = cm_weight(header, names[index])
+            if weight > pick_weight:
+                set pick = index
+                set pick_weight = weight
+            set index = index + 1
+        var rest: List[Text] = []
+        set index = 0
+        while index < len(names):
+            if index != pick:
+                set rest = list_push(rest, names[index])
+            set index = index + 1
+        if pick_weight > 0:
+            set ranked = list_push(ranked, names[pick])
+        set names = rest
+    return ranked
+
+# The coding to use for an Accept-Encoding header: "br", "zstd", "gzip" or "" for none.
+pub fn compression_choose(header: Text) -> Text:
+    let ranked = compression_ranked(header)
+    if len(ranked) == 0:
+        return ""
+    return ranked[0]
+
+# Whether a media type is worth compressing.
+pub fn compression_type_ok(content_type: Text) -> Bool:
+    let essence = text_casefold(text_trim(text_split(content_type, ";")[0]))
+    if len(essence) >= 5 and text_slice(essence, 0, 5) == "text/":
+        return true
+    let exact = ["application/json", "application/javascript", "application/ecmascript", "application/xml", "application/xhtml+xml", "application/x-ndjson", "application/wasm", "application/manifest+json", "application/vnd.ms-fontobject", "image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon", "font/ttf", "font/otf", "application/x-javascript", "application/graphql", "application/x-www-form-urlencoded"]
+    var index = 0
+    while index < len(exact):
+        if essence == exact[index]:
+            return true
+        set index = index + 1
+    if len(essence) > 5 and text_slice(essence, len(essence) - 5, len(essence)) == "+json":
+        return true
+    if len(essence) > 4 and text_slice(essence, len(essence) - 4, len(essence)) == "+xml":
+        return true
+    return false
+
+fn cm_status_ok(status: Int) -> Bool:
+    if status < 200 or status == 204 or status == 206 or status == 304:
+        return false
+    return true
+
+fn cm_has_token(value: Text, token: Text) -> Bool:
+    let entries = text_split(value, ",")
+    var index = 0
+    while index < len(entries):
+        if text_casefold(text_trim(entries[index])) == token:
+            return true
+        set index = index + 1
+    return false
+
+fn cm_vary(response: Response) -> Result[Response, HttpFailure]:
+    let current = response_header_values(response, "vary")
+    var joined = ""
+    var index = 0
+    while index < len(current):
+        if cm_has_token(current[index], "*") or cm_has_token(current[index], "accept-encoding"):
+            return Ok(response)
+        if joined == "":
+            set joined = current[index]
+        else:
+            set joined = joined + ", " + current[index]
+        set index = index + 1
+    if joined == "":
+        return response_set_header(response, "Vary", "Accept-Encoding")
+    return response_set_header(response, "Vary", joined + ", Accept-Encoding")
+
+fn cm_encode(coding: Text, data: Bytes, brotli_quality: Int, zstd_level: Int) -> Result[Bytes, StdError]:
+    if coding == "br":
+        return brotli_compress_level(data, brotli_quality, 22)
+    if coding == "zstd":
+        return zstd_compress_level(data, zstd_level)
+    return Ok(gzip_compress(data))
+
+fn cm_after(config: Map[Text, Text], request: Request, response: Response) -> Result[Response, HttpFailure]:
+    if not cm_status_ok(response.status):
+        return Ok(response)
+    if response.body.kind != "bytes" and response.body.kind != "text":
+        return Ok(response)
+    if len(response_header_values(response, "content-encoding")) > 0:
+        return Ok(response)
+    match response_header(response, "cache-control"):
+        Some(control):
+            if cm_has_token(control, "no-transform"):
+                return Ok(response)
+        None:
+            let ignored = 0
+    if len(response.body.data) < cm_setting(config, "min", 1024):
+        return Ok(response)
+    var kind = "application/octet-stream"
+    if response.body.kind == "text":
+        set kind = "text/plain"
+    match response_header(response, "content-type"):
+        Some(declared):
+            set kind = declared
+        None:
+            let ignored = 0
+    if not compression_type_ok(kind):
+        return Ok(response)
+    let varied = cm_vary(response)?
+    var coding = ""
+    match request_header(request, "accept-encoding"):
+        Some(header):
+            set coding = compression_choose(header)
+        None:
+            return Ok(varied)
+    if coding == "":
+        return Ok(varied)
+    match cm_encode(coding, response.body.data, cm_setting(config, "br", 4), cm_setting(config, "zstd", 3)):
+        Ok(packed):
+            if len(packed) >= len(response.body.data):
+                return Ok(varied)
+            var headers: List[Header] = []
+            var index = 0
+            while index < len(varied.headers):
+                let header = varied.headers[index]
+                let lowered = text_casefold(header.name)
+                if lowered == "content-length":
+                    set index = index + 1
+                    continue
+                if lowered == "etag" and text_slice(header.value, 0, 2) != "W/":
+                    set headers = list_push(headers, Header(header.name, "W/" + header.value))
+                else:
+                    set headers = list_push(headers, header)
+                set index = index + 1
+            set headers = list_push(headers, Header("Content-Encoding", coding))
+            return Ok(Response(varied.status, headers, body_bytes(packed)))
+        Err(problem):
+            return Err(HttpFailure(500, problem.code, problem.message))
+
+# The compression layer with the default minimum size (1024 bytes) and levels (Brotli quality 4,
+# zstd level 3).
+pub fn compression() -> Middleware:
+    return middleware_configured(mw_compress_before, cm_after, {})
+
+# `min_size` is the smallest body worth compressing, `brotli_quality` is 0 to 11 and `zstd_level`
+# is 1 to 19. A level outside its range makes each compression attempt answer 500 with
+# E_COMPRESS_ARGUMENT, so check the numbers when the application is built.
+pub fn compression_configured(min_size: Int, brotli_quality: Int, zstd_level: Int) -> Middleware:
+    return middleware_configured(mw_compress_before, cm_after, {"min": int_to_text(min_size), "br": int_to_text(brotli_quality), "zstd": int_to_text(zstd_level)})
+
+fn mw_compress_before(config: Map[Text, Text], request: Request) -> Result[Request, Response]:
+    return Ok(request)

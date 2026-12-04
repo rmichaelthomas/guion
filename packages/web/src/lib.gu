@@ -6,6 +6,7 @@ pub import "session.gu"
 pub import "csrf.gu"
 pub import "html.gu"
 pub import "static.gu"
+pub import "compress.gu"
 
 pub fn web_version() -> Text:
-    return "0.1.0"
+    return "0.4.0"

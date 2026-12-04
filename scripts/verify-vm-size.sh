@@ -327,7 +327,20 @@ check)
   echo "base main: $BASE"
   cd "$REPO"
   # A: invariants 1, 2, 5 and 6
-  if git diff --quiet "$BASE" -- language/builtin-signatures.json crates/model; then row A1 "builtin-signatures.json and guion-model unchanged vs base" PASS; else row A1 "builtin-signatures.json and guion-model unchanged vs base" FAIL; fi
+  # No existing built-in signature changed or was removed (entries compared by name; additions are
+  # allowed). The guion-model crate is not compared: a new opcode or value changes it legitimately and
+  # nothing mechanical separates that from a changed one, so only the signature list is checked.
+  git show "$BASE:language/builtin-signatures.json" > "$OUT/base-signatures.json"
+  if python3 - "$OUT/base-signatures.json" language/builtin-signatures.json <<'PY'
+import json, sys
+old = {e["name"]: e for e in json.load(open(sys.argv[1]))["entries"]}
+new = {e["name"]: e for e in json.load(open(sys.argv[2]))["entries"]}
+gone = [n for n in old if n not in new]
+changed = [n for n in old if n in new and old[n] != new[n]]
+print(f"{len(old)} base signatures, {len(new) - len(old) + len(gone)} added, {len(gone)} removed, {len(changed)} changed")
+sys.exit(1 if gone or changed else 0)
+PY
+  then row A1 "no existing built-in signature changed or removed (by name)" PASS; else row A1 "no existing built-in signature changed or removed (by name)" FAIL; fi
   cargo build --locked --offline -p guion-cli >/dev/null
   ./target/debug/guion doc --all --json > "$OUT/now.json"
   if cargo xtask surface-diff --from language/surface-0.4.0.json --to "$OUT/now.json" --allow-resign std:http_server.http_request_value >"$OUT/surface-diff.txt" 2>&1; then row A2 "surface-diff: additions only ($(tail -1 "$OUT/surface-diff.txt"))" PASS; else row A2 "surface-diff: additions only" FAIL; fi

@@ -44,7 +44,7 @@ pub import "std:http_types"
 # Every error is a StdError whose `path` names the file (empty for parquet_read_columns_bytes).
 #
 # parquet_write_columns(path, columns, codec) writes the columns and returns the number of rows.
-# `codec` is "none", "snappy", "gzip", "zstd" or "lz4_raw" (anything else is
+# `codec` is "none", "snappy", "gzip", "zstd", "brotli" or "lz4_raw" (anything else is
 # E_PARQUET_ARGUMENT). Columns of unequal length, two columns of one name, or a code outside the
 # dictionary are E_PARQUET_SHAPE; no column at all writes a file with no column and no rows, as
 # pyarrow does. The file holds row groups of at most 1,048,576 rows, every column optional, data

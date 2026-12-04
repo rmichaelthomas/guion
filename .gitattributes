@@ -8,3 +8,7 @@
 *.woff2 binary
 *.jpg binary
 *.mp4 binary
+
+# Brotli test data and tables are compared byte for byte.
+crates/vm-core/tests/fixtures/brotli/* binary
+crates/vm-core/src/brotli/*.bin binary

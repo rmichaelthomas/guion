@@ -390,6 +390,83 @@ fn main() -> Int:
 }
 
 #[test]
+fn browser_brotli_matches_native() {
+    agree(
+        "compress-brotli",
+        r##"import "std:compress"
+import "std:encoding"
+
+fn hex_of(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return hex_encode(data)
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let data = bytes_from_text("hello hello hello hello, the quick brown fox jumps over the lazy dog; the quick brown fox again and again, hello hello hello!")
+    let best = hex_encode(brotli_compress(data))
+    let fast = hex_of(brotli_compress_level(data, 0, 16))
+    let two = hex_of(brotli_compress_level(data, 1, 10))
+    let mid = hex_of(brotli_compress_level(data, 5, 22))
+    let wide = brotli_compress_level(data, 6, 26)
+    let round = text_from_bytes_lossy(unwrap(brotli_decompress(brotli_compress(data), 1000)))
+    let window = text_from_bytes_lossy(unwrap(brotli_decompress_window(unwrap(wide), 1000, 26)))
+    let refused = hex_of(brotli_decompress(unwrap(wide), 1000))
+    let errors = hex_of(brotli_compress_level(data, 12, 22)) + " " + hex_of(brotli_compress_level(data, 5, 9)) + " " + hex_of(brotli_decompress(brotli_compress(data), 5)) + " " + hex_of(brotli_decompress(brotli_compress(data), -1)) + " " + hex_of(brotli_decompress(bytes_from_text(""), 100))
+    return best + "#" + fast + "#" + two + "#" + mid + "#" + round + "#" + window + "#" + refused + "#" + errors
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "#hello hello hello hello, the quick brown fox jumps over the lazy dog; the quick brown fox again and again, hello hello hello!#hello hello hello hello, the quick brown fox jumps over the lazy dog; the quick brown fox again and again, hello hello hello!#",
+            "#E_COMPRESS_ARGUMENT E_COMPRESS_ARGUMENT E_COMPRESS_LIMIT E_COMPRESS_ARGUMENT E_COMPRESS_TRUNCATED",
+        ],
+    );
+}
+
+#[test]
+fn browser_brotli_large_inputs_match_native() {
+    agree(
+        "compress-brotli-large",
+        r##"import "std:compress"
+import "std:encoding"
+import "std:crypto"
+
+fn sample(size: Int) -> Bytes:
+    var parts: List[Bytes] = []
+    var n = 0
+    var total = 0
+    while total < size:
+        let piece = bytes_from_text("record " + int_to_text(n) + ": the quick brown fox jumps over the lazy dog, id=" + int_to_text(n * 7919 % 1000) + ";\n")
+        set parts = list_push(parts, piece)
+        set total = total + len(piece)
+        set n = n + 1
+    return bytes_join(parts)
+
+fn digest(quality: Int, window: Int, data: Bytes) -> Text:
+    let packed = unwrap(brotli_compress_level(data, quality, window))
+    let back = unwrap(brotli_decompress(packed, 10000000))
+    return int_to_text(quality) + "/" + int_to_text(window) + ":" + int_to_text(len(packed)) + ":" + hex_encode(crypto_sha256(packed)) + ":" + hex_encode(crypto_sha256(back))
+
+fn transcript() -> Text:
+    let data = sample(120000)
+    var out = ""
+    for quality in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]:
+        set out = out + digest(quality, 18 + quality % 5, data) + "|"
+    return out + hex_encode(crypto_sha256(data))
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["0/18:", "|11/"],
+    );
+}
+
+#[test]
 fn browser_yaml_and_toml_match_native() {
     agree(
         "yaml-toml",

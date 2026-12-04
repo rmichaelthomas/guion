@@ -2184,6 +2184,43 @@
       "operation": "ZstdDecompressWindow"
     },
     {
+      "name": "native_brotli_compress",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Bytes",
+      "operation": "BrotliCompress"
+    },
+    {
+      "name": "native_brotli_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "BrotliDecompress"
+    },
+    {
+      "name": "native_brotli_compress_level",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "BrotliCompressLevel"
+    },
+    {
+      "name": "native_brotli_decompress_window",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "BrotliDecompressWindow"
+    },
+    {
       "name": "native_snappy_compress",
       "parameters": [
         "Bytes"
@@ -3661,6 +3698,25 @@
       ],
       "result": "Result[Int, FileError]",
       "operation": "FsOpZstdDecompressFile"
+    },
+    {
+      "name": "native_fs_brotli_compress_file",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpBrotliCompressFile"
+    },
+    {
+      "name": "native_fs_brotli_decompress_file",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpBrotliDecompressFile"
     },
     {
       "name": "native_fs_tar_write",

@@ -7,8 +7,8 @@
 //! Snappy compression.
 //!
 //! Everything here is written in this tree: the Thrift compact protocol, the metadata
-//! structures, every encoding and the codecs (zstd, Snappy, LZ4 and gzip through `guion-vm-core`, Brotli through
-//! `brotli-decompressor`).
+//! structures, every encoding and the codecs (zstd, Snappy, LZ4, gzip and Brotli through
+//! `guion-vm-core`).
 
 pub mod encoding;
 pub mod metadata;

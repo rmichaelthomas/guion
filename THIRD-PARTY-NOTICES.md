@@ -6,13 +6,16 @@ Guion's own source is offered under the MIT License in [`LICENSE`](LICENSE). Thi
 
 The exact Rust dependency graph is recorded in [`Cargo.lock`](Cargo.lock). Release packaging copies license and notice files from the locked dependency sources and writes a target-specific `RUST-DEPENDENCIES.md` using [`distribution/collect-rust-licenses.py`](distribution/collect-rust-licenses.py). The collector fails if it cannot find a license notice for a resolved dependency. The bundled Apache-2.0-with-LLVM-exception text is in [`distribution/licenses/`](distribution/licenses/).
 
+### Brotli
+
+Guion's Brotli encoder and decoder (`crates/vm-core/src/brotli/`) are written in Rust in this tree, with no dependency. The encoder follows the algorithms of google/brotli v1.2.1 (MIT License, Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors) and the decoder and encoder embed its static dictionary (`c/common/dictionary.bin`, RFC 7932 appendix A) and the tables derived from it; the pinned tag and the dictionary checksum are in `crates/vm-core/src/brotli/PINNED.txt`. The MIT License of google/brotli applies to those portions: permission is granted to use, copy, modify, merge, publish, distribute, sublicense and sell copies, provided the copyright notice above and the permission notice (reproduced in full at https://github.com/google/brotli/blob/v1.2.1/LICENSE) are included in copies and substantial portions.
+
 ### Compression and archives
 
 `std:compress` and `std:tar` use these pure-Rust crates, pinned exactly in the workspace `Cargo.toml` and linked into the native runtime only (not the browser VM). None of them needs a C compiler or a system zlib. The collector above copies each crate's own license files into release archives.
 
 - `flate2` 1.1.10 (MIT OR Apache-2.0), with its `miniz_oxide` 0.9.1 backend (MIT OR Zlib OR Apache-2.0), which in turn uses `adler2` 2.0.1 (0BSD OR MIT OR Apache-2.0), `simd-adler32` 0.3.10 (MIT) and `crc32fast` 1.5.2 (MIT OR Apache-2.0).
 - `tar` 0.4.46 (MIT OR Apache-2.0), with `filetime` 0.2.29 (MIT OR Apache-2.0).
-- `brotli-decompressor` 6.4.1 (BSD-3-Clause OR MIT), a decode-only brotli decoder in Rust with no C code, built with default features off except `std`, which pulls in `alloc-stdlib` 0.3.0 and `alloc-no-stdlib` 3.0.0 (both BSD-3-Clause). The native runtime uses it to read a `Content-Encoding: br` HTTP response body and the Brotli pages of Parquet files; the browser VM does not link it. `Content-Encoding: gzip` and `deflate` bodies are read with `flate2`, listed above.
 
 ### Cryptography
 

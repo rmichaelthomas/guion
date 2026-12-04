@@ -21,6 +21,7 @@ import "std:text"
 import "std:http_response"
 import "std:http_static"
 import "middleware.gu"
+import "compress.gu"
 
 fn sf_setting(config: Map[Text, Text], key: Text) -> Text:
     match map_get(config, key):
@@ -42,6 +43,71 @@ fn sf_rest(path: Text, prefix: Text) -> Option[Text]:
         return None
     return Some(text_slice(path, size, len(path)))
 
+fn sf_fail(failure: HttpFailure) -> Response:
+    if failure.status == 400:
+        return response_text(400, "Bad Request")
+    return response_text(500, internal_error_body())
+
+fn sf_replace(response: Response, name: Text, value: Text) -> Response:
+    match response_set_header(response, name, value):
+        Ok(changed):
+            return changed
+        Err(problem):
+            return response
+
+fn sf_suffix(coding: Text) -> Text:
+    if coding == "br":
+        return ".br"
+    if coding == "zstd":
+        return ".zst"
+    return ".gz"
+
+# Adds `Vary: Accept-Encoding` to an answer that could have been precompressed.
+fn sf_varied(response: Response) -> Response:
+    if response.status != 200 and response.status != 304:
+        return response
+    if len(response_header_values(response, "vary")) > 0:
+        return response
+    return sf_replace(response, "Vary", "Accept-Encoding")
+
+# The answer from the precompressed sibling of a file the plain request found: the sibling's body,
+# length and validators with the plain file's Content-Type, a Content-Encoding and Vary. None when
+# the sibling does not exist (or is not a plain 200 or 304).
+fn sf_sibling(request: Request, rest: Text, root: Text, coding: Text) -> Option[Response]:
+    let inner = Request(request.method, rest + sf_suffix(coding), request.query, request.headers, request.body, request.params, request.peer)
+    match static_serve(inner, root):
+        Ok(response):
+            if response.status != 200 and response.status != 304:
+                return None
+            let typed = sf_replace(response, "Content-Type", static_content_type(rest))
+            let encoded = sf_replace(typed, "Content-Encoding", coding)
+            return Some(sf_replace(encoded, "Vary", "Accept-Encoding"))
+        Err(problem):
+            return None
+
+fn sf_precompressed(request: Request, rest: Text, root: Text, plain: Response) -> Response:
+    if plain.status != 200:
+        return sf_varied(plain)
+    match request_header(request, "range"):
+        Some(spec):
+            return sf_varied(plain)
+        None:
+            let ignored = 0
+    match request_header(request, "accept-encoding"):
+        None:
+            return sf_varied(plain)
+        Some(header):
+            let ranked = compression_ranked(header)
+            var index = 0
+            while index < len(ranked):
+                match sf_sibling(request, rest, root, ranked[index]):
+                    Some(answer):
+                        return answer
+                    None:
+                        let ignored = 0
+                set index = index + 1
+            return sf_varied(plain)
+
 fn sf_before(config: Map[Text, Text], request: Request) -> Result[Request, Response]:
     if request.method != "GET" and request.method != "HEAD":
         return Ok(request)
@@ -52,12 +118,22 @@ fn sf_before(config: Map[Text, Text], request: Request) -> Result[Request, Respo
             let inner = Request(request.method, rest, request.query, request.headers, request.body, request.params, request.peer)
             match static_serve(inner, sf_setting(config, "root")):
                 Ok(response):
+                    if sf_setting(config, "precompressed") == "1":
+                        return Err(sf_precompressed(request, rest, sf_setting(config, "root"), response))
                     return Err(response)
                 Err(failure):
-                    if failure.status == 400:
-                        return Err(response_text(400, "Bad Request"))
-                    return Err(response_text(500, internal_error_body()))
+                    return Err(sf_fail(failure))
 
 # A middleware serving files under `root` for requests below `prefix`.
 pub fn static_files(prefix: Text, root: Text) -> Middleware:
     return middleware_before_configured(sf_before, {"prefix": prefix, "root": root})
+
+# Like `static_files`, and a client whose Accept-Encoding allows it gets a precompressed sibling when
+# one exists next to the file: `app.css.br`, `app.css.zst` or `app.css.gz` for `app.css`, the best
+# coding first (the order of `compression_ranked`). The answer carries the plain file's Content-Type,
+# `Content-Encoding`, `Vary: Accept-Encoding` and the sibling's validators and length. The plain
+# file must exist (a sibling alone is a 404), and a request with a `Range` header, or with no
+# Accept-Encoding, is answered from the plain file. A file served this way is not compressed again by
+# `compression()`, because it already has a Content-Encoding.
+pub fn static_files_precompressed(prefix: Text, root: Text) -> Middleware:
+    return middleware_before_configured(sf_before, {"prefix": prefix, "root": root, "precompressed": "1"})
