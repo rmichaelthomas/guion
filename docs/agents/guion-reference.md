@@ -399,9 +399,11 @@ native_crypto_x509_verify_issued_by(Bytes, Bytes) -> Result[Bool, Record[StdErro
 native_deflate_adler32(Bytes) -> Int
 native_deflate_adler32_update(Int, Bytes) -> Int
 native_deflate_compress(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_deflate_compress_with_dictionary(Bytes, Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_deflate_crc32(Bytes) -> Int
 native_deflate_crc32_update(Int, Bytes) -> Int
 native_deflate_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_deflate_decompress_with_dictionary(Bytes, Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_deflate_gzip_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_deflate_zlib_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_fs_brotli_compress_file(Text, Text, Text) -> Result[Int, FileError]
@@ -544,7 +546,9 @@ native_toml_put_text(TomlDocument, List[Text], Text) -> Result[Unit, Record[StdE
 native_toml_render(TomlDocument) -> Text
 native_yaml_parse(Text) -> Result[Json, Record[StdError]]
 native_zlib_compress(Bytes) -> Bytes
+native_zlib_compress_with_dictionary(Bytes, Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_zlib_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_zlib_decompress_with_dictionary(Bytes, Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_zstd_compress(Bytes) -> Bytes
 native_zstd_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_zstd_compress_long(Bytes, Int, Int) -> Result[Bytes, Record[StdError]]
@@ -639,6 +643,10 @@ std:compress — pub fn gzip_compress_level(data: Bytes, level: Int) -> Result[B
 std:compress — pub fn zlib_compress_level(data: Bytes, level: Int) -> Result[Bytes, StdError]
 std:compress — pub fn deflate_compress(data: Bytes, level: Int) -> Result[Bytes, StdError]
 std:compress — pub fn deflate_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]
+std:compress — pub fn zlib_compress_with_dictionary(data: Bytes, dictionary: Bytes, level: Int) -> Result[Bytes, StdError]
+std:compress — pub fn zlib_decompress_with_dictionary(data: Bytes, dictionary: Bytes, max_output: Int) -> Result[Bytes, StdError]
+std:compress — pub fn deflate_compress_with_dictionary(data: Bytes, dictionary: Bytes, level: Int) -> Result[Bytes, StdError]
+std:compress — pub fn deflate_decompress_with_dictionary(data: Bytes, dictionary: Bytes, max_output: Int) -> Result[Bytes, StdError]
 std:compress — pub fn crc32(data: Bytes) -> Int
 std:compress — pub fn adler32(data: Bytes) -> Int
 std:compress — pub fn crc32_update(crc: Int, data: Bytes) -> Int
@@ -1862,4 +1870,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:edad6dcafed6ea3017be0d206f112e2addc59755ee30d4a99560694daf65ff85. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:2e156a43aeb60db5fb7f468a3648a5e35164a801ec550ba1e0ab35e13adcadc5. Validated by `cargo xtask agent-reference --check`. -->
