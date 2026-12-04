@@ -46,3 +46,35 @@ fn numbered_empty_and_x_streams_decode() {
         }
     }
 }
+
+/// A reader that gives its bytes and then fails, as a file that cannot be read to the end does.
+struct Failing<'a> {
+    data: &'a [u8],
+}
+
+impl std::io::Read for Failing<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.data.is_empty() {
+            return Err(std::io::Error::other("the disk went away"));
+        }
+        let size = buffer.len().min(self.data.len());
+        buffer[..size].copy_from_slice(&self.data[..size]);
+        self.data = &self.data[size..];
+        Ok(size)
+    }
+}
+
+#[test]
+fn a_failing_reader_is_e_compress_io_and_keeps_its_error() {
+    let packed = read("alice29.txt.compressed");
+    let (result, io) = guion_vm_core::brotli::decompress_stream(
+        Failing {
+            data: &packed[..packed.len() / 2],
+        },
+        u64::MAX,
+        24,
+        &mut |_| Ok(()),
+    );
+    assert_eq!(result.unwrap_err().code, "E_COMPRESS_IO");
+    assert!(io.is_some());
+}

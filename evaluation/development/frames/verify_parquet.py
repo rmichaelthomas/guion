@@ -33,7 +33,7 @@ import pyarrow.parquet as pq
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "packages" / "frames" / "fixtures" / "parquet"
 FRAMES = ROOT / "packages" / "frames"
-CODECS = ["none", "snappy", "gzip", "zstd", "lz4_raw"]
+CODECS = ["none", "snappy", "gzip", "zstd", "lz4_raw", "brotli"]
 
 READABLE = [
     "types.none", "types.snappy", "types.gzip", "types.zstd", "types.lz4", "types.v2",

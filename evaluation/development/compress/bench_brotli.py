@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Guion's Brotli against the reference encoder and decoder (the pinned `brotli` 1.2.1 package).
+
+    python3 bench_brotli.py --work DIR --out results_brotli.json [--guion PATH] [--rows PATH]
+                            [--site DIR] [--qualities 0,1,4,9,11] [--window 22] [--rounds 3]
+
+Inputs:
+  rows.csv      35.8 MB, from `evaluation/development/frames/generate.py`.
+  web corpus    the built site's HTML, CSS and JavaScript (every `.html`, `.css`, `.js` and `.mjs`
+                file under `site/public`, in sorted path order) concatenated into one file.
+
+For each quality both sides compress the input `--rounds` times and keep the best time, and both
+decode the reference stream the same number of times (so the decoders read the same bytes). Guion's
+times are taken inside a Guion program with `unix_time_ms()`, so they cover the `std:compress`
+call and nothing else. The reference is called through its Python binding, which does not copy
+the data more than once.
+
+Writes sizes, times, ratios, versions, the machine and the load average (before and after each
+input) to `--out`. A row whose load average at the start was above 6 is marked `"load_high": true`
+and should be run again.
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import platform
+import shutil
+import subprocess
+import time
+
+import brotli
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+
+
+def sh(command, **kw):
+    done = subprocess.run(command, capture_output=True, text=True, **kw)
+    if done.returncode != 0:
+        raise SystemExit(f"{command} failed:\n{done.stdout}\n{done.stderr}")
+    return done.stdout
+
+
+def guion_program(name, frames, qualities, window, rounds, reps):
+    lines = [
+        'import "std:compress"',
+        'import "std:fs"',
+        "",
+        "fn measure(data: Bytes, lib: Bytes, quality: Int) -> Text:",
+        "    var best_c = 1000000000",
+        "    var best_d = 1000000000",
+        "    var best_o = 1000000000",
+        "    var size = 0",
+        "    var round = 0",
+        f"    while round < {rounds}:",
+        "        var packed = data",
+        "        let start = unix_time_ms()",
+        "        var rep = 0",
+        f"        while rep < {reps}:",
+        f"            set packed = unwrap(brotli_compress_level(data, quality, {window}))",
+        "            set rep = rep + 1",
+        "        let middle = unix_time_ms()",
+        "        set rep = 0",
+        f"        while rep < {reps}:",
+        "            let back = unwrap(brotli_decompress(lib, 4000000000))",
+        "            set rep = rep + 1",
+        "        let end = unix_time_ms()",
+        "        set rep = 0",
+        f"        while rep < {reps}:",
+        "            let own = unwrap(brotli_decompress(packed, 4000000000))",
+        "            set rep = rep + 1",
+        "        let last = unix_time_ms()",
+        "        set size = len(packed)",
+        "        if middle - start < best_c:",
+        "            set best_c = middle - start",
+        "        if end - middle < best_d:",
+        "            set best_d = end - middle",
+        "        if last - end < best_o:",
+        "            set best_o = last - end",
+        "        set round = round + 1",
+        '    return int_to_text(quality) + " " + int_to_text(size) + " " + int_to_text(best_c) + " " + int_to_text(best_d) + " " + int_to_text(best_o)',
+        "",
+        "fn main() -> Int:",
+        f'    let data = unwrap(read_bytes("{name}"))',
+    ]
+    for quality in qualities:
+        lines.append(f'    print(measure(data, unwrap(read_bytes("{frames[quality]}")), {quality}))')
+    lines.append("    return 0")
+    return "\n".join(lines) + "\n"
+
+
+def run_guion(binary, root, source):
+    (root / "main.gu").write_text(source)
+    (root / "guion.toml").write_text(
+        "[runtime]\nmax_file_bytes = 2000000000\nallocation_limit_bytes = 4000000000\n"
+        "decompress_limit_bytes = 4000000000\n")
+    return sh([binary, "run", "--allow-clock", "--file-root", str(root), "main.gu"], cwd=root)
+
+
+def reference_row(data, quality, window, rounds, reps):
+    best_c = 1e9
+    frame = b""
+    for _ in range(rounds):
+        started = time.perf_counter()
+        for _ in range(reps):
+            frame = brotli.compress(data, quality=quality, lgwin=window)
+        best_c = min(best_c, time.perf_counter() - started)
+    best_d = 1e9
+    for _ in range(rounds):
+        started = time.perf_counter()
+        for _ in range(reps):
+            brotli.decompress(frame)
+        best_d = min(best_d, time.perf_counter() - started)
+    return frame, len(frame), best_c * 1000, best_d * 1000
+
+
+def machine():
+    def out(command):
+        try:
+            return subprocess.run(command, capture_output=True, text=True).stdout.strip()
+        except OSError:
+            return ""
+    return {
+        "cpu": out(["sysctl", "-n", "machdep.cpu.brand_string"]),
+        "memory_bytes": out(["sysctl", "-n", "hw.memsize"]),
+        "os": platform.platform(),
+        "python": platform.python_version(),
+        "brotli_python_package": getattr(brotli, "__version__", ""),
+    }
+
+
+def web_corpus(site, destination):
+    files = sorted(p for p in site.rglob("*") if p.is_file() and p.suffix in (".html", ".css", ".js", ".mjs"))
+    with open(destination, "wb") as out:
+        for path in files:
+            out.write(path.read_bytes())
+    return [str(p.relative_to(site)) for p in files]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--work", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--guion", default=str(ROOT / "target" / "release" / "guion"))
+    parser.add_argument("--rows", default=str(ROOT / "evaluation" / "development" / "frames" / "programs" / "data" / "rows.csv"))
+    parser.add_argument("--site", default=str(ROOT / "site" / "public"))
+    parser.add_argument("--qualities", default="0,1,4,9,11")
+    parser.add_argument("--window", type=int, default=22)
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--inputs", default="rows.csv,web.txt")
+    parser.add_argument("--small-reps", type=int, default=40,
+                        help="a file under 5 MB is compressed and decoded this many times per round, so the 1 ms clock is enough")
+    args = parser.parse_args()
+    work = pathlib.Path(args.work)
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    qualities = [int(x) for x in args.qualities.split(",")]
+    shutil.copy(args.rows, work / "rows.csv")
+    members = web_corpus(pathlib.Path(args.site), work / "web.txt")
+    results = {"machine": machine(), "window_log": args.window, "rounds": args.rounds,
+               "web_corpus": {"directory": "site/public", "files": members},
+               "inputs": {}}
+    for name in args.inputs.split(","):
+        data = (work / name).read_bytes()
+        reps = args.small_reps if len(data) < 5_000_000 else 1
+        entry = {"bytes": len(data), "repetitions_per_round": reps, "qualities": {}, "load_average_start": os.getloadavg()}
+        frames = {}
+        for quality in qualities:
+            load = os.getloadavg()
+            frame, size, c_ms, d_ms = reference_row(data, quality, args.window, args.rounds, reps)
+            (work / f"{name}.{quality}.br").write_bytes(frame)
+            frames[quality] = f"{name}.{quality}.br"
+            entry["qualities"][quality] = {"reference_bytes": size, "reference_compress_ms": c_ms,
+                                           "reference_decode_ms": d_ms, "reference_load_1m": load[0]}
+        started_load = os.getloadavg()
+        after = run_guion(args.guion, work, guion_program(name, frames, qualities, args.window, args.rounds, reps))
+        for line in after.strip().splitlines():
+            quality, size, c_ms, d_ms, own_ms = line.split()
+            row = entry["qualities"][int(quality)]
+            row.update({"guion_bytes": int(size), "guion_compress_ms": int(c_ms),
+                        "guion_decode_of_reference_stream_ms": int(d_ms), "guion_decode_of_own_stream_ms": int(own_ms)})
+            row["size_ratio"] = row["guion_bytes"] / row["reference_bytes"]
+            row["compress_time_ratio"] = row["guion_compress_ms"] / max(row["reference_compress_ms"], 0.001)
+            row["decode_time_ratio"] = row["guion_decode_of_reference_stream_ms"] / max(row["reference_decode_ms"], 0.001)
+        entry["load_average_guion_start"] = started_load
+        entry["load_average_end"] = os.getloadavg()
+        entry["load_high"] = max(entry["load_average_start"][0], started_load[0], entry["load_average_end"][0]) > 6
+        results["inputs"][name] = entry
+    results["guion_version"] = sh([args.guion, "--version"]).strip()
+    pathlib.Path(args.out).write_text(json.dumps(results, indent=2) + "\n")
+    for name, entry in results["inputs"].items():
+        print(name, entry["bytes"], "load", [round(x, 2) for x in entry["load_average_start"]], "high" if entry["load_high"] else "")
+        for quality, row in entry["qualities"].items():
+            print(f"  q{quality}: size {row['guion_bytes']} vs {row['reference_bytes']} ({row['size_ratio']:.4f}); "
+                  f"compress {row['guion_compress_ms']} vs {row['reference_compress_ms']:.0f} ms ({row['compress_time_ratio']:.2f}x); "
+                  f"decode {row['guion_decode_of_reference_stream_ms']} vs {row['reference_decode_ms']:.0f} ms ({row['decode_time_ratio']:.2f}x)")
+
+
+if __name__ == "__main__":
+    main()

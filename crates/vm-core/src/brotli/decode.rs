@@ -144,6 +144,21 @@ impl<S: Source> Bits<S> {
         }
     }
 
+    /// Like `fill`, but always loads, so that at least 56 bits are held unless the input ends.
+    #[inline(always)]
+    fn fill_full(&mut self) {
+        let chunk = self.src.chunk();
+        if let Some(word) = chunk.get(self.pos..self.pos + 8) {
+            let word = u64::from_le_bytes(word.try_into().expect("8 bytes"));
+            self.acc |= word << self.nbits;
+            let bytes = (63 - self.nbits) >> 3;
+            self.pos += bytes as usize;
+            self.nbits += bytes << 3;
+        } else {
+            self.fill_slow();
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn fill_slow(&mut self) {
@@ -808,16 +823,31 @@ impl<S: Source> Context<'_, S> {
                 self.switch_block(&mut block, 1)?;
                 cmd_tree = block.block_type_rb[1][1] as usize;
             }
-            let cmd_code = self.read_symbol(&block.command, cmd_tree) as usize;
+            self.bits.fill_full();
+            let (cmd_symbol, cmd_used) = huffman::decode(
+                &block.command.table,
+                block.command.root(cmd_tree),
+                self.bits.peek(15),
+            );
+            self.bits.consume(cmd_used);
+            let cmd_code = cmd_symbol as usize;
             let lut = CMD_LUT[cmd_code.min(NUM_COMMAND_SYMBOLS - 1)];
             let mut distance_code = i64::from(lut.distance_code);
             let mut distance_context: usize;
             let mut insert_len = i64::from(lut.insert_offset);
-            if lut.insert_extra_bits != 0 {
-                insert_len += i64::from(self.bits.read(u32::from(lut.insert_extra_bits)));
+            let insert_bits = u32::from(lut.insert_extra_bits);
+            let copy_bits = u32::from(lut.copy_extra_bits);
+            let copy_len;
+            if insert_bits + copy_bits <= 40 {
+                // At least 56 bits were loaded and the command symbol took at most 15.
+                insert_len += self.bits.peek(insert_bits) as i64;
+                self.bits.consume(insert_bits);
+                copy_len = (lut.copy_offset + self.bits.peek(copy_bits) as u32) as usize;
+                self.bits.consume(copy_bits);
+            } else {
+                insert_len += i64::from(self.bits.read(insert_bits));
+                copy_len = (lut.copy_offset + self.bits.read(copy_bits)) as usize;
             }
-            let copy_len =
-                (lut.copy_offset + self.bits.read(u32::from(lut.copy_extra_bits))) as usize;
             block.block_length[1] -= 1;
             self.check_input()?;
 
@@ -847,17 +877,40 @@ impl<S: Source> Context<'_, S> {
                     let lut_base = mode << 9;
                     let take = (block.block_length[0] as u64).min(left) as u32;
                     let literal = &block.literal;
-                    for _ in 0..take {
+                    let count = take as usize;
+                    let base = self.out.len();
+                    self.out.resize(base + count, 0);
+                    let dst = &mut self.out[base..];
+                    let bits = &mut self.bits;
+                    let mut at = 0usize;
+                    // Three literals (at most 45 bits) for each load of the bit buffer.
+                    while at + 3 <= count {
+                        bits.fill_full();
+                        for slot in &mut dst[at..at + 3] {
+                            let context = CONTEXT_LOOKUP[lut_base + p1 as usize]
+                                | CONTEXT_LOOKUP[lut_base + 256 + p2 as usize];
+                            let tree = block.context_map[slice_base + context as usize] as usize;
+                            let (symbol, used) =
+                                huffman::decode(&literal.table, literal.root(tree), bits.peek(15));
+                            bits.consume(used);
+                            p2 = p1;
+                            p1 = symbol as u8;
+                            *slot = p1;
+                        }
+                        at += 3;
+                    }
+                    while at < count {
+                        bits.fill();
                         let context = CONTEXT_LOOKUP[lut_base + p1 as usize]
                             | CONTEXT_LOOKUP[lut_base + 256 + p2 as usize];
                         let tree = block.context_map[slice_base + context as usize] as usize;
-                        self.bits.fill();
                         let (symbol, used) =
-                            huffman::decode(&literal.table, literal.root(tree), self.bits.peek(15));
-                        self.bits.consume(used);
+                            huffman::decode(&literal.table, literal.root(tree), bits.peek(15));
+                        bits.consume(used);
                         p2 = p1;
                         p1 = symbol as u8;
-                        self.out.push(p1);
+                        dst[at] = p1;
+                        at += 1;
                     }
                     block.block_length[0] -= take;
                     left -= u64::from(take);

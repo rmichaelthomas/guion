@@ -428,6 +428,45 @@ fn main() -> Int:
 }
 
 #[test]
+fn browser_brotli_large_inputs_match_native() {
+    agree(
+        "compress-brotli-large",
+        r##"import "std:compress"
+import "std:encoding"
+import "std:crypto"
+
+fn sample(size: Int) -> Bytes:
+    var parts: List[Bytes] = []
+    var n = 0
+    var total = 0
+    while total < size:
+        let piece = bytes_from_text("record " + int_to_text(n) + ": the quick brown fox jumps over the lazy dog, id=" + int_to_text(n * 7919 % 1000) + ";\n")
+        set parts = list_push(parts, piece)
+        set total = total + len(piece)
+        set n = n + 1
+    return bytes_join(parts)
+
+fn digest(quality: Int, window: Int, data: Bytes) -> Text:
+    let packed = unwrap(brotli_compress_level(data, quality, window))
+    let back = unwrap(brotli_decompress(packed, 10000000))
+    return int_to_text(quality) + "/" + int_to_text(window) + ":" + int_to_text(len(packed)) + ":" + hex_encode(crypto_sha256(packed)) + ":" + hex_encode(crypto_sha256(back))
+
+fn transcript() -> Text:
+    let data = sample(120000)
+    var out = ""
+    for quality in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]:
+        set out = out + digest(quality, 18 + quality % 5, data) + "|"
+    return out + hex_encode(crypto_sha256(data))
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["0/18:", "|11/"],
+    );
+}
+
+#[test]
 fn browser_yaml_and_toml_match_native() {
     agree(
         "yaml-toml",
