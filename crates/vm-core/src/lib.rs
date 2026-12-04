@@ -26,6 +26,7 @@ use std::{
 
 pub mod array;
 mod array_compute;
+pub mod brotli;
 pub mod json_decode;
 mod json_host;
 mod list_host;
