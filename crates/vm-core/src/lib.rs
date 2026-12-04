@@ -27,6 +27,13 @@ use std::{
 pub mod array;
 mod array_compute;
 pub mod brotli;
+#[allow(
+    clippy::needless_range_loop,
+    clippy::manual_memcpy,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
+pub mod bzip2;
 pub mod json_decode;
 mod json_host;
 mod list_host;
