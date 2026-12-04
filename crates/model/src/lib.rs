@@ -5394,7 +5394,6 @@ pub enum Op {
     Fs(FsFunction),
     Regex(RegexFunction),
     Zstd(ZstdFunction),
-    /// Brotli compression and decompression (format 98).
     Brotli(BrotliFunction),
     Process(ProcessFunction),
     Net(NetFunction),
