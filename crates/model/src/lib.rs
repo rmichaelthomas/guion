@@ -125,9 +125,10 @@ mod tests {
     use super::Shared;
     use super::{
         Artifact, BigInt, BrotliFunction, BuildMetadata, CodecFunction, CryptoFunction,
-        ExternalFunction, ExternalKind, FileErrorValue, FsFunction, Function, Instruction,
-        JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity, ProcessFunction,
-        RegexFunction, ResourceLimits, SharedJson, Span, TlsFunction, Type, Value, ZstdFunction,
+        DeflateFunction, ExternalFunction, ExternalKind, FileErrorValue, FsFunction, Function,
+        Instruction, JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity,
+        ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span, TlsFunction, Type, Value,
+        ZstdFunction,
     };
 
     #[test]
@@ -1775,6 +1776,14 @@ mod tests {
     }
 
     #[test]
+    fn deflate_functions_are_gated_on_the_format_that_added_them() {
+        for function in DeflateFunction::ALL {
+            assert_gated(Op::Deflate(function), 99);
+        }
+        assert_gated(Op::Fs(FsFunction::GzipCompressFileLevel), 99);
+    }
+
+    #[test]
     fn radix_instructions_are_gated_on_format_90() {
         assert_gated(Op::IntToTextRadix, 90);
         assert_gated(Op::TextParseIntRadix, 90);
@@ -1807,7 +1816,7 @@ mod tests {
         assert_eq!(read, "fs_make_link requires artifact format 91");
         assert_eq!(FsFunction::MakeLink.code(), 25);
         assert_eq!(FsFunction::from_code(25), Some(FsFunction::MakeLink));
-        assert_eq!(FsFunction::from_code(30), None);
+        assert_eq!(FsFunction::from_code(31), None);
         assert_eq!(FsFunction::MakeLink.arity(), 2);
         assert!(FsFunction::MakeLink.writes());
         assert_eq!(
@@ -4692,10 +4701,13 @@ pub enum FsFunction {
     /// Streamed Brotli decompression of one file into another, bounded by the runtime ceiling
     /// (format 98).
     BrotliDecompressFile,
+    /// Streamed gzip compression of one file into another at a level given as decimal text
+    /// (format 99); needs the file-read and file-write grants.
+    GzipCompressFileLevel,
 }
 
 impl FsFunction {
-    const ALL: [FsFunction; 30] = [
+    const ALL: [FsFunction; 31] = [
         FsFunction::Exists,
         FsFunction::Kind,
         FsFunction::Size,
@@ -4726,6 +4738,7 @@ impl FsFunction {
         FsFunction::ZstdDecompressFile,
         FsFunction::BrotliCompressFile,
         FsFunction::BrotliDecompressFile,
+        FsFunction::GzipCompressFileLevel,
     ];
 
     pub fn code(self) -> u8 {
@@ -4772,6 +4785,7 @@ impl FsFunction {
             FsFunction::ZstdDecompressFile => "FsOpZstdDecompressFile",
             FsFunction::BrotliCompressFile => "FsOpBrotliCompressFile",
             FsFunction::BrotliDecompressFile => "FsOpBrotliDecompressFile",
+            FsFunction::GzipCompressFileLevel => "FsOpGzipCompressFileLevel",
         }
     }
 
@@ -4798,7 +4812,8 @@ impl FsFunction {
             | FsFunction::BrotliDecompressFile => 2,
             FsFunction::ReadRange
             | FsFunction::ZstdCompressFile
-            | FsFunction::BrotliCompressFile => 3,
+            | FsFunction::BrotliCompressFile
+            | FsFunction::GzipCompressFileLevel => 3,
             _ => 1,
         }
     }
@@ -4835,6 +4850,7 @@ impl FsFunction {
                 | FsFunction::ZstdDecompressFile
                 | FsFunction::BrotliCompressFile
                 | FsFunction::BrotliDecompressFile
+                | FsFunction::GzipCompressFileLevel
         )
     }
 }
@@ -4966,6 +4982,81 @@ impl BrotliFunction {
             BrotliFunction::Compress => 1,
             BrotliFunction::Decompress => 2,
             _ => 3,
+        }
+    }
+}
+
+/// The deflate operations of format 99 behind `Op::Deflate`: levels 0 to 9 for gzip, zlib and raw
+/// deflate, raw deflate decoding, and the two checksums. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeflateFunction {
+    /// `(data, level)` to `Result[Bytes, StdError]`: one gzip member.
+    GzipCompressLevel,
+    /// `(data, level)` to `Result[Bytes, StdError]`: one zlib stream.
+    ZlibCompressLevel,
+    /// `(data, level)` to `Result[Bytes, StdError]`: a raw deflate stream.
+    Compress,
+    /// `(data, max_output)` to `Result[Bytes, StdError]`: a raw deflate stream.
+    Decompress,
+    /// `(data)` to `Int`: the CRC-32.
+    Crc32,
+    /// `(data)` to `Int`: the Adler-32.
+    Adler32,
+    /// `(crc, data)` to `Int`: a CRC-32 continued over more bytes.
+    Crc32Update,
+    /// `(adler, data)` to `Int`: an Adler-32 continued over more bytes.
+    Adler32Update,
+}
+
+impl DeflateFunction {
+    pub const ALL: [DeflateFunction; 8] = [
+        DeflateFunction::GzipCompressLevel,
+        DeflateFunction::ZlibCompressLevel,
+        DeflateFunction::Compress,
+        DeflateFunction::Decompress,
+        DeflateFunction::Crc32,
+        DeflateFunction::Adler32,
+        DeflateFunction::Crc32Update,
+        DeflateFunction::Adler32Update,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every deflate function is listed") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    /// The instruction name used by builtin catalogs and the textual bytecode form.
+    pub fn op_name(self) -> &'static str {
+        match self {
+            DeflateFunction::GzipCompressLevel => "DeflateGzipCompressLevel",
+            DeflateFunction::ZlibCompressLevel => "DeflateZlibCompressLevel",
+            DeflateFunction::Compress => "DeflateCompress",
+            DeflateFunction::Decompress => "DeflateDecompress",
+            DeflateFunction::Crc32 => "DeflateCrc32",
+            DeflateFunction::Adler32 => "DeflateAdler32",
+            DeflateFunction::Crc32Update => "DeflateCrc32Update",
+            DeflateFunction::Adler32Update => "DeflateAdler32Update",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    /// Number of operands the function pops.
+    pub fn arity(self) -> usize {
+        match self {
+            DeflateFunction::Crc32 | DeflateFunction::Adler32 => 1,
+            _ => 2,
         }
     }
 }
@@ -5395,6 +5486,8 @@ pub enum Op {
     Regex(RegexFunction),
     Zstd(ZstdFunction),
     Brotli(BrotliFunction),
+    /// Deflate levels, raw deflate and the checksums (format 99).
+    Deflate(DeflateFunction),
     Process(ProcessFunction),
     Net(NetFunction),
     Tls(TlsFunction),
@@ -5678,7 +5771,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 98;
+    pub const CURRENT_VERSION: u32 = 99;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -6074,6 +6167,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 99 && artifact_uses_format_99_deflate(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                DEFLATE_FUNCTIONS_REQUIRE_99,
             ));
         }
         if self.format_version < 98 && artifact_uses_format_98_brotli(self) {
@@ -6501,6 +6600,10 @@ impl Artifact {
                     }
                     Op::Brotli(function) => {
                         w.u8(251);
+                        w.u8(function.code());
+                    }
+                    Op::Deflate(function) => {
+                        w.u8(252);
                         w.u8(function.code());
                     }
                     Op::Process(function) => {
@@ -7115,6 +7218,12 @@ impl Artifact {
                                 "ranged file reads and confined paths require artifact format 73",
                             ));
                         }
+                        if code >= 30 && format_version < 99 {
+                            return Err(ArtifactError::new(
+                                "E_ARTIFACT_VERSION",
+                                DEFLATE_FUNCTIONS_REQUIRE_99,
+                            ));
+                        }
                         if code >= 28 && format_version < 98 {
                             return Err(ArtifactError::new(
                                 "E_ARTIFACT_VERSION",
@@ -7383,6 +7492,21 @@ impl Artifact {
                         return Err(ArtifactError::new(
                             "E_ARTIFACT_VERSION",
                             BROTLI_FUNCTIONS_REQUIRE_98,
+                        ));
+                    }
+                    252 if format_version >= 99 => {
+                        let code = r.u8()?;
+                        Op::Deflate(DeflateFunction::from_code(code).ok_or_else(|| {
+                            ArtifactError::new(
+                                "E_ARTIFACT_ENCODING",
+                                format!("deflate instruction has unknown function code {code}"),
+                            )
+                        })?)
+                    }
+                    252 => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_VERSION",
+                            DEFLATE_FUNCTIONS_REQUIRE_99,
                         ));
                     }
                     239 if format_version >= 96 => Op::ZstdCompress,
@@ -8305,6 +8429,19 @@ fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
             .code
             .iter()
             .any(|instruction| matches!(instruction.op, Op::List(_)))
+    })
+}
+
+const DEFLATE_FUNCTIONS_REQUIRE_99: &str = "deflate levels, raw deflate, the checksums, zip archives and the tar compression functions require artifact format 99";
+
+fn artifact_uses_format_99_deflate(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::Deflate(_) | Op::Fs(FsFunction::GzipCompressFileLevel)
+            )
+        })
     })
 }
 

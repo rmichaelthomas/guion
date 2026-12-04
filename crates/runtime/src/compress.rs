@@ -18,12 +18,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-use flate2::bufread::GzDecoder;
-use flate2::write::GzEncoder;
-use flate2::Compression;
 use guion_vm_core::compress::{
-    failure, failure_in, gunzip_into, inflate_failure, limit_failure, CompressFailure, CHUNK,
+    failure, failure_in, gunzip_into, limit_failure, CompressFailure, CHUNK,
 };
+use guion_vm_core::deflate::{EncodeWriter, Format, InflateReader};
 fn failure_error(failure: CompressFailure, span: Span) -> RuntimeError {
     RuntimeError::new(failure.code, failure.message, span)
 }
@@ -130,7 +128,8 @@ pub(crate) fn run_file_function(
     span: Span,
 ) -> Result<Value, RuntimeError> {
     match function {
-        FsFunction::GzipCompressFile => gzip_compress_file(policy, operands, span),
+        FsFunction::GzipCompressFile => gzip_compress_file(policy, operands, None, span),
+        FsFunction::GzipCompressFileLevel => gzip_compress_file(policy, operands, Some(2), span),
         FsFunction::GzipDecompressFile => gzip_decompress_file(policy, operands, span),
         FsFunction::ZstdCompressFile => zstd_compress_file(policy, operands, span),
         FsFunction::ZstdDecompressFile => zstd_decompress_file(policy, operands, span),
@@ -146,9 +145,21 @@ pub(crate) fn run_file_function(
 fn gzip_compress_file(
     policy: &HostPolicy,
     operands: &[String],
+    level_operand: Option<usize>,
     span: Span,
 ) -> Result<Value, RuntimeError> {
     let (source, destination) = (operands[0].as_str(), operands[1].as_str());
+    // The wrapper passes the Int level as its decimal text, as `fs_set_mode` passes its mode.
+    let level = match level_operand {
+        None => guion_vm_core::deflate::DEFAULT_LEVEL,
+        Some(index) => {
+            let level = BigInt::parse(operands[index].as_str()).map_err(|_| {
+                RuntimeError::new("R_TYPE_INVALID", "the gzip level must be an Int", span)
+            })?;
+            guion_vm_core::deflate::check_level(level.to_i64().unwrap_or(i64::MAX))
+                .map_err(|found| failure_error(found, span))?
+        }
+    };
     let (source_path, mut input) = open_input(policy, source, span)?;
     let destination_path = host_file_path(policy, destination, true, span)?;
     if same_file(&source_path, &destination_path) {
@@ -159,7 +170,7 @@ fn gzip_compress_file(
         ));
     }
     let (part, writer) = create_part(&destination_path, destination, span)?;
-    let mut encoder = GzEncoder::new(writer, Compression::default());
+    let mut encoder = EncodeWriter::new(writer, level, Format::Gzip);
     io::copy(&mut input, &mut encoder)
         .map_err(|error| file_error(&error, "R_FILE_WRITE", "compress", source, span))?;
     let mut writer = encoder
@@ -587,11 +598,15 @@ fn tar_write(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Val
     let mut count = 0usize;
     let max_entries = policy.max_collection_items;
     let walked: Result<BufWriter<fs::File>, CompressFailure> = if is_compressed_name(archive) {
-        let mut builder = tar::Builder::new(GzEncoder::new(writer, Compression::default()));
+        let mut builder = tar::Builder::new(EncodeWriter::new(
+            writer,
+            guion_vm_core::deflate::DEFAULT_LEVEL,
+            Format::Gzip,
+        ));
         append_tree(&mut builder, &root, Path::new(""), &mut count, max_entries).and_then(|()| {
             builder
                 .into_inner()
-                .and_then(GzEncoder::finish)
+                .and_then(EncodeWriter::finish)
                 .map_err(|error| {
                     failure("R_FILE_WRITE", format!("cannot write `{archive}`: {error}"))
                 })
@@ -614,29 +629,6 @@ fn tar_write(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Val
     Ok(ok(int(count as u64)))
 }
 
-/// A reader that stops at the decompression ceiling and types decoder errors.
-struct GuardedReader<R> {
-    inner: R,
-    produced: u64,
-    limit: u64,
-    what: &'static str,
-}
-
-impl<R: Read> Read for GuardedReader<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        match self.inner.read(buffer) {
-            Ok(count) => {
-                if self.produced.saturating_add(count as u64) > self.limit {
-                    return Err(io::Error::other(limit_failure(self.limit)));
-                }
-                self.produced += count as u64;
-                Ok(count)
-            }
-            Err(error) => Err(io::Error::other(inflate_failure(&error, self.what))),
-        }
-    }
-}
-
 /// Opens an archive for reading, undoing gzip when the file starts with its magic number.
 fn open_archive(
     policy: &HostPolicy,
@@ -648,12 +640,11 @@ fn open_archive(
         .fill_buf()
         .map_err(|error| file_error(&error, "R_FILE_READ", "read", path, span))?;
     if magic.len() >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-        Ok(Box::new(GuardedReader {
-            inner: GzDecoder::new(file),
-            produced: 0,
-            limit: policy.decompress_limit_bytes as u64,
-            what: "gzip",
-        }))
+        Ok(Box::new(InflateReader::new(
+            file,
+            Format::Gzip,
+            policy.decompress_limit_bytes as u64,
+        )))
     } else {
         Ok(Box::new(file))
     }

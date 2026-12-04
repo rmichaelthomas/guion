@@ -9,7 +9,6 @@ license.workspace = true
 [dependencies]
 guion-model.workspace = true
 guion-crypto.workspace = true
-flate2.workspace = true
 hmac.workspace = true
 icu_casemap.workspace = true
 icu_normalizer.workspace = true

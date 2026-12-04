@@ -966,3 +966,58 @@ fn the_brotli_functions_work_from_a_program() {
     }
     assert!(out.contains("wide E_COMPRESS_"), "{out}");
 }
+
+#[test]
+fn the_deflate_levels_and_checksums_work_from_a_program() {
+    let scratch = Scratch::new("compress-deflate-levels");
+    let data = sample(300_000);
+    std::fs::write(scratch.root().join("data.bin"), &data).unwrap();
+    let good = program(
+        r#"    let data = unwrap(read_bytes("data.bin"))
+    var level = 0
+    while level <= 9:
+        let g = unwrap(gzip_compress_level(data, level))
+        assert(unwrap(gzip_decompress(g, 400000)) == data)
+        let z = unwrap(zlib_compress_level(data, level))
+        assert(unwrap(zlib_decompress(z, 400000)) == data)
+        let r = unwrap(deflate_compress(data, level))
+        assert(unwrap(deflate_decompress(r, 400000)) == data)
+        set level = level + 1
+    assert(crc32(bytes_from_text("123456789")) == 3421780262)
+    assert(adler32(bytes_from_text("Wikipedia")) == 300286872)
+    let a = bytes_slice(data, 0, 1000)
+    let b = bytes_slice(data, 1000, 300000)
+    assert(crc32_update(crc32(a), b) == crc32(data))
+    assert(adler32_update(adler32(a), b) == adler32(data))
+    let packed = unwrap(deflate_compress(data, 6))
+    match deflate_decompress(packed, 10):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("limit " + problem.code)
+    match deflate_decompress(bytes_slice(packed, 0, 100), 400000):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("cut " + problem.code)
+    match zlib_compress_level(data, 10):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("level " + problem.code)
+    unwrap(gzip_compress_file_level("data.bin", "data.gz", 9))
+    assert(unwrap(gzip_decompress(unwrap(read_bytes("data.gz")), 400000)) == data)
+    print("ok")
+"#,
+    );
+    let out = ok(&run(&scratch, None, &good));
+    assert!(!out.contains("unexpected"), "{out}");
+    for expected in [
+        "limit E_COMPRESS_LIMIT",
+        "cut E_COMPRESS_TRUNCATED",
+        "level E_COMPRESS_ARGUMENT",
+        "ok",
+    ] {
+        assert!(out.contains(expected), "{expected} missing from {out}");
+    }
+}

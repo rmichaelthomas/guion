@@ -810,6 +810,65 @@ pub fn run_pure_instruction(
                 )))),
             }
         }
+        Op::Deflate(function) => {
+            use guion_model::DeflateFunction as D;
+            let function = function.to_owned();
+            let span = instruction.span;
+            let type_error =
+                |what: &str| RuntimeError::new("R_TYPE_INVALID", what.to_owned(), span);
+            let mut int: Option<BigInt> = None;
+            let mut data: Option<Shared<Vec<u8>>> = None;
+            for _ in 0..function.arity() {
+                match pop!() {
+                    Value::Int(value) if int.is_none() => int = Some(value),
+                    Value::Bytes(value) => data = Some(value),
+                    _ => return Err(type_error("deflate operands have the wrong types")),
+                }
+            }
+            let data = data.ok_or_else(|| type_error("deflate needs Bytes"))?;
+            let masked = |value: &BigInt| (zstd_int(value) & 0xffff_ffff) as u32;
+            let bytes_outcome: Option<Result<Vec<u8>, crate::compress::CompressFailure>> =
+                match function {
+                    D::GzipCompressLevel => Some(
+                        crate::deflate::check_level(zstd_int(int.as_ref().unwrap()))
+                            .map(|level| crate::deflate::gzip_compress(&data, level)),
+                    ),
+                    D::ZlibCompressLevel => Some(
+                        crate::deflate::check_level(zstd_int(int.as_ref().unwrap()))
+                            .map(|level| crate::deflate::zlib_compress(&data, level)),
+                    ),
+                    D::Compress => Some(
+                        crate::deflate::check_level(zstd_int(int.as_ref().unwrap()))
+                            .map(|level| crate::deflate::deflate_compress(&data, level)),
+                    ),
+                    D::Decompress => Some(
+                        crate::compress::effective_limit(int.as_ref().unwrap(), decompress_ceiling)
+                            .and_then(|limit| crate::deflate::inflate_raw(&data, limit)),
+                    ),
+                    _ => None,
+                };
+            match bytes_outcome {
+                Some(Ok(bytes)) => {
+                    charge_allocation(budget.as_ref(), bytes.len(), span)?;
+                    push_stack!(Value::ResultOk(Box::new(Value::Bytes(Shared::new(bytes)))));
+                }
+                Some(Err(found)) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                    found.code,
+                    found.message
+                )))),
+                None => {
+                    let sum = match function {
+                        D::Crc32 => crate::deflate::crc32(&data),
+                        D::Adler32 => crate::deflate::adler32(&data),
+                        D::Crc32Update => {
+                            crate::deflate::crc32_update(masked(int.as_ref().unwrap()), &data)
+                        }
+                        _ => crate::deflate::adler32_update(masked(int.as_ref().unwrap()), &data),
+                    };
+                    push_stack!(Value::Int(BigInt::from_i64(i64::from(sum))));
+                }
+            }
+        }
         Op::ZstdCompress | Op::SnappyCompress | Op::Lz4Compress => {
             let data = match pop!() {
                 Value::Bytes(value) => value,

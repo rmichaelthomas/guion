@@ -1,12 +1,10 @@
 //! gzip (RFC 1952) and zlib (RFC 1950) over bytes in memory, shared by the native runtime and the
-//! browser VM. Every inflate counts the bytes it produces and stops at a ceiling.
+//! browser VM; the codec itself is `crate::deflate`. Every inflate counts the bytes it produces
+//! and stops at a ceiling.
 
-use flate2::bufread::{GzDecoder, ZlibDecoder};
-use flate2::write::{GzEncoder, ZlibEncoder};
-use flate2::Compression;
 use guion_model::BigInt;
 use std::fmt;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Read};
 
 pub const CHUNK: usize = 64 * 1024;
 
@@ -56,7 +54,7 @@ pub fn failure_in(error: &io::Error) -> Option<CompressFailure> {
     None
 }
 
-/// Classifies an error from a flate2 decoder.
+/// Classifies an I/O error met while reading compressed input.
 pub fn inflate_failure(error: &io::Error, what: &str) -> CompressFailure {
     if let Some(found) = failure_in(error) {
         return found;
@@ -107,34 +105,7 @@ pub fn gunzip_into(
     sink: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
     limit: u64,
 ) -> Result<u64, CompressFailure> {
-    let mut total = 0u64;
-    let mut members = 0u64;
-    loop {
-        let buffered = input
-            .fill_buf()
-            .map_err(|error| inflate_failure(&error, "gzip"))?;
-        if buffered.is_empty() {
-            if members == 0 {
-                return Err(failure(
-                    "E_COMPRESS_TRUNCATED",
-                    "the gzip data is empty: a gzip stream has at least a header",
-                ));
-            }
-            return Ok(total);
-        }
-        if members > 0 && (buffered[0] != 0x1f || (buffered.len() > 1 && buffered[1] != 0x8b)) {
-            return Err(failure(
-                "E_COMPRESS_TRAILING_DATA",
-                format!(
-                    "data follows the last gzip member and is not another member (after {members} member{})",
-                    if members == 1 { "" } else { "s" }
-                ),
-            ));
-        }
-        let mut decoder = GzDecoder::new(&mut *input);
-        copy_bounded(&mut decoder, sink, &mut total, limit, "gzip")?;
-        members += 1;
-    }
+    inflate_into(input, crate::deflate::Format::Gzip, sink, limit)
 }
 
 /// Inflates one zlib stream of `input` into `sink`. Returns the bytes produced.
@@ -143,48 +114,41 @@ pub fn zlib_inflate_into(
     sink: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
     limit: u64,
 ) -> Result<u64, CompressFailure> {
+    inflate_into(input, crate::deflate::Format::Zlib, sink, limit)
+}
+
+/// Inflates one raw deflate stream of `input` into `sink`. Returns the bytes produced.
+pub fn deflate_inflate_into(
+    input: &mut dyn BufRead,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+    limit: u64,
+) -> Result<u64, CompressFailure> {
+    inflate_into(input, crate::deflate::Format::Raw, sink, limit)
+}
+
+fn inflate_into(
+    input: &mut dyn BufRead,
+    format: crate::deflate::Format,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+    limit: u64,
+) -> Result<u64, CompressFailure> {
+    let mut reader = crate::deflate::InflateReader::new(&mut *input, format, limit);
     let mut total = 0u64;
-    if input
-        .fill_buf()
-        .map_err(|error| inflate_failure(&error, "zlib"))?
-        .is_empty()
-    {
-        return Err(failure(
-            "E_COMPRESS_TRUNCATED",
-            "the zlib data is empty: a zlib stream has at least a header",
-        ));
-    }
-    {
-        let mut decoder = ZlibDecoder::new(&mut *input);
-        copy_bounded(&mut decoder, sink, &mut total, limit, "zlib")?;
-    }
-    if !input
-        .fill_buf()
-        .map_err(|error| inflate_failure(&error, "zlib"))?
-        .is_empty()
-    {
-        return Err(failure(
-            "E_COMPRESS_TRAILING_DATA",
-            "data follows the end of the zlib stream",
-        ));
+    while let Some(chunk) = reader.next_chunk()? {
+        total += chunk.len() as u64;
+        sink(chunk)?;
     }
     Ok(total)
 }
 
+/// Compresses `data` as one gzip member at level 6, zlib's default.
 pub fn gzip_compress(data: &[u8]) -> Vec<u8> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder
-        .write_all(data)
-        .expect("writing to a Vec cannot fail");
-    encoder.finish().expect("writing to a Vec cannot fail")
+    crate::deflate::gzip_compress(data, crate::deflate::DEFAULT_LEVEL)
 }
 
+/// Compresses `data` as one zlib stream at level 6, zlib's default.
 pub fn zlib_compress(data: &[u8]) -> Vec<u8> {
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    encoder
-        .write_all(data)
-        .expect("writing to a Vec cannot fail");
-    encoder.finish().expect("writing to a Vec cannot fail")
+    crate::deflate::zlib_compress(data, crate::deflate::DEFAULT_LEVEL)
 }
 
 /// The ceiling for an in-memory inflate: the caller's `max_output`, never above `ceiling`.
@@ -206,18 +170,11 @@ pub fn inflate_bytes(
     ceiling: u64,
 ) -> Result<Vec<u8>, CompressFailure> {
     let limit = effective_limit(max_output, ceiling)?;
-    let mut output = Vec::new();
-    let mut sink = |chunk: &[u8]| {
-        output.extend_from_slice(chunk);
-        Ok(())
-    };
-    let mut input = data;
     if gzip {
-        gunzip_into(&mut input, &mut sink, limit)?;
+        crate::deflate::inflate_gzip(data, limit)
     } else {
-        zlib_inflate_into(&mut input, &mut sink, limit)?;
+        crate::deflate::inflate_zlib(data, limit)
     }
-    Ok(output)
 }
 
 /// Compresses `data` as one zstd frame at level 3, the default.

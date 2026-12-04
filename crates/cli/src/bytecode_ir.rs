@@ -575,11 +575,14 @@ fn parse_instruction(
                         Some(function) => Op::Zstd(function),
                         None => match guion_model::BrotliFunction::from_op_name(other) {
                             Some(function) => Op::Brotli(function),
-                            None => {
-                                return Err(format!(
-                                    "unsupported IR opcode `{op_name}` at instruction {pc}"
-                                ))
-                            }
+                            None => match guion_model::DeflateFunction::from_op_name(other) {
+                                Some(function) => Op::Deflate(function),
+                                None => {
+                                    return Err(format!(
+                                        "unsupported IR opcode `{op_name}` at instruction {pc}"
+                                    ))
+                                }
+                            },
                         },
                     },
                 }

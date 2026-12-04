@@ -36,6 +36,13 @@ mod text_host;
 pub use text_host::{run_radix_instruction, run_text_case_instruction};
 pub mod compress;
 pub mod data;
+#[allow(
+    clippy::needless_range_loop,
+    clippy::manual_memcpy,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
+pub mod deflate;
 pub mod lz4;
 mod pure_host;
 pub mod snappy;
@@ -5491,6 +5498,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Regex(function) => function.op_name(),
         Op::Zstd(function) => function.op_name(),
         Op::Brotli(function) => function.op_name(),
+        Op::Deflate(function) => function.op_name(),
         Op::Process(function) => function.op_name(),
         Op::Net(function) => function.op_name(),
         Op::Tls(function) => function.op_name(),
@@ -8070,6 +8078,7 @@ fn fs_result_type(function: FsFunction) -> Type {
         | FsFunction::ZstdDecompressFile
         | FsFunction::BrotliCompressFile
         | FsFunction::BrotliDecompressFile
+        | FsFunction::GzipCompressFileLevel
         | FsFunction::TarWrite
         | FsFunction::TarRead => Type::Int,
         FsFunction::TarList => Type::List(Box::new(Type::Text)),

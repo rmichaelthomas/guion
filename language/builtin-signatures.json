@@ -2221,6 +2221,76 @@
       "operation": "BrotliDecompressWindow"
     },
     {
+      "name": "native_deflate_gzip_compress_level",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateGzipCompressLevel"
+    },
+    {
+      "name": "native_deflate_zlib_compress_level",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateZlibCompressLevel"
+    },
+    {
+      "name": "native_deflate_compress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateCompress"
+    },
+    {
+      "name": "native_deflate_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateDecompress"
+    },
+    {
+      "name": "native_deflate_crc32",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Int",
+      "operation": "DeflateCrc32"
+    },
+    {
+      "name": "native_deflate_adler32",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Int",
+      "operation": "DeflateAdler32"
+    },
+    {
+      "name": "native_deflate_crc32_update",
+      "parameters": [
+        "Int",
+        "Bytes"
+      ],
+      "result": "Int",
+      "operation": "DeflateCrc32Update"
+    },
+    {
+      "name": "native_deflate_adler32_update",
+      "parameters": [
+        "Int",
+        "Bytes"
+      ],
+      "result": "Int",
+      "operation": "DeflateAdler32Update"
+    },
+    {
       "name": "native_snappy_compress",
       "parameters": [
         "Bytes"
@@ -3717,6 +3787,16 @@
       ],
       "result": "Result[Int, FileError]",
       "operation": "FsOpBrotliDecompressFile"
+    },
+    {
+      "name": "native_fs_gzip_compress_file_level",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpGzipCompressFileLevel"
     },
     {
       "name": "native_fs_tar_write",

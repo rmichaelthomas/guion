@@ -200,10 +200,6 @@ fn invalid_encoding(name: &str) -> HttpErrorValue {
     )
 }
 
-/// Output is decoded through a buffer of this size and appended, so the decoded body never holds more
-/// than one block past the limit before the check runs.
-const DECODE_BLOCK: usize = 64 * 1024;
-
 fn decode_zstd(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
     // A body is one or more concatenated frames (RFC 8878 section 3.1), possibly with skippable
     // frames in between; the limit applies to the total, and anything after the last frame that is
@@ -235,60 +231,31 @@ fn decode_brotli(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
 
 /// One or more gzip members (RFC 1952), each checked against its CRC-32 and length trailer.
 fn decode_gzip(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
-    use std::io::Read as _;
-    let mut decoded = Vec::new();
-    flate2::bufread::MultiGzDecoder::new(body)
-        .take((limit as u64).saturating_add(1))
-        .read_to_end(&mut decoded)
-        .map_err(|_| invalid_encoding("gzip"))?;
-    if decoded.len() > limit {
-        return Err(response_limit_error());
+    match guion_vm_core::deflate::inflate_gzip(body, limit as u64) {
+        Ok(decoded) => Ok(decoded),
+        Err(found) if found.code == "E_COMPRESS_LIMIT" => Err(response_limit_error()),
+        Err(_) => Err(invalid_encoding("gzip")),
     }
-    Ok(decoded)
 }
 
 /// HTTP `deflate` is the zlib format (RFC 9110 section 8.4.1.2, RFC 1950). Some servers send a raw
 /// deflate stream (RFC 1951) instead, so a body without a valid zlib header is read as raw deflate.
+/// The stream must end (for zlib, after its Adler-32 is checked) with every input byte consumed.
 fn decode_deflate(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
     let zlib_header = body.len() >= 2
         && body[0] & 0x0F == 8
         && body[0] >> 4 <= 7
         && (u16::from(body[0]) << 8 | u16::from(body[1])) % 31 == 0;
-    inflate(body, zlib_header, limit)
-}
-
-/// Inflates a whole zlib (`zlib_header`) or raw deflate stream. The stream must end (for zlib, after
-/// its Adler-32 is checked) with every input byte consumed.
-fn inflate(body: &[u8], zlib_header: bool, limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
-    use flate2::{Decompress, FlushDecompress, Status};
-    let mut inflater = Decompress::new(zlib_header);
-    let mut block = vec![0u8; DECODE_BLOCK];
-    let mut decoded = Vec::new();
-    loop {
-        let consumed = inflater.total_in() as usize;
-        let before_out = inflater.total_out();
-        let status = inflater
-            .decompress(&body[consumed..], &mut block, FlushDecompress::None)
-            .map_err(|_| invalid_encoding("deflate"))?;
-        let produced = (inflater.total_out() - before_out) as usize;
-        decoded.extend_from_slice(&block[..produced]);
-        if decoded.len() > limit {
-            return Err(response_limit_error());
-        }
-        match status {
-            Status::StreamEnd => break,
-            Status::Ok | Status::BufError => {
-                // No input taken and no output made: the stream is cut short.
-                if produced == 0 && inflater.total_in() as usize == consumed {
-                    return Err(invalid_encoding("deflate"));
-                }
-            }
-        }
+    let decoded = if zlib_header {
+        guion_vm_core::deflate::inflate_zlib(body, limit as u64)
+    } else {
+        guion_vm_core::deflate::inflate_raw(body, limit as u64)
+    };
+    match decoded {
+        Ok(decoded) => Ok(decoded),
+        Err(found) if found.code == "E_COMPRESS_LIMIT" => Err(response_limit_error()),
+        Err(_) => Err(invalid_encoding("deflate")),
     }
-    if inflater.total_in() as usize != body.len() {
-        return Err(invalid_encoding("deflate"));
-    }
-    Ok(decoded)
 }
 
 async fn execute_http_bytes(

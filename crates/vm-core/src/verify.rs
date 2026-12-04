@@ -1236,6 +1236,33 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                     ));
                 }
             }
+            Op::Deflate(function) => {
+                use guion_model::DeflateFunction as D;
+                let expected: Vec<Type> = match function {
+                    D::GzipCompressLevel | D::ZlibCompressLevel | D::Compress | D::Decompress => {
+                        vec![Type::Bytes, Type::Int]
+                    }
+                    D::Crc32 | D::Adler32 => vec![Type::Bytes],
+                    D::Crc32Update | D::Adler32Update => vec![Type::Int, Type::Bytes],
+                };
+                for want in expected.iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "{} has the wrong operand types at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                match function {
+                    D::Crc32 | D::Adler32 | D::Crc32Update | D::Adler32Update => {
+                        state.stack.push(Type::Int)
+                    }
+                    _ => state.stack.push(Type::Result(
+                        Box::new(Type::Bytes),
+                        Box::new(Type::Record("StdError".into())),
+                    )),
+                }
+            }
             Op::Fs(function) => {
                 for _ in 0..function.arity() {
                     if pop_type(&mut state.stack, pc)? != Type::Text {
