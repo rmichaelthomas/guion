@@ -587,18 +587,21 @@ pub fn read_entry<R: Read + Seek>(
             }
             result
         } else {
-            let mut body = Vec::new();
-            packed
-                .by_ref()
-                .take(data_size)
-                .read_to_end(&mut body)
-                .map_err(read_error)?;
             let size = if entry.flags & 2 != 0 {
                 None
             } else {
                 Some(entry.size)
             };
-            crate::lzma::zip_lzma_decode(&body, size, bound, &mut deliver)
+            let (result, read_failure) = crate::lzma::zip_lzma_decode_stream(
+                packed.by_ref().take(data_size),
+                size,
+                bound,
+                &mut deliver,
+            );
+            if let Some(error) = read_failure {
+                return Err(ZipError::Read(error));
+            }
+            result
         };
         if let Some(error) = failed {
             return Err(error);

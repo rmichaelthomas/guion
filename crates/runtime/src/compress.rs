@@ -538,7 +538,7 @@ fn lzma_family_compress_file(
             Job::Raw(setting.to_owned())
         }
     };
-    let (source_path, mut input) = open_input(policy, source, span)?;
+    let (source_path, input) = open_input(policy, source, span)?;
     let destination_path = host_file_path(policy, destination, true, span)?;
     if same_file(&source_path, &destination_path) {
         return Err(RuntimeError::new(
@@ -574,17 +574,10 @@ fn lzma_family_compress_file(
                 .map_err(lzma_stream_error)
         }
         Job::Raw(filters) => {
-            let mut data = Vec::new();
-            match input.read_to_end(&mut data) {
-                Err(error) => Err(JobError::Read(error)),
-                Ok(_) => guion_vm_core::lzma::raw_compress_filters(&data, &filters)
-                    .map_err(JobError::Failure)
-                    .and_then(|packed| {
-                        writer
-                            .write_all(&packed)
-                            .map(|()| packed.len() as u64)
-                            .map_err(JobError::Write)
-                    }),
+            match guion_vm_core::lzma::raw_compress_stream(input, size, &filters, &mut writer) {
+                Ok(Ok(written)) => Ok(written),
+                Ok(Err(found)) => Err(JobError::Failure(found)),
+                Err(error) => Err(lzma_stream_error(error)),
             }
         }
     };
@@ -626,7 +619,7 @@ fn lzma_family_decompress_file(
     if let Some(chain) = &filters {
         guion_vm_core::lzma::parse_filters(chain).map_err(|found| failure_error(found, span))?;
     }
-    let (source_path, mut input) = open_input(policy, source, span)?;
+    let (source_path, input) = open_input(policy, source, span)?;
     let destination_path = host_file_path(policy, destination, true, span)?;
     if same_file(&source_path, &destination_path) {
         return Err(RuntimeError::new(
@@ -653,34 +646,16 @@ fn lzma_family_decompress_file(
         FsFunction::XzDecompressFile => {
             guion_vm_core::lzma::xz_decompress_stream(input, limit, u64::MAX, &mut sink)
         }
-        _ => {
-            // `.lzma` and raw streams have no block structure to stream by: the compressed file
-            // is read whole, the output goes to the file as it is produced.
-            let mut packed = Vec::new();
-            match input.read_to_end(&mut packed) {
-                Err(error) => (Err(failure("R_FILE_READ", "read failed")), Some(error)),
-                Ok(_) => {
-                    let result = if function == FsFunction::LzmaAloneDecompressFile {
-                        guion_vm_core::lzma::legacy::alone_decode(
-                            &packed,
-                            false,
-                            limit,
-                            u64::MAX,
-                            &mut sink,
-                        )
-                    } else {
-                        guion_vm_core::lzma::raw_decompress_to(
-                            &packed,
-                            filters.as_deref().unwrap_or(""),
-                            limit,
-                            u64::MAX,
-                            &mut sink,
-                        )
-                    };
-                    (result, None)
-                }
-            }
+        FsFunction::LzmaAloneDecompressFile => {
+            guion_vm_core::lzma::lzma_alone_decompress_stream(input, limit, u64::MAX, &mut sink)
         }
+        _ => guion_vm_core::lzma::raw_decompress_stream(
+            input,
+            filters.as_deref().unwrap_or(""),
+            limit,
+            u64::MAX,
+            &mut sink,
+        ),
     };
     let produced = match produced {
         Ok(produced) => produced,

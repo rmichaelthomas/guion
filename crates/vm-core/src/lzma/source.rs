@@ -10,6 +10,8 @@ pub trait Source {
     fn take(&mut self, n: usize) -> Result<&[u8], CompressFailure>;
     /// True when no byte is left.
     fn at_end(&mut self) -> bool;
+    /// Up to `max` more bytes, which are consumed; an empty slice means the input has ended.
+    fn take_some(&mut self, max: usize) -> Result<&[u8], CompressFailure>;
 }
 
 pub struct SliceSource<'a> {
@@ -36,6 +38,13 @@ impl Source for SliceSource<'_> {
 
     fn at_end(&mut self) -> bool {
         self.pos >= self.data.len()
+    }
+
+    fn take_some(&mut self, max: usize) -> Result<&[u8], CompressFailure> {
+        let end = self.data.len().min(self.pos.saturating_add(max));
+        let piece = &self.data[self.pos..end];
+        self.pos = end;
+        Ok(piece)
     }
 }
 
@@ -109,5 +118,22 @@ impl<R: Read> Source for ReadSource<R> {
     fn at_end(&mut self) -> bool {
         self.fill(1);
         self.end == self.pos
+    }
+
+    fn take_some(&mut self, max: usize) -> Result<&[u8], CompressFailure> {
+        self.fill(1);
+        if self.end == self.pos {
+            if let Some(error) = &self.io_error {
+                return Err(failure(
+                    "E_COMPRESS_IO",
+                    format!("the compressed data could not be read: {error}"),
+                ));
+            }
+            return Ok(&[]);
+        }
+        let count = max.min(self.end - self.pos);
+        let piece = &self.buf[self.pos..self.pos + count];
+        self.pos += count;
+        Ok(piece)
     }
 }

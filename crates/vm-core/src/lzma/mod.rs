@@ -55,6 +55,19 @@ pub fn xz_decompress_stream<R: std::io::Read>(
     (result, src.io_error.take())
 }
 
+/// Decompresses the `.lzma` file read from `reader`, handing the output to `sink` as it is
+/// produced; memory stays bounded by the dictionary and a piece of the input.
+pub fn lzma_alone_decompress_stream<R: std::io::Read>(
+    reader: R,
+    limit: u64,
+    memlimit: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+) -> (Result<u64, CompressFailure>, Option<std::io::Error>) {
+    let mut src = source::ReadSource::new(reader);
+    let result = legacy::alone_decode_from(&mut src, false, limit, memlimit, sink);
+    (result, src.io_error.take())
+}
+
 /// Decompresses a `.lzma` file held in memory.
 pub fn lzma_alone_decompress(
     data: &[u8],
@@ -77,6 +90,7 @@ pub use xzenc::{alone_compress, raw_compress, xz_compress, FilterSpec};
 pub use api::{
     alone_compress_filters, alone_compress_preset, alone_compress_stream, check_from_name,
     check_level, check_preset, compress_stream, parse_filters, parse_preset_text,
-    raw_compress_filters, raw_decompress, raw_decompress_to, xz_compress_filters,
-    xz_compress_preset, zip_lzma_decode, StreamError, ZipLzma, DEFAULT_PRESET,
+    raw_compress_filters, raw_compress_stream, raw_decompress, raw_decompress_stream,
+    raw_decompress_to, xz_compress_filters, xz_compress_preset, zip_lzma_decode,
+    zip_lzma_decode_stream, StreamError, ZipLzma, DEFAULT_PRESET,
 };

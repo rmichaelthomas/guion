@@ -6,11 +6,9 @@ use super::filters::{Bcj, Delta};
 use super::lzma2dec::{Event, Lzma2Decoder};
 use super::model::Props;
 use super::rangedec::RangeDecoder;
-use super::source::SliceSource;
+use super::source::{SliceSource, Source};
 use super::xzdec::{memlimit_failure, unsupported, BlockFilter, Chain};
 use crate::compress::{failure, CompressFailure};
-
-const SLICE: usize = 1 << 22;
 
 /// The memory a legacy LZMA decoder needs: the dictionary and the literal table.
 fn alone_memory(dict_size: u64, props: Props) -> u64 {
@@ -71,15 +69,27 @@ pub fn alone_decode(
     memlimit: u64,
     emit: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
 ) -> Result<u64, CompressFailure> {
-    let header = parse_alone_header(data, picky)?;
+    alone_decode_from(&mut SliceSource::new(data), picky, limit, memlimit, emit)
+}
+
+/// Decompresses a `.lzma` file read from `src`, holding only the dictionary and a bounded piece
+/// of the compressed input.
+pub fn alone_decode_from<S: Source>(
+    src: &mut S,
+    picky: bool,
+    limit: u64,
+    memlimit: u64,
+    emit: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+) -> Result<u64, CompressFailure> {
+    let header_bytes = src.take(13)?.to_vec();
+    let header = parse_alone_header(&header_bytes, picky)?;
     let dict_size = (u64::from(header.dict_size).max(4096) + 15) & !15;
     let need = alone_memory(dict_size, header.props);
     if need > memlimit {
         return Err(memlimit_failure(need, memlimit));
     }
-    let body = &data[13..];
-    run_lzma1(
-        body,
+    run_lzma1_from(
+        src,
         header.props,
         dict_size as usize,
         header.size,
@@ -88,8 +98,7 @@ pub fn alone_decode(
     )
 }
 
-/// Decodes one LZMA1 stream (`size` bytes announced, or an end marker). Bytes after the end
-/// are `E_COMPRESS_TRAILING_DATA`.
+/// Decodes one LZMA1 stream held in memory.
 pub fn run_lzma1(
     body: &[u8],
     props: Props,
@@ -98,11 +107,64 @@ pub fn run_lzma1(
     limit: u64,
     emit: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
 ) -> Result<u64, CompressFailure> {
-    let mut rc = match RangeDecoder::new(body) {
-        Some(Ok(rc)) => rc,
-        Some(Err(())) => return Err(corrupt("the range coder does not start with a zero byte")),
-        None => return Err(truncated()),
-    };
+    run_lzma1_from(
+        &mut SliceSource::new(body),
+        props,
+        dict_size,
+        size,
+        limit,
+        emit,
+    )
+}
+
+/// Compressed bytes kept ahead of the decoder. Producing `STEP` output bytes (and the match that
+/// may run past them) reads at most seven compressed bytes per output byte, so `MARGIN` bytes
+/// are always enough for one step, whatever the data holds.
+const MARGIN: usize = 160 << 10;
+const STEP: usize = 16 << 10;
+const KEEP_SLACK: usize = 1 << 20;
+
+/// Tops `buf` up to `want` bytes beyond `pos` (fewer at the end of the input), dropping what the
+/// decoder has already read.
+fn refill<S: Source>(
+    src: &mut S,
+    buf: &mut Vec<u8>,
+    pos: &mut usize,
+    want: usize,
+) -> Result<(), CompressFailure> {
+    if *pos >= 1 << 16 {
+        buf.drain(..*pos);
+        *pos = 0;
+    }
+    while buf.len() - *pos < want {
+        let more = src.take_some(want - (buf.len() - *pos))?;
+        if more.is_empty() {
+            break;
+        }
+        buf.extend_from_slice(more);
+    }
+    Ok(())
+}
+
+/// Decodes one LZMA1 stream (`size` bytes announced, or an end marker) read from `src`. Bytes
+/// after the end are `E_COMPRESS_TRAILING_DATA`. Memory is the dictionary plus a bounded piece of
+/// the compressed input, whatever the stream's length.
+pub fn run_lzma1_from<S: Source>(
+    src: &mut S,
+    props: Props,
+    dict_size: usize,
+    size: Option<u64>,
+    limit: u64,
+    emit: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+) -> Result<u64, CompressFailure> {
+    let first = src.take(5)?;
+    if first[0] != 0 {
+        return Err(corrupt("the range coder does not start with a zero byte"));
+    }
+    let mut code = u32::from_be_bytes([first[1], first[2], first[3], first[4]]);
+    let mut range = 0xffff_ffffu32;
+    let mut inbuf: Vec<u8> = Vec::new();
+    let mut inpos = 0usize;
     let mut decoder = LzmaDecoder::new(props);
     let mut out: Vec<u8> = Vec::new();
     let mut win = Window::reset_at(0, dict_size);
@@ -111,11 +173,18 @@ pub fn run_lzma1(
     let target_total = size.unwrap_or(u64::MAX);
     let mut ended = false;
     loop {
+        refill(src, &mut inbuf, &mut inpos, MARGIN)?;
+        let mut rc = RangeDecoder {
+            data: &inbuf,
+            pos: inpos,
+            range,
+            code,
+        };
         let remaining = target_total.saturating_sub(drained + out.len() as u64);
         let target = out
             .len()
             .saturating_add(usize::try_from(remaining).unwrap_or(usize::MAX));
-        let slice_end = out.len().saturating_add(SLICE);
+        let slice_end = out.len().saturating_add(STEP);
         let room = limit.saturating_sub(drained);
         let stop = decoder.decode(
             &mut rc,
@@ -126,11 +195,17 @@ pub fn run_lzma1(
             room,
             size.is_none(),
         )?;
+        if rc.overrun() {
+            return Err(truncated());
+        }
+        inpos = rc.pos;
+        range = rc.range;
+        code = rc.code;
         emit(&out[emitted..])?;
         emitted = out.len();
         match stop {
             Stop::Slice => {
-                if out.len() > dict_size + SLICE {
+                if out.len() > dict_size + KEEP_SLACK {
                     let cut = out.len() - dict_size;
                     out.drain(..cut);
                     emitted -= cut;
@@ -146,6 +221,13 @@ pub fn run_lzma1(
         }
     }
     let total = drained + out.len() as u64;
+    refill(src, &mut inbuf, &mut inpos, MARGIN)?;
+    let mut rc = RangeDecoder {
+        data: &inbuf,
+        pos: inpos,
+        range,
+        code,
+    };
     if size.is_some() && !ended {
         // The announced size has been reached: the end marker is allowed but not required.
         let clean = rc.clone().finished();
@@ -187,9 +269,21 @@ pub enum RawFilter {
     },
 }
 
-/// Decompresses a raw stream: the filters in encoding order, the last LZMA1 or LZMA2.
+/// Decompresses a raw stream held in memory: the filters in encoding order, the last LZMA1 or
+/// LZMA2.
 pub fn raw_decode(
     data: &[u8],
+    filters: &[RawFilter],
+    limit: u64,
+    memlimit: u64,
+    emit: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+) -> Result<u64, CompressFailure> {
+    raw_decode_from(&mut SliceSource::new(data), filters, limit, memlimit, emit)
+}
+
+/// Decompresses a raw stream read from `src`, in bounded memory.
+pub fn raw_decode_from<S: Source>(
+    src: &mut S,
     filters: &[RawFilter],
     limit: u64,
     memlimit: u64,
@@ -227,31 +321,28 @@ pub fn raw_decode(
                 return Err(memlimit_failure(need, memlimit));
             }
             if chain.is_empty() {
-                return run_lzma1(data, *props, dict as usize, None, limit, &mut deliver);
+                return run_lzma1_from(src, *props, dict as usize, None, limit, &mut deliver);
             }
-            let mut sink_total = 0u64;
-            let mut raw_out: Vec<u8> = Vec::new();
-            run_lzma1(data, *props, dict as usize, None, limit, &mut |bytes| {
-                raw_out.extend_from_slice(bytes);
-                sink_total += bytes.len() as u64;
-                Ok(())
+            let mut produced = 0u64;
+            run_lzma1_from(src, *props, dict as usize, None, limit, &mut |bytes| {
+                produced += bytes.len() as u64;
+                chain.feed(bytes, false, &mut deliver)
             })?;
-            chain.feed(&raw_out, true, &mut deliver)?;
-            Ok(sink_total)
+            chain.feed(&[], true, &mut deliver)?;
+            Ok(produced)
         }
         RawFilter::Lzma2 { dict_size } => {
             let need = super::xzdec::block_memory_pub(u64::from(*dict_size));
             if need > memlimit {
                 return Err(memlimit_failure(need, memlimit));
             }
-            let mut src = SliceSource::new(data);
             let mut lz = Lzma2Decoder::new(*dict_size as usize);
             let mut raw: Vec<u8> = Vec::new();
             let mut win = Window::reset_at(0, *dict_size as usize);
             let mut emitted = 0usize;
             let mut drained = 0u64;
             loop {
-                let (event, _) = lz.next_chunk(&mut src, &mut raw, &mut win, drained, limit)?;
+                let (event, _) = lz.next_chunk(src, &mut raw, &mut win, drained, limit)?;
                 let end = raw.len();
                 let fresh = raw[emitted..end].to_vec();
                 emitted = end;
@@ -267,7 +358,7 @@ pub fn raw_decode(
                     win.drained(cut);
                 }
             }
-            if src.pos < data.len() {
+            if !src.at_end() {
                 return Err(failure(
                     "E_COMPRESS_TRAILING_DATA",
                     "data follows the end of the LZMA2 stream",

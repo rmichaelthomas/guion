@@ -6,10 +6,10 @@ use super::legacy::{raw_decode, RawFilter};
 use super::lzma2enc::{LzmaOpts, DICT_SIZE_MAX, DICT_SIZE_MIN};
 use super::matchfinder::MfKind;
 use super::model::Props;
+use super::source::{SliceSource, Source};
 use super::xzdec::CheckKind;
 use super::xzenc::{self, FilterSpec};
 use crate::compress::{failure, CompressFailure};
-use std::io::Read;
 
 /// The preset `xz_compress` uses: 6, xz's default.
 pub const DEFAULT_PRESET: u32 = 6;
@@ -283,6 +283,11 @@ pub fn raw_decompress_to(
     memlimit: u64,
     emit: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
 ) -> Result<u64, CompressFailure> {
+    raw_decode(data, &raw_chain(filters)?, limit, memlimit, emit)
+}
+
+/// The decoding chain a filter text names.
+fn raw_chain(filters: &str) -> Result<Vec<RawFilter>, CompressFailure> {
     let mut chain = Vec::new();
     for f in parse_filters(filters)? {
         chain.push(match f {
@@ -303,7 +308,22 @@ pub fn raw_decompress_to(
             },
         });
     }
-    raw_decode(data, &chain, limit, memlimit, emit)
+    Ok(chain)
+}
+
+/// `raw_decompress_to` reading the compressed bytes from `reader` in bounded memory; the second
+/// value is the read error, if reading failed.
+pub fn raw_decompress_stream<R: std::io::Read>(
+    reader: R,
+    filters: &str,
+    limit: u64,
+    memlimit: u64,
+    emit: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+) -> (Result<u64, CompressFailure>, Option<std::io::Error>) {
+    let mut src = super::source::ReadSource::new(reader);
+    let result = raw_chain(filters)
+        .and_then(|chain| super::legacy::raw_decode_from(&mut src, &chain, limit, memlimit, emit));
+    (result, src.io_error.take())
 }
 
 /// Why a streamed compression stopped.
@@ -355,9 +375,22 @@ pub fn compress_stream<R: std::io::Read, W: std::io::Write>(
     Ok(written)
 }
 
-/// Compresses `size` bytes read from `reader` into `writer` as a `.lzma` file at a preset.
-/// The input is held in memory (the format records no sizes up front, so it is encoded as one
-/// piece), which is bounded by `size`.
+/// Reads exactly `buf.len()` bytes from `reader`.
+fn read_exact_piece<R: std::io::Read>(reader: &mut R, buf: &mut [u8]) -> Result<(), StreamError> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => return Err(StreamError::Shrank),
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(StreamError::Read(error)),
+        }
+    }
+    Ok(())
+}
+
+/// Compresses `size` bytes read from `reader` into `writer` as a `.lzma` file at a preset, in
+/// pieces: memory stays bounded by the dictionary window, not the size.
 pub fn alone_compress_stream<R: std::io::Read, W: std::io::Write>(
     mut reader: R,
     size: u64,
@@ -365,18 +398,47 @@ pub fn alone_compress_stream<R: std::io::Read, W: std::io::Write>(
     extreme: bool,
     mut writer: W,
 ) -> Result<u64, StreamError> {
-    let mut data = Vec::with_capacity(size.min(1 << 28) as usize);
-    reader
-        .by_ref()
-        .take(size)
-        .read_to_end(&mut data)
-        .map_err(StreamError::Read)?;
-    if (data.len() as u64) < size {
-        return Err(StreamError::Shrank);
+    let opts = LzmaOpts::from_preset(preset, extreme).expect("a checked preset");
+    let (header, opts) = xzenc::alone_header(&opts, size).expect("a checked preset");
+    writer.write_all(&header).map_err(StreamError::Write)?;
+    let mut stream = super::lzma2enc::Lzma1Stream::new(&opts, Some(size));
+    let mut written = header.len() as u64;
+    let mut piece = vec![0u8; 1 << 20];
+    let mut remaining = size;
+    while remaining > 0 {
+        let want = remaining.min(piece.len() as u64) as usize;
+        read_exact_piece(&mut reader, &mut piece[..want])?;
+        remaining -= want as u64;
+        stream.write(&piece[..want]);
+        let out = std::mem::take(&mut stream.out);
+        writer.write_all(&out).map_err(StreamError::Write)?;
+        written += out.len() as u64;
     }
-    let out = alone_compress_preset(&data, preset, extreme).expect("a checked preset");
+    stream.finish();
+    let out = std::mem::take(&mut stream.out);
     writer.write_all(&out).map_err(StreamError::Write)?;
-    Ok(out.len() as u64)
+    Ok(written + out.len() as u64)
+}
+
+/// Compresses `size` bytes read from `reader` into `writer` through a raw filter chain, in
+/// pieces. A chain that is not valid is the inner `Err`.
+pub fn raw_compress_stream<R: std::io::Read, W: std::io::Write>(
+    mut reader: R,
+    size: u64,
+    filters: &str,
+    mut writer: W,
+) -> Result<Result<u64, CompressFailure>, StreamError> {
+    let chain = match parse_filters(filters) {
+        Ok(chain) => chain,
+        Err(found) => return Ok(Err(found)),
+    };
+    let done = xzenc::raw_compress_pieces(
+        size,
+        &chain,
+        &mut |buf| read_exact_piece(&mut reader, buf),
+        &mut |bytes| writer.write_all(bytes).map_err(StreamError::Write),
+    )?;
+    Ok(done.map_err(text_failure))
 }
 
 /// Checks a level given to a tar or zip writer: 0 to 9 are xz presets, 10 to 19 the same presets
@@ -438,33 +500,56 @@ pub fn zip_lzma_decode(
     limit: u64,
     emit: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
 ) -> Result<u64, CompressFailure> {
+    zip_lzma_decode_from(&mut SliceSource::new(data), size, limit, emit)
+}
+
+/// `zip_lzma_decode` reading the entry from `reader` in bounded memory; the second value is the
+/// read error, if reading failed.
+pub fn zip_lzma_decode_stream<R: std::io::Read>(
+    reader: R,
+    size: Option<u64>,
+    limit: u64,
+    emit: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+) -> (Result<u64, CompressFailure>, Option<std::io::Error>) {
+    let mut src = super::source::ReadSource::new(reader);
+    let result = zip_lzma_decode_from(&mut src, size, limit, emit);
+    (result, src.io_error.take())
+}
+
+fn zip_lzma_decode_from<S: Source>(
+    src: &mut S,
+    size: Option<u64>,
+    limit: u64,
+    emit: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+) -> Result<u64, CompressFailure> {
     let corrupt = |why: &str| {
         failure(
             "E_COMPRESS_CORRUPT",
             format!("the LZMA entry is damaged: {why}"),
         )
     };
-    if data.len() < 4 {
-        return Err(failure(
+    let header_error = || {
+        failure(
             "E_COMPRESS_TRUNCATED",
             "the LZMA entry ends before its header",
-        ));
-    }
-    let props_size = usize::from(u16::from_le_bytes([data[2], data[3]]));
+        )
+    };
+    let head = src.take(4).map_err(|_| header_error())?.to_vec();
+    let props_size = usize::from(u16::from_le_bytes([head[2], head[3]]));
     if props_size != 5 {
         return Err(failure(
             "E_COMPRESS_UNSUPPORTED",
             format!("an LZMA entry with {props_size} property bytes (only 5 is defined)"),
         ));
     }
-    if data.len() < 9 {
-        return Err(failure(
-            "E_COMPRESS_TRUNCATED",
-            "the LZMA entry ends before its header",
-        ));
-    }
-    let props = Props::from_byte(data[4]).ok_or_else(|| corrupt("bad properties"))?;
-    let dict_size = u32::from_le_bytes([data[5], data[6], data[7], data[8]]);
+    let props_bytes = src.take(5).map_err(|_| header_error())?.to_vec();
+    let props = Props::from_byte(props_bytes[0]).ok_or_else(|| corrupt("bad properties"))?;
+    let dict_size = u32::from_le_bytes([
+        props_bytes[1],
+        props_bytes[2],
+        props_bytes[3],
+        props_bytes[4],
+    ]);
     let dict = (u64::from(dict_size).max(4096) + 15) & !15;
-    super::legacy::run_lzma1(&data[9..], props, dict as usize, size, limit, emit)
+    super::legacy::run_lzma1_from(src, props, dict as usize, size, limit, emit)
 }

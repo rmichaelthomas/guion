@@ -26,6 +26,7 @@ import lzma
 import os
 import pathlib
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -244,6 +245,106 @@ def run_b(n):
     record(s, "xz with explicit lc, lp, pb, mf, nice and dict decodes through lzma", bad == 0, f"{bad} bad")
 
 
+def bzip2_crc(data):
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte << 24
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if crc & 0x80000000 else (crc << 1) & 0xFFFFFFFF
+    return crc ^ 0xFFFFFFFF
+
+
+def rle1_encode(data):
+    out = bytearray()
+    i = 0
+    while i < len(data):
+        run = 1
+        while i + run < len(data) and data[i + run] == data[i] and run < 255:
+            run += 1
+        if run >= 4:
+            out += bytes([data[i]]) * 4 + bytes([run - 4])
+        else:
+            out += bytes([data[i]]) * run
+        i += run
+    return bytes(out)
+
+
+def rle1_decode(data):
+    out = bytearray()
+    i = 0
+    same = 0
+    last = -1
+    while i < len(data):
+        b = data[i]
+        i += 1
+        if same == 4:
+            out += bytes([last]) * b
+            same = 0
+            last = -1
+            continue
+        same = same + 1 if b == last else 1
+        last = b
+        out.append(b)
+    return bytes(out)
+
+
+def rand_numbers():
+    text = (ROOT / "crates/vm-core/src/bzip2/rand_table.rs").read_text()
+    numbers = [int(n) for n in re.findall(r"\b\d+\b", text.split("=", 1)[1])]
+    return numbers[:512]
+
+
+def randomised_block_check():
+    table = rand_numbers()
+    if len(table) != 512:
+        return False, f"rand table has {len(table)} entries"
+    failures = []
+    for index, plain in enumerate([b"hello randomised world, " * 40 + b"x" * 300 + bytes(range(256)) * 3,
+                                   (lambda r: bytes(r.randrange(4) for _ in range(5000)))(random.Random(5)),
+                                   b"a" * 1000 + b"b" * 7 + b"abc" * 100 + b"z" * 70000 + bytes(range(256)) * 9]):
+        stream = bz2.compress(plain, 9)
+        rle = rle1_encode(plain)
+        to_go, at, masked = 0, 0, bytearray()
+        for byte in rle:
+            if to_go == 0:
+                to_go = table[at]
+                at = (at + 1) % 512
+            to_go -= 1
+            masked.append(byte ^ (1 if to_go == 1 else 0))
+        out = rle1_decode(bytes(masked))
+        crc = bzip2_crc(out)
+        bits = int.from_bytes(stream, "big")
+        total = len(stream) * 8
+        def get(pos, count):
+            return (bits >> (total - pos - count)) & ((1 << count) - 1)
+        def put(pos, count, value):
+            nonlocal bits
+            shift = total - pos - count
+            bits = (bits & ~(((1 << count) - 1) << shift)) | (value << shift)
+        if get(32, 48) != 0x314159265359 or get(80, 32) != bzip2_crc(plain) or get(112, 1) != 0:
+            failures.append(f"case {index}: unexpected block header")
+            continue
+        end = next((pos for pos in range(total - 80, total - 80 - 8, -1) if get(pos, 48) == 0x177245385090), None)
+        if end is None:
+            failures.append(f"case {index}: no end-of-stream marker")
+            continue
+        put(80, 32, crc)
+        put(112, 1, 1)
+        put(end + 48, 32, crc)
+        patched = bits.to_bytes(len(stream), "big")
+        try:
+            want = bz2.decompress(patched)
+        except (OSError, ValueError) as error:
+            failures.append(f"case {index}: libbz2 refused the built stream: {error}")
+            continue
+        rc, got, code = codec(["bz-dec"], patched)
+        if rc != 0 or got != want or want != out:
+            failures.append(f"case {index}: ours rc={rc} {code}, equal to libbz2: {got == want}")
+        if want == plain:
+            failures.append(f"case {index}: the randomised stream decoded to the unmasked plaintext")
+    return not failures, "; ".join(failures)
+
+
 def run_c():
     s = "C"
     good = bad = 0
@@ -294,10 +395,14 @@ def run_c():
             detail.append(f"{path.name}: rc={rc} {code}")
         count += 1
     record(s, f"bzip2 sample files (Go testdata, {count} files) agree with bz2", count > 0 and not detail, "; ".join(detail[:6]))
-    # randomised block (old streams): craft by flipping the randomised bit is not valid; the Go
-    # suite has one in Isaac.bz2 style files when present.
-    rand = [p for p in samples if "rand" in p.name.lower()]
-    record(s, "bzip2 randomised-block stream decodes" if rand else "bzip2 randomised-block stream (none in the sample set; covered by unit tests)", True)
+    # Randomised blocks (written by bzip2 0.9.0 and earlier; libbz2 still reads them). No public
+    # test corpus with one was found, so one is built from a real libbz2 stream: the block's
+    # randomised bit is set, the plaintext it now decodes to is worked out from libbz2's rule
+    # (the 512-entry table of the bzip2 source, applied to the bytes before the run-length stage),
+    # and the block and stream CRCs are patched to match. libbz2 itself is the oracle: it checks
+    # both CRCs, so if `bz2` decodes the stream, the stream is a valid randomised one.
+    rand_ok, rand_why = randomised_block_check()
+    record(s, "bzip2 randomised-block streams (built from a libbz2 stream, libbz2 as the oracle) agree with bz2", rand_ok, rand_why)
     # multi-stream and concatenation
     data = make_input(2)
     cat = bz2.compress(data, 3) + bz2.compress(data, 9) + bz2.compress(b"", 1)
@@ -346,6 +451,52 @@ def run_d(mutations):
     done = subprocess.run(["/usr/bin/time", "-l", str(CODEC), "bz-dec"], input=bomb, capture_output=True)
     rss = next((int(l.split()[0]) for l in done.stderr.decode().splitlines() if "maximum resident" in l), 0)
     record(s, "bzip2: a 200 MB bomb decodes within bounded memory (the ceiling is the caller's)", done.returncode in (0, 1) and rss < 1500 << 20, f"rss={rss >> 20} MiB")
+
+
+def run_d_files(work):
+    """The file forms keep memory constant: 200 MB of incompressible data goes through every
+    compress and decompress file function and the peak resident size stays far below the size."""
+    s = "D"
+    size = 200 * 1024 * 1024
+    source = work / "big.bin"
+    with open(source, "wb") as f:
+        rng = random.Random(11)
+        for _ in range(size // (1 << 20)):
+            f.write(rng.randbytes(1 << 20))
+    cases = [
+        ("bzip2", 'bzip2_compress_file("big.bin", "big.z", 9)', 'bzip2_decompress_file("big.z", "big.out")'),
+        ("xz", 'xz_compress_file("big.bin", "big.z", 3, false)', 'xz_decompress_file("big.z", "big.out")'),
+        ("lzma_alone", 'lzma_alone_compress_file("big.bin", "big.z", 3, false)', 'lzma_alone_decompress_file("big.z", "big.out")'),
+        ("lzma_raw lzma1", 'lzma_raw_compress_file("big.bin", "big.z", "lzma1:preset=3")', 'lzma_raw_decompress_file("big.z", "big.out", "lzma1:preset=3")'),
+        ("lzma_raw lzma2", 'lzma_raw_compress_file("big.bin", "big.z", "delta:dist=2,lzma2:preset=3")', 'lzma_raw_decompress_file("big.z", "big.out", "delta:dist=2,lzma2:preset=3")'),
+    ]
+    (work / "guion.toml").write_text("[runtime]\nmax_file_bytes = 2000000000\nallocation_limit_bytes = 4000000000\n"
+                                     "decompress_limit_bytes = 8000000000\ninstruction_limit = 100000000000\nmax_collection_items = 10000000\n")
+    for name, compress, decompress in cases:
+        peaks = []
+        ok = True
+        for label, call in (("compress", compress), ("decompress", decompress)):
+            (work / "main.gu").write_text(HEAD + "fn main() -> Int:\n    unwrap(" + call + ")\n    return 0\n")
+            done = subprocess.run(["/usr/bin/time", "-l", str(GUION), "run", "--file-root", str(work), "main.gu"],
+                                  cwd=work, capture_output=True, text=True, timeout=3600)
+            rss = next((int(l.split()[0]) for l in done.stderr.splitlines() if "maximum resident" in l), 1 << 40)
+            peaks.append(f"{label} {rss >> 20} MiB")
+            ok = ok and done.returncode == 0 and rss < 160 << 20
+        same = False
+        if ok:
+            a, b = hashlib_file(source), hashlib_file(work / "big.out")
+            same = a == b
+        record(s, f"file forms keep constant memory: {name} on 200 MB ({', '.join(peaks)})", ok and same, "")
+        for f in ("big.z", "big.out"):
+            (work / f).unlink(missing_ok=True)
+
+
+def hashlib_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 22):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def run_e(skip_cargo):
@@ -474,7 +625,7 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
         {"A": lambda: run_a(args.inputs), "B": lambda: run_b(args.inputs), "C": run_c,
-         "D": lambda: run_d(args.mutations), "E": lambda: run_e(args.skip_cargo), "F": lambda: run_f(work)}[section]()
+         "D": lambda: (run_d(args.mutations), run_d_files(work)), "E": lambda: run_e(args.skip_cargo), "F": lambda: run_f(work)}[section]()
         shutil.rmtree(work, ignore_errors=True)
     failed = [r for r in results if not r[2]]
     lines = [f"{sec} {name}: {'pass' if ok else 'FAIL'} {'' if ok else detail}" for sec, name, ok, detail in results]

@@ -119,8 +119,9 @@ pub import "std:http_types"
 # checks above. The file forms are xz_compress_file(source, destination, preset, extreme) and
 # xz_decompress_file, lzma_alone_compress_file and lzma_alone_decompress_file, and
 # lzma_raw_compress_file(source, destination, filters) and lzma_raw_decompress_file(source,
-# destination, filters); the compressors and xz_decompress_file stream, the other two read the
-# compressed file whole. The decompress ceiling is `[runtime] decompress_limit_bytes`.
+# destination, filters). Every file form streams: memory is the codec's dictionary window plus a
+# bounded piece of input, whatever the file's size. The decompress ceiling is `[runtime]
+# decompress_limit_bytes`.
 
 # Deflate levels, raw deflate and checksums (artifact format 99). Guion's own deflate (RFC 1951)
 # follows zlib's strategy at every level from 0 to 9 and writes streams as small as zlib's:

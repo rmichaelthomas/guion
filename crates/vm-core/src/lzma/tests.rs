@@ -286,3 +286,109 @@ impl XzWriterProbe {
         out
     }
 }
+
+/// A reader that hands out at most `step` bytes per call, so the streaming decoders refill their
+/// input buffers many times.
+struct Trickle<'a> {
+    data: &'a [u8],
+    step: usize,
+}
+
+impl std::io::Read for Trickle<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.step.min(buf.len()).min(self.data.len());
+        buf[..n].copy_from_slice(&self.data[..n]);
+        self.data = &self.data[n..];
+        Ok(n)
+    }
+}
+
+#[test]
+fn alone_raw_and_zip_lzma_stream_from_a_reader() {
+    let data = sample(900_000, 4);
+    let mut random = Vec::new();
+    let mut x = 0x1234_5678_9abc_def0u64;
+    for _ in 0..400_000 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        random.push(x as u8);
+    }
+    for input in [&data, &random] {
+        let o = LzmaOpts::from_preset(3, false).unwrap();
+        let alone = alone_compress(input, &o).unwrap();
+        for step in [1usize, 7, 4096, 1 << 20] {
+            let mut back = Vec::new();
+            let (result, io) = lzma_alone_decompress_stream(
+                Trickle { data: &alone, step },
+                u64::MAX,
+                u64::MAX,
+                &mut |b| {
+                    back.extend_from_slice(b);
+                    Ok(())
+                },
+            );
+            assert!(io.is_none());
+            assert_eq!(result.unwrap(), input.len() as u64, "step {step}");
+            assert_eq!(&back, input);
+        }
+        // A cut stream is truncated, and bytes after the end are trailing data, however the
+        // reader hands them out.
+        let cut = &alone[..alone.len() - 3];
+        let (result, _) = lzma_alone_decompress_stream(
+            Trickle { data: cut, step: 5 },
+            u64::MAX,
+            u64::MAX,
+            &mut |_| Ok(()),
+        );
+        // Reading past the end gives zeros, which may decode to an invalid symbol first.
+        let code = result.unwrap_err().code;
+        assert!(
+            code == "E_COMPRESS_TRUNCATED" || code == "E_COMPRESS_CORRUPT",
+            "{code}"
+        );
+        let mut long = alone.clone();
+        long.extend_from_slice(&[1, 2, 3]);
+        let (result, _) = lzma_alone_decompress_stream(
+            Trickle {
+                data: &long,
+                step: 5,
+            },
+            u64::MAX,
+            u64::MAX,
+            &mut |_| Ok(()),
+        );
+        assert_eq!(result.unwrap_err().code, "E_COMPRESS_TRAILING_DATA");
+        for filters in [
+            "lzma1:preset=2",
+            "delta:dist=3,lzma1:preset=2",
+            "x86,lzma2:preset=2",
+        ] {
+            let raw = raw_compress_filters(input, filters).unwrap();
+            for step in [1usize, 5000] {
+                let mut back = Vec::new();
+                let (result, _) = raw_decompress_stream(
+                    Trickle { data: &raw, step },
+                    filters,
+                    u64::MAX,
+                    u64::MAX,
+                    &mut |b| {
+                        back.extend_from_slice(b);
+                        Ok(())
+                    },
+                );
+                result.unwrap();
+                assert_eq!(&back, input, "{filters} step {step}");
+            }
+            // The streaming encoder gives the bytes the in-memory one does.
+            let mut streamed = Vec::new();
+            raw_compress_stream(&input[..], input.len() as u64, filters, &mut streamed)
+                .unwrap()
+                .unwrap();
+            assert_eq!(streamed, raw, "{filters}");
+        }
+        let mut streamed = Vec::new();
+        alone_compress_stream(&input[..], input.len() as u64, 3, false, &mut streamed).unwrap();
+        assert_eq!(streamed, alone);
+    }
+}

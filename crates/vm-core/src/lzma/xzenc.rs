@@ -305,8 +305,8 @@ pub fn alone_compress(data: &[u8], opts: &LzmaOpts) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Compresses `data` with a raw chain: the filters, then LZMA1 (with an end marker) or LZMA2.
-pub fn raw_compress(data: &[u8], filters: &[FilterSpec]) -> Result<Vec<u8>, String> {
+/// Checks a raw chain and splits it into the filters before the LZMA filter and that filter.
+fn split_raw(filters: &[FilterSpec]) -> Result<(&FilterSpec, &[FilterSpec]), String> {
     let (last, rest) = filters
         .split_last()
         .ok_or("a raw filter chain cannot be empty")?;
@@ -330,6 +330,12 @@ pub fn raw_compress(data: &[u8], filters: &[FilterSpec]) -> Result<Vec<u8>, Stri
             _ => {}
         }
     }
+    Ok((last, rest))
+}
+
+/// Compresses `data` with a raw chain: the filters, then LZMA1 (with an end marker) or LZMA2.
+pub fn raw_compress(data: &[u8], filters: &[FilterSpec]) -> Result<Vec<u8>, String> {
+    let (last, rest) = split_raw(filters)?;
     let mut front = Front::new(rest);
     let mut out;
     match last {
@@ -355,4 +361,82 @@ pub fn raw_compress(data: &[u8], filters: &[FilterSpec]) -> Result<Vec<u8>, Stri
     }
     let _ = &mut out;
     Ok(out)
+}
+
+/// Compresses `size` bytes read from `read_piece` through a raw chain into `write_piece`, in
+/// pieces: memory is the encoder's window plus one piece, whatever the size.
+pub fn raw_compress_pieces<E>(
+    size: u64,
+    filters: &[FilterSpec],
+    read_piece: &mut dyn FnMut(&mut [u8]) -> Result<(), E>,
+    write_piece: &mut dyn FnMut(&[u8]) -> Result<(), E>,
+) -> Result<Result<u64, String>, E> {
+    let (last, rest) = match split_raw(filters) {
+        Ok(split) => split,
+        Err(message) => return Ok(Err(message)),
+    };
+    let mut front = Front::new(rest);
+    enum Back {
+        Two(Lzma2Encoder),
+        One(Lzma1Stream),
+    }
+    let mut back = match last {
+        FilterSpec::Lzma2(o) => {
+            if let Err(message) = o.validate() {
+                return Ok(Err(message));
+            }
+            Back::Two(Lzma2Encoder::new(&cap_dict(*o, size), Some(size)))
+        }
+        FilterSpec::Lzma1(o) => {
+            if let Err(message) = o.validate() {
+                return Ok(Err(message));
+            }
+            Back::One(Lzma1Stream::new(&cap_dict(*o, size), Some(size)))
+        }
+        _ => return Ok(Err("a raw filter chain must end with an lzma filter".into())),
+    };
+    let mut written = 0u64;
+    let mut piece = vec![0u8; 1 << 20];
+    let mut remaining = size;
+    while remaining > 0 {
+        let want = remaining.min(piece.len() as u64) as usize;
+        read_piece(&mut piece[..want])?;
+        remaining -= want as u64;
+        match &mut back {
+            Back::Two(e) => front.feed(0, &piece[..want], &mut |d| e.write(d)),
+            Back::One(s) => front.feed(0, &piece[..want], &mut |d| s.write(d)),
+        }
+        let out = match &mut back {
+            Back::Two(e) => std::mem::take(&mut e.out),
+            Back::One(s) => std::mem::take(&mut s.out),
+        };
+        written += out.len() as u64;
+        write_piece(&out)?;
+    }
+    let out = match &mut back {
+        Back::Two(e) => {
+            front.finish(&mut |d| e.write(d));
+            e.finish();
+            std::mem::take(&mut e.out)
+        }
+        Back::One(s) => {
+            front.finish(&mut |d| s.write(d));
+            s.finish();
+            std::mem::take(&mut s.out)
+        }
+    };
+    written += out.len() as u64;
+    write_piece(&out)?;
+    Ok(Ok(written))
+}
+
+/// The `.lzma` header for `opts` after the dictionary is capped for `size` bytes of input.
+pub fn alone_header(opts: &LzmaOpts, size: u64) -> Result<(Vec<u8>, LzmaOpts), String> {
+    opts.validate()?;
+    let opts = cap_dict(*opts, size);
+    let mut out = Vec::new();
+    out.push(((opts.pb * 5 + opts.lp) * 9 + opts.lc) as u8);
+    out.extend_from_slice(&alone_dict_size(opts.dict_size).to_le_bytes());
+    out.extend_from_slice(&u64::MAX.to_le_bytes());
+    Ok((out, opts))
 }
