@@ -124,11 +124,11 @@ mod shared_text_tests {
 mod tests {
     use super::Shared;
     use super::{
-        ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, CodecFunction,
-        CryptoFunction, DeflateFunction, ExternalFunction, ExternalKind, FileErrorValue,
-        FsFunction, Function, Instruction, JsonErrorValue, ListFunction, NetFunction, Op,
-        PackageIdentity, ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span,
-        TlsFunction, Type, Value, ZstdFunction,
+        ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
+        CodecFunction, CryptoFunction, DeflateFunction, ExternalFunction, ExternalKind,
+        FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue, ListFunction,
+        NetFunction, Op, PackageIdentity, ProcessFunction, RegexFunction, ResourceLimits,
+        SharedJson, Span, TlsFunction, Type, Value, XzFunction, ZstdFunction,
     };
 
     #[test]
@@ -1776,12 +1776,38 @@ mod tests {
     }
 
     #[test]
+    fn bzip2_and_xz_functions_are_gated_on_the_format_that_added_them() {
+        for function in Bzip2Function::ALL {
+            assert_gated(Op::Bzip2(function), 100);
+        }
+        for function in XzFunction::ALL {
+            assert_gated(Op::Xz(function), 100);
+        }
+        assert_gated(Op::Archive(ArchiveFunction::ZipPackMethod), 100);
+        for function in [
+            FsFunction::Bzip2CompressFile,
+            FsFunction::Bzip2DecompressFile,
+            FsFunction::XzCompressFile,
+            FsFunction::XzDecompressFile,
+            FsFunction::LzmaAloneCompressFile,
+            FsFunction::LzmaAloneDecompressFile,
+            FsFunction::LzmaRawCompressFile,
+            FsFunction::LzmaRawDecompressFile,
+            FsFunction::ZipWriteMethod,
+        ] {
+            assert_gated(Op::Fs(function), 100);
+        }
+    }
+
+    #[test]
     fn deflate_functions_are_gated_on_the_format_that_added_them() {
         for function in DeflateFunction::ALL {
             assert_gated(Op::Deflate(function), 99);
         }
         for function in ArchiveFunction::ALL {
-            assert_gated(Op::Archive(function), 99);
+            if function != ArchiveFunction::ZipPackMethod {
+                assert_gated(Op::Archive(function), 99);
+            }
         }
         for function in [
             FsFunction::GzipCompressFileLevel,
@@ -1830,7 +1856,7 @@ mod tests {
         assert_eq!(read, "fs_make_link requires artifact format 91");
         assert_eq!(FsFunction::MakeLink.code(), 25);
         assert_eq!(FsFunction::from_code(25), Some(FsFunction::MakeLink));
-        assert_eq!(FsFunction::from_code(38), None);
+        assert_eq!(FsFunction::from_code(47), None);
         assert_eq!(FsFunction::MakeLink.arity(), 2);
         assert!(FsFunction::MakeLink.writes());
         assert_eq!(
@@ -4733,10 +4759,34 @@ pub enum FsFunction {
     ZipExtract,
     /// A directory written as a zip archive at a level (format 99).
     ZipWrite,
+    /// Streamed bzip2 compression of one file into another at a block size given as decimal text
+    /// (format 100).
+    Bzip2CompressFile,
+    /// Streamed bzip2 decompression of one file into another, bounded by the runtime ceiling
+    /// (format 100).
+    Bzip2DecompressFile,
+    /// Streamed `.xz` compression of one file into another at a preset given as text such as
+    /// `6` or `6e` (format 100).
+    XzCompressFile,
+    /// Streamed `.xz` decompression of one file into another (format 100).
+    XzDecompressFile,
+    /// `.lzma` compression of one file into another at a preset given as text (format 100).
+    LzmaAloneCompressFile,
+    /// `.lzma` decompression of one file into another (format 100).
+    LzmaAloneDecompressFile,
+    /// Raw LZMA compression of one file into another through a filter chain given as text
+    /// (format 100).
+    LzmaRawCompressFile,
+    /// Raw LZMA decompression of one file into another through a filter chain given as text
+    /// (format 100).
+    LzmaRawDecompressFile,
+    /// `zip_write` with the entry method (`deflate`, `bzip2` or `lzma`) named (format 100):
+    /// directory, archive, method, level, comment.
+    ZipWriteMethod,
 }
 
 impl FsFunction {
-    const ALL: [FsFunction; 38] = [
+    const ALL: [FsFunction; 47] = [
         FsFunction::Exists,
         FsFunction::Kind,
         FsFunction::Size,
@@ -4775,6 +4825,15 @@ impl FsFunction {
         FsFunction::ZipReadEntry,
         FsFunction::ZipExtract,
         FsFunction::ZipWrite,
+        FsFunction::Bzip2CompressFile,
+        FsFunction::Bzip2DecompressFile,
+        FsFunction::XzCompressFile,
+        FsFunction::XzDecompressFile,
+        FsFunction::LzmaAloneCompressFile,
+        FsFunction::LzmaAloneDecompressFile,
+        FsFunction::LzmaRawCompressFile,
+        FsFunction::LzmaRawDecompressFile,
+        FsFunction::ZipWriteMethod,
     ];
 
     pub fn code(self) -> u8 {
@@ -4829,6 +4888,15 @@ impl FsFunction {
             FsFunction::ZipReadEntry => "FsOpZipReadEntry",
             FsFunction::ZipExtract => "FsOpZipExtract",
             FsFunction::ZipWrite => "FsOpZipWrite",
+            FsFunction::Bzip2CompressFile => "FsOpBzip2CompressFile",
+            FsFunction::Bzip2DecompressFile => "FsOpBzip2DecompressFile",
+            FsFunction::XzCompressFile => "FsOpXzCompressFile",
+            FsFunction::XzDecompressFile => "FsOpXzDecompressFile",
+            FsFunction::LzmaAloneCompressFile => "FsOpLzmaAloneCompressFile",
+            FsFunction::LzmaAloneDecompressFile => "FsOpLzmaAloneDecompressFile",
+            FsFunction::LzmaRawCompressFile => "FsOpLzmaRawCompressFile",
+            FsFunction::LzmaRawDecompressFile => "FsOpLzmaRawDecompressFile",
+            FsFunction::ZipWriteMethod => "FsOpZipWriteMethod",
         }
     }
 
@@ -4854,14 +4922,23 @@ impl FsFunction {
             | FsFunction::ZstdDecompressFile
             | FsFunction::BrotliDecompressFile
             | FsFunction::TarListCompressed
+            | FsFunction::Bzip2DecompressFile
+            | FsFunction::XzDecompressFile
+            | FsFunction::LzmaAloneDecompressFile
             | FsFunction::ZipList => 2,
             FsFunction::ReadRange
             | FsFunction::ZstdCompressFile
             | FsFunction::BrotliCompressFile
             | FsFunction::GzipCompressFileLevel
             | FsFunction::TarReadCompressed
+            | FsFunction::Bzip2CompressFile
+            | FsFunction::XzCompressFile
+            | FsFunction::LzmaAloneCompressFile
+            | FsFunction::LzmaRawCompressFile
+            | FsFunction::LzmaRawDecompressFile
             | FsFunction::ZipExtract => 3,
             FsFunction::TarWriteCompressed | FsFunction::ZipReadEntry | FsFunction::ZipWrite => 4,
+            FsFunction::ZipWriteMethod => 5,
             _ => 1,
         }
     }
@@ -4906,6 +4983,15 @@ impl FsFunction {
                 | FsFunction::TarReadCompressed
                 | FsFunction::ZipExtract
                 | FsFunction::ZipWrite
+                | FsFunction::Bzip2CompressFile
+                | FsFunction::Bzip2DecompressFile
+                | FsFunction::XzCompressFile
+                | FsFunction::XzDecompressFile
+                | FsFunction::LzmaAloneCompressFile
+                | FsFunction::LzmaAloneDecompressFile
+                | FsFunction::LzmaRawCompressFile
+                | FsFunction::LzmaRawDecompressFile
+                | FsFunction::ZipWriteMethod
         )
     }
 }
@@ -5136,6 +5222,159 @@ impl DeflateFunction {
     }
 }
 
+impl Op {
+    /// The bzip2, xz and in-memory zip operations of format 100 by their instruction names.
+    pub fn format_100_from_op_name(name: &str) -> Option<Op> {
+        if let Some(function) = Bzip2Function::from_op_name(name) {
+            return Some(Op::Bzip2(function));
+        }
+        if let Some(function) = XzFunction::from_op_name(name) {
+            return Some(Op::Xz(function));
+        }
+        None
+    }
+}
+
+/// The bzip2 operations of format 100 behind `Op::Bzip2`. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bzip2Function {
+    /// `(data)` to `Bytes`: one stream at level 9.
+    Compress,
+    /// `(data, max_output)` to `Result[Bytes, StdError]`: every stream, concatenated.
+    Decompress,
+    /// `(data, level)` to `Result[Bytes, StdError]`: level 1 to 9, or -1 for 9.
+    CompressLevel,
+}
+
+impl Bzip2Function {
+    pub const ALL: [Bzip2Function; 3] = [
+        Bzip2Function::Compress,
+        Bzip2Function::Decompress,
+        Bzip2Function::CompressLevel,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every bzip2 function is listed") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    /// The instruction name used by builtin catalogs and the textual bytecode form.
+    pub fn op_name(self) -> &'static str {
+        match self {
+            Bzip2Function::Compress => "Bzip2Compress",
+            Bzip2Function::Decompress => "Bzip2Decompress",
+            Bzip2Function::CompressLevel => "Bzip2CompressLevel",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    /// Number of operands the function pops.
+    pub fn arity(self) -> usize {
+        match self {
+            Bzip2Function::Compress => 1,
+            _ => 2,
+        }
+    }
+}
+
+/// The xz and LZMA operations of format 100 behind `Op::Xz`. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XzFunction {
+    /// `(data)` to `Bytes`: one `.xz` stream at preset 6 with a CRC-64 check.
+    Compress,
+    /// `(data, preset, extreme, check)` to `Result[Bytes, StdError]`.
+    CompressPreset,
+    /// `(data, filters, check)` to `Result[Bytes, StdError]`: a filter chain written as text.
+    CompressFilters,
+    /// `(data, max_output)` to `Result[Bytes, StdError]`: every stream, concatenated.
+    Decompress,
+    /// `(data, max_output, memlimit)` to `Result[Bytes, StdError]`.
+    DecompressMemlimit,
+    /// `(data, preset, extreme)` to `Result[Bytes, StdError]`: a `.lzma` file.
+    AloneCompress,
+    /// `(data, filters)` to `Result[Bytes, StdError]`: a `.lzma` file from one lzma1 filter.
+    AloneCompressFilters,
+    /// `(data, max_output, memlimit)` to `Result[Bytes, StdError]`: a `.lzma` file.
+    AloneDecompress,
+    /// `(data, filters)` to `Result[Bytes, StdError]`: a raw stream.
+    RawCompress,
+    /// `(data, filters, max_output, memlimit)` to `Result[Bytes, StdError]`: a raw stream.
+    RawDecompress,
+}
+
+impl XzFunction {
+    pub const ALL: [XzFunction; 10] = [
+        XzFunction::Compress,
+        XzFunction::CompressPreset,
+        XzFunction::CompressFilters,
+        XzFunction::Decompress,
+        XzFunction::DecompressMemlimit,
+        XzFunction::AloneCompress,
+        XzFunction::AloneCompressFilters,
+        XzFunction::AloneDecompress,
+        XzFunction::RawCompress,
+        XzFunction::RawDecompress,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every xz function is listed") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    /// The instruction name used by builtin catalogs and the textual bytecode form.
+    pub fn op_name(self) -> &'static str {
+        match self {
+            XzFunction::Compress => "XzCompress",
+            XzFunction::CompressPreset => "XzCompressPreset",
+            XzFunction::CompressFilters => "XzCompressFilters",
+            XzFunction::Decompress => "XzDecompress",
+            XzFunction::DecompressMemlimit => "XzDecompressMemlimit",
+            XzFunction::AloneCompress => "XzAloneCompress",
+            XzFunction::AloneCompressFilters => "XzAloneCompressFilters",
+            XzFunction::AloneDecompress => "XzAloneDecompress",
+            XzFunction::RawCompress => "XzRawCompress",
+            XzFunction::RawDecompress => "XzRawDecompress",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    /// Number of operands the function pops.
+    pub fn arity(self) -> usize {
+        match self {
+            XzFunction::Compress => 1,
+            XzFunction::Decompress | XzFunction::AloneCompressFilters | XzFunction::RawCompress => {
+                2
+            }
+            XzFunction::RawDecompress | XzFunction::CompressPreset => 4,
+            _ => 3,
+        }
+    }
+}
+
 /// The in-memory zip operations of format 99 behind `Op::Archive`. Codes are append-only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveFunction {
@@ -5147,14 +5386,18 @@ pub enum ArchiveFunction {
     ZipPack,
     /// `(name)` to `Result[Text, StdError]`: the entry name made relative, or `E_ZIP_PATH`.
     ZipSafePath,
+    /// `(names, datas, modes, modified, comments, method, level, comment)` to
+    /// `Result[Bytes, StdError]` (format 100): `ZipPack` with the entry method named.
+    ZipPackMethod,
 }
 
 impl ArchiveFunction {
-    pub const ALL: [ArchiveFunction; 4] = [
+    pub const ALL: [ArchiveFunction; 5] = [
         ArchiveFunction::ZipListBytes,
         ArchiveFunction::ZipReadEntryBytes,
         ArchiveFunction::ZipPack,
         ArchiveFunction::ZipSafePath,
+        ArchiveFunction::ZipPackMethod,
     ];
 
     pub fn code(self) -> u8 {
@@ -5174,6 +5417,7 @@ impl ArchiveFunction {
             ArchiveFunction::ZipReadEntryBytes => "ArchiveZipReadEntryBytes",
             ArchiveFunction::ZipPack => "ArchiveZipPack",
             ArchiveFunction::ZipSafePath => "ArchiveZipSafePath",
+            ArchiveFunction::ZipPackMethod => "ArchiveZipPackMethod",
         }
     }
 
@@ -5190,6 +5434,7 @@ impl ArchiveFunction {
             ArchiveFunction::ZipReadEntryBytes => 4,
             ArchiveFunction::ZipPack => 7,
             ArchiveFunction::ZipSafePath => 1,
+            ArchiveFunction::ZipPackMethod => 8,
         }
     }
 }
@@ -5621,6 +5866,8 @@ pub enum Op {
     Brotli(BrotliFunction),
     Deflate(DeflateFunction),
     Archive(ArchiveFunction),
+    Bzip2(Bzip2Function),
+    Xz(XzFunction),
     Process(ProcessFunction),
     Net(NetFunction),
     Tls(TlsFunction),
@@ -5904,7 +6151,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 99;
+    pub const CURRENT_VERSION: u32 = 100;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -6300,6 +6547,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 100 && artifact_uses_format_100_bzip2_xz(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                BZIP2_XZ_FUNCTIONS_REQUIRE_100,
             ));
         }
         if self.format_version < 99 && artifact_uses_format_99_deflate(self) {
@@ -6741,6 +6994,18 @@ impl Artifact {
                     }
                     Op::Archive(function) => {
                         w.u8(253);
+                        w.u8(function.code());
+                    }
+                    // One tag for both codecs (the last but one free), a group byte telling them
+                    // apart, so tag 255 stays unused as an escape for a later format.
+                    Op::Bzip2(function) => {
+                        w.u8(254);
+                        w.u8(0);
+                        w.u8(function.code());
+                    }
+                    Op::Xz(function) => {
+                        w.u8(254);
+                        w.u8(1);
                         w.u8(function.code());
                     }
                     Op::Process(function) => {
@@ -7355,6 +7620,12 @@ impl Artifact {
                                 "ranged file reads and confined paths require artifact format 73",
                             ));
                         }
+                        if code >= 38 && format_version < 100 {
+                            return Err(ArtifactError::new(
+                                "E_ARTIFACT_VERSION",
+                                BZIP2_XZ_FUNCTIONS_REQUIRE_100,
+                            ));
+                        }
                         if code >= 30 && format_version < 99 {
                             return Err(ArtifactError::new(
                                 "E_ARTIFACT_VERSION",
@@ -7646,8 +7917,44 @@ impl Artifact {
                             DEFLATE_FUNCTIONS_REQUIRE_99,
                         ));
                     }
+                    254 if format_version >= 100 => {
+                        let group = r.u8()?;
+                        let code = r.u8()?;
+                        match group {
+                            0 => Op::Bzip2(Bzip2Function::from_code(code).ok_or_else(|| {
+                                ArtifactError::new(
+                                    "E_ARTIFACT_ENCODING",
+                                    format!("bzip2 instruction has unknown function code {code}"),
+                                )
+                            })?),
+                            1 => Op::Xz(XzFunction::from_code(code).ok_or_else(|| {
+                                ArtifactError::new(
+                                    "E_ARTIFACT_ENCODING",
+                                    format!("xz instruction has unknown function code {code}"),
+                                )
+                            })?),
+                            _ => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_ENCODING",
+                                    format!("compression instruction has unknown group {group}"),
+                                ));
+                            }
+                        }
+                    }
+                    254 => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_VERSION",
+                            BZIP2_XZ_FUNCTIONS_REQUIRE_100,
+                        ));
+                    }
                     253 if format_version >= 99 => {
                         let code = r.u8()?;
+                        if code >= 4 && format_version < 100 {
+                            return Err(ArtifactError::new(
+                                "E_ARTIFACT_VERSION",
+                                BZIP2_XZ_FUNCTIONS_REQUIRE_100,
+                            ));
+                        }
                         Op::Archive(ArchiveFunction::from_code(code).ok_or_else(|| {
                             ArtifactError::new(
                                 "E_ARTIFACT_ENCODING",
@@ -8589,6 +8896,32 @@ fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
             .code
             .iter()
             .any(|instruction| matches!(instruction.op, Op::List(_)))
+    })
+}
+
+const BZIP2_XZ_FUNCTIONS_REQUIRE_100: &str = "bzip2, xz and LZMA compression and decompression, their file functions and zip entries written with a named method require artifact format 100";
+
+fn artifact_uses_format_100_bzip2_xz(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::Bzip2(_)
+                    | Op::Xz(_)
+                    | Op::Archive(ArchiveFunction::ZipPackMethod)
+                    | Op::Fs(
+                        FsFunction::Bzip2CompressFile
+                            | FsFunction::Bzip2DecompressFile
+                            | FsFunction::XzCompressFile
+                            | FsFunction::XzDecompressFile
+                            | FsFunction::LzmaAloneCompressFile
+                            | FsFunction::LzmaAloneDecompressFile
+                            | FsFunction::LzmaRawCompressFile
+                            | FsFunction::LzmaRawDecompressFile
+                            | FsFunction::ZipWriteMethod
+                    )
+            )
+        })
     })
 }
 

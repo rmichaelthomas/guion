@@ -572,7 +572,16 @@ fn run_inner(
         | FsFunction::ZipList
         | FsFunction::ZipReadEntry
         | FsFunction::ZipExtract
-        | FsFunction::ZipWrite => {
+        | FsFunction::ZipWrite
+        | FsFunction::ZipWriteMethod
+        | FsFunction::Bzip2CompressFile
+        | FsFunction::Bzip2DecompressFile
+        | FsFunction::XzCompressFile
+        | FsFunction::XzDecompressFile
+        | FsFunction::LzmaAloneCompressFile
+        | FsFunction::LzmaAloneDecompressFile
+        | FsFunction::LzmaRawCompressFile
+        | FsFunction::LzmaRawDecompressFile => {
             super::compress::run_file_function(policy, function, operands, span)
         }
         FsFunction::MakeLink => {

@@ -1267,6 +1267,44 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                     )),
                 }
             }
+            Op::Bzip2(function) => {
+                let expected = bzip2_operand_types(*function);
+                for want in expected.iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "{} has the wrong operand types at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                if *function == guion_model::Bzip2Function::Compress {
+                    state.stack.push(Type::Bytes);
+                } else {
+                    state.stack.push(Type::Result(
+                        Box::new(Type::Bytes),
+                        Box::new(Type::Record("StdError".into())),
+                    ));
+                }
+            }
+            Op::Xz(function) => {
+                let expected = xz_operand_types(*function);
+                for want in expected.iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "{} has the wrong operand types at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                if *function == guion_model::XzFunction::Compress {
+                    state.stack.push(Type::Bytes);
+                } else {
+                    state.stack.push(Type::Result(
+                        Box::new(Type::Bytes),
+                        Box::new(Type::Record("StdError".into())),
+                    ));
+                }
+            }
             Op::Archive(function) => {
                 use guion_model::ArchiveFunction as A;
                 let list = |item: Type| Type::List(Box::new(item));
@@ -1285,6 +1323,16 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                         Type::Text,
                     ],
                     A::ZipSafePath => vec![Type::Text],
+                    A::ZipPackMethod => vec![
+                        list(Type::Text),
+                        list(Type::Bytes),
+                        list(Type::Int),
+                        list(Type::Int),
+                        list(Type::Text),
+                        Type::Text,
+                        Type::Int,
+                        Type::Text,
+                    ],
                 };
                 for want in expected.iter().rev() {
                     if &pop_type(&mut state.stack, pc)? != want {
@@ -1296,7 +1344,7 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                 }
                 let ok = match function {
                     A::ZipListBytes => list(Type::Text),
-                    A::ZipReadEntryBytes | A::ZipPack => Type::Bytes,
+                    A::ZipReadEntryBytes | A::ZipPack | A::ZipPackMethod => Type::Bytes,
                     A::ZipSafePath => Type::Text,
                 };
                 state.stack.push(Type::Result(
@@ -3111,6 +3159,30 @@ fn host_wire_type(
             .iter()
             .all(|argument| host_wire_type(argument, records, seen)),
         _ => false,
+    }
+}
+
+/// Operand types of a bzip2 function, in push order.
+fn bzip2_operand_types(function: guion_model::Bzip2Function) -> Vec<Type> {
+    use guion_model::Bzip2Function as B;
+    match function {
+        B::Compress => vec![Type::Bytes],
+        B::Decompress | B::CompressLevel => vec![Type::Bytes, Type::Int],
+    }
+}
+
+/// Operand types of an xz function, in push order.
+fn xz_operand_types(function: guion_model::XzFunction) -> Vec<Type> {
+    use guion_model::XzFunction as X;
+    match function {
+        X::Compress => vec![Type::Bytes],
+        X::CompressPreset => vec![Type::Bytes, Type::Int, Type::Bool, Type::Text],
+        X::CompressFilters => vec![Type::Bytes, Type::Text, Type::Text],
+        X::Decompress => vec![Type::Bytes, Type::Int],
+        X::DecompressMemlimit | X::AloneDecompress => vec![Type::Bytes, Type::Int, Type::Int],
+        X::AloneCompress => vec![Type::Bytes, Type::Int, Type::Bool],
+        X::AloneCompressFilters | X::RawCompress => vec![Type::Bytes, Type::Text],
+        X::RawDecompress => vec![Type::Bytes, Type::Text, Type::Int, Type::Int],
     }
 }
 

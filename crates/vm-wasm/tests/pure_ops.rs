@@ -491,6 +491,68 @@ fn main() -> Int:
 }
 
 #[test]
+fn browser_bzip2_and_xz_match_native() {
+    agree(
+        "compress-bzip2-xz",
+        r##"import "std:compress"
+import "std:encoding"
+import "std:crypto"
+import "std:zip"
+
+fn sample(size: Int) -> Bytes:
+    var parts: List[Bytes] = []
+    var n = 0
+    var total = 0
+    while total < size:
+        let piece = bytes_from_text("record " + int_to_text(n) + ": the quick brown fox jumps over the lazy dog, id=" + int_to_text(n * 7919 % 1000) + ";\n")
+        set parts = list_push(parts, piece)
+        set total = total + len(piece)
+        set n = n + 1
+    return bytes_join(parts)
+
+fn code_of(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return hex_encode(crypto_sha256(data))
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let data = sample(60000)
+    var out = ""
+    for level in [1, 5, 9]:
+        let packed = unwrap(bzip2_compress_level(data, level))
+        let back = unwrap(bzip2_decompress(packed, 100000))
+        set out = out + "bz" + int_to_text(level) + ":" + int_to_text(len(packed)) + ":" + hex_encode(crypto_sha256(packed)) + ":" + hex_encode(crypto_sha256(back)) + "|"
+    for preset in [0, 3, 6, 9]:
+        let packed = unwrap(xz_compress_preset(data, preset, preset == 3, "crc64"))
+        let back = unwrap(xz_decompress(packed, 100000))
+        set out = out + "xz" + int_to_text(preset) + ":" + int_to_text(len(packed)) + ":" + hex_encode(crypto_sha256(packed)) + ":" + hex_encode(crypto_sha256(back)) + "|"
+    set out = out + code_of(xz_compress_filters(data, "delta:dist=4,lzma2:preset=2", "sha256")) + "|"
+    set out = out + code_of(xz_compress_filters(data, "x86,lzma2:preset=1", "crc32")) + "|"
+    set out = out + code_of(lzma_alone_compress(data, 4, false)) + "|"
+    set out = out + code_of(lzma_raw_compress(data, "lzma2:preset=3")) + "|"
+    let ent = ZipInput("a.txt", data, 420, 315532800, "")
+    set out = out + code_of(zip_pack_method([ent], "bzip2", 6, "")) + "|" + code_of(zip_pack_method([ent], "lzma", 6, "")) + "|"
+    set out = out + code_of(xz_decompress(bytes_from_text("nope"), 100)) + "," + code_of(bzip2_decompress(bytes_from_text("nope"), 100)) + "," + code_of(bzip2_compress_level(data, 0)) + "," + code_of(xz_decompress_memlimit(xz_compress(data), 100000, 1))
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "bz1:",
+            "bz9:",
+            "xz0:",
+            "xz9:",
+            "E_COMPRESS_MEMLIMIT",
+            "E_COMPRESS_ARGUMENT",
+        ],
+    );
+}
+
+#[test]
 fn browser_brotli_matches_native() {
     agree(
         "compress-brotli",

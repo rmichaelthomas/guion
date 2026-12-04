@@ -398,7 +398,10 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
                                                         None => {
                                                             match guion_model::ArchiveFunction::from_op_name(other) {
                                                                 Some(function) => Op::Archive(function),
-                                                                None => Op::Tls(TlsFunction::from_op_name(other)?),
+                                                                None => match Op::format_100_from_op_name(other) {
+                                                                    Some(op) => op,
+                                                                    None => Op::Tls(TlsFunction::from_op_name(other)?),
+                                                                },
                                                             }
                                                         }
                                                     }

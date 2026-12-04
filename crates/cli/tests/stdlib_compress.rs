@@ -1021,3 +1021,104 @@ fn the_deflate_levels_and_checksums_work_from_a_program() {
         assert!(out.contains(expected), "{expected} missing from {out}");
     }
 }
+
+#[test]
+fn the_bzip2_and_xz_functions_work_from_a_program() {
+    let scratch = Scratch::new("compress-bzip2-xz");
+    let data = sample(400_000);
+    std::fs::write(scratch.root().join("data.bin"), &data).unwrap();
+    let good = program(
+        r#"    let data = unwrap(read_bytes("data.bin"))
+    assert(unwrap(bzip2_decompress(bzip2_compress(data), 500000)) == data)
+    var level = 1
+    while level <= 9:
+        assert(unwrap(bzip2_decompress(unwrap(bzip2_compress_level(data, level)), 500000)) == data)
+        set level = level + 1
+    assert(unwrap(xz_decompress(xz_compress(data), 500000)) == data)
+    let x = unwrap(xz_compress_preset(data, 3, true, "sha256"))
+    assert(unwrap(xz_decompress_memlimit(x, 500000, 1000000000)) == data)
+    let f = unwrap(xz_compress_filters(data, "delta:dist=4,lzma2:preset=1", "crc32"))
+    assert(unwrap(xz_decompress(f, 500000)) == data)
+    let a = unwrap(lzma_alone_compress(data, 4, false))
+    assert(unwrap(lzma_alone_decompress(a, 500000, 1000000000)) == data)
+    let r = unwrap(lzma_raw_compress(data, "lzma2:preset=2"))
+    assert(unwrap(lzma_raw_decompress(r, "lzma2:preset=2", 500000, 1000000000)) == data)
+    match xz_decompress(x, 10):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("limit " + problem.code)
+    match xz_decompress_memlimit(x, 500000, 1):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("mem " + problem.code)
+    match bzip2_compress_level(data, 10):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("level " + problem.code)
+    match xz_compress_preset(data, 10, false, "crc64"):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("preset " + problem.code)
+    match bzip2_decompress(bytes_slice(unwrap(bzip2_compress_level(data, 5)), 0, 100), 500000):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("cut " + problem.code)
+    print("ok")
+"#,
+    );
+    let out = ok(&run(&scratch, None, &good));
+    assert!(!out.contains("unexpected"), "{out}");
+    for expected in [
+        "limit E_COMPRESS_LIMIT",
+        "mem E_COMPRESS_MEMLIMIT",
+        "level E_COMPRESS_ARGUMENT",
+        "preset E_COMPRESS_ARGUMENT",
+        "cut E_COMPRESS_TRUNCATED",
+        "ok",
+    ] {
+        assert!(out.contains(expected), "{expected} missing from {out}");
+    }
+}
+
+#[test]
+fn the_bzip2_and_xz_file_forms_stream_both_ways() {
+    let scratch = Scratch::new("compress-bzip2-xz-files");
+    let root = scratch.root();
+    let data = sample(1_500_000);
+    std::fs::write(root.join("plain.txt"), &data).unwrap();
+    let source = program(
+        r#"    unwrap(bzip2_compress_file("plain.txt", "p.bz2", 9))
+    unwrap(bzip2_decompress_file("p.bz2", "b.out"))
+    unwrap(xz_compress_file("plain.txt", "p.xz", 6, false))
+    unwrap(xz_decompress_file("p.xz", "x.out"))
+    unwrap(lzma_alone_compress_file("plain.txt", "p.lzma", 3, true))
+    unwrap(lzma_alone_decompress_file("p.lzma", "l.out"))
+    unwrap(lzma_raw_compress_file("plain.txt", "p.raw", "lzma2:preset=1"))
+    unwrap(lzma_raw_decompress_file("p.raw", "r.out", "lzma2:preset=1"))
+    match xz_decompress_file("plain.txt", "junk.out"):
+        Ok(count):
+            print("unexpected ok")
+        Err(problem):
+            print("corrupt " + problem.code)
+    match bzip2_compress_file("plain.txt", "bad.bz2", 0):
+        Ok(count):
+            print("unexpected ok")
+        Err(problem):
+            print("level " + problem.code)
+"#,
+    );
+    let out = ok(&run(&scratch, None, &source));
+    assert!(!out.contains("unexpected"), "{out}");
+    assert!(out.contains("level E_COMPRESS_ARGUMENT"), "{out}");
+    assert!(out.contains("corrupt E_COMPRESS_"), "{out}");
+    for name in ["b.out", "x.out", "l.out", "r.out"] {
+        assert_eq!(std::fs::read(root.join(name)).unwrap(), data, "{name}");
+    }
+    assert!(!root.join("bad.bz2").exists());
+    assert!(!root.join("junk.out").exists());
+}

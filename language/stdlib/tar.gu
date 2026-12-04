@@ -73,9 +73,11 @@ pub fn tar_list(archive: Text) -> Result[List[Text], StdError]:
         Err(problem):
             return Err(tar_problem(problem, archive))
 
-# The compressed forms. `compression` is "gzip", "zstd", "brotli" or "none" for writing, and the
-# same or "auto" for reading and listing ("auto" is what tar_read does: gzip or zstd by its magic
-# number, otherwise a plain tar; Brotli has no magic number, so it is always named). A name that is
+# The compressed forms. `compression` is "gzip", "zstd", "brotli", "bzip2", "xz" or "none" for
+# writing, and the same or "auto" for reading and listing ("auto" is what tar_read does: gzip,
+# zstd, bzip2 or xz by its magic number, otherwise a plain tar; Brotli has no magic number, so it
+# is always named). Levels for bzip2 are 1 to 9 (-1 is 9); for xz 0 to 9, or 10 to 19 for the
+# extreme presets (-1 is 6). A name that is
 # anything else is E_COMPRESS_ARGUMENT.
 #
 # tar_write_compressed(directory, archive, compression, level) writes the archive of

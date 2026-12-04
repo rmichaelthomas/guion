@@ -27,6 +27,13 @@ use std::{
 pub mod array;
 mod array_compute;
 pub mod brotli;
+#[allow(
+    clippy::needless_range_loop,
+    clippy::manual_memcpy,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
+pub mod bzip2;
 pub mod json_decode;
 mod json_host;
 mod list_host;
@@ -35,6 +42,8 @@ pub use list_host::{apply_list_function, run_list_instruction};
 mod text_host;
 pub use text_host::{run_radix_instruction, run_text_case_instruction};
 pub mod compress;
+#[allow(clippy::too_many_arguments)]
+pub mod compress_ops;
 pub mod data;
 #[allow(
     clippy::needless_range_loop,
@@ -44,6 +53,13 @@ pub mod data;
 )]
 pub mod deflate;
 pub mod lz4;
+#[allow(
+    clippy::needless_range_loop,
+    clippy::manual_memcpy,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
+pub mod lzma;
 mod pure_host;
 pub mod snappy;
 pub use pure_host::{
@@ -5501,6 +5517,8 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Brotli(function) => function.op_name(),
         Op::Deflate(function) => function.op_name(),
         Op::Archive(function) => function.op_name(),
+        Op::Bzip2(function) => function.op_name(),
+        Op::Xz(function) => function.op_name(),
         Op::Process(function) => function.op_name(),
         Op::Net(function) => function.op_name(),
         Op::Tls(function) => function.op_name(),
@@ -8086,6 +8104,15 @@ fn fs_result_type(function: FsFunction) -> Type {
         | FsFunction::TarReadCompressed
         | FsFunction::ZipExtract
         | FsFunction::ZipWrite
+        | FsFunction::ZipWriteMethod
+        | FsFunction::Bzip2CompressFile
+        | FsFunction::Bzip2DecompressFile
+        | FsFunction::XzCompressFile
+        | FsFunction::XzDecompressFile
+        | FsFunction::LzmaAloneCompressFile
+        | FsFunction::LzmaAloneDecompressFile
+        | FsFunction::LzmaRawCompressFile
+        | FsFunction::LzmaRawDecompressFile
         | FsFunction::TarRead => Type::Int,
         FsFunction::TarList | FsFunction::TarListCompressed | FsFunction::ZipList => {
             Type::List(Box::new(Type::Text))

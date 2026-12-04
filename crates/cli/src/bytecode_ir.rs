@@ -584,11 +584,14 @@ fn parse_instruction(
                                         guion_model::ArchiveFunction::from_op_name(other).unwrap(),
                                     )
                                 }
-                                None => {
-                                    return Err(format!(
-                                        "unsupported IR opcode `{op_name}` at instruction {pc}"
-                                    ))
-                                }
+                                None => match Op::format_100_from_op_name(other) {
+                                    Some(op) => op,
+                                    None => {
+                                        return Err(format!(
+                                            "unsupported IR opcode `{op_name}` at instruction {pc}"
+                                        ))
+                                    }
+                                },
                             },
                         },
                     },
