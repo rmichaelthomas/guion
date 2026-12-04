@@ -2674,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.12.0"
 dependencies = [
  "guion-model",
  "proc-macro2",

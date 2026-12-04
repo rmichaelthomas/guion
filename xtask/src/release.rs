@@ -1288,6 +1288,20 @@ mod tests {
     }
 
     #[test]
+    fn release_id_carries_the_workspace_version() {
+        let manifest =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../Cargo.toml"))
+                .unwrap();
+        let workspace_version = manifest
+            .lines()
+            .skip_while(|line| line.trim() != "[workspace.package]")
+            .find_map(|line| line.strip_prefix("version = \""))
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap();
+        assert_eq!(env!("CARGO_PKG_VERSION"), workspace_version);
+    }
+
+    #[test]
     fn selects_x86_64_linux_release_identity() {
         assert_eq!(
             target_info_for("linux", "x86_64"),

@@ -1,6 +1,6 @@
 # Guion core
 
-This archive contains the Guion command-line tool and its self-hosted compiler for the listed ARM64 release target. The core commands do not require Python. Guion is pre-1.0; see the [stability policy](https://github.com/rmichaelthomas/guion/blob/main/docs/stability-policy.md) for what is and is not promised between releases.
+This archive contains the Guion command-line tool, its standard library and its documentation for one release target: the archive's file name and `release-manifest.json` name it. The core commands do not require Python. Guion is pre-1.0; see the [stability policy](https://github.com/rmichaelthomas/guion/blob/main/docs/stability-policy.md) for what is and is not promised between releases.
 
 ## Install
 

@@ -801,7 +801,7 @@ fn zip_writes_bzip2_and_lzma_entries_and_tar_bzip2_xz_are_read_by_other_tools() 
         let t = Command::new("bsdtar")
             .args(["-xOf", root.join(name).to_str().unwrap(), "a.txt"])
             .output()
-            .unwrap();
+            .unwrap_or_else(|e| panic!("bsdtar (libarchive) is needed to read {name}: {e}"));
         assert_eq!(t.stdout, b"hello\n", "{name}: {t:?}");
     }
     // Other tools read the tar.bz2 and tar.xz Guion writes.
