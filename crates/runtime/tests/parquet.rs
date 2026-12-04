@@ -427,7 +427,6 @@ fn an_empty_file_has_columns_and_no_rows() {
 fn the_refusal_fixtures_give_their_exact_codes() {
     for (name, wanted) in [
         ("nested", "E_PARQUET_UNSUPPORTED"),
-        ("brotli", "E_PARQUET_UNSUPPORTED"),
         ("uint64_big", "E_PARQUET_VALUE"),
         ("uint64_big_late", "E_PARQUET_VALUE"),
         ("binary", "E_PARQUET_UNSUPPORTED"),
@@ -440,6 +439,8 @@ fn the_refusal_fixtures_give_their_exact_codes() {
     ] {
         assert_eq!(code(read_path(name, &[])), wanted, "{name}");
     }
+    // Brotli pages read.
+    assert!(code(read_path("brotli", &[])).starts_with("ok:"));
     // The refused column can be left out: the rest of the file reads.
     assert_eq!(code(read_path("nested", &["id", "label"])), "ok:2");
     assert_eq!(code(read_path("binary", &["n"])), "ok:1");
