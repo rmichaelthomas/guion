@@ -124,11 +124,11 @@ mod shared_text_tests {
 mod tests {
     use super::Shared;
     use super::{
-        Artifact, BigInt, BrotliFunction, BuildMetadata, CodecFunction, CryptoFunction,
-        DeflateFunction, ExternalFunction, ExternalKind, FileErrorValue, FsFunction, Function,
-        Instruction, JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity,
-        ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span, TlsFunction, Type, Value,
-        ZstdFunction,
+        ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, CodecFunction,
+        CryptoFunction, DeflateFunction, ExternalFunction, ExternalKind, FileErrorValue,
+        FsFunction, Function, Instruction, JsonErrorValue, ListFunction, NetFunction, Op,
+        PackageIdentity, ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span,
+        TlsFunction, Type, Value, ZstdFunction,
     };
 
     #[test]
@@ -1780,7 +1780,21 @@ mod tests {
         for function in DeflateFunction::ALL {
             assert_gated(Op::Deflate(function), 99);
         }
-        assert_gated(Op::Fs(FsFunction::GzipCompressFileLevel), 99);
+        for function in ArchiveFunction::ALL {
+            assert_gated(Op::Archive(function), 99);
+        }
+        for function in [
+            FsFunction::GzipCompressFileLevel,
+            FsFunction::TarWriteCompressed,
+            FsFunction::TarReadCompressed,
+            FsFunction::TarListCompressed,
+            FsFunction::ZipList,
+            FsFunction::ZipReadEntry,
+            FsFunction::ZipExtract,
+            FsFunction::ZipWrite,
+        ] {
+            assert_gated(Op::Fs(function), 99);
+        }
     }
 
     #[test]
@@ -1816,7 +1830,7 @@ mod tests {
         assert_eq!(read, "fs_make_link requires artifact format 91");
         assert_eq!(FsFunction::MakeLink.code(), 25);
         assert_eq!(FsFunction::from_code(25), Some(FsFunction::MakeLink));
-        assert_eq!(FsFunction::from_code(31), None);
+        assert_eq!(FsFunction::from_code(38), None);
         assert_eq!(FsFunction::MakeLink.arity(), 2);
         assert!(FsFunction::MakeLink.writes());
         assert_eq!(
@@ -4704,10 +4718,25 @@ pub enum FsFunction {
     /// Streamed gzip compression of one file into another at a level given as decimal text
     /// (format 99); needs the file-read and file-write grants.
     GzipCompressFileLevel,
+    /// A tar archive of a directory written compressed with gzip, zstd or Brotli, or plain
+    /// (format 99); operands directory, archive, compression name, level as decimal text.
+    TarWriteCompressed,
+    /// A tar archive extracted, undoing the named compression (format 99).
+    TarReadCompressed,
+    /// A tar archive's entry names, undoing the named compression (format 99).
+    TarListCompressed,
+    /// A zip archive's entries as flat text fields (format 99).
+    ZipList,
+    /// One zip entry's bytes (format 99).
+    ZipReadEntry,
+    /// A zip archive extracted into a directory (format 99).
+    ZipExtract,
+    /// A directory written as a zip archive at a level (format 99).
+    ZipWrite,
 }
 
 impl FsFunction {
-    const ALL: [FsFunction; 31] = [
+    const ALL: [FsFunction; 38] = [
         FsFunction::Exists,
         FsFunction::Kind,
         FsFunction::Size,
@@ -4739,6 +4768,13 @@ impl FsFunction {
         FsFunction::BrotliCompressFile,
         FsFunction::BrotliDecompressFile,
         FsFunction::GzipCompressFileLevel,
+        FsFunction::TarWriteCompressed,
+        FsFunction::TarReadCompressed,
+        FsFunction::TarListCompressed,
+        FsFunction::ZipList,
+        FsFunction::ZipReadEntry,
+        FsFunction::ZipExtract,
+        FsFunction::ZipWrite,
     ];
 
     pub fn code(self) -> u8 {
@@ -4786,6 +4822,13 @@ impl FsFunction {
             FsFunction::BrotliCompressFile => "FsOpBrotliCompressFile",
             FsFunction::BrotliDecompressFile => "FsOpBrotliDecompressFile",
             FsFunction::GzipCompressFileLevel => "FsOpGzipCompressFileLevel",
+            FsFunction::TarWriteCompressed => "FsOpTarWriteCompressed",
+            FsFunction::TarReadCompressed => "FsOpTarReadCompressed",
+            FsFunction::TarListCompressed => "FsOpTarListCompressed",
+            FsFunction::ZipList => "FsOpZipList",
+            FsFunction::ZipReadEntry => "FsOpZipReadEntry",
+            FsFunction::ZipExtract => "FsOpZipExtract",
+            FsFunction::ZipWrite => "FsOpZipWrite",
         }
     }
 
@@ -4809,11 +4852,17 @@ impl FsFunction {
             | FsFunction::SetMode
             | FsFunction::MakeLink
             | FsFunction::ZstdDecompressFile
-            | FsFunction::BrotliDecompressFile => 2,
+            | FsFunction::BrotliDecompressFile
+            | FsFunction::TarListCompressed
+            | FsFunction::ZipList => 2,
             FsFunction::ReadRange
             | FsFunction::ZstdCompressFile
             | FsFunction::BrotliCompressFile
-            | FsFunction::GzipCompressFileLevel => 3,
+            | FsFunction::GzipCompressFileLevel
+            | FsFunction::TarReadCompressed
+            | FsFunction::ZipExtract
+            | FsFunction::ZipWrite => 3,
+            FsFunction::TarWriteCompressed | FsFunction::ZipReadEntry => 4,
             _ => 1,
         }
     }
@@ -4829,6 +4878,9 @@ impl FsFunction {
                 | FsFunction::ListDir
                 | FsFunction::Sha256
                 | FsFunction::TarList
+                | FsFunction::TarListCompressed
+                | FsFunction::ZipList
+                | FsFunction::ZipReadEntry
                 | FsFunction::ReadRange
                 | FsFunction::ConfinedPath
                 | FsFunction::Mode
@@ -4851,6 +4903,10 @@ impl FsFunction {
                 | FsFunction::BrotliCompressFile
                 | FsFunction::BrotliDecompressFile
                 | FsFunction::GzipCompressFileLevel
+                | FsFunction::TarWriteCompressed
+                | FsFunction::TarReadCompressed
+                | FsFunction::ZipExtract
+                | FsFunction::ZipWrite
         )
     }
 }
@@ -5057,6 +5113,64 @@ impl DeflateFunction {
         match self {
             DeflateFunction::Crc32 | DeflateFunction::Adler32 => 1,
             _ => 2,
+        }
+    }
+}
+
+/// The in-memory zip operations of format 99 behind `Op::Archive`. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveFunction {
+    /// `(data, password)` to `Result[List[Text], StdError]`: nine fields per entry.
+    ZipListBytes,
+    /// `(data, name, max_output, password)` to `Result[Bytes, StdError]`.
+    ZipReadEntryBytes,
+    /// `(names, datas, modes, modified, level)` to `Result[Bytes, StdError]`.
+    ZipPack,
+    /// `(name)` to `Result[Text, StdError]`: the entry name made relative, or `E_ZIP_PATH`.
+    ZipSafePath,
+}
+
+impl ArchiveFunction {
+    pub const ALL: [ArchiveFunction; 4] = [
+        ArchiveFunction::ZipListBytes,
+        ArchiveFunction::ZipReadEntryBytes,
+        ArchiveFunction::ZipPack,
+        ArchiveFunction::ZipSafePath,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every archive function is listed") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            ArchiveFunction::ZipListBytes => "ArchiveZipListBytes",
+            ArchiveFunction::ZipReadEntryBytes => "ArchiveZipReadEntryBytes",
+            ArchiveFunction::ZipPack => "ArchiveZipPack",
+            ArchiveFunction::ZipSafePath => "ArchiveZipSafePath",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    pub fn arity(self) -> usize {
+        match self {
+            ArchiveFunction::ZipListBytes => 2,
+            ArchiveFunction::ZipReadEntryBytes => 4,
+            ArchiveFunction::ZipPack => 5,
+            ArchiveFunction::ZipSafePath => 1,
         }
     }
 }
@@ -5488,6 +5602,8 @@ pub enum Op {
     Brotli(BrotliFunction),
     /// Deflate levels, raw deflate and the checksums (format 99).
     Deflate(DeflateFunction),
+    /// In-memory zip archives (format 99).
+    Archive(ArchiveFunction),
     Process(ProcessFunction),
     Net(NetFunction),
     Tls(TlsFunction),
@@ -6606,6 +6722,10 @@ impl Artifact {
                         w.u8(252);
                         w.u8(function.code());
                     }
+                    Op::Archive(function) => {
+                        w.u8(253);
+                        w.u8(function.code());
+                    }
                     Op::Process(function) => {
                         w.u8(185);
                         w.u8(function.code());
@@ -7509,6 +7629,21 @@ impl Artifact {
                             DEFLATE_FUNCTIONS_REQUIRE_99,
                         ));
                     }
+                    253 if format_version >= 99 => {
+                        let code = r.u8()?;
+                        Op::Archive(ArchiveFunction::from_code(code).ok_or_else(|| {
+                            ArtifactError::new(
+                                "E_ARTIFACT_ENCODING",
+                                format!("archive instruction has unknown function code {code}"),
+                            )
+                        })?)
+                    }
+                    253 => {
+                        return Err(ArtifactError::new(
+                            "E_ARTIFACT_VERSION",
+                            DEFLATE_FUNCTIONS_REQUIRE_99,
+                        ));
+                    }
                     239 if format_version >= 96 => Op::ZstdCompress,
                     240 if format_version >= 96 => Op::ZstdDecompress,
                     241 if format_version >= 96 => Op::SnappyCompress,
@@ -8316,7 +8451,15 @@ fn artifact_uses_compression(artifact: &Artifact) -> bool {
                             | FsFunction::TarWrite
                             | FsFunction::TarRead
                             | FsFunction::TarList
+                            | FsFunction::TarWriteCompressed
+                            | FsFunction::TarReadCompressed
+                            | FsFunction::TarListCompressed
+                            | FsFunction::ZipList
+                            | FsFunction::ZipReadEntry
+                            | FsFunction::ZipExtract
+                            | FsFunction::ZipWrite
                     )
+                    | Op::Archive(_)
             )
         })
     })
@@ -8439,7 +8582,18 @@ fn artifact_uses_format_99_deflate(artifact: &Artifact) -> bool {
         function.code.iter().any(|instruction| {
             matches!(
                 instruction.op,
-                Op::Deflate(_) | Op::Fs(FsFunction::GzipCompressFileLevel)
+                Op::Deflate(_)
+                    | Op::Archive(_)
+                    | Op::Fs(
+                        FsFunction::GzipCompressFileLevel
+                            | FsFunction::TarWriteCompressed
+                            | FsFunction::TarReadCompressed
+                            | FsFunction::TarListCompressed
+                            | FsFunction::ZipList
+                            | FsFunction::ZipReadEntry
+                            | FsFunction::ZipExtract
+                            | FsFunction::ZipWrite
+                    )
             )
         })
     })

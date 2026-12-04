@@ -5499,6 +5499,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Zstd(function) => function.op_name(),
         Op::Brotli(function) => function.op_name(),
         Op::Deflate(function) => function.op_name(),
+        Op::Archive(function) => function.op_name(),
         Op::Process(function) => function.op_name(),
         Op::Net(function) => function.op_name(),
         Op::Tls(function) => function.op_name(),
@@ -8070,7 +8071,7 @@ fn fs_result_type(function: FsFunction) -> Type {
         | FsFunction::Mode
         | FsFunction::DiskUsage
         | FsFunction::FreeSpace => Type::Int,
-        FsFunction::Sha256 | FsFunction::ReadRange => Type::Bytes,
+        FsFunction::Sha256 | FsFunction::ReadRange | FsFunction::ZipReadEntry => Type::Bytes,
         FsFunction::ConfinedPath => Type::Text,
         FsFunction::GzipCompressFile
         | FsFunction::GzipDecompressFile
@@ -8080,8 +8081,14 @@ fn fs_result_type(function: FsFunction) -> Type {
         | FsFunction::BrotliDecompressFile
         | FsFunction::GzipCompressFileLevel
         | FsFunction::TarWrite
+        | FsFunction::TarWriteCompressed
+        | FsFunction::TarReadCompressed
+        | FsFunction::ZipExtract
+        | FsFunction::ZipWrite
         | FsFunction::TarRead => Type::Int,
-        FsFunction::TarList => Type::List(Box::new(Type::Text)),
+        FsFunction::TarList | FsFunction::TarListCompressed | FsFunction::ZipList => {
+            Type::List(Box::new(Type::Text))
+        }
         FsFunction::ListDir => Type::List(Box::new(Type::Text)),
         FsFunction::MakeDir
         | FsFunction::Remove

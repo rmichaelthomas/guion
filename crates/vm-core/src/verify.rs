@@ -1263,6 +1263,41 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                     )),
                 }
             }
+            Op::Archive(function) => {
+                use guion_model::ArchiveFunction as A;
+                let list = |item: Type| Type::List(Box::new(item));
+                let expected: Vec<Type> = match function {
+                    A::ZipListBytes => vec![Type::Bytes, Type::Text],
+                    A::ZipReadEntryBytes => {
+                        vec![Type::Bytes, Type::Text, Type::Int, Type::Text]
+                    }
+                    A::ZipPack => vec![
+                        list(Type::Text),
+                        list(Type::Bytes),
+                        list(Type::Int),
+                        list(Type::Int),
+                        Type::Int,
+                    ],
+                    A::ZipSafePath => vec![Type::Text],
+                };
+                for want in expected.iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "{} has the wrong operand types at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                let ok = match function {
+                    A::ZipListBytes => list(Type::Text),
+                    A::ZipReadEntryBytes | A::ZipPack => Type::Bytes,
+                    A::ZipSafePath => Type::Text,
+                };
+                state.stack.push(Type::Result(
+                    Box::new(ok),
+                    Box::new(Type::Record("StdError".into())),
+                ));
+            }
             Op::Fs(function) => {
                 for _ in 0..function.arity() {
                     if pop_type(&mut state.stack, pc)? != Type::Text {

@@ -565,7 +565,14 @@ fn run_inner(
         | FsFunction::GzipCompressFileLevel
         | FsFunction::TarWrite
         | FsFunction::TarRead
-        | FsFunction::TarList => {
+        | FsFunction::TarList
+        | FsFunction::TarWriteCompressed
+        | FsFunction::TarReadCompressed
+        | FsFunction::TarListCompressed
+        | FsFunction::ZipList
+        | FsFunction::ZipReadEntry
+        | FsFunction::ZipExtract
+        | FsFunction::ZipWrite => {
             super::compress::run_file_function(policy, function, operands, span)
         }
         FsFunction::MakeLink => {

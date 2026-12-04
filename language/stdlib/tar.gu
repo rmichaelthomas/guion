@@ -1,7 +1,12 @@
 import "std:types"
 pub import "std:http_types"
 
-# std:tar: write, read and list tar archives, optionally gzip-compressed.
+# std:tar: write, read and list tar archives, optionally gzip, zstd or Brotli compressed.
+#
+# Guion reads and writes tar itself: ustar and POSIX pax archives (names over 100 bytes, sizes
+# over 8 GiB, times with fractions and before 1970 in pax extended headers), and it reads the GNU
+# long-name and long-link entries (`L` and `K`) and base-256 numbers GNU tar writes. A header
+# whose checksum does not match is E_TAR_CORRUPT.
 #
 # tar_write(directory, archive) archives the contents of `directory` (recursively) into
 # `archive` and returns the number of entries written. Entry names are relative to `directory`
@@ -59,6 +64,41 @@ pub fn tar_read(archive: Text, destination: Text) -> Result[Int, StdError]:
 
 pub fn tar_list(archive: Text) -> Result[List[Text], StdError]:
     match native_fs_tar_list(archive):
+        Ok(names):
+            return Ok(names)
+        Err(problem):
+            return Err(tar_problem(problem, archive))
+
+# The compressed forms. `compression` is "gzip", "zstd", "brotli" or "none" for writing, and the
+# same or "auto" for reading and listing ("auto" is what tar_read does: gzip or zstd by its magic
+# number, otherwise a plain tar; Brotli has no magic number, so it is always named). A name that is
+# anything else is E_COMPRESS_ARGUMENT.
+#
+# tar_write_compressed(directory, archive, compression, level) writes the archive of
+# tar_write, whatever `archive` is called, compressed by the codec named at `level` (gzip 0 to 9,
+# zstd as in zstd_compress, Brotli quality 0 to 11; -1 is the codec's default: 6, 3 and 5). It
+# returns the number of entries. A tar.zst or tar.br is built as a plain tar in a sibling
+# temporary file and then compressed, so memory stays bounded and a failed run leaves nothing.
+# tar_read_compressed(archive, destination, compression) and tar_list_compressed(archive,
+# compression) read them, with the ceilings and error codes of tar_read and tar_list; a zstd or
+# Brotli archive is decompressed as it is read, through bounded memory.
+
+pub fn tar_write_compressed(directory: Text, archive: Text, compression: Text, level: Int) -> Result[Int, StdError]:
+    match native_fs_tar_write_compressed(directory, archive, compression, int_to_text(level)):
+        Ok(count):
+            return Ok(count)
+        Err(problem):
+            return Err(tar_problem(problem, archive))
+
+pub fn tar_read_compressed(archive: Text, destination: Text, compression: Text) -> Result[Int, StdError]:
+    match native_fs_tar_read_compressed(archive, destination, compression):
+        Ok(count):
+            return Ok(count)
+        Err(problem):
+            return Err(tar_problem(problem, archive))
+
+pub fn tar_list_compressed(archive: Text, compression: Text) -> Result[List[Text], StdError]:
+    match native_fs_tar_list_compressed(archive, compression):
         Ok(names):
             return Ok(names)
         Err(problem):

@@ -138,6 +138,13 @@ pub(crate) fn run_file_function(
         FsFunction::TarWrite => tar_write(policy, operands, span),
         FsFunction::TarRead => tar_read(policy, operands, span),
         FsFunction::TarList => tar_list(policy, operands, span),
+        FsFunction::TarWriteCompressed => tar_write_compressed(policy, operands, span),
+        FsFunction::TarReadCompressed => tar_read_compressed(policy, operands, span),
+        FsFunction::TarListCompressed => tar_list_compressed(policy, operands, span),
+        FsFunction::ZipList
+        | FsFunction::ZipReadEntry
+        | FsFunction::ZipExtract
+        | FsFunction::ZipWrite => crate::zip_ops::run(policy, function, operands, span),
         _ => unreachable!("not a compression function"),
     }
 }
@@ -464,6 +471,39 @@ fn brotli_decompress_file(
 // ---------------------------------------------------------------------------------------------
 // tar
 
+use crate::tar::{Entry as TarEntry, Kind as TarKind, Reader as TarReader, Writer as TarWriter};
+
+/// How a tar archive is compressed on disk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Codec {
+    None,
+    Gzip,
+    Zstd,
+    Brotli,
+    /// Reading only: gzip or zstd by magic number, otherwise plain tar.
+    Auto,
+}
+
+fn parse_codec(name: &str, reading: bool, span: Span) -> Result<Codec, RuntimeError> {
+    match name {
+        "none" => Ok(Codec::None),
+        "gzip" => Ok(Codec::Gzip),
+        "zstd" => Ok(Codec::Zstd),
+        "brotli" => Ok(Codec::Brotli),
+        "auto" if reading => Ok(Codec::Auto),
+        other => Err(failure_error(
+            failure(
+                "E_COMPRESS_ARGUMENT",
+                format!(
+                    "the compression must be \"gzip\", \"zstd\", \"brotli\" or \"none\"{}, not `{other}`",
+                    if reading { " (or \"auto\")" } else { "" }
+                ),
+            ),
+            span,
+        )),
+    }
+}
+
 fn is_compressed_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".gz") || lower.ends_with(".tgz")
@@ -485,7 +525,7 @@ fn tar_failure(error: &io::Error) -> CompressFailure {
 
 /// Walks `directory` in sorted order, appending entries named relative to it.
 fn append_tree<W: Write>(
-    builder: &mut tar::Builder<W>,
+    builder: &mut TarWriter<W>,
     root: &Path,
     relative: &Path,
     count: &mut usize,
@@ -527,23 +567,23 @@ fn append_tree<W: Write>(
                 format!("the directory holds more than {max_entries} entries"),
             ));
         }
-        let mut header = tar::Header::new_gnu();
-        header.set_mtime(0);
-        header.set_uid(0);
-        header.set_gid(0);
+        let written =
+            |error: io::Error| failure("R_FILE_WRITE", format!("cannot write `{shown}`: {error}"));
         if metadata.is_dir() {
-            header.set_entry_type(tar::EntryType::Directory);
-            header.set_mode(0o755);
-            header.set_size(0);
             let name = format!("{text}/");
             builder
-                .append_data(&mut header, &name, io::empty())
-                .map_err(|error| {
-                    failure("R_FILE_WRITE", format!("cannot write `{shown}`: {error}"))
-                })?;
+                .append(
+                    name.as_bytes(),
+                    TarKind::Directory,
+                    0o755,
+                    (0, 0),
+                    0,
+                    &[],
+                    &mut io::empty(),
+                )
+                .map_err(written)?;
             append_tree(builder, root, &child, count, max_entries)?;
         } else if metadata.is_file() {
-            header.set_entry_type(tar::EntryType::Regular);
             #[cfg(unix)]
             let mode = {
                 use std::os::unix::fs::PermissionsExt;
@@ -555,16 +595,20 @@ fn append_tree<W: Write>(
             };
             #[cfg(not(unix))]
             let mode = 0o644;
-            header.set_mode(mode);
-            header.set_size(metadata.len());
             let file = fs::File::open(&full).map_err(|error| {
                 failure("R_FILE_READ", format!("cannot open `{shown}`: {error}"))
             })?;
             builder
-                .append_data(&mut header, text, BufReader::with_capacity(CHUNK, file))
-                .map_err(|error| {
-                    failure("R_FILE_WRITE", format!("cannot write `{shown}`: {error}"))
-                })?;
+                .append(
+                    text.as_bytes(),
+                    TarKind::File,
+                    mode,
+                    (0, 0),
+                    metadata.len(),
+                    &[],
+                    &mut BufReader::with_capacity(CHUNK, file),
+                )
+                .map_err(written)?;
         } else {
             return Err(failure(
                 "E_TAR_UNSUPPORTED_ENTRY",
@@ -576,7 +620,65 @@ fn append_tree<W: Write>(
 }
 
 fn tar_write(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Value, RuntimeError> {
-    let (directory, archive) = (operands[0].as_str(), operands[1].as_str());
+    let codec = if is_compressed_name(&operands[1]) {
+        Codec::Gzip
+    } else {
+        Codec::None
+    };
+    write_tar(
+        policy,
+        &operands[0],
+        &operands[1],
+        codec,
+        guion_vm_core::deflate::DEFAULT_LEVEL as i64,
+        span,
+    )
+}
+
+fn tar_write_compressed(
+    policy: &HostPolicy,
+    operands: &[String],
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let codec = parse_codec(&operands[2], false, span)?;
+    let level = BigInt::parse(operands[3].as_str())
+        .map_err(|_| RuntimeError::new("R_TYPE_INVALID", "the tar level must be an Int", span))?
+        .to_i64()
+        .unwrap_or(i64::MAX);
+    let level = if level == -1 {
+        match codec {
+            Codec::Gzip => guion_vm_core::deflate::DEFAULT_LEVEL as i64,
+            Codec::Zstd => i64::from(guion_vm_core::zstd::DEFAULT_LEVEL),
+            _ => 5,
+        }
+    } else {
+        level
+    };
+    match codec {
+        Codec::Gzip => {
+            guion_vm_core::deflate::check_level(level)
+                .map_err(|found| failure_error(found, span))?;
+        }
+        Codec::Zstd => {
+            guion_vm_core::zstd::check_level(level).map_err(|found| failure_error(found, span))?;
+        }
+        Codec::Brotli => {
+            guion_vm_core::brotli::check_quality(level)
+                .map_err(|found| failure_error(found, span))?;
+        }
+        _ => {}
+    }
+    write_tar(policy, &operands[0], &operands[1], codec, level, span)
+}
+
+fn write_tar(
+    policy: &HostPolicy,
+    directory: &str,
+    archive: &str,
+    codec: Codec,
+    level: i64,
+    span: Span,
+) -> Result<Value, RuntimeError> {
     let root = host_file_path(policy, directory, false, span)?;
     if !root.is_dir() {
         return Err(RuntimeError::new(
@@ -597,27 +699,68 @@ fn tar_write(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Val
     let (part, writer) = create_part(&archive_path, archive, span)?;
     let mut count = 0usize;
     let max_entries = policy.max_collection_items;
-    let walked: Result<BufWriter<fs::File>, CompressFailure> = if is_compressed_name(archive) {
-        let mut builder = tar::Builder::new(EncodeWriter::new(
-            writer,
-            guion_vm_core::deflate::DEFAULT_LEVEL,
-            Format::Gzip,
-        ));
-        append_tree(&mut builder, &root, Path::new(""), &mut count, max_entries).and_then(|()| {
-            builder
-                .into_inner()
-                .and_then(EncodeWriter::finish)
-                .map_err(|error| {
-                    failure("R_FILE_WRITE", format!("cannot write `{archive}`: {error}"))
-                })
-        })
-    } else {
-        let mut builder = tar::Builder::new(writer);
-        append_tree(&mut builder, &root, Path::new(""), &mut count, max_entries).and_then(|()| {
-            builder.into_inner().map_err(|error| {
-                failure("R_FILE_WRITE", format!("cannot write `{archive}`: {error}"))
-            })
-        })
+    let finish_error =
+        |error: io::Error| failure("R_FILE_WRITE", format!("cannot write `{archive}`: {error}"));
+    let walked: Result<BufWriter<fs::File>, CompressFailure> = match codec {
+        Codec::Gzip => {
+            let mut builder = TarWriter::new(EncodeWriter::new(writer, level as u32, Format::Gzip));
+            append_tree(&mut builder, &root, Path::new(""), &mut count, max_entries).and_then(
+                |()| {
+                    builder
+                        .finish()
+                        .and_then(EncodeWriter::finish)
+                        .map_err(finish_error)
+                },
+            )
+        }
+        Codec::Zstd | Codec::Brotli => {
+            // The plain tar goes to a sibling temporary file, then through the compressor.
+            let (scratch, scratch_writer) = create_part(&archive_path, archive, span)?;
+            (|| -> Result<BufWriter<fs::File>, CompressFailure> {
+                let mut builder = TarWriter::new(scratch_writer);
+                let built =
+                    append_tree(&mut builder, &root, Path::new(""), &mut count, max_entries)
+                        .and_then(|()| builder.finish().map_err(finish_error));
+                let mut scratch_writer = built?;
+                scratch_writer
+                    .flush()
+                    .map_err(|error| file_error_failure(&error, archive))?;
+                drop(scratch_writer);
+                let input = fs::File::open(scratch.path())
+                    .map_err(|error| file_error_failure(&error, archive))?;
+                let size = input
+                    .metadata()
+                    .map_err(|error| file_error_failure(&error, archive))?
+                    .len();
+                let mut writer = writer;
+                let outcome = if codec == Codec::Zstd {
+                    guion_vm_core::zstd::compress_stream(
+                        BufReader::with_capacity(CHUNK, input),
+                        size,
+                        level as i32,
+                        &mut writer,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| stream_failure_zstd(error, archive))
+                } else {
+                    guion_vm_core::brotli::compress_stream(
+                        BufReader::with_capacity(CHUNK, input),
+                        size,
+                        level as u32,
+                        guion_vm_core::brotli::DEFAULT_WINDOW_LOG,
+                        &mut writer,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| stream_failure_brotli(error, archive))
+                };
+                outcome.map(|()| writer)
+            })()
+        }
+        _ => {
+            let mut builder = TarWriter::new(writer);
+            append_tree(&mut builder, &root, Path::new(""), &mut count, max_entries)
+                .and_then(|()| builder.finish().map_err(finish_error))
+        }
     };
     let mut writer = walked.map_err(|found| failure_error(found, span))?;
     writer
@@ -629,45 +772,158 @@ fn tar_write(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Val
     Ok(ok(int(count as u64)))
 }
 
-/// Opens an archive for reading, undoing gzip when the file starts with its magic number.
+fn file_error_failure(error: &io::Error, path: &str) -> CompressFailure {
+    failure("R_FILE_WRITE", format!("cannot write `{path}`: {error}"))
+}
+
+fn stream_failure_zstd(error: guion_vm_core::zstd::StreamError, path: &str) -> CompressFailure {
+    match error {
+        guion_vm_core::zstd::StreamError::Read(error)
+        | guion_vm_core::zstd::StreamError::Write(error) => file_error_failure(&error, path),
+        guion_vm_core::zstd::StreamError::Shrank => {
+            failure("R_FILE_READ", "the archive became shorter while compressed")
+        }
+    }
+}
+
+fn stream_failure_brotli(error: guion_vm_core::brotli::StreamError, path: &str) -> CompressFailure {
+    match error {
+        guion_vm_core::brotli::StreamError::Read(error)
+        | guion_vm_core::brotli::StreamError::Write(error) => file_error_failure(&error, path),
+        guion_vm_core::brotli::StreamError::Shrank => {
+            failure("R_FILE_READ", "the archive became shorter while compressed")
+        }
+    }
+}
+
+/// A `Read` fed by a decompressor running on its own thread, so a zstd or Brotli archive streams
+/// through bounded memory. Dropping it stops the thread at its next chunk.
+struct PipeReader {
+    receiver: std::sync::mpsc::Receiver<io::Result<Vec<u8>>>,
+    current: Vec<u8>,
+    at: usize,
+}
+
+impl Read for PipeReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.at >= self.current.len() {
+            match self.receiver.recv() {
+                Ok(Ok(chunk)) => {
+                    self.current = chunk;
+                    self.at = 0;
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(_) => return Ok(0),
+            }
+        }
+        let count = buf.len().min(self.current.len() - self.at);
+        buf[..count].copy_from_slice(&self.current[self.at..self.at + count]);
+        self.at += count;
+        Ok(count)
+    }
+}
+
+fn pipe_decompressor(
+    input: BufReader<fs::File>,
+    codec: Codec,
+    limit: u64,
+    shown: String,
+) -> PipeReader {
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(4);
+    std::thread::spawn(move || {
+        let mut gone = false;
+        let mut sink = |chunk: &[u8]| {
+            if sender.send(Ok(chunk.to_vec())).is_err() {
+                gone = true;
+                return Err(failure("R_FILE_WRITE", "the reader stopped"));
+            }
+            Ok(())
+        };
+        let (result, read_failure) = if codec == Codec::Zstd {
+            guion_vm_core::zstd::decompress_stream(input, limit, &mut sink)
+        } else {
+            guion_vm_core::brotli::decompress_stream(
+                input,
+                limit,
+                guion_vm_core::brotli::DEFAULT_MAX_WINDOW_LOG,
+                &mut sink,
+            )
+        };
+        if let Err(found) = result {
+            if gone {
+                return;
+            }
+            let error = match read_failure {
+                Some(error) => {
+                    io::Error::new(error.kind(), format!("cannot read `{shown}`: {error}"))
+                }
+                None => io::Error::new(io::ErrorKind::InvalidData, found),
+            };
+            let _ = sender.send(Err(error));
+        }
+    });
+    PipeReader {
+        receiver,
+        current: Vec::new(),
+        at: 0,
+    }
+}
+
+/// Opens an archive for reading, undoing the compression named (or, for `Auto`, found by magic
+/// number: gzip or zstd).
 fn open_archive(
     policy: &HostPolicy,
     path: &str,
+    codec: Codec,
     span: Span,
 ) -> Result<Box<dyn Read>, RuntimeError> {
     let (_, mut file) = open_input(policy, path, span)?;
     let magic = file
         .fill_buf()
         .map_err(|error| file_error(&error, "R_FILE_READ", "read", path, span))?;
-    if magic.len() >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-        Ok(Box::new(InflateReader::new(
-            file,
-            Format::Gzip,
-            policy.decompress_limit_bytes as u64,
-        )))
-    } else {
-        Ok(Box::new(file))
-    }
+    let limit = policy.decompress_limit_bytes as u64;
+    let codec = match codec {
+        Codec::Auto if magic.len() >= 2 && magic[0] == 0x1f && magic[1] == 0x8b => Codec::Gzip,
+        Codec::Auto if magic.len() >= 4 && magic[..4] == [0x28, 0xb5, 0x2f, 0xfd] => Codec::Zstd,
+        Codec::Auto => Codec::None,
+        other => other,
+    };
+    Ok(match codec {
+        Codec::Gzip => Box::new(InflateReader::new(file, Format::Gzip, limit)),
+        Codec::Zstd | Codec::Brotli => {
+            Box::new(pipe_decompressor(file, codec, limit, path.to_owned()))
+        }
+        _ => Box::new(file),
+    })
 }
 
 /// An entry name made relative to the extraction directory, or an error naming the problem.
-fn safe_relative(name: &str, what: &str) -> Result<Vec<String>, CompressFailure> {
+pub(crate) fn safe_relative(
+    name: &str,
+    what: &str,
+    code: &'static str,
+) -> Result<Vec<String>, CompressFailure> {
     if name.starts_with('/') || name.starts_with('\\') {
-        return Err(unsafe_path(format!("{what} `{name}` is an absolute path")));
+        return Err(failure(
+            code,
+            format!("{what} `{name}` is an absolute path"),
+        ));
     }
     let mut parts = Vec::new();
     for part in name.split('/') {
         match part {
             "" | "." => {}
             ".." => {
-                return Err(unsafe_path(format!(
-                    "{what} `{name}` climbs out of the destination with `..`"
-                )));
+                return Err(failure(
+                    code,
+                    format!("{what} `{name}` climbs out of the destination with `..`"),
+                ));
             }
             other if other.contains('\\') || other.contains('\0') || other.ends_with(':') => {
-                return Err(unsafe_path(format!(
-                    "{what} `{name}` has a component that is not a plain name"
-                )));
+                return Err(failure(
+                    code,
+                    format!("{what} `{name}` has a component that is not a plain name"),
+                ));
             }
             other => parts.push(other.to_owned()),
         }
@@ -677,24 +933,30 @@ fn safe_relative(name: &str, what: &str) -> Result<Vec<String>, CompressFailure>
 
 /// A link target that stays below the destination whatever else is extracted: relative, and
 /// with no `..` component at all (so a chain of links cannot climb out).
-fn safe_link_target(target: &str, name: &str) -> Result<Vec<String>, CompressFailure> {
+pub(crate) fn safe_link_target(
+    target: &str,
+    name: &str,
+    code: &'static str,
+) -> Result<Vec<String>, CompressFailure> {
     if target.is_empty() {
-        return Err(unsafe_path(format!("link `{name}` has an empty target")));
+        return Err(failure(code, format!("link `{name}` has an empty target")));
     }
     if target.starts_with('/') {
-        return Err(unsafe_path(format!(
-            "link `{name}` points at the absolute path `{target}`"
-        )));
+        return Err(failure(
+            code,
+            format!("link `{name}` points at the absolute path `{target}`"),
+        ));
     }
     if target.split('/').any(|part| part == "..") {
-        return Err(unsafe_path(format!(
-            "link `{name}` points at `{target}`, which climbs with `..`"
-        )));
+        return Err(failure(
+            code,
+            format!("link `{name}` points at `{target}`, which climbs with `..`"),
+        ));
     }
-    safe_relative(target, "link target")
+    safe_relative(target, "link target", code)
 }
 
-fn join_destination(destination: &str, parts: &[String]) -> String {
+pub(crate) fn join_destination(destination: &str, parts: &[String]) -> String {
     let mut path = destination.trim_end_matches('/').to_owned();
     if path.is_empty() {
         path.push('.');
@@ -707,37 +969,46 @@ fn join_destination(destination: &str, parts: &[String]) -> String {
 }
 
 fn tar_read(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Value, RuntimeError> {
-    let (archive, destination) = (operands[0].as_str(), operands[1].as_str());
-    let reader = open_archive(policy, archive, span)?;
+    read_tar(policy, &operands[0], &operands[1], Codec::Auto, span)
+}
+
+fn tar_read_compressed(
+    policy: &HostPolicy,
+    operands: &[String],
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let codec = parse_codec(&operands[2], true, span)?;
+    read_tar(policy, &operands[0], &operands[1], codec, span)
+}
+
+fn read_tar(
+    policy: &HostPolicy,
+    archive: &str,
+    destination: &str,
+    codec: Codec,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let reader = open_archive(policy, archive, codec, span)?;
     host_file_path(policy, destination, true, span)?;
     fs_ops::make_dir_all(policy, destination.trim_end_matches('/'), span)?;
-    let mut entries_read = tar::Archive::new(reader);
-    let entries = entries_read
-        .entries()
-        .map_err(|error| failure_error(tar_failure(&error), span))?;
+    let mut entries = TarReader::new(reader);
     let limit = policy.decompress_limit_bytes as u64;
     let mut written_total = 0u64;
     let mut count = 0usize;
-    for entry in entries {
-        let mut entry = entry.map_err(|error| failure_error(tar_failure(&error), span))?;
-        let entry_type = entry.header().entry_type();
-        if matches!(
-            entry_type,
-            tar::EntryType::XGlobalHeader
-                | tar::EntryType::XHeader
-                | tar::EntryType::GNULongName
-                | tar::EntryType::GNULongLink
-        ) {
-            continue;
-        }
-        let raw = entry.path_bytes().into_owned();
-        let name = String::from_utf8(raw).map_err(|_| {
+    loop {
+        let entry: TarEntry = match entries.next() {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            Err(error) => return Err(failure_error(tar_failure(&error), span)),
+        };
+        let name = String::from_utf8(entry.path.clone()).map_err(|_| {
             failure_error(
                 unsafe_path("an entry name is not valid UTF-8".to_owned()),
                 span,
             )
         })?;
-        let parts = safe_relative(&name, "entry").map_err(|found| failure_error(found, span))?;
+        let parts = safe_relative(&name, "entry", "E_TAR_UNSAFE_PATH")
+            .map_err(|found| failure_error(found, span))?;
         if parts.is_empty() {
             // The archive's own root ("./"): nothing to create.
             continue;
@@ -751,12 +1022,12 @@ fn tar_read(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Valu
             ));
         }
         let target_string = join_destination(destination, &parts);
-        match entry_type {
-            tar::EntryType::Directory => {
+        match entry.kind {
+            TarKind::Directory => {
                 fs_ops::make_dir_all(policy, &target_string, span)?;
             }
-            tar::EntryType::Regular | tar::EntryType::Continuous | tar::EntryType::GNUSparse => {
-                let size = entry.header().size().unwrap_or(0);
+            TarKind::File => {
+                let size = entry.size;
                 if written_total.saturating_add(size) > limit {
                     return Err(failure_error(limit_failure(limit), span));
                 }
@@ -765,13 +1036,11 @@ fn tar_read(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Valu
                     fs_ops::make_dir_all(policy, &parent, span)?;
                 }
                 let resolved = host_file_path(policy, &target_string, true, span)?;
-                #[cfg(unix)]
-                let mode = entry.header().mode().unwrap_or(0o644);
                 let mut file = fs::File::create(&resolved).map_err(|error| {
                     file_error(&error, "R_FILE_WRITE", "create", &target_string, span)
                 })?;
                 let copied =
-                    io::copy(&mut entry.by_ref().take(size), &mut file).map_err(|error| {
+                    io::copy(&mut entries.by_ref().take(size), &mut file).map_err(|error| {
                         match failure_in(&error) {
                             Some(found) => failure_error(found, span),
                             None => {
@@ -790,26 +1059,23 @@ fn tar_read(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Valu
                 }
                 written_total += copied;
                 #[cfg(unix)]
-                if mode & 0o111 != 0 {
+                if entry.mode & 0o111 != 0 {
                     use std::os::unix::fs::PermissionsExt;
                     let _ = fs::set_permissions(&resolved, fs::Permissions::from_mode(0o755));
                 }
             }
-            tar::EntryType::Symlink | tar::EntryType::Link => {
-                let link = entry
-                    .link_name_bytes()
-                    .map(|bytes| bytes.into_owned())
-                    .ok_or_else(|| {
-                        failure_error(unsafe_path(format!("link `{name}` has no target")), span)
-                    })?;
+            TarKind::Symlink | TarKind::Hardlink => {
+                let link = entry.link.clone().ok_or_else(|| {
+                    failure_error(unsafe_path(format!("link `{name}` has no target")), span)
+                })?;
                 let link = String::from_utf8(link).map_err(|_| {
                     failure_error(
                         unsafe_path(format!("the target of link `{name}` is not valid UTF-8")),
                         span,
                     )
                 })?;
-                let target_parts =
-                    safe_link_target(&link, &name).map_err(|found| failure_error(found, span))?;
+                let target_parts = safe_link_target(&link, &name, "E_TAR_UNSAFE_PATH")
+                    .map_err(|found| failure_error(found, span))?;
                 if parts.len() > 1 {
                     let parent = join_destination(destination, &parts[..parts.len() - 1]);
                     fs_ops::make_dir_all(policy, &parent, span)?;
@@ -825,7 +1091,7 @@ fn tar_read(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Valu
                     }
                     let _ = fs::remove_file(&resolved);
                 }
-                if entry_type == tar::EntryType::Link {
+                if entry.kind == TarKind::Hardlink {
                     // A hard link names another archive entry, relative to the archive root.
                     let source_string = join_destination(destination, &target_parts);
                     let source = host_file_path(policy, &source_string, false, span)?;
@@ -847,11 +1113,14 @@ fn tar_read(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Valu
                     ));
                 }
             }
-            other => {
+            TarKind::Other(flag) => {
                 return Err(failure_error(
                     failure(
                         "E_TAR_UNSUPPORTED_ENTRY",
-                        format!("the entry `{name}` has the unsupported type {other:?}"),
+                        format!(
+                            "the entry `{name}` has the unsupported type `{}`",
+                            flag as char
+                        ),
                     ),
                     span,
                 ));
@@ -862,26 +1131,35 @@ fn tar_read(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Valu
 }
 
 fn tar_list(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Value, RuntimeError> {
-    let reader = open_archive(policy, operands[0].as_str(), span)?;
-    let mut archive = tar::Archive::new(reader);
-    let entries = archive
-        .entries()
-        .map_err(|error| failure_error(tar_failure(&error), span))?;
+    list_tar(policy, &operands[0], Codec::Auto, span)
+}
+
+fn tar_list_compressed(
+    policy: &HostPolicy,
+    operands: &[String],
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let codec = parse_codec(&operands[1], true, span)?;
+    list_tar(policy, &operands[0], codec, span)
+}
+
+fn list_tar(
+    policy: &HostPolicy,
+    archive: &str,
+    codec: Codec,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let reader = open_archive(policy, archive, codec, span)?;
+    let mut entries = TarReader::new(reader);
     let mut names = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|error| failure_error(tar_failure(&error), span))?;
-        let entry_type = entry.header().entry_type();
-        if matches!(
-            entry_type,
-            tar::EntryType::XGlobalHeader
-                | tar::EntryType::XHeader
-                | tar::EntryType::GNULongName
-                | tar::EntryType::GNULongLink
-        ) {
-            continue;
-        }
-        let mut name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
-        if entry_type == tar::EntryType::Directory && !name.ends_with('/') {
+    loop {
+        let entry = match entries.next() {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            Err(error) => return Err(failure_error(tar_failure(&error), span)),
+        };
+        let mut name = String::from_utf8_lossy(&entry.path).into_owned();
+        if entry.kind == TarKind::Directory && !name.ends_with('/') {
             name.push('/');
         }
         names.push(Value::Text(name.as_str().into()));
