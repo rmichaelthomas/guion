@@ -137,7 +137,7 @@ impl Encoder {
         }
         if !self.block.is_empty() {
             let block_crc = !self.block_crc;
-            self.combined_crc = (self.combined_crc << 1 | self.combined_crc >> 31) ^ block_crc;
+            self.combined_crc = self.combined_crc.rotate_left(1) ^ block_crc;
             self.write_block(out, block_crc);
             self.block.clear();
             self.in_use = [false; 256];
@@ -145,8 +145,8 @@ impl Encoder {
         }
         if last {
             let w = &mut self.writer;
-            w.put(out, 0x1772_45, 24);
-            w.put(out, 0x3850_90, 24);
+            w.put(out, 0x0017_7245, 24);
+            w.put(out, 0x0038_5090, 24);
             w.put(out, self.combined_crc, 32);
             w.finish(out);
         }

@@ -350,7 +350,7 @@ impl<R: Read> Decoder<R> {
                 if got != stored {
                     return Err(corrupt("a block's CRC does not match its data"));
                 }
-                combined = (combined << 1 | combined >> 31) ^ got;
+                combined = combined.rotate_left(1) ^ got;
                 total += (dest.len() - start) as u64;
                 flush(dest)?;
             }

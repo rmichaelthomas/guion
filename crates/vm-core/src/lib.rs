@@ -51,6 +51,13 @@ pub mod data;
 )]
 pub mod deflate;
 pub mod lz4;
+#[allow(
+    clippy::needless_range_loop,
+    clippy::manual_memcpy,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
+pub mod lzma;
 mod pure_host;
 pub mod snappy;
 pub use pure_host::{
