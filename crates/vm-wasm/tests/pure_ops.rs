@@ -390,6 +390,43 @@ fn main() -> Int:
 }
 
 #[test]
+fn browser_deflate_matches_native() {
+    agree(
+        "compress-deflate",
+        r##"import "std:compress"
+import "std:encoding"
+
+fn hex_of(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return hex_encode(data)
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let data = bytes_from_text("hello hello hello hello, the quick brown fox jumps over the lazy dog; the quick brown fox again and again, hello hello hello!")
+    var streams = ""
+    var level = 0
+    while level <= 9:
+        set streams = streams + hex_of(deflate_compress(data, level)) + "," + hex_of(zlib_compress_level(data, level)) + "," + hex_of(gzip_compress_level(data, level)) + ";"
+        set level = level + 1
+    let round = text_from_bytes_lossy(unwrap(deflate_decompress(unwrap(deflate_compress(data, 9)), 1000)))
+    let sums = int_to_text(crc32(data)) + " " + int_to_text(adler32(data)) + " " + int_to_text(crc32_update(crc32(bytes_slice(data, 0, 7)), bytes_slice(data, 7, 100)) - crc32(bytes_slice(data, 0, 100)))
+    let errors = hex_of(deflate_compress(data, 10)) + " " + hex_of(deflate_decompress(unwrap(deflate_compress(data, 6)), 5)) + " " + hex_of(deflate_decompress(bytes_from_text(""), 100))
+    return streams + "#" + round + "#" + sums + "#" + errors
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "#hello hello hello hello, the quick brown fox jumps over the lazy dog; the quick brown fox again and again, hello hello hello!#",
+            "#E_COMPRESS_ARGUMENT E_COMPRESS_LIMIT E_COMPRESS_TRUNCATED",
+        ],
+    );
+}
+
+#[test]
 fn browser_brotli_matches_native() {
     agree(
         "compress-brotli",
