@@ -272,6 +272,7 @@ def section_bc(guion, work, count):
         "        while window < 31:\n"
         "            let packed = unwrap(brotli_compress_level(data, quality, window))\n"
         "            let back = unwrap(brotli_decompress_window(packed, 4000000000, window))\n"
+        '            let kept = unwrap(write_bytes("mine/wide." + int_to_text(quality) + "." + int_to_text(window), packed))\n'
         "            var refused = \"none\"\n"
         "            match brotli_decompress(packed, 4000000000):\n"
         "                Ok(plain):\n"
@@ -285,6 +286,20 @@ def section_bc(guion, work, count):
     rows = [line.split() for line in out.strip().splitlines()]
     wide_bad = [r for r in rows if r[3] != "same"]
     record("B", f"large windows 25-30 at every quality ({len(rows)} streams) round-trip through Guion", not wide_bad, str(wide_bad[:3]))
+    tool = shutil.which("brotli") or "/opt/homebrew/bin/brotli"
+    cli_bad = []
+    cli_count = 0
+    if not os.path.exists(tool):
+        cli_bad.append("brotli command-line tool not found")
+    else:
+        for r in rows:
+            q, w = r[0], r[1]
+            done = subprocess.run([tool, "-d", "-c", "--large_window=30", str(base / "mine" / f"wide.{q}.{w}")], capture_output=True)
+            cli_count += 1
+            if done.returncode != 0 or done.stdout != wide_text:
+                cli_bad.append(f"q{q} w{w}")
+    record("B", f"every large-window stream ({cli_count}) is also decoded by the brotli command-line tool (--large_window=30)",
+           not cli_bad and cli_count == len(rows) and cli_count > 0, str(cli_bad[:4]))
     over = [r for r in rows if r[4] != "E_COMPRESS_CORRUPT" and int(r[0]) > 2]
     record("B", "a large-window stream read without the window argument is E_COMPRESS_CORRUPT", not over, str(over[:3]))
     # C: the reference compresses at every quality and window; Guion reads it.
