@@ -232,7 +232,7 @@ fn long_mode_round_trips_and_finds_distant_repeats() {
     data.extend(noise(&mut rng, 3_000_000));
     data.extend_from_slice(&block);
     let plain = compress(&data, 3);
-    let long = compress_long(&data, 3, 24).unwrap();
+    let long = compress_long(&data, 3, 24);
     assert!(decompress(&long, u64::MAX).unwrap() == data);
     // The repeat lies 3.2 MB back, outside level 3's window and inside a 16 MiB one.
     assert!(
@@ -251,14 +251,14 @@ fn a_window_above_the_limit_is_refused_until_the_limit_is_raised() {
     data.extend(noise(&mut rng, 1_500_000));
     data.extend_from_slice(&block);
     // A window of 2^21 bytes fits the input; the frame says so in its header.
-    let packed = compress_long(&data, 3, 21).unwrap();
+    let packed = compress_long(&data, 3, 21);
     assert!(decompress(&packed, u64::MAX).unwrap() == data);
     assert!(decompress_window(&packed, u64::MAX, 21).unwrap() == data);
     let refused = decompress_window(&packed, u64::MAX, 20).unwrap_err();
     assert_eq!(refused.code, "E_COMPRESS_CORRUPT");
     assert!(refused.message.contains("window"), "{}", refused.message);
     // A window asked for above the input's size shrinks to it, so a huge request is harmless.
-    let shrunk = compress_long(&data, 3, 31).unwrap();
+    let shrunk = compress_long(&data, 3, 31);
     assert!(decompress(&shrunk, u64::MAX).unwrap() == data);
 }
 

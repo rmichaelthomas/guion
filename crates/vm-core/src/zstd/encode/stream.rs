@@ -2,6 +2,8 @@
 //! length compresses in memory bounded by the window. Its output is the same bytes as
 //! compressing the whole input at once.
 
+use super::dict::EncDict;
+use super::ldm::{Ldm, LdmParams};
 use super::params::CParams;
 use super::{frame_header, FrameEncoder, BLOCK_SIZE_MAX, WINDOW_START_INDEX};
 use crate::zstd::xxhash::Xxh64;
@@ -28,25 +30,57 @@ pub struct StreamEncoder {
 impl StreamEncoder {
     /// `content_size` is the exact number of bytes that will be pushed.
     pub fn new(cp: CParams, content_size: u64, checksum: bool) -> Self {
+        Self::with_mode(cp, content_size, checksum, None, false)
+    }
+
+    /// As `new`, for a frame that names `dictionary` and/or finds long-distance matches. The
+    /// bytes are those the whole-input encoder makes for the same mode.
+    pub fn with_mode(
+        cp: CParams,
+        content_size: u64,
+        checksum: bool,
+        dictionary: Option<&EncDict>,
+        long: bool,
+    ) -> Self {
         let window = 1usize << cp.window_log;
+        let mut encoder = match dictionary {
+            Some(dictionary) => {
+                FrameEncoder::with_state(cp, dictionary.entropy.clone(), dictionary.reps)
+            }
+            None => FrameEncoder::new(cp),
+        };
+        if long {
+            encoder.ldm = Some(Ldm::new(LdmParams::derive(&cp), WINDOW_START_INDEX));
+        }
+        let mut buf = Vec::new();
+        let mut dict_id = 0;
+        if let Some(dictionary) = dictionary {
+            buf.extend_from_slice(&dictionary.content);
+            encoder.load_prefix(&buf, WINDOW_START_INDEX, buf.len(), true);
+            dict_id = dictionary.id;
+        }
         StreamEncoder {
-            encoder: FrameEncoder::new(cp),
-            buf: Vec::new(),
+            encoder,
+            done: buf.len(),
+            buf,
             base: WINDOW_START_INDEX,
-            done: 0,
             window,
             slack: window.max(1 << 20),
             index_limit: INDEX_LIMIT,
             checksum: checksum.then(|| Xxh64::new(0)),
             started: false,
-            header: frame_header(&cp, content_size, checksum, 0),
+            header: frame_header(&cp, content_size, checksum, dict_id),
             pushed: 0,
         }
     }
 
+    /// Lowers the point at which indexes are rebased (a test makes the rebasing happen on small
+    /// inputs).
     #[cfg(test)]
-    fn with_index_limit(mut self, limit: u64) -> Self {
+    pub(crate) fn with_index_limit(mut self, limit: u64) -> Self {
         self.index_limit = limit;
+        // Input is dropped as soon as no match can reach it, so small inputs rebase too.
+        self.slack = 1 << 16;
         self
     }
 
@@ -104,6 +138,13 @@ impl StreamEncoder {
             let cycle = 1u64 << self.encoder.cp.chain_log;
             let delta = (first - u64::from(WINDOW_START_INDEX)) / cycle * cycle;
             if delta > 0 {
+                if let Some(ldm) = &mut self.encoder.ldm {
+                    // Its indexes leave out the two-pass shift the match tables carry.
+                    ldm.rebase(
+                        i64::from(self.encoder.shift) - delta as i64,
+                        (first - delta) as u32,
+                    );
+                }
                 self.encoder.ms.rebase(delta as u32, (first - delta) as u32);
                 self.base = (u64::from(self.base) + u64::from(self.encoder.shift) - delta) as u32;
                 self.encoder.shift = 0;

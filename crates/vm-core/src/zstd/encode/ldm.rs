@@ -174,6 +174,21 @@ impl Ldm {
         }
     }
 
+    /// Moves every stored index by `add` (a negative number when the stream is rebased); an
+    /// index that would fall below the first one becomes empty (0).
+    pub fn rebase(&mut self, add: i64, first_index: u32) {
+        for entry in self.table.iter_mut() {
+            let moved = i64::from(entry.offset) + add;
+            entry.offset = if entry.offset == 0 || moved < i64::from(first_index) {
+                0
+            } else {
+                moved as u32
+            };
+        }
+        let moved = i64::from(self.window_start) + add;
+        self.window_start = moved.max(i64::from(first_index)) as u32;
+    }
+
     fn insert(&mut self, hash: usize, entry: Entry) {
         let offset = self.bucket_offsets[hash];
         self.table[(hash << self.params.bucket_size_log) + usize::from(offset)] = entry;

@@ -29,19 +29,12 @@ pub const MAX_LEVEL: i32 = encode::params::MAX_LEVEL;
 /// The smallest and largest window a long-mode frame may ask for, as powers of two.
 pub const MIN_WINDOW_LOG: u32 = 10;
 pub const MAX_WINDOW_LOG: u32 = 31;
-/// Inputs from here on are compressed through a sliding window (one shot), or refused where a
-/// mode needs the whole input indexed at once (long mode and dictionaries): indexes are 32 bits.
+/// Inputs from here on are compressed through a sliding window whose indexes are rebased before
+/// 32 bits run out (the whole-input encoders index the input in 32 bits). The bytes are the same.
 pub const WHOLE_INPUT_LIMIT: u64 = 3 << 30;
 
 fn argument(message: impl Into<String>) -> CompressFailure {
     crate::compress::failure("E_COMPRESS_ARGUMENT", message)
-}
-
-fn too_large(what: &str) -> CompressFailure {
-    crate::compress::failure(
-        "E_COMPRESS_LIMIT",
-        format!("{what} takes an input under 3 GiB; use zstd_compress or zstd_compress_file"),
-    )
 }
 
 /// Checks a compression level.
@@ -66,19 +59,28 @@ pub fn check_window_log(window_log: i64) -> Result<u32, CompressFailure> {
     }
 }
 
+/// Feeds `data` through a sliding-window encoder in pieces and returns the frame.
+fn compress_streamed(mut encoder: encode::stream::StreamEncoder, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for piece in data.chunks(64 << 20) {
+        encoder.push(piece, &mut out);
+    }
+    encoder.finish(&mut out);
+    out
+}
+
 /// Compresses `data` as one frame at `level` (1 to 19), with the content size and no checksum.
 /// The output is the same bytes whatever the input's length: past 3 GiB it goes through the
 /// sliding-window encoder, which makes the same blocks.
 pub fn compress(data: &[u8], level: i32) -> Vec<u8> {
-    if data.len() as u64 >= WHOLE_INPUT_LIMIT {
+    compress_at(data, level, WHOLE_INPUT_LIMIT, None)
+}
+
+fn compress_at(data: &[u8], level: i32, whole_limit: u64, index_limit: Option<u64>) -> Vec<u8> {
+    if data.len() as u64 >= whole_limit {
         let cp = encode::params::cparams_for(level, Some(data.len() as u64), 0);
-        let mut encoder = encode::stream::StreamEncoder::new(cp, data.len() as u64, false);
-        let mut out = Vec::new();
-        for piece in data.chunks(64 << 20) {
-            encoder.push(piece, &mut out);
-        }
-        encoder.finish(&mut out);
-        return out;
+        let encoder = encode::stream::StreamEncoder::new(cp, data.len() as u64, false);
+        return compress_streamed(with_limit(encoder, index_limit), data);
     }
     encode::compress(
         data,
@@ -89,28 +91,81 @@ pub fn compress(data: &[u8], level: i32) -> Vec<u8> {
     )
 }
 
-/// Compresses `data` with long-distance matching over a window of `1 << window_log` bytes.
-pub fn compress_long(data: &[u8], level: i32, window_log: u32) -> Result<Vec<u8>, CompressFailure> {
-    if data.len() as u64 >= WHOLE_INPUT_LIMIT {
-        return Err(too_large("zstd_compress_long"));
+#[cfg(test)]
+fn with_limit(
+    encoder: encode::stream::StreamEncoder,
+    index_limit: Option<u64>,
+) -> encode::stream::StreamEncoder {
+    match index_limit {
+        Some(limit) => encoder.with_index_limit(limit),
+        None => encoder,
     }
-    Ok(encode::compress_long(data, level, window_log, false))
+}
+
+#[cfg(not(test))]
+fn with_limit(
+    encoder: encode::stream::StreamEncoder,
+    _index_limit: Option<u64>,
+) -> encode::stream::StreamEncoder {
+    encoder
+}
+
+/// Compresses `data` with long-distance matching over a window of `1 << window_log` bytes. The
+/// bytes are the same whatever the input's length: past 3 GiB the sliding-window encoder
+/// makes them.
+pub fn compress_long(data: &[u8], level: i32, window_log: u32) -> Vec<u8> {
+    compress_long_at(data, level, window_log, WHOLE_INPUT_LIMIT, None)
+}
+
+fn compress_long_at(
+    data: &[u8],
+    level: i32,
+    window_log: u32,
+    whole_limit: u64,
+    index_limit: Option<u64>,
+) -> Vec<u8> {
+    if data.len() as u64 >= whole_limit {
+        let cp = encode::long_cparams(level, data.len() as u64, window_log);
+        let encoder =
+            encode::stream::StreamEncoder::with_mode(cp, data.len() as u64, false, None, true);
+        return compress_streamed(with_limit(encoder, index_limit), data);
+    }
+    encode::compress_long(data, level, window_log, false)
 }
 
 /// Compresses `data` with a dictionary (raw content or the formatted kind `train_dictionary`
-/// makes).
+/// makes). The bytes are the same whatever the input's length, as for `compress`.
 pub fn compress_with_dictionary(
     data: &[u8],
     dictionary: &[u8],
     level: i32,
 ) -> Result<Vec<u8>, CompressFailure> {
+    compress_with_dictionary_at(data, dictionary, level, WHOLE_INPUT_LIMIT, None)
+}
+
+fn compress_with_dictionary_at(
+    data: &[u8],
+    dictionary: &[u8],
+    level: i32,
+    whole_limit: u64,
+    index_limit: Option<u64>,
+) -> Result<Vec<u8>, CompressFailure> {
     if dictionary.is_empty() {
         return Err(argument("the zstd dictionary is empty"));
     }
-    if (data.len() as u64).saturating_add(dictionary.len() as u64) >= WHOLE_INPUT_LIMIT {
-        return Err(too_large("zstd_compress_with_dictionary"));
-    }
     let dictionary = encode::dict::EncDict::parse(dictionary)?;
+    if (data.len() as u64).saturating_add(dictionary.content.len() as u64) >= whole_limit {
+        let cp =
+            encode::params::cparams_for(level, Some(data.len() as u64), dictionary.content.len());
+        let encoder = encode::stream::StreamEncoder::with_mode(
+            cp,
+            data.len() as u64,
+            false,
+            Some(&dictionary),
+            false,
+        );
+        return Ok(compress_streamed(with_limit(encoder, index_limit), data));
+    }
     Ok(encode::compress_with_dictionary(
         data,
         level,
@@ -256,4 +311,64 @@ pub enum StreamError {
     Write(std::io::Error),
     /// The input ended before the size it was announced with.
     Shrank,
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    fn data() -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut state = 7u64;
+        for n in 0..60_000u32 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            out.extend_from_slice(
+                format!("{n},{},{},row-{}\n", (state >> 40) % 9973, n % 17, n / 40).as_bytes(),
+            );
+        }
+        out
+    }
+
+    /// The test lowers the size at which the sliding-window encoder takes over and the point at
+    /// which it rebases indexes, so the paths past 3 GiB run on a small input. The frames must
+    /// be the bytes the whole-input encoders make, and read back.
+    #[test]
+    fn every_mode_past_the_whole_input_limit_makes_the_same_bytes() {
+        let data = data();
+        let size = data.len() as u64;
+        let dictionary = {
+            let mut raw = b"row-1,row-2,row-3,".repeat(40);
+            raw.extend_from_slice(&data[..4096]);
+            raw
+        };
+        let lowest = [Some(1u64 << 18), Some(1u64 << 19), None];
+        for level in [1, 3, 5, 9, 14, 19] {
+            for index_limit in lowest {
+                let whole = compress(&data, level);
+                assert!(
+                    compress_at(&data, level, size, index_limit) == whole,
+                    "plain {level}"
+                );
+                for window_log in [17u32, 20] {
+                    let whole = compress_long(&data, level, window_log);
+                    let streamed = compress_long_at(&data, level, window_log, size, index_limit);
+                    assert!(
+                        streamed == whole,
+                        "long {level} {window_log} {index_limit:?}"
+                    );
+                    assert!(decompress_window(&streamed, u64::MAX, 27).unwrap() == data);
+                }
+                let whole = compress_with_dictionary(&data, &dictionary, level).unwrap();
+                let streamed =
+                    compress_with_dictionary_at(&data, &dictionary, level, size, index_limit)
+                        .unwrap();
+                assert!(streamed == whole, "dictionary {level} {index_limit:?}");
+                assert!(
+                    decompress_with_dictionary(&streamed, &dictionary, u64::MAX).unwrap() == data
+                );
+            }
+        }
+    }
 }

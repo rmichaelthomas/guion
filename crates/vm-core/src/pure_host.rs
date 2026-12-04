@@ -2022,7 +2022,7 @@ fn run_zstd_function(
         Z::CompressLong => {
             let window_log = crate::zstd::check_window_log(zstd_int(&ints[0]))?;
             let level = crate::zstd::check_level(zstd_int(&ints[1]))?;
-            Ok(crate::zstd::compress_long(&bytes[0], level, window_log)?)
+            Ok(crate::zstd::compress_long(&bytes[0], level, window_log))
         }
         Z::DecompressWindow => {
             // Pushed: data, max_output, max_window_log.

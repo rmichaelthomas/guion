@@ -58,9 +58,9 @@ pub import "std:http_types"
 # never on `workers`. It needs the same worker allowance as parallel_map (`[runtime]
 # max_parallelism`), and in the browser VM it runs the pieces one after another to the same
 # bytes. zstd_compress_long(data, level, window_log) finds repeats up to `1 << window_log`
-# bytes apart (window_log 10 to 31) and takes inputs under 3 GiB; a frame whose window is above
+# bytes apart (window_log 10 to 31) at any input size; a frame whose window is above
 # 2^27 bytes is refused by zstd_decompress, and zstd_decompress_window(data, max_output,
-# max_window_log) raises that limit up to 31. zstd_compress takes any size of input.
+# max_window_log) raises that limit up to 31.
 # All of these return Result[Bytes, StdError] and work in the browser VM.
 #
 # zstd_compress_file(source, destination, level) and zstd_decompress_file(source, destination)
