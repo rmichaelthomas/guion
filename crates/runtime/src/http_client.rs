@@ -222,52 +222,15 @@ fn decode_zstd(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
     })
 }
 
-/// RFC 7932 brotli, one stream. The decoder is driven one output block at a time; it must report the
-/// end of the stream with every input byte consumed.
+/// RFC 7932 brotli, one stream, read by our own decoder: output past `limit` and any failure of
+/// the stream (including bytes after its end) are refused. HTTP `br` is RFC 7932, whose window is
+/// at most 16 MiB; the large-window extension is not accepted.
 fn decode_brotli(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
-    use brotli_decompressor::{BrotliDecompressStream, BrotliResult, BrotliState, StandardAlloc};
-    let mut state = BrotliState::new(
-        StandardAlloc::default(),
-        StandardAlloc::default(),
-        StandardAlloc::default(),
-    );
-    // HTTP `br` is RFC 7932, whose window is at most 16 MiB; the large-window extension is not.
-    state.large_window = false;
-    let mut available_in = body.len();
-    let mut input_offset = 0usize;
-    let mut block = vec![0u8; DECODE_BLOCK];
-    let mut decoded = Vec::new();
-    let mut total_out = 0usize;
-    loop {
-        let mut available_out = block.len();
-        let mut output_offset = 0usize;
-        let result = BrotliDecompressStream(
-            &mut available_in,
-            &mut input_offset,
-            body,
-            &mut available_out,
-            &mut output_offset,
-            &mut block,
-            &mut total_out,
-            &mut state,
-        );
-        decoded.extend_from_slice(&block[..output_offset]);
-        if decoded.len() > limit {
-            return Err(response_limit_error());
-        }
-        match result {
-            BrotliResult::ResultSuccess => break,
-            BrotliResult::NeedsMoreOutput => continue,
-            // All the input was given at once, so needing more means the stream was cut short.
-            BrotliResult::NeedsMoreInput | BrotliResult::ResultFailure => {
-                return Err(invalid_encoding("brotli"));
-            }
-        }
+    match guion_vm_core::brotli::decompress(body, limit as u64) {
+        Ok(decoded) => Ok(decoded),
+        Err(found) if found.code == "E_COMPRESS_LIMIT" => Err(response_limit_error()),
+        Err(_) => Err(invalid_encoding("brotli")),
     }
-    if available_in != 0 {
-        return Err(invalid_encoding("brotli"));
-    }
-    Ok(decoded)
 }
 
 /// One or more gzip members (RFC 1952), each checked against its CRC-32 and length trailer.

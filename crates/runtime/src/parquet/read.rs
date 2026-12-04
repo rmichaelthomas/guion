@@ -944,48 +944,14 @@ fn decompress_limited(
 /// One Brotli stream (RFC 7932) that must hold exactly `expected` bytes: output past it stops the
 /// read, and input left over after the stream ends is refused.
 fn brotli_page(data: &[u8], expected: usize) -> Result<Vec<u8>, String> {
-    use brotli_decompressor::{BrotliDecompressStream, BrotliResult, BrotliState, StandardAlloc};
-    let mut state = BrotliState::new(
-        StandardAlloc::default(),
-        StandardAlloc::default(),
-        StandardAlloc::default(),
-    );
-    state.large_window = false;
-    let mut available_in = data.len();
-    let mut input_offset = 0usize;
-    let mut block = vec![0u8; 64 * 1024];
-    let mut out = Vec::with_capacity(expected.min(1 << 24));
-    let mut total_out = 0usize;
-    loop {
-        let mut available_out = block.len();
-        let mut output_offset = 0usize;
-        let result = BrotliDecompressStream(
-            &mut available_in,
-            &mut input_offset,
-            data,
-            &mut available_out,
-            &mut output_offset,
-            &mut block,
-            &mut total_out,
-            &mut state,
-        );
-        out.extend_from_slice(&block[..output_offset]);
-        if out.len() > expected {
-            return Err(format!(
-                "the data holds more than the {expected} bytes the page header says"
-            ));
+    guion_vm_core::brotli::decompress(data, expected as u64).map_err(|found| match found.code {
+        "E_COMPRESS_LIMIT" => {
+            format!("the data holds more than the {expected} bytes the page header says")
         }
-        match result {
-            BrotliResult::ResultSuccess => break,
-            BrotliResult::NeedsMoreOutput => continue,
-            BrotliResult::NeedsMoreInput => return Err("the stream ends early".into()),
-            BrotliResult::ResultFailure => return Err("the stream is not valid".into()),
-        }
-    }
-    if available_in != 0 {
-        return Err("data follows the end of the stream".into());
-    }
-    Ok(out)
+        "E_COMPRESS_TRUNCATED" => "the stream ends early".into(),
+        "E_COMPRESS_TRAILING_DATA" => "data follows the end of the stream".into(),
+        _ => "the stream is not valid".into(),
+    })
 }
 
 /// The Hadoop framing of LZ4 pages: big-endian decompressed and compressed sizes before each

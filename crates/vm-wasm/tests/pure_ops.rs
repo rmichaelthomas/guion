@@ -390,6 +390,44 @@ fn main() -> Int:
 }
 
 #[test]
+fn browser_brotli_matches_native() {
+    agree(
+        "compress-brotli",
+        r##"import "std:compress"
+import "std:encoding"
+
+fn hex_of(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return hex_encode(data)
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let data = bytes_from_text("hello hello hello hello, the quick brown fox jumps over the lazy dog; the quick brown fox again and again, hello hello hello!")
+    let best = hex_encode(brotli_compress(data))
+    let fast = hex_of(brotli_compress_level(data, 0, 16))
+    let two = hex_of(brotli_compress_level(data, 1, 10))
+    let mid = hex_of(brotli_compress_level(data, 5, 22))
+    let wide = brotli_compress_level(data, 6, 26)
+    let round = text_from_bytes_lossy(unwrap(brotli_decompress(brotli_compress(data), 1000)))
+    let window = text_from_bytes_lossy(unwrap(brotli_decompress_window(unwrap(wide), 1000, 26)))
+    let refused = hex_of(brotli_decompress(unwrap(wide), 1000))
+    let errors = hex_of(brotli_compress_level(data, 12, 22)) + " " + hex_of(brotli_compress_level(data, 5, 9)) + " " + hex_of(brotli_decompress(brotli_compress(data), 5)) + " " + hex_of(brotli_decompress(brotli_compress(data), -1)) + " " + hex_of(brotli_decompress(bytes_from_text(""), 100))
+    return best + "#" + fast + "#" + two + "#" + mid + "#" + round + "#" + window + "#" + refused + "#" + errors
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "#hello hello hello hello, the quick brown fox jumps over the lazy dog; the quick brown fox again and again, hello hello hello!#hello hello hello hello, the quick brown fox jumps over the lazy dog; the quick brown fox again and again, hello hello hello!#",
+            "#E_COMPRESS_ARGUMENT E_COMPRESS_ARGUMENT E_COMPRESS_LIMIT E_COMPRESS_ARGUMENT E_COMPRESS_TRUNCATED",
+        ],
+    );
+}
+
+#[test]
 fn browser_yaml_and_toml_match_native() {
     agree(
         "yaml-toml",

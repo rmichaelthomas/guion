@@ -712,7 +712,7 @@ fn what_is_written_reads_back_for_every_kind_and_codec() {
     let dir = std::env::temp_dir().join(format!("guion-parquet-write-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let columns = demo_columns();
-    for codec in ["none", "snappy", "gzip", "zstd", "lz4_raw"] {
+    for codec in ["none", "snappy", "gzip", "zstd", "brotli", "lz4_raw"] {
         let path = dir.join(format!("{codec}.parquet"));
         assert_eq!(write_to(&path, &columns, codec).unwrap(), 2500);
         let back = with_meter(1 << 30, |meter| {
@@ -827,7 +827,7 @@ fn bad_write_arguments_are_typed_errors_and_leave_no_file() {
     std::fs::create_dir_all(&dir).unwrap();
     let columns = demo_columns();
     let path = dir.join("bad.parquet");
-    let codec = write_to(&path, &columns, "brotli").unwrap_err();
+    let codec = write_to(&path, &columns, "bogus").unwrap_err();
     assert!(
         matches!(codec, Failure::Code("E_PARQUET_ARGUMENT", _)),
         "{codec:?}"

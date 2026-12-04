@@ -560,6 +560,8 @@ fn run_inner(
         | FsFunction::GzipDecompressFile
         | FsFunction::ZstdCompressFile
         | FsFunction::ZstdDecompressFile
+        | FsFunction::BrotliCompressFile
+        | FsFunction::BrotliDecompressFile
         | FsFunction::TarWrite
         | FsFunction::TarRead
         | FsFunction::TarList => {

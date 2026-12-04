@@ -854,3 +854,115 @@ fn the_zstd_functions_work_from_a_program() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("R_PARALLEL_LIMIT"));
 }
+
+#[test]
+fn brotli_files_stream_both_ways_and_the_quality_is_checked() {
+    let scratch = Scratch::new("compress-brotli-files");
+    let root = scratch.root();
+    let data = sample(3_000_000);
+    std::fs::write(root.join("plain.txt"), &data).unwrap();
+    let source = program(
+        r#"    let packed = unwrap(brotli_compress_file("plain.txt", "plain.txt.br", 5))
+    let unpacked = unwrap(brotli_decompress_file("plain.txt.br", "again.txt"))
+    print(int_to_text(packed) + " " + int_to_text(unpacked))
+    let best = unwrap(brotli_compress_file("plain.txt", "best.br", 9))
+    print(int_to_text(best))
+    match brotli_compress_file("plain.txt", "bad.br", 12):
+        Ok(count):
+            print("unexpected ok")
+        Err(problem):
+            print("quality " + problem.code)
+    match brotli_decompress_file("absent.br", "x.txt"):
+        Ok(count):
+            print("unexpected ok")
+        Err(problem):
+            print("missing " + problem.code)
+    match brotli_compress_file("plain.txt", "../outside.br", 5):
+        Ok(count):
+            print("unexpected ok")
+        Err(problem):
+            print("escape " + problem.code)
+    match brotli_decompress_file("plain.txt", "junk.out"):
+        Ok(count):
+            print("unexpected ok")
+        Err(problem):
+            print("corrupt " + problem.code)
+"#,
+    );
+    let out = ok(&run(&scratch, None, &source));
+    assert!(!out.contains("unexpected"), "{out}");
+    assert!(out.contains(&format!(" {}", data.len())), "{out}");
+    assert!(out.contains("quality E_COMPRESS_ARGUMENT"), "{out}");
+    assert!(out.contains("missing "), "{out}");
+    assert!(out.contains("escape R_HOST_DENIED"), "{out}");
+    assert!(out.contains("corrupt E_COMPRESS_"), "{out}");
+    assert_eq!(std::fs::read(root.join("again.txt")).unwrap(), data);
+    assert!(!root.join("bad.br").exists());
+    assert!(!root.join("junk.out").exists());
+    assert!(!scratch.0.join("outside.br").exists());
+    // A higher quality never writes more than a lower one on this input.
+    let packed = std::fs::read(root.join("plain.txt.br")).unwrap();
+    let best = std::fs::read(root.join("best.br")).unwrap();
+    assert!(best.len() <= packed.len());
+}
+
+#[test]
+fn the_brotli_functions_work_from_a_program() {
+    let scratch = Scratch::new("compress-brotli-functions");
+    let data = sample(2_000_000);
+    std::fs::write(scratch.root().join("data.bin"), &data).unwrap();
+    let good = program(
+        r#"    let data = unwrap(read_bytes("data.bin"))
+    let best = brotli_compress(data)
+    assert(unwrap(brotli_decompress(best, 3000000)) == data)
+    let fast = unwrap(brotli_compress_level(data, 1, 18))
+    assert(unwrap(brotli_decompress(fast, 3000000)) == data)
+    let wide = unwrap(brotli_compress_level(data, 5, 28))
+    assert(unwrap(brotli_decompress_window(wide, 3000000, 28)) == data)
+    match brotli_decompress(wide, 3000000):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("wide " + problem.code)
+    match brotli_decompress(best, 10):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("limit " + problem.code)
+    match brotli_decompress(best, -1):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("negative " + problem.code)
+    match brotli_decompress(bytes_slice(best, 0, 100), 3000000):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("cut " + problem.code)
+    match brotli_compress_level(data, 12, 22):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("quality " + problem.code)
+    match brotli_compress_level(data, 5, 9):
+        Ok(back):
+            print("unexpected ok")
+        Err(problem):
+            print("window " + problem.code)
+    print("ok")
+"#,
+    );
+    let out = ok(&run(&scratch, None, &good));
+    assert!(!out.contains("unexpected"), "{out}");
+    for expected in [
+        "limit E_COMPRESS_LIMIT",
+        "negative E_COMPRESS_ARGUMENT",
+        "cut E_COMPRESS_TRUNCATED",
+        "quality E_COMPRESS_ARGUMENT",
+        "window E_COMPRESS_ARGUMENT",
+        "ok",
+    ] {
+        assert!(out.contains(expected), "{expected} missing from {out}");
+    }
+    assert!(out.contains("wide E_COMPRESS_"), "{out}");
+}

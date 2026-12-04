@@ -26,11 +26,7 @@ const LLVM_EXCEPTION_LICENSE: &str = "distribution/licenses/Apache-2.0_WITH_LLVM
 /// Crates that ship no license file of their own, with the upstream text bundled for them; the same
 /// table is in `distribution/collect-rust-licenses.py`, and the sources are in
 /// `distribution/licenses/UPSTREAM-NOTICES.md`.
-const PACKAGE_LICENSE_TEXTS: &[(&str, &str, &str)] = &[(
-    "alloc-stdlib",
-    "0.3.0",
-    "distribution/licenses/alloc-stdlib-LICENSE.txt",
-)];
+const PACKAGE_LICENSE_TEXTS: &[(&str, &str, &str)] = &[];
 const RELEASE_DOCS: &[&str] = &[
     "getting-started.md",
     "architecture.md",

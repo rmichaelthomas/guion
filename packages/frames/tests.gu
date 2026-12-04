@@ -1116,7 +1116,7 @@ fn test_parquet_columns_subset_and_refusals() -> Unit:
 
 fn test_parquet_write_round_trips_every_kind_with_every_codec() -> Unit:
     let source = unwrap(frame_read_parquet("fixtures/parquet/types.snappy.parquet"))
-    for codec in ["none", "snappy", "gzip", "zstd", "lz4_raw"]:
+    for codec in ["none", "snappy", "gzip", "zstd", "brotli", "lz4_raw"]:
         let path = "fixtures/parquet-out-" + codec + ".parquet"
         assert(unwrap(frame_write_parquet_with(source, path, codec)) == 3000)
         let back = unwrap(frame_read_parquet(path))

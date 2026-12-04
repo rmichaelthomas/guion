@@ -5490,6 +5490,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Fs(function) => function.op_name(),
         Op::Regex(function) => function.op_name(),
         Op::Zstd(function) => function.op_name(),
+        Op::Brotli(function) => function.op_name(),
         Op::Process(function) => function.op_name(),
         Op::Net(function) => function.op_name(),
         Op::Tls(function) => function.op_name(),
@@ -8067,6 +8068,8 @@ fn fs_result_type(function: FsFunction) -> Type {
         | FsFunction::GzipDecompressFile
         | FsFunction::ZstdCompressFile
         | FsFunction::ZstdDecompressFile
+        | FsFunction::BrotliCompressFile
+        | FsFunction::BrotliDecompressFile
         | FsFunction::TarWrite
         | FsFunction::TarRead => Type::Int,
         FsFunction::TarList => Type::List(Box::new(Type::Text)),

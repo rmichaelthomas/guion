@@ -53,8 +53,8 @@ fn parquet_part_of(column: Column) -> ParquetColumn:
 pub fn frame_write_parquet(frame: Frame, path: Text) -> Result[Int, StdError]:
     return frame_write_parquet_with(frame, path, "snappy")
 
-# As `frame_write_parquet`, with the codec named: "none", "snappy", "gzip", "zstd" or
-# "lz4_raw". Any other name is `E_PARQUET_ARGUMENT`.
+# As `frame_write_parquet`, with the codec named: "none", "snappy", "gzip", "zstd", "brotli" or
+# "lz4_raw". Any other name is `E_PARQUET_ARGUMENT`. "brotli" writes quality 4 with a 4 MiB window.
 pub fn frame_write_parquet_with(frame: Frame, path: Text, codec: Text) -> Result[Int, StdError]:
     var parts: List[ParquetColumn] = []
     for column in frame_columns(frame):

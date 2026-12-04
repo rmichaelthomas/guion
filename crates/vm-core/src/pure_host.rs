@@ -750,6 +750,66 @@ pub fn run_pure_instruction(
                 }
             }
         }
+        Op::Brotli(function) => {
+            use guion_model::BrotliFunction as B;
+            let function = function.to_owned();
+            let span = instruction.span;
+            let type_error =
+                |what: &str| RuntimeError::new("R_TYPE_INVALID", what.to_owned(), span);
+            // Operands come off the stack last first.
+            let mut ints = [BigInt::from_i64(0), BigInt::from_i64(0)];
+            let mut int_count = 0usize;
+            let mut data: Option<Shared<Vec<u8>>> = None;
+            for _ in 0..function.arity() {
+                match pop!() {
+                    Value::Int(value) if int_count < 2 => {
+                        ints[int_count] = value;
+                        int_count += 1;
+                    }
+                    Value::Bytes(value) => data = Some(value),
+                    _ => return Err(type_error("Brotli operands have the wrong types")),
+                }
+            }
+            let data = data.ok_or_else(|| type_error("Brotli needs Bytes"))?;
+            let outcome: Result<Vec<u8>, crate::compress::CompressFailure> = match function {
+                B::Compress => Ok(crate::brotli::compress(
+                    &data,
+                    crate::brotli::DEFAULT_QUALITY,
+                    crate::brotli::DEFAULT_WINDOW_LOG,
+                )),
+                B::Decompress => crate::compress::effective_limit(&ints[0], decompress_ceiling)
+                    .and_then(|limit| crate::brotli::decompress(&data, limit)),
+                B::CompressLevel => {
+                    // Pushed: data, quality, window_log.
+                    crate::brotli::check_window_log(zstd_int(&ints[0])).and_then(|window| {
+                        crate::brotli::check_quality(zstd_int(&ints[1]))
+                            .map(|quality| crate::brotli::compress(&data, quality, window))
+                    })
+                }
+                B::DecompressWindow => {
+                    // Pushed: data, max_output, max_window_log.
+                    crate::brotli::check_window_log(zstd_int(&ints[0])).and_then(|window| {
+                        crate::compress::effective_limit(&ints[1], decompress_ceiling).and_then(
+                            |limit| crate::brotli::decompress_window(&data, limit, window),
+                        )
+                    })
+                }
+            };
+            match outcome {
+                Ok(bytes) if function == B::Compress => {
+                    charge_allocation(budget.as_ref(), bytes.len(), span)?;
+                    push_stack!(Value::Bytes(Shared::new(bytes)));
+                }
+                Ok(bytes) => {
+                    charge_allocation(budget.as_ref(), bytes.len(), span)?;
+                    push_stack!(Value::ResultOk(Box::new(Value::Bytes(Shared::new(bytes)))));
+                }
+                Err(found) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                    found.code,
+                    found.message
+                )))),
+            }
+        }
         Op::ZstdCompress | Op::SnappyCompress | Op::Lz4Compress => {
             let data = match pop!() {
                 Value::Bytes(value) => value,
