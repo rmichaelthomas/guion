@@ -1,10 +1,10 @@
 {
   "artifact_identities": {
-    "artifact_schema": "sha256:3ca2a8b6be3c2875573023e163c8f6811cd91acfe45f537aea60b7bcfde5a7ed",
-    "runtime": "sha256:04ce000afa17225f50b72847ec5b9175d7d482b980b5234f9e83e0dbbcd446f6",
-    "stdlib": "sha256:6d7eedddd7dc07410029c3e44faf4db47781a8bb6cedc31c2f578d630edc0c21"
+    "artifact_schema": "sha256:73bb454a154ed919e8348c1b87e4a1d8d7a9ff3b41bf97d7948144ce26e29f28",
+    "runtime": "sha256:0e730d64b805a9a87bb2e947d45c7ec159bbce031f81790d4f35a4acbaf6f52d",
+    "stdlib": "sha256:5d9cf84a3fb843008fa9cb479218c36cf6172bee9952e01d526179ea403c0069"
   },
-  "changed_path_count": 49,
+  "changed_path_count": 57,
   "checks": [
     {
       "command": [
@@ -32,13 +32,13 @@
   "required_targets": [
     "macos-aarch64"
   ],
-  "runtime_hash": "sha256:04ce000afa17225f50b72847ec5b9175d7d482b980b5234f9e83e0dbbcd446f6",
+  "runtime_hash": "sha256:0e730d64b805a9a87bb2e947d45c7ec159bbce031f81790d4f35a4acbaf6f52d",
   "schema_version": 1,
   "skipped_targets": [],
-  "source_revision": "9eef5abc155e25868ea10ab45919d431e91af885",
+  "source_revision": "06776a6a67fa1530b308f99c27b8b3020487ab12",
   "status": "incomplete",
-  "stdlib_hash": "sha256:6d7eedddd7dc07410029c3e44faf4db47781a8bb6cedc31c2f578d630edc0c21",
+  "stdlib_hash": "sha256:5d9cf84a3fb843008fa9cb479218c36cf6172bee9952e01d526179ea403c0069",
   "target": "macos-aarch64",
   "unsatisfied_goal_ids": [],
-  "working_tree_digest": "sha256:7c901647ac69749a5558712fb8a225c79d5e11daccab20171536437fb208e505"
+  "working_tree_digest": "sha256:8a237ff6fab32891a4e9c3c3a635096ce3ab97e4c20c6d82a473b6c9d6b52505"
 }
