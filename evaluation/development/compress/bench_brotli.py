@@ -21,6 +21,7 @@ and should be run again.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -149,6 +150,8 @@ def main():
     parser.add_argument("--window", type=int, default=22)
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--inputs", default="rows.csv,web.txt")
+    parser.add_argument("--merge", action="store_true",
+                        help="keep the inputs already in --out and replace only those named by --inputs")
     parser.add_argument("--small-reps", type=int, default=40,
                         help="a file under 5 MB is compressed and decoded this many times per round, so the 1 ms clock is enough")
     args = parser.parse_args()
@@ -158,9 +161,15 @@ def main():
     qualities = [int(x) for x in args.qualities.split(",")]
     shutil.copy(args.rows, work / "rows.csv")
     members = web_corpus(pathlib.Path(args.site), work / "web.txt")
+    corpus = (work / "web.txt").read_bytes()
     results = {"machine": machine(), "window_log": args.window, "rounds": args.rounds,
-               "web_corpus": {"directory": "site/public", "files": members},
+               "web_corpus": {"directory": "site/public", "files": members, "bytes": len(corpus),
+                              "sha256": hashlib.sha256(corpus).hexdigest()},
                "inputs": {}}
+    if args.merge and pathlib.Path(args.out).exists():
+        previous = json.loads(pathlib.Path(args.out).read_text())
+        results["inputs"] = previous.get("inputs", {})
+        results["machine"] = previous.get("machine", results["machine"])
     for name in args.inputs.split(","):
         data = (work / name).read_bytes()
         reps = args.small_reps if len(data) < 5_000_000 else 1
