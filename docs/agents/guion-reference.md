@@ -358,7 +358,7 @@ map_list(List[$T], fn($T) -> $U) -> List[$U]
 map_set(Map[$T], Text, $T) -> Map[$T]
 merge_sorted_by_int_key(List[List[$T]], NamedIntKey[$T]) -> List[$T]
 native_archive_zip_list_bytes(Bytes, Text) -> Result[List[Text], Record[StdError]]
-native_archive_zip_pack(List[Text], List[Bytes], List[Int], List[Int], Int) -> Result[Bytes, Record[StdError]]
+native_archive_zip_pack(List[Text], List[Bytes], List[Int], List[Int], List[Text], Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_read_entry_bytes(Bytes, Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_safe_path(Text) -> Result[Text, Record[StdError]]
 native_base64_decode(Text) -> Option[Bytes]
@@ -439,7 +439,7 @@ native_fs_temp_file(Text) -> Result[Text, FileError]
 native_fs_zip_extract(Text, Text, Text) -> Result[Int, FileError]
 native_fs_zip_list(Text, Text) -> Result[List[Text], FileError]
 native_fs_zip_read_entry(Text, Text, Text, Text) -> Result[Bytes, FileError]
-native_fs_zip_write(Text, Text, Text) -> Result[Int, FileError]
+native_fs_zip_write(Text, Text, Text, Text) -> Result[Int, FileError]
 native_fs_zstd_compress_file(Text, Text, Text) -> Result[Int, FileError]
 native_fs_zstd_decompress_file(Text, Text) -> Result[Int, FileError]
 native_gzip_compress(Bytes) -> Bytes
@@ -966,14 +966,19 @@ std:websocket — pub fn ws_receive(ws: WsConn, timeout_ms: Int, max_message_byt
 std:yaml — pub fn yaml_parse(text: Text) -> Result[Json, StdError]
 std:zip — pub fn zip_list(archive: Text) -> Result[List[ZipEntry], StdError]
 std:zip — pub fn zip_list_password(archive: Text, password: Text) -> Result[List[ZipEntry], StdError]
+std:zip — pub fn zip_comment(archive: Text) -> Result[Text, StdError]
 std:zip — pub fn zip_read_entry(archive: Text, name: Text, max_output: Int) -> Result[Bytes, StdError]
 std:zip — pub fn zip_read_entry_password(archive: Text, name: Text, max_output: Int, password: Text) -> Result[Bytes, StdError]
 std:zip — pub fn zip_extract(archive: Text, destination: Text) -> Result[Int, StdError]
 std:zip — pub fn zip_extract_password(archive: Text, destination: Text, password: Text) -> Result[Int, StdError]
 std:zip — pub fn zip_write(directory: Text, archive: Text, level: Int) -> Result[Int, StdError]
+std:zip — pub fn zip_write_comment(directory: Text, archive: Text, level: Int, comment: Text) -> Result[Int, StdError]
 std:zip — pub fn zip_pack(entries: List[ZipInput], level: Int) -> Result[Bytes, StdError]
+std:zip — pub fn zip_pack_comment(entries: List[ZipInput], level: Int, comment: Text) -> Result[Bytes, StdError]
 std:zip — pub fn zip_write_entries(archive: Text, entries: List[ZipInput], level: Int) -> Result[Int, StdError]
+std:zip — pub fn zip_write_entries_comment(archive: Text, entries: List[ZipInput], level: Int, comment: Text) -> Result[Int, StdError]
 std:zip — pub fn zip_list_bytes(data: Bytes) -> Result[List[ZipEntry], StdError]
+std:zip — pub fn zip_comment_bytes(data: Bytes) -> Result[Text, StdError]
 std:zip — pub fn zip_read_entry_bytes(data: Bytes, name: Text, max_output: Int) -> Result[Bytes, StdError]
 std:zip — pub fn zip_read_entry_bytes_password(data: Bytes, name: Text, max_output: Int, password: Text) -> Result[Bytes, StdError]
 std:zip — pub fn zip_extract_bytes(data: Bytes, destination: Text) -> Result[Int, StdError]
@@ -1857,4 +1862,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:2a7f32fec04c241cd5f3a3012fef64213ca7537852d6881af94bb3bf74f61ff4. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:edad6dcafed6ea3017be0d206f112e2addc59755ee30d4a99560694daf65ff85. Validated by `cargo xtask agent-reference --check`. -->
