@@ -12,10 +12,7 @@ Guion's Brotli encoder and decoder (`crates/vm-core/src/brotli/`) are written in
 
 ### Compression and archives
 
-`std:compress` and `std:tar` use these pure-Rust crates, pinned exactly in the workspace `Cargo.toml` and linked into the native runtime only (not the browser VM). None of them needs a C compiler or a system zlib. The collector above copies each crate's own license files into release archives.
-
-- `flate2` 1.1.10 (MIT OR Apache-2.0), with its `miniz_oxide` 0.9.1 backend (MIT OR Zlib OR Apache-2.0), which in turn uses `adler2` 2.0.1 (0BSD OR MIT OR Apache-2.0), `simd-adler32` 0.3.10 (MIT) and `crc32fast` 1.5.2 (MIT OR Apache-2.0).
-- `tar` 0.4.46 (MIT OR Apache-2.0), with `filetime` 0.2.29 (MIT OR Apache-2.0).
+Guion's deflate, zlib and gzip (`crates/vm-core/src/deflate/`), zip (`crates/runtime/src/zip/`) and tar (`crates/runtime/src/tar/`) are written in Rust in this tree, with no dependency. The deflate encoder follows the algorithms of zlib 1.3 (Jean-loup Gailly and Mark Adler; the zlib License, https://zlib.net/zlib_license.html): its configuration table, its lazy and fast matchers, and its block-type choice by exact cost. The zlib License permits use, modification and redistribution with the notice kept; the code here is a new implementation in Rust, not a copy of zlib's C source. `std:compress` and `std:tar` no longer link `flate2` (with `miniz_oxide`, `adler2`, `simd-adler32` and `crc32fast`) or `tar` (with `filetime`); they were removed from `Cargo.lock`.
 
 ### Cryptography
 

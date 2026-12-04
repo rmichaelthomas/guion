@@ -1,10 +1,11 @@
 import "std:types"
 pub import "std:http_types"
 
-# std:compress: gzip (RFC 1952), zlib (RFC 1950), zstd (RFC 8878), Brotli (RFC 7932), Snappy and
-# LZ4 over Bytes, and streamed gzip, zstd and Brotli over files.
+# std:compress: gzip (RFC 1952), zlib (RFC 1950), raw deflate (RFC 1951), zstd (RFC 8878), Brotli
+# (RFC 7932), Snappy and LZ4 over Bytes, the CRC-32 and Adler-32 checksums, and streamed gzip,
+# zstd and Brotli over files.
 #
-# gzip_compress and zlib_compress deflate a value held in memory at the default level and
+# gzip_compress and zlib_compress deflate a value held in memory at level 6, the default, and
 # return the compressed bytes. They need no grant. The output is valid for any gzip or zlib
 # reader (Python's gzip and zlib modules, gzip -d); it is not promised to be byte-identical
 # between releases of Guion, so compare decompressed content, not compressed bytes.
@@ -87,6 +88,37 @@ pub import "std:http_types"
 # destination) are the file forms, with the grants, the sibling temporary file and rename, the
 # ceiling and the error values of the gzip file functions; memory stays bounded by the window,
 # not the file, and the stream written has the 4 MiB window.
+#
+# Deflate levels, raw deflate and checksums (artifact format 99). Guion's own deflate (RFC 1951)
+# follows zlib's strategy at every level from 0 to 9 and writes streams as small as zlib's:
+# level 0 stores the data in blocks, levels 1 to 3 take the first match found, and levels 4 to
+# 9 match lazily with longer searches. gzip_compress_level(data, level), zlib_compress_level(
+# data, level) and deflate_compress(data, level) return Result[Bytes, StdError]: the level is 0
+# to 9, or -1 for the default 6, and anything else is E_COMPRESS_ARGUMENT. deflate_compress
+# writes a raw deflate stream, with no header and no checksum, the form zip archives and some
+# protocols hold. deflate_decompress(data, max_output) reads one raw deflate stream with the
+# same ceiling and typed errors as gzip_decompress; bytes after its last block are
+# E_COMPRESS_TRAILING_DATA. All of these work in the browser VM.
+#
+# Preset dictionaries (zlib's `zdict`). zlib_compress_with_dictionary(data, dictionary, level) and
+# deflate_compress_with_dictionary(data, dictionary, level) start the 32 KiB window with the
+# dictionary (its last 32 KiB when longer), so text that resembles it compresses to matches. The
+# zlib form sets the FDICT flag and writes the dictionary's Adler-32 after the header, as RFC 1950
+# says; the raw form carries no mark. zlib_decompress_with_dictionary(data, dictionary,
+# max_output) and deflate_decompress_with_dictionary(data, dictionary, max_output) read them back
+# with the same ceiling as the others. A zlib stream that names a dictionary and is read with
+# another is E_COMPRESS_CORRUPT naming both Adler-32 values; zlib_decompress on it is
+# E_COMPRESS_CORRUPT ("a preset dictionary is needed"). The streams are byte for byte what
+# Python's zlib writes with `zdict` at levels 1 to 9, and Python reads them. There is no
+# streaming object API: the in-memory functions take the whole value. All of these work in the
+# browser VM.
+#
+# crc32(data) and adler32(data) return the checksum as an Int from 0 to 4294967295, the values
+# Python's zlib.crc32 and zlib.adler32 return. crc32_update(crc, data) and adler32_update(adler,
+# data) continue one over more bytes, so a large input can be summed in pieces: start a CRC-32
+# from 0 and an Adler-32 from 1.
+#
+# gzip_compress_file_level(source, destination, level) is gzip_compress_file at a level.
 #
 # gzip_compress_file(source, destination) and gzip_decompress_file(source, destination) stream
 # one file into another through fixed 64 KiB buffers, so memory stays constant for any file
@@ -203,6 +235,49 @@ pub fn brotli_compress_file(source: Text, destination: Text, quality: Int) -> Re
 
 pub fn brotli_decompress_file(source: Text, destination: Text) -> Result[Int, StdError]:
     match native_fs_brotli_decompress_file(source, destination):
+        Ok(size):
+            return Ok(size)
+        Err(problem):
+            return Err(compress_problem(problem, source))
+
+pub fn gzip_compress_level(data: Bytes, level: Int) -> Result[Bytes, StdError]:
+    return native_deflate_gzip_compress_level(data, level)
+
+pub fn zlib_compress_level(data: Bytes, level: Int) -> Result[Bytes, StdError]:
+    return native_deflate_zlib_compress_level(data, level)
+
+pub fn deflate_compress(data: Bytes, level: Int) -> Result[Bytes, StdError]:
+    return native_deflate_compress(data, level)
+
+pub fn deflate_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]:
+    return native_deflate_decompress(data, max_output)
+
+pub fn zlib_compress_with_dictionary(data: Bytes, dictionary: Bytes, level: Int) -> Result[Bytes, StdError]:
+    return native_zlib_compress_with_dictionary(data, dictionary, level)
+
+pub fn zlib_decompress_with_dictionary(data: Bytes, dictionary: Bytes, max_output: Int) -> Result[Bytes, StdError]:
+    return native_zlib_decompress_with_dictionary(data, dictionary, max_output)
+
+pub fn deflate_compress_with_dictionary(data: Bytes, dictionary: Bytes, level: Int) -> Result[Bytes, StdError]:
+    return native_deflate_compress_with_dictionary(data, dictionary, level)
+
+pub fn deflate_decompress_with_dictionary(data: Bytes, dictionary: Bytes, max_output: Int) -> Result[Bytes, StdError]:
+    return native_deflate_decompress_with_dictionary(data, dictionary, max_output)
+
+pub fn crc32(data: Bytes) -> Int:
+    return native_deflate_crc32(data)
+
+pub fn adler32(data: Bytes) -> Int:
+    return native_deflate_adler32(data)
+
+pub fn crc32_update(crc: Int, data: Bytes) -> Int:
+    return native_deflate_crc32_update(crc, data)
+
+pub fn adler32_update(adler: Int, data: Bytes) -> Int:
+    return native_deflate_adler32_update(adler, data)
+
+pub fn gzip_compress_file_level(source: Text, destination: Text, level: Int) -> Result[Int, StdError]:
+    match native_fs_gzip_compress_file_level(source, destination, int_to_text(level)):
         Ok(size):
             return Ok(size)
         Err(problem):

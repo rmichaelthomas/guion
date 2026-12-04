@@ -39,7 +39,7 @@ Functions in the `std:` modules need `import "std:MODULE"`; the built-in functio
 | Sockets and TLS | `tcp_connect`, `tcp_listen`, `udp_bind`, `tls_connect` | |
 | Hashing and encoding | `crypto_sha256`, `crypto_hmac_sha256`, `hex_encode`, `base64_encode`, `base64url_encode` | |
 | Random numbers | `random_new`, `random_next_range`, `crypto_random_bytes`, `crypto_random_hex` | The first two are seeded and repeatable; the last two come from the operating system. |
-| Compress and archive | `gzip_compress`, `gzip_decompress`, `zlib_compress`, `zlib_decompress`, `tar_write`, `tar_read`, `tar_list` | |
+| Compress and archive | `gzip_compress`, `gzip_decompress`, `zlib_compress`, `zlib_decompress`, `deflate_compress`, `deflate_decompress`, `crc32`, `adler32`, `tar_write`, `tar_read`, `tar_list`, `tar_write_compressed`, `zip_list`, `zip_extract`, `zip_write` | |
 | A database | `sqlite_open`, `sqlite_begin`, `sqlite_execute`, `sqlite_query`, `sqlite_commit` | |
 | Logging | `log_info`, `log_warn`, `log_error`, `log_open` | |
 | Version numbers | `parse_version`, `compare_versions` | |

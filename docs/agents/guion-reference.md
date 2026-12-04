@@ -78,6 +78,7 @@ Everyday forms: see `docs/reference.md`.
 - zstd, Snappy and LZ4 (artifact format 96): `std:compress` has `zstd_compress(data: Bytes) -> Bytes` and `zstd_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]`, and the same pair for `snappy` (the raw block format) and `lz4` (the raw block format, as Parquet's `LZ4_RAW`). Each decompressor stops at `max_output`, capped by `[runtime] decompress_limit_bytes`, with `E_COMPRESS_LIMIT`; `E_COMPRESS_ARGUMENT`, `E_COMPRESS_TRUNCATED` and `E_COMPRESS_CORRUPT` are as for gzip, and the zstd decoder reads concatenated frames, skips skippable frames, checks a frame's checksum and reports bytes after the last frame as `E_COMPRESS_TRAILING_DATA`. New instructions `ZstdCompress`, `ZstdDecompress`, `SnappyCompress`, `SnappyDecompress`, `Lz4Compress` and `Lz4Decompress` (opcode tags 239 to 244) are pure and run in the browser VM; artifacts below format 96 that use them are rejected with `E_ARTIFACT_VERSION`.
 - zstd levels, dictionaries, parallel and long modes and files (artifact format 97): `std:compress` has `zstd_compress_level(data, level)` (levels 1 to 19, `E_COMPRESS_ARGUMENT` otherwise), `zstd_train_dictionary(samples, size)`, `zstd_compress_with_dictionary(data, dictionary, level)`, `zstd_decompress_with_dictionary(data, dictionary, max_output)`, `zstd_compress_parallel(data, level, workers)` (the bytes do not depend on `workers`; it needs the allowance `parallel_map` needs, `R_PARALLEL_LIMIT` otherwise), `zstd_compress_long(data, level, window_log)`, `zstd_decompress_window(data, max_output, max_window_log)`, `zstd_compress_file(source, destination, level)` and `zstd_decompress_file(source, destination)`, all returning `Result[..., StdError]`. `zstd_compress` writes level 3. A frame that names a dictionary and is read without it, or with another, is `E_COMPRESS_CORRUPT`; a window over 2^27 bytes is refused by every reader but `zstd_decompress_window`. The new instruction is `Zstd` (opcode tag 250, one function-code byte) and the file functions are `FsOpZstdCompressFile` and `FsOpZstdDecompressFile` (filesystem codes 26 and 27); artifacts below format 97 that use them are rejected with `E_ARTIFACT_VERSION`. The file functions are native only.
 - Brotli (artifact format 98): `std:compress` has `brotli_compress(data: Bytes) -> Bytes` (quality 11, 4 MiB window), `brotli_compress_level(data, quality, window_log)` (quality 0 to 11, window 10 to 30, `E_COMPRESS_ARGUMENT` otherwise), `brotli_decompress(data, max_output)` (windows up to 2^24), `brotli_decompress_window(data, max_output, max_window_log)`, `brotli_compress_file(source, destination, quality)` and `brotli_decompress_file(source, destination)`, all but the first returning `Result[..., StdError]`, with the errors `E_COMPRESS_LIMIT`, `E_COMPRESS_ARGUMENT`, `E_COMPRESS_TRUNCATED`, `E_COMPRESS_CORRUPT` and `E_COMPRESS_TRAILING_DATA`. The new instruction is `Brotli` (opcode tag 251, one function-code byte) and the file functions are `FsOpBrotliCompressFile` and `FsOpBrotliDecompressFile` (filesystem codes 28 and 29); artifacts below format 98 that use them are rejected with `E_ARTIFACT_VERSION`. The file functions are native only.
+- Deflate, zip and tar (artifact format 99): `std:compress` has `gzip_compress_level(data, level)`, `zlib_compress_level(data, level)` and `deflate_compress(data, level)` (level 0 to 9 or -1 for 6, `E_COMPRESS_ARGUMENT` otherwise, each `Result[Bytes, StdError]`), `deflate_decompress(data, max_output)` for a raw stream, `crc32(data)` and `adler32(data)` as `Int`, `crc32_update(crc, data)` and `adler32_update(adler, data)`, and `gzip_compress_file_level(source, destination, level)`; `gzip_compress` and `zlib_compress` stay at level 6. `std:zip` has `zip_list(archive) -> Result[List[ZipEntry], StdError]`, `zip_read_entry(archive, name, max_output)`, `zip_extract(archive, destination)`, `zip_write(directory, archive, level)`, `zip_write_entries(archive, entries: List[ZipInput], level)`, the in-memory `zip_list_bytes`, `zip_read_entry_bytes`, `zip_extract_bytes` and `zip_pack`, and `_password` forms for traditional zip encryption; the errors are `E_ZIP_FORMAT`, `E_ZIP_UNSUPPORTED`, `E_ZIP_PATH`, `E_ZIP_PASSWORD`, `E_ZIP_CRC`, `E_ZIP_NOT_FOUND` and `E_ZIP_LIMIT`. `std:tar` adds `tar_write_compressed(directory, archive, compression, level)`, `tar_read_compressed(archive, destination, compression)` and `tar_list_compressed(archive, compression)` for gzip, zstd and Brotli archives. See `docs/reference.md`.
 - Parquet (artifact format 96): `std:parquet` declares `record ParquetColumn` (the fields of `CsvColumn`, with `kind` one of `"i64"`, `"f64"`, `"bool"`, `"text"` or `"timestamp"`, where a timestamp is microseconds since the epoch in `ints`) and `record ParquetField` (`name`, `physical`, `logical`, `kind`, `optional`, `nested`), and has `parquet_schema(path: Text) -> Result[List[ParquetField], StdError]`, `parquet_rows(path: Text) -> Result[Int, StdError]`, `parquet_read_columns(path: Text, columns: List[Text]) -> Result[List[ParquetColumn], StdError]`, `parquet_read_columns_bytes(data: Bytes, columns: List[Text]) -> Result[List[ParquetColumn], StdError]` and `parquet_write_columns(path: Text, columns: List[ParquetColumn], codec: Text) -> Result[Int, StdError]`. The five native operations `native_parquet_schema`, `native_parquet_rows`, `native_parquet_read_columns`, `native_parquet_read_columns_bytes` and `native_parquet_write_columns` (instructions `ParquetSchema`, `ParquetRows`, `ParquetReadColumns`, `ParquetReadColumnsBytes` and `ParquetWriteColumns`, tags 245 to 249) return `FileError` values that the module turns into `StdError`; reading needs the file-read grant (effect `filesystem.read`), writing the file-write grant (`filesystem.write`), and the browser VM answers `R_HOST_UNSUPPORTED`. The file is read one row group at a time; a text column is merged into one dictionary in order of first appearance; allocations are charged to `allocation_limit_bytes` and a page that decompresses past `decompress_limit_bytes` is `E_COMPRESS_LIMIT`. The conversions, the codecs (none, Snappy, gzip, zstd, `LZ4_RAW`, Hadoop `LZ4`), the encodings and the error codes `E_PARQUET_FORMAT`, `E_PARQUET_UNSUPPORTED`, `E_PARQUET_VALUE`, `E_PARQUET_COLUMN`, `E_PARQUET_ARGUMENT` and `E_PARQUET_SHAPE` are in `docs/reference.md` and the header of `language/stdlib/parquet.gu`.
 - CSV into columns (artifact format 64): `csv_read_columns(path: Text, kinds: Map[Text, Text]) -> Result[List[Record[CsvColumn]], FileError]` reads a whole CSV file into typed columns and needs the `files` read capability, as `csv_open` does. `std:csv` declares `record CsvColumn` with `name: Text`, `kind: Text` (`"i64"`, `"f64"`, `"bool"` or `"text"`), `ints: Array[i64]`, `floats: Array[f64]`, `flags: Array[bool]`, `codes: Array[i64]`, `dictionary: List[Text]` and `valid: Array[bool]`. Only the storage for the column's kind has the column's length (for text, `codes` and `dictionary`); the other arrays are empty. `valid` is true where a value is present; a missing row holds 0, 0.0, false or code 0. The first record is the header; a leading UTF-8 byte-order mark is dropped and blank lines are skipped, except that in a file whose header has one column a blank line is a missing value; fields are split and quoted exactly as `csv_next` does, and a record with the wrong number of fields fails with `R_CSV_MALFORMED` and its line. A column not named in `kinds` takes the first of `i64`, `f64`, `bool`, `text` that holds every present value: `i64` is an integer within the i64 range (a larger one makes the column `f64`), `f64` is what `text_parse_float` accepts, `bool` is exactly `true` or `false`, and a column with no present value is `text`. An unquoted empty field is missing; a quoted empty field (`""`) is missing in a numeric or `bool` column and is the empty text in a `text` column, and does not force a column to `text`. `kinds` fixes a column's kind by name; a value that does not fit fails with `E_CSV_VALUE`, its line and 1-based column, and the message ``column `NAME`: `VALUE` is not KIND``; a name in `kinds` that is not in the header, or an unknown kind, fails with `E_CSV_VALUE` on line 1. Text codes are dense, in first-seen order. The file is streamed and is not checked against `max_file_bytes`; each record is held to that limit, and every array, list and text produced, including transient buffers, is charged to the allocation budget. `csv_open`, `csv_next` and `file_open_lines` stream the same way and no longer check the whole file against `max_file_bytes`; `read_text`, `read_bytes` and other whole-file reads still do. An `R_ALLOCATION_LIMIT` message ends with the setting that raises it, `allocation_limit_bytes` under `[runtime]` in `guion.toml`.
 - Runtime and compile errors preserve source spans. Format-17 artifacts add Bytes values and byte file operations; format-18 artifacts add source-level Python keyword calls; format-19 artifacts add HTTP GET and `HttpError`; format-38 artifacts add byte HTTP; format-39 artifacts add explicitly granted clock access; format-16 metadata carries source and dependency-lock provenance; format-15 metadata and format-14 artifacts remain readable. Runtime combines recorded ceilings with host policy by taking the stricter value. The bytecode is an implementation detail apart from the versioned artifact boundary.
@@ -356,6 +357,10 @@ map_has(Map[$T], Text) -> Bool
 map_list(List[$T], fn($T) -> $U) -> List[$U]
 map_set(Map[$T], Text, $T) -> Map[$T]
 merge_sorted_by_int_key(List[List[$T]], NamedIntKey[$T]) -> List[$T]
+native_archive_zip_list_bytes(Bytes, Text) -> Result[List[Text], Record[StdError]]
+native_archive_zip_pack(List[Text], List[Bytes], List[Int], List[Int], List[Text], Int, Text) -> Result[Bytes, Record[StdError]]
+native_archive_zip_read_entry_bytes(Bytes, Text, Int, Text) -> Result[Bytes, Record[StdError]]
+native_archive_zip_safe_path(Text) -> Result[Text, Record[StdError]]
 native_base64_decode(Text) -> Option[Bytes]
 native_base64_encode(Bytes) -> Text
 native_base64url_decode(Text) -> Option[Bytes]
@@ -391,6 +396,16 @@ native_crypto_x509_dns_names(Bytes) -> Result[List[Text], Record[StdError]]
 native_crypto_x509_rsa_public_key(Bytes) -> Result[List[Bytes], Record[StdError]]
 native_crypto_x509_validity(Bytes) -> Result[List[Int], Record[StdError]]
 native_crypto_x509_verify_issued_by(Bytes, Bytes) -> Result[Bool, Record[StdError]]
+native_deflate_adler32(Bytes) -> Int
+native_deflate_adler32_update(Int, Bytes) -> Int
+native_deflate_compress(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_deflate_compress_with_dictionary(Bytes, Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_deflate_crc32(Bytes) -> Int
+native_deflate_crc32_update(Int, Bytes) -> Int
+native_deflate_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_deflate_decompress_with_dictionary(Bytes, Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_deflate_gzip_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_deflate_zlib_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_fs_brotli_compress_file(Text, Text, Text) -> Result[Int, FileError]
 native_fs_brotli_decompress_file(Text, Text) -> Result[Int, FileError]
 native_fs_confined_path(Text, Text) -> Result[Text, FileError]
@@ -399,6 +414,7 @@ native_fs_disk_usage(Text) -> Result[Int, FileError]
 native_fs_exists(Text) -> Result[Bool, FileError]
 native_fs_free_space(Text) -> Result[Int, FileError]
 native_fs_gzip_compress_file(Text, Text) -> Result[Int, FileError]
+native_fs_gzip_compress_file_level(Text, Text, Text) -> Result[Int, FileError]
 native_fs_gzip_decompress_file(Text, Text) -> Result[Int, FileError]
 native_fs_is_link(Text) -> Result[Bool, FileError]
 native_fs_kind(Text) -> Result[Text, FileError]
@@ -415,10 +431,17 @@ native_fs_set_mode(Text, Text) -> Result[Unit, FileError]
 native_fs_sha256(Text) -> Result[Bytes, FileError]
 native_fs_size(Text) -> Result[Int, FileError]
 native_fs_tar_list(Text) -> Result[List[Text], FileError]
+native_fs_tar_list_compressed(Text, Text) -> Result[List[Text], FileError]
 native_fs_tar_read(Text, Text) -> Result[Int, FileError]
+native_fs_tar_read_compressed(Text, Text, Text) -> Result[Int, FileError]
 native_fs_tar_write(Text, Text) -> Result[Int, FileError]
+native_fs_tar_write_compressed(Text, Text, Text, Text) -> Result[Int, FileError]
 native_fs_temp_dir(Text) -> Result[Text, FileError]
 native_fs_temp_file(Text) -> Result[Text, FileError]
+native_fs_zip_extract(Text, Text, Text) -> Result[Int, FileError]
+native_fs_zip_list(Text, Text) -> Result[List[Text], FileError]
+native_fs_zip_read_entry(Text, Text, Text, Text) -> Result[Bytes, FileError]
+native_fs_zip_write(Text, Text, Text, Text) -> Result[Int, FileError]
 native_fs_zstd_compress_file(Text, Text, Text) -> Result[Int, FileError]
 native_fs_zstd_decompress_file(Text, Text) -> Result[Int, FileError]
 native_gzip_compress(Bytes) -> Bytes
@@ -523,7 +546,9 @@ native_toml_put_text(TomlDocument, List[Text], Text) -> Result[Unit, Record[StdE
 native_toml_render(TomlDocument) -> Text
 native_yaml_parse(Text) -> Result[Json, Record[StdError]]
 native_zlib_compress(Bytes) -> Bytes
+native_zlib_compress_with_dictionary(Bytes, Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_zlib_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_zlib_decompress_with_dictionary(Bytes, Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_zstd_compress(Bytes) -> Bytes
 native_zstd_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_zstd_compress_long(Bytes, Int, Int) -> Result[Bytes, Record[StdError]]
@@ -614,6 +639,19 @@ std:compress — pub fn brotli_compress_level(data: Bytes, quality: Int, window_
 std:compress — pub fn brotli_decompress_window(data: Bytes, max_output: Int, max_window_log: Int) -> Result[Bytes, StdError]
 std:compress — pub fn brotli_compress_file(source: Text, destination: Text, quality: Int) -> Result[Int, StdError]
 std:compress — pub fn brotli_decompress_file(source: Text, destination: Text) -> Result[Int, StdError]
+std:compress — pub fn gzip_compress_level(data: Bytes, level: Int) -> Result[Bytes, StdError]
+std:compress — pub fn zlib_compress_level(data: Bytes, level: Int) -> Result[Bytes, StdError]
+std:compress — pub fn deflate_compress(data: Bytes, level: Int) -> Result[Bytes, StdError]
+std:compress — pub fn deflate_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]
+std:compress — pub fn zlib_compress_with_dictionary(data: Bytes, dictionary: Bytes, level: Int) -> Result[Bytes, StdError]
+std:compress — pub fn zlib_decompress_with_dictionary(data: Bytes, dictionary: Bytes, max_output: Int) -> Result[Bytes, StdError]
+std:compress — pub fn deflate_compress_with_dictionary(data: Bytes, dictionary: Bytes, level: Int) -> Result[Bytes, StdError]
+std:compress — pub fn deflate_decompress_with_dictionary(data: Bytes, dictionary: Bytes, max_output: Int) -> Result[Bytes, StdError]
+std:compress — pub fn crc32(data: Bytes) -> Int
+std:compress — pub fn adler32(data: Bytes) -> Int
+std:compress — pub fn crc32_update(crc: Int, data: Bytes) -> Int
+std:compress — pub fn adler32_update(adler: Int, data: Bytes) -> Int
+std:compress — pub fn gzip_compress_file_level(source: Text, destination: Text, level: Int) -> Result[Int, StdError]
 std:cookie — pub fn cookie_new(name: Text, value: Text) -> Result[Cookie, HttpFailure]
 std:cookie — pub fn cookie_http_only(c: Cookie, enabled: Bool) -> Cookie
 std:cookie — pub fn cookie_secure(c: Cookie, enabled: Bool) -> Cookie
@@ -866,6 +904,9 @@ std:sqlite — pub fn sqlite_close(database: Db) -> Result[Unit, StdError]
 std:tar — pub fn tar_write(directory: Text, archive: Text) -> Result[Int, StdError]
 std:tar — pub fn tar_read(archive: Text, destination: Text) -> Result[Int, StdError]
 std:tar — pub fn tar_list(archive: Text) -> Result[List[Text], StdError]
+std:tar — pub fn tar_write_compressed(directory: Text, archive: Text, compression: Text, level: Int) -> Result[Int, StdError]
+std:tar — pub fn tar_read_compressed(archive: Text, destination: Text, compression: Text) -> Result[Int, StdError]
+std:tar — pub fn tar_list_compressed(archive: Text, compression: Text) -> Result[List[Text], StdError]
 std:text — pub fn text_compare_scalar(left: Text, right: Text) -> Int
 std:text — pub fn text_compare_bytes(left: Text, right: Text) -> Int
 std:text — pub fn text_trim(value: Text) -> Text
@@ -931,6 +972,25 @@ std:websocket — pub fn ws_send_close(ws: WsConn, code: Int) -> Result[Int, Std
 std:websocket — pub fn ws_close(ws: WsConn) -> Result[Unit, StdError]
 std:websocket — pub fn ws_receive(ws: WsConn, timeout_ms: Int, max_message_bytes: Int) -> Result[WsMessage, StdError]
 std:yaml — pub fn yaml_parse(text: Text) -> Result[Json, StdError]
+std:zip — pub fn zip_list(archive: Text) -> Result[List[ZipEntry], StdError]
+std:zip — pub fn zip_list_password(archive: Text, password: Text) -> Result[List[ZipEntry], StdError]
+std:zip — pub fn zip_comment(archive: Text) -> Result[Text, StdError]
+std:zip — pub fn zip_read_entry(archive: Text, name: Text, max_output: Int) -> Result[Bytes, StdError]
+std:zip — pub fn zip_read_entry_password(archive: Text, name: Text, max_output: Int, password: Text) -> Result[Bytes, StdError]
+std:zip — pub fn zip_extract(archive: Text, destination: Text) -> Result[Int, StdError]
+std:zip — pub fn zip_extract_password(archive: Text, destination: Text, password: Text) -> Result[Int, StdError]
+std:zip — pub fn zip_write(directory: Text, archive: Text, level: Int) -> Result[Int, StdError]
+std:zip — pub fn zip_write_comment(directory: Text, archive: Text, level: Int, comment: Text) -> Result[Int, StdError]
+std:zip — pub fn zip_pack(entries: List[ZipInput], level: Int) -> Result[Bytes, StdError]
+std:zip — pub fn zip_pack_comment(entries: List[ZipInput], level: Int, comment: Text) -> Result[Bytes, StdError]
+std:zip — pub fn zip_write_entries(archive: Text, entries: List[ZipInput], level: Int) -> Result[Int, StdError]
+std:zip — pub fn zip_write_entries_comment(archive: Text, entries: List[ZipInput], level: Int, comment: Text) -> Result[Int, StdError]
+std:zip — pub fn zip_list_bytes(data: Bytes) -> Result[List[ZipEntry], StdError]
+std:zip — pub fn zip_comment_bytes(data: Bytes) -> Result[Text, StdError]
+std:zip — pub fn zip_read_entry_bytes(data: Bytes, name: Text, max_output: Int) -> Result[Bytes, StdError]
+std:zip — pub fn zip_read_entry_bytes_password(data: Bytes, name: Text, max_output: Int, password: Text) -> Result[Bytes, StdError]
+std:zip — pub fn zip_extract_bytes(data: Bytes, destination: Text) -> Result[Int, StdError]
+std:zip — pub fn zip_extract_bytes_password(data: Bytes, destination: Text, password: Text) -> Result[Int, StdError]
 ```
 
 ## Effects and grants
@@ -1439,6 +1499,13 @@ E_WS_PROTOCOL
 E_WS_TOO_LARGE
 E_X509
 E_X509_ALG
+E_ZIP_CRC
+E_ZIP_FORMAT
+E_ZIP_LIMIT
+E_ZIP_NOT_FOUND
+E_ZIP_PASSWORD
+E_ZIP_PATH
+E_ZIP_UNSUPPORTED
 R_ALLOCATION_LIMIT
 R_ARGUMENT_INDEX
 R_ARRAY_ARGUMENT
@@ -1803,4 +1870,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:bac108210b84c17dbaa5ae617efe6432968366fb40e185082431b2ea7eafb7b4. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:2e156a43aeb60db5fb7f468a3648a5e35164a801ec550ba1e0ab35e13adcadc5. Validated by `cargo xtask agent-reference --check`. -->

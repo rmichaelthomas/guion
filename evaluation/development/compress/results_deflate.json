@@ -1,0 +1,445 @@
+{
+  "machine": {
+    "cpu": "Apple M1 Pro",
+    "memory_bytes": "17179869184",
+    "os": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+    "python": "3.15.2",
+    "zlib_runtime_version": "1.2.12",
+    "zlib_compiled_version": "1.2.12"
+  },
+  "rounds": 3,
+  "web_corpus": {
+    "directory": "site/public",
+    "files": [
+      "developer/index.html",
+      "evidence/index.html",
+      "index.html",
+      "playground/loader.mjs"
+    ],
+    "bytes": 350866,
+    "sha256": "fefe8fea5b7fa2bcc1bf473b5702db89fea821f2301a68271315dc6fafe83c49"
+  },
+  "inputs": {
+    "web.txt": {
+      "bytes": 350866,
+      "repetitions_per_round": 40,
+      "levels": {
+        "0": {
+          "reference_bytes": 350902,
+          "reference_compress_ms": 0.0368802240700461,
+          "reference_decode_ms": 0.03786667512031272,
+          "reference_load_1m": 2.5751953125,
+          "guion_bytes": 350902,
+          "guion_compress_ms": 0.025,
+          "guion_decode_of_reference_stream_ms": 0.05,
+          "guion_decode_of_own_stream_ms": 0.025,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.6778700680483353,
+          "decode_time_ratio": 1.3204222404300459
+        },
+        "1": {
+          "reference_bytes": 106646,
+          "reference_compress_ms": 2.16579272528179,
+          "reference_decode_ms": 0.34177290071966127,
+          "reference_load_1m": 2.5751953125,
+          "guion_bytes": 106646,
+          "guion_compress_ms": 1.725,
+          "guion_decode_of_reference_stream_ms": 0.425,
+          "guion_decode_of_own_stream_ms": 0.425,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.7964751104127757,
+          "decode_time_ratio": 1.243515793982173
+        },
+        "2": {
+          "reference_bytes": 101833,
+          "reference_compress_ms": 2.399792699725367,
+          "reference_decode_ms": 0.324587500654161,
+          "reference_load_1m": 2.5751953125,
+          "guion_bytes": 101833,
+          "guion_compress_ms": 1.95,
+          "guion_decode_of_reference_stream_ms": 0.4,
+          "guion_decode_of_own_stream_ms": 0.4,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.8125701858427848,
+          "decode_time_ratio": 1.2323333436865427
+        },
+        "3": {
+          "reference_bytes": 98448,
+          "reference_compress_ms": 2.9763312501017936,
+          "reference_decode_ms": 0.31364062597276643,
+          "reference_load_1m": 2.5751953125,
+          "guion_bytes": 98448,
+          "guion_compress_ms": 2.5,
+          "guion_decode_of_reference_stream_ms": 0.375,
+          "guion_decode_of_own_stream_ms": 0.4,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.8399602698505072,
+          "decode_time_ratio": 1.195635925151359
+        },
+        "4": {
+          "reference_bytes": 92729,
+          "reference_compress_ms": 3.709629175136797,
+          "reference_decode_ms": 0.31848124926909804,
+          "reference_load_1m": 2.5751953125,
+          "guion_bytes": 92729,
+          "guion_compress_ms": 2.875,
+          "guion_decode_of_reference_stream_ms": 0.4,
+          "guion_decode_of_own_stream_ms": 0.4,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.7750100789774981,
+          "decode_time_ratio": 1.2559609110991128
+        },
+        "5": {
+          "reference_bytes": 89183,
+          "reference_compress_ms": 5.2456250006798655,
+          "reference_decode_ms": 0.32400729978689924,
+          "reference_load_1m": 2.5751953125,
+          "guion_bytes": 89183,
+          "guion_compress_ms": 4.4,
+          "guion_decode_of_reference_stream_ms": 0.4,
+          "guion_decode_of_own_stream_ms": 0.4,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.8387942331809333,
+          "decode_time_ratio": 1.2345400867915057
+        },
+        "6": {
+          "reference_bytes": 88201,
+          "reference_compress_ms": 6.429039599606767,
+          "reference_decode_ms": 0.3219781254301779,
+          "reference_load_1m": 2.52880859375,
+          "guion_bytes": 88201,
+          "guion_compress_ms": 5.575,
+          "guion_decode_of_reference_stream_ms": 0.4,
+          "guion_decode_of_own_stream_ms": 0.375,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.8671590699707302,
+          "decode_time_ratio": 1.2423204199526947
+        },
+        "7": {
+          "reference_bytes": 87949,
+          "reference_compress_ms": 7.115007299580611,
+          "reference_decode_ms": 0.32631667563691735,
+          "reference_load_1m": 2.52880859375,
+          "guion_bytes": 87949,
+          "guion_compress_ms": 6.225,
+          "guion_decode_of_reference_stream_ms": 0.375,
+          "guion_decode_of_own_stream_ms": 0.375,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.874911259805303,
+          "decode_time_ratio": 1.1491904275748723
+        },
+        "8": {
+          "reference_bytes": 87918,
+          "reference_compress_ms": 7.797593750001397,
+          "reference_decode_ms": 0.31090832490008324,
+          "reference_load_1m": 2.52880859375,
+          "guion_bytes": 87918,
+          "guion_compress_ms": 6.9,
+          "guion_decode_of_reference_stream_ms": 0.4,
+          "guion_decode_of_own_stream_ms": 0.4,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.8848883670040856,
+          "decode_time_ratio": 1.2865528773748602
+        },
+        "9": {
+          "reference_bytes": 87918,
+          "reference_compress_ms": 7.80628125066869,
+          "reference_decode_ms": 0.3084937488893047,
+          "reference_load_1m": 2.52880859375,
+          "guion_bytes": 87918,
+          "guion_compress_ms": 6.9,
+          "guion_decode_of_reference_stream_ms": 0.4,
+          "guion_decode_of_own_stream_ms": 0.375,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.8839035871797398,
+          "decode_time_ratio": 1.2966227077214783
+        }
+      },
+      "load_average_start": [
+        2.5751953125,
+        3.71728515625,
+        4.90771484375
+      ],
+      "load_average_guion_start": [
+        2.52880859375,
+        3.6884765625,
+        4.890625
+      ],
+      "load_average_end": [
+        2.40625,
+        3.6435546875,
+        4.86767578125
+      ],
+      "load_high": false,
+      "before_flate2_guion_level_6": {
+        "bytes": 88029,
+        "compress_ms": 5.7,
+        "decode_of_reference_stream_ms": 0.825,
+        "decode_of_own_stream_ms": 0.825
+      },
+      "before_flate2_native": {
+        "0": {
+          "bytes": 350932,
+          "compress_ms": 1.0,
+          "decode_ms": 0.0
+        },
+        "1": {
+          "bytes": 125005,
+          "compress_ms": 1.6,
+          "decode_ms": 1.0
+        },
+        "2": {
+          "bytes": 100166,
+          "compress_ms": 1.9,
+          "decode_ms": 0.9
+        },
+        "3": {
+          "bytes": 91338,
+          "compress_ms": 2.7,
+          "decode_ms": 0.8
+        },
+        "4": {
+          "bytes": 90269,
+          "compress_ms": 3.0,
+          "decode_ms": 0.8
+        },
+        "5": {
+          "bytes": 88986,
+          "compress_ms": 3.9,
+          "decode_ms": 0.8
+        },
+        "6": {
+          "bytes": 88029,
+          "compress_ms": 5.7,
+          "decode_ms": 0.8
+        },
+        "7": {
+          "bytes": 87949,
+          "compress_ms": 6.1,
+          "decode_ms": 0.8
+        },
+        "8": {
+          "bytes": 87944,
+          "compress_ms": 6.3,
+          "decode_ms": 0.8
+        },
+        "9": {
+          "bytes": 87944,
+          "compress_ms": 6.3,
+          "decode_ms": 0.8
+        }
+      }
+    },
+    "rows.csv": {
+      "bytes": 35818077,
+      "repetitions_per_round": 1,
+      "levels": {
+        "0": {
+          "reference_bytes": 35820823,
+          "reference_compress_ms": 5.22608298342675,
+          "reference_decode_ms": 5.191874981392175,
+          "reference_load_1m": 4.8193359375,
+          "guion_bytes": 35820818,
+          "guion_compress_ms": 6.0,
+          "guion_decode_of_reference_stream_ms": 5.0,
+          "guion_decode_of_own_stream_ms": 6.0,
+          "size_ratio": 0.9999998604163841,
+          "compress_time_ratio": 1.1480873952877404,
+          "decode_time_ratio": 0.9630432200159171
+        },
+        "1": {
+          "reference_bytes": 15214458,
+          "reference_compress_ms": 252.4820410180837,
+          "reference_decode_ms": 43.30808302620426,
+          "reference_load_1m": 4.8193359375,
+          "guion_bytes": 15214458,
+          "guion_compress_ms": 210.0,
+          "guion_decode_of_reference_stream_ms": 57.0,
+          "guion_decode_of_own_stream_ms": 56.0,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.8317423257243038,
+          "decode_time_ratio": 1.3161515360887994
+        },
+        "2": {
+          "reference_bytes": 15039115,
+          "reference_compress_ms": 320.9709580405615,
+          "reference_decode_ms": 40.659082995262,
+          "reference_load_1m": 4.8193359375,
+          "guion_bytes": 15039115,
+          "guion_compress_ms": 269.0,
+          "guion_decode_of_reference_stream_ms": 51.0,
+          "guion_decode_of_own_stream_ms": 51.0,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.8380820546574376,
+          "decode_time_ratio": 1.2543322732080069
+        },
+        "3": {
+          "reference_bytes": 14730934,
+          "reference_compress_ms": 561.2350830342621,
+          "reference_decode_ms": 38.47820800729096,
+          "reference_load_1m": 4.75341796875,
+          "guion_bytes": 14730934,
+          "guion_compress_ms": 491.0,
+          "guion_decode_of_reference_stream_ms": 48.0,
+          "guion_decode_of_own_stream_ms": 49.0,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.8748562141651177,
+          "decode_time_ratio": 1.2474593409055024
+        },
+        "4": {
+          "reference_bytes": 14319705,
+          "reference_compress_ms": 578.1667919945903,
+          "reference_decode_ms": 43.31541701685637,
+          "reference_load_1m": 4.75341796875,
+          "guion_bytes": 14319705,
+          "guion_compress_ms": 462.0,
+          "guion_decode_of_reference_stream_ms": 56.0,
+          "guion_decode_of_own_stream_ms": 56.0,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.7990773707465418,
+          "decode_time_ratio": 1.2928422223941043
+        },
+        "5": {
+          "reference_bytes": 13939573,
+          "reference_compress_ms": 1097.6260000024922,
+          "reference_decode_ms": 46.074457990471274,
+          "reference_load_1m": 4.75341796875,
+          "guion_bytes": 13939573,
+          "guion_compress_ms": 951.0,
+          "guion_decode_of_reference_stream_ms": 59.0,
+          "guion_decode_of_own_stream_ms": 59.0,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.8664153363694379,
+          "decode_time_ratio": 1.2805359536123437
+        },
+        "6": {
+          "reference_bytes": 13748729,
+          "reference_compress_ms": 1670.3373339842074,
+          "reference_decode_ms": 45.532124990131706,
+          "reference_load_1m": 4.45263671875,
+          "guion_bytes": 13748729,
+          "guion_compress_ms": 1494.0,
+          "guion_decode_of_reference_stream_ms": 59.0,
+          "guion_decode_of_own_stream_ms": 59.0,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.8944301067835232,
+          "decode_time_ratio": 1.295788413406737
+        },
+        "7": {
+          "reference_bytes": 13743601,
+          "reference_compress_ms": 1905.7702499558218,
+          "reference_decode_ms": 45.5492910114117,
+          "reference_load_1m": 4.3359375,
+          "guion_bytes": 13743601,
+          "guion_compress_ms": 1713.0,
+          "guion_decode_of_reference_stream_ms": 59.0,
+          "guion_decode_of_own_stream_ms": 59.0,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.8988491661257224,
+          "decode_time_ratio": 1.295300073610771
+        },
+        "8": {
+          "reference_bytes": 13731491,
+          "reference_compress_ms": 2995.08700001752,
+          "reference_decode_ms": 44.90650002844632,
+          "reference_load_1m": 4.228515625,
+          "guion_bytes": 13731491,
+          "guion_compress_ms": 2740.0,
+          "guion_decode_of_reference_stream_ms": 60.0,
+          "guion_decode_of_own_stream_ms": 60.0,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.9148315224178704,
+          "decode_time_ratio": 1.336109471056364
+        },
+        "9": {
+          "reference_bytes": 13731491,
+          "reference_compress_ms": 2993.3389999787323,
+          "reference_decode_ms": 45.19333300413564,
+          "reference_load_1m": 3.96533203125,
+          "guion_bytes": 13731491,
+          "guion_compress_ms": 2741.0,
+          "guion_decode_of_reference_stream_ms": 60.0,
+          "guion_decode_of_own_stream_ms": 59.0,
+          "size_ratio": 1.0,
+          "compress_time_ratio": 0.9156998255190858,
+          "decode_time_ratio": 1.327629453541508
+        }
+      },
+      "load_average_start": [
+        4.8193359375,
+        4.7705078125,
+        5.08349609375
+      ],
+      "load_average_guion_start": [
+        3.5888671875,
+        4.46630859375,
+        4.95703125
+      ],
+      "load_average_end": [
+        3.2314453125,
+        4.27294921875,
+        4.865234375
+      ],
+      "load_high": false,
+      "before_flate2_guion_level_6": {
+        "bytes": 13794533,
+        "compress_ms": 1292.0,
+        "decode_of_reference_stream_ms": 119.0,
+        "decode_of_own_stream_ms": 118.0
+      },
+      "before_flate2_native": {
+        "0": {
+          "bytes": 35823728,
+          "compress_ms": 97.0,
+          "decode_ms": 2.6
+        },
+        "1": {
+          "bytes": 15543886,
+          "compress_ms": 210.3,
+          "decode_ms": 123.5
+        },
+        "2": {
+          "bytes": 14868162,
+          "compress_ms": 222.5,
+          "decode_ms": 115.4
+        },
+        "3": {
+          "bytes": 14421695,
+          "compress_ms": 396.0,
+          "decode_ms": 109.1
+        },
+        "4": {
+          "bytes": 14127424,
+          "compress_ms": 517.0,
+          "decode_ms": 112.1
+        },
+        "5": {
+          "bytes": 13990071,
+          "compress_ms": 704.6,
+          "decode_ms": 112.7
+        },
+        "6": {
+          "bytes": 13794533,
+          "compress_ms": 1294.0,
+          "decode_ms": 114.0
+        },
+        "7": {
+          "bytes": 13789177,
+          "compress_ms": 1529.4,
+          "decode_ms": 113.3
+        },
+        "8": {
+          "bytes": 13782873,
+          "compress_ms": 1920.4,
+          "decode_ms": 113.9
+        },
+        "9": {
+          "bytes": 13779334,
+          "compress_ms": 2052.9,
+          "decode_ms": 114.3
+        }
+      }
+    }
+  },
+  "guion_version": "guion 0.11.0 (artifact format 99, timezone data 2026c)"
+}

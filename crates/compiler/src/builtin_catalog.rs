@@ -390,7 +390,19 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
                                         None => {
                                             match guion_model::BrotliFunction::from_op_name(other) {
                                                 Some(function) => Op::Brotli(function),
-                                                None => Op::Tls(TlsFunction::from_op_name(other)?),
+                                                None => {
+                                                    match guion_model::DeflateFunction::from_op_name(
+                                                        other,
+                                                    ) {
+                                                        Some(function) => Op::Deflate(function),
+                                                        None => {
+                                                            match guion_model::ArchiveFunction::from_op_name(other) {
+                                                                Some(function) => Op::Archive(function),
+                                                                None => Op::Tls(TlsFunction::from_op_name(other)?),
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     },

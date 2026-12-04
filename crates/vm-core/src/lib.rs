@@ -36,6 +36,13 @@ mod text_host;
 pub use text_host::{run_radix_instruction, run_text_case_instruction};
 pub mod compress;
 pub mod data;
+#[allow(
+    clippy::needless_range_loop,
+    clippy::manual_memcpy,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
+pub mod deflate;
 pub mod lz4;
 mod pure_host;
 pub mod snappy;
@@ -54,6 +61,7 @@ mod register;
 pub mod services;
 mod verify;
 pub mod yaml;
+pub mod zip;
 pub mod zstd;
 pub use verify::{verify, FlowState};
 
@@ -5491,6 +5499,8 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Regex(function) => function.op_name(),
         Op::Zstd(function) => function.op_name(),
         Op::Brotli(function) => function.op_name(),
+        Op::Deflate(function) => function.op_name(),
+        Op::Archive(function) => function.op_name(),
         Op::Process(function) => function.op_name(),
         Op::Net(function) => function.op_name(),
         Op::Tls(function) => function.op_name(),
@@ -8062,7 +8072,7 @@ fn fs_result_type(function: FsFunction) -> Type {
         | FsFunction::Mode
         | FsFunction::DiskUsage
         | FsFunction::FreeSpace => Type::Int,
-        FsFunction::Sha256 | FsFunction::ReadRange => Type::Bytes,
+        FsFunction::Sha256 | FsFunction::ReadRange | FsFunction::ZipReadEntry => Type::Bytes,
         FsFunction::ConfinedPath => Type::Text,
         FsFunction::GzipCompressFile
         | FsFunction::GzipDecompressFile
@@ -8070,9 +8080,16 @@ fn fs_result_type(function: FsFunction) -> Type {
         | FsFunction::ZstdDecompressFile
         | FsFunction::BrotliCompressFile
         | FsFunction::BrotliDecompressFile
+        | FsFunction::GzipCompressFileLevel
         | FsFunction::TarWrite
+        | FsFunction::TarWriteCompressed
+        | FsFunction::TarReadCompressed
+        | FsFunction::ZipExtract
+        | FsFunction::ZipWrite
         | FsFunction::TarRead => Type::Int,
-        FsFunction::TarList => Type::List(Box::new(Type::Text)),
+        FsFunction::TarList | FsFunction::TarListCompressed | FsFunction::ZipList => {
+            Type::List(Box::new(Type::Text))
+        }
         FsFunction::ListDir => Type::List(Box::new(Type::Text)),
         FsFunction::MakeDir
         | FsFunction::Remove

@@ -810,6 +810,142 @@ pub fn run_pure_instruction(
                 )))),
             }
         }
+        Op::Deflate(function) => {
+            use guion_model::DeflateFunction as D;
+            let function = function.to_owned();
+            let span = instruction.span;
+            let type_error =
+                |what: &str| RuntimeError::new("R_TYPE_INVALID", what.to_owned(), span);
+            let mut popped = Vec::with_capacity(function.arity());
+            for _ in 0..function.arity() {
+                popped.push(pop!());
+            }
+            popped.reverse();
+            let mut int: Option<BigInt> = None;
+            let mut blobs: Vec<Shared<Vec<u8>>> = Vec::new();
+            for value in popped {
+                match value {
+                    Value::Int(value) if int.is_none() => int = Some(value),
+                    Value::Bytes(value) => blobs.push(value),
+                    _ => return Err(type_error("deflate operands have the wrong types")),
+                }
+            }
+            if blobs.is_empty() {
+                return Err(type_error("deflate needs Bytes"));
+            }
+            let data = blobs.remove(0);
+            let dictionary = blobs.pop();
+            let masked = |value: &BigInt| (zstd_int(value) & 0xffff_ffff) as u32;
+            let bytes_outcome: Option<Result<Vec<u8>, crate::compress::CompressFailure>> =
+                match function {
+                    D::GzipCompressLevel => Some(
+                        crate::deflate::check_level(zstd_int(int.as_ref().unwrap()))
+                            .map(|level| crate::deflate::gzip_compress(&data, level)),
+                    ),
+                    D::ZlibCompressLevel => Some(
+                        crate::deflate::check_level(zstd_int(int.as_ref().unwrap()))
+                            .map(|level| crate::deflate::zlib_compress(&data, level)),
+                    ),
+                    D::Compress => Some(
+                        crate::deflate::check_level(zstd_int(int.as_ref().unwrap()))
+                            .map(|level| crate::deflate::deflate_compress(&data, level)),
+                    ),
+                    D::Decompress => Some(
+                        crate::compress::effective_limit(int.as_ref().unwrap(), decompress_ceiling)
+                            .and_then(|limit| crate::deflate::inflate_raw(&data, limit)),
+                    ),
+                    D::ZlibCompressDict | D::CompressDict => {
+                        let dictionary = dictionary.as_deref().map(|v| v.as_slice()).unwrap_or(&[]);
+                        let format = if matches!(function, D::ZlibCompressDict) {
+                            crate::deflate::Format::Zlib
+                        } else {
+                            crate::deflate::Format::Raw
+                        };
+                        Some(
+                            crate::deflate::check_level(zstd_int(int.as_ref().unwrap())).map(
+                                |level| {
+                                    crate::deflate::compress_with_dictionary(
+                                        &data, level, format, dictionary,
+                                    )
+                                },
+                            ),
+                        )
+                    }
+                    D::ZlibDecompressDict | D::DecompressDict => {
+                        let dictionary = dictionary.as_deref().map(|v| v.as_slice()).unwrap_or(&[]);
+                        Some(
+                            crate::compress::effective_limit(
+                                int.as_ref().unwrap(),
+                                decompress_ceiling,
+                            )
+                            .and_then(|limit| {
+                                if matches!(function, D::ZlibDecompressDict) {
+                                    crate::deflate::inflate_zlib_with_dictionary(
+                                        &data, limit, dictionary,
+                                    )
+                                } else {
+                                    crate::deflate::inflate_raw_with_dictionary(
+                                        &data, limit, dictionary,
+                                    )
+                                }
+                            }),
+                        )
+                    }
+                    _ => None,
+                };
+            match bytes_outcome {
+                Some(Ok(bytes)) => {
+                    charge_allocation(budget.as_ref(), bytes.len(), span)?;
+                    push_stack!(Value::ResultOk(Box::new(Value::Bytes(Shared::new(bytes)))));
+                }
+                Some(Err(found)) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                    found.code,
+                    found.message
+                )))),
+                None => {
+                    let sum = match function {
+                        D::Crc32 => crate::deflate::crc32(&data),
+                        D::Adler32 => crate::deflate::adler32(&data),
+                        D::Crc32Update => {
+                            crate::deflate::crc32_update(masked(int.as_ref().unwrap()), &data)
+                        }
+                        _ => crate::deflate::adler32_update(masked(int.as_ref().unwrap()), &data),
+                    };
+                    push_stack!(Value::Int(BigInt::from_i64(i64::from(sum))));
+                }
+            }
+        }
+        Op::Archive(function) => {
+            let function = function.to_owned();
+            let span = instruction.span;
+            let mut operands = Vec::with_capacity(function.arity());
+            for _ in 0..function.arity() {
+                operands.push(pop!());
+            }
+            operands.reverse();
+            match crate::zip::bytes::run_archive(
+                function,
+                operands,
+                limits.max_collection_items,
+                decompress_ceiling,
+            ) {
+                Ok(value) => {
+                    charge_allocation(
+                        budget.as_ref(),
+                        crate::cloned_value_allocation(&value),
+                        span,
+                    )?;
+                    push_stack!(Value::ResultOk(Box::new(value)));
+                }
+                Err(found) if found.code == "R_COLLECTION_LIMIT" => {
+                    return Err(RuntimeError::new("R_COLLECTION_LIMIT", found.message, span));
+                }
+                Err(found) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                    found.code,
+                    found.message
+                )))),
+            }
+        }
         Op::ZstdCompress | Op::SnappyCompress | Op::Lz4Compress => {
             let data = match pop!() {
                 Value::Bytes(value) => value,

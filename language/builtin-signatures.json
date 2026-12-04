@@ -2221,6 +2221,116 @@
       "operation": "BrotliDecompressWindow"
     },
     {
+      "name": "native_deflate_gzip_compress_level",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateGzipCompressLevel"
+    },
+    {
+      "name": "native_deflate_zlib_compress_level",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateZlibCompressLevel"
+    },
+    {
+      "name": "native_deflate_compress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateCompress"
+    },
+    {
+      "name": "native_deflate_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateDecompress"
+    },
+    {
+      "name": "native_zlib_compress_with_dictionary",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateZlibCompressDict"
+    },
+    {
+      "name": "native_zlib_decompress_with_dictionary",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateZlibDecompressDict"
+    },
+    {
+      "name": "native_deflate_compress_with_dictionary",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateCompressDict"
+    },
+    {
+      "name": "native_deflate_decompress_with_dictionary",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "DeflateDecompressDict"
+    },
+    {
+      "name": "native_deflate_crc32",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Int",
+      "operation": "DeflateCrc32"
+    },
+    {
+      "name": "native_deflate_adler32",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Int",
+      "operation": "DeflateAdler32"
+    },
+    {
+      "name": "native_deflate_crc32_update",
+      "parameters": [
+        "Int",
+        "Bytes"
+      ],
+      "result": "Int",
+      "operation": "DeflateCrc32Update"
+    },
+    {
+      "name": "native_deflate_adler32_update",
+      "parameters": [
+        "Int",
+        "Bytes"
+      ],
+      "result": "Int",
+      "operation": "DeflateAdler32Update"
+    },
+    {
       "name": "native_snappy_compress",
       "parameters": [
         "Bytes"
@@ -3719,6 +3829,16 @@
       "operation": "FsOpBrotliDecompressFile"
     },
     {
+      "name": "native_fs_gzip_compress_file_level",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpGzipCompressFileLevel"
+    },
+    {
       "name": "native_fs_tar_write",
       "parameters": [
         "Text",
@@ -3743,6 +3863,119 @@
       ],
       "result": "Result[List[Text], FileError]",
       "operation": "FsOpTarList"
+    },
+    {
+      "name": "native_fs_tar_write_compressed",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpTarWriteCompressed"
+    },
+    {
+      "name": "native_fs_tar_read_compressed",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpTarReadCompressed"
+    },
+    {
+      "name": "native_fs_tar_list_compressed",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[List[Text], FileError]",
+      "operation": "FsOpTarListCompressed"
+    },
+    {
+      "name": "native_fs_zip_list",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[List[Text], FileError]",
+      "operation": "FsOpZipList"
+    },
+    {
+      "name": "native_fs_zip_read_entry",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Bytes, FileError]",
+      "operation": "FsOpZipReadEntry"
+    },
+    {
+      "name": "native_fs_zip_extract",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpZipExtract"
+    },
+    {
+      "name": "native_fs_zip_write",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "FsOpZipWrite"
+    },
+    {
+      "name": "native_archive_zip_list_bytes",
+      "parameters": [
+        "Bytes",
+        "Text"
+      ],
+      "result": "Result[List[Text], Record[StdError]]",
+      "operation": "ArchiveZipListBytes"
+    },
+    {
+      "name": "native_archive_zip_read_entry_bytes",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "Int",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ArchiveZipReadEntryBytes"
+    },
+    {
+      "name": "native_archive_zip_pack",
+      "parameters": [
+        "List[Text]",
+        "List[Bytes]",
+        "List[Int]",
+        "List[Int]",
+        "List[Text]",
+        "Int",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ArchiveZipPack"
+    },
+    {
+      "name": "native_archive_zip_safe_path",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "ArchiveZipSafePath"
     },
     {
       "name": "native_fs_read_range",

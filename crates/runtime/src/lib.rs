@@ -33,6 +33,9 @@ use std::{
 mod compress;
 mod fs_ops;
 mod grants;
+mod tar;
+pub(crate) use guion_vm_core::zip;
+mod zip_ops;
 pub use grants::{
     DenialRecord, GrantAnswer, GrantAnswerRecord, GrantAsker, GrantBroker, GrantKind, GrantRequest,
 };

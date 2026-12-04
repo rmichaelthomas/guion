@@ -1103,22 +1103,40 @@ const BR_64_MIB_ZEROS: [u8; 106] = [
 ];
 
 fn gzip(data: &[u8]) -> Vec<u8> {
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(data).unwrap();
-    encoder.finish().unwrap()
+    guion_vm_core::deflate::gzip_compress(data, 6)
 }
 
 fn zlib(data: &[u8]) -> Vec<u8> {
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(data).unwrap();
-    encoder.finish().unwrap()
+    guion_vm_core::deflate::zlib_compress(data, 6)
 }
 
 fn raw_deflate(data: &[u8]) -> Vec<u8> {
-    let mut encoder =
-        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(data).unwrap();
-    encoder.finish().unwrap()
+    guion_vm_core::deflate::deflate_compress(data, 6)
+}
+
+// One short text written by Python's `gzip`, `zlib` and a raw `zlib.compressobj` at level 6:
+// streams another implementation wrote.
+const PYTHON_TEXT: &[u8] = b"hello world, hello world, hello world";
+const PYTHON_GZIP: [u8; 36] = [
+    0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x57,
+    0x28, 0xCF, 0x2F, 0xCA, 0x49, 0xD1, 0x51, 0xC8, 0xC0, 0xC1, 0x01, 0x00, 0x07, 0x4E, 0x6A, 0x2B,
+    0x25, 0x00, 0x00, 0x00,
+];
+const PYTHON_ZLIB: [u8; 24] = [
+    0x78, 0x9C, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x57, 0x28, 0xCF, 0x2F, 0xCA, 0x49, 0xD1, 0x51, 0xC8,
+    0xC0, 0xC1, 0x01, 0x00, 0x03, 0x8C, 0x0D, 0xAD,
+];
+const PYTHON_RAW: [u8; 18] = [
+    0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x57, 0x28, 0xCF, 0x2F, 0xCA, 0x49, 0xD1, 0x51, 0xC8, 0xC0, 0xC1,
+    0x01, 0x00,
+];
+
+#[test]
+fn bodies_written_by_python_decode_to_the_original_text() {
+    let text = std::str::from_utf8(PYTHON_TEXT).unwrap();
+    assert_text(fetch_encoded("gzip", &PYTHON_GZIP, 64), text);
+    assert_text(fetch_encoded("deflate", &PYTHON_ZLIB, 64), text);
+    assert_text(fetch_encoded("deflate", &PYTHON_RAW, 64), text);
 }
 
 #[test]

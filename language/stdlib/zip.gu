@@ -1,0 +1,286 @@
+import "std:types"
+pub import "std:http_types"
+import "std:text"
+import "std:fs"
+
+# std:zip: read, write and list zip archives (PKWARE APPNOTE), on disk and in memory.
+#
+# A zip archive is read through its central directory, so the entries are known without reading
+# the data. Reading handles stored and deflate entries (the deflate of std:compress), ZIP64
+# archives and entries over 4 GiB, data descriptors, UTF-8 names (the language flag and the
+# Info-ZIP unicode path field, checked against the header name's CRC-32; a name with neither,
+# written on a Unix host, is UTF-8 when it is valid UTF-8, as Info-ZIP's own tool writes it) and
+# CP437 names, Unix modes, times and symbolic links, and
+# traditional PKWARE encryption when a password is given. An entry stored with another method
+# (bzip2, lzma, zstd, xz, PPMd) or with AES encryption is E_ZIP_UNSUPPORTED, naming the method;
+# an archive spread over several disks is E_ZIP_UNSUPPORTED too. Writing makes stored (level 0)
+# and deflate entries, ZIP64 structures when an entry or the archive needs them, Unix modes, and
+# UTF-8 names with the language-encoding flag; it never encrypts.
+#
+# zip_list(archive) returns a ZipEntry for each entry in archive order: name as stored (a
+# directory ends in `/`), size, compressed_size, method (`stored`, `deflate`, or the name of one
+# this module does not read), crc32, modified (seconds since the Unix epoch), mode (the Unix
+# permission bits, 0 when the archive records none), kind (`file`, `directory` or `symlink`) and
+# encrypted. It reads nothing but the directory and reports names even when zip_extract would
+# refuse them. zip_read_entry(archive, name, max_output) returns one entry's bytes (the last entry
+# of that name if it occurs twice), refusing one that declares or holds more than `max_output`
+# bytes, or more than `[runtime] decompress_limit_bytes`, with E_COMPRESS_LIMIT before it is
+# inflated; an entry that holds more or fewer bytes than it declares is E_ZIP_FORMAT, so a zip
+# bomb is bounded by both the argument and the sizes it declares. A name that is not in the
+# archive is E_ZIP_NOT_FOUND, and a directory entry is E_ZIP_FORMAT.
+#
+# zip_extract(archive, destination) extracts every entry into `destination` (created if missing)
+# and returns the number of entries extracted. It applies the rules of std:tar's tar_read: an
+# entry whose name is absolute, contains `..`, a backslash, a NUL or a drive colon is refused with
+# E_ZIP_PATH before anything is written, and so is a symbolic link whose target is absolute or
+# climbs with `..`; a link target that stays below the destination is created on Unix hosts. The
+# archive path and `destination` are confined to the granted file roots, and the total bytes
+# extracted are capped by `[runtime] decompress_limit_bytes`. The entry count is capped by
+# `[runtime] max_collection_items`.
+#
+# zip_write(directory, archive, level) archives the contents of `directory` (recursively) into
+# `archive` at a deflate level 0 to 9 (or -1 for 6; 0 stores) and returns the number of entries.
+# Entry names are relative to `directory`, directories end in `/`, entries are sorted, and the
+# metadata is fixed (time 1980-01-01, mode 0644, or 0755 for directories and files with an
+# executable bit) so the same tree gives the same archive. A symbolic link in the tree is
+# E_ZIP_PATH, and so is an archive path inside `directory`. Files are streamed.
+#
+# zip_write_entries(archive, entries, level) writes a List[ZipInput] (name, data, mode, modified,
+# comment) as an archive, and returns the count. A mode of 0 means 0644 (0755 for a name ending in `/`)
+# and a modified of 0 means 1980-01-01; names go through the same path check as zip_extract.
+#
+# Comments. Each ZipEntry has a `comment` (empty when there is none), read from the Info-ZIP
+# unicode comment field (0x6375, checked against the comment's CRC-32) when it is valid, else
+# decoded like a name (the language flag, then UTF-8 from a Unix host, then CP437).
+# zip_comment(archive) and zip_comment_bytes(data) return the archive comment (UTF-8 when valid,
+# CP437 otherwise). Writing sets both: ZipInput.comment is an entry's comment, and the
+# `_comment` forms take the archive comment as the last argument: zip_write_comment(directory,
+# archive, level, comment), zip_write_entries_comment(archive, entries, level, comment) and
+# zip_pack_comment(entries, level, comment). zip_write, zip_write_entries and zip_pack write none.
+# Comments are written as UTF-8 under the language-encoding flag; each is at most 65,535 bytes.
+#
+# Tar and zip confinement differ in when they refuse. zip_extract reads the whole directory and
+# every link first, so an unsafe archive writes nothing. tar_read streams, so it refuses at the
+# offending entry; entries before it are already extracted, and nothing outside the destination
+# is ever written (Python's tarfile filters work the same way).
+#
+# The in-memory forms need no grant: zip_list_bytes, zip_read_entry_bytes and zip_pack take and
+# return Bytes, and zip_extract_bytes(data, destination) extracts files and directories (a
+# symbolic link entry is E_ZIP_UNSUPPORTED there; zip_extract creates links). Each has a
+# `_password` form that decrypts traditional zip encryption. An entry that needs a password and
+# gets none, or the wrong one, is E_ZIP_PASSWORD (a wrong password may also surface as a failed
+# check of the data, which is reported the same way).
+#
+# Error codes: E_ZIP_FORMAT (a damaged archive, entry or size), E_ZIP_UNSUPPORTED, E_ZIP_PATH,
+# E_ZIP_PASSWORD, E_ZIP_CRC (the data does not match its CRC-32), E_ZIP_NOT_FOUND, E_ZIP_LIMIT
+# (a directory holds more entries than `max_collection_items` when writing), E_COMPRESS_LIMIT and
+# E_COMPRESS_ARGUMENT (a level outside -1 to 9 or a negative max_output). Failures are StdError
+# values whose `path` names the archive. The disk forms need the file-read grant, and the ones
+# that write also the file-write grant.
+
+pub record ZipEntry:
+    name: Text
+    size: Int
+    compressed_size: Int
+    method: Text
+    crc32: Int
+    modified: Int
+    mode: Int
+    kind: Text
+    encrypted: Bool
+    comment: Text
+
+pub record ZipInput:
+    name: Text
+    data: Bytes
+    mode: Int
+    modified: Int
+    comment: Text
+
+fn zip_problem(problem: FileError, path: Text) -> StdError:
+    return StdError(file_error_code(problem), file_error_message(problem), path, 0, 0)
+
+fn zip_int(value: Text) -> Int:
+    match text_parse_int(value):
+        Ok(number):
+            return number
+        Err(problem):
+            return 0
+
+fn zip_entries(fields: List[Text]) -> List[ZipEntry]:
+    var entries: List[ZipEntry] = []
+    var at = 0
+    while at + 10 <= len(fields):
+        let entry = ZipEntry(fields[at], zip_int(fields[at + 1]), zip_int(fields[at + 2]), fields[at + 3], zip_int(fields[at + 4]), zip_int(fields[at + 5]), zip_int(fields[at + 6]), fields[at + 7], fields[at + 8] == "1", fields[at + 9])
+        set entries = list_push(entries, entry)
+        set at = at + 10
+    return entries
+
+fn zip_archive_comment(fields: List[Text]) -> Text:
+    if len(fields) % 10 == 1:
+        return fields[len(fields) - 1]
+    return ""
+
+pub fn zip_list(archive: Text) -> Result[List[ZipEntry], StdError]:
+    return zip_list_password(archive, "")
+
+pub fn zip_list_password(archive: Text, password: Text) -> Result[List[ZipEntry], StdError]:
+    match native_fs_zip_list(archive, password):
+        Ok(fields):
+            return Ok(zip_entries(fields))
+        Err(problem):
+            return Err(zip_problem(problem, archive))
+
+pub fn zip_comment(archive: Text) -> Result[Text, StdError]:
+    match native_fs_zip_list(archive, ""):
+        Ok(fields):
+            return Ok(zip_archive_comment(fields))
+        Err(problem):
+            return Err(zip_problem(problem, archive))
+
+pub fn zip_read_entry(archive: Text, name: Text, max_output: Int) -> Result[Bytes, StdError]:
+    return zip_read_entry_password(archive, name, max_output, "")
+
+pub fn zip_read_entry_password(archive: Text, name: Text, max_output: Int, password: Text) -> Result[Bytes, StdError]:
+    match native_fs_zip_read_entry(archive, name, int_to_text(max_output), password):
+        Ok(data):
+            return Ok(data)
+        Err(problem):
+            return Err(zip_problem(problem, archive))
+
+pub fn zip_extract(archive: Text, destination: Text) -> Result[Int, StdError]:
+    return zip_extract_password(archive, destination, "")
+
+pub fn zip_extract_password(archive: Text, destination: Text, password: Text) -> Result[Int, StdError]:
+    match native_fs_zip_extract(archive, destination, password):
+        Ok(count):
+            return Ok(count)
+        Err(problem):
+            return Err(zip_problem(problem, archive))
+
+pub fn zip_write(directory: Text, archive: Text, level: Int) -> Result[Int, StdError]:
+    return zip_write_comment(directory, archive, level, "")
+
+pub fn zip_write_comment(directory: Text, archive: Text, level: Int, comment: Text) -> Result[Int, StdError]:
+    match native_fs_zip_write(directory, archive, int_to_text(level), comment):
+        Ok(count):
+            return Ok(count)
+        Err(problem):
+            return Err(zip_problem(problem, archive))
+
+pub fn zip_pack(entries: List[ZipInput], level: Int) -> Result[Bytes, StdError]:
+    return zip_pack_comment(entries, level, "")
+
+pub fn zip_pack_comment(entries: List[ZipInput], level: Int, comment: Text) -> Result[Bytes, StdError]:
+    var comments: List[Text] = []
+    var names: List[Text] = []
+    var datas: List[Bytes] = []
+    var modes: List[Int] = []
+    var times: List[Int] = []
+    var at = 0
+    while at < len(entries):
+        set names = list_push(names, entries[at].name)
+        set datas = list_push(datas, entries[at].data)
+        set modes = list_push(modes, entries[at].mode)
+        set times = list_push(times, entries[at].modified)
+        set comments = list_push(comments, entries[at].comment)
+        set at = at + 1
+    return native_archive_zip_pack(names, datas, modes, times, comments, level, comment)
+
+pub fn zip_write_entries(archive: Text, entries: List[ZipInput], level: Int) -> Result[Int, StdError]:
+    return zip_write_entries_comment(archive, entries, level, "")
+
+pub fn zip_write_entries_comment(archive: Text, entries: List[ZipInput], level: Int, comment: Text) -> Result[Int, StdError]:
+    match zip_pack_comment(entries, level, comment):
+        Ok(data):
+            match write_bytes(archive, data):
+                Ok(done):
+                    return Ok(len(entries))
+                Err(problem):
+                    return Err(zip_problem(problem, archive))
+        Err(problem):
+            return Err(problem)
+
+pub fn zip_list_bytes(data: Bytes) -> Result[List[ZipEntry], StdError]:
+    match native_archive_zip_list_bytes(data, ""):
+        Ok(fields):
+            return Ok(zip_entries(fields))
+        Err(problem):
+            return Err(problem)
+
+pub fn zip_comment_bytes(data: Bytes) -> Result[Text, StdError]:
+    match native_archive_zip_list_bytes(data, ""):
+        Ok(fields):
+            return Ok(zip_archive_comment(fields))
+        Err(problem):
+            return Err(problem)
+
+pub fn zip_read_entry_bytes(data: Bytes, name: Text, max_output: Int) -> Result[Bytes, StdError]:
+    return native_archive_zip_read_entry_bytes(data, name, max_output, "")
+
+pub fn zip_read_entry_bytes_password(data: Bytes, name: Text, max_output: Int, password: Text) -> Result[Bytes, StdError]:
+    return native_archive_zip_read_entry_bytes(data, name, max_output, password)
+
+fn zip_base(destination: Text) -> Text:
+    var base = destination
+    while len(base) > 1 and text_ends_with(base, "/"):
+        set base = text_slice(base, 0, len(base) - 1)
+    return base
+
+fn zip_parent(parts: List[Text]) -> Text:
+    return text_join(list_slice(parts, 0, len(parts) - 1), "/")
+
+pub fn zip_extract_bytes(data: Bytes, destination: Text) -> Result[Int, StdError]:
+    return zip_extract_bytes_password(data, destination, "")
+
+pub fn zip_extract_bytes_password(data: Bytes, destination: Text, password: Text) -> Result[Int, StdError]:
+    match native_archive_zip_list_bytes(data, password):
+        Err(problem):
+            return Err(problem)
+        Ok(fields):
+            let entries = zip_entries(fields)
+            var safe: List[Text] = []
+            var at = 0
+            while at < len(entries):
+                match native_archive_zip_safe_path(entries[at].name):
+                    Err(problem):
+                        return Err(problem)
+                    Ok(path):
+                        if entries[at].kind == "symlink":
+                            return Err(StdError("E_ZIP_UNSUPPORTED", "`" + entries[at].name + "` is a symbolic link; zip_extract creates links", destination, 0, 0))
+                        set safe = list_push(safe, path)
+                set at = at + 1
+            match fs_make_dir(destination):
+                Err(problem):
+                    return Err(zip_problem(problem, destination))
+                Ok(made):
+                    set at = 0
+            var count = 0
+            while at < len(entries):
+                if safe[at] != "":
+                    let target = zip_base(destination) + "/" + safe[at]
+                    if entries[at].kind == "directory":
+                        match fs_make_dir(target):
+                            Err(problem):
+                                return Err(zip_problem(problem, target))
+                            Ok(made):
+                                set count = count + 1
+                    else:
+                        let parts = text_split(safe[at], "/")
+                        if len(parts) > 1:
+                            match fs_make_dir(zip_base(destination) + "/" + zip_parent(parts)):
+                                Err(problem):
+                                    return Err(zip_problem(problem, target))
+                                Ok(made):
+                                    set count = count
+                        match native_archive_zip_read_entry_bytes(data, entries[at].name, 4000000000, password):
+                            Err(problem):
+                                return Err(problem)
+                            Ok(content):
+                                match write_bytes(target, content):
+                                    Err(problem):
+                                        return Err(zip_problem(problem, target))
+                                    Ok(done):
+                                        set count = count + 1
+                set at = at + 1
+            return Ok(count)
