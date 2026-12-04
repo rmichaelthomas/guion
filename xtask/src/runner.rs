@@ -958,12 +958,15 @@ fn print_json(value: &Value) -> Result<(), String> {
 
 pub fn run(root: &Path, args: &[String]) -> i32 {
     if args.is_empty() {
-        eprintln!("usage: cargo xtask <conformance|stdlib|runtime|product|release|performance|builders|closeout|agent-reference|browser-docs|artifact-format-audit|surface-diff|outside-check> [options]");
+        eprintln!("usage: cargo xtask <conformance|stdlib|runtime|product|release|package-binary|performance|builders|closeout|agent-reference|browser-docs|artifact-format-audit|surface-diff|outside-check> [options]");
         return 2;
     }
     let command = args[0].as_str();
     if command == "surface-diff" {
         return crate::surface_diff::run(&args[1..]);
+    }
+    if command == "package-binary" {
+        return crate::release::run_package_binary(root, &args[1..]);
     }
     if command == "outside-check" {
         return crate::outside_check::run(root, &args[1..]);

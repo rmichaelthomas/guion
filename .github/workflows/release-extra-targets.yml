@@ -59,20 +59,13 @@ jobs:
 
       - name: Package
         run: |
-          mkdir -p dist stage
+          # The same staging, manifest, archive audit and tamper check as `cargo xtask release`.
           BIN=target/${{ matrix.triple }}/release/guion
           if [ "${{ matrix.target }}" = "windows-x86_64" ]; then BIN="$BIN.exe"; fi
-          sh scripts/stage-binary-package.sh ${{ matrix.target }} "$BIN" stage
-          if [ "${{ matrix.target }}" = "windows-x86_64" ]; then
-            powershell -Command "Compress-Archive -Path stage/guion-${{ matrix.target }} -DestinationPath dist/guion-${{ matrix.target }}.zip"
-          else
-            tar -C stage -czf dist/guion-${{ matrix.target }}.tar.gz guion-${{ matrix.target }}
-          fi
-          cd dist
-          for f in *; do
-            if command -v sha256sum >/dev/null; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
-            cat "$f.sha256"
-          done
+          cargo xtask package-binary --target ${{ matrix.target }} --binary "$BIN" --output dist
+          rm -rf stage && mkdir stage && mv dist/guion-${{ matrix.target }} stage/
+          ls dist
+          cat dist/*.sha256
 
       - name: Smoke test the packaged standard library
         run: |

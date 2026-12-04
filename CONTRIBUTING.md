@@ -42,6 +42,15 @@ These keep a MINOR release additive (see [VERSIONING.md](VERSIONING.md)).
 
 - **Outside program.** After `cargo build --locked --release -p guion-cli`, `cargo xtask outside-check` runs `evaluation/outside/jsonl-summary/run.py` and fails if the Guion and Python outputs differ or if the hello world, 5,000-row or 200,000-row Guion median is more than 5% slower than `baseline-0.2.0.json` (the noise allowance; see that directory's README). It does not build, because a few-millisecond hello world measures slow for a while after a build; re-run once before treating a single over-allowance result as a regression.
 
+## Release archives for every target
+
+Every archive is staged by one function in `xtask/src/release.rs`: the binary, the standard library, the docs, the language contract, the dependency licenses and native notices, `release-manifest.json` (a SHA-256 for every file, `release_id`, `minimum_os`), and `install.sh` where the target has one. The archive is then read back and every path audited, and a tampered copy must be rejected.
+
+- **Linux and Apple Silicon.** `cargo xtask release` builds the binary on a host of that target and stages it. A Mac signs and notarizes the binary first when `GUION_CODESIGN_IDENTITY` and `GUION_NOTARY_PROFILE` are set.
+- **Any target, from a prebuilt binary.** `cargo xtask package-binary --target <slug> --binary <path> [--profile-guided true|false] [--sign true|false] [--output <dir>]` stages the same package around a binary built elsewhere, writes `guion-<slug>.tar.gz` (`guion-<slug>.zip` for `windows-x86_64`, which has `bin/guion.exe` and no `install.sh`) and its `.sha256` under `--output`, and runs the same audit and tamper check. The slugs are `macos-aarch64`, `macos-x86_64`, `debian-aarch64`, `debian-x86_64` and `windows-x86_64`. It signs only when `--sign true` is given, so it accepts a binary that was signed beforehand.
+- **Intel Mac and Windows.** `.github/workflows/release-extra-targets.yml` builds both on GitHub-hosted runners and packages them with `package-binary`, unsigned. The Windows archive ships as built. For the Intel Mac archive, take `bin/guion` out of the runner's archive, then on a Mac with the signing identity: run `codesign --force --options runtime --timestamp --entitlements distribution/macos/entitlements.plist --sign "$GUION_CODESIGN_IDENTITY" guion`, zip it with `ditto -c -k --keepParent` and submit it with `xcrun notarytool submit --keychain-profile "$GUION_NOTARY_PROFILE" --wait`, and repackage the signed binary with `cargo xtask package-binary --target macos-x86_64 --binary <signed guion> --output <dir>`. The manifest then hashes the signed bytes. Upload the repackaged archive and its `.sha256`.
+- **Checking an archive.** Extract it and run `GUION_INSTALL_ROOT=<extracted folder> python3 -m unittest evaluation/tests/test_shipped_docs_repair.py`; the Windows archive gets the static checks only (the test skips the ones that run the binary).
+
 ## Change expectations
 
 - Keep the source of truth in the implementation and `language/spec.md`; do not duplicate API signatures by hand when a generated report can provide them.
