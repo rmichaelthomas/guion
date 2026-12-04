@@ -701,7 +701,7 @@ def section_d(guion, work, skip_big):
     out = guion.run(program(body)).splitlines()
     for n in fixtures2:
         line = [l for l in out if l.startswith(n + " ")]
-        record("D", f"traversal fixture {n}: refused" + ("" if n == "through-link" else " with E_ZIP_PATH"), line == [f"{n} E_ZIP_PATH"] or (n == "through-link" and line in ([f"{n} E_ZIP_PATH"], [f"{n} R_HOST_DENIED"])), str(line))
+        record("D", f"traversal fixture {n}: E_ZIP_PATH", line == [f"{n} E_ZIP_PATH"], str(line))
     record("D", "no traversal fixture wrote outside the destination",
            not (base / "evil.txt").exists() and not (work / "evil.txt").exists() and not pathlib.Path("/tmp/guion-deflate-verify-evil.txt").exists()
            and not any((esc / f"out-{n}").exists() and any((esc / f"out-{n}").rglob("*")) for n in ("dotdot", "dotdot-mid", "absolute", "backslash")), "")
