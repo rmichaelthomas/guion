@@ -8,6 +8,9 @@ use guion_runtime::{HostPolicy, Runtime};
 use guion_vm_wasm::*;
 use std::path::PathBuf;
 
+#[path = "common/dump.rs"]
+mod dump;
+
 fn repository() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -76,6 +79,15 @@ fn browser(artifact: &[u8], entry: &str) -> Outcome {
 /// must contain every expected fragment (so each case is pinned to a value, not just to agreement).
 fn agree(name: &str, source: &str, entry: &str, fragments: &[&str]) {
     let artifact = gub_project(name, source);
+    dump::dump_case(
+        &format!("pure-{name}"),
+        &artifact,
+        &serde_json::json!({
+            "abi": {"major": 1, "minor": 0}, "entry": entry, "arguments": [],
+            "capabilities": [], "limits": {"steps": 5_000_000u64, "allowRaisedSteps": true},
+        })
+        .to_string(),
+    );
     let native_run = native(&artifact, entry);
     let browser_run = browser(&artifact, entry);
     assert_eq!(

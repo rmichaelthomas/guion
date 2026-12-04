@@ -1,0 +1,47 @@
+import "std:collections"
+import "std:json"
+import "std:text"
+
+# Score a list of labels against a query the way a search box ranks them: 100 when the label starts
+# with the query, 50 when the query is one of its words, 20 when it appears anywhere else, 0 when it
+# does not. Returns the best eight, best first, earlier labels first among equals.
+fn score(label: Text, query: Text) -> Int:
+    let lower = text_lower(label)
+    if text_starts_with(lower, query):
+        return 100
+    let words = text_split(lower, " ")
+    var i = 0
+    while i < len(words):
+        if words[i] == query:
+            return 50
+        set i = i + 1
+    if text_contains(lower, query):
+        return 20
+    return 0
+
+record Scored:
+    position: Int
+    points: Int
+    label: Text
+
+fn best_first(item: Scored) -> Int:
+    return 0 - item.points
+
+fn rank(labels: Json, query: Text) -> Json:
+    let wanted = text_lower(query)
+    var scored: List[Scored] = []
+    var i = 0
+    while i < json_len(labels):
+        let label = json_as_text(json_index(labels, i))
+        set scored = list_push(scored, Scored(i, score(label, wanted), label))
+        set i = i + 1
+    let ordered = sort_by(scored, best_first)
+    var top = json_array()
+    var k = 0
+    while k < 8 and k < len(ordered):
+        set top = json_push(top, json_text(ordered[k].label))
+        set k = k + 1
+    return top
+
+fn main() -> Int:
+    return 0
