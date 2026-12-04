@@ -5866,9 +5866,7 @@ pub enum Op {
     Brotli(BrotliFunction),
     Deflate(DeflateFunction),
     Archive(ArchiveFunction),
-    /// bzip2 compression and decompression (format 100).
     Bzip2(Bzip2Function),
-    /// xz, `.lzma` and raw LZMA compression and decompression (format 100).
     Xz(XzFunction),
     Process(ProcessFunction),
     Net(NetFunction),
