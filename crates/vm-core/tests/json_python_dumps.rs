@@ -130,3 +130,21 @@ fn equality_ignores_insertion_order_and_removal_forgets_a_key() {
     members.insert("b".into(), Value::Null);
     assert_eq!(members.keys_in_order(), vec!["a", "c", "b"]);
 }
+
+#[test]
+fn removing_and_retaining_members_keep_the_remaining_insertion_order() {
+    let mut members = guion_json::Map::new();
+    for key in ["d", "b", "e", "a", "c"] {
+        members.insert(key.to_string(), Value::Null);
+    }
+    members.remove("b");
+    assert_eq!(members.keys_in_order(), vec!["d", "e", "a", "c"]);
+    members.retain(|key, _| key != "e");
+    assert_eq!(members.keys_in_order(), vec!["d", "a", "c"]);
+    members.insert("b".into(), Value::Null);
+    assert_eq!(members.keys_in_order(), vec!["d", "a", "c", "b"]);
+    assert_eq!(
+        members.keys().map(|k| k.as_str()).collect::<Vec<_>>(),
+        vec!["a", "b", "c", "d"]
+    );
+}

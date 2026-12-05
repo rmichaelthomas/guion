@@ -33,9 +33,8 @@ impl<V: Eq> Eq for Slot<V> {}
 /// order they were inserted in is remembered too.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Members<K, V> {
+    /// The orders of the members are always 0 up to `len() - 1`, each used once.
     members: BTreeMap<K, Slot<V>>,
-    /// The order the next new key gets.
-    next: u32,
 }
 
 /// The object of a [`Value`].
@@ -95,7 +94,6 @@ impl<K, V> Default for Members<K, V> {
     fn default() -> Self {
         Members {
             members: BTreeMap::new(),
-            next: 0,
         }
     }
 }
@@ -107,7 +105,6 @@ impl<K: Ord, V> Members<K, V> {
 
     pub fn clear(&mut self) {
         self.members.clear();
-        self.next = 0;
     }
 
     pub fn get<Q>(&self, key: &Q) -> Option<&V>
@@ -147,16 +144,13 @@ impl<K: Ord, V> Members<K, V> {
     /// Inserts a member and returns the value it replaced. A new key goes last in insertion
     /// order; replacing a key's value keeps its place.
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+        let next = self.members.len() as u32;
         match self.members.entry(key) {
             btree_map::Entry::Occupied(mut slot) => {
                 Some(std::mem::replace(&mut slot.get_mut().value, value))
             }
             btree_map::Entry::Vacant(slot) => {
-                slot.insert(Slot {
-                    order: self.next,
-                    value,
-                });
-                self.next = self.next.saturating_add(1);
+                slot.insert(Slot { order: next, value });
                 None
             }
         }
@@ -167,7 +161,9 @@ impl<K: Ord, V> Members<K, V> {
         K: Borrow<Q>,
         Q: ?Sized + Ord,
     {
-        self.members.remove(key).map(|slot| slot.value)
+        let slot = self.members.remove(key)?;
+        self.close_gap(slot.order);
+        Some(slot.value)
     }
 
     pub fn remove_entry<Q>(&mut self, key: &Q) -> Option<(K, V)>
@@ -175,9 +171,18 @@ impl<K: Ord, V> Members<K, V> {
         K: Borrow<Q>,
         Q: ?Sized + Ord,
     {
-        self.members
-            .remove_entry(key)
-            .map(|(key, slot)| (key, slot.value))
+        let (key, slot) = self.members.remove_entry(key)?;
+        self.close_gap(slot.order);
+        Some((key, slot.value))
+    }
+
+    /// Renumbers after the member that had order `gone` was removed.
+    fn close_gap(&mut self, gone: u32) {
+        for slot in self.members.values_mut() {
+            if slot.order > gone {
+                slot.order -= 1;
+            }
+        }
     }
 
     /// Moves every member of `other` in, in `other`'s insertion order.
@@ -239,6 +244,11 @@ impl<K: Ord, V> Members<K, V> {
         F: FnMut(&K, &mut V) -> bool,
     {
         self.members.retain(|key, slot| keep(key, &mut slot.value));
+        let mut orders: Vec<u32> = self.members.values().map(|slot| slot.order).collect();
+        orders.sort_unstable();
+        for slot in self.members.values_mut() {
+            slot.order = orders.partition_point(|&order| order < slot.order) as u32;
+        }
     }
 
     pub fn first_key_value(&self) -> Option<(&K, &V)> {
