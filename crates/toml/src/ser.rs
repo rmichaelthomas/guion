@@ -34,13 +34,27 @@ pub(crate) fn sections(
     table: &Table,
     pretty: bool,
 ) -> String {
+    let encoded: Vec<String> = path.iter().map(|key| key_text(key)).collect();
+    sections_encoded(&encoded, array_element, table, pretty)
+}
+
+/// Like `sections`, with the keys of the header path already written as TOML key text.
+pub(crate) fn sections_encoded(
+    encoded: &[String],
+    array_element: bool,
+    table: &Table,
+    pretty: bool,
+) -> String {
     let mut writer = Writer {
         sections: Vec::new(),
         pretty,
     };
-    let encoded: Vec<String> = path.iter().map(|key| key_text(key)).collect();
     writer.table(
-        if path.is_empty() { None } else { Some(encoded) },
+        if encoded.is_empty() {
+            None
+        } else {
+            Some(encoded.to_vec())
+        },
         array_element,
         table,
     );

@@ -14,7 +14,16 @@ pub struct Error {
 
 impl Error {
     pub(crate) fn at(source: &str, offset: usize, message: impl Into<String>) -> Self {
-        let (line, column) = line_column(source, offset);
+        // Input that ends where more was needed is reported at the end of its last line, not on a line of
+        // its own after the final line break.
+        let mut shown = offset;
+        if offset >= source.len() && source.ends_with('\n') {
+            shown = source.len() - 1;
+            if source.ends_with("\r\n") {
+                shown -= 1;
+            }
+        }
+        let (line, column) = line_column(source, shown);
         Self {
             message: message.into(),
             offset,

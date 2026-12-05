@@ -295,12 +295,18 @@ impl<'a> Parser<'a> {
                             line: (0, 0),
                             node: Node {
                                 span: (0, 0),
-                                body: Body::Table(Table::new(Origin::Implicit)),
+                                body: Body::Table({
+                                    let mut implied = Table::new(Origin::Implicit);
+                                    implied.key_text =
+                                        self.text[part.span.0..part.span.1].to_owned();
+                                    implied
+                                }),
                             },
                         })
                     } else if aot {
                         let mut element = Table::new(Origin::Header);
                         element.header = header;
+                        element.key_text = self.text[part.span.0..part.span.1].to_owned();
                         table.push(Entry {
                             key: part.key.clone(),
                             line: (0, 0),
@@ -312,6 +318,7 @@ impl<'a> Parser<'a> {
                     } else {
                         let mut created = Table::new(Origin::Header);
                         created.header = header;
+                        created.key_text = self.text[part.span.0..part.span.1].to_owned();
                         table.push(Entry {
                             key: part.key.clone(),
                             line: (0, 0),
@@ -370,6 +377,7 @@ impl<'a> Parser<'a> {
                             }
                             let mut element = Table::new(Origin::Header);
                             element.header = header;
+                            element.key_text = self.text[part.span.0..part.span.1].to_owned();
                             elements.push(element);
                         }
                         steps.push(Step::Last(position));
@@ -408,6 +416,7 @@ impl<'a> Parser<'a> {
                 None => {
                     let mut created = Table::new(Origin::Dotted);
                     created.prefix = self.text[first_start..part.span.1].to_owned();
+                    created.key_text = self.text[part.span.0..part.span.1].to_owned();
                     table.push(Entry {
                         key: part.key.clone(),
                         line,
@@ -588,6 +597,12 @@ impl<'a> Parser<'a> {
                 parser.skip_space_comments_newlines()
             } else {
                 parser.skip_blanks();
+                if matches!(parser.peek(), Some(b'\n' | b'\r' | b'#')) {
+                    return Err(parser.error(
+                        parser.pos,
+                        "a line break or a comment inside an inline table is not allowed in TOML 1.0",
+                    ));
+                }
                 Ok(())
             }
         };

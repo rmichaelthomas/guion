@@ -43,6 +43,33 @@ pub enum DatetimeKind {
 }
 
 impl Datetime {
+    /// Microseconds since 1970-01-01T00:00:00Z of an offset date-time (fractions finer than a microsecond
+    /// are cut off); `None` for the three kinds that name no instant.
+    pub fn unix_microseconds(&self) -> Option<i64> {
+        let (Some(date), Some(time), Some(offset)) = (self.date, self.time, self.offset) else {
+            return None;
+        };
+        // Days from the civil date (proleptic Gregorian), as in Howard Hinnant's algorithm.
+        let year = i64::from(date.year) - i64::from(date.month <= 2);
+        let era = year.div_euclid(400);
+        let year_of_era = year - era * 400;
+        let month = i64::from(date.month);
+        let shifted = if month > 2 { month - 3 } else { month + 9 };
+        let day_of_year = (153 * shifted + 2) / 5 + i64::from(date.day) - 1;
+        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        let days = era * 146_097 + day_of_era - 719_468;
+        let minutes = match offset {
+            Offset::Z => 0,
+            Offset::Custom { minutes } => i64::from(minutes),
+        };
+        let seconds = days * 86_400
+            + i64::from(time.hour) * 3_600
+            + i64::from(time.minute) * 60
+            + i64::from(time.second.unwrap_or(0))
+            - minutes * 60;
+        Some(seconds * 1_000_000 + i64::from(time.nanosecond.unwrap_or(0) / 1_000))
+    }
+
     pub fn kind(&self) -> DatetimeKind {
         match (
             self.date.is_some(),
@@ -176,7 +203,9 @@ fn two(bytes: &[u8], at: usize, what: &'static str) -> Result<u8, DatetimeError>
 
 fn days_in(year: u16, month: u8) -> u8 {
     match month {
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,

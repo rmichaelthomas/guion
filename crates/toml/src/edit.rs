@@ -16,6 +16,8 @@ struct Anchor<'d> {
     depth: usize,
     /// The keys of the header that would name a new table placed under `found`.
     header_path: Vec<String>,
+    /// The same keys as written in the document (new headers under existing tables keep that spelling).
+    header_text: Vec<String>,
     /// Whether a header can name a table under `found` (not inside an inline value, not under an earlier
     /// element of an array of tables).
     header_ok: bool,
@@ -49,12 +51,14 @@ impl Document {
     fn anchor(&self, keys: &[String]) -> Anchor<'_> {
         let mut found = Ref::Table(&self.root);
         let mut header_path: Vec<String> = Vec::new();
+        let mut header_text: Vec<String> = Vec::new();
         let mut header_ok = true;
         let mut depth = 0;
         for key in &keys[..keys.len() - 1] {
             let next = match found {
                 Ref::Table(table) => table.find(key).map(|position| {
                     header_path.push(key.clone());
+                    header_text.push(written_key(&table.entries[position].node, key));
                     Ref::Node(&table.entries[position].node)
                 }),
                 Ref::Node(node) => match &node.body {
@@ -64,6 +68,7 @@ impl Document {
                         }
                         table.find(key).map(|position| {
                             header_path.push(key.clone());
+                            header_text.push(written_key(&table.entries[position].node, key));
                             Ref::Node(&table.entries[position].node)
                         })
                     }
@@ -94,6 +99,7 @@ impl Document {
             found,
             depth,
             header_path,
+            header_text,
             header_ok,
         }
     }
@@ -102,7 +108,7 @@ impl Document {
     fn spliced(&self, edits: &[(usize, usize, String)]) -> String {
         let mut text = self.source.clone();
         let mut ordered: Vec<&(usize, usize, String)> = edits.iter().collect();
-        ordered.sort_by(|left, right| right.0.cmp(&left.0));
+        ordered.sort_by_key(|edit| std::cmp::Reverse(edit.0));
         for (start, end, replacement) in ordered {
             text.replace_range(*start..*end, replacement);
         }
@@ -121,6 +127,21 @@ impl Document {
     /// that is a position (decimal digits) names an array item; the position one past the end adds an item.
     /// Everything the edit does not touch stays byte for byte.
     pub fn set<S: AsRef<str>>(&mut self, path: &[S], value: &Value) -> Result<(), Error> {
+        self.set_as(path, value, false)
+    }
+
+    /// Like `set`, with a table or an array of tables written as an inline value (`{ a = 1 }`,
+    /// `[{ a = 1 }]`) in place of `[table]` and `[[array]]` sections.
+    pub fn set_inline<S: AsRef<str>>(&mut self, path: &[S], value: &Value) -> Result<(), Error> {
+        self.set_as(path, value, true)
+    }
+
+    fn set_as<S: AsRef<str>>(
+        &mut self,
+        path: &[S],
+        value: &Value,
+        inline: bool,
+    ) -> Result<(), Error> {
         let keys: Vec<String> = path
             .iter()
             .map(|segment| segment.as_ref().to_owned())
@@ -128,7 +149,15 @@ impl Document {
         if keys.is_empty() {
             return Err(Error::plain("the path to set is empty"));
         }
+        // The value is there already: the text stays exactly as it is.
+        if self
+            .at(&keys, Paths::Indexed)
+            .is_some_and(|view| view.to_value() == *value)
+        {
+            return Ok(());
+        }
         let mut current = self.clone();
+        current.inline = inline;
         for _ in 0..2 {
             match current.plan_set(&keys, value)? {
                 Plan::Text(text) => {
@@ -146,6 +175,7 @@ impl Document {
                 Plan::RemoveFirst(spans) => {
                     let text = current.removed(&spans, None);
                     current = current.reread(text)?;
+                    current.inline = inline;
                 }
             }
         }
@@ -158,17 +188,28 @@ impl Document {
         let rest = &keys[anchor.depth..];
         let key = &keys[keys.len() - 1];
         let header_path = anchor.header_path.clone();
+        let header_text = anchor.header_text.clone();
         let header_ok = anchor.header_ok;
         // The parent of the last key exists.
         if rest.len() == 1 {
             return match anchor.found {
-                Ref::Table(table) => {
-                    self.plan_in_table(table, key, value, &header_path, header_ok, eol)
-                }
+                Ref::Table(table) => self.plan_in_table(
+                    table,
+                    key,
+                    value,
+                    (&header_path, &header_text),
+                    header_ok,
+                    eol,
+                ),
                 Ref::Node(node) => match &node.body {
-                    Body::Table(table) => {
-                        self.plan_in_table(table, key, value, &header_path, header_ok, eol)
-                    }
+                    Body::Table(table) => self.plan_in_table(
+                        table,
+                        key,
+                        value,
+                        (&header_path, &header_text),
+                        header_ok,
+                        eol,
+                    ),
                     Body::Array(items) => {
                         let Some(index) = parse_index(key) else {
                             return Err(Error::plain(format!(
@@ -201,12 +242,12 @@ impl Document {
                                 "this array of tables cannot be changed from here",
                             ));
                         }
-                        let element = ser::sections(&header_path, true, table, false);
+                        let element = ser::sections_encoded(&header_text, true, table, false);
                         if index < elements.len() {
                             let spans = self.element_spans(&elements[index]);
                             Ok(Plan::Text(self.removed(&spans, Some(element))))
                         } else if index == elements.len() {
-                            Ok(Plan::Text(self.appended(&[element], eol)))
+                            Ok(Plan::Text(self.appended(&header_path, &[element], eol)))
                         } else {
                             Err(Error::plain(format!(
                                 "position {index} is past the end of the array of tables"
@@ -244,10 +285,21 @@ impl Document {
                 table.insert(segment.clone(), nested);
                 nested = Value::Table(table);
             }
-            return self.plan_insert(parent_table, &rest[0], &nested, &header_path, false, eol);
+            return self.plan_insert(
+                parent_table,
+                &rest[0],
+                &nested,
+                (&header_path, &header_text),
+                false,
+                eol,
+            );
         }
-        let parts = new_sections(&header_path, missing, key, value);
-        Ok(Plan::Text(self.appended(&parts, eol)))
+        let missing_text: Vec<String> = missing
+            .iter()
+            .map(|segment| ser::key_text(segment))
+            .collect();
+        let parts = new_sections(&header_text, &missing_text, key, value, self.inline);
+        Ok(Plan::Text(self.appended(&header_path, &parts, eol)))
     }
 
     fn plan_in_table(
@@ -255,12 +307,12 @@ impl Document {
         table: &Table,
         key: &str,
         value: &Value,
-        header_path: &[String],
+        header: (&[String], &[String]),
         header_ok: bool,
         eol: &'static str,
     ) -> Result<Plan, Error> {
         let Some(position) = table.find(key) else {
-            return self.plan_insert(table, key, value, header_path, header_ok, eol);
+            return self.plan_insert(table, key, value, header, header_ok, eol);
         };
         let entry = &table.entries[position];
         let value_form = match &entry.node.body {
@@ -268,7 +320,7 @@ impl Document {
             Body::Table(inner) => inner.origin == Origin::Inline,
             Body::Aot(_) => false,
         };
-        if value_form && !tablish_section(value, header_ok, table.origin) {
+        if value_form && !tablish_section(value, header_ok, table.origin, self.inline) {
             let span = entry.node.span;
             return Ok(Plan::Text(self.spliced(&[(
                 span.0,
@@ -288,16 +340,28 @@ impl Document {
         table: &Table,
         key: &str,
         value: &Value,
-        header_path: &[String],
+        header: (&[String], &[String]),
         header_ok: bool,
         eol: &'static str,
     ) -> Result<Plan, Error> {
         if table.origin == Origin::Inline {
             return Ok(Plan::Text(self.inserted_inline(table, key, value)));
         }
-        if tablish_section(value, header_ok, table.origin) {
-            let parts = new_sections(header_path, &[], key, value);
-            return Ok(Plan::Text(self.appended(&parts, eol)));
+        if tablish_section(value, header_ok, table.origin, self.inline) {
+            let parts = new_sections(header.1, &[], key, value, self.inline);
+            return Ok(Plan::Text(self.appended(header.0, &parts, eol)));
+        }
+        if table.origin == Origin::Implicit && header_ok && !header.0.is_empty() {
+            // A table only implied by longer headers gets a header of its own.
+            let last = header.0.len() - 1;
+            let parts = new_sections(
+                &header.1[..last],
+                &header.1[last..],
+                key,
+                value,
+                self.inline,
+            );
+            return Ok(Plan::Text(self.appended(header.0, &parts, eol)));
         }
         let mut line = String::new();
         if table.origin == Origin::Dotted {
@@ -316,6 +380,8 @@ impl Document {
             } else {
                 (source_len, false)
             }
+        } else if table.origin == Origin::Header {
+            (self.after_last_plain_entry(table), false)
         } else {
             (table.body_end, false)
         };
@@ -331,6 +397,29 @@ impl Document {
             insertion.push_str(eol);
         }
         Ok(Plan::Text(self.spliced(&[(offset, offset, insertion)])))
+    }
+
+    /// Where a new plain key goes in a table written with a header: on the line after the last plain
+    /// `key = value` entry (dotted keys and sub-tables after it do not count), and with none, on the line
+    /// after the header.
+    fn after_last_plain_entry(&self, table: &Table) -> usize {
+        let plain_end = table
+            .entries
+            .iter()
+            .filter(|entry| match &entry.node.body {
+                Body::Scalar(_) | Body::Array(_) => true,
+                Body::Table(inner) => inner.origin == Origin::Inline,
+                Body::Aot(_) => false,
+            })
+            .map(|entry| entry.node.span.1)
+            .max();
+        let Some(from) = plain_end.or_else(|| table.entries.first().map(|_| table.header.1)) else {
+            return table.body_end;
+        };
+        match self.source[from..].find('\n') {
+            Some(relative) => from + relative + 1,
+            None => self.source.len(),
+        }
     }
 
     fn inserted_inline(&self, table: &Table, key: &str, value: &Value) -> String {
@@ -409,59 +498,157 @@ impl Document {
         None
     }
 
+    /// The array with `text` added after its last item, as `, item` (an array written over several lines
+    /// keeps its line breaks and its trailing comma where they are).
     fn pushed(&self, node: &Node, text: &str) -> String {
         let Body::Array(items) = &node.body else {
             unreachable!("an array node")
         };
-        let close = node.span.1 - 1;
-        let Some(last) = items.last() else {
-            return self.spliced(&[(node.span.0, node.span.1, format!("[{text}]"))]);
-        };
-        let separator = if items.len() >= 2 {
-            let between = &self.source[items[items.len() - 2].span.1..last.span.0];
-            if between.contains(',') {
-                between.to_owned()
-            } else {
-                ", ".to_owned()
-            }
-        } else {
-            ", ".to_owned()
-        };
-        if let Some(comma) = self.comma_after(last.span.1, close) {
-            let leading = if items.len() >= 2 {
-                separator.trim_start_matches(',').to_owned()
-            } else {
-                let opening = &self.source[node.span.0 + 1..last.span.0];
-                if opening.trim().is_empty() {
-                    opening.to_owned()
-                } else {
-                    " ".to_owned()
-                }
-            };
-            self.spliced(&[(comma + 1, comma + 1, format!("{leading}{text},"))])
-        } else {
-            self.spliced(&[(last.span.1, last.span.1, format!("{separator}{text}"))])
+        match items.last() {
+            None => self.spliced(&[(node.span.0, node.span.1, format!("[{text}]"))]),
+            Some(last) => self.spliced(&[(last.span.1, last.span.1, format!(", {text}"))]),
         }
     }
 
-    /// The text with `parts` (whole tables) added at the end, a blank line after what is there.
-    fn appended(&self, parts: &[String], eol: &'static str) -> String {
-        let mut text = self.source.clone();
-        if !text.is_empty() {
-            if !text.ends_with('\n') {
-                text.push_str(eol);
-            }
-            if !(text.ends_with("\n\n") || text.ends_with("\r\n\r\n")) {
-                text.push_str(eol);
-            }
+    /// The text with `parts` (whole tables) added as new tables under the table named by `parent`.
+    ///
+    /// Tables are written in the order they were first written in the document, and a new one has no place
+    /// of its own: it takes the place of the table the walk of the document reaches just before it, so it goes
+    /// right after that table's last key-value line, behind a blank line. Blank lines and comments after that
+    /// line stay where they are.
+    fn appended(&self, parent: &[String], parts: &[String], eol: &'static str) -> String {
+        let (offset, blank_before) = self.table_slot(parent);
+        let mut insertion = String::new();
+        if offset == self.source.len() && offset > 0 && !self.source.ends_with('\n') {
+            insertion.push_str(eol);
+        }
+        if blank_before {
+            insertion.push_str(eol);
         }
         let joined = parts.join("\n");
-        if eol == "\r\n" {
-            text.push_str(&joined.replace('\n', "\r\n"));
-        } else {
-            text.push_str(&joined);
+        insertion.push_str(&with_eol(&joined, eol));
+        self.spliced(&[(offset, offset, insertion)])
+    }
+
+    /// Where new tables under `parent` go: the offset, and whether a blank line goes before them.
+    fn table_slot(&self, parent: &[String]) -> (usize, bool) {
+        struct Walk {
+            ordinals: Vec<usize>,
+            last: usize,
+            counter: usize,
+            tables: Vec<(usize, usize, usize)>,
+            end_of_parent: Option<(usize, usize)>,
         }
-        text
+        fn visit(table: &Table, path: &mut Vec<String>, parent: &[String], walk: &mut Walk) {
+            if !path.is_empty() && table.origin != Origin::Dotted {
+                if table.origin == Origin::Header {
+                    if let Ok(position) = walk.ordinals.binary_search(&table.header.0) {
+                        walk.last = position + 1;
+                    }
+                    walk.tables
+                        .push((walk.last, walk.counter, table.body_end.max(table.header.1)));
+                }
+                walk.counter += 1;
+            }
+            // The order `toml_edit` keeps tables in: a table written with a header is filed when its section
+            // ends, one only implied by a longer header when that header first names it.
+            let mut children: Vec<(usize, &crate::tree::Entry)> = table
+                .entries
+                .iter()
+                .filter_map(|entry| match &entry.node.body {
+                    Body::Table(inner) if inner.origin != Origin::Inline => Some((
+                        match inner.origin {
+                            Origin::Header => inner.body_end.max(inner.header.1),
+                            Origin::Implicit => min_header(inner).unwrap_or(entry.line.0),
+                            _ => entry.line.0,
+                        },
+                        entry,
+                    )),
+                    Body::Aot(elements) => Some((
+                        elements
+                            .first()
+                            .map_or(0, |first| first.body_end.max(first.header.1)),
+                        entry,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            children.sort_by_key(|(time, _)| *time);
+            for (_, entry) in children {
+                match &entry.node.body {
+                    Body::Table(inner) => {
+                        path.push(entry.key.clone());
+                        visit(inner, path, parent, walk);
+                        path.pop();
+                    }
+                    Body::Aot(elements) => {
+                        for element in elements {
+                            path.push(entry.key.clone());
+                            visit(element, path, parent, walk);
+                            path.pop();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if path.as_slice() == parent {
+                walk.end_of_parent = Some((walk.last, walk.counter));
+            }
+        }
+        fn min_header(table: &Table) -> Option<usize> {
+            let mut least = (table.origin == Origin::Header).then_some(table.header.0);
+            for entry in &table.entries {
+                let inner = match &entry.node.body {
+                    Body::Table(inner) if inner.origin != Origin::Inline => min_header(inner),
+                    Body::Aot(elements) => elements.iter().filter_map(min_header).min(),
+                    _ => None,
+                };
+                least = match (least, inner) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+            least
+        }
+        fn headers(table: &Table, out: &mut Vec<usize>) {
+            if table.origin == Origin::Header {
+                out.push(table.header.0);
+            }
+            for entry in &table.entries {
+                match &entry.node.body {
+                    Body::Table(inner) if inner.origin != Origin::Inline => headers(inner, out),
+                    Body::Aot(elements) => {
+                        for element in elements {
+                            headers(element, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut ordinals = Vec::new();
+        headers(&self.root, &mut ordinals);
+        ordinals.sort_unstable();
+        let mut walk = Walk {
+            ordinals,
+            last: 0,
+            counter: 0,
+            tables: Vec::new(),
+            end_of_parent: None,
+        };
+        visit(&self.root, &mut Vec::new(), parent, &mut walk);
+        let (id, index) = walk.end_of_parent.unwrap_or((walk.last, walk.counter));
+        let mut before: Vec<&(usize, usize, usize)> = walk
+            .tables
+            .iter()
+            .filter(|table| (table.0, table.1) < (id, index))
+            .collect();
+        before.sort_by_key(|table| (table.0, table.1));
+        match before.last() {
+            Some(previous) => (previous.2, true),
+            None if self.root.body_end > 0 => (self.root.body_end, true),
+            None => (0, false),
+        }
     }
 
     // ------------------------------------------------------------ remove
@@ -639,9 +826,7 @@ impl Document {
                 if !inserted.ends_with('\n') {
                     inserted.push('\n');
                 }
-                if self.eol() == "\r\n" {
-                    inserted = inserted.replace("\r\n", "\n").replace('\n', "\r\n");
-                }
+                inserted = with_eol(&inserted, self.eol());
                 text.replace_range(start..end, &inserted);
                 continue;
             }
@@ -750,8 +935,9 @@ impl Document {
 }
 
 /// Whether a value goes into the document as header sections rather than as `key = value`.
-fn tablish_section(value: &Value, header_ok: bool, parent: Origin) -> bool {
-    header_ok
+fn tablish_section(value: &Value, header_ok: bool, parent: Origin, inline: bool) -> bool {
+    !inline
+        && header_ok
         && tablish(value)
         && matches!(
             parent,
@@ -759,20 +945,21 @@ fn tablish_section(value: &Value, header_ok: bool, parent: Origin) -> bool {
         )
 }
 
-/// The text of the sections that put `value` at `key` under `base`, after the tables `missing` that do not
+/// The text of the sections that put `value` at `key` under `base` (keys written as TOML key text), after the tables `missing` that do not
 /// exist yet (each written with its own header).
-fn new_sections(base: &[String], missing: &[String], key: &str, value: &Value) -> Vec<String> {
+fn new_sections(
+    base: &[String],
+    missing: &[String],
+    key: &str,
+    value: &Value,
+    inline: bool,
+) -> Vec<String> {
+    let tablish = |value: &Value| !inline && tablish(value);
     let mut parts = Vec::new();
     let mut path: Vec<String> = base.to_vec();
     for (index, segment) in missing.iter().enumerate() {
         path.push(segment.clone());
-        let header = format!(
-            "[{}]\n",
-            path.iter()
-                .map(|part| ser::key_text(part))
-                .collect::<Vec<_>>()
-                .join(".")
-        );
+        let header = format!("[{}]\n", path.join("."));
         if index + 1 == missing.len() && !tablish(value) {
             parts.push(format!(
                 "{header}{} = {}\n",
@@ -785,13 +972,13 @@ fn new_sections(base: &[String], missing: &[String], key: &str, value: &Value) -
     }
     if tablish(value) {
         let mut full = path;
-        full.push(key.to_owned());
+        full.push(ser::key_text(key));
         match value {
-            Value::Table(table) => parts.push(ser::sections(&full, false, table, false)),
+            Value::Table(table) => parts.push(ser::sections_encoded(&full, false, table, false)),
             Value::Array(items) => {
                 for item in items {
                     if let Value::Table(table) = item {
-                        parts.push(ser::sections(&full, true, table, false));
+                        parts.push(ser::sections_encoded(&full, true, table, false));
                     }
                 }
             }
@@ -825,4 +1012,84 @@ fn blank_line_at(text: &str, offset: usize) -> Option<usize> {
     let rest = &text[offset..];
     let line_end = rest.find('\n')?;
     rest[..line_end].trim().is_empty().then_some(line_end + 1)
+}
+
+/// The generated TOML `text` (written with `\n` line ends) with the line ends of the document it joins.
+/// A line end inside a string is part of the value and stays as written.
+fn with_eol(text: &str, eol: &str) -> String {
+    if eol == "\n" && !text.contains('\r') {
+        return text.to_owned();
+    }
+    #[derive(PartialEq)]
+    enum In {
+        Code,
+        Basic,
+        Literal,
+        MultiBasic,
+        MultiLiteral,
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut state = In::Code;
+    let mut index = 0;
+    let mut start = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match state {
+            In::Code => {
+                if text[index..].starts_with("\"\"\"") {
+                    state = In::MultiBasic;
+                    index += 3;
+                    continue;
+                } else if text[index..].starts_with("'''") {
+                    state = In::MultiLiteral;
+                    index += 3;
+                    continue;
+                } else if byte == b'"' {
+                    state = In::Basic;
+                } else if byte == b'\'' {
+                    state = In::Literal;
+                } else if byte == b'\n' {
+                    out.push_str(&text[start..index]);
+                    if !out.ends_with('\r') {
+                        out.push_str(eol);
+                    } else {
+                        out.push('\n');
+                    }
+                    start = index + 1;
+                }
+            }
+            In::Basic | In::MultiBasic if byte == b'\\' => index += 1,
+            In::Basic if byte == b'"' => state = In::Code,
+            In::Literal if byte == b'\'' => state = In::Code,
+            In::MultiBasic if text[index..].starts_with("\"\"\"") => {
+                state = In::Code;
+                index += 3;
+                continue;
+            }
+            In::MultiLiteral if text[index..].starts_with("'''") => {
+                state = In::Code;
+                index += 3;
+                continue;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    out.push_str(&text[start..]);
+    out
+}
+
+/// How the key of a table is written in the document, when its header or dotted key says.
+fn written_key(node: &Node, key: &str) -> String {
+    let text = match &node.body {
+        Body::Table(table) => table.key_text.as_str(),
+        Body::Aot(elements) => elements.first().map_or("", |first| first.key_text.as_str()),
+        _ => "",
+    };
+    if text.is_empty() {
+        ser::key_text(key)
+    } else {
+        text.to_owned()
+    }
 }

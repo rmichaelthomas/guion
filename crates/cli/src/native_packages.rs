@@ -74,8 +74,8 @@ struct ResolvedPackage {
 
 #[derive(Clone, Debug)]
 struct LockState {
-    native: BTreeMap<String, toml::Value>,
-    python: Option<toml::Value>,
+    native: BTreeMap<String, guion_toml::Value>,
+    python: Option<guion_toml::Value>,
 }
 
 /// `guion new --lib DIRECTORY`: a library skeleton whose name is the directory name, checked
@@ -119,7 +119,7 @@ pub fn check_library_surface(root: &Path) -> Result<Option<String>, String> {
     let Ok(text) = fs::read_to_string(&manifest_path) else {
         return Ok(None);
     };
-    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+    let Ok(value) = guion_toml::from_str(&text) else {
         return Ok(None);
     };
     if value.get("package").is_none() {
@@ -150,7 +150,7 @@ pub fn library_export_paths(root: &Path) -> Result<Option<Vec<std::path::PathBuf
     let Ok(text) = fs::read_to_string(project_manifest_path(root)) else {
         return Ok(None);
     };
-    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+    let Ok(value) = guion_toml::from_str(&text) else {
         return Ok(None);
     };
     if value.get("package").is_none() || value.get("project").is_some() {
@@ -190,7 +190,7 @@ pub fn locked_package_identities(
             let field = |key: &str| {
                 package
                     .get(key)
-                    .and_then(toml::Value::as_str)
+                    .and_then(guion_toml::Value::as_str)
                     .map(str::to_owned)
                     .ok_or_else(|| format!("locked package `{name}` has no {key}"))
             };
@@ -210,7 +210,7 @@ pub fn library_declaration(
     let Ok(text) = fs::read_to_string(project_manifest_path(root)) else {
         return Ok(None);
     };
-    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+    let Ok(value) = guion_toml::from_str(&text) else {
         return Ok(None);
     };
     if value.get("package").is_none() {
@@ -239,7 +239,7 @@ pub fn add_from_registry(
     if let Some(locked) = read_lock(&project)?.native.get(name) {
         if let Some(version) = locked
             .get("version")
-            .and_then(toml::Value::as_str)
+            .and_then(guion_toml::Value::as_str)
             .and_then(|version| crate::package_version::Version::parse(version).ok())
         {
             pinned.insert(name.to_owned(), version);
@@ -275,15 +275,15 @@ fn set_dependency_registry_range(
 ) -> Result<(), String> {
     let text = fs::read_to_string(manifest_path)
         .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-    let mut manifest: toml::Value = toml::from_str(&text)
+    let mut manifest: guion_toml::Value = guion_toml::from_str(&text)
         .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     let dependency = manifest
         .get_mut("dependencies")
         .and_then(|dependencies| dependencies.get_mut(name))
-        .and_then(toml::Value::as_table_mut)
+        .and_then(guion_toml::Value::as_table_mut)
         .ok_or_else(|| format!("dependency `{name}` is missing from the project manifest"))?;
-    dependency.insert("registry".into(), toml::Value::String(range.into()));
-    let serialized = toml::to_string_pretty(&manifest)
+    dependency.insert("registry".into(), guion_toml::Value::String(range.into()));
+    let serialized = guion_toml::to_string_pretty(&manifest)
         .map_err(|error| format!("cannot serialize project manifest: {error}"))?;
     atomic_write(manifest_path, serialized.as_bytes())
 }
@@ -748,17 +748,17 @@ fn set_dependency_source(
 ) -> Result<(), String> {
     let text = fs::read_to_string(manifest_path)
         .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-    let mut manifest: toml::Value = toml::from_str(&text)
+    let mut manifest: guion_toml::Value = guion_toml::from_str(&text)
         .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     let dependencies = manifest
         .as_table_mut()
         .unwrap()
-        .entry("dependencies")
-        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+        .entry("dependencies".to_owned())
+        .or_insert_with(|| guion_toml::Value::Table(guion_toml::map::Map::new()))
         .as_table_mut()
         .ok_or("[dependencies] must be a table")?;
-    let mut requirement = toml::map::Map::new();
-    requirement.insert("version".into(), toml::Value::String(version.into()));
+    let mut requirement = guion_toml::map::Map::new();
+    requirement.insert("version".into(), guion_toml::Value::String(version.into()));
     let source = if kind == "path" {
         let project = fs::canonicalize(manifest_path.parent().unwrap_or(Path::new(".")))
             .unwrap_or_else(|_| {
@@ -771,12 +771,12 @@ fn set_dependency_source(
     } else {
         source.to_owned()
     };
-    requirement.insert(kind.into(), toml::Value::String(source));
+    requirement.insert(kind.into(), guion_toml::Value::String(source));
     if let Some(sha256) = sha256 {
-        requirement.insert("sha256".into(), toml::Value::String(sha256.into()));
+        requirement.insert("sha256".into(), guion_toml::Value::String(sha256.into()));
     }
-    dependencies.insert(name.into(), toml::Value::Table(requirement));
-    let serialized = toml::to_string_pretty(&manifest)
+    dependencies.insert(name.into(), guion_toml::Value::Table(requirement));
+    let serialized = guion_toml::to_string_pretty(&manifest)
         .map_err(|error| format!("cannot serialize project manifest: {error}"))?;
     atomic_write(manifest_path, serialized.as_bytes())
 }
@@ -791,8 +791,8 @@ fn set_lock_source(lock_path: &Path, name: &str, kind: &str, source: &str) -> Re
     let package = package
         .as_table_mut()
         .ok_or_else(|| format!("package `{name}` lock record is not a table"))?;
-    package.insert("source_kind".into(), toml::Value::String(kind.into()));
-    package.insert("source".into(), toml::Value::String(source.into()));
+    package.insert("source_kind".into(), guion_toml::Value::String(kind.into()));
+    package.insert("source".into(), guion_toml::Value::String(source.into()));
     let serialized = serialize_lock(&lock)?;
     atomic_write(lock_path, serialized.as_bytes())
 }
@@ -1138,8 +1138,8 @@ fn add_path_internal(
 
     let mut lock = read_lock(&project)?;
     if let Some(existing) = lock.native.get(&manifest.name) {
-        let existing_version = existing.get("version").and_then(toml::Value::as_str);
-        let existing_digest = existing.get("sha256").and_then(toml::Value::as_str);
+        let existing_version = existing.get("version").and_then(guion_toml::Value::as_str);
+        let existing_digest = existing.get("sha256").and_then(guion_toml::Value::as_str);
         if !updating
             && (existing_version != Some(manifest.version.as_str())
                 || existing_digest != Some(digest.as_str()))
@@ -1156,13 +1156,13 @@ fn add_path_internal(
     let manifest_path = project_manifest_path(&project);
     let manifest_text = fs::read_to_string(&manifest_path)
         .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-    let project_manifest: toml::Value = toml::from_str(&manifest_text)
+    let project_manifest: guion_toml::Value = guion_toml::from_str(&manifest_text)
         .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     // A library being published acquires its own registry dependencies the same way a project does.
     if project_manifest
         .get("project")
         .or_else(|| project_manifest.get("package"))
-        .and_then(toml::Value::as_table)
+        .and_then(guion_toml::Value::as_table)
         .is_none()
     {
         return Err(format!(
@@ -1174,21 +1174,21 @@ fn add_path_internal(
     let dependencies = project_manifest
         .as_table_mut()
         .unwrap()
-        .entry("dependencies")
-        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
+        .entry("dependencies".to_owned())
+        .or_insert_with(|| guion_toml::Value::Table(guion_toml::map::Map::new()));
     let dependencies = dependencies
         .as_table_mut()
         .ok_or("[dependencies] must be a table")?;
-    let mut requirement = toml::map::Map::new();
+    let mut requirement = guion_toml::map::Map::new();
     requirement.insert(
         "version".into(),
-        toml::Value::String(manifest.version.clone()),
+        guion_toml::Value::String(manifest.version.clone()),
     );
     requirement.insert(
         "path".into(),
-        toml::Value::String(portable_path(&project, &source)),
+        guion_toml::Value::String(portable_path(&project, &source)),
     );
-    dependencies.insert(manifest.name.clone(), toml::Value::Table(requirement));
+    dependencies.insert(manifest.name.clone(), guion_toml::Value::Table(requirement));
 
     let staged_cache_root = project.join(format!(
         ".guion/native-stage-{}-{}",
@@ -1210,7 +1210,7 @@ fn add_path_internal(
                 .map_err(|error| format!("cannot create staged package directory: {error}"))?;
             copy_library_tree(&source, &staged_package)?;
         }
-        let new_manifest = toml::to_string_pretty(&project_manifest)
+        let new_manifest = guion_toml::to_string_pretty(&project_manifest)
             .map_err(|error| format!("cannot serialize project manifest: {error}"))?;
         let new_lock = serialize_lock(&lock)?;
         let cache_parent = cache.parent().unwrap();
@@ -1313,12 +1313,16 @@ pub fn stale_path_dependencies(project: &Path) -> Result<Vec<String>, String> {
     let vendored = project.join(".guion");
     let mut stale = Vec::new();
     for (name, package) in &lock.native {
-        if package.get("source_kind").and_then(toml::Value::as_str) != Some("path") {
+        if package
+            .get("source_kind")
+            .and_then(guion_toml::Value::as_str)
+            != Some("path")
+        {
             continue;
         }
         let (Some(source), Some(locked)) = (
-            package.get("source").and_then(toml::Value::as_str),
-            package.get("sha256").and_then(toml::Value::as_str),
+            package.get("source").and_then(guion_toml::Value::as_str),
+            package.get("sha256").and_then(guion_toml::Value::as_str),
         ) else {
             continue;
         };
@@ -1383,7 +1387,7 @@ pub fn refresh_stale_path_dependencies(
                 .native
                 .get(&name)
                 .and_then(|package| package.get("dependencies"))
-                .and_then(toml::Value::as_table)
+                .and_then(guion_toml::Value::as_table)
             {
                 pending.extend(dependencies.keys().cloned());
             }
@@ -1391,14 +1395,14 @@ pub fn refresh_stale_path_dependencies(
         false
     };
     let manifest_path = project_manifest_path(&project);
-    let manifest: toml::Value = toml::from_str(
+    let manifest: guion_toml::Value = guion_toml::from_str(
         &fs::read_to_string(&manifest_path)
             .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?,
     )
     .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     let selected: BTreeSet<String> = manifest
         .get("dependencies")
-        .and_then(toml::Value::as_table)
+        .and_then(guion_toml::Value::as_table)
         .map(|dependencies| {
             dependencies
                 .iter()
@@ -1436,17 +1440,20 @@ fn update_sources(
     let manifest_path = project_manifest_path(&project);
     let manifest_text = fs::read_to_string(&manifest_path)
         .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-    let manifest: toml::Value = toml::from_str(&manifest_text)
+    let manifest: guion_toml::Value = guion_toml::from_str(&manifest_text)
         .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     let mut sources = Vec::new();
-    if let Some(dependencies) = manifest.get("dependencies").and_then(toml::Value::as_table) {
+    if let Some(dependencies) = manifest
+        .get("dependencies")
+        .and_then(guion_toml::Value::as_table)
+    {
         for (name, dependency) in dependencies {
             if only.is_some_and(|only| !only.contains(name)) {
                 continue;
             }
             let version = requirement_version(dependency)?;
-            let path = dependency.get("path").and_then(toml::Value::as_str);
-            let url = dependency.get("url").and_then(toml::Value::as_str);
+            let path = dependency.get("path").and_then(guion_toml::Value::as_str);
+            let url = dependency.get("url").and_then(guion_toml::Value::as_str);
             match (path, url) {
                 (Some(path), None) => {
                     sources.push((name.clone(), version, Some(project.join(path)), None, None))
@@ -1454,7 +1461,7 @@ fn update_sources(
                 (None, Some(url)) => {
                     let sha256 = dependency
                         .get("sha256")
-                        .and_then(toml::Value::as_str)
+                        .and_then(guion_toml::Value::as_str)
                         .ok_or_else(|| format!("URL dependency `{name}` requires `sha256`"))?;
                     validate_sha256(sha256)?;
                     let range = dependency
@@ -1579,7 +1586,7 @@ fn update_sources(
 
 /// The project's `[approved-capabilities.NAME]` tables; an absent table means nothing is approved.
 fn approved_capabilities(
-    manifest: &toml::Value,
+    manifest: &guion_toml::Value,
 ) -> Result<Option<BTreeMap<String, crate::package_capabilities::Capabilities>>, String> {
     // A project that keeps no table approves nothing: a package's capabilities are denied until
     // `guion add NAME --approve-capabilities` (or a hand-written table) grants them.
@@ -1609,7 +1616,7 @@ pub(crate) fn project_approved_capabilities(
     let Ok(text) = fs::read_to_string(&manifest_path) else {
         return Ok(None);
     };
-    let manifest: toml::Value = toml::from_str(&text)
+    let manifest: guion_toml::Value = guion_toml::from_str(&text)
         .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     approved_capabilities(&manifest)
 }
@@ -1626,7 +1633,7 @@ fn check_approved_capabilities<'a>(
     let Ok(text) = fs::read_to_string(&manifest_path) else {
         return Ok(Vec::new());
     };
-    let manifest: toml::Value = toml::from_str(&text)
+    let manifest: guion_toml::Value = guion_toml::from_str(&text)
         .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     let Some(approved) = approved_capabilities(&manifest)? else {
         return Ok(Vec::new());
@@ -1670,19 +1677,19 @@ fn record_approved_capabilities(
     }
     let text = fs::read_to_string(manifest_path)
         .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-    let mut manifest: toml::Value = toml::from_str(&text)
+    let mut manifest: guion_toml::Value = guion_toml::from_str(&text)
         .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     let table = manifest
         .as_table_mut()
         .ok_or("project manifest must be a table")?
-        .entry("approved-capabilities")
-        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+        .entry("approved-capabilities".to_owned())
+        .or_insert_with(|| guion_toml::Value::Table(guion_toml::map::Map::new()))
         .as_table_mut()
         .ok_or("[approved-capabilities] must be a table")?;
     for (name, capabilities) in approvals {
         table.insert(name.clone(), capabilities.to_toml());
     }
-    let serialized = toml::to_string_pretty(&manifest)
+    let serialized = guion_toml::to_string_pretty(&manifest)
         .map_err(|error| format!("cannot serialize project manifest: {error}"))?;
     atomic_write(manifest_path, serialized.as_bytes())
 }
@@ -1691,10 +1698,10 @@ fn record_approved_capabilities(
 fn locked_capabilities(
     lock_text: &str,
 ) -> BTreeMap<String, crate::package_capabilities::Capabilities> {
-    let Ok(value) = toml::from_str::<toml::Value>(lock_text) else {
+    let Ok(value) = guion_toml::from_str(lock_text) else {
         return BTreeMap::new();
     };
-    let Some(native) = value.get("native").and_then(toml::Value::as_table) else {
+    let Some(native) = value.get("native").and_then(guion_toml::Value::as_table) else {
         return BTreeMap::new();
     };
     native
@@ -1760,7 +1767,7 @@ fn hosting_project(package_root: &Path) -> Option<PathBuf> {
     let host = guion.parent()?.to_path_buf();
     let lock = read_lock(&host).ok()?;
     let locked = lock.native.get(name)?;
-    (locked.get("version").and_then(toml::Value::as_str) == Some(version)).then_some(host)
+    (locked.get("version").and_then(guion_toml::Value::as_str) == Some(version)).then_some(host)
 }
 
 pub fn load_locked_roots(project: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
@@ -1775,12 +1782,14 @@ pub fn load_locked_roots(project: &Path) -> Result<BTreeMap<String, PathBuf>, St
         }
     }
     let manifest_path = project_manifest_path(&project);
-    let manifest: toml::Value = toml::from_str(
+    let manifest: guion_toml::Value = guion_toml::from_str(
         &fs::read_to_string(&manifest_path)
             .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?,
     )
     .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
-    let direct = manifest.get("dependencies").and_then(toml::Value::as_table);
+    let direct = manifest
+        .get("dependencies")
+        .and_then(guion_toml::Value::as_table);
     if direct.is_some_and(|dependencies| !dependencies.is_empty()) && lock.native.is_empty() {
         return Err("native dependencies are declared but guion.lock has no native package graph; run `guion sync --locked --offline` after acquisition".into());
     }
@@ -1792,7 +1801,7 @@ pub fn load_locked_roots(project: &Path) -> Result<BTreeMap<String, PathBuf>, St
                     "native dependency `{name}` is absent from guion.lock"
                 ));
             };
-            if locked.get("version").and_then(toml::Value::as_str) != Some(version.as_str()) {
+            if locked.get("version").and_then(guion_toml::Value::as_str) != Some(version.as_str()) {
                 return Err(format!(
                     "native dependency `{name}` version does not match guion.lock"
                 ));
@@ -1804,11 +1813,11 @@ pub fn load_locked_roots(project: &Path) -> Result<BTreeMap<String, PathBuf>, St
     for (name, package) in &native {
         let version = package
             .get("version")
-            .and_then(toml::Value::as_str)
+            .and_then(guion_toml::Value::as_str)
             .ok_or_else(|| format!("locked package `{name}` has no version"))?;
         let digest = package
             .get("sha256")
-            .and_then(toml::Value::as_str)
+            .and_then(guion_toml::Value::as_str)
             .ok_or_else(|| format!("locked package `{name}` has no SHA-256 identity"))?;
         validate_package_name(name)?;
         validate_exact_version(version)?;
@@ -1817,7 +1826,7 @@ pub fn load_locked_roots(project: &Path) -> Result<BTreeMap<String, PathBuf>, St
         let manifest = read_library_manifest(&cache, Some(name))?;
         let locked_dependencies = package
             .get("dependencies")
-            .and_then(toml::Value::as_table)
+            .and_then(guion_toml::Value::as_table)
             .ok_or_else(|| format!("locked package `{name}` has no dependency table"))?;
         if locked_dependencies.len() != manifest.dependencies.len() {
             return Err(format!(
@@ -1832,7 +1841,7 @@ pub fn load_locked_roots(project: &Path) -> Result<BTreeMap<String, PathBuf>, St
             };
             if locked_dependency
                 .get("version")
-                .and_then(toml::Value::as_str)
+                .and_then(guion_toml::Value::as_str)
                 != Some(dependency.version.as_str())
             {
                 return Err(format!("locked package `{name}` dependency `{dependency_name}` version does not match its manifest"));
@@ -1840,7 +1849,7 @@ pub fn load_locked_roots(project: &Path) -> Result<BTreeMap<String, PathBuf>, St
             if native
                 .get(dependency_name)
                 .and_then(|record| record.get("version"))
-                .and_then(toml::Value::as_str)
+                .and_then(guion_toml::Value::as_str)
                 != Some(dependency.version.as_str())
             {
                 return Err(format!("locked package `{name}` requires missing or conflicting dependency `{dependency_name}` {}", dependency.version));
@@ -1852,10 +1861,10 @@ pub fn load_locked_roots(project: &Path) -> Result<BTreeMap<String, PathBuf>, St
     Ok(roots)
 }
 
-fn verify_lock_has_no_cycles(native: &BTreeMap<String, toml::Value>) -> Result<(), String> {
+fn verify_lock_has_no_cycles(native: &BTreeMap<String, guion_toml::Value>) -> Result<(), String> {
     fn visit(
         name: &str,
-        native: &BTreeMap<String, toml::Value>,
+        native: &BTreeMap<String, guion_toml::Value>,
         visiting: &mut BTreeSet<String>,
         visited: &mut BTreeSet<String>,
     ) -> Result<(), String> {
@@ -1870,7 +1879,7 @@ fn verify_lock_has_no_cycles(native: &BTreeMap<String, toml::Value>) -> Result<(
         if let Some(dependencies) = native
             .get(name)
             .and_then(|package| package.get("dependencies"))
-            .and_then(toml::Value::as_table)
+            .and_then(guion_toml::Value::as_table)
         {
             for dependency in dependencies.keys() {
                 visit(dependency, native, visiting, visited)?;
@@ -1896,7 +1905,7 @@ pub fn sync_locked(project: &Path) -> Result<String, String> {
     let project = fs::canonicalize(project)
         .map_err(|error| format!("cannot resolve project {}: {error}", project.display()))?;
     let manifest_path = project_manifest_path(&project);
-    let manifest: toml::Value = toml::from_str(
+    let manifest: guion_toml::Value = guion_toml::from_str(
         &fs::read_to_string(&manifest_path)
             .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?,
     )
@@ -1908,11 +1917,14 @@ pub fn sync_locked(project: &Path) -> Result<String, String> {
         .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
     let mut fetched = 0;
     let result: Result<(), String> = (|| {
-        if let Some(dependencies) = manifest.get("dependencies").and_then(toml::Value::as_table) {
+        if let Some(dependencies) = manifest
+            .get("dependencies")
+            .and_then(guion_toml::Value::as_table)
+        {
             for (name, dependency) in dependencies {
                 let (Some(url), Some(sha256)) = (
-                    dependency.get("url").and_then(toml::Value::as_str),
-                    dependency.get("sha256").and_then(toml::Value::as_str),
+                    dependency.get("url").and_then(guion_toml::Value::as_str),
+                    dependency.get("sha256").and_then(guion_toml::Value::as_str),
                 ) else {
                     continue;
                 };
@@ -1950,11 +1962,11 @@ pub fn sync_locked_offline(project: &Path) -> Result<String, String> {
     let previous_format = if lock_path.is_file() {
         let text = fs::read_to_string(&lock_path)
             .map_err(|error| format!("cannot read {}: {error}", lock_path.display()))?;
-        let value: toml::Value = toml::from_str(&text)
+        let value: guion_toml::Value = guion_toml::from_str(&text)
             .map_err(|error| format!("{}: invalid TOML: {error}", lock_path.display()))?;
         value
             .get("format_version")
-            .and_then(toml::Value::as_integer)
+            .and_then(guion_toml::Value::as_integer)
     } else {
         None
     };
@@ -1991,15 +2003,15 @@ fn read_library_manifest(
             path.display()
         )
     })?;
-    let value: toml::Value = toml::from_str(&text)
+    let value: guion_toml::Value = guion_toml::from_str(&text)
         .map_err(|error| format!("{}: invalid TOML: {error}", path.display()))?;
     let package = value
         .get("package")
-        .and_then(toml::Value::as_table)
+        .and_then(guion_toml::Value::as_table)
         .ok_or_else(|| format!("{} has no [package] table", path.display()))?;
     let name = package
         .get("name")
-        .and_then(toml::Value::as_str)
+        .and_then(guion_toml::Value::as_str)
         .ok_or_else(|| format!("{}: [package].name must be text", path.display()))?
         .to_owned();
     validate_package_name(&name)?;
@@ -2011,13 +2023,13 @@ fn read_library_manifest(
     }
     let version = package
         .get("version")
-        .and_then(toml::Value::as_str)
+        .and_then(guion_toml::Value::as_str)
         .ok_or_else(|| format!("{}: [package].version must be text", path.display()))?
         .to_owned();
     validate_exact_version(&version)?;
     let entry = package
         .get("entry")
-        .and_then(toml::Value::as_str)
+        .and_then(guion_toml::Value::as_str)
         .ok_or_else(|| format!("{}: [package].entry must be text", path.display()))?
         .to_owned();
     validate_relative_path(&entry)?;
@@ -2029,7 +2041,7 @@ fn read_library_manifest(
     }
     let exports = package
         .get("exports")
-        .and_then(toml::Value::as_array)
+        .and_then(guion_toml::Value::as_array)
         .ok_or_else(|| {
             format!(
                 "{}: [package].exports must be an array of relative module paths",
@@ -2062,7 +2074,7 @@ fn read_library_manifest(
     }
     let declared_sha256 = package
         .get("sha256")
-        .and_then(toml::Value::as_str)
+        .and_then(guion_toml::Value::as_str)
         .map(str::to_owned);
     let mut dependencies = BTreeMap::new();
     if let Some(table) = value.get("dependencies") {
@@ -2073,11 +2085,11 @@ fn read_library_manifest(
             validate_package_name(dependency_name)?;
             let path_source = requirement
                 .get("path")
-                .and_then(toml::Value::as_str)
+                .and_then(guion_toml::Value::as_str)
                 .map(str::to_owned);
             let url_source = requirement
                 .get("url")
-                .and_then(toml::Value::as_str)
+                .and_then(guion_toml::Value::as_str)
                 .map(str::to_owned);
             if path_source.is_some() && url_source.is_some() {
                 return Err(format!("{}: dependency `{dependency_name}` must declare exactly one of `path` or `url`", path.display()));
@@ -2098,7 +2110,7 @@ fn read_library_manifest(
             }
             let sha256 = requirement
                 .get("sha256")
-                .and_then(toml::Value::as_str)
+                .and_then(guion_toml::Value::as_str)
                 .map(str::to_owned);
             if url_source.is_some() {
                 let hash = sha256.as_deref().ok_or_else(|| {
@@ -2166,47 +2178,56 @@ fn locked_library_value(
     digest: &str,
     source: &Path,
     project: &Path,
-) -> toml::Value {
-    let mut value = toml::map::Map::new();
+) -> guion_toml::Value {
+    let mut value = guion_toml::map::Map::new();
     value.insert(
         "version".into(),
-        toml::Value::String(manifest.version.clone()),
+        guion_toml::Value::String(manifest.version.clone()),
     );
-    value.insert("entry".into(), toml::Value::String(manifest.entry.clone()));
+    value.insert(
+        "entry".into(),
+        guion_toml::Value::String(manifest.entry.clone()),
+    );
     value.insert(
         "exports".into(),
-        toml::Value::Array(
+        guion_toml::Value::Array(
             manifest
                 .exports
                 .iter()
                 .cloned()
-                .map(toml::Value::String)
+                .map(guion_toml::Value::String)
                 .collect(),
         ),
     );
-    value.insert("sha256".into(), toml::Value::String(digest.into()));
+    value.insert("sha256".into(), guion_toml::Value::String(digest.into()));
     let dependencies = manifest
         .dependencies
         .iter()
         .map(|(name, requirement)| {
-            let mut item = toml::map::Map::new();
+            let mut item = guion_toml::map::Map::new();
             item.insert(
                 "version".into(),
-                toml::Value::String(requirement.version.clone()),
+                guion_toml::Value::String(requirement.version.clone()),
             );
-            (name.clone(), toml::Value::Table(item))
+            (name.clone(), guion_toml::Value::Table(item))
         })
         .collect();
-    value.insert("dependencies".into(), toml::Value::Table(dependencies));
+    value.insert(
+        "dependencies".into(),
+        guion_toml::Value::Table(dependencies),
+    );
     if !manifest.capabilities.is_empty() {
         value.insert("capabilities".into(), manifest.capabilities.to_toml());
     }
-    value.insert("source_kind".into(), toml::Value::String("path".into()));
+    value.insert(
+        "source_kind".into(),
+        guion_toml::Value::String("path".into()),
+    );
     value.insert(
         "source".into(),
-        toml::Value::String(portable_path(project, source)),
+        guion_toml::Value::String(portable_path(project, source)),
     );
-    toml::Value::Table(value)
+    guion_toml::Value::Table(value)
 }
 
 fn read_lock(project: &Path) -> Result<LockState, String> {
@@ -2219,11 +2240,11 @@ fn read_lock(project: &Path) -> Result<LockState, String> {
     }
     let text = fs::read_to_string(&path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let value: toml::Value = toml::from_str(&text)
+    let value: guion_toml::Value = guion_toml::from_str(&text)
         .map_err(|error| format!("{}: invalid TOML: {error}", path.display()))?;
     match value
         .get("format_version")
-        .and_then(toml::Value::as_integer)
+        .and_then(guion_toml::Value::as_integer)
     {
         Some(1) => {
             let mut python = value.as_table().cloned().unwrap_or_default();
@@ -2233,14 +2254,14 @@ fn read_lock(project: &Path) -> Result<LockState, String> {
                 python: if python.is_empty() {
                     None
                 } else {
-                    Some(toml::Value::Table(python))
+                    Some(guion_toml::Value::Table(python))
                 },
             })
         }
         Some(LOCK_FORMAT_VERSION) => {
             let native = value
                 .get("native")
-                .and_then(toml::Value::as_table)
+                .and_then(guion_toml::Value::as_table)
                 .map(|table| {
                     table
                         .iter()
@@ -2263,20 +2284,20 @@ fn read_lock(project: &Path) -> Result<LockState, String> {
 }
 
 fn serialize_lock(lock: &LockState) -> Result<String, String> {
-    let mut root = toml::map::Map::new();
+    let mut root = guion_toml::map::Map::new();
     root.insert(
         "format_version".into(),
-        toml::Value::Integer(LOCK_FORMAT_VERSION),
+        guion_toml::Value::Integer(LOCK_FORMAT_VERSION),
     );
-    let mut native = toml::map::Map::new();
+    let mut native = guion_toml::map::Map::new();
     for (name, package) in &lock.native {
         native.insert(name.clone(), package.clone());
     }
-    root.insert("native".into(), toml::Value::Table(native));
+    root.insert("native".into(), guion_toml::Value::Table(native));
     if let Some(python) = &lock.python {
         root.insert("python".into(), python.clone());
     }
-    toml::to_string_pretty(&toml::Value::Table(root))
+    guion_toml::to_string_pretty(&guion_toml::Value::Table(root))
         .map_err(|error| format!("cannot serialize guion.lock: {error}"))
 }
 
@@ -2322,14 +2343,14 @@ fn content_sha256(root: &Path) -> Result<String, String> {
             manifest_path.display()
         )
     })?;
-    let mut manifest: toml::Value = toml::from_str(&text)
+    let mut manifest: guion_toml::Value = guion_toml::from_str(&text)
         .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     manifest
         .get_mut("package")
-        .and_then(toml::Value::as_table_mut)
+        .and_then(guion_toml::Value::as_table_mut)
         .ok_or_else(|| format!("{} has no [package] table", manifest_path.display()))?
         .remove("sha256");
-    let canonical_manifest = toml::to_string(&manifest)
+    let canonical_manifest = guion_toml::to_string(&manifest)
         .map_err(|error| format!("cannot canonicalize native package manifest: {error}"))?;
     let mut files = Vec::new();
     collect_files(root, root, &mut files)?;
@@ -2471,33 +2492,41 @@ fn excluded_path(path: &Path) -> bool {
 fn set_manifest_digest(path: &Path, digest: &str) -> Result<(), String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("cannot read package manifest {}: {error}", path.display()))?;
-    let mut value: toml::Value = toml::from_str(&text)
+    let mut value: guion_toml::Value = guion_toml::from_str(&text)
         .map_err(|error| format!("{}: invalid TOML: {error}", path.display()))?;
     let package = value
         .get_mut("package")
-        .and_then(toml::Value::as_table_mut)
+        .and_then(guion_toml::Value::as_table_mut)
         .ok_or_else(|| format!("{} has no [package] table", path.display()))?;
-    package.insert("sha256".into(), toml::Value::String(digest.into()));
-    let serialized = toml::to_string_pretty(&value)
+    package.insert("sha256".into(), guion_toml::Value::String(digest.into()));
+    let serialized = guion_toml::to_string_pretty(&value)
         .map_err(|error| format!("cannot write package manifest: {error}"))?;
     fs::write(path, serialized).map_err(|error| format!("cannot write package manifest: {error}"))
 }
 
 /// The version range of a registry dependency, written `"^1.2"` or `{ version = "^1.2" }`.
-fn registry_requirement(requirement: &toml::Value) -> Result<String, String> {
+fn registry_requirement(requirement: &guion_toml::Value) -> Result<String, String> {
     let text = requirement
         .as_str()
-        .or_else(|| requirement.get("version").and_then(toml::Value::as_str))
+        .or_else(|| {
+            requirement
+                .get("version")
+                .and_then(guion_toml::Value::as_str)
+        })
         .ok_or("a registry dependency must specify a version range such as \"^1.0\"")?
         .to_owned();
     crate::package_version::VersionReq::parse(&text)?;
     Ok(text)
 }
 
-fn requirement_version(requirement: &toml::Value) -> Result<String, String> {
+fn requirement_version(requirement: &guion_toml::Value) -> Result<String, String> {
     let version = requirement
         .as_str()
-        .or_else(|| requirement.get("version").and_then(toml::Value::as_str))
+        .or_else(|| {
+            requirement
+                .get("version")
+                .and_then(guion_toml::Value::as_str)
+        })
         .ok_or("native dependency must specify an exact version")?
         .to_owned();
     validate_exact_version(&version)?;

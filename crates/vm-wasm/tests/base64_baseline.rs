@@ -99,21 +99,19 @@ fn inputs() -> Vec<String> {
 }
 
 fn encode(bytes: &[u8]) -> String {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    STANDARD.encode(bytes)
+    guion_vm_core::base64_standard_encode(bytes)
 }
 
 fn answer(text: &str) -> String {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    match STANDARD.decode(text) {
-        Ok(bytes) => {
+    match guion_vm_core::base64_standard_decode(text) {
+        Some(bytes) => {
             let mut hex = String::from("ok:");
             for byte in bytes {
                 let _ = write!(hex, "{byte:02x}");
             }
             hex
         }
-        Err(_) => "none".to_owned(),
+        None => "none".to_owned(),
     }
 }
 

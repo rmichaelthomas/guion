@@ -90,17 +90,14 @@ struct Tally {
 
 fn run(version: Version) -> Tally {
     let root = suite();
-    let list = std::fs::read_to_string(root.join(format!(
-        "files-toml-{}.0",
-        version.name().replace(".1", ".1")
-    )))
-    .or_else(|_| {
-        let name = match version {
-            Version::V1_0 => "files-toml-1.0.0",
-            Version::V1_1 => "files-toml-1.1.0",
-        };
-        std::fs::read_to_string(root.join(name))
-    });
+    let list = std::fs::read_to_string(root.join(format!("files-toml-{}.0", version.name())))
+        .or_else(|_| {
+            let name = match version {
+                Version::V1_0 => "files-toml-1.0.0",
+                Version::V1_1 => "files-toml-1.1.0",
+            };
+            std::fs::read_to_string(root.join(name))
+        });
     let list = list.expect("the file list of the suite");
     let mut tally = Tally::default();
     for line in list.lines() {

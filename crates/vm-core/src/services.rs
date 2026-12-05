@@ -6,12 +6,12 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use guion_toml::{Document, Kind, Paths, Value};
 use hmac::{Hmac, Mac};
 use icu_casemap::CaseMapper;
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use icu_properties::{props::WhiteSpace, CodePointSetData};
 use sha2::Sha256;
-use toml_edit::{Document, DocumentMut, Item, Table, Value};
 
 pub const UNICODE_DATA_VERSION: &str = "18.0.0";
 pub const IANA_TZDB_VERSION: &str = "2026c";
@@ -183,10 +183,7 @@ pub fn text_normalize(text: &str, form: &str) -> Result<String, ServiceError> {
 
 #[derive(Debug)]
 pub struct TomlDocument {
-    document: DocumentMut,
-    spanned: Document<String>,
-    original: String,
-    edited: Option<String>,
+    document: Document,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -232,17 +229,7 @@ impl TomlRegistry {
             ));
         }
         let document = TomlDocument::parse(source)?;
-        let id = self.next_id;
-        self.next_id = self
-            .next_id
-            .checked_add(1)
-            .ok_or_else(|| ServiceError::new("E_RESOURCE_LIMIT", "TOML handle space exhausted"))?;
-        self.documents.insert(id, document);
-        self.closed.remove(&id);
-        Ok(TomlHandle {
-            owner: self.owner,
-            id,
-        })
+        self.insert(document)
     }
     pub fn has(&self, handle: TomlHandle, path: &[String]) -> Result<bool, ServiceError> {
         let document = self.get(handle)?;
@@ -302,6 +289,123 @@ impl TomlRegistry {
     }
     pub fn render(&self, handle: TomlHandle) -> Result<String, ServiceError> {
         Ok(self.get(handle)?.render().to_owned())
+    }
+    /// Parses `source` as the named TOML version (`1.0` or `1.1`).
+    pub fn parse_with(&mut self, source: &str, version: &str) -> Result<TomlHandle, ServiceError> {
+        let version = guion_toml::Version::from_name(version).ok_or_else(|| {
+            ServiceError::new(
+                "E_TOML_VERSION",
+                format!("TOML version must be \"1.0\" or \"1.1\", not \"{version}\""),
+            )
+        })?;
+        if source.len() > self.max_bytes {
+            return Err(ServiceError::new(
+                "E_TOML_LIMIT",
+                "TOML input exceeds the configured byte limit",
+            ));
+        }
+        let document = TomlDocument::parse_with(source, version)?;
+        self.insert(document)
+    }
+    /// A new document holding `value`, a table, written as TOML.
+    pub fn from_value(&mut self, value: &guion_toml::Value) -> Result<TomlHandle, ServiceError> {
+        if !matches!(value, guion_toml::Value::Table(_)) {
+            return Err(ServiceError::new(
+                "E_TOML_TYPE",
+                "a TOML document is a table, so the JSON value must be an object",
+            ));
+        }
+        let text = guion_toml::to_string(value)
+            .map_err(|error| ServiceError::new("E_TOML_EDIT", error.to_string()))?;
+        if text.len() > self.max_bytes {
+            return Err(ServiceError::new(
+                "E_TOML_LIMIT",
+                "TOML output exceeds the configured byte limit",
+            ));
+        }
+        let document = TomlDocument::parse(&text)?;
+        self.insert(document)
+    }
+    fn insert(&mut self, document: TomlDocument) -> Result<TomlHandle, ServiceError> {
+        let id = self.next_id;
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| ServiceError::new("E_RESOURCE_LIMIT", "TOML handle space exhausted"))?;
+        self.documents.insert(id, document);
+        self.closed.remove(&id);
+        Ok(TomlHandle {
+            owner: self.owner,
+            id,
+        })
+    }
+    pub fn version(&self, handle: TomlHandle) -> Result<&'static str, ServiceError> {
+        Ok(self.get(handle)?.document().version().name())
+    }
+    pub fn kind(&self, handle: TomlHandle, path: &[String]) -> Result<&'static str, ServiceError> {
+        let keys = path.iter().map(String::as_str).collect::<Vec<_>>();
+        self.get(handle)?.kind(&keys)
+    }
+    pub fn len(&self, handle: TomlHandle, path: &[String]) -> Result<usize, ServiceError> {
+        let keys = path.iter().map(String::as_str).collect::<Vec<_>>();
+        self.get(handle)?.len(&keys)
+    }
+    pub fn get_value(
+        &self,
+        handle: TomlHandle,
+        path: &[String],
+    ) -> Result<guion_toml::Value, ServiceError> {
+        let keys = path.iter().map(String::as_str).collect::<Vec<_>>();
+        self.get(handle)?.value(&keys)
+    }
+    pub fn get_float(&self, handle: TomlHandle, path: &[String]) -> Result<f64, ServiceError> {
+        let keys = path.iter().map(String::as_str).collect::<Vec<_>>();
+        self.get(handle)?.get_float(&keys)
+    }
+    pub fn get_datetime(
+        &self,
+        handle: TomlHandle,
+        path: &[String],
+    ) -> Result<String, ServiceError> {
+        let keys = path.iter().map(String::as_str).collect::<Vec<_>>();
+        self.get(handle)?.get_datetime(&keys)
+    }
+    pub fn get_instant(&self, handle: TomlHandle, path: &[String]) -> Result<i64, ServiceError> {
+        let keys = path.iter().map(String::as_str).collect::<Vec<_>>();
+        self.get(handle)?.get_instant(&keys)
+    }
+    pub fn put_float(
+        &mut self,
+        handle: TomlHandle,
+        path: &[String],
+        value: f64,
+    ) -> Result<(), ServiceError> {
+        let keys = path.iter().map(String::as_str).collect::<Vec<_>>();
+        self.get_mut(handle)?.put_float(&keys, value)
+    }
+    pub fn put_datetime(
+        &mut self,
+        handle: TomlHandle,
+        path: &[String],
+        value: &str,
+    ) -> Result<(), ServiceError> {
+        let keys = path.iter().map(String::as_str).collect::<Vec<_>>();
+        self.get_mut(handle)?.put_datetime(&keys, value)
+    }
+    /// Puts any value (tables, arrays, arrays of tables included), replacing what is there.
+    pub fn put_value(
+        &mut self,
+        handle: TomlHandle,
+        path: &[String],
+        value: &guion_toml::Value,
+        inline: bool,
+    ) -> Result<(), ServiceError> {
+        let keys = path.iter().map(String::as_str).collect::<Vec<_>>();
+        self.get_mut(handle)?.put_value(&keys, value, inline)
+    }
+    pub fn remove(&mut self, handle: TomlHandle, path: &[String]) -> Result<bool, ServiceError> {
+        let keys = path.iter().map(String::as_str).collect::<Vec<_>>();
+        self.get_mut(handle)?.remove(&keys)
     }
     pub fn open_count(&self) -> usize {
         self.documents.len()
@@ -364,234 +468,237 @@ impl Drop for TomlRegistry {
 
 impl TomlDocument {
     pub fn parse(source: &str) -> Result<Self, ServiceError> {
-        let spanned = source
-            .to_owned()
-            .parse::<Document<String>>()
-            .map_err(|error| {
-                let result = ServiceError::new("E_TOML_PARSE", error.to_string());
-                error.span().map_or(result.clone(), |span| {
-                    result.at_position(source, span.start)
-                })
-            })?;
-        let document = spanned.clone().into_mut();
-        Ok(Self {
-            document,
-            spanned,
-            original: source.to_owned(),
-            edited: None,
-        })
+        Self::parse_with(source, guion_toml::Version::default())
+    }
+
+    pub fn parse_with(source: &str, version: guion_toml::Version) -> Result<Self, ServiceError> {
+        let document = Document::parse_with(source, version).map_err(|error| {
+            let mut result = ServiceError::new("E_TOML_PARSE", error.to_string());
+            result.line = error.line();
+            result.column = error.column();
+            result
+        })?;
+        Ok(Self { document })
     }
 
     pub fn render(&self) -> &str {
-        self.edited.as_deref().unwrap_or(&self.original)
+        self.document.as_str()
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.document
     }
 
     pub fn has(&self, path: &[&str]) -> bool {
-        get_item(self.document.as_item(), path).is_some()
+        self.document.contains(path, Paths::Tables)
     }
 
     pub fn get_text(&self, path: &[&str]) -> Result<String, ServiceError> {
-        get_item(self.document.as_item(), path)
-            .and_then(Item::as_str)
-            .map(str::to_owned)
+        self.document
+            .at(path, Paths::Tables)
+            .and_then(|view| view.as_str().map(str::to_owned))
             .ok_or_else(|| wrong_toml_type("text", path))
     }
     /// The strings of the array at `path`, in order. Every element must be a string.
     pub fn get_text_list(&self, path: &[&str]) -> Result<Vec<String>, ServiceError> {
-        let array = get_item(self.document.as_item(), path)
-            .and_then(Item::as_array)
+        let strings = self
+            .document
+            .at(path, Paths::Tables)
+            .and_then(|view| view.strings())
             .ok_or_else(|| wrong_toml_type("an array of text", path))?;
-        array
-            .iter()
-            .enumerate()
-            .map(|(index, element)| {
-                element.as_str().map(str::to_owned).ok_or_else(|| {
-                    ServiceError::new(
-                        "E_TOML_TYPE",
-                        format!("{}[{index}] must be text", path.join(".")),
-                    )
-                })
-            })
-            .collect()
+        strings.map_err(|index| {
+            ServiceError::new(
+                "E_TOML_TYPE",
+                format!("{}[{index}] must be text", path.join(".")),
+            )
+        })
     }
     /// The keys of the table at `path` (the root when empty), in document order.
     pub fn keys(&self, path: &[&str]) -> Result<Vec<String>, ServiceError> {
-        let table = get_item(self.document.as_item(), path)
-            .and_then(Item::as_table_like)
-            .ok_or_else(|| wrong_toml_type("a table", path))?;
-        Ok(table.iter().map(|(key, _)| key.to_owned()).collect())
+        self.document
+            .at(path, Paths::Tables)
+            .and_then(|view| view.keys())
+            .ok_or_else(|| wrong_toml_type("a table", path))
     }
     pub fn get_integer(&self, path: &[&str]) -> Result<i64, ServiceError> {
-        get_item(self.document.as_item(), path)
-            .and_then(Item::as_integer)
+        self.document
+            .at(path, Paths::Tables)
+            .and_then(|view| view.as_integer())
             .ok_or_else(|| wrong_toml_type("integer", path))
     }
     pub fn get_bool(&self, path: &[&str]) -> Result<bool, ServiceError> {
-        get_item(self.document.as_item(), path)
-            .and_then(Item::as_bool)
+        self.document
+            .at(path, Paths::Tables)
+            .and_then(|view| view.as_bool())
             .ok_or_else(|| wrong_toml_type("boolean", path))
     }
     pub fn put_text(&mut self, path: &[&str], value: &str) -> Result<(), ServiceError> {
-        self.put(path, Value::from(value), |document| {
-            get_item(document.as_item(), path)
-                .and_then(Item::as_str)
-                .is_some_and(|actual| actual == value)
-        })
+        self.put(path, Value::from(value), Kind::String)
     }
     pub fn put_integer(&mut self, path: &[&str], value: i64) -> Result<(), ServiceError> {
-        self.put(path, Value::from(value), |document| {
-            get_item(document.as_item(), path).and_then(Item::as_integer) == Some(value)
-        })
+        self.put(path, Value::from(value), Kind::Integer)
     }
     pub fn put_bool(&mut self, path: &[&str], value: bool) -> Result<(), ServiceError> {
-        self.put(path, Value::from(value), |document| {
-            get_item(document.as_item(), path).and_then(Item::as_bool) == Some(value)
-        })
+        self.put(path, Value::from(value), Kind::Boolean)
     }
 
-    fn put(
+    /// Sets a scalar of the given kind: an existing value must be of the same kind, and a missing path
+    /// is made (tables on the way as needed).
+    fn put(&mut self, path: &[&str], value: Value, kind: Kind) -> Result<(), ServiceError> {
+        check_key_path(path)?;
+        match self.document.at(path, Paths::Tables) {
+            Some(existing) => {
+                if matches!(existing.kind(), Kind::Table | Kind::ArrayOfTables) {
+                    return Err(wrong_toml_type("scalar", path));
+                }
+                if existing.kind() != kind {
+                    return Err(wrong_toml_type(
+                        match kind {
+                            Kind::String => "string",
+                            Kind::Integer => "integer",
+                            _ => "boolean",
+                        },
+                        path,
+                    ));
+                }
+                if existing.to_value() == value {
+                    return Ok(());
+                }
+            }
+            None => self.check_parents(path)?,
+        }
+        self.document
+            .set(path, &value)
+            .map_err(|error| ServiceError::new("E_TOML_EDIT", error.to_string()))
+    }
+
+    /// What the path names, for the new reads: array positions are decimal segments.
+    fn view(&self, path: &[&str]) -> Result<guion_toml::View<'_>, ServiceError> {
+        self.document.at(path, Paths::Indexed).ok_or_else(|| {
+            ServiceError::new(
+                "E_TOML_MISSING",
+                format!("there is no value at {}", path_text(path)),
+            )
+        })
+    }
+    pub fn kind(&self, path: &[&str]) -> Result<&'static str, ServiceError> {
+        Ok(self.view(path)?.kind().name())
+    }
+    pub fn len(&self, path: &[&str]) -> Result<usize, ServiceError> {
+        self.view(path)?
+            .len()
+            .ok_or_else(|| wrong_toml_type("an array or a table", path))
+    }
+    pub fn value(&self, path: &[&str]) -> Result<Value, ServiceError> {
+        Ok(self.view(path)?.to_value())
+    }
+    pub fn get_float(&self, path: &[&str]) -> Result<f64, ServiceError> {
+        self.view(path)?
+            .as_float()
+            .ok_or_else(|| wrong_toml_type("float", path))
+    }
+    pub fn get_datetime(&self, path: &[&str]) -> Result<String, ServiceError> {
+        self.view(path)?
+            .as_datetime()
+            .map(|moment| moment.to_string())
+            .ok_or_else(|| wrong_toml_type("a date or time", path))
+    }
+    pub fn get_instant(&self, path: &[&str]) -> Result<i64, ServiceError> {
+        self.view(path)?
+            .as_datetime()
+            .and_then(|moment| moment.unix_microseconds())
+            .ok_or_else(|| wrong_toml_type("an offset date-time", path))
+    }
+    pub fn put_float(&mut self, path: &[&str], value: f64) -> Result<(), ServiceError> {
+        self.put(path, Value::Float(value), Kind::Float)
+    }
+    pub fn put_datetime(&mut self, path: &[&str], value: &str) -> Result<(), ServiceError> {
+        let moment = guion_toml::Datetime::parse(
+            value,
+            self.document.version() == guion_toml::Version::V1_1,
+        )
+        .map_err(|error| ServiceError::new("E_TOML_DATETIME", error.to_string()))?;
+        let kind = match moment.kind() {
+            guion_toml::DatetimeKind::Offset => Kind::OffsetDateTime,
+            guion_toml::DatetimeKind::LocalDateTime => Kind::LocalDateTime,
+            guion_toml::DatetimeKind::LocalDate => Kind::LocalDate,
+            guion_toml::DatetimeKind::LocalTime => Kind::LocalTime,
+        };
+        self.put(path, Value::Datetime(moment), kind)
+    }
+    pub fn put_value(
         &mut self,
         path: &[&str],
-        value: Value,
-        verify: impl Fn(&DocumentMut) -> bool,
+        value: &Value,
+        inline: bool,
     ) -> Result<(), ServiceError> {
-        if path.is_empty() || path.iter().any(|key| key.is_empty()) {
-            return Err(ServiceError::new(
-                "E_TOML_KEY",
-                "TOML key path must contain non-empty segments",
-            ));
-        }
-        if verify(&self.document) {
-            return Ok(());
-        }
-        let source = self.render().to_owned();
-        let mut candidate = self.document.clone();
-        let replacement_span = get_item(self.spanned.as_item(), path)
-            .and_then(Item::as_value)
-            .and_then(Value::span);
-        if get_item(candidate.as_item(), path).is_some() {
-            let existing = get_item_mut(candidate.as_item_mut(), path)
-                .expect("TOML path was found in the immutable candidate");
-            let existing = existing
-                .as_value_mut()
-                .ok_or_else(|| wrong_toml_type("scalar", path))?;
-            if existing.type_name() != value.type_name() {
-                return Err(wrong_toml_type(value.type_name(), path));
+        check_key_path(path)?;
+        if self
+            .document
+            .at(path, Paths::Indexed)
+            .is_none_or(|existing| existing.to_value() != *value)
+        {
+            for end in 1..path.len() {
+                if let Some(view) = self.document.at(&path[..end], Paths::Indexed) {
+                    if !matches!(
+                        view.kind(),
+                        Kind::Table | Kind::InlineTable | Kind::Array | Kind::ArrayOfTables
+                    ) {
+                        return Err(ServiceError::new(
+                            "E_TOML_TYPE",
+                            format!("{} is not a table", path[end - 1]),
+                        ));
+                    }
+                }
             }
-            *existing = value.clone();
-        } else {
-            let table = table_at_path(candidate.as_table_mut(), &path[..path.len() - 1])?;
-            table.insert(path[path.len() - 1], Item::Value(value.clone()));
+            let edited = if inline {
+                self.document.set_inline(path, value)
+            } else {
+                self.document.set(path, value)
+            };
+            edited.map_err(|error| ServiceError::new("E_TOML_EDIT", error.to_string()))?;
         }
-        let rendered = if let Some(span) = replacement_span.filter(|span| {
-            span.end <= source.len()
-                && source.is_char_boundary(span.start)
-                && source.is_char_boundary(span.end)
-        }) {
-            let mut output =
-                String::with_capacity(source.len().saturating_add(value.to_string().len()));
-            output.push_str(&source[..span.start]);
-            output.push_str(&value.to_string());
-            output.push_str(&source[span.end..]);
-            output
-        } else if !self.has(path) {
-            insert_toml_scalar(&source, &self.spanned, path, &value)
-                .unwrap_or_else(|| candidate.to_string())
-        } else {
-            candidate.to_string()
-        };
-        let spanned = rendered
-            .to_owned()
-            .parse::<Document<String>>()
-            .map_err(|error| ServiceError::new("E_TOML_EDIT", error.to_string()))?;
-        let reparsed = spanned.clone().into_mut();
-        if !verify(&reparsed) {
-            return Err(ServiceError::new(
-                "E_TOML_EDIT",
-                "edited TOML did not retain the requested value",
-            ));
+        Ok(())
+    }
+    pub fn remove(&mut self, path: &[&str]) -> Result<bool, ServiceError> {
+        check_key_path(path)?;
+        self.document
+            .remove(path)
+            .map_err(|error| ServiceError::new("E_TOML_EDIT", error.to_string()))
+    }
+
+    /// Every table on the way to a new key must be a table (or not there yet).
+    pub fn check_parents(&self, path: &[&str]) -> Result<(), ServiceError> {
+        for end in 1..path.len() {
+            if let Some(view) = self.document.at(&path[..end], Paths::Tables) {
+                if view.kind() != Kind::Table {
+                    return Err(ServiceError::new(
+                        "E_TOML_TYPE",
+                        format!("{} is not a table", path[end - 1]),
+                    ));
+                }
+            }
         }
-        self.document = reparsed;
-        self.spanned = spanned;
-        self.edited = Some(rendered);
         Ok(())
     }
 }
 
-fn insert_toml_scalar(
-    source: &str,
-    document: &Document<String>,
-    path: &[&str],
-    value: &Value,
-) -> Option<String> {
-    let parent = get_item(document.as_item(), &path[..path.len().checked_sub(1)?])?.as_table()?;
-    let insertion = parent
-        .iter()
-        .filter(|(_, item)| item.as_table().is_none() && item.as_array_of_tables().is_none())
-        .filter_map(|(_, item)| item.span().map(|span| span.end))
-        .max()
-        .or_else(|| parent.span().map(|span| span.end))
-        .unwrap_or(0);
-    if insertion > source.len() || !source.is_char_boundary(insertion) {
-        return None;
-    }
-    let offset = source[insertion..]
-        .find('\n')
-        .map_or(source.len(), |relative| insertion + relative + 1);
-    let newline = if source.contains("\r\n") {
-        "\r\n"
+fn path_text(path: &[&str]) -> String {
+    if path.is_empty() {
+        "the document".to_owned()
     } else {
-        "\n"
-    };
-    let key = toml_edit::Key::new(*path.last()?).to_string();
-    let line = format!("{key} = {value}");
-    let needs_leading_newline = offset == source.len() && offset > 0 && !source.ends_with('\n');
-    let needs_trailing_newline = offset < source.len() || source.ends_with('\n');
-    let mut output = String::with_capacity(source.len().saturating_add(line.len() + newline.len()));
-    output.push_str(&source[..offset]);
-    if needs_leading_newline {
-        output.push_str(newline);
+        path.join(".")
     }
-    output.push_str(&line);
-    if needs_trailing_newline {
-        output.push_str(newline);
-    }
-    output.push_str(&source[offset..]);
-    Some(output)
 }
 
-fn table_at_path<'a>(
-    mut table: &'a mut Table,
-    path: &[&str],
-) -> Result<&'a mut Table, ServiceError> {
-    for key in path {
-        let item = table.entry(key).or_insert(Item::None);
-        if item.is_none() {
-            *item = Item::Table(Table::new());
-        }
-        if item.as_table_mut().is_none() {
-            return Err(ServiceError::new(
-                "E_TOML_TYPE",
-                format!("{key} is not a table"),
-            ));
-        }
-        table = item.as_table_mut().expect("table type checked above");
+pub fn check_key_path(path: &[&str]) -> Result<(), ServiceError> {
+    if path.is_empty() || path.iter().any(|key| key.is_empty()) {
+        return Err(ServiceError::new(
+            "E_TOML_KEY",
+            "TOML key path must contain non-empty segments",
+        ));
     }
-    Ok(table)
-}
-
-fn get_item<'a>(mut item: &'a Item, path: &[&str]) -> Option<&'a Item> {
-    for segment in path {
-        item = item.get(segment)?;
-    }
-    Some(item)
-}
-
-fn get_item_mut<'a>(mut item: &'a mut Item, path: &[&str]) -> Option<&'a mut Item> {
-    for segment in path {
-        item = item.get_mut(segment)?;
-    }
-    Some(item)
+    Ok(())
 }
 
 fn wrong_toml_type(expected: &str, path: &[&str]) -> ServiceError {

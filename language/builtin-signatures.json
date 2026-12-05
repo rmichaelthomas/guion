@@ -3132,6 +3132,128 @@
       "operation": "JsonKeysOrdered"
     },
     {
+      "name": "native_toml_parse_with",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[TomlDocument, Record[StdError]]",
+      "operation": "TomlParseWith"
+    },
+    {
+      "name": "native_toml_get_json",
+      "parameters": [
+        "TomlDocument",
+        "List[Text]",
+        "Bool"
+      ],
+      "result": "Result[Json, Record[StdError]]",
+      "operation": "TomlGetJson"
+    },
+    {
+      "name": "native_toml_put_json",
+      "parameters": [
+        "TomlDocument",
+        "List[Text]",
+        "Json",
+        "Bool",
+        "Bool"
+      ],
+      "result": "Result[Unit, Record[StdError]]",
+      "operation": "TomlPutJson"
+    },
+    {
+      "name": "native_toml_remove",
+      "parameters": [
+        "TomlDocument",
+        "List[Text]"
+      ],
+      "result": "Result[Bool, Record[StdError]]",
+      "operation": "TomlRemove"
+    },
+    {
+      "name": "native_toml_from_json",
+      "parameters": [
+        "Json",
+        "Bool"
+      ],
+      "result": "Result[TomlDocument, Record[StdError]]",
+      "operation": "TomlFromJson"
+    },
+    {
+      "name": "native_toml_kind",
+      "parameters": [
+        "TomlDocument",
+        "List[Text]"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "TomlKind"
+    },
+    {
+      "name": "native_toml_get_float",
+      "parameters": [
+        "TomlDocument",
+        "List[Text]"
+      ],
+      "result": "Result[Float64, Record[StdError]]",
+      "operation": "TomlGetFloat"
+    },
+    {
+      "name": "native_toml_get_datetime",
+      "parameters": [
+        "TomlDocument",
+        "List[Text]"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "TomlGetDatetime"
+    },
+    {
+      "name": "native_toml_get_instant",
+      "parameters": [
+        "TomlDocument",
+        "List[Text]"
+      ],
+      "result": "Result[Int, Record[StdError]]",
+      "operation": "TomlGetInstant"
+    },
+    {
+      "name": "native_toml_put_float",
+      "parameters": [
+        "TomlDocument",
+        "List[Text]",
+        "Float64"
+      ],
+      "result": "Result[Unit, Record[StdError]]",
+      "operation": "TomlPutFloat"
+    },
+    {
+      "name": "native_toml_put_datetime",
+      "parameters": [
+        "TomlDocument",
+        "List[Text]",
+        "Text"
+      ],
+      "result": "Result[Unit, Record[StdError]]",
+      "operation": "TomlPutDatetime"
+    },
+    {
+      "name": "native_toml_version",
+      "parameters": [
+        "TomlDocument"
+      ],
+      "result": "Text",
+      "operation": "TomlVersion"
+    },
+    {
+      "name": "native_toml_len",
+      "parameters": [
+        "TomlDocument",
+        "List[Text]"
+      ],
+      "result": "Result[Int, Record[StdError]]",
+      "operation": "TomlLen"
+    },
+    {
       "name": "sleep_ms",
       "parameters": [
         "Int"

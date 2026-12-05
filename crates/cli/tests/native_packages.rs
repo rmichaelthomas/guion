@@ -94,8 +94,8 @@ fn separately_packaged_library_is_added_offline_and_survives_source_removal() {
         String::from_utf8_lossy(&added.stderr)
     );
 
-    let lock: toml::Value =
-        toml::from_str(&fs::read_to_string(project.join("guion.lock")).unwrap()).unwrap();
+    let lock: guion_toml::Value =
+        guion_toml::from_str(&fs::read_to_string(project.join("guion.lock")).unwrap()).unwrap();
     assert_eq!(lock["format_version"].as_integer(), Some(2));
     assert_eq!(
         lock["native"]["tiny-math"]["version"].as_str(),
@@ -182,7 +182,7 @@ fn explicit_update_changes_locked_package_and_rolls_back_a_later_invalid_package
     );
     let lock_path = project.join("guion.lock");
     let after_update = fs::read(&lock_path).unwrap();
-    let lock: toml::Value = toml::from_slice(&after_update).unwrap();
+    let lock: guion_toml::Value = guion_toml::from_slice(&after_update).unwrap();
     assert_eq!(
         lock["native"]["alpha-lib"]["version"].as_str(),
         Some("1.1.0")
@@ -241,7 +241,8 @@ fn core_commands_leave_legacy_python_lock_alone_until_explicit_offline_sync() {
         "{}",
         String::from_utf8_lossy(&sync.stderr)
     );
-    let migrated: toml::Value = toml::from_str(&fs::read_to_string(&lock_path).unwrap()).unwrap();
+    let migrated: guion_toml::Value =
+        guion_toml::from_str(&fs::read_to_string(&lock_path).unwrap()).unwrap();
     assert_eq!(migrated["format_version"].as_integer(), Some(2));
     assert_eq!(
         migrated["python"]["python_version"].as_str(),
@@ -412,8 +413,8 @@ fn package_add_resolves_transitive_exact_dependencies_and_rejects_cycles() {
         "{}",
         String::from_utf8_lossy(&added.stderr)
     );
-    let lock: toml::Value =
-        toml::from_str(&fs::read_to_string(project.join("guion.lock")).unwrap()).unwrap();
+    let lock: guion_toml::Value =
+        guion_toml::from_str(&fs::read_to_string(project.join("guion.lock")).unwrap()).unwrap();
     assert_eq!(
         lock["native"]["base-lib"]["version"].as_str(),
         Some("1.0.0")

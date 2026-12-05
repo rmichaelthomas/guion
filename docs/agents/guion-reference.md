@@ -44,6 +44,7 @@ Everyday forms: see `docs/reference.md`.
 - `int_to_text_radix(value: Int, radix: Int) -> Text` and `text_parse_int_radix(text: Text, radix: Int) -> Result[Int, FileError]` in `std:text` (artifact format 90) write and read an `Int` of any size in radix 2 to 36: lowercase digits, a leading `-` for a negative value, no prefix, no separators; parsing accepts either case and one optional leading `-` and gives `Err` with code `E_INT_PARSE` for anything else. A radix outside 2 to 36 is `R_RADIX_RANGE`, a parsed value over the digit limit `R_INTEGER_LIMIT`. Pure, no grant; the browser VM runs them.
 - `fs_set_mode(path: Text, mode: Int) -> Result[Unit, FileError]` and `fs_mode(path: Text) -> Result[Int, FileError]` in `std:fs` (artifact format 90) set and read permission bits as an `Int`, as `chmod` does and following symlinks. `mode` is 0 to `0o7777` (`0o600`, `0o755`, `0o4755`); anything else is `R_FILE_MODE_INVALID`. `fs_mode` returns the bits as an `Int` (`0o600` is 384), so `int_to_text_radix(mode, 8)` shows `"600"`. The path resolves against the granted file root like every other `std:fs` function, never the working directory, so it cannot leave the root; `fs_set_mode` needs the file-write grant and is reported as `filesystem.write`, `fs_mode` needs the file-read grant and is reported as `filesystem.read`. A missing path is `R_FILE_NOT_FOUND` and a refusal by the operating system is `R_FILE_PERMISSION`. Where the host has no permission bits (Windows) both are `R_FILE_UNSUPPORTED`, and the browser VM refuses them with `R_HOST_UNSUPPORTED`. A recording keeps them on the tape like the other file operations.
 - `toml_get_text_list(document, path) -> Result[List[Text], StdError]` and `toml_keys(document, path) -> Result[List[Text], StdError]` in `std:toml` (artifact format 91) return an array's strings in order and a table's keys in document order (an empty `path` is the root table). A missing path, a wrong kind of value or a non-string element is `Err` with code `E_TOML_TYPE`. No grant; they run in the browser VM.
+- The complete `std:toml` (format 102) adds `toml_parse_version(source, "1.0")` (strict 1.0; `toml_parse` reads 1.1), typed getters, JSON both ways, `toml_put_json` and variants, and `toml_remove`; a decimal path segment is an array position. See `docs/reference.md`.
 - `fs_disk_usage(path: Text) -> Result[Int, FileError]`, `fs_free_space(path: Text) -> Result[Int, FileError]` and `fs_is_link(path: Text) -> Result[Bool, FileError]` in `std:fs` (artifact format 91) report disk use, free space and symbolic links. `fs_disk_usage` returns the bytes the named entry occupies on disk (`st_blocks * 512`, like `du -k` times 1024, so a sparse file counts only its allocated blocks); for a directory it adds every entry beneath it. It never follows symbolic links (a link counts its own blocks only, and a link at `path` is measured, not followed), skips entries on a different device from `path` (like `du -x`) and counts each hard-linked file once per call. A missing path is `R_FILE_NOT_FOUND`, a directory beneath that cannot be read is `R_FILE_PERMISSION` naming its path relative to `path`, and a child that disappears during the walk is skipped. `fs_free_space` returns the bytes available to an unprivileged user on the volume that holds `path` (`statvfs` `f_bavail * f_frsize`); it follows symbolic links and is confined to the file root, and `"."` is the file root. `fs_is_link` is `Ok(true)` when the named entry is a symbolic link, dangling or not, and `Ok(false)` for anything else and for a missing path (as `fs_exists` gives `false`); the link is not followed, so its parent must be inside the root but its target need not be. All three need only the file-read grant and are reported as `filesystem.read`. `fs_disk_usage` and `fs_is_link` search every read root and, like `fs_walk`, refuse a path that passes through a symbolic link in a leading component with `R_HOST_DENIED`. Windows gives `R_FILE_UNSUPPORTED` for `fs_disk_usage` and `fs_free_space` (`fs_is_link` works there) and the browser VM `R_HOST_UNSUPPORTED` for all three. A recording keeps them on the tape like the other file operations.
 - `fs_open_writer(path: Text) -> Result[FileWriter, FileError]`, `fs_write(writer: FileWriter, text: Text) -> Result[Unit, FileError]` and `fs_close_writer(writer: FileWriter) -> Result[Unit, FileError]` in `std:fs` (artifact format 94) stream text into a file a piece at a time, as `fs_open_lines` streams one out. `fs_open_writer` creates the file or empties it, the path resolving inside the file root like every other write; `fs_write` appends in order; `fs_close_writer` writes out what is buffered and reports an error, and a call on a closed writer is `R_RESOURCE_CLOSED`. A writer holds a 64 KiB buffer, charged to the allocation budget when it opens. One `fs_write` over `max_file_bytes` is the runtime fault `R_FILE_LIMIT`, as a whole-file write is; the file as a whole has no limit, so a file larger than `max_text_bytes` can be written. A writer left open when the program ends is flushed and closed without a report. It needs the file-write grant (`filesystem.write`), and the browser VM gives `R_HOST_UNSUPPORTED`. A recording keeps the three on the tape like the other file operations.
 - `fs_make_link(target: Text, link: Text) -> Result[Unit, FileError]` in `std:fs` (artifact format 91) creates a symbolic link at `link` whose stored text is `target`, as `ln -s target link` does. The target is stored as is: it is not resolved or checked and may be relative, absolute, outside the file root or dangling, and reads through the link stay confined to the file root like every other path. `link` is a new entry whose parent must lie inside the file root, as for `fs_make_dir` and the write functions; an existing entry at `link` is `R_FILE_EXISTS`. It needs the file-write grant (`filesystem.write`). Windows gives `R_FILE_UNSUPPORTED` and the browser VM `R_HOST_UNSUPPORTED`. A recording keeps it on the tape like the other file operations.
@@ -551,17 +552,30 @@ native_tls_accept(Int, Int, Text, Text) -> Result[Int, List[Text]]
 native_tls_accept_verified(Int, Int, Text, Text, Text) -> Result[Int, List[Text]]
 native_tls_connect(Text, Int, Int, Text) -> Result[Int, List[Text]]
 native_tls_connect_identity(Text, Int, Int, Text, Text, Text) -> Result[Int, List[Text]]
+native_toml_from_json(Json, Bool) -> Result[TomlDocument, Record[StdError]]
 native_toml_get_bool(TomlDocument, List[Text]) -> Result[Bool, Record[StdError]]
+native_toml_get_datetime(TomlDocument, List[Text]) -> Result[Text, Record[StdError]]
+native_toml_get_float(TomlDocument, List[Text]) -> Result[Float64, Record[StdError]]
+native_toml_get_instant(TomlDocument, List[Text]) -> Result[Int, Record[StdError]]
 native_toml_get_int(TomlDocument, List[Text]) -> Result[Int, Record[StdError]]
+native_toml_get_json(TomlDocument, List[Text], Bool) -> Result[Json, Record[StdError]]
 native_toml_get_text(TomlDocument, List[Text]) -> Result[Text, Record[StdError]]
 native_toml_get_text_list(TomlDocument, List[Text]) -> Result[List[Text], Record[StdError]]
 native_toml_has(TomlDocument, List[Text]) -> Bool
 native_toml_keys(TomlDocument, List[Text]) -> Result[List[Text], Record[StdError]]
+native_toml_kind(TomlDocument, List[Text]) -> Result[Text, Record[StdError]]
+native_toml_len(TomlDocument, List[Text]) -> Result[Int, Record[StdError]]
 native_toml_parse(Text) -> Result[TomlDocument, Record[StdError]]
+native_toml_parse_with(Text, Text) -> Result[TomlDocument, Record[StdError]]
 native_toml_put_bool(TomlDocument, List[Text], Bool) -> Result[Unit, Record[StdError]]
+native_toml_put_datetime(TomlDocument, List[Text], Text) -> Result[Unit, Record[StdError]]
+native_toml_put_float(TomlDocument, List[Text], Float64) -> Result[Unit, Record[StdError]]
 native_toml_put_int(TomlDocument, List[Text], Int) -> Result[Unit, Record[StdError]]
+native_toml_put_json(TomlDocument, List[Text], Json, Bool, Bool) -> Result[Unit, Record[StdError]]
 native_toml_put_text(TomlDocument, List[Text], Text) -> Result[Unit, Record[StdError]]
+native_toml_remove(TomlDocument, List[Text]) -> Result[Bool, Record[StdError]]
 native_toml_render(TomlDocument) -> Text
+native_toml_version(TomlDocument) -> Text
 native_xz_alone_compress(Bytes, Int, Bool) -> Result[Bytes, Record[StdError]]
 native_xz_alone_compress_filters(Bytes, Text) -> Result[Bytes, Record[StdError]]
 native_xz_alone_decompress(Bytes, Int, Int) -> Result[Bytes, Record[StdError]]
@@ -1001,6 +1015,31 @@ std:toml — pub fn toml_put_text(document: TomlDocument, path: List[Text], valu
 std:toml — pub fn toml_put_int(document: TomlDocument, path: List[Text], value: Int) -> Result[Unit, StdError]
 std:toml — pub fn toml_put_bool(document: TomlDocument, path: List[Text], value: Bool) -> Result[Unit, StdError]
 std:toml — pub fn toml_render(document: TomlDocument) -> Text
+std:toml — pub fn toml_parse_version(source: Text, version: Text) -> Result[TomlDocument, StdError]
+std:toml — pub fn toml_version(document: TomlDocument) -> Text
+std:toml — pub fn toml_kind(document: TomlDocument, path: List[Text]) -> Result[Text, StdError]
+std:toml — pub fn toml_len(document: TomlDocument, path: List[Text]) -> Result[Int, StdError]
+std:toml — pub fn toml_get_float(document: TomlDocument, path: List[Text]) -> Result[Float64, StdError]
+std:toml — pub fn toml_get_datetime(document: TomlDocument, path: List[Text]) -> Result[Text, StdError]
+std:toml — pub fn toml_get_instant(document: TomlDocument, path: List[Text]) -> Result[Instant, StdError]
+std:toml — pub fn toml_get_date(document: TomlDocument, path: List[Text]) -> Result[Date, StdError]
+std:toml — pub fn toml_get(document: TomlDocument, path: List[Text]) -> Result[TomlValue, StdError]
+std:toml — pub fn toml_get_array_of_tables(document: TomlDocument, path: List[Text]) -> Result[List[TomlValue], StdError]
+std:toml — pub fn toml_get_json(document: TomlDocument, path: List[Text]) -> Result[Json, StdError]
+std:toml — pub fn toml_get_tagged_json(document: TomlDocument, path: List[Text]) -> Result[Json, StdError]
+std:toml — pub fn toml_to_json(document: TomlDocument) -> Result[Json, StdError]
+std:toml — pub fn toml_to_tagged_json(document: TomlDocument) -> Result[Json, StdError]
+std:toml — pub fn toml_from_json(value: Json) -> Result[TomlDocument, StdError]
+std:toml — pub fn toml_from_tagged_json(value: Json) -> Result[TomlDocument, StdError]
+std:toml — pub fn toml_put_float(document: TomlDocument, path: List[Text], value: Float64) -> Result[Unit, StdError]
+std:toml — pub fn toml_put_datetime(document: TomlDocument, path: List[Text], value: Text) -> Result[Unit, StdError]
+std:toml — pub fn toml_put_json(document: TomlDocument, path: List[Text], value: Json) -> Result[Unit, StdError]
+std:toml — pub fn toml_put_json_inline(document: TomlDocument, path: List[Text], value: Json) -> Result[Unit, StdError]
+std:toml — pub fn toml_put_tagged_json(document: TomlDocument, path: List[Text], value: Json) -> Result[Unit, StdError]
+std:toml — pub fn toml_put_tagged_json_inline(document: TomlDocument, path: List[Text], value: Json) -> Result[Unit, StdError]
+std:toml — pub fn toml_put(document: TomlDocument, path: List[Text], value: TomlValue) -> Result[Unit, StdError]
+std:toml — pub fn toml_put_array_of_tables(document: TomlDocument, path: List[Text], tables: List[Json]) -> Result[Unit, StdError]
+std:toml — pub fn toml_remove(document: TomlDocument, path: List[Text]) -> Result[Bool, StdError]
 std:types — pub fn std_error(code: Text, message: Text) -> StdError
 std:types — pub fn sql_null() -> SqlValue
 std:types — pub fn sql_integer(value: Int) -> SqlValue
@@ -1156,6 +1195,18 @@ toml_put_text/int/bool(TomlDocument, List[Text], Text/Int/Bool) -> Result[Unit, 
 toml_get_text_list(TomlDocument, List[Text]) -> Result[List[Text], StdError]
 toml_keys(TomlDocument, List[Text]) -> Result[List[Text], StdError]
 toml_render(TomlDocument) -> Text
+toml_parse_version(Text, Text) -> Result[TomlDocument, StdError]
+toml_version(TomlDocument) -> Text
+toml_kind/len(TomlDocument, List[Text]) -> Result[Text/Int, StdError]
+toml_get_float/datetime/instant(TomlDocument, List[Text]) -> Result[Float64/Text/Instant, StdError]
+toml_get(TomlDocument, List[Text]) -> Result[TomlValue, StdError]
+toml_get_array_of_tables(TomlDocument, List[Text]) -> Result[List[TomlValue], StdError]
+toml_get_json/get_tagged_json(TomlDocument, List[Text]) -> Result[Json, StdError]
+toml_to_json/to_tagged_json(TomlDocument) -> Result[Json, StdError]
+toml_from_json/from_tagged_json(Json) -> Result[TomlDocument, StdError]
+toml_put_json/put_json_inline/put_tagged_json/put_tagged_json_inline(TomlDocument, List[Text], Json) -> Result[Unit, StdError]
+toml_put_float/put_datetime(TomlDocument, List[Text], Float64/Text) -> Result[Unit, StdError]
+toml_remove(TomlDocument, List[Text]) -> Result[Bool, StdError]
 calendar_parse(Text) -> Result[List[CalendarEvent], StdError]
 ```
 
@@ -1517,12 +1568,17 @@ E_TLS_ARGUMENT
 E_TLS_CERTIFICATE
 E_TLS_HANDSHAKE
 E_TOGETHER_EXIT
+E_TOML_DATETIME
 E_TOML_EDIT
+E_TOML_FLOAT
 E_TOML_INTEGER_RANGE
+E_TOML_JSON
 E_TOML_KEY
 E_TOML_LIMIT
+E_TOML_MISSING
 E_TOML_PARSE
 E_TOML_TYPE
+E_TOML_VERSION
 E_TSA_ALG
 E_TSA_DIGEST
 E_TSA_FORMAT
@@ -1928,4 +1984,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:c1835f92182dc9f89ee6f1093743067ea08b2e8b9f8a6496849212a0c5eca4dd. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:5dd0e277fe4c7251dd01edcceb02c971897c6eb3a1a4b61b68e5be38e69e3f5b. Validated by `cargo xtask agent-reference --check`. -->

@@ -15,7 +15,6 @@ guion-compiler = { path = "crates/compiler" }
 guion-runtime = { path = "crates/runtime" }
 guion-vm-core = { path = "crates/vm-core" }
 guion-crypto = { path = "crates/crypto" }
-toml = "=1.1.8"
 sha2 = "=0.10.9"
 sha3 = "=0.10.8"
 sha1 = { version = "=0.10.6", default-features = false }
@@ -32,12 +31,10 @@ hmac = "=0.12.1"
 hkdf = "=0.12.4"
 chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
 rusqlite = { version = "=0.37.0", default-features = false, features = ["bundled", "hooks"] }
-toml_edit = "=0.25.13"
 icu_casemap = "=2.4.0"
 icu_normalizer = "=2.4.0"
 icu_properties = "=2.4.0"
 libc = "=0.2.189"
-base64 = "=0.22.1"
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls"] }
 tokio = { version = "=1.53.2", features = ["rt-multi-thread", "time", "net", "macros"] }
 ring = "=0.17.14"

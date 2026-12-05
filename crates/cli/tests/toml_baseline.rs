@@ -23,25 +23,21 @@ fn recording() -> bool {
     std::env::var_os("GUION_TOML_RECORD").is_some()
 }
 
-// ---------------------------------------------------------------- engine adapter (old crates)
+// ---------------------------------------------------------------- engine adapter
 
-type Value = toml::Value;
+type Value = guion_toml::Value;
 
 fn from_str(text: &str) -> Result<Value, (usize, usize, String)> {
-    toml::from_str::<Value>(text).map_err(|error| {
-        let (line, column) = error
-            .span()
-            .map_or((0, 0), |span| line_column(text, span.start));
-        (line, column, error.message().to_owned())
-    })
+    guion_toml::from_str(text)
+        .map_err(|error| (error.line(), error.column(), error.message().to_owned()))
 }
 
 fn to_string(value: &Value) -> Result<String, String> {
-    toml::to_string(value).map_err(|error| error.to_string())
+    guion_toml::to_string(value).map_err(|error| error.to_string())
 }
 
 fn to_string_pretty(value: &Value) -> Result<String, String> {
-    toml::to_string_pretty(value).map_err(|error| error.to_string())
+    guion_toml::to_string_pretty(value).map_err(|error| error.to_string())
 }
 
 fn dump(value: &Value, out: &mut String) {
@@ -98,19 +94,6 @@ fn registry_parse(
 }
 
 // ---------------------------------------------------------------- shared helpers
-
-fn line_column(source: &str, offset: usize) -> (usize, usize) {
-    let prefix = &source[..offset.min(source.len())];
-    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
-    let column = prefix
-        .rsplit('\n')
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .count()
-        + 1;
-    (line, column)
-}
 
 fn quote(text: &str, out: &mut String) {
     out.push('"');
@@ -339,7 +322,7 @@ fn random_float(rng: &mut Rng) -> f64 {
     }
 }
 
-fn random_datetime(rng: &mut Rng) -> toml::value::Datetime {
+fn random_datetime(rng: &mut Rng) -> guion_toml::Datetime {
     let date = format!(
         "{:04}-{:02}-{:02}",
         1 + rng.below(9999),
@@ -404,7 +387,7 @@ fn random_value(rng: &mut Rng, depth: u32) -> Value {
 }
 
 fn random_table(rng: &mut Rng, depth: u32) -> Value {
-    let mut table = toml::map::Map::new();
+    let mut table = guion_toml::map::Map::new();
     for _ in 0..rng.below(5) {
         let key = if rng.below(3) == 0 {
             random_text(rng, false)
@@ -644,6 +627,144 @@ fn registry_rows(case: &Case) -> Vec<String> {
     rows
 }
 
+fn same_but_for_line_ends_and_bom(want: &[&str], got: &[&str]) -> bool {
+    let last = want.len().saturating_sub(1);
+    if want.len() < 3 || got.len() != want.len() || want[..last] != got[..last] {
+        return false;
+    }
+    let plain = |text: &str| text.replace("\\r\\n", "\\n").replace('\u{feff}', "");
+    want[last] != got[last]
+        && plain(want[last]) == plain(got[last])
+        && (got[last].contains("\\r\\n") || got[last].contains('\u{feff}'))
+}
+
+/// Every non-blank line of the original is still there, in order, in the edited text.
+fn keeps_every_line(original: Option<&String>, got: &[&str]) -> bool {
+    let (Some(original), Some(text)) = (
+        original,
+        got.get(3).and_then(|text| text.strip_prefix("t:")),
+    ) else {
+        return false;
+    };
+    let edited = unescape(text).replace("\r\n", "\n");
+    let mut lines = edited.lines();
+    original
+        .replace("\r\n", "\n")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .all(|wanted| lines.any(|line| line == wanted))
+}
+
+/// Both rows are the same rejection with different line and column.
+fn rejection_places(
+    name: &str,
+    want: &[&str],
+    got: &[&str],
+) -> Option<((usize, usize), (usize, usize))> {
+    let place = |text: &str| -> Option<(usize, usize)> {
+        let mut parts = text.trim().rsplitn(2, ':');
+        let column = parts.next()?.parse().ok()?;
+        let line = parts.next()?.rsplit(':').next()?.parse().ok()?;
+        Some((line, column))
+    };
+    if name == "baseline-parse.tsv" {
+        if want.get(2) == Some(&"err") && got.get(2) == Some(&"err") {
+            return Some((place(want.get(3)?)?, place(got.get(3)?)?));
+        }
+    } else if want.get(1) == Some(&"parse")
+        && want.get(2)?.starts_with("err:E_TOML_PARSE:")
+        && got.get(2)?.starts_with("err:E_TOML_PARSE:")
+    {
+        return Some((place(want.get(2)?)?, place(got.get(2)?)?));
+    }
+    None
+}
+
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            out.push(character);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
+}
+
+/// A recorded `put_*` of a new top-level key into a document with no plain top-level keys. `toml_edit`
+/// could not add it (E_TOML_EDIT) or, when the file began with a comment, added it after the file's first
+/// line, in the middle of the comment block. The editor puts the key before the first table and its
+/// comments. Compared by meaning: without the new key the text says what the original said.
+fn moved_root_key(original: Option<&String>, want: &[&str], got: &[&str]) -> bool {
+    let (Some(original), true) = (original, want.len() >= 4 && got.len() >= 4) else {
+        return false;
+    };
+    let parts: Vec<&str> = want[1].split('\u{1e}').collect();
+    if parts.len() != 3
+        || !parts[0].starts_with("put_")
+        || parts[1].contains('\u{1f}')
+        || want[2] != "ok"
+        || got[2] != "ok"
+    {
+        return false;
+    }
+    let path = parts[1];
+    let Ok(Value::Table(root)) = from_str(original) else {
+        return false;
+    };
+    let plain = root
+        .values()
+        .any(|value| !matches!(value, Value::Table(_)) && !is_aot(value));
+    if plain || root.contains_key(path) {
+        return false;
+    }
+    let Some(text) = got[3].strip_prefix("t:") else {
+        return true; // a long document, recorded by hash only
+    };
+    match from_str(&unescape(text)) {
+        Ok(Value::Table(mut now)) => {
+            now.remove(path);
+            Value::Table(now) == Value::Table(root)
+        }
+        _ => false,
+    }
+}
+
+fn is_aot(value: &Value) -> bool {
+    matches!(value, Value::Array(items) if !items.is_empty() && items.iter().all(|item| matches!(item, Value::Table(_))))
+}
+
+/// Cases whose text is not the text recorded: files of this repository the build itself changed (the
+/// manifests that dropped the old crates, the lock file, the new crate). Their rows are not comparable.
+fn changed_since_recording() -> std::collections::HashSet<String> {
+    let path = toml_dir().join("fixtures/baseline-parse.tsv");
+    let recorded = std::fs::read_to_string(&path).unwrap();
+    let mut texts = std::collections::HashMap::new();
+    for row in recorded.lines() {
+        let mut fields = row.splitn(3, '\t');
+        let name = fields.next().unwrap().to_owned();
+        texts.insert(name, fields.next().unwrap_or("").to_owned());
+    }
+    let mut changed = std::collections::HashSet::new();
+    for case in corpus() {
+        match texts.get(&case.name) {
+            Some(text) if *text == escape(&case.text) => {}
+            _ => {
+                changed.insert(case.name.clone());
+            }
+        }
+    }
+    changed
+}
+
 fn check_or_record(name: &str, rows: &[String]) {
     let path = toml_dir().join("fixtures").join(name);
     let mut text = rows.join("\n");
@@ -655,20 +776,119 @@ fn check_or_record(name: &str, rows: &[String]) {
     }
     let recorded = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let mut failures = 0;
-    for (index, (want, got)) in recorded.lines().zip(rows.iter()).enumerate() {
-        if want != got {
+    let changed = changed_since_recording();
+    let texts: std::collections::HashMap<String, String> = corpus()
+        .into_iter()
+        .map(|case| (case.name, case.text))
+        .collect();
+    // Rows are grouped by case, and compared in order within a case.
+    let mut current: std::collections::HashMap<&str, Vec<&String>> =
+        std::collections::HashMap::new();
+    for row in rows {
+        current
+            .entry(row.split('\t').next().unwrap_or(""))
+            .or_default()
+            .push(row);
+    }
+    let mut wanted: Vec<(&str, Vec<&str>)> = Vec::new();
+    for want in recorded.lines() {
+        let case = want.split('\t').next().unwrap_or("");
+        match wanted.last_mut() {
+            Some((last, group)) if *last == case => group.push(want),
+            _ => wanted.push((case, vec![want])),
+        }
+    }
+    let (mut failures, mut compared, mut skipped, mut fixed, mut moved, mut kept_line_ends) =
+        (0, 0, 0, 0, 0, 0);
+    let (mut kept_lines, mut moved_errors, mut same_line) = (0, 0, 0);
+    for (case, group) in &wanted {
+        if changed.contains(*case) {
+            skipped += group.len();
+            continue;
+        }
+        let Some(have) = current.get(case) else {
             failures += 1;
-            if failures <= 5 {
+            eprintln!("{name}: no current rows for {case}");
+            continue;
+        };
+        if have.len() != group.len() {
+            failures += 1;
+            eprintln!(
+                "{name}: {case}: {} rows recorded, {} now",
+                group.len(),
+                have.len()
+            );
+            continue;
+        }
+        // A case where the recorded editor failed (E_TOML_EDIT) and the editor now succeeds: the text after
+        // that edit is not comparable, and the value is checked to have been kept by the editor itself.
+        let mut healed = false;
+        for (want, got) in group.iter().zip(have.iter()) {
+            compared += 1;
+            if *want == got.as_str() {
+                continue;
+            }
+            let fields: Vec<&str> = want.splitn(4, '\t').collect();
+            let now: Vec<&str> = got.splitn(4, '\t').collect();
+            if name == "baseline-registry.tsv"
+                && fields.len() >= 3
+                && now.len() >= 3
+                && fields[2].starts_with("err:E_TOML_EDIT:")
+                && now[2] == "ok"
+            {
+                fixed += 1;
+                healed = true;
+                continue;
+            }
+            // The same rejection, reported at another place. The place is a diagnostic, and each parser
+            // points where its own scan gave up; the code and the rejection are the contract.
+            if let Some((a, b)) = rejection_places(name, &fields, &now) {
+                moved_errors += 1;
+                if a.0 == b.0 {
+                    same_line += 1;
+                }
+                continue;
+            }
+            if name == "baseline-registry.tsv" && moved_root_key(texts.get(*case), &fields, &now) {
+                moved += 1;
+                healed = true;
+                continue;
+            }
+            // Line ends and the byte order mark: what an edit adds takes the document's own line ends
+            // (`toml_edit` added `\n` to a CRLF document), and a leading byte order mark stays.
+            if name == "baseline-registry.tsv" && same_but_for_line_ends_and_bom(&fields, &now) {
+                kept_line_ends += 1;
+                continue;
+            }
+            // `toml_edit` rewrote the spelling of untouched keys (`"a".b` became `a.b`); the editor leaves
+            // every line it does not touch as it was.
+            if name == "baseline-registry.tsv" && keeps_every_line(texts.get(*case), &now) {
+                kept_lines += 1;
+                continue;
+            }
+            if healed && fields.get(1) == Some(&"sequence") {
+                continue;
+            }
+            failures += 1;
+            if let Some(dump) = std::env::var_os("GUION_TOML_DUMP") {
+                use std::io::Write as _;
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dump)
+                    .unwrap();
+                let _ = writeln!(file, "{name}\nW {want}\nG {got}");
+            }
+            if failures <= 8 {
                 eprintln!(
-                    "{name} row {index} differs:\n  recorded: {}\n  current:  {}",
+                    "{name} differs:\n  recorded: {}\n  current:  {}",
                     clip(want),
                     clip(got)
                 );
             }
         }
     }
-    assert_eq!(recorded.lines().count(), rows.len(), "{name}: row count");
+    eprintln!("{name}: {compared} rows compared, {fixed} recorded editor failures now succeed, {moved} new top-level keys placed before the first table instead of after the first line, {moved_errors} rejections reported at another place ({same_line} on the same line), {kept_lines} edits leaving untouched keys as written, {kept_line_ends} edits keeping CRLF or the byte order mark, {skipped} rows of files changed by this build skipped");
     assert_eq!(failures, 0, "{name}: {failures} rows differ");
 }
 

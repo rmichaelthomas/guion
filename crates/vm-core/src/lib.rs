@@ -5572,6 +5572,19 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::JsonStringifyWith => "JsonStringifyWith",
         Op::JsonReformat => "JsonReformat",
         Op::JsonKeysOrdered => "JsonKeysOrdered",
+        Op::TomlParseWith => "TomlParseWith",
+        Op::TomlGetJson => "TomlGetJson",
+        Op::TomlPutJson => "TomlPutJson",
+        Op::TomlRemove => "TomlRemove",
+        Op::TomlFromJson => "TomlFromJson",
+        Op::TomlKind => "TomlKind",
+        Op::TomlGetFloat => "TomlGetFloat",
+        Op::TomlGetDatetime => "TomlGetDatetime",
+        Op::TomlPutFloat => "TomlPutFloat",
+        Op::TomlPutDatetime => "TomlPutDatetime",
+        Op::TomlVersion => "TomlVersion",
+        Op::TomlLen => "TomlLen",
+        Op::TomlGetInstant => "TomlGetInstant",
         Op::IntToTextRadix => "IntToTextRadix",
         Op::TextParseIntRadix => "TextParseIntRadix",
         Op::StdinReadLine => "StdinReadLine",
@@ -8749,6 +8762,19 @@ fn base64_decode(text: &str, alphabet: &[u8; 64]) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// Standard base64 (RFC 4648, `+` and `/`, padded) of `bytes`.
+pub fn base64_standard_encode(bytes: &[u8]) -> String {
+    base64_encode(bytes, BASE64_STANDARD)
+}
+
+/// Standard base64 decoding with nothing forgiven: the text must be exactly what `base64_standard_encode`
+/// writes for the bytes (the alphabet, the padding, and zero bits after the last byte). The browser VM's wire
+/// format and the Python bridge use this; `std:encoding` keeps the more forgiving `base64_decode` above.
+pub fn base64_standard_decode(text: &str) -> Option<Vec<u8>> {
+    let bytes = base64_decode(text, BASE64_STANDARD)?;
+    (base64_encode(&bytes, BASE64_STANDARD) == text).then_some(bytes)
 }
 
 fn hex_decode(text: &str) -> Option<Vec<u8>> {

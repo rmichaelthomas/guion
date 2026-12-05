@@ -15,6 +15,8 @@ pub struct Document {
     pub(crate) version: Version,
     pub(crate) root: Table,
     pub(crate) first_header: Option<usize>,
+    /// Set while an edit writes a table or an array of tables as an inline value.
+    pub(crate) inline: bool,
 }
 
 /// The kind of a value in a document.
@@ -87,6 +89,7 @@ impl Document {
             version,
             root: parsed.root,
             first_header: parsed.first_header,
+            inline: false,
         })
     }
 

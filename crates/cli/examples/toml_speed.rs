@@ -54,8 +54,8 @@ fn main() {
     let big = generated();
     println!("lock {} bytes, generated {} bytes", lock.len(), big.len());
     for (label, text, runs) in [("lock", &lock, 200usize), ("generated", &big, 5)] {
-        let value = best(runs, || toml::from_str::<toml::Value>(text).unwrap());
-        let edit = best(runs, || text.parse::<toml_edit::DocumentMut>().unwrap());
-        println!("{label}: toml::from_str {value:.3} ms, toml_edit DocumentMut {edit:.3} ms");
+        let value = best(runs, || guion_toml::from_str(text).unwrap());
+        let edit = best(runs, || guion_toml::Document::parse(text).unwrap());
+        println!("{label}: guion_toml::from_str {value:.3} ms, guion_toml Document {edit:.3} ms");
     }
 }

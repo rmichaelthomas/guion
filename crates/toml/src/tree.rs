@@ -66,6 +66,8 @@ pub(crate) struct Table {
     pub body_end: usize,
     /// For a table made by dotted keys: the key text as written, up to this table's own key.
     pub prefix: String,
+    /// The text of this table's own key as written in the header (or dotted key) that made it.
+    pub key_text: String,
 }
 
 impl Table {
@@ -77,6 +79,7 @@ impl Table {
             header: (0, 0),
             body_end: 0,
             prefix: String::new(),
+            key_text: String::new(),
         }
     }
 

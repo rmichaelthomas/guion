@@ -8,7 +8,6 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-base64.workspace = true
 guion-model.workspace = true
 guion-vm-core.workspace = true
 guion-json.workspace = true
