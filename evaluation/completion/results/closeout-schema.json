@@ -4,7 +4,7 @@
     "runtime": "sha256:fa8c546b30ade0eed298b62b48ba71fcc064d1917debad9168b1ca3fc9f7773f",
     "stdlib": "sha256:73ce781aa68ca83eb6762cb296de2ae3bbae2c201672530f66b89bd790c03261"
   },
-  "changed_path_count": 29,
+  "changed_path_count": 23,
   "checks": [
     {
       "command": [
@@ -35,10 +35,10 @@
   "runtime_hash": "sha256:fa8c546b30ade0eed298b62b48ba71fcc064d1917debad9168b1ca3fc9f7773f",
   "schema_version": 1,
   "skipped_targets": [],
-  "source_revision": "fc673ad63f5bc575fb86ede717a166b57025a836",
+  "source_revision": "f7105e67b466e56db1dddcc040c31662d9225ddd",
   "status": "incomplete",
   "stdlib_hash": "sha256:73ce781aa68ca83eb6762cb296de2ae3bbae2c201672530f66b89bd790c03261",
   "target": "macos-aarch64",
   "unsatisfied_goal_ids": [],
-  "working_tree_digest": "sha256:67c12b8e3bcb691eb3219397bfcd615b5afa680d5a137695bb6fc6e46435f454"
+  "working_tree_digest": "sha256:e432b2a2676f99f722617e69a5136856571ac0d9f02162f0ea32e75bc153e5a3"
 }
