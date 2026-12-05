@@ -298,6 +298,7 @@ pub fn build(root: &Path) -> Result<Output, String> {
     seg::generate(root, &mut output, &mut tables, &props)?;
     text_names::generate(root, &mut output, &mut tables)?;
     collation::generate(root, &mut output, &mut tables)?;
+    collation::ducet(root, &mut output, &mut tables)?;
     output.add_text("tables.rs", tables.text);
     let mut sums = String::new();
     for (name, bytes) in &output.files {

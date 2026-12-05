@@ -281,6 +281,114 @@ pub fn generate(root: &Path, output: &mut Output, tables: &mut RustOut) -> Resul
     tailorings(root, output, tables)
 }
 
+/// The Default Unicode Collation Element Table (`allkeys.txt`) in the same table layout as the CLDR root:
+/// primaries are written as 0x03000000 + the 16-bit weight, so one engine reads both.
+pub fn ducet(root: &Path, output: &mut Output, tables: &mut RustOut) -> Result<(), String> {
+    let text = read(root, "allkeys.txt")?;
+    let mut pool: Vec<Ce> = Vec::new();
+    let mut seen: BTreeMap<Vec<Ce>, u32> = BTreeMap::new();
+    let mut single = super::trie::Table::new(0);
+    let mut contractions: Vec<(Vec<u32>, Vec<u32>, u32, usize)> = Vec::new();
+    let mut implicit: Vec<(u32, u32, u32)> = Vec::new();
+    let mut variable_max = 0u32;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("@implicitweights ") {
+            let body = rest.split('#').next().unwrap_or("");
+            let (range, base) = body.split_once(';').ok_or("bad @implicitweights")?;
+            let (low, high) = range.trim().split_once("..").ok_or("bad implicit range")?;
+            implicit.push((
+                u32::from_str_radix(low, 16).map_err(|_| "bad implicit range")?,
+                u32::from_str_radix(high, 16).map_err(|_| "bad implicit range")?,
+                u32::from_str_radix(base.trim(), 16).map_err(|_| "bad implicit base")?,
+            ));
+            continue;
+        }
+        if line.starts_with('@') || line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let Some((keys, rest)) = line.split_once(';') else {
+            continue;
+        };
+        let mut ces: Vec<Ce> = Vec::new();
+        let mut body = rest.split('#').next().unwrap_or("").trim();
+        while let Some(start) = body.find('[') {
+            let end = body[start..].find(']').ok_or("unterminated element")? + start;
+            let inner = &body[start + 1..end];
+            let variable = inner.starts_with('*');
+            let weights: Vec<&str> = inner[1..].split('.').collect();
+            if weights.len() < 3 {
+                return Err(format!("bad allkeys element [{inner}]"));
+            }
+            let weight = |text: &str| u32::from_str_radix(text, 16).map_err(|_| "bad weight");
+            let primary = weight(weights[0])?;
+            if variable && primary > variable_max {
+                variable_max = primary;
+            }
+            ces.push((
+                if primary == 0 {
+                    0
+                } else {
+                    0x0300_0000 + primary
+                },
+                weight(weights[1])? as u16,
+                weight(weights[2])? as u16,
+            ));
+            body = &body[end + 1..];
+        }
+        let cps = code_points(keys)?;
+        if cps.is_empty() {
+            continue;
+        }
+        let count = ces.len();
+        let at = match seen.get(&ces) {
+            Some(&at) => at,
+            None => {
+                let at = pool.len() as u32;
+                pool.extend(&ces);
+                seen.insert(ces, at);
+                at
+            }
+        };
+        if cps.len() == 1 {
+            single.values[cps[0] as usize] = u64::from(at) | ((count as u64) << 24) | (1 << 32);
+        } else {
+            contractions.push((Vec::new(), cps, at, count));
+        }
+    }
+    let mut pool_bytes = Vec::with_capacity(pool.len() * 8);
+    for (primary, secondary, tertiary) in &pool {
+        pool_bytes.extend(primary.to_le_bytes());
+        pool_bytes.extend(secondary.to_le_bytes());
+        pool_bytes.extend(tertiary.to_le_bytes());
+    }
+    emit_blob(output, tables, "DUCET_CES", pool_bytes);
+    emit_blob(output, tables, "DUCET_SINGLE", single.to_bytes(8));
+    contractions.sort_by(|a, b| {
+        (a.1[0], std::cmp::Reverse(a.1.len())).cmp(&(b.1[0], std::cmp::Reverse(b.1.len())))
+    });
+    tables.line(&format!(
+        "pub static DUCET_CONTRACTIONS: [(&[u32], &[u32], u32, u8); {}] = [",
+        contractions.len()
+    ));
+    for (prefix, main, at, count) in &contractions {
+        tables.line(&format!("    (&{prefix:?}, &{main:?}, {at}, {count}),"));
+    }
+    tables.line("];");
+    tables.line(&format!(
+        "pub static DUCET_IMPLICIT: [(u32, u32, u32); {}] = [",
+        implicit.len()
+    ));
+    for (low, high, base) in &implicit {
+        tables.line(&format!("    ({low:#x}, {high:#x}, {base:#x}),"));
+    }
+    tables.line("];");
+    tables.line(&format!(
+        "pub const DUCET_VARIABLE_TOP: u32 = {:#x};",
+        0x0300_0000 + variable_max + 1
+    ));
+    Ok(())
+}
+
 fn strip_comments(xml: &str) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;

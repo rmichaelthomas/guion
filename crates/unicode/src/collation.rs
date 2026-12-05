@@ -6,6 +6,7 @@
 //! weights are wide enough to insert new ones between any two), the tailorings from the CLDR rule text,
 //! which is parsed and applied when a locale is first used.
 
+use crate::blob::Blob;
 use crate::normalize::{
     combining_class_of, decompose_char, is_nfd_starter, is_normalized, normalize, Form,
 };
@@ -43,8 +44,6 @@ impl Hasher for Fx {
 type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
 type FxSet<K> = HashSet<K, BuildHasherDefault<Fx>>;
 
-const T_SINGLE: Trie = Trie::new(&COLL_SINGLE);
-
 /// A collation element. Weights are left aligned, with room below the root weights for tailoring: the
 /// primary's top byte is the script group's reordered position, then the 32-bit fractional weight, then 24
 /// bits of room.
@@ -58,53 +57,10 @@ pub struct Ce {
 const COMMON_S: u32 = 0x0500_0000;
 const COMMON_T: u32 = 0x0500_0000;
 
-fn root_ce(entry: usize) -> Ce {
-    let at = entry * 8;
-    let b = &COLL_CES.get()[at..at + 8];
-    let p = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    let s = u16::from_le_bytes([b[4], b[5]]);
-    let t = u16::from_le_bytes([b[6], b[7]]);
-    Ce {
-        p: u64::from(p) << 24,
-        s: u32::from(s) << 16,
-        t: u32::from(t) << 16,
-    }
-}
-
-fn root_ces(offset: usize, count: usize) -> Vec<Ce> {
-    (offset..offset + count)
-        .map(root_ce)
-        .filter(|ce| ce.p != 0 || ce.s != 0 || ce.t != 0)
-        .collect()
-}
-
-fn root_single(cp: u32) -> Option<Vec<Ce>> {
-    let value = T_SINGLE.get64(cp);
-    if value >> 32 & 1 == 0 {
-        return None;
-    }
-    Some(root_ces(
-        (value & 0xff_ffff) as usize,
-        (value >> 24 & 0xff) as usize,
-    ))
-}
-
 fn han_primary(cp: u32) -> Option<u64> {
     let at = COLL_HAN_RUNS.partition_point(|run| run.0 <= cp);
     let (low, high, position) = *COLL_HAN_RUNS.get(at.checked_sub(1)?)?;
     (cp <= high).then(|| u64::from(0x8200_0000 + (position + (cp - low) + 1) * 0x100) << 24)
-}
-
-fn implicit(cp: u32) -> Ce {
-    let p = match han_primary(cp) {
-        Some(p) => p,
-        None => u64::from(0xE400_0000u32 | cp) << 24,
-    };
-    Ce {
-        p,
-        s: COMMON_S,
-        t: COMMON_T,
-    }
 }
 
 /// One contraction in the root data: the prefix it needs, where its elements are, and how many.
@@ -113,7 +69,12 @@ type RootContraction = (&'static [u32], u32, u8);
 /// Tailored contractions: for one main string, each (prefix, elements).
 type TailoredContractions = FxMap<Vec<u32>, Vec<(Vec<u32>, Vec<Ce>)>>;
 
+/// A root collation order: the CLDR root, or the DUCET (the UCA's own table, `und-u-co-ducet`).
 struct Root {
+    single: Trie,
+    ces: &'static Blob,
+    /// Whether this is the DUCET (its implicit weights follow UCA section 10.1.3).
+    ducet: bool,
     /// main string -> (prefix, offset, count)
     contractions: FxMap<&'static [u32], Vec<RootContraction>>,
     max_len: FxMap<u32, usize>,
@@ -127,15 +88,19 @@ struct Root {
     tertiaries: Vec<u32>,
 }
 
-fn root() -> &'static Root {
-    static ROOT: OnceLock<Root> = OnceLock::new();
-    ROOT.get_or_init(|| {
+impl Root {
+    fn build(
+        single: Trie,
+        ces: &'static Blob,
+        table: &'static [(&'static [u32], &'static [u32], u32, u8)],
+        ducet: bool,
+    ) -> Root {
         let mut contractions: FxMap<&'static [u32], Vec<RootContraction>> = FxMap::default();
         let mut max_len: FxMap<u32, usize> = FxMap::default();
         let mut prefixes: FxSet<&'static [u32]> = FxSet::default();
         let mut complex: FxSet<u32> = FxSet::default();
         let mut nonfirst: FxSet<u32> = FxSet::default();
-        for &(prefix, main, offset, count) in COLL_CONTRACTIONS.iter() {
+        for &(prefix, main, offset, count) in table.iter() {
             complex.insert(main[0]);
             nonfirst.extend(main[1..].iter().copied());
             contractions
@@ -148,25 +113,145 @@ fn root() -> &'static Root {
                 prefixes.insert(&main[..end]);
             }
         }
-        let mut primaries = BTreeSet::new();
-        let mut secondaries = BTreeSet::new();
-        let mut tertiaries = BTreeSet::new();
-        for entry in 0..COLL_CES.get().len() / 8 {
-            let ce = root_ce(entry);
-            primaries.insert(ce.p);
-            secondaries.insert(ce.s);
-            tertiaries.insert(ce.t);
-        }
-        Root {
+        let mut root = Root {
+            single,
+            ces,
+            ducet,
             contractions,
             max_len,
             prefixes,
             complex,
             nonfirst,
-            primaries: primaries.into_iter().collect(),
-            secondaries: secondaries.into_iter().collect(),
-            tertiaries: tertiaries.into_iter().collect(),
+            primaries: Vec::new(),
+            secondaries: Vec::new(),
+            tertiaries: Vec::new(),
+        };
+        // The distinct weights, which tailoring places new weights among (the CLDR root only).
+        if !ducet {
+            let mut primaries = BTreeSet::new();
+            let mut secondaries = BTreeSet::new();
+            let mut tertiaries = BTreeSet::new();
+            for entry in 0..ces.get().len() / 8 {
+                let ce = root.ce(entry);
+                primaries.insert(ce.p);
+                secondaries.insert(ce.s);
+                tertiaries.insert(ce.t);
+            }
+            root.primaries = primaries.into_iter().collect();
+            root.secondaries = secondaries.into_iter().collect();
+            root.tertiaries = tertiaries.into_iter().collect();
         }
+        root
+    }
+
+    fn ce(&self, entry: usize) -> Ce {
+        let at = entry * 8;
+        let b = &self.ces.get()[at..at + 8];
+        let p = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        let s = u16::from_le_bytes([b[4], b[5]]);
+        let t = u16::from_le_bytes([b[6], b[7]]);
+        Ce {
+            p: u64::from(p) << 24,
+            s: u32::from(s) << 16,
+            t: u32::from(t) << 16,
+        }
+    }
+
+    fn ces_at(&self, offset: usize, count: usize) -> Vec<Ce> {
+        (offset..offset + count)
+            .map(|entry| self.ce(entry))
+            .filter(|ce| ce.p != 0 || ce.s != 0 || ce.t != 0)
+            .collect()
+    }
+
+    fn single_ces(&self, cp: u32) -> Option<Vec<Ce>> {
+        let value = self.single.get64(cp);
+        if value >> 32 & 1 == 0 {
+            return None;
+        }
+        Some(self.ces_at((value & 0xff_ffff) as usize, (value >> 24 & 0xff) as usize))
+    }
+
+    /// Appends the elements of a character the table does not list.
+    fn implicit_into(&self, cp: u32, out: &mut Vec<Ce>) {
+        if !self.ducet {
+            let p = match han_primary(cp) {
+                Some(p) => p,
+                None => u64::from(0xE400_0000u32 | cp) << 24,
+            };
+            out.push(Ce {
+                p,
+                s: COMMON_S,
+                t: COMMON_T,
+            });
+            return;
+        }
+        // UCA 10.1.3: a pair of elements, [AAAA.0020.0002][BBBB.0000.0000].
+        let ranged = DUCET_IMPLICIT
+            .iter()
+            .find(|(low, high, _)| (*low..=*high).contains(&cp));
+        let (first, second) = match ranged {
+            Some(&(low, _, base)) => {
+                // Ranges sharing a base continue one numbering, from the first of them.
+                let first = DUCET_IMPLICIT
+                    .iter()
+                    .filter(|range| range.2 == base)
+                    .map(|range| range.0)
+                    .min()
+                    .unwrap_or(low);
+                (base, (cp - first) | 0x8000)
+            }
+            None => {
+                let core = unified(cp)
+                    && ((0x4E00..=0x9FFF).contains(&cp) || (0xF900..=0xFAFF).contains(&cp));
+                let base = if core {
+                    0xFB40
+                } else if unified(cp) {
+                    0xFB80
+                } else {
+                    0xFBC0
+                };
+                (base + (cp >> 15), (cp & 0x7FFF) | 0x8000)
+            }
+        };
+        out.push(Ce {
+            p: u64::from(0x0300_0000 + first) << 24,
+            s: 0x0020 << 16,
+            t: 0x0002 << 16,
+        });
+        out.push(Ce {
+            p: u64::from(0x0300_0000 + second) << 24,
+            s: 0,
+            t: 0,
+        });
+    }
+}
+
+fn unified(cp: u32) -> bool {
+    char::from_u32(cp).is_some_and(|c| crate::props::has_binary(c, BIN_UNIFIED_IDEOGRAPH))
+}
+
+fn root() -> &'static Root {
+    static ROOT: OnceLock<Root> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        Root::build(
+            Trie::new(&COLL_SINGLE),
+            &COLL_CES,
+            &COLL_CONTRACTIONS,
+            false,
+        )
+    })
+}
+
+fn ducet() -> &'static Root {
+    static ROOT: OnceLock<Root> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        Root::build(
+            Trie::new(&DUCET_SINGLE),
+            &DUCET_CES,
+            &DUCET_CONTRACTIONS,
+            true,
+        )
     })
 }
 
@@ -328,6 +413,8 @@ pub struct Collator {
     tailoring: Arc<Tailoring>,
     settings: Settings,
     ranks: Option<Arc<Vec<u8>>>,
+    /// Whether this collator orders by the DUCET instead of the CLDR root.
+    ducet: bool,
 }
 
 fn rule_text(locale: &str, kind: &str) -> Option<&'static str> {
@@ -1450,6 +1537,7 @@ impl Collator {
                 .clone(),
             settings: Settings::default(),
             ranks: None,
+            ducet: false,
         }
     }
 
@@ -1458,8 +1546,19 @@ impl Collator {
     /// (case level), `kf` (`upper`/`lower`/`false`), `kn` (numeric) and `kv` (`space`, `punct`, `symbol`,
     /// `currency`).
     pub fn new(locale: &str) -> Result<Collator, String> {
+        let wanted = locale.trim().to_ascii_lowercase().replace('_', "-");
+        let locale = if wanted == "ducet" {
+            "und-u-co-ducet"
+        } else {
+            locale
+        };
         let tag = parse_tag(locale)?;
-        let tailoring = tailoring_for(&tag)?;
+        let ducet = tag.extensions.get("co").map(String::as_str) == Some("ducet");
+        let tailoring = if ducet {
+            Arc::new(Tailoring::default())
+        } else {
+            tailoring_for(&tag)?
+        };
         let mut settings = tailoring.settings.clone();
         let flag = |value: &str| value.is_empty() || value == "true" || value == "yes";
         for (key, value) in &tag.extensions {
@@ -1502,6 +1601,7 @@ impl Collator {
             tailoring,
             settings,
             ranks,
+            ducet,
         })
     }
 
@@ -1527,14 +1627,14 @@ impl Collator {
         if main.len() >= 2 && self.tailoring.suppressed.contains(&main[0]) {
             return None;
         }
-        let r = root();
+        let r = self.root();
         if let Some(list) = r.contractions.get(main) {
             let best = list
                 .iter()
                 .filter(|(prefix, _, _)| matches_prefix(prefix))
                 .max_by_key(|(prefix, _, _)| prefix.len());
             if let Some(&(_, offset, count)) = best {
-                return Some(root_ces(offset as usize, usize::from(count)));
+                return Some(r.ces_at(offset as usize, usize::from(count)));
             }
         }
         None
@@ -1544,9 +1644,14 @@ impl Collator {
         if let Some(ces) = self.tailoring.singles.get(&cp) {
             return ces.clone();
         }
-        match root_single(cp) {
+        let root = self.root();
+        match root.single_ces(cp) {
             Some(ces) => ces,
-            None => vec![implicit(cp)],
+            None => {
+                let mut out = Vec::with_capacity(2);
+                root.implicit_into(cp, &mut out);
+                out
+            }
         }
     }
 
@@ -1556,15 +1661,16 @@ impl Collator {
             out.extend_from_slice(ces);
             return;
         }
-        let value = T_SINGLE.get64(cp);
+        let root = self.root();
+        let value = root.single.get64(cp);
         if value >> 32 & 1 == 0 {
-            out.push(implicit(cp));
+            root.implicit_into(cp, out);
             return;
         }
         let offset = (value & 0xff_ffff) as usize;
         let count = (value >> 24 & 0xff) as usize;
         for entry in offset..offset + count {
-            let ce = root_ce(entry);
+            let ce = root.ce(entry);
             if ce.p != 0 || ce.s != 0 || ce.t != 0 {
                 out.push(ce);
             }
@@ -1576,7 +1682,7 @@ impl Collator {
         let b = if self.tailoring.suppressed.contains(&first) {
             1
         } else {
-            root().max_len.get(&first).copied().unwrap_or(1)
+            self.root().max_len.get(&first).copied().unwrap_or(1)
         };
         a.max(b)
     }
@@ -1584,7 +1690,7 @@ impl Collator {
     fn is_prefix(&self, sequence: &[u32]) -> bool {
         self.tailoring.prefixes.contains(sequence)
             || (!self.tailoring.suppressed.contains(&sequence[0])
-                && root().prefixes.contains(sequence))
+                && self.root().prefixes.contains(sequence))
     }
 
     /// The longest match at `chars[at]` (no discontiguous contractions): the index after it and its elements.
@@ -1597,7 +1703,7 @@ impl Collator {
     /// Returns the next index, the indexes consumed out of order (discontiguous), and the elements.
     fn match_at(&self, chars: &[u32], at: usize, skip: &[bool]) -> (usize, Vec<usize>, Vec<Ce>) {
         let first = chars[at];
-        if !self.tailoring.complex.contains(&first) && !root().complex.contains(&first) {
+        if !self.tailoring.complex.contains(&first) && !self.root().complex.contains(&first) {
             return (at + 1, Vec::new(), self.single(first));
         }
         let max = self.max_len(first).min(chars.len() - at);
@@ -1690,7 +1796,7 @@ impl Collator {
                 }
             }
             let first = chars[i];
-            if !self.tailoring.complex.contains(&first) && !root().complex.contains(&first) {
+            if !self.tailoring.complex.contains(&first) && !self.root().complex.contains(&first) {
                 self.push_single(first, &mut out);
                 i += 1;
                 continue;
@@ -1708,7 +1814,18 @@ impl Collator {
         out
     }
 
+    fn root(&self) -> &'static Root {
+        if self.ducet {
+            ducet()
+        } else {
+            root()
+        }
+    }
+
     fn variable_limit(&self) -> u32 {
+        if self.ducet {
+            return DUCET_VARIABLE_TOP;
+        }
         let starts = |marker: u32| {
             COLL_GROUP_STARTS
                 .iter()
@@ -1747,6 +1864,8 @@ impl Collator {
             return self.plain_key(&ces);
         }
         let limit = self.variable_limit();
+        // U+FFFE's primary (0x0200 in the DUCET) is the lowest weight and not variable.
+        let floor = if self.ducet { 0x0300_0201 } else { 0x0300_0000 };
         let mut primary: Vec<u64> = Vec::new();
         let mut secondary: Vec<u32> = Vec::new();
         let mut case_level: Vec<u8> = Vec::new();
@@ -1756,7 +1875,7 @@ impl Collator {
         for ce in &ces {
             let p32 = (ce.p >> 24) as u32;
             if s.shifted {
-                let variable = ce.p != 0 && p32 >= 0x0300_0000 && p32 < limit;
+                let variable = ce.p != 0 && p32 >= floor && p32 < limit;
                 if variable {
                     after_variable = true;
                     quaternary.push(self.rank(ce.p));
@@ -1912,7 +2031,7 @@ impl Collator {
         };
         combining_class_of(first) == 0
             && !self.tailoring.nonfirst.contains(&first)
-            && !root().nonfirst.contains(&first)
+            && !self.root().nonfirst.contains(&first)
     }
 
     /// The primary weights of the text, one at a time, as long as every character needs no context.
@@ -2041,6 +2160,9 @@ impl Collator {
         if left == right {
             return Ordering::Equal;
         }
+        if self.ducet {
+            return self.sort_key(left).cmp(&self.sort_key(right));
+        }
         if let Some(order) = self.compare_primary(left, right) {
             return order;
         }
@@ -2078,19 +2200,24 @@ impl PrimaryStream<'_> {
             }
             return true;
         }
-        let value = T_SINGLE.get64(cp);
+        let root = collator.root();
+        let value = root.single.get64(cp);
         if value >> 32 & 1 == 0 {
             if ignorable_only || self.count == self.buffer.len() {
                 return false;
             }
-            self.buffer[self.count] = collator.rank(implicit(cp).p);
+            self.buffer[self.count] = {
+                let mut implicit = Vec::new();
+                root.implicit_into(cp, &mut implicit);
+                collator.rank(implicit[0].p)
+            };
             self.count += 1;
             return true;
         }
         let offset = (value & 0xff_ffff) as usize;
         let count = (value >> 24 & 0xff) as usize;
         for entry in offset..offset + count {
-            let ce = root_ce(entry);
+            let ce = root.ce(entry);
             if ce.p != 0 {
                 if ignorable_only || self.count == self.buffer.len() {
                     return false;
@@ -2106,9 +2233,9 @@ impl PrimaryStream<'_> {
     fn is_free(&self, cp: u32) -> bool {
         let c = self.collator;
         !c.tailoring.complex.contains(&cp)
-            && !root().complex.contains(&cp)
+            && !self.collator.root().complex.contains(&cp)
             && !c.tailoring.nonfirst.contains(&cp)
-            && !root().nonfirst.contains(&cp)
+            && !self.collator.root().nonfirst.contains(&cp)
     }
 
     /// Adds one character's weights; false when the general path is needed.

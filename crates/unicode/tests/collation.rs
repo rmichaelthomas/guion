@@ -74,6 +74,57 @@ fn cldr_root_full_files() {
     );
 }
 
+const UCA: &str = "uca/CollationTest/";
+
+#[test]
+fn ducet_non_ignorable() {
+    check(
+        &format!("{UCA}CollationTest_NON_IGNORABLE_SHORT.txt"),
+        "CollationTest_NON_IGNORABLE_SHORT.txt",
+        "und-u-co-ducet-ks-level3",
+    );
+}
+
+#[test]
+fn ducet_shifted() {
+    check(
+        &format!("{UCA}CollationTest_SHIFTED_SHORT.txt"),
+        "CollationTest_SHIFTED_SHORT.txt",
+        "und-u-co-ducet-ka-shifted-ks-level4",
+    );
+}
+
+#[test]
+#[ignore = "needs the full files `cargo xtask unicode-data fetch` downloads; run with --ignored"]
+fn ducet_full_files() {
+    check(
+        &format!("{UCA}CollationTest_NON_IGNORABLE.txt"),
+        "CollationTest_NON_IGNORABLE.txt",
+        "und-u-co-ducet-ks-level3",
+    );
+    check(
+        &format!("{UCA}CollationTest_SHIFTED.txt"),
+        "CollationTest_SHIFTED.txt",
+        "und-u-co-ducet-ka-shifted-ks-level4",
+    );
+}
+
+#[test]
+fn ducet_is_selectable_and_differs_from_the_root() {
+    let ducet = Collator::new("ducet").unwrap();
+    let tagged = Collator::new("und-u-co-ducet").unwrap();
+    let root = Collator::new("und").unwrap();
+    assert_eq!(ducet.sort_key("abc"), tagged.sort_key("abc"));
+    assert_ne!(ducet.sort_key("abc"), root.sort_key("abc"));
+    // compare agrees with the keys
+    for (a, b) in [("a", "B"), ("ab", "a b"), ("é", "e"), ("日", "本")] {
+        assert_eq!(
+            ducet.compare(a, b),
+            ducet.sort_key(a).cmp(&ducet.sort_key(b))
+        );
+    }
+}
+
 #[test]
 fn every_tailoring_builds_and_orders_a_sample() {
     use guion_unicode::collation::locales;
