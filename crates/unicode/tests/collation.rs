@@ -60,6 +60,7 @@ fn cldr_root_shifted() {
 }
 
 #[test]
+#[ignore = "needs the 40MB of full files `cargo xtask unicode-data fetch` downloads; run with --ignored"]
 fn cldr_root_full_files() {
     check(
         "cldr/common/uca/CollationTest_CLDR_NON_IGNORABLE.txt",
