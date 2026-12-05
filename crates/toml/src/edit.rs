@@ -506,7 +506,25 @@ impl Document {
         };
         match items.last() {
             None => self.spliced(&[(node.span.0, node.span.1, format!("[{text}]"))]),
-            Some(last) => self.spliced(&[(last.span.1, last.span.1, format!(", {text}"))]),
+            Some(last) => {
+                // An array written one item to a line grows by a line in the same indentation.
+                let before = &self.source[..last.span.0];
+                let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+                let indent = &before[line_start..];
+                let own_line = line_start > node.span.0
+                    && !indent.is_empty()
+                    && indent.bytes().all(|byte| byte == b' ' || byte == b'\t');
+                if own_line {
+                    let eol = if self.source.contains("\r\n") {
+                        "\r\n"
+                    } else {
+                        "\n"
+                    };
+                    self.spliced(&[(last.span.1, last.span.1, format!(",{eol}{indent}{text}"))])
+                } else {
+                    self.spliced(&[(last.span.1, last.span.1, format!(", {text}"))])
+                }
+            }
         }
     }
 
