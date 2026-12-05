@@ -1248,3 +1248,90 @@ fn main() -> Int:
         ],
     );
 }
+
+#[test]
+fn browser_unicode_matches_native() {
+    agree(
+        "unicode",
+        r##"import "std:unicode"
+import "std:types"
+import "std:text"
+
+fn show(result: Result[Text, StdError]) -> Text:
+    match result:
+        Ok(text):
+            return text
+        Err(problem):
+            return "ERR " + problem.code
+
+fn flag(result: Result[Bool, StdError]) -> Text:
+    match result:
+        Ok(value):
+            if value:
+                return "yes"
+            return "no"
+        Err(problem):
+            return "ERR " + problem.code
+
+fn number(result: Result[Int, StdError]) -> Text:
+    match result:
+        Ok(value):
+            return int_to_text(value)
+        Err(problem):
+            return "ERR " + problem.code
+
+fn pieces(items: List[Text]) -> Text:
+    return text_join(items, "|")
+
+fn offsets(items: List[Int]) -> Text:
+    var out: List[Text] = []
+    for item in items:
+        set out = list_push(out, int_to_text(item))
+    return text_join(out, ",")
+
+fn key(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(bytes):
+            return int_to_text(len(bytes))
+        Err(problem):
+            return "ERR " + problem.code
+
+fn transcript() -> Text:
+    let mixed = "Stra\u{DF}e \u{130}stanbul \u{3A3}\u{39F}\u{3A3} e\u{301}\u{1F468}\u{200D}\u{1F469} \u{65E5}\u{672C}\u{8A9E} A. B. one-two"
+    var parts: List[Text] = []
+    set parts = list_push(parts, unicode_casefold(mixed))
+    set parts = list_push(parts, unicode_casefold_simple(mixed))
+    set parts = list_push(parts, unicode_casefold_turkic(mixed))
+    set parts = list_push(parts, unicode_collapse_whitespace("a \t\n b"))
+    set parts = list_push(parts, show(unicode_normalize("e\u{301}\u{FB01}", "NFKC")))
+    set parts = list_push(parts, flag(unicode_is_normalized("e\u{301}", "NFC")))
+    set parts = list_push(parts, unicode_lower(mixed) + "#" + unicode_upper(mixed) + "#" + unicode_title(mixed))
+    set parts = list_push(parts, unicode_lower_in(mixed, "tr") + "#" + unicode_upper_in(mixed, "tr") + "#" + unicode_title_in("ijsland", "lt"))
+    set parts = list_push(parts, flag(Ok(unicode_caseless_equal("Stra\u{DF}e", "STRASSE"))) + flag(Ok(unicode_compat_caseless_equal("\u{FB01}", "FI"))))
+    set parts = list_push(parts, pieces(unicode_graphemes(mixed)))
+    set parts = list_push(parts, pieces(unicode_words(mixed)))
+    set parts = list_push(parts, pieces(unicode_sentences(mixed)))
+    set parts = list_push(parts, pieces(unicode_line_pieces(mixed)))
+    set parts = list_push(parts, offsets(unicode_grapheme_breaks(mixed)) + "#" + offsets(unicode_word_breaks(mixed)) + "#" + offsets(unicode_sentence_breaks(mixed)) + "#" + offsets(unicode_line_breaks(mixed)) + "#" + offsets(unicode_mandatory_breaks("a\nb\r\nc")))
+    set parts = list_push(parts, pieces(unicode_wrap(mixed, 9)))
+    set parts = list_push(parts, int_to_text(unicode_width(mixed)))
+    set parts = list_push(parts, flag(unicode_property(0x41, "alphabetic")) + show(unicode_property_value(0x41, "script")) + show(unicode_category(0x1F600)) + show(unicode_script(0x65E5)) + show(unicode_numeric(0x2155)) + show(unicode_east_asian_width(0xFF21)))
+    set parts = list_push(parts, show(unicode_name(0x1F600)) + "#" + show(unicode_lookup("GREEK SMALL LETTER ALPHA")) + "#" + show(unicode_name(-5)) + "#" + show(unicode_lookup("NO SUCH NAME")))
+    set parts = list_push(parts, number(unicode_compare("\u{E4}", "z", "sv")) + number(unicode_compare("\u{E4}", "z", "de")) + number(unicode_compare("a2", "a10", "en-u-kn-true")) + number(unicode_compare("a", "A", "en-u-kf-upper")) + number(unicode_compare("\u{4E2D}", "\u{6587}", "zh-u-co-pinyin")) + number(unicode_compare("a", "b", "en-u-co-bogus")))
+    set parts = list_push(parts, key(unicode_sort_key(mixed, "root")) + "," + key(unicode_sort_key(mixed, "ja")) + "," + key(unicode_sort_key("x", "!")))
+    set parts = list_push(parts, unicode_version() + "#" + int_to_text(len(unicode_locales())))
+    return pieces(parts)
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "strasse",
+            "18.0.0",
+            "ERR E_UNICODE_CODE_POINT",
+            "ERR E_UNICODE_NAME",
+            "GRINNING FACE",
+        ],
+    );
+}

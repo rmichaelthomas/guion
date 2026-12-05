@@ -265,9 +265,7 @@ pub static SCRIPT_NAMES: [(&str, &str); 179] = [
 pub static SCRIPT: &[u8] = include_bytes!("script.bin");
 pub static SCX_LISTS: [&[u8]; 121] = [
     &[],
-    &[
-        6, 21, 25, 33, 35, 39, 40, 41, 43, 45, 50, 75, 82, 83, 117, 132,
-    ],
+    &[6, 21, 25, 33, 35, 39, 40, 41, 43, 45, 50, 75, 82, 83, 117, 132],
     &[11, 28, 29, 75, 80, 158, 164],
     &[14, 75],
     &[75, 80],
@@ -311,18 +309,10 @@ pub static SCX_LISTS: [&[u8]; 121] = [
     &[3, 145],
     &[3, 157, 173],
     &[3, 125],
-    &[
-        11, 29, 44, 46, 48, 70, 75, 92, 100, 103, 110, 133, 150, 154, 160,
-    ],
+    &[11, 29, 44, 46, 48, 70, 75, 92, 100, 103, 110, 133, 150, 154, 160],
     &[11, 29, 44, 46, 48, 70, 75, 92, 103, 110, 150, 154, 160],
-    &[
-        11, 29, 31, 41, 42, 44, 46, 48, 70, 83, 92, 100, 108, 110, 136, 137, 144, 147, 150, 154,
-        160,
-    ],
-    &[
-        11, 29, 31, 41, 42, 44, 46, 47, 48, 70, 77, 83, 92, 100, 108, 110, 136, 137, 144, 147, 150,
-        154, 160,
-    ],
+    &[11, 29, 31, 41, 42, 44, 46, 48, 70, 83, 92, 100, 108, 110, 136, 137, 144, 147, 150, 154, 160],
+    &[11, 29, 31, 41, 42, 44, 46, 47, 48, 70, 77, 83, 92, 100, 108, 110, 136, 137, 144, 147, 150, 154, 160],
     &[29, 31, 72, 83],
     &[11, 19, 144],
     &[48, 97],
@@ -379,12 +369,8 @@ pub static SCX_LISTS: [&[u8]; 121] = [
     &[54, 64],
     &[50, 54, 64],
     &[50, 75],
-    &[
-        29, 31, 46, 48, 68, 70, 72, 83, 92, 93, 100, 133, 136, 147, 160, 165,
-    ],
-    &[
-        29, 31, 46, 48, 68, 70, 72, 83, 93, 100, 133, 136, 147, 160, 165,
-    ],
+    &[29, 31, 46, 48, 68, 70, 72, 83, 92, 93, 100, 133, 136, 147, 160, 165],
+    &[29, 31, 46, 48, 68, 70, 72, 83, 93, 100, 133, 136, 147, 160, 165],
     &[29, 31, 46, 48, 68, 72, 83, 93, 136, 147, 160],
     &[29, 31, 46, 48, 68, 72, 83, 93, 133, 136, 147, 160],
     &[11, 29, 165],
@@ -465,11 +451,7 @@ pub const EA_N: u8 = 3;
 pub const EA_NA: u8 = 4;
 pub const EA_W: u8 = 5;
 pub static EAW: &[u8] = include_bytes!("eaw.bin");
-pub static AGE_NAMES: [&str; 30] = [
-    "NA", "1.1", "2.0", "2.1", "3.0", "3.1", "3.2", "4.0", "4.1", "5.0", "5.1", "5.2", "6.0",
-    "6.1", "6.2", "6.3", "7.0", "8.0", "9.0", "10.0", "11.0", "12.0", "12.1", "13.0", "14.0",
-    "15.0", "15.1", "16.0", "17.0", "18.0",
-];
+pub static AGE_NAMES: [&str; 30] = ["NA", "1.1", "2.0", "2.1", "3.0", "3.1", "3.2", "4.0", "4.1", "5.0", "5.1", "5.2", "6.0", "6.1", "6.2", "6.3", "7.0", "8.0", "9.0", "10.0", "11.0", "12.0", "12.1", "13.0", "14.0", "15.0", "15.1", "16.0", "17.0", "18.0"];
 pub static AGE: &[u8] = include_bytes!("age.bin");
 pub static BLOCKS: [(u32, u32, &str); 354] = [
     (0, 0, "No_Block"),
@@ -523,11 +505,7 @@ pub static BLOCKS: [(u32, u32, &str); 354] = [
     (0x1760, 0x177f, "Tagbanwa"),
     (0x1780, 0x17ff, "Khmer"),
     (0x1800, 0x18af, "Mongolian"),
-    (
-        0x18b0,
-        0x18ff,
-        "Unified Canadian Aboriginal Syllabics Extended",
-    ),
+    (0x18b0, 0x18ff, "Unified Canadian Aboriginal Syllabics Extended"),
     (0x1900, 0x194f, "Limbu"),
     (0x1950, 0x197f, "Tai Le"),
     (0x1980, 0x19df, "New Tai Lue"),
@@ -721,11 +699,7 @@ pub static BLOCKS: [(u32, u32, &str); 354] = [
     (0x119a0, 0x119ff, "Nandinagari"),
     (0x11a00, 0x11a4f, "Zanabazar Square"),
     (0x11a50, 0x11aaf, "Soyombo"),
-    (
-        0x11ab0,
-        0x11abf,
-        "Unified Canadian Aboriginal Syllabics Extended-A",
-    ),
+    (0x11ab0, 0x11abf, "Unified Canadian Aboriginal Syllabics Extended-A"),
     (0x11ac0, 0x11aff, "Pau Cin Hau"),
     (0x11b00, 0x11b5f, "Devanagari Extended-A"),
     (0x11b60, 0x11b7f, "Sharada Supplement"),
@@ -787,11 +761,7 @@ pub static BLOCKS: [(u32, u32, &str); 354] = [
     (0x1d360, 0x1d37f, "Counting Rod Numerals"),
     (0x1d400, 0x1d7ff, "Mathematical Alphanumeric Symbols"),
     (0x1d800, 0x1daaf, "Sutton SignWriting"),
-    (
-        0x1db00,
-        0x1dbff,
-        "Miscellaneous Symbols and Arrows Extended",
-    ),
+    (0x1db00, 0x1dbff, "Miscellaneous Symbols and Arrows Extended"),
     (0x1df00, 0x1dfff, "Latin Extended-G"),
     (0x1e000, 0x1e02f, "Glagolitic Supplement"),
     (0x1e030, 0x1e08f, "Cyrillic Extended-D"),
@@ -1008,81 +978,12 @@ pub static NUMERICS: [(u8, i64, u32); 165] = [
     (3, 20000000, 1),
 ];
 pub static NUMERIC: &[u8] = include_bytes!("numeric.bin");
-pub static DECOMPOSITION_TAGS: [&str; 17] = [
-    "", "noBreak", "compat", "super", "fraction", "sub", "font", "circle", "wide", "vertical",
-    "square", "isolated", "final", "initial", "medial", "small", "narrow",
-];
+pub static DECOMPOSITION_TAGS: [&str; 17] = ["", "noBreak", "compat", "super", "fraction", "sub", "font", "circle", "wide", "vertical", "square", "isolated", "final", "initial", "medial", "small", "narrow"];
 pub static DECOMP_RAW: &[u8] = include_bytes!("decomp_raw.bin");
 pub static DECOMP_RAW_POOL: &[u8] = include_bytes!("decomp_raw_pool.bin");
 pub static BINARY0: &[u8] = include_bytes!("binary0.bin");
 pub static BINARY1: &[u8] = include_bytes!("binary1.bin");
-pub static BINARY_NAMES: [&str; 65] = [
-    "ASCII",
-    "ASCII_Hex_Digit",
-    "Alphabetic",
-    "Any",
-    "Assigned",
-    "Bidi_Control",
-    "Bidi_Mirrored",
-    "Case_Ignorable",
-    "Cased",
-    "Changes_When_Casefolded",
-    "Changes_When_Casemapped",
-    "Changes_When_Lowercased",
-    "Changes_When_NFKC_Casefolded",
-    "Changes_When_Titlecased",
-    "Changes_When_Uppercased",
-    "Dash",
-    "Default_Ignorable_Code_Point",
-    "Deprecated",
-    "Diacritic",
-    "Emoji",
-    "Emoji_Component",
-    "Emoji_Modifier",
-    "Emoji_Modifier_Base",
-    "Emoji_Presentation",
-    "Expands_On_NFC",
-    "Expands_On_NFD",
-    "Expands_On_NFKC",
-    "Expands_On_NFKD",
-    "Extended_Pictographic",
-    "Extender",
-    "Full_Composition_Exclusion",
-    "Grapheme_Base",
-    "Grapheme_Extend",
-    "Grapheme_Link",
-    "Hex_Digit",
-    "Hyphen",
-    "IDS_Binary_Operator",
-    "IDS_Trinary_Operator",
-    "IDS_Unary_Operator",
-    "ID_Compat_Math_Continue",
-    "ID_Compat_Math_Start",
-    "ID_Continue",
-    "ID_Start",
-    "Ideographic",
-    "Join_Control",
-    "Logical_Order_Exception",
-    "Lowercase",
-    "Math",
-    "Modifier_Combining_Mark",
-    "Noncharacter_Code_Point",
-    "Pattern_Syntax",
-    "Pattern_White_Space",
-    "Prepended_Concatenation_Mark",
-    "Quotation_Mark",
-    "Radical",
-    "Regional_Indicator",
-    "Sentence_Terminal",
-    "Soft_Dotted",
-    "Terminal_Punctuation",
-    "Unified_Ideograph",
-    "Uppercase",
-    "Variation_Selector",
-    "White_Space",
-    "XID_Continue",
-    "XID_Start",
-];
+pub static BINARY_NAMES: [&str; 65] = ["ASCII", "ASCII_Hex_Digit", "Alphabetic", "Any", "Assigned", "Bidi_Control", "Bidi_Mirrored", "Case_Ignorable", "Cased", "Changes_When_Casefolded", "Changes_When_Casemapped", "Changes_When_Lowercased", "Changes_When_NFKC_Casefolded", "Changes_When_Titlecased", "Changes_When_Uppercased", "Dash", "Default_Ignorable_Code_Point", "Deprecated", "Diacritic", "Emoji", "Emoji_Component", "Emoji_Modifier", "Emoji_Modifier_Base", "Emoji_Presentation", "Expands_On_NFC", "Expands_On_NFD", "Expands_On_NFKC", "Expands_On_NFKD", "Extended_Pictographic", "Extender", "Full_Composition_Exclusion", "Grapheme_Base", "Grapheme_Extend", "Grapheme_Link", "Hex_Digit", "Hyphen", "IDS_Binary_Operator", "IDS_Trinary_Operator", "IDS_Unary_Operator", "ID_Compat_Math_Continue", "ID_Compat_Math_Start", "ID_Continue", "ID_Start", "Ideographic", "Join_Control", "Logical_Order_Exception", "Lowercase", "Math", "Modifier_Combining_Mark", "Noncharacter_Code_Point", "Pattern_Syntax", "Pattern_White_Space", "Prepended_Concatenation_Mark", "Quotation_Mark", "Radical", "Regional_Indicator", "Sentence_Terminal", "Soft_Dotted", "Terminal_Punctuation", "Unified_Ideograph", "Uppercase", "Variation_Selector", "White_Space", "XID_Continue", "XID_Start"];
 pub static BINARY_ALIASES: [(&str, u8); 120] = [
     ("ahex", 1),
     ("alpha", 2),
@@ -1479,7 +1380,9 @@ pub static CASE_RECORDS: [(u16, i32, i32, i32, i32); 203] = [
     (0, 0, -34, -34, 0),
 ];
 pub static CASE: &[u8] = include_bytes!("case.bin");
-pub static FULL_LOWER: [(u32, &[u32]); 1] = [(0x130, &[105, 775])];
+pub static FULL_LOWER: [(u32, &[u32]); 1] = [
+    (0x130, &[105, 775]),
+];
 pub static FULL_UPPER: [(u32, &[u32]); 103] = [
     (0xdf, &[83, 83]),
     (0x149, &[700, 78]),
@@ -1743,7 +1646,10 @@ pub static FULL_FOLD: [(u32, &[u32]); 105] = [
     (0xfb17, &[1396, 1389]),
     (0x1df95, &[115, 115]),
 ];
-pub static FOLD_TURKIC: [(u32, u32); 2] = [(0x49, 0x131), (0x130, 0x69)];
+pub static FOLD_TURKIC: [(u32, u32); 2] = [
+    (0x49, 0x131),
+    (0x130, 0x69),
+];
 pub static CONDITIONAL_CASING: [(u32, &str, &str, &[u32], &[u32], &[u32]); 16] = [
     (0x3a3, "", "Final_Sigma", &[962], &[931], &[931]),
     (0x307, "lt", "After_Soft_Dotted", &[775], &[], &[]),
@@ -2008,18 +1914,9 @@ pub static NAME_PATTERNS: [(u32, u32, &str); 20] = [
     (0x31350, 0x33479, "CJK UNIFIED IDEOGRAPH-"),
     (0x3d000, 0x3fc3f, "SMALL SEAL CHARACTER-"),
 ];
-pub static JAMO_L: [&str; 19] = [
-    "G", "GG", "N", "D", "DD", "R", "M", "B", "BB", "S", "SS", "", "J", "JJ", "C", "K", "T", "P",
-    "H",
-];
-pub static JAMO_V: [&str; 21] = [
-    "A", "AE", "YA", "YAE", "EO", "E", "YEO", "YE", "O", "WA", "WAE", "OE", "YO", "U", "WEO", "WE",
-    "WI", "YU", "EU", "YI", "I",
-];
-pub static JAMO_T: [&str; 28] = [
-    "", "G", "GG", "GS", "N", "NJ", "NH", "D", "L", "LG", "LM", "LB", "LS", "LT", "LP", "LH", "M",
-    "B", "BS", "S", "SS", "NG", "J", "C", "K", "T", "P", "H",
-];
+pub static JAMO_L: [&str; 19] = ["G", "GG", "N", "D", "DD", "R", "M", "B", "BB", "S", "SS", "", "J", "JJ", "C", "K", "T", "P", "H"];
+pub static JAMO_V: [&str; 21] = ["A", "AE", "YA", "YAE", "EO", "E", "YEO", "YE", "O", "WA", "WAE", "OE", "YO", "U", "WEO", "WE", "WI", "YU", "EU", "YI", "I"];
+pub static JAMO_T: [&str; 28] = ["", "G", "GG", "GS", "N", "NJ", "NH", "D", "L", "LG", "LM", "LB", "LS", "LT", "LP", "LH", "M", "B", "BS", "S", "SS", "NG", "J", "C", "K", "T", "P", "H"];
 pub static NAME_ALIASES: [(&str, u32); 481] = [
     ("ACK", 0x6),
     ("ACKNOWLEDGE", 0x6),
@@ -2040,10 +1937,7 @@ pub static NAME_ALIASES: [(&str, u32); 481] = [
     ("BREAK PERMITTED HERE", 0x82),
     ("BS", 0x8),
     ("BYTE ORDER MARK", 0xfeff),
-    (
-        "BYZANTINE MUSICAL SYMBOL FTHORA SKLIRON CHROMA VASIS",
-        0x1d0c5,
-    ),
+    ("BYZANTINE MUSICAL SYMBOL FTHORA SKLIRON CHROMA VASIS", 0x1d0c5),
     ("CAN", 0x18),
     ("CANCEL", 0x18),
     ("CANCEL CHARACTER", 0x94),
@@ -2130,10 +2024,7 @@ pub static NAME_ALIASES: [(&str, u32); 481] = [
     ("LAO LETTER RO", 0xea3),
     ("LATIN CAPITAL LETTER GHA", 0x1a2),
     ("LATIN SMALL LETTER GHA", 0x1a3),
-    (
-        "LEFTWARDS TRIANGLE-HEADED ARROW WITH DOUBLE VERTICAL STROKE",
-        0x2b7a,
-    ),
+    ("LEFTWARDS TRIANGLE-HEADED ARROW WITH DOUBLE VERTICAL STROKE", 0x2b7a),
     ("LF", 0xa),
     ("LINE FEED", 0xa),
     ("LINE TABULATION", 0xb),
@@ -2182,10 +2073,7 @@ pub static NAME_ALIASES: [(&str, u32); 481] = [
     ("PLD", 0x8b),
     ("PLU", 0x8c),
     ("PM", 0x9e),
-    (
-        "PRESENTATION FORM FOR VERTICAL RIGHT WHITE LENTICULAR BRACKET",
-        0xfe18,
-    ),
+    ("PRESENTATION FORM FOR VERTICAL RIGHT WHITE LENTICULAR BRACKET", 0xfe18),
     ("PRIVACY MESSAGE", 0x9e),
     ("PRIVATE USE ONE", 0x91),
     ("PRIVATE USE TWO", 0x92),
@@ -2197,10 +2085,7 @@ pub static NAME_ALIASES: [(&str, u32); 481] = [
     ("REVERSE INDEX", 0x8d),
     ("REVERSE LINE FEED", 0x8d),
     ("RI", 0x8d),
-    (
-        "RIGHTWARDS TRIANGLE-HEADED ARROW WITH DOUBLE VERTICAL STROKE",
-        0x2b7c,
-    ),
+    ("RIGHTWARDS TRIANGLE-HEADED ARROW WITH DOUBLE VERTICAL STROKE", 0x2b7c),
     ("RLE", 0x202b),
     ("RLI", 0x2067),
     ("RLM", 0x200f),
@@ -2517,32 +2402,14 @@ pub static NAME_ALIASES: [(&str, u32); 481] = [
 ];
 pub static NAMED_SEQUENCES: [(&str, &[u32]); 461] = [
     ("ARABIC SEQUENCE NOON WITH KEHEH", &[1606, 1705]),
-    (
-        "ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH AE",
-        &[1574, 1749],
-    ),
-    (
-        "ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH ALEF",
-        &[1574, 1575],
-    ),
-    (
-        "ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH ALEF MAKSURA",
-        &[1574, 1609],
-    ),
+    ("ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH AE", &[1574, 1749]),
+    ("ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH ALEF", &[1574, 1575]),
+    ("ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH ALEF MAKSURA", &[1574, 1609]),
     ("ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH E", &[1574, 1744]),
-    (
-        "ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH OE",
-        &[1574, 1734],
-    ),
+    ("ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH OE", &[1574, 1734]),
     ("ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH U", &[1574, 1735]),
-    (
-        "ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH WAW",
-        &[1574, 1608],
-    ),
-    (
-        "ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH YU",
-        &[1574, 1736],
-    ),
+    ("ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH WAW", &[1574, 1608]),
+    ("ARABIC SEQUENCE YEH WITH HAMZA ABOVE WITH YU", &[1574, 1736]),
     ("BENGALI LETTER KHINYA", &[2453, 2509, 2487]),
     ("BENGALI SEQUENCE FOR LETTER RHA", &[2466, 2492]),
     ("BENGALI SEQUENCE FOR LETTER RRA", &[2465, 2492]),
@@ -2632,59 +2499,26 @@ pub static NAMED_SEQUENCES: [(&str, &[u32]); 461] = [
     ("LATIN CAPITAL LETTER A WITH MACRON AND GRAVE", &[256, 768]),
     ("LATIN CAPITAL LETTER A WITH OGONEK AND ACUTE", &[260, 769]),
     ("LATIN CAPITAL LETTER A WITH OGONEK AND TILDE", &[260, 771]),
-    (
-        "LATIN CAPITAL LETTER E WITH CIRCUMFLEX AND CARON",
-        &[202, 780],
-    ),
-    (
-        "LATIN CAPITAL LETTER E WITH CIRCUMFLEX AND MACRON",
-        &[202, 772],
-    ),
-    (
-        "LATIN CAPITAL LETTER E WITH DOT ABOVE AND ACUTE",
-        &[278, 769],
-    ),
-    (
-        "LATIN CAPITAL LETTER E WITH DOT ABOVE AND TILDE",
-        &[278, 771],
-    ),
+    ("LATIN CAPITAL LETTER E WITH CIRCUMFLEX AND CARON", &[202, 780]),
+    ("LATIN CAPITAL LETTER E WITH CIRCUMFLEX AND MACRON", &[202, 772]),
+    ("LATIN CAPITAL LETTER E WITH DOT ABOVE AND ACUTE", &[278, 769]),
+    ("LATIN CAPITAL LETTER E WITH DOT ABOVE AND TILDE", &[278, 771]),
     ("LATIN CAPITAL LETTER E WITH OGONEK AND ACUTE", &[280, 769]),
     ("LATIN CAPITAL LETTER E WITH OGONEK AND TILDE", &[280, 771]),
-    (
-        "LATIN CAPITAL LETTER E WITH VERTICAL LINE BELOW",
-        &[69, 809],
-    ),
-    (
-        "LATIN CAPITAL LETTER E WITH VERTICAL LINE BELOW AND ACUTE",
-        &[201, 809],
-    ),
-    (
-        "LATIN CAPITAL LETTER E WITH VERTICAL LINE BELOW AND GRAVE",
-        &[200, 809],
-    ),
+    ("LATIN CAPITAL LETTER E WITH VERTICAL LINE BELOW", &[69, 809]),
+    ("LATIN CAPITAL LETTER E WITH VERTICAL LINE BELOW AND ACUTE", &[201, 809]),
+    ("LATIN CAPITAL LETTER E WITH VERTICAL LINE BELOW AND GRAVE", &[200, 809]),
     ("LATIN CAPITAL LETTER I WITH MACRON AND GRAVE", &[298, 768]),
     ("LATIN CAPITAL LETTER I WITH OGONEK AND ACUTE", &[302, 769]),
     ("LATIN CAPITAL LETTER I WITH OGONEK AND TILDE", &[302, 771]),
     ("LATIN CAPITAL LETTER J WITH TILDE", &[74, 771]),
     ("LATIN CAPITAL LETTER L WITH TILDE", &[76, 771]),
     ("LATIN CAPITAL LETTER M WITH TILDE", &[77, 771]),
-    (
-        "LATIN CAPITAL LETTER O WITH VERTICAL LINE BELOW",
-        &[79, 809],
-    ),
-    (
-        "LATIN CAPITAL LETTER O WITH VERTICAL LINE BELOW AND ACUTE",
-        &[211, 809],
-    ),
-    (
-        "LATIN CAPITAL LETTER O WITH VERTICAL LINE BELOW AND GRAVE",
-        &[210, 809],
-    ),
+    ("LATIN CAPITAL LETTER O WITH VERTICAL LINE BELOW", &[79, 809]),
+    ("LATIN CAPITAL LETTER O WITH VERTICAL LINE BELOW AND ACUTE", &[211, 809]),
+    ("LATIN CAPITAL LETTER O WITH VERTICAL LINE BELOW AND GRAVE", &[210, 809]),
     ("LATIN CAPITAL LETTER R WITH TILDE", &[82, 771]),
-    (
-        "LATIN CAPITAL LETTER S WITH VERTICAL LINE BELOW",
-        &[83, 809],
-    ),
+    ("LATIN CAPITAL LETTER S WITH VERTICAL LINE BELOW", &[83, 809]),
     ("LATIN CAPITAL LETTER U WITH MACRON AND ACUTE", &[362, 769]),
     ("LATIN CAPITAL LETTER U WITH MACRON AND GRAVE", &[362, 768]),
     ("LATIN CAPITAL LETTER U WITH MACRON AND TILDE", &[362, 771]),
@@ -2694,66 +2528,30 @@ pub static NAMED_SEQUENCES: [(&str, &[u32]); 461] = [
     ("LATIN SMALL LETTER A WITH OGONEK AND ACUTE", &[261, 769]),
     ("LATIN SMALL LETTER A WITH OGONEK AND TILDE", &[261, 771]),
     ("LATIN SMALL LETTER AE WITH GRAVE", &[230, 768]),
-    (
-        "LATIN SMALL LETTER E WITH CIRCUMFLEX AND CARON",
-        &[234, 780],
-    ),
-    (
-        "LATIN SMALL LETTER E WITH CIRCUMFLEX AND MACRON",
-        &[234, 772],
-    ),
+    ("LATIN SMALL LETTER E WITH CIRCUMFLEX AND CARON", &[234, 780]),
+    ("LATIN SMALL LETTER E WITH CIRCUMFLEX AND MACRON", &[234, 772]),
     ("LATIN SMALL LETTER E WITH DOT ABOVE AND ACUTE", &[279, 769]),
     ("LATIN SMALL LETTER E WITH DOT ABOVE AND TILDE", &[279, 771]),
     ("LATIN SMALL LETTER E WITH OGONEK AND ACUTE", &[281, 769]),
     ("LATIN SMALL LETTER E WITH OGONEK AND TILDE", &[281, 771]),
     ("LATIN SMALL LETTER E WITH VERTICAL LINE BELOW", &[101, 809]),
-    (
-        "LATIN SMALL LETTER E WITH VERTICAL LINE BELOW AND ACUTE",
-        &[233, 809],
-    ),
-    (
-        "LATIN SMALL LETTER E WITH VERTICAL LINE BELOW AND GRAVE",
-        &[232, 809],
-    ),
+    ("LATIN SMALL LETTER E WITH VERTICAL LINE BELOW AND ACUTE", &[233, 809]),
+    ("LATIN SMALL LETTER E WITH VERTICAL LINE BELOW AND GRAVE", &[232, 809]),
     ("LATIN SMALL LETTER HOOKED SCHWA WITH ACUTE", &[602, 769]),
     ("LATIN SMALL LETTER HOOKED SCHWA WITH GRAVE", &[602, 768]),
-    (
-        "LATIN SMALL LETTER I WITH DOT ABOVE AND ACUTE",
-        &[105, 775, 769],
-    ),
-    (
-        "LATIN SMALL LETTER I WITH DOT ABOVE AND GRAVE",
-        &[105, 775, 768],
-    ),
-    (
-        "LATIN SMALL LETTER I WITH DOT ABOVE AND TILDE",
-        &[105, 775, 771],
-    ),
+    ("LATIN SMALL LETTER I WITH DOT ABOVE AND ACUTE", &[105, 775, 769]),
+    ("LATIN SMALL LETTER I WITH DOT ABOVE AND GRAVE", &[105, 775, 768]),
+    ("LATIN SMALL LETTER I WITH DOT ABOVE AND TILDE", &[105, 775, 771]),
     ("LATIN SMALL LETTER I WITH MACRON AND GRAVE", &[299, 768]),
-    (
-        "LATIN SMALL LETTER I WITH OGONEK AND DOT ABOVE AND ACUTE",
-        &[303, 775, 769],
-    ),
-    (
-        "LATIN SMALL LETTER I WITH OGONEK AND DOT ABOVE AND TILDE",
-        &[303, 775, 771],
-    ),
-    (
-        "LATIN SMALL LETTER J WITH DOT ABOVE AND TILDE",
-        &[106, 775, 771],
-    ),
+    ("LATIN SMALL LETTER I WITH OGONEK AND DOT ABOVE AND ACUTE", &[303, 775, 769]),
+    ("LATIN SMALL LETTER I WITH OGONEK AND DOT ABOVE AND TILDE", &[303, 775, 771]),
+    ("LATIN SMALL LETTER J WITH DOT ABOVE AND TILDE", &[106, 775, 771]),
     ("LATIN SMALL LETTER L WITH TILDE", &[108, 771]),
     ("LATIN SMALL LETTER M WITH TILDE", &[109, 771]),
     ("LATIN SMALL LETTER NG WITH TILDE ABOVE", &[110, 864, 103]),
     ("LATIN SMALL LETTER O WITH VERTICAL LINE BELOW", &[111, 809]),
-    (
-        "LATIN SMALL LETTER O WITH VERTICAL LINE BELOW AND ACUTE",
-        &[243, 809],
-    ),
-    (
-        "LATIN SMALL LETTER O WITH VERTICAL LINE BELOW AND GRAVE",
-        &[242, 809],
-    ),
+    ("LATIN SMALL LETTER O WITH VERTICAL LINE BELOW AND ACUTE", &[243, 809]),
+    ("LATIN SMALL LETTER O WITH VERTICAL LINE BELOW AND GRAVE", &[242, 809]),
     ("LATIN SMALL LETTER OPEN O WITH ACUTE", &[596, 769]),
     ("LATIN SMALL LETTER OPEN O WITH GRAVE", &[596, 768]),
     ("LATIN SMALL LETTER R WITH TILDE", &[114, 771]),
@@ -2767,14 +2565,8 @@ pub static NAMED_SEQUENCES: [(&str, &[u32]); 461] = [
     ("LATIN SMALL LETTER U WITH MACRON AND TILDE", &[363, 771]),
     ("LATIN SMALL LETTER U WITH OGONEK AND ACUTE", &[371, 769]),
     ("LATIN SMALL LETTER U WITH OGONEK AND TILDE", &[371, 771]),
-    (
-        "MODIFIER LETTER EXTRA-HIGH EXTRA-LOW CONTOUR TONE BAR",
-        &[741, 745],
-    ),
-    (
-        "MODIFIER LETTER EXTRA-LOW EXTRA-HIGH CONTOUR TONE BAR",
-        &[745, 741],
-    ),
+    ("MODIFIER LETTER EXTRA-HIGH EXTRA-LOW CONTOUR TONE BAR", &[741, 745]),
+    ("MODIFIER LETTER EXTRA-LOW EXTRA-HIGH CONTOUR TONE BAR", &[745, 741]),
     ("ORIYA SEQUENCE FOR LETTER RHA", &[2850, 2876]),
     ("ORIYA SEQUENCE FOR LETTER RRA", &[2849, 2876]),
     ("SINHALA CONSONANT SIGN RAKAARAANSAYA", &[3530, 8205, 3515]),

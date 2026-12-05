@@ -145,3 +145,77 @@ fn options_change_the_order() {
     assert_eq!(compare("", "a", "b"), Less);
     assert_eq!(compare("root", "a", "b"), Less);
 }
+
+/// `compare` takes shortcuts (the first primary difference, found without building the keys); it must give
+/// exactly what comparing the sort keys gives, for text of every script and for tailored orders.
+#[test]
+fn compare_agrees_with_the_sort_keys() {
+    let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../evaluation/development/unicode/fixtures/corpus.txt");
+    let unescape = |text: &str| {
+        let mut out = String::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => out.push(other),
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    let corpus: Vec<String> = std::fs::read_to_string(fixtures)
+        .unwrap()
+        .split('\n')
+        .map(unescape)
+        .collect();
+    let mut checked = 0usize;
+    for locale in [
+        "root",
+        "de",
+        "sv",
+        "ja",
+        "ko",
+        "zh-u-co-pinyin",
+        "es-u-co-trad",
+        "cs",
+        "th",
+        "en-u-ks-level1",
+        "en-u-kn-true",
+        "ar",
+        "hi",
+        "fr-u-kb-true",
+    ] {
+        let collator = Collator::new(locale).unwrap();
+        for i in 0..corpus.len() - 1 {
+            // neighbours, strings that share a beginning, and distant pairs
+            for other in [i + 1, (i * 31 + 7) % corpus.len()] {
+                let (a, b) = (&corpus[i], &corpus[other]);
+                let want = collator.sort_key(a).cmp(&collator.sort_key(b));
+                assert_eq!(
+                    collator.compare(a, b),
+                    want,
+                    "{locale}: {a:?} against {b:?}"
+                );
+                checked += 1;
+            }
+            // the same text with a changed ending
+            let a = &corpus[i];
+            let cut: String = a.chars().take(a.chars().count() / 2).collect();
+            let b = format!("{cut}\u{301}x");
+            let want = collator.sort_key(a).cmp(&collator.sort_key(&b));
+            assert_eq!(
+                collator.compare(a, &b),
+                want,
+                "{locale}: {a:?} against {b:?}"
+            );
+            checked += 1;
+        }
+    }
+    println!("{checked} pairs compared in 14 locale setups, all equal to the sort key order");
+}

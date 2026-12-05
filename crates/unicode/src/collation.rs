@@ -6,12 +6,42 @@
 //! weights are wide enough to insert new ones between any two), the tailorings from the CLDR rule text,
 //! which is parsed and applied when a locale is first used.
 
-use crate::normalize::{combining_class_of, normalize, Form};
+use crate::normalize::{
+    combining_class_of, decompose_char, is_nfd_starter, is_normalized, normalize, Form,
+};
 use crate::tables::*;
 use crate::trie::Trie;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// A small, fast hasher for the lookups made once per character while building a sort key (the data is
+/// our own, so no defence against collision attacks is needed).
+#[derive(Default, Clone, Copy)]
+struct Fx(u64);
+
+const FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
+
+impl Hasher for Fx {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(byte)).wrapping_mul(FX_SEED);
+        }
+    }
+    fn write_u32(&mut self, value: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(value)).wrapping_mul(FX_SEED);
+    }
+    fn write_usize(&mut self, value: usize) {
+        self.0 = (self.0.rotate_left(5) ^ value as u64).wrapping_mul(FX_SEED);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
+type FxSet<K> = HashSet<K, BuildHasherDefault<Fx>>;
 
 const T_SINGLE: Trie = Trie::new(COLL_SINGLE);
 
@@ -81,13 +111,17 @@ fn implicit(cp: u32) -> Ce {
 type RootContraction = (&'static [u32], u32, u8);
 
 /// Tailored contractions: for one main string, each (prefix, elements).
-type TailoredContractions = HashMap<Vec<u32>, Vec<(Vec<u32>, Vec<Ce>)>>;
+type TailoredContractions = FxMap<Vec<u32>, Vec<(Vec<u32>, Vec<Ce>)>>;
 
 struct Root {
     /// main string -> (prefix, offset, count)
-    contractions: HashMap<&'static [u32], Vec<RootContraction>>,
-    max_len: HashMap<u32, usize>,
-    prefixes: HashSet<&'static [u32]>,
+    contractions: FxMap<&'static [u32], Vec<RootContraction>>,
+    max_len: FxMap<u32, usize>,
+    prefixes: FxSet<&'static [u32]>,
+    /// Characters that start a contraction or a context rule.
+    complex: FxSet<u32>,
+    /// Characters that continue a contraction (at its second place or later).
+    nonfirst: FxSet<u32>,
     primaries: Vec<u64>,
     secondaries: Vec<u32>,
     tertiaries: Vec<u32>,
@@ -96,10 +130,14 @@ struct Root {
 fn root() -> &'static Root {
     static ROOT: OnceLock<Root> = OnceLock::new();
     ROOT.get_or_init(|| {
-        let mut contractions: HashMap<&'static [u32], Vec<RootContraction>> = HashMap::new();
-        let mut max_len: HashMap<u32, usize> = HashMap::new();
-        let mut prefixes: HashSet<&'static [u32]> = HashSet::new();
+        let mut contractions: FxMap<&'static [u32], Vec<RootContraction>> = FxMap::default();
+        let mut max_len: FxMap<u32, usize> = FxMap::default();
+        let mut prefixes: FxSet<&'static [u32]> = FxSet::default();
+        let mut complex: FxSet<u32> = FxSet::default();
+        let mut nonfirst: FxSet<u32> = FxSet::default();
         for &(prefix, main, offset, count) in COLL_CONTRACTIONS.iter() {
+            complex.insert(main[0]);
+            nonfirst.extend(main[1..].iter().copied());
             contractions
                 .entry(main)
                 .or_default()
@@ -123,6 +161,8 @@ fn root() -> &'static Root {
             contractions,
             max_len,
             prefixes,
+            complex,
+            nonfirst,
             primaries: primaries.into_iter().collect(),
             secondaries: secondaries.into_iter().collect(),
             tertiaries: tertiaries.into_iter().collect(),
@@ -272,11 +312,13 @@ impl Default for Settings {
 
 #[derive(Default)]
 struct Tailoring {
-    singles: HashMap<u32, Vec<Ce>>,
+    singles: FxMap<u32, Vec<Ce>>,
     contractions: TailoredContractions,
-    max_len: HashMap<u32, usize>,
-    prefixes: HashSet<Vec<u32>>,
-    suppressed: HashSet<u32>,
+    max_len: FxMap<u32, usize>,
+    prefixes: FxSet<Vec<u32>>,
+    suppressed: FxSet<u32>,
+    complex: FxSet<u32>,
+    nonfirst: FxSet<u32>,
     settings: Settings,
     reorder: Option<Vec<u8>>,
 }
@@ -1206,9 +1248,12 @@ fn finish(builder: Builder) -> Tailoring {
     };
     let mut tailoring = Tailoring {
         settings: builder.settings.clone(),
-        suppressed: builder.suppressed.clone(),
+        suppressed: builder.suppressed.iter().copied().collect(),
         ..Tailoring::default()
     };
+    for &cp in &tailoring.suppressed.clone() {
+        tailoring.complex.insert(cp);
+    }
     for entry in &builder.entries {
         let ces: Vec<Ce> = entry
             .ces
@@ -1219,6 +1264,8 @@ fn finish(builder: Builder) -> Tailoring {
         if entry.main.len() == 1 && entry.prefix.is_empty() {
             tailoring.singles.insert(entry.main[0], ces);
         } else {
+            tailoring.complex.insert(entry.main[0]);
+            tailoring.nonfirst.extend(entry.main[1..].iter().copied());
             let longest = tailoring.max_len.entry(entry.main[0]).or_insert(1);
             *longest = (*longest).max(entry.main.len());
             for end in 1..entry.main.len() {
@@ -1503,6 +1550,27 @@ impl Collator {
         }
     }
 
+    /// Appends the elements of one character that starts no contraction.
+    fn push_single(&self, cp: u32, out: &mut Vec<Ce>) {
+        if let Some(ces) = self.tailoring.singles.get(&cp) {
+            out.extend_from_slice(ces);
+            return;
+        }
+        let value = T_SINGLE.get64(cp);
+        if value >> 32 & 1 == 0 {
+            out.push(implicit(cp));
+            return;
+        }
+        let offset = (value & 0xff_ffff) as usize;
+        let count = (value >> 24 & 0xff) as usize;
+        for entry in offset..offset + count {
+            let ce = root_ce(entry);
+            if ce.p != 0 || ce.s != 0 || ce.t != 0 {
+                out.push(ce);
+            }
+        }
+    }
+
     fn max_len(&self, first: u32) -> usize {
         let a = self.tailoring.max_len.get(&first).copied().unwrap_or(1);
         let b = if self.tailoring.suppressed.contains(&first) {
@@ -1529,6 +1597,9 @@ impl Collator {
     /// Returns the next index, the indexes consumed out of order (discontiguous), and the elements.
     fn match_at(&self, chars: &[u32], at: usize, skip: &[bool]) -> (usize, Vec<usize>, Vec<Ce>) {
         let first = chars[at];
+        if !self.tailoring.complex.contains(&first) && !root().complex.contains(&first) {
+            return (at + 1, Vec::new(), self.single(first));
+        }
         let max = self.max_len(first).min(chars.len() - at);
         let before = &chars[..at];
         let mut len = 1;
@@ -1589,26 +1660,45 @@ impl Collator {
     }
 
     fn elements(&self, text: &str) -> Vec<Ce> {
-        let chars: Vec<u32> = normalize(text, Form::Nfd)
-            .chars()
-            .map(|c| c as u32)
-            .collect();
-        let mut skip = vec![false; chars.len()];
+        let chars: Vec<u32> = if is_normalized(text, Form::Nfd) {
+            text.chars().map(|c| c as u32).collect()
+        } else {
+            normalize(text, Form::Nfd)
+                .chars()
+                .map(|c| c as u32)
+                .collect()
+        };
+        self.elements_from(&chars, 0)
+    }
+
+    /// The elements of `chars[start..]` (already in NFD); the characters before `start` are context only.
+    fn elements_from(&self, chars: &[u32], start: usize) -> Vec<Ce> {
+        // Which characters a discontiguous contraction already used; allocated only when one does.
+        let mut skip: Vec<bool> = Vec::new();
         let mut out: Vec<Ce> = Vec::with_capacity(chars.len() + 4);
-        let mut i = 0;
+        let mut i = start;
         while i < chars.len() {
-            if skip[i] {
+            if skip.get(i).copied().unwrap_or(false) {
                 i += 1;
                 continue;
             }
             if self.settings.numeric {
-                if let Some((end, digits)) = numeric_run(&chars, i) {
+                if let Some((end, digits)) = numeric_run(chars, i) {
                     numeric_elements(&digits, &mut out);
                     i = end;
                     continue;
                 }
             }
-            let (next, removed, ces) = self.match_at(&chars, i, &skip);
+            let first = chars[i];
+            if !self.tailoring.complex.contains(&first) && !root().complex.contains(&first) {
+                self.push_single(first, &mut out);
+                i += 1;
+                continue;
+            }
+            let (next, removed, ces) = self.match_at(chars, i, &skip);
+            if !removed.is_empty() {
+                skip.resize(chars.len(), false);
+            }
             for index in removed {
                 skip[index] = true;
             }
@@ -1635,12 +1725,6 @@ impl Collator {
 
     fn rank(&self, p: u64) -> u64 {
         let p32 = (p >> 24) as u32;
-        let g = groups();
-        let index = g.index_of(p32);
-        let rank = match &self.ranks {
-            Some(ranks) => u64::from(ranks[index.min(ranks.len() - 1)]),
-            None => 2,
-        };
         // The trailing weights (U+FFFD, U+FFFF) and the merge separator keep their places.
         if p32 >= 0xEF00_0000 {
             return 0xFF << 56 | p;
@@ -1648,6 +1732,10 @@ impl Collator {
         if p32 < 0x0300_0000 {
             return 1 << 56 | p;
         }
+        let rank = match &self.ranks {
+            Some(ranks) => u64::from(ranks[groups().index_of(p32).min(ranks.len() - 1)]),
+            None => 2,
+        };
         rank << 56 | p
     }
 
@@ -1655,6 +1743,9 @@ impl Collator {
     pub fn sort_key(&self, text: &str) -> Vec<u8> {
         let ces = self.elements(text);
         let s = &self.settings;
+        if !s.shifted && !s.case_level && s.strength <= 4 {
+            return self.plain_key(&ces);
+        }
         let limit = self.variable_limit();
         let mut primary: Vec<u64> = Vec::new();
         let mut secondary: Vec<u32> = Vec::new();
@@ -1756,12 +1847,315 @@ impl Collator {
         key
     }
 
+    /// The key for the usual settings (no shifting, no case level, at most tertiary strength), written in
+    /// one pass.
+    fn plain_key(&self, ces: &[Ce]) -> Vec<u8> {
+        let s = &self.settings;
+        let mut key: Vec<u8> = Vec::with_capacity(ces.len() * 12 + 8);
+        let mut secondary: Vec<u32> = Vec::with_capacity(ces.len());
+        let mut tertiary: Vec<u32> = Vec::with_capacity(ces.len());
+        for ce in ces {
+            if ce.p != 0 {
+                key.extend(self.rank(ce.p).to_be_bytes());
+            }
+            if ce.s != 0 {
+                secondary.push(ce.s);
+            }
+            if ce.t != 0 {
+                let case_bits = (ce.t >> 30) & 3;
+                tertiary.push(match s.case_first {
+                    1 => {
+                        let order = match case_bits {
+                            2 => 0,
+                            1 => 1,
+                            _ => 2,
+                        };
+                        (ce.t & 0x3FFF_FFFF) | (order << 30)
+                    }
+                    -1 => ce.t,
+                    _ => ce.t & 0x3FFF_FFFF,
+                });
+            }
+        }
+        if s.strength >= 2 {
+            key.push(0);
+            if s.backwards {
+                secondary.reverse();
+            }
+            for weight in &secondary {
+                key.extend(weight.to_be_bytes());
+            }
+        }
+        if s.strength >= 3 {
+            key.push(0);
+            for weight in &tertiary {
+                let mut bytes = weight.to_be_bytes();
+                if bytes[0] == 0 {
+                    bytes[0] = 1;
+                }
+                key.extend(bytes);
+            }
+        }
+        key
+    }
+
+    /// Whether a character can start a piece of text that is collated on its own: a starter (combining
+    /// class 0) that continues no contraction.
+    fn starts_piece(&self, c: char) -> bool {
+        let cp = c as u32;
+        let first = if is_nfd_starter(cp) {
+            cp
+        } else if combining_class_of(cp) != 0 {
+            return false;
+        } else {
+            decompose_char(c, false)[0] as u32
+        };
+        combining_class_of(first) == 0
+            && !self.tailoring.nonfirst.contains(&first)
+            && !root().nonfirst.contains(&first)
+    }
+
+    /// The primary weights of the text, one at a time, as long as every character needs no context.
+    fn primary_stream<'a>(&'a self, text: &'a str) -> PrimaryStream<'a> {
+        PrimaryStream {
+            collator: self,
+            chars: text.chars(),
+            buffer: [0; 16],
+            count: 0,
+            next: 0,
+        }
+    }
+
+    /// The part of the answer that most pairs of texts settle: the first primary difference, looked for in a
+    /// window past the common beginning that grows when the windows agree. `None` when the primary weights
+    /// do not decide (the texts are equal at the primary level, or an option needs the whole key).
+    fn compare_primary(&self, left: &str, right: &str) -> Option<Ordering> {
+        let s = &self.settings;
+        if s.numeric || s.shifted || s.strength < 1 {
+            return None;
+        }
+        let (lb, rb) = (left.as_bytes(), right.as_bytes());
+        let mut common = 0;
+        while common < lb.len() && common < rb.len() && lb[common] == rb[common] {
+            common += 1;
+        }
+        while common > 0 && !left.is_char_boundary(common) {
+            common -= 1;
+        }
+        // Back to a place where both texts can be cut: the character after it starts a piece.
+        let cut_ok = |text: &str, at: usize| {
+            text[at..]
+                .chars()
+                .next()
+                .is_none_or(|c| self.starts_piece(c))
+        };
+        while common > 0 && !(cut_ok(left, common) && cut_ok(right, common)) {
+            common -= 1;
+            while common > 0 && !left.is_char_boundary(common) {
+                common -= 1;
+            }
+        }
+        // The usual case: both texts are plain from the cut on, and a primary weight differs soon.
+        {
+            let mut a = self.primary_stream(&left[common..]);
+            let mut b = self.primary_stream(&right[common..]);
+            loop {
+                match (a.next_primary(), b.next_primary()) {
+                    (Step::Weight(x), Step::Weight(y)) => {
+                        if x != y {
+                            return Some(x.cmp(&y));
+                        }
+                    }
+                    (Step::End, Step::End) => return None,
+                    (Step::End, Step::Weight(_)) => return Some(Ordering::Less),
+                    (Step::Weight(_), Step::End) => return Some(Ordering::Greater),
+                    _ => break,
+                }
+            }
+        }
+        // Context for rules that look back: the last few characters before the cut, from a starter on.
+        let context = {
+            let head = &left[..common];
+            let mut at = common;
+            let mut count = 0;
+            for (index, c) in head.char_indices().rev() {
+                at = index;
+                count += 1;
+                if count >= 12 && combining_class_of(c as u32) == 0 {
+                    break;
+                }
+            }
+            if head.is_empty() {
+                at = 0;
+            }
+            normalize(&head[at..], Form::Nfd)
+                .chars()
+                .map(|c| c as u32)
+                .collect::<Vec<u32>>()
+        };
+        let mut window = 24usize;
+        loop {
+            let mut sides: [(Vec<u64>, bool); 2] = [(Vec::new(), false), (Vec::new(), false)];
+            for (side, text) in [left, right].into_iter().enumerate() {
+                let tail = &text[common..];
+                // `window` characters, then on to the next place the text can be cut.
+                let mut end = tail.len();
+                for (seen, (index, c)) in tail.char_indices().enumerate() {
+                    if seen >= window && self.starts_piece(c) {
+                        end = index;
+                        break;
+                    }
+                }
+                let mut chars = context.clone();
+                let start = chars.len();
+                chars.extend(normalize(&tail[..end], Form::Nfd).chars().map(|c| c as u32));
+                let ces = self.elements_from(&chars, start);
+                sides[side] = (
+                    ces.iter()
+                        .filter(|ce| ce.p != 0)
+                        .map(|ce| self.rank(ce.p))
+                        .collect(),
+                    end == tail.len(),
+                );
+            }
+            let ((a, a_done), (b, b_done)) = (&sides[0], &sides[1]);
+            let shared = a.len().min(b.len());
+            if let Some(at) = (0..shared).find(|&i| a[i] != b[i]) {
+                return Some(a[at].cmp(&b[at]));
+            }
+            if *a_done && *b_done {
+                return match a.len().cmp(&b.len()) {
+                    Ordering::Equal => None,
+                    other => Some(other),
+                };
+            }
+            if window > left.len().max(right.len()) {
+                return None;
+            }
+            window *= 8;
+        }
+    }
+
     /// Compares two texts in this collation.
     pub fn compare(&self, left: &str, right: &str) -> Ordering {
         if left == right {
             return Ordering::Equal;
         }
+        if let Some(order) = self.compare_primary(left, right) {
+            return order;
+        }
         self.sort_key(left).cmp(&self.sort_key(right))
+    }
+}
+
+enum Step {
+    Weight(u64),
+    End,
+    Bail,
+}
+
+/// Primary weights read from simple characters without building any list.
+struct PrimaryStream<'a> {
+    collator: &'a Collator,
+    chars: std::str::Chars<'a>,
+    buffer: [u64; 16],
+    count: usize,
+    next: usize,
+}
+
+impl PrimaryStream<'_> {
+    /// Adds the primary weights of one character that needs no context. With `ignorable_only` a character
+    /// that has a primary weight is refused (a combining mark must not, or the order of marks would matter).
+    fn push_plain(&mut self, cp: u32, ignorable_only: bool) -> bool {
+        let collator = self.collator;
+        if let Some(ces) = collator.tailoring.singles.get(&cp) {
+            for ce in ces.iter().filter(|ce| ce.p != 0) {
+                if ignorable_only || self.count == self.buffer.len() {
+                    return false;
+                }
+                self.buffer[self.count] = collator.rank(ce.p);
+                self.count += 1;
+            }
+            return true;
+        }
+        let value = T_SINGLE.get64(cp);
+        if value >> 32 & 1 == 0 {
+            if ignorable_only || self.count == self.buffer.len() {
+                return false;
+            }
+            self.buffer[self.count] = collator.rank(implicit(cp).p);
+            self.count += 1;
+            return true;
+        }
+        let offset = (value & 0xff_ffff) as usize;
+        let count = (value >> 24 & 0xff) as usize;
+        for entry in offset..offset + count {
+            let ce = root_ce(entry);
+            if ce.p != 0 {
+                if ignorable_only || self.count == self.buffer.len() {
+                    return false;
+                }
+                self.buffer[self.count] = collator.rank(ce.p);
+                self.count += 1;
+            }
+        }
+        true
+    }
+
+    /// Whether a character takes no part in a contraction or a context rule.
+    fn is_free(&self, cp: u32) -> bool {
+        let c = self.collator;
+        !c.tailoring.complex.contains(&cp)
+            && !root().complex.contains(&cp)
+            && !c.tailoring.nonfirst.contains(&cp)
+            && !root().nonfirst.contains(&cp)
+    }
+
+    /// Adds one character's weights; false when the general path is needed.
+    fn push_char(&mut self, c: char) -> bool {
+        let cp = c as u32;
+        if !self.is_free(cp) {
+            return false;
+        }
+        if is_nfd_starter(cp) {
+            return self.push_plain(cp, false);
+        }
+        if combining_class_of(cp) != 0 {
+            return self.push_plain(cp, true);
+        }
+        // A character that decomposes (a Hangul syllable into its jamo too): its parts, each plain.
+        for part in decompose_char(c, false) {
+            let part = part as u32;
+            if !self.is_free(part) {
+                return false;
+            }
+            let ok = if combining_class_of(part) != 0 {
+                self.push_plain(part, true)
+            } else {
+                self.push_plain(part, false)
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn next_primary(&mut self) -> Step {
+        loop {
+            if self.next < self.count {
+                self.next += 1;
+                return Step::Weight(self.buffer[self.next - 1]);
+            }
+            let Some(c) = self.chars.next() else {
+                return Step::End;
+            };
+            self.count = 0;
+            self.next = 0;
+            if !self.push_char(c) {
+                return Step::Bail;
+            }
+        }
     }
 }
 

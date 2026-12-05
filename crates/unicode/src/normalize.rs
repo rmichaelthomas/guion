@@ -322,6 +322,16 @@ pub fn is_normalized(text: &str, form: Form) -> bool {
     }
 }
 
+/// Whether a character is a starter (combining class 0) that has no canonical decomposition, so it stands
+/// for itself in NFD.
+pub fn is_nfd_starter(cp: u32) -> bool {
+    if cp < 0x80 {
+        return true;
+    }
+    let d = data(cp);
+    ccc(d) == 0 && d & HAS_NFD == 0 && !is_hangul_syllable(cp)
+}
+
 /// The canonical combining class of a code point (as [`crate::props::combining_class`]).
 pub fn combining_class_of(cp: u32) -> u8 {
     ccc(data(cp))

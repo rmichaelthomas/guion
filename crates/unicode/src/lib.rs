@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 #[path = "generated/tables.rs"]
+#[rustfmt::skip]
 #[allow(dead_code, clippy::all)]
 mod tables;
 
