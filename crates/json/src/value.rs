@@ -351,7 +351,11 @@ impl Display for Value {
 }
 
 impl ToJson for Value {
+    #[inline]
     fn to_json<E: Emitter>(&self, out: &mut E) -> crate::Result<()> {
+        if out.write_value(self) {
+            return Ok(());
+        }
         match self {
             Value::Null => out.null(),
             Value::Bool(value) => out.boolean(*value),

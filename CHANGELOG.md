@@ -2,6 +2,11 @@
 
 Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview.2, were published before this release. 0.2.0 is the first release with a written [stability policy](docs/stability-policy.md).
 
+## Unreleased
+
+- No behaviour change. `serde` and `serde_json` are removed from every crate of the workspace, the site's compiler adapter and the tools: Guion has its own JSON engine in `crates/json` (no dependencies, safe Rust) for parsing, writing, typed requests and the column projection. Artifact format stays 100. An object key spelled `$serde_json::private::Number` is now an ordinary key everywhere. A few malformed inputs that used to panic the old reader (a lone quote after a backslash in a key, 74 of them in the recorded mutations) now return their `R_JSON_PARSE` error. `serde` stays in the lock file only for `reqwest`; `serde_json` stays there only for `reqwest`'s `wasm32` target. Against `serde_json` 1.0.151 on one Apple M1 Pro (best of 5, lower of two runs; `evaluation/development/json/results.json`): every lane within 1.085 of its time, `canada.json` parsing in 0.39 and pretty-printing in 0.69, the 100 MB JSON Lines file in 0.985 to 0.996. `guion_vm.wasm` is 5,727,623 bytes (was 5,833,749) and `guion_compiler.wasm` 794,323 (was 850,727).
+- `std:json` gains `json_stringify_ascii(value)` and `json_stringify_with(value, indent, ascii_only, item_separator, key_separator)`: the `ensure_ascii`, `indent` and `separators` options of Python's `json.dumps`, written in Guion on the existing built-ins.
+
 ## 0.12.0 — 2026-12-04
 
 Artifact format 100 (older artifacts still load; a program that uses a function below needs this runtime). Nothing is removed or renamed, and no word is newly reserved except the module names `parquet` and `zip`. Guion now has its own zstd, Brotli, deflate (with zlib and gzip), zip, tar, bzip2 and xz, all in safe Rust: `ruzstd`, `twox-hash`, `brotli-decompressor`, `flate2` and `tar` are gone from the build. The `frames` package is at 0.3.0 (Parquet) and the `web` package at 0.4.0 (response compression) on the registry, and both need this release.

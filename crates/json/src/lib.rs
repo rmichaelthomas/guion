@@ -22,8 +22,8 @@ mod value;
 pub use convert::{describe, invalid_type, Fields, FromJson};
 pub use emit::{
     to_string, to_string_pretty, to_string_with, to_value, to_vec, to_vec_pretty, to_writer,
-    to_writer_pretty, write_json_string, write_json_string_ascii, Emitter, Format, TextEmitter,
-    ToJson, ValueEmitter,
+    to_writer_pretty, write_json_str, write_json_str_ascii, write_json_string,
+    write_json_string_ascii, Emitter, Format, TextEmitter, ToJson, ValueEmitter,
 };
 pub use error::{Category, Code, Error, Result};
 pub use map::Map;

@@ -1,0 +1,82 @@
+{
+  "machine": "Apple M1 Pro, shared with other work",
+  "load_average_at_end_of_runs": "11.27 7.83 9.39 (1, 5, 15 minute, measured after the last of four runs)",
+  "method": "cargo run --release --example json_speed (crates/vm-core/examples), best of 5 inside a run, then the lower of two runs; serde_json 1.0.151 with arbitrary_precision measured by the same example built against serde_json, alternating with ours; milliseconds",
+  "lanes": {
+    "twitter.parse": {
+      "serde_json_ms": 1.774,
+      "guion_json_ms": 1.884,
+      "ratio": 1.062
+    },
+    "twitter.parse_shared": {
+      "serde_json_ms": 2.146,
+      "guion_json_ms": 2.329,
+      "ratio": 1.085
+    },
+    "twitter.compact": {
+      "serde_json_ms": 0.314,
+      "guion_json_ms": 0.33,
+      "ratio": 1.051
+    },
+    "twitter.pretty": {
+      "serde_json_ms": 0.476,
+      "guion_json_ms": 0.453,
+      "ratio": 0.952
+    },
+    "citm_catalog.parse": {
+      "serde_json_ms": 3.326,
+      "guion_json_ms": 3.186,
+      "ratio": 0.958
+    },
+    "citm_catalog.parse_shared": {
+      "serde_json_ms": 3.906,
+      "guion_json_ms": 4.034,
+      "ratio": 1.033
+    },
+    "citm_catalog.compact": {
+      "serde_json_ms": 0.439,
+      "guion_json_ms": 0.424,
+      "ratio": 0.966
+    },
+    "citm_catalog.pretty": {
+      "serde_json_ms": 1.06,
+      "guion_json_ms": 0.851,
+      "ratio": 0.803
+    },
+    "canada.parse": {
+      "serde_json_ms": 16.123,
+      "guion_json_ms": 6.354,
+      "ratio": 0.394
+    },
+    "canada.parse_shared": {
+      "serde_json_ms": 10.081,
+      "guion_json_ms": 9.815,
+      "ratio": 0.974
+    },
+    "canada.compact": {
+      "serde_json_ms": 0.906,
+      "guion_json_ms": 0.927,
+      "ratio": 1.023
+    },
+    "canada.pretty": {
+      "serde_json_ms": 4.211,
+      "guion_json_ms": 2.896,
+      "ratio": 0.688
+    },
+    "jsonl100mb.parse": {
+      "serde_json_ms": 597.738,
+      "guion_json_ms": 589.005,
+      "ratio": 0.985
+    },
+    "jsonl100mb.parse_shared": {
+      "serde_json_ms": 658.442,
+      "guion_json_ms": 652.685,
+      "ratio": 0.991
+    },
+    "jsonl100mb.roundtrip": {
+      "serde_json_ms": 632.136,
+      "guion_json_ms": 629.384,
+      "ratio": 0.996
+    }
+  }
+}

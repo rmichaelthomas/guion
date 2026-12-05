@@ -843,6 +843,8 @@ std:json — pub fn json_int_list_safe(value: Json) -> Result[List[Int], JsonErr
 std:json — pub fn json_keys(value: Json) -> Result[List[Text], JsonError]
 std:json — pub fn json_keys_in_order(source: Text) -> Result[List[Text], JsonError]
 std:json — pub fn json_stringify_pretty(value: Json, indent: Int) -> Text
+std:json — pub fn json_stringify_ascii(value: Json) -> Text
+std:json — pub fn json_stringify_with(value: Json, indent: Option[Int], ascii_only: Bool, item_separator: Text, key_separator: Text) -> Text
 std:jsonl — pub fn jsonl_open(path: Text) -> Result[FileReader, FileError]
 std:jsonl — pub fn jsonl_next(reader: FileReader) -> Result[Option[JsonlLine], FileError]
 std:jsonl — pub fn jsonl_close(reader: FileReader) -> Result[Unit, FileError]

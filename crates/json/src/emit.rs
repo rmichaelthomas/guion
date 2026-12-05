@@ -24,6 +24,12 @@ pub trait Emitter {
     fn object_key(&mut self, key: &str);
     fn end_object(&mut self);
 
+    /// Writes a whole [`Value`] in one call and returns `true`, for emitters that can do it faster
+    /// than member by member. The default writes nothing and returns `false`.
+    fn write_value(&mut self, _value: &Value) -> bool {
+        false
+    }
+
     fn i64(&mut self, value: i64) {
         self.number_text(&value.to_string());
     }
@@ -80,6 +86,7 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// Appends `text` as a quoted JSON string. Only `"`, `\` and the control characters below U+0020
 /// are escaped; everything else, including `/`, DEL and non-ASCII text, is written as it is.
+#[inline]
 pub fn write_json_string(out: &mut Vec<u8>, text: &str) {
     out.push(b'"');
     let bytes = text.as_bytes();
@@ -106,6 +113,42 @@ pub fn write_json_string(out: &mut Vec<u8>, text: &str) {
         out.extend_from_slice(&bytes[start..]);
     }
     out.push(b'"');
+}
+
+/// [`write_json_string`] onto a `String`.
+#[inline]
+pub fn write_json_str(out: &mut String, text: &str) {
+    out.reserve(text.len() + 2);
+    out.push('"');
+    let mut rest = text;
+    loop {
+        let Some(index) = rest.bytes().position(|byte| ESCAPE[byte as usize] != 0) else {
+            out.push_str(rest);
+            break;
+        };
+        // The escaped byte is ASCII, so both sides of it are character boundaries.
+        out.push_str(&rest[..index]);
+        let byte = rest.as_bytes()[index];
+        let escape = ESCAPE[byte as usize];
+        out.push('\\');
+        if escape == b'u' {
+            out.push_str("u00");
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0xf) as usize] as char);
+        } else {
+            out.push(escape as char);
+        }
+        rest = &rest[index + 1..];
+    }
+    out.push('"');
+}
+
+/// [`write_json_string_ascii`] onto a `String`.
+pub fn write_json_str_ascii(out: &mut String, text: &str) {
+    let mut bytes = Vec::with_capacity(text.len() + 2);
+    write_json_string_ascii(&mut bytes, text);
+    // The writer emits ASCII only.
+    out.push_str(std::str::from_utf8(&bytes).unwrap_or(""));
 }
 
 /// Like [`write_json_string`] but writes every non-ASCII character as `\uXXXX` (a surrogate pair
@@ -147,7 +190,7 @@ pub fn write_json_string_ascii(out: &mut Vec<u8>, text: &str) {
 pub struct Format {
     /// `None` writes compact text; `Some` writes one member per line, indented by this text per
     /// level (`Some("")` still starts a new line for each member).
-    pub indent: Option<Vec<u8>>,
+    pub indent: Option<String>,
     /// Escape every non-ASCII character as `\uXXXX`.
     pub ensure_ascii: bool,
     /// Written after a comma between members, and (for compact text) nothing else is added.
@@ -168,7 +211,7 @@ impl Format {
 
     pub fn pretty(width: usize) -> Self {
         Format {
-            indent: Some(vec![b' '; width]),
+            indent: Some(" ".repeat(width)),
             ..Format::compact()
         }
     }
@@ -176,131 +219,210 @@ impl Format {
 
 /// Writes JSON text into a byte buffer.
 pub struct TextEmitter {
-    out: Vec<u8>,
+    out: String,
     format: Format,
     /// One entry per open container: how many members it has so far.
     open: Vec<usize>,
+    /// No indent and the default separators and escapes: the fast path.
+    plain: bool,
+    /// No indent.
+    compact: bool,
+    /// A newline followed by the indent repeated, as far as any level has needed.
+    lines: String,
 }
 
 impl TextEmitter {
     pub fn new(format: Format) -> Self {
-        TextEmitter {
-            out: Vec::with_capacity(256),
-            format,
-            open: Vec::new(),
-        }
+        TextEmitter::with_capacity(format, 4096)
     }
 
     pub fn with_capacity(format: Format, capacity: usize) -> Self {
+        let compact = format.indent.is_none();
+        let plain = compact
+            && format.item_separator.is_none()
+            && format.key_separator.is_none()
+            && !format.ensure_ascii;
         TextEmitter {
-            out: Vec::with_capacity(capacity),
+            out: String::with_capacity(capacity),
             format,
             open: Vec::new(),
+            plain,
+            compact,
+            lines: String::from("\n"),
         }
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
+        self.out.into_bytes()
+    }
+
+    pub fn into_string(self) -> String {
         self.out
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &self.out
+        self.out.as_bytes()
     }
 
-    fn write_indent(&mut self, level: usize) {
-        if let Some(indent) = &self.format.indent {
-            for _ in 0..level {
-                self.out.extend_from_slice(indent);
+    /// A newline and the indent for `level`.
+    fn write_line(&mut self, level: usize) {
+        let Some(indent) = &self.format.indent else {
+            return;
+        };
+        let wanted = 1 + level * indent.len();
+        while self.lines.len() < wanted {
+            self.lines.push_str(indent);
+            if indent.is_empty() {
+                break;
             }
         }
+        self.out
+            .push_str(&self.lines[..wanted.min(self.lines.len())]);
     }
 
+    #[inline]
     fn member_start(&mut self) {
         let level = self.open.len();
-        let first = {
-            let count = self
-                .open
-                .last_mut()
-                .expect("a member needs an open container");
-            let first = *count == 0;
-            *count += 1;
-            first
+        let Some(count) = self.open.last_mut() else {
+            return;
         };
+        let first = *count == 0;
+        *count += 1;
         if !first {
-            match &self.format.item_separator {
-                Some(separator) => self.out.extend_from_slice(separator.as_bytes()),
-                None => self.out.push(b','),
+            if self.plain {
+                self.out.push(',');
+            } else {
+                match &self.format.item_separator {
+                    Some(separator) => self.out.push_str(separator),
+                    None => self.out.push(','),
+                }
             }
         }
-        if self.format.indent.is_some() {
-            self.out.push(b'\n');
-            self.write_indent(level);
-        } else if first {
-            // Compact text has nothing between the bracket and the first member.
+        if !self.compact {
+            self.write_line(level);
         }
     }
 
+    #[inline]
     fn close(&mut self, bracket: u8) {
         let count = self.open.pop().expect("a container is open");
         if self.format.indent.is_some() && count > 0 {
-            self.out.push(b'\n');
             let level = self.open.len();
-            self.write_indent(level);
+            self.write_line(level);
         }
-        self.out.push(bracket);
+        self.out.push(bracket as char);
+    }
+}
+
+/// Compact text for a value with the default separators.
+fn write_compact(out: &mut String, value: &Value) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(true) => out.push_str("true"),
+        Value::Bool(false) => out.push_str("false"),
+        Value::Number(number) => out.push_str(number.as_str()),
+        Value::String(text) => write_json_str(out, text),
+        Value::Array(items) => {
+            out.push('[');
+            let mut items = items.iter();
+            if let Some(first) = items.next() {
+                write_compact(out, first);
+                for item in items {
+                    out.push(',');
+                    write_compact(out, item);
+                }
+            }
+            out.push(']');
+        }
+        Value::Object(members) => {
+            out.push('{');
+            let mut first = true;
+            for (key, item) in members {
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                write_json_str(out, key);
+                out.push(':');
+                write_compact(out, item);
+            }
+            out.push('}');
+        }
     }
 }
 
 impl Emitter for TextEmitter {
+    fn write_value(&mut self, value: &Value) -> bool {
+        // Only at the top level of the plain format: nothing is open and no separators are special.
+        if !self.plain || !self.open.is_empty() {
+            return false;
+        }
+        write_compact(&mut self.out, value);
+        true
+    }
+
+    #[inline]
     fn null(&mut self) {
-        self.out.extend_from_slice(b"null");
+        self.out.push_str("null");
     }
 
+    #[inline]
     fn boolean(&mut self, value: bool) {
-        self.out
-            .extend_from_slice(if value { b"true" } else { b"false" });
+        self.out.push_str(if value { "true" } else { "false" });
     }
 
+    #[inline]
     fn number_text(&mut self, text: &str) {
-        self.out.extend_from_slice(text.as_bytes());
+        self.out.push_str(text);
     }
 
+    #[inline]
     fn string(&mut self, text: &str) {
         if self.format.ensure_ascii {
-            write_json_string_ascii(&mut self.out, text);
+            write_json_str_ascii(&mut self.out, text);
         } else {
-            write_json_string(&mut self.out, text);
+            write_json_str(&mut self.out, text);
         }
     }
 
+    #[inline]
     fn begin_array(&mut self) {
-        self.out.push(b'[');
+        self.out.push('[');
         self.open.push(0);
     }
 
+    #[inline]
     fn array_item(&mut self) {
         self.member_start();
     }
 
+    #[inline]
     fn end_array(&mut self) {
         self.close(b']');
     }
 
+    #[inline]
     fn begin_object(&mut self) {
-        self.out.push(b'{');
+        self.out.push('{');
         self.open.push(0);
     }
 
+    #[inline]
     fn object_key(&mut self, key: &str) {
         self.member_start();
         self.string(key);
+        if self.plain {
+            self.out.push(':');
+            return;
+        }
         match &self.format.key_separator {
-            Some(separator) => self.out.extend_from_slice(separator.as_bytes()),
-            None if self.format.indent.is_some() => self.out.extend_from_slice(b": "),
-            None => self.out.push(b':'),
+            Some(separator) => self.out.push_str(separator),
+            None if self.format.indent.is_some() => self.out.push_str(": "),
+            None => self.out.push(':'),
         }
     }
 
+    #[inline]
     fn end_object(&mut self) {
         self.close(b'}');
     }
@@ -395,9 +517,9 @@ impl Emitter for ValueEmitter {
 
 /// Compact JSON text for `value`.
 pub fn to_string<T: ToJson + ?Sized>(value: &T) -> Result<String> {
-    let bytes = to_vec(value)?;
-    // The emitter writes UTF-8: it copies `str` data and ASCII punctuation.
-    String::from_utf8(bytes).map_err(|_| Error::custom("JSON output was not UTF-8"))
+    let mut out = TextEmitter::new(Format::compact());
+    value.to_json(&mut out)?;
+    Ok(out.into_string())
 }
 
 /// Compact JSON bytes for `value`.
@@ -423,7 +545,7 @@ pub fn to_vec_pretty<T: ToJson + ?Sized>(value: &T) -> Result<Vec<u8>> {
 pub fn to_string_with<T: ToJson + ?Sized>(value: &T, format: Format) -> Result<String> {
     let mut out = TextEmitter::new(format);
     value.to_json(&mut out)?;
-    String::from_utf8(out.into_bytes()).map_err(|_| Error::custom("JSON output was not UTF-8"))
+    Ok(out.into_string())
 }
 
 /// Writes compact JSON for `value` to `writer`.
