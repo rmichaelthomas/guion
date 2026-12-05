@@ -976,7 +976,7 @@ fn mutation_bases() -> Vec<Case> {
             .into_iter()
             .filter(|case| case.bytes.len() <= 4_000 && case.id.ends_with(".json"))
             .take(150)
-            .map(|case| pinned_repo_case(case)),
+            .map(pinned_repo_case),
     );
     bases
 }
