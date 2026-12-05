@@ -3,7 +3,7 @@
 //! The release pipeline intentionally lives in the Rust task runner.  Shell
 //! `tar`, `otool`, and `ldd` are used only as platform inspection utilities;
 //! they do not decide package membership or integrity.
-use serde_json::{json, Value};
+use guion_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -200,7 +200,7 @@ fn collect_licenses(root: &Path, target: &str, stage: &Path) -> Result<usize, St
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    let metadata: Value = serde_json::from_slice(&output.stdout)
+    let metadata: Value = guion_json::from_slice(&output.stdout)
         .map_err(|error| format!("parse cargo metadata: {error}"))?;
     let packages = metadata["packages"]
         .as_array()
@@ -348,7 +348,7 @@ fn safe_archive_listing(text: &str, expected_root: &str) -> Result<usize, String
 
 fn verify_package_manifest(package: &Path, expected_target: &str) -> Result<(), String> {
     let manifest_path = package.join("share/guion/release-manifest.json");
-    let manifest: Value = serde_json::from_slice(
+    let manifest: Value = guion_json::from_slice(
         &fs::read(&manifest_path)
             .map_err(|error| format!("read {}: {error}", manifest_path.display()))?,
     )
@@ -867,7 +867,7 @@ fn stage_package(
     });
     fs::write(
         share.join("release-manifest.json"),
-        serde_json::to_vec_pretty(&manifest)
+        guion_json::to_vec_pretty(&manifest)
             .map_err(|error| format!("encode release manifest: {error}"))?,
     )
     .map_err(|error| format!("write release manifest: {error}"))?;
@@ -1865,7 +1865,7 @@ mod tests {
             assert_eq!(item.status, "passed", "{}: {}", item.id, item.output);
         }
         let package = work.join("out").join(format!("guion-{slug}"));
-        let manifest = serde_json::from_slice(
+        let manifest = guion_json::from_slice(
             &fs::read(package.join("share/guion/release-manifest.json")).unwrap(),
         )
         .unwrap();

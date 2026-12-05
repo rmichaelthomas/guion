@@ -290,14 +290,14 @@ fn inspect_reports_clock_sleep() {
     );
     let output = guion(&scratch.0, &["inspect", "--json", "main.gu"]);
     assert!(output.status.success(), "{}", stderr(&output));
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         report["functions"]["pause"]["effects"],
-        serde_json::json!(["clock.sleep"])
+        guion_json::json!(["clock.sleep"])
     );
     assert_eq!(
         report["functions"]["main"]["effects"],
-        serde_json::json!(["clock.sleep"])
+        guion_json::json!(["clock.sleep"])
     );
     let human = guion(&scratch.0, &["inspect", "main.gu"]);
     assert!(stdout(&human).contains("clock.sleep"), "{}", stdout(&human));
@@ -347,7 +347,7 @@ fn sleeping_function_runs_in_vm() {
     );
     let output = guion(&scratch.0, &["run", "--json", "main.gu"]);
     assert!(output.status.success(), "{}", stderr(&output));
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["program_stdout"], "4999950000\n5000\n3\n");
     let compiled: Vec<String> = report["native_backend"]["compiled_functions"]
         .as_array()

@@ -2,7 +2,7 @@
 //! `crates/runtime/src/yaml.rs`; these tests run real Guion programs against it and pin the
 //! scalar policy, the rejected features and the typed errors.
 
-use serde_json::{json, Value};
+use guion_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -75,7 +75,7 @@ fn parse_in(scratch: &Scratch, text: &str) -> Parsed {
     );
     let line = stdout.trim_end();
     if let Some(json_text) = line.strip_prefix("OK ") {
-        Parsed::Value(serde_json::from_str(json_text).unwrap())
+        Parsed::Value(guion_json::from_str(json_text).unwrap())
     } else {
         let rest = line
             .strip_prefix("ERR ")

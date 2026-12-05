@@ -1,5 +1,5 @@
 //! Runs the external, optional comparison harness against the installed binary.
-use serde_json::Value;
+use guion_json::Value;
 use std::{path::Path, process::Command};
 
 #[derive(Clone, Debug)]
@@ -74,7 +74,7 @@ pub fn run_performance(root: &Path) -> Vec<Check> {
     };
     let contents = std::fs::read_to_string(&report);
     let report_value: Value = match contents
-        .and_then(|text| serde_json::from_str(&text).map_err(std::io::Error::other))
+        .and_then(|text| guion_json::from_str(&text).map_err(std::io::Error::other))
     {
         Ok(value) => value,
         Err(error) => {

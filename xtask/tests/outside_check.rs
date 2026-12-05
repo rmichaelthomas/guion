@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use guion_json::{json, Value};
 use xtask::outside_check::{evaluate, NOISE_ALLOWANCE_PERCENT};
 
 fn baseline() -> Value {

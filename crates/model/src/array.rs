@@ -612,8 +612,8 @@ mod guest_name_tests {
     /// runtime error messages are the names a program wrote.
     #[test]
     fn guest_names_equal_the_catalog_builtin_names() {
-        let catalog: serde_json::Value =
-            serde_json::from_str(include_str!("../../../language/builtin-signatures.json"))
+        let catalog: guion_json::Value =
+            guion_json::from_str(include_str!("../../../language/builtin-signatures.json"))
                 .expect("the catalog is JSON");
         let mut seen = std::collections::HashSet::new();
         for entry in catalog["entries"].as_array().expect("entries") {

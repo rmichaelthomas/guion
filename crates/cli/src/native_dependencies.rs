@@ -33,7 +33,7 @@ pub fn write_report(package_root: &Path) -> Result<String, String> {
         queue.push_back((path, executable, Vec::<PathBuf>::new()));
     }
 
-    let mut scanned = BTreeMap::<PathBuf, serde_json::Value>::new();
+    let mut scanned = BTreeMap::<PathBuf, guion_json::Value>::new();
     let mut bundled_targets = BTreeSet::new();
     let mut system_targets = BTreeSet::new();
     let mut visited_context = BTreeSet::<(PathBuf, PathBuf)>::new();
@@ -68,12 +68,12 @@ pub fn write_report(package_root: &Path) -> Result<String, String> {
             match resolve_load_name(&root, &image, &executable, &load_name, &all_rpaths)? {
                 ResolvedLoad::System(path) => {
                     system_targets.insert(path.clone());
-                    dependency_records.push(serde_json::json!({"load_name": load_name, "kind": "system", "resolved_path": path}));
+                    dependency_records.push(guion_json::json!({"load_name": load_name, "kind": "system", "resolved_path": path}));
                 }
                 ResolvedLoad::Bundled(path) => {
                     let relative = path.strip_prefix(&root).unwrap().display().to_string();
                     bundled_targets.insert(relative.clone());
-                    dependency_records.push(serde_json::json!({"load_name": load_name, "kind": "bundled", "resolved_path": relative}));
+                    dependency_records.push(guion_json::json!({"load_name": load_name, "kind": "bundled", "resolved_path": relative}));
                     queue.push_back((path, executable.clone(), all_rpaths.clone()));
                 }
             }
@@ -101,7 +101,7 @@ pub fn write_report(package_root: &Path) -> Result<String, String> {
         }
         scanned.insert(
             image.clone(),
-            serde_json::json!({
+            guion_json::json!({
                 "path": relative,
                 "sha256": sha256,
                 "size_bytes": size_bytes,
@@ -120,7 +120,7 @@ pub fn write_report(package_root: &Path) -> Result<String, String> {
         .collect::<Vec<_>>();
     let bundled_targets = bundled_targets.into_iter().collect::<Vec<_>>();
     let system_targets = system_targets.into_iter().collect::<Vec<_>>();
-    let report = serde_json::json!({
+    let report = guion_json::json!({
         "schema_version": 1,
         "target": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
         "scanner": "macOS otool -L/-D/-l plus lipo -archs",
@@ -132,7 +132,7 @@ pub fn write_report(package_root: &Path) -> Result<String, String> {
         "system_libraries": system_targets,
         "unresolved": [],
     });
-    let bytes = serde_json::to_vec_pretty(&report)
+    let bytes = guion_json::to_vec_pretty(&report)
         .map_err(|error| format!("cannot encode native dependency report: {error}"))?;
     let path = root.join("NATIVE-DEPENDENCIES.json");
     fs::write(&path, &bytes)
@@ -178,7 +178,7 @@ fn write_linux_report(package_root: &Path) -> Result<String, String> {
         .filter(|image| image["owner"]["kind"] == "unattributed")
         .filter_map(|image| image["path"].as_str().map(str::to_owned))
         .collect::<Vec<_>>();
-    let report = serde_json::json!({
+    let report = guion_json::json!({
         "schema_version": 1,
         "target": target.target,
         "scanner": "ELF readelf dynamic metadata and ldd dependency resolution",
@@ -190,7 +190,7 @@ fn write_linux_report(package_root: &Path) -> Result<String, String> {
         "system_libraries": system_targets.into_iter().collect::<Vec<_>>(),
         "unresolved": [],
     });
-    let bytes = serde_json::to_vec_pretty(&report)
+    let bytes = guion_json::to_vec_pretty(&report)
         .map_err(|error| format!("cannot encode native dependency report: {error}"))?;
     fs::write(root.join("NATIVE-DEPENDENCIES.json"), &bytes)
         .map_err(|error| format!("cannot write native dependency report: {error}"))?;
@@ -200,9 +200,9 @@ fn write_linux_report(package_root: &Path) -> Result<String, String> {
 fn inspect_elf_image(
     root: &Path,
     image: &Path,
-    owner: serde_json::Value,
+    owner: guion_json::Value,
     target: LinuxTarget,
-) -> Result<(serde_json::Value, Vec<String>, Vec<String>), String> {
+) -> Result<(guion_json::Value, Vec<String>, Vec<String>), String> {
     let dynamic = run_readelf(&["-dW"], image)?;
     let architecture = parse_readelf_architecture(&run_readelf(&["-h"], image)?)?;
     if architecture != target.machine {
@@ -287,7 +287,7 @@ fn inspect_elf_image(
         } else {
             unreachable!("an origin-relative dependency is handled before ldd lookup")
         };
-        dependencies.push(serde_json::json!({
+        dependencies.push(guion_json::json!({
             "load_name": load_name,
             "kind": dependency_kind,
             "resolved_path": resolved_path,
@@ -296,7 +296,7 @@ fn inspect_elf_image(
     let (sha256, size_bytes) = hash_file(image)?;
     let relative = image.strip_prefix(root).unwrap().display().to_string();
     Ok((
-        serde_json::json!({
+        guion_json::json!({
             "path": relative,
             "sha256": sha256,
             "size_bytes": size_bytes,
@@ -335,9 +335,9 @@ fn linux_target_for_arch(architecture: &str) -> Option<LinuxTarget> {
 
 fn scan_cached_elf_images(
     root: &Path,
-    owners: &BTreeMap<PathBuf, Vec<serde_json::Value>>,
+    owners: &BTreeMap<PathBuf, Vec<guion_json::Value>>,
     target: LinuxTarget,
-) -> Result<Vec<serde_json::Value>, String> {
+) -> Result<Vec<guion_json::Value>, String> {
     fn walk(path: &Path, images: &mut Vec<PathBuf>) -> Result<(), String> {
         if !path.exists() {
             return Ok(());
@@ -388,7 +388,7 @@ fn scan_cached_elf_images(
 
 fn scan_cached_python_owners(
     root: &Path,
-) -> Result<BTreeMap<PathBuf, Vec<serde_json::Value>>, String> {
+) -> Result<BTreeMap<PathBuf, Vec<guion_json::Value>>, String> {
     fn find_dist_info(path: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
         if !path.exists() {
             return Ok(());
@@ -417,7 +417,7 @@ fn scan_cached_python_owners(
     let cache = root.join(".uv-cache");
     let mut dist_infos = Vec::new();
     find_dist_info(&cache, &mut dist_infos)?;
-    let mut owners = BTreeMap::<PathBuf, Vec<serde_json::Value>>::new();
+    let mut owners = BTreeMap::<PathBuf, Vec<guion_json::Value>>::new();
     for dist_info in dist_infos {
         let metadata = fs::read_to_string(dist_info.join("METADATA")).map_err(|error| {
             format!(
@@ -439,7 +439,7 @@ fn scan_cached_python_owners(
         }
         let record_text = fs::read_to_string(&record)
             .map_err(|error| format!("cannot read {}: {error}", record.display()))?;
-        let owner = serde_json::json!({
+        let owner = guion_json::json!({
             "kind": "python_distribution",
             "name": name,
             "version": version,
@@ -463,8 +463,8 @@ fn scan_cached_python_owners(
 
 fn scan_cached_native_images(
     root: &Path,
-    owners: &BTreeMap<PathBuf, Vec<serde_json::Value>>,
-) -> Result<Vec<serde_json::Value>, String> {
+    owners: &BTreeMap<PathBuf, Vec<guion_json::Value>>,
+) -> Result<Vec<guion_json::Value>, String> {
     fn walk(path: &Path, images: &mut Vec<PathBuf>) -> Result<(), String> {
         if !path.exists() {
             return Ok(());
@@ -528,7 +528,7 @@ fn scan_cached_native_images(
             ));
         }
         let (sha256, size_bytes) = hash_file(&path)?;
-        images.push(serde_json::json!({
+        images.push(guion_json::json!({
             "path": path.strip_prefix(root).unwrap().display().to_string(),
             "sha256": sha256,
             "size_bytes": size_bytes,
@@ -540,7 +540,7 @@ fn scan_cached_native_images(
     Ok(images)
 }
 
-fn scan_python_owners(root: &Path) -> Result<BTreeMap<PathBuf, Vec<serde_json::Value>>, String> {
+fn scan_python_owners(root: &Path) -> Result<BTreeMap<PathBuf, Vec<guion_json::Value>>, String> {
     fn find_dist_info(path: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
         for entry in fs::read_dir(path)
             .map_err(|error| format!("cannot inspect Python distributions: {error}"))?
@@ -568,7 +568,7 @@ fn scan_python_owners(root: &Path) -> Result<BTreeMap<PathBuf, Vec<serde_json::V
     if !report_path.is_file() {
         return Ok(BTreeMap::new());
     }
-    let report: serde_json::Value = serde_json::from_slice(
+    let report: guion_json::Value = guion_json::from_slice(
         &fs::read(&report_path)
             .map_err(|error| format!("cannot read Python dependency report: {error}"))?,
     )
@@ -578,7 +578,7 @@ fn scan_python_owners(root: &Path) -> Result<BTreeMap<PathBuf, Vec<serde_json::V
         .ok_or("invalid Python dependency report: packages must be an array")?;
     let mut dist_infos = Vec::new();
     find_dist_info(root, &mut dist_infos)?;
-    let mut owners = BTreeMap::<PathBuf, Vec<serde_json::Value>>::new();
+    let mut owners = BTreeMap::<PathBuf, Vec<guion_json::Value>>::new();
     for dist_info in dist_infos {
         let metadata = fs::read_to_string(dist_info.join("METADATA")).map_err(|error| {
             format!(
@@ -630,7 +630,7 @@ fn scan_python_owners(root: &Path) -> Result<BTreeMap<PathBuf, Vec<serde_json::V
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let owner = serde_json::json!({
+        let owner = guion_json::json!({
             "kind": "python_distribution",
             "name": name,
             "version": version,
@@ -687,8 +687,8 @@ fn parse_record_path(row: &str) -> Option<String> {
 fn owner_for_image(
     root: &Path,
     image: &Path,
-    python_owners: &BTreeMap<PathBuf, Vec<serde_json::Value>>,
-) -> Result<serde_json::Value, String> {
+    python_owners: &BTreeMap<PathBuf, Vec<guion_json::Value>>,
+) -> Result<guion_json::Value, String> {
     if let Some(owners) = python_owners.get(image) {
         if owners.len() != 1 {
             return Err(format!(
@@ -723,7 +723,7 @@ fn owner_for_image(
         "guion_runtime" => "Guion",
         _ => "unknown",
     };
-    Ok(serde_json::json!({"kind": kind, "component": component}))
+    Ok(guion_json::json!({"kind": kind, "component": component}))
 }
 
 enum ResolvedLoad {

@@ -5,13 +5,12 @@
 //! shapes are understood: `{"/": "<cid>"}` becomes tag 42 around `0x00 || <binary CID>`, and
 //! `{"/": {"bytes": "<base64>"}}` becomes a byte string.
 //!
-//! Numbers: serde_json keeps a number's source text (the workspace enables `arbitrary_precision`),
-//! so a number spelled as an integer (`-?digits`) is a CBOR integer when it fits major type 0 or 1
+//! Numbers: a `guion_json` number keeps its source text, so a number spelled as an integer (`-?digits`) is a CBOR integer when it fits major type 0 or 1
 //! (-2^64 to 2^64 - 1) and anything else (a point or an exponent) is a 64-bit float. NaN and the
 //! infinities (an overflowing literal like `1e999` parses to one) are refused.
 
 use crate::CryptoError;
-use serde_json::Value;
+use guion_json::Value;
 
 /// Nesting deeper than this is refused rather than risking the stack.
 const MAX_DEPTH: usize = 128;

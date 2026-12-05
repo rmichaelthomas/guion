@@ -370,7 +370,7 @@ fn main() -> Int:
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     let row = |name: &str| {
         report["functions"]
             .as_array()

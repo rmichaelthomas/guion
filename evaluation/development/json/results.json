@@ -1,0 +1,248 @@
+{
+  "machine": "Apple M1 Pro, shared with other work",
+  "load_average_at_end_of_runs": "3.79 5.17 5.92 (1, 5, 15 minute, measured after the last of five alternating runs)",
+  "method": "cargo build --release --example json_speed (crates/vm-core/examples) at this head (guion_json) and at afce89df (main 1731275c plus the baseline tests and this example; serde_json 1.0.151 with arbitrary_precision), best of 5 inside a run, then the lowest of five runs alternating serde_json and ours; milliseconds. Re-measured at the head with insertion-order memory; the gate is 1.10x per lane. The serde_json parse_shared lanes are the example's serde_json route into the shared tree",
+  "lanes": {
+    "twitter.parse": {
+      "serde_json_ms": 1.727,
+      "guion_json_ms": 1.861,
+      "ratio": 1.078
+    },
+    "twitter.parse_shared": {
+      "serde_json_ms": 2.43,
+      "guion_json_ms": 2.151,
+      "ratio": 0.885
+    },
+    "twitter.compact": {
+      "serde_json_ms": 0.313,
+      "guion_json_ms": 0.31,
+      "ratio": 0.99
+    },
+    "twitter.pretty": {
+      "serde_json_ms": 0.47,
+      "guion_json_ms": 0.413,
+      "ratio": 0.879
+    },
+    "citm_catalog.parse": {
+      "serde_json_ms": 3.236,
+      "guion_json_ms": 3.095,
+      "ratio": 0.956
+    },
+    "citm_catalog.parse_shared": {
+      "serde_json_ms": 4.832,
+      "guion_json_ms": 3.834,
+      "ratio": 0.793
+    },
+    "citm_catalog.compact": {
+      "serde_json_ms": 0.425,
+      "guion_json_ms": 0.449,
+      "ratio": 1.056
+    },
+    "citm_catalog.pretty": {
+      "serde_json_ms": 1.025,
+      "guion_json_ms": 0.799,
+      "ratio": 0.78
+    },
+    "canada.parse": {
+      "serde_json_ms": 15.93,
+      "guion_json_ms": 6.002,
+      "ratio": 0.377
+    },
+    "canada.parse_shared": {
+      "serde_json_ms": 27.369,
+      "guion_json_ms": 9.33,
+      "ratio": 0.341
+    },
+    "canada.compact": {
+      "serde_json_ms": 0.87,
+      "guion_json_ms": 0.857,
+      "ratio": 0.985
+    },
+    "canada.pretty": {
+      "serde_json_ms": 4.074,
+      "guion_json_ms": 2.618,
+      "ratio": 0.643
+    },
+    "jsonl100mb.parse": {
+      "serde_json_ms": 574.076,
+      "guion_json_ms": 567.659,
+      "ratio": 0.989
+    },
+    "jsonl100mb.parse_shared": {
+      "serde_json_ms": 871.289,
+      "guion_json_ms": 629.178,
+      "ratio": 0.722
+    },
+    "jsonl100mb.roundtrip": {
+      "serde_json_ms": 615.738,
+      "guion_json_ms": 613.051,
+      "ratio": 0.996
+    }
+  },
+  "writer_options": {
+    "what": "json_stringify_with(ascii_only, indent 2, item ',' key ': ') against json_stringify_pretty (same layout, no options), and json_reformat in source order",
+    "target": "at most 1.2x json_stringify_pretty",
+    "machine": "Apple M1 Pro, shared with other work",
+    "load_average_at_end_of_runs": "3.63 5.12 5.63 (1, 5, 15 minute)",
+    "method": "cargo run --release -p guion-vm-core --example json_speed, best of 5 inside a run, lowest of three runs; milliseconds. The vm lane runs the built-ins from a Guion program (200 calls timed, best of 5, release CLI)",
+    "lanes": {
+      "twitter.pretty_ascii": {
+        "pretty_ms": 0.419,
+        "with_options_ms": 0.479,
+        "ratio": 1.143
+      },
+      "citm_catalog.pretty_ascii": {
+        "pretty_ms": 0.76,
+        "with_options_ms": 0.774,
+        "ratio": 1.018
+      },
+      "canada.pretty_ascii": {
+        "pretty_ms": 2.526,
+        "with_options_ms": 2.609,
+        "ratio": 1.033
+      },
+      "twitter.vm_200_calls": {
+        "pretty_ms": 95,
+        "with_options_ms": 105,
+        "ratio": 1.105
+      }
+    },
+    "reformat_in_source_order_ms": {
+      "twitter": 1.211,
+      "citm_catalog": 2.155,
+      "canada": 6.605
+    }
+  },
+  "insertion_order_memory": {
+    "what": "the object type keeps keys sorted and remembers insertion order: a u32 order number per member and one counter per object; iteration, equality and default output unchanged",
+    "gate": "parse at most 1.1x serde_json (earlier lanes); here before (a29a3a6f, sorted map only) against after",
+    "machine": "Apple M1 Pro, shared with other work",
+    "method": "json_speed example built from a29a3a6f and from this commit, best of 5 inside a run, lowest of three runs, runs alternated; milliseconds",
+    "speed": {
+      "canada.compact": {
+        "before_ms": 0.866,
+        "after_ms": 0.859,
+        "ratio": 0.992
+      },
+      "canada.parse": {
+        "before_ms": 6.026,
+        "after_ms": 6.053,
+        "ratio": 1.004
+      },
+      "canada.parse_shared": {
+        "before_ms": 9.347,
+        "after_ms": 9.464,
+        "ratio": 1.013
+      },
+      "canada.pretty": {
+        "before_ms": 2.691,
+        "after_ms": 2.55,
+        "ratio": 0.948
+      },
+      "canada.pretty_ascii": {
+        "before_ms": 2.67,
+        "after_ms": 2.637,
+        "ratio": 0.988
+      },
+      "canada.reformat_in_order": {
+        "before_ms": 6.558,
+        "after_ms": 6.549,
+        "ratio": 0.999
+      },
+      "citm_catalog.compact": {
+        "before_ms": 0.419,
+        "after_ms": 0.441,
+        "ratio": 1.053
+      },
+      "citm_catalog.parse": {
+        "before_ms": 3.055,
+        "after_ms": 3.1,
+        "ratio": 1.015
+      },
+      "citm_catalog.parse_shared": {
+        "before_ms": 3.803,
+        "after_ms": 3.812,
+        "ratio": 1.002
+      },
+      "citm_catalog.pretty": {
+        "before_ms": 0.77,
+        "after_ms": 0.8,
+        "ratio": 1.039
+      },
+      "citm_catalog.pretty_ascii": {
+        "before_ms": 0.771,
+        "after_ms": 0.833,
+        "ratio": 1.08
+      },
+      "citm_catalog.reformat_in_order": {
+        "before_ms": 2.165,
+        "after_ms": 2.15,
+        "ratio": 0.993
+      },
+      "jsonl100mb.parse": {
+        "before_ms": 561.474,
+        "after_ms": 568.25,
+        "ratio": 1.012
+      },
+      "jsonl100mb.parse_shared": {
+        "before_ms": 629.326,
+        "after_ms": 632.872,
+        "ratio": 1.006
+      },
+      "jsonl100mb.roundtrip": {
+        "before_ms": 602.01,
+        "after_ms": 610.057,
+        "ratio": 1.013
+      },
+      "twitter.compact": {
+        "before_ms": 0.309,
+        "after_ms": 0.31,
+        "ratio": 1.003
+      },
+      "twitter.parse": {
+        "before_ms": 1.835,
+        "after_ms": 1.912,
+        "ratio": 1.042
+      },
+      "twitter.parse_shared": {
+        "before_ms": 2.129,
+        "after_ms": 2.148,
+        "ratio": 1.009
+      },
+      "twitter.pretty": {
+        "before_ms": 0.42,
+        "after_ms": 0.423,
+        "ratio": 1.007
+      },
+      "twitter.pretty_ascii": {
+        "before_ms": 0.48,
+        "after_ms": 0.474,
+        "ratio": 0.987
+      },
+      "twitter.reformat_in_order": {
+        "before_ms": 1.212,
+        "after_ms": 1.2,
+        "ratio": 0.99
+      }
+    },
+    "memory_method": "json_memory example holds 40 parsed SharedJson copies; /usr/bin/time -l maximum resident set size, bytes",
+    "memory": {
+      "twitter": {
+        "before": 95010816,
+        "after": 107986944,
+        "ratio": 1.137
+      },
+      "citm_catalog": {
+        "before": 285671424,
+        "after": 339345408,
+        "ratio": 1.188
+      },
+      "canada": {
+        "before": 527499264,
+        "after": 527548416,
+        "ratio": 1.0
+      }
+    },
+    "memory_note": "canada has almost no objects (numbers dominate). The cost is 8 bytes per object member (a u32 order padded to the value's alignment); the object itself gains nothing, so a Json value stays 32 bytes (a per-object counter made it 40 and pushed the CLI's start-up memory over a chunk boundary, which arrays_edges caught)"
+  }
+}

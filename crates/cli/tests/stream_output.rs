@@ -99,7 +99,7 @@ fn json_mode_still_buffers() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["program_stdout"], "buffered\n");
 }
 

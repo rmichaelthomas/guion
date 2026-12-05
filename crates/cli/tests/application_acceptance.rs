@@ -1,4 +1,4 @@
-use serde_json::Value;
+use guion_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -167,7 +167,7 @@ fn all_nine_applications_pass_initial_and_follow_up_from_relocated_packages() {
                 .current_dir(&root),
             &format!("package verification for {name}"),
         );
-        let metadata: Value = serde_json::from_slice(
+        let metadata: Value = guion_json::from_slice(
             &fs::read(package_metadata_path).expect("package metadata exists"),
         )
         .expect("package metadata is valid JSON");
@@ -206,7 +206,7 @@ fn all_nine_applications_pass_initial_and_follow_up_from_relocated_packages() {
             "application runner did not report {name}: {stdout}"
         );
         let report_path = reports_root.join(format!("{name}.json"));
-        let report: Value = serde_json::from_slice(
+        let report: Value = guion_json::from_slice(
             &fs::read(&report_path)
                 .unwrap_or_else(|error| panic!("missing {name} report: {error}")),
         )
@@ -214,14 +214,14 @@ fn all_nine_applications_pass_initial_and_follow_up_from_relocated_packages() {
         assert_eq!(report["passed"], true, "{name} application cases failed");
         assert_eq!(report["mode"], "source-free relocated package");
         let generated_path = reports_root.join(format!("{name}-generated.json"));
-        let generated: Value = serde_json::from_slice(
+        let generated: Value = guion_json::from_slice(
             &fs::read(&generated_path)
                 .unwrap_or_else(|error| panic!("missing {name} generated report: {error}")),
         )
         .unwrap_or_else(|error| panic!("invalid {name} generated report: {error}"));
         assert_eq!(generated["passed"], true, "{name} generated cases failed");
         assert_eq!(generated["seed"], 20261024);
-        assert_eq!(generated["sizes"], serde_json::json!([24, 128]));
+        assert_eq!(generated["sizes"], guion_json::json!([24, 128]));
         assert_eq!(
             generated["mode"],
             "seeded independent-oracle cases against relocated package"

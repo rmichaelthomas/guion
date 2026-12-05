@@ -12640,6 +12640,90 @@
       }
     },
     {
+      "id": "opcode-json-stringify-with",
+      "kind": "opcode",
+      "name": "JsonStringifyWith",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-json-stringify-with.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-json-stringify-with.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-json-stringify-with.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-json-reformat",
+      "kind": "opcode",
+      "name": "JsonReformat",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-json-reformat.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-json-reformat.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-json-reformat.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-json-keys-ordered",
+      "kind": "opcode",
+      "name": "JsonKeysOrdered",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-json-keys-ordered.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-json-keys-ordered.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-json-keys-ordered.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
       "id": "opcode-int-to-text-radix",
       "kind": "opcode",
       "name": "IntToTextRadix",

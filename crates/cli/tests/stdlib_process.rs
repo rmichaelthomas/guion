@@ -169,12 +169,12 @@ fn inspection_reports_the_process_effect_and_grant() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert_ok(&output);
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     let effects = report["required_effects"].to_string();
     assert!(effects.contains("process.spawn"), "{effects}");
     assert_eq!(report["process_grant"]["required_for_entry"], true);
     assert_eq!(
         report["manifest_grants"]["process_commands"],
-        serde_json::json!(["echo"])
+        guion_json::json!(["echo"])
     );
 }

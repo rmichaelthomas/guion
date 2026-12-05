@@ -158,8 +158,8 @@ class IndependentKitTests(unittest.TestCase):
 
         release_brief = (ROOT / "evaluation/briefs/independent/03-release-notes.md").read_text(encoding="utf-8")
         self.assertNotIn("record versions", release_brief)
-        shipped_docs_test = (ROOT / "evaluation/tests/test_shipped_docs_repair.py").read_text(encoding="utf-8")
-        self.assertIn('"127 cases total"', shipped_docs_test)
+        case_runner = (ROOT / "evaluation/protocol/case-runner.md").read_text(encoding="utf-8")
+        self.assertIn("127 cases total", case_runner)
 
         calendar = cases["calendar-rejects-space-separator-preserves-output"]
         self.assertIn("2025-01-01 00:00:00Z", calendar["command_args"])

@@ -336,9 +336,9 @@ impl<T: std::hash::Hash> std::hash::Hash for Shared<T> {
     }
 }
 
-impl<T: serde::Serialize> serde::Serialize for Shared<T> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        (**self).serialize(serializer)
+impl<T: guion_json::ToJson> guion_json::ToJson for Shared<T> {
+    fn to_json<E: guion_json::Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        (**self).to_json(out)
     }
 }
 

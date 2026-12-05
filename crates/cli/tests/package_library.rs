@@ -288,10 +288,10 @@ fn a_package_that_reaches_a_host_call_beyond_its_approval_stops_the_program() {
     );
     let inspected = guion(&project, &["inspect", "--json", "src/main.gu"]);
     assert!(inspected.status.success(), "{}", text(&inspected));
-    let report: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&inspected.stdout).unwrap();
     assert_eq!(
         report["package_effects"]["fetcher"]["host_calls"],
-        serde_json::json!(["app:notify"])
+        guion_json::json!(["app:notify"])
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -566,14 +566,14 @@ fn write_uploads(root: &Path) {
     .unwrap();
 }
 
-fn json_of(output: &Output) -> serde_json::Value {
-    serde_json::from_slice(&output.stdout)
+fn json_of(output: &Output) -> guion_json::Value {
+    guion_json::from_slice(&output.stdout)
         .unwrap_or_else(|error| panic!("not JSON ({error}): {}", text(output)))
 }
 
-fn function_effects(report: &serde_json::Value, key_in_functions: &str) -> Vec<String> {
+fn function_effects(report: &guion_json::Value, key_in_functions: &str) -> Vec<String> {
     let entry = match &report["functions"] {
-        serde_json::Value::Array(items) => items
+        guion_json::Value::Array(items) => items
             .iter()
             .find(|f| f["name"] == key_in_functions)
             .unwrap_or_else(|| panic!("no function {key_in_functions}"))
@@ -588,7 +588,7 @@ fn function_effects(report: &serde_json::Value, key_in_functions: &str) -> Vec<S
         .collect()
 }
 
-fn package_set(report: &serde_json::Value, package: &str, key: &str) -> Vec<String> {
+fn package_set(report: &guion_json::Value, package: &str, key: &str) -> Vec<String> {
     report["package_effects"][package][key]
         .as_array()
         .unwrap_or_else(|| panic!("no package_effects.{package}.{key}: {report}"))
@@ -882,7 +882,7 @@ fn sqlite_is_reported_as_file_access() {
     .unwrap();
     let out = guion(&dir, &["doc", "--json", "main.gu"]);
     assert!(out.status.success(), "{}", text(&out));
-    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&out.stdout).unwrap();
     let effects: Vec<String> = report["functions"]
         .as_array()
         .unwrap()

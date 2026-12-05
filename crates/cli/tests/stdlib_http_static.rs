@@ -686,7 +686,7 @@ fn a_real_server_streams_files_ranges_and_head_over_a_socket() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn doc_json(module: &str) -> serde_json::Value {
+fn doc_json(module: &str) -> guion_json::Value {
     let result =
         output(Command::new(env!("CARGO_BIN_EXE_guion")).args(["doc", module, "--json"])).unwrap();
     assert!(
@@ -694,7 +694,7 @@ fn doc_json(module: &str) -> serde_json::Value {
         "{module}: {}",
         String::from_utf8_lossy(&result.stderr)
     );
-    serde_json::from_slice(&result.stdout).unwrap()
+    guion_json::from_slice(&result.stdout).unwrap()
 }
 
 const HANDLE_TYPES: &[&str] = &[

@@ -192,7 +192,7 @@ fn static_inspection_reports_filesystem_read_and_write_for_new_operations() {
             "{file}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
         report["required_effects"]
             .as_array()
             .unwrap()

@@ -1,11 +1,8 @@
 use super::CancellationToken;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use guion_json::Value as JsonValue;
+use guion_json::{Emitter, ToJson};
 use guion_model::{BigInt, Float64, Shared, SharedJson, TextMap, Type, Value};
-use serde::{
-    ser::{SerializeMap, SerializeSeq},
-    Serialize, Serializer,
-};
-use serde_json::Value as JsonValue;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -107,34 +104,37 @@ struct BridgeRequest<'data, 'attachments> {
     attachments: &'attachments RefCell<Vec<&'data [u8]>>,
 }
 
-impl Serialize for BridgeRequest<'_, '_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut request = serializer.serialize_map(Some(9))?;
-        request.serialize_entry("protocol", &PROTOCOL_VERSION)?;
-        request.serialize_entry("id", &self.id)?;
-        request.serialize_entry("kind", "call")?;
-        request.serialize_entry("module", self.module)?;
-        request.serialize_entry("function", self.function)?;
-        request.serialize_entry(
-            "args",
-            &WireValues {
-                values: self.args,
-                attachments: self.attachments,
-            },
-        )?;
-        request.serialize_entry(
-            "kwargs",
-            &WireKeywords {
-                values: self.kwargs,
-                attachments: self.attachments,
-            },
-        )?;
-        request.serialize_entry("json_result", &self.json_result)?;
-        request.serialize_entry("numpy_list_result", &self.numpy_list_result)?;
-        request.end()
+impl ToJson for BridgeRequest<'_, '_> {
+    fn to_json<E: Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        out.begin_object();
+        out.object_key("protocol");
+        out.u64(PROTOCOL_VERSION);
+        out.object_key("id");
+        out.u64(self.id);
+        out.object_key("kind");
+        out.string("call");
+        out.object_key("module");
+        out.string(self.module);
+        out.object_key("function");
+        out.string(self.function);
+        out.object_key("args");
+        WireValues {
+            values: self.args,
+            attachments: self.attachments,
+        }
+        .to_json(out)?;
+        out.object_key("kwargs");
+        WireKeywords {
+            values: self.kwargs,
+            attachments: self.attachments,
+        }
+        .to_json(out)?;
+        out.object_key("json_result");
+        out.boolean(self.json_result);
+        out.object_key("numpy_list_result");
+        out.boolean(self.numpy_list_result);
+        out.end_object();
+        Ok(())
     }
 }
 
@@ -143,29 +143,37 @@ struct WireValue<'data, 'attachments> {
     attachments: &'attachments RefCell<Vec<&'data [u8]>>,
 }
 
-impl Serialize for WireValue<'_, '_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut value = serializer.serialize_map(Some(2))?;
+impl ToJson for WireValue<'_, '_> {
+    fn to_json<E: Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        out.begin_object();
         match self.value {
-            Value::Unit => value.serialize_entry("t", "unit")?,
+            Value::Unit => {
+                out.object_key("t");
+                out.string("unit");
+            }
             Value::Bool(item) => {
-                value.serialize_entry("t", "bool")?;
-                value.serialize_entry("v", item)?;
+                out.object_key("t");
+                out.string("bool");
+                out.object_key("v");
+                out.boolean(*item);
             }
             Value::Int(item) => {
-                value.serialize_entry("t", "int")?;
-                value.serialize_entry("v", &item.to_string())?;
+                out.object_key("t");
+                out.string("int");
+                out.object_key("v");
+                out.string(&item.to_string());
             }
             Value::Float64(item) => {
-                value.serialize_entry("t", "f64")?;
-                value.serialize_entry("v", &item.get().to_string())?;
+                out.object_key("t");
+                out.string("f64");
+                out.object_key("v");
+                out.string(&item.get().to_string());
             }
             Value::Text(item) => {
-                value.serialize_entry("t", "text")?;
-                value.serialize_entry("v", item.as_ref())?;
+                out.object_key("t");
+                out.string("text");
+                out.object_key("v");
+                out.string(item.as_ref());
             }
             Value::Bytes(item) => {
                 let index = {
@@ -174,36 +182,42 @@ impl Serialize for WireValue<'_, '_> {
                     attachments.push(item.as_slice());
                     index
                 };
-                value.serialize_entry("t", "bytes")?;
-                value.serialize_entry("v", &index)?;
+                out.object_key("t");
+                out.string("bytes");
+                out.object_key("v");
+                out.u64(index as u64);
             }
             Value::List(items) => {
-                value.serialize_entry("t", "list")?;
-                value.serialize_entry(
-                    "v",
-                    &WireValues {
-                        values: items,
-                        attachments: self.attachments,
-                    },
-                )?;
+                out.object_key("t");
+                out.string("list");
+                out.object_key("v");
+                WireValues {
+                    values: items,
+                    attachments: self.attachments,
+                }
+                .to_json(out)?;
             }
             Value::Float64List(items) => {
-                value.serialize_entry("t", "list")?;
-                value.serialize_entry("v", &WireFloat64Values(items))?;
+                out.object_key("t");
+                out.string("list");
+                out.object_key("v");
+                WireFloat64Values(items).to_json(out)?;
             }
             Value::Map(items) => {
-                value.serialize_entry("t", "map")?;
-                value.serialize_entry(
-                    "v",
-                    &WireMap {
-                        values: items,
-                        attachments: self.attachments,
-                    },
-                )?;
+                out.object_key("t");
+                out.string("map");
+                out.object_key("v");
+                WireMap {
+                    values: items,
+                    attachments: self.attachments,
+                }
+                .to_json(out)?;
             }
             Value::Json(item) => {
-                value.serialize_entry("t", "json")?;
-                value.serialize_entry("v", item.as_ref())?;
+                out.object_key("t");
+                out.string("json");
+                out.object_key("v");
+                item.as_ref().to_json(out)?;
             }
             Value::OptionNone
             | Value::OptionSome(_)
@@ -220,12 +234,13 @@ impl Serialize for WireValue<'_, '_> {
             | Value::Task(_)
             | Value::Channel(_)
             | Value::Record(_, _) => {
-                return Err(serde::ser::Error::custom(
+                return Err(guion_json::Error::custom(
                     "unsupported Guion value in Python bridge request",
                 ));
             }
         }
-        value.end()
+        out.end_object();
+        Ok(())
     }
 }
 
@@ -234,48 +249,38 @@ struct WireValues<'data, 'attachments> {
     attachments: &'attachments RefCell<Vec<&'data [u8]>>,
 }
 
-impl Serialize for WireValues<'_, '_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.values.len()))?;
+impl ToJson for WireValues<'_, '_> {
+    fn to_json<E: Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        out.begin_array();
         for value in self.values {
-            sequence.serialize_element(&WireValue {
+            out.array_item();
+            WireValue {
                 value,
                 attachments: self.attachments,
-            })?;
+            }
+            .to_json(out)?;
         }
-        sequence.end()
+        out.end_array();
+        Ok(())
     }
 }
 
 struct WireFloat64Values<'a>(&'a [Float64]);
 
-impl Serialize for WireFloat64Values<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
+impl ToJson for WireFloat64Values<'_> {
+    fn to_json<E: Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        out.begin_array();
         for value in self.0 {
-            sequence.serialize_element(&WireFloat64Value(*value))?;
+            out.array_item();
+            out.begin_object();
+            out.object_key("t");
+            out.string("f64");
+            out.object_key("v");
+            out.string(&value.get().to_string());
+            out.end_object();
         }
-        sequence.end()
-    }
-}
-
-struct WireFloat64Value(Float64);
-
-impl Serialize for WireFloat64Value {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut value = serializer.serialize_map(Some(2))?;
-        value.serialize_entry("t", "f64")?;
-        value.serialize_entry("v", &self.0.get().to_string())?;
-        value.end()
+        out.end_array();
+        Ok(())
     }
 }
 
@@ -284,23 +289,20 @@ struct WireMap<'data, 'attachments> {
     attachments: &'attachments RefCell<Vec<&'data [u8]>>,
 }
 
-impl Serialize for WireMap<'_, '_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut map = serializer.serialize_map(Some(self.values.len()))?;
+impl ToJson for WireMap<'_, '_> {
+    fn to_json<E: Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        out.begin_object();
         for (key, value) in self.values.iter() {
             let key: &str = key.as_ref();
-            map.serialize_entry(
-                key,
-                &WireValue {
-                    value,
-                    attachments: self.attachments,
-                },
-            )?;
+            out.object_key(key);
+            WireValue {
+                value,
+                attachments: self.attachments,
+            }
+            .to_json(out)?;
         }
-        map.end()
+        out.end_object();
+        Ok(())
     }
 }
 
@@ -309,24 +311,21 @@ struct WireKeywords<'data, 'attachments> {
     attachments: &'attachments RefCell<Vec<&'data [u8]>>,
 }
 
-impl Serialize for WireKeywords<'_, '_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut map = serializer.serialize_map(Some(self.values.len()))?;
+impl ToJson for WireKeywords<'_, '_> {
+    fn to_json<E: Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        out.begin_object();
         let mut entries = self.values.iter().collect::<Vec<_>>();
         entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
         for (key, value) in entries {
-            map.serialize_entry(
-                key,
-                &WireValue {
-                    value,
-                    attachments: self.attachments,
-                },
-            )?;
+            out.object_key(key);
+            WireValue {
+                value,
+                attachments: self.attachments,
+            }
+            .to_json(out)?;
         }
-        map.end()
+        out.end_object();
+        Ok(())
     }
 }
 
@@ -581,7 +580,7 @@ impl PythonBridge {
             profile.add("response_wait", started.elapsed());
         }
         let response_parse_started = self.profile.as_ref().map(|_| Instant::now());
-        let response: JsonValue = serde_json::from_slice(&response.bytes).map_err(|error| {
+        let response: JsonValue = guion_json::from_slice(&response.bytes).map_err(|error| {
             self.terminate();
             bridge_error(
                 "R_PYTHON_PROTOCOL",
@@ -738,7 +737,7 @@ impl PythonBridge {
         let Some(profile) = &self.profile else {
             return;
         };
-        let report = serde_json::json!({
+        let report = guion_json::json!({
             "schema_version": 1,
             "kind": "guion-python-bridge-phase-profile",
             "calls": profile.calls,
@@ -752,7 +751,7 @@ impl PythonBridge {
                 "repeated_calls_ns": profile.python_repeated_calls_ns,
             },
         });
-        if let Ok(encoded) = serde_json::to_vec_pretty(&report) {
+        if let Ok(encoded) = guion_json::to_vec_pretty(&report) {
             let _ = std::fs::write(path, encoded);
         }
     }
@@ -860,7 +859,7 @@ fn decode_value(value: &JsonValue, expected: &Type) -> Result<Value, PythonBridg
         ("unit", Type::Unit) => Ok(Value::Unit),
         ("json", Type::Json) => {
             validate_json_depth(payload, 0)?;
-            Ok(Value::Json(guion_model::SharedJson::from_serde(
+            Ok(Value::Json(guion_model::SharedJson::from_value(
                 payload.clone(),
             )))
         }
@@ -977,7 +976,7 @@ fn write_request_frame<'data>(
         attachments: &attachments,
     };
     let serialization_started = profile.as_ref().map(|_| Instant::now());
-    let metadata = serde_json::to_vec(&request)
+    let metadata = guion_json::to_vec(&request)
         .map_err(|error| bridge_error("R_PYTHON_PROTOCOL", error.to_string()))?;
     if let (Some(profile), Some(started)) = (profile.as_deref_mut(), serialization_started) {
         profile.add("request_serialize", started.elapsed());
@@ -1091,7 +1090,7 @@ mod tests {
         let metadata_start = 8;
         let metadata_end = metadata_start + metadata_len;
         let metadata: JsonValue =
-            serde_json::from_slice(&body[metadata_start..metadata_end]).unwrap();
+            guion_json::from_slice(&body[metadata_start..metadata_end]).unwrap();
         assert_eq!(metadata["protocol"], 2);
         assert_eq!(metadata["args"][0]["v"], 0);
         assert_eq!(metadata["args"][1]["v"][0]["v"], 1);

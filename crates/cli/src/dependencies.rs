@@ -562,7 +562,7 @@ fn write_python_dependency_report(
                 format!("cannot copy Python license {}: {error}", source.display())
             })?;
             let (sha256, size_bytes) = hash_file_contents(&destination)?;
-            file_records.push(serde_json::json!({
+            file_records.push(guion_json::json!({
                 "path": destination.strip_prefix(package_root).unwrap().to_string_lossy(),
                 "sha256": sha256,
                 "size_bytes": size_bytes,
@@ -588,7 +588,7 @@ fn write_python_dependency_report(
                 "{name} {version}: license metadata or files are incomplete"
             ));
         }
-        records.push(serde_json::json!({
+        records.push(guion_json::json!({
             "name": name,
             "version": version,
             "environment": environment,
@@ -601,7 +601,7 @@ fn write_python_dependency_report(
     }
     let runtime_components =
         write_runtime_component_licenses(package_root, python_install, python_version, uv_version)?;
-    let report = serde_json::json!({
+    let report = guion_json::json!({
         "schema_version": 1,
         "python_version": python_version,
         "uv_lock_sha256": lock_sha256,
@@ -609,7 +609,7 @@ fn write_python_dependency_report(
         "runtime_components": runtime_components,
         "warnings": warnings,
     });
-    let report_bytes = serde_json::to_vec_pretty(&report)
+    let report_bytes = guion_json::to_vec_pretty(&report)
         .map_err(|error| format!("cannot encode Python dependency report: {error}"))?;
     let report_path = package_root.join("PYTHON-DEPENDENCIES.json");
     fs::write(&report_path, &report_bytes)
@@ -622,7 +622,7 @@ fn write_runtime_component_licenses(
     python_install: &Path,
     python_version: &str,
     uv_version: &str,
-) -> Result<Vec<serde_json::Value>, String> {
+) -> Result<Vec<guion_json::Value>, String> {
     let mut version_parts = python_version.split('.');
     let major = version_parts
         .next()
@@ -645,7 +645,7 @@ fn write_runtime_component_licenses(
     let cpython_relative = Path::new("licenses/runtime/cpython/LICENSE.txt");
     copy_runtime_license(package_root, cpython_relative, &python_license)?;
     let (digest, size) = hash_file_contents(&package_root.join(cpython_relative))?;
-    components.push(serde_json::json!({
+    components.push(guion_json::json!({
         "name": "CPython",
         "version": python_version,
         "license_expression": "PSF-2.0",
@@ -676,13 +676,13 @@ fn write_runtime_component_licenses(
             format!("cannot write uv license {}: {error}", destination.display())
         })?;
         let (digest, size) = hash_file_contents(&destination)?;
-        uv_records.push(serde_json::json!({
+        uv_records.push(guion_json::json!({
             "path": relative.to_string_lossy(),
             "sha256": digest,
             "size_bytes": size
         }));
     }
-    components.push(serde_json::json!({
+    components.push(guion_json::json!({
         "name": "uv",
         "version": uv_version,
         "license_expression": "MIT OR Apache-2.0",
@@ -714,14 +714,14 @@ fn write_runtime_component_licenses(
             )
         })?;
         let (digest, size) = hash_file_contents(&destination)?;
-        tcltk_records.push(serde_json::json!({
+        tcltk_records.push(guion_json::json!({
             "path": relative.to_string_lossy(),
             "sha256": digest,
             "size_bytes": size,
             "source_url": source_url
         }));
     }
-    components.push(serde_json::json!({
+    components.push(guion_json::json!({
         "name": "Tcl/Tk",
         "version": "9.0",
         "license_name": "Tcl/Tk license.terms",
@@ -1732,14 +1732,14 @@ pub fn doctor_status() -> String {
     }
 }
 
-pub fn doctor_report() -> serde_json::Value {
+pub fn doctor_report() -> guion_json::Value {
     let toolchain = find_uv()
         .map_err(|message| SyncError::new("E_UV_NOT_FOUND", message))
         .and_then(|uv| verify_uv_for_sync(&uv).map(|()| uv));
     let (toolchain_status, toolchain_record) = match toolchain {
         Ok(uv) => (
             "available",
-            serde_json::json!({
+            guion_json::json!({
                 "status": "available",
                 "uv_version": pinned_uv_version().unwrap_or_default(),
                 "path": uv,
@@ -1748,7 +1748,7 @@ pub fn doctor_report() -> serde_json::Value {
         ),
         Err(error) => (
             "unavailable",
-            serde_json::json!({
+            guion_json::json!({
                 "status": "unavailable",
                 "diagnostic": {
                     "code": error.code,
@@ -1763,7 +1763,7 @@ pub fn doctor_report() -> serde_json::Value {
         None if toolchain_status == "available" => ("managed", None),
         None => ("not_configured", None),
     };
-    serde_json::json!({
+    guion_json::json!({
         "schema_version": 1,
         "kind": "guion_doctor_report",
         "guion": {

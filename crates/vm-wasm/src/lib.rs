@@ -8,13 +8,14 @@
 //! The exported ABI is the one the AllHereHTML loader already consumes.
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use guion_json::de::{self, Deserializer, MapReader, Struct};
+use guion_json::Value as JsonValue;
+use guion_json::{Emitter, ToJson};
 use guion_model::{
     Artifact, BigInt, Float64, RecordDefinition, RuntimeError, Shared, SharedJson, Span, TextMap,
     Value,
 };
 use guion_vm_core::{host_function_name, PortableHost, RunOutcome, Suspension, VmHost, VmLimits};
-use serde::{Deserialize, Serialize};
-use serde_json::Value as JsonValue;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::{cell::UnsafeCell, sync::Arc};
@@ -366,37 +367,31 @@ pub extern "C" fn result_return_value() -> i64 {
     slot().return_value
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AbiVersion {
     major: u16,
     minor: u16,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 struct WireRequest {
     abi: AbiVersion,
     entry: String,
     arguments: Vec<WireValue>,
     capabilities: Vec<String>,
-    #[serde(default)]
     limits: Option<WireLimits>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug)]
 struct WireLimits {
     steps: Option<u32>,
     output_bytes: Option<u32>,
     /// Explicit opt-in that lets `steps` rise above `MAX_BROWSER_STEPS`, up to
     /// `MAX_RAISED_BROWSER_STEPS`. Absent or false keeps the default ceiling.
-    #[serde(default)]
     allow_raised_steps: bool,
     /// Explicit opt-in that lifts the request, response, wire-node, collection, value and
     /// allocation ceilings to their `MAX_RAISED_*` hard ceilings. Absent or false keeps the
     /// default ceilings. It moves no step, output, depth, digit or artifact-size ceiling.
-    #[serde(default)]
     allow_raised_sizes: bool,
 }
 
@@ -441,8 +436,8 @@ fn requests_raised_sizes(request: &WireRequest) -> bool {
         .is_some_and(|limits| limits.allow_raised_sizes)
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(tag = "type", content = "value", deny_unknown_fields)]
+/// A typed value on the wire: `{"type": <variant>, "value": <content>}`.
+#[derive(Clone, Debug)]
 enum WireValue {
     Int(String),
     Float64(String),
@@ -460,41 +455,631 @@ enum WireValue {
     Json(JsonValue),
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 struct WireMapEntry {
     key: String,
     value: WireValue,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 struct WireRecord {
     name: String,
     fields: Vec<WireField>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 struct WireField {
     name: String,
     value: WireValue,
 }
 
-#[derive(Serialize)]
 struct WireResponse {
     abi: AbiVersion,
     ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     value: Option<WireValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     stdout: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     steps: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+}
+
+/// Reads one document as the type `read` reads, then checks that nothing but whitespace follows.
+fn read_request<T>(
+    bytes: &[u8],
+    read: impl FnOnce(&mut Deserializer<'_>) -> guion_json::Result<T>,
+) -> guion_json::Result<T> {
+    let mut de = Deserializer::from_slice(bytes);
+    let value = read(&mut de)?;
+    de.end()?;
+    Ok(value)
+}
+
+static ABI_VERSION: Struct = Struct {
+    name: "AbiVersion",
+    expecting: "struct AbiVersion",
+    fields: &["major", "minor"],
+};
+
+impl AbiVersion {
+    fn read(de: &mut Deserializer<'_>) -> guion_json::Result<Self> {
+        de.read_struct(
+            &ABI_VERSION,
+            |de, map| {
+                let (mut major, mut minor) = (None, None);
+                while let Some(field) = map.next_field(de)? {
+                    match field {
+                        0 => major = Some(de.u16()?),
+                        _ => minor = Some(de.u16()?),
+                    }
+                }
+                Ok(AbiVersion {
+                    major: map.required(0, major)?,
+                    minor: map.required(1, minor)?,
+                })
+            },
+            |de, seq| {
+                Ok(AbiVersion {
+                    major: seq.required(de, Deserializer::u16)?,
+                    minor: seq.required(de, Deserializer::u16)?,
+                })
+            },
+        )
+    }
+}
+
+impl ToJson for AbiVersion {
+    fn to_json<E: Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        out.begin_object();
+        out.object_key("major");
+        out.u64(u64::from(self.major));
+        out.object_key("minor");
+        out.u64(u64::from(self.minor));
+        out.end_object();
+        Ok(())
+    }
+}
+
+static WIRE_REQUEST: Struct = Struct {
+    name: "WireRequest",
+    expecting: "struct WireRequest",
+    fields: &["abi", "entry", "arguments", "capabilities", "limits"],
+};
+
+impl WireRequest {
+    fn read(de: &mut Deserializer<'_>) -> guion_json::Result<Self> {
+        de.read_struct(
+            &WIRE_REQUEST,
+            |de, map| {
+                let (mut abi, mut entry, mut arguments, mut capabilities, mut limits) =
+                    (None, None, None, None, None);
+                while let Some(field) = map.next_field(de)? {
+                    match field {
+                        0 => abi = Some(AbiVersion::read(de)?),
+                        1 => entry = Some(de.string()?),
+                        2 => arguments = Some(de.sequence(WireValue::read)?),
+                        3 => capabilities = Some(de.sequence(Deserializer::string)?),
+                        _ => limits = Some(de.option(WireLimits::read)?),
+                    }
+                }
+                Ok(WireRequest {
+                    abi: map.required(0, abi)?,
+                    entry: map.required(1, entry)?,
+                    arguments: map.required(2, arguments)?,
+                    capabilities: map.required(3, capabilities)?,
+                    limits: limits.flatten(),
+                })
+            },
+            |de, seq| {
+                Ok(WireRequest {
+                    abi: seq.required(de, AbiVersion::read)?,
+                    entry: seq.required(de, Deserializer::string)?,
+                    arguments: seq.required(de, |de| de.sequence(WireValue::read))?,
+                    capabilities: seq.required(de, |de| de.sequence(Deserializer::string))?,
+                    limits: seq.defaulted(de, |de| de.option(WireLimits::read))?,
+                })
+            },
+        )
+    }
+}
+
+static WIRE_LIMITS: Struct = Struct {
+    name: "WireLimits",
+    expecting: "struct WireLimits",
+    fields: &[
+        "steps",
+        "outputBytes",
+        "allowRaisedSteps",
+        "allowRaisedSizes",
+    ],
+};
+
+impl WireLimits {
+    fn read(de: &mut Deserializer<'_>) -> guion_json::Result<Self> {
+        de.read_struct(
+            &WIRE_LIMITS,
+            |de, map| {
+                let (mut steps, mut output_bytes, mut raised_steps, mut raised_sizes) =
+                    (None, None, None, None);
+                while let Some(field) = map.next_field(de)? {
+                    match field {
+                        0 => steps = Some(de.option(Deserializer::u32)?),
+                        1 => output_bytes = Some(de.option(Deserializer::u32)?),
+                        2 => raised_steps = Some(de.boolean()?),
+                        _ => raised_sizes = Some(de.boolean()?),
+                    }
+                }
+                Ok(WireLimits {
+                    steps: steps.flatten(),
+                    output_bytes: output_bytes.flatten(),
+                    allow_raised_steps: raised_steps.unwrap_or_default(),
+                    allow_raised_sizes: raised_sizes.unwrap_or_default(),
+                })
+            },
+            |de, seq| {
+                Ok(WireLimits {
+                    steps: seq.required(de, |de| de.option(Deserializer::u32))?,
+                    output_bytes: seq.required(de, |de| de.option(Deserializer::u32))?,
+                    allow_raised_steps: seq.defaulted(de, Deserializer::boolean)?,
+                    allow_raised_sizes: seq.defaulted(de, Deserializer::boolean)?,
+                })
+            },
+        )
+    }
+}
+
+static WIRE_MAP_ENTRY: Struct = Struct {
+    name: "WireMapEntry",
+    expecting: "struct WireMapEntry",
+    fields: &["key", "value"],
+};
+
+impl WireMapEntry {
+    fn read(de: &mut Deserializer<'_>) -> guion_json::Result<Self> {
+        de.read_struct(
+            &WIRE_MAP_ENTRY,
+            |de, map| {
+                let (mut key, mut value) = (None, None);
+                while let Some(field) = map.next_field(de)? {
+                    match field {
+                        0 => key = Some(de.string()?),
+                        _ => value = Some(WireValue::read(de)?),
+                    }
+                }
+                Ok(WireMapEntry {
+                    key: map.required(0, key)?,
+                    value: map.required(1, value)?,
+                })
+            },
+            |de, seq| {
+                Ok(WireMapEntry {
+                    key: seq.required(de, Deserializer::string)?,
+                    value: seq.required(de, WireValue::read)?,
+                })
+            },
+        )
+    }
+}
+
+static WIRE_RECORD: Struct = Struct {
+    name: "WireRecord",
+    expecting: "struct WireRecord",
+    fields: &["name", "fields"],
+};
+
+impl WireRecord {
+    fn read(de: &mut Deserializer<'_>) -> guion_json::Result<Self> {
+        de.read_struct(
+            &WIRE_RECORD,
+            |de, map| {
+                let (mut name, mut fields) = (None, None);
+                while let Some(field) = map.next_field(de)? {
+                    match field {
+                        0 => name = Some(de.string()?),
+                        _ => fields = Some(de.sequence(WireField::read)?),
+                    }
+                }
+                Ok(WireRecord {
+                    name: map.required(0, name)?,
+                    fields: map.required(1, fields)?,
+                })
+            },
+            |de, seq| {
+                Ok(WireRecord {
+                    name: seq.required(de, Deserializer::string)?,
+                    fields: seq.required(de, |de| de.sequence(WireField::read))?,
+                })
+            },
+        )
+    }
+}
+
+static WIRE_FIELD: Struct = Struct {
+    name: "WireField",
+    expecting: "struct WireField",
+    fields: &["name", "value"],
+};
+
+impl WireField {
+    fn read(de: &mut Deserializer<'_>) -> guion_json::Result<Self> {
+        de.read_struct(
+            &WIRE_FIELD,
+            |de, map| {
+                let (mut name, mut value) = (None, None);
+                while let Some(field) = map.next_field(de)? {
+                    match field {
+                        0 => name = Some(de.string()?),
+                        _ => value = Some(WireValue::read(de)?),
+                    }
+                }
+                Ok(WireField {
+                    name: map.required(0, name)?,
+                    value: map.required(1, value)?,
+                })
+            },
+            |de, seq| {
+                Ok(WireField {
+                    name: seq.required(de, Deserializer::string)?,
+                    value: seq.required(de, WireValue::read)?,
+                })
+            },
+        )
+    }
+}
+
+static RESUME_REQUEST: Struct = Struct {
+    name: "ResumeRequest",
+    expecting: "struct ResumeRequest",
+    fields: &["id", "result", "error"],
+};
+
+impl ResumeRequest {
+    fn read(de: &mut Deserializer<'_>) -> guion_json::Result<Self> {
+        de.read_struct(
+            &RESUME_REQUEST,
+            |de, map| {
+                let (mut id, mut result, mut error) = (None, None, None);
+                while let Some(field) = map.next_field(de)? {
+                    match field {
+                        0 => id = Some(de.u64()?),
+                        1 => result = Some(de.option(WireValue::read)?),
+                        _ => error = Some(de.option(ResumeError::read)?),
+                    }
+                }
+                Ok(ResumeRequest {
+                    id: map.required(0, id)?,
+                    result: result.flatten(),
+                    error: error.flatten(),
+                })
+            },
+            |de, seq| {
+                Ok(ResumeRequest {
+                    id: seq.required(de, Deserializer::u64)?,
+                    result: seq.defaulted(de, |de| de.option(WireValue::read))?,
+                    error: seq.defaulted(de, |de| de.option(ResumeError::read))?,
+                })
+            },
+        )
+    }
+}
+
+static RESUME_ERROR: Struct = Struct {
+    name: "ResumeError",
+    expecting: "struct ResumeError",
+    fields: &["message"],
+};
+
+impl ResumeError {
+    fn read(de: &mut Deserializer<'_>) -> guion_json::Result<Self> {
+        de.read_struct(
+            &RESUME_ERROR,
+            |de, map| {
+                let mut message = None;
+                while map.next_field(de)?.is_some() {
+                    message = Some(de.string()?);
+                }
+                Ok(ResumeError {
+                    message: map.required(0, message)?,
+                })
+            },
+            |de, seq| {
+                Ok(ResumeError {
+                    message: seq.required(de, Deserializer::string)?,
+                })
+            },
+        )
+    }
+}
+
+const WIRE_VALUE_NAME: &str = "WireValue";
+
+/// The variants of [`WireValue`] in the order they are declared.
+static WIRE_VARIANTS: &[&str] = &[
+    "Int",
+    "Float64",
+    "Bool",
+    "Text",
+    "Bytes",
+    "Unit",
+    "List",
+    "Map",
+    "Record",
+    "OptionNone",
+    "OptionSome",
+    "ResultOk",
+    "ResultErr",
+    "Json",
+];
+
+static WIRE_VALUE: Struct = Struct {
+    name: WIRE_VALUE_NAME,
+    expecting: "adjacently tagged enum WireValue",
+    fields: &["type", "value"],
+};
+
+impl WireValue {
+    /// What the content of the variant at `variant` is read as.
+    fn read_content(variant: usize, de: &mut Deserializer<'_>) -> guion_json::Result<WireValue> {
+        Ok(match variant {
+            0 => WireValue::Int(de.string()?),
+            1 => WireValue::Float64(de.string()?),
+            2 => WireValue::Bool(de.boolean()?),
+            3 => WireValue::Text(de.string()?),
+            4 => WireValue::Bytes(de.string()?),
+            5 => {
+                de.unit("unit variant WireValue::Unit")?;
+                WireValue::Unit
+            }
+            6 => WireValue::List(de.sequence(WireValue::read)?),
+            7 => WireValue::Map(de.sequence(WireMapEntry::read)?),
+            8 => WireValue::Record(WireRecord::read(de)?),
+            9 => {
+                de.unit("unit variant WireValue::OptionNone")?;
+                WireValue::OptionNone
+            }
+            10 => WireValue::OptionSome(Box::new(WireValue::read(de)?)),
+            11 => WireValue::ResultOk(Box::new(WireValue::read(de)?)),
+            12 => WireValue::ResultErr(Box::new(WireValue::read(de)?)),
+            _ => WireValue::Json(de.value()?),
+        })
+    }
+
+    /// What a variant is when its content is missing: only the ones without content may be.
+    fn missing_content(variant: usize) -> guion_json::Result<WireValue> {
+        match variant {
+            5 => Ok(WireValue::Unit),
+            9 => Ok(WireValue::OptionNone),
+            _ => Err(de::missing_field("value")),
+        }
+    }
+
+    fn read(de: &mut Deserializer<'_>) -> guion_json::Result<Self> {
+        de.read_struct(
+            &WIRE_VALUE,
+            |de, map| {
+                // The tag and the content are the only keys; either may come first.
+                match Self::next_tag_or_content(map, de)? {
+                    Some(TagOrContent::Tag) => {
+                        de.colon()?;
+                        let variant = de.unit_variant(WIRE_VARIANTS)?;
+                        match Self::next_tag_or_content(map, de)? {
+                            Some(TagOrContent::Tag) => Err(de::duplicate_field("type")),
+                            Some(TagOrContent::Content) => {
+                                de.colon()?;
+                                let value = Self::read_content(variant, de)?;
+                                Self::no_more_keys(map, de)?;
+                                Ok(value)
+                            }
+                            None => Self::missing_content(variant),
+                        }
+                    }
+                    Some(TagOrContent::Content) => {
+                        de.colon()?;
+                        let content = de.buffer_value()?;
+                        match Self::next_tag_or_content(map, de)? {
+                            Some(TagOrContent::Tag) => {
+                                de.colon()?;
+                                let variant = de.unit_variant(WIRE_VARIANTS)?;
+                                let value = de.read_buffered(content, |inner| {
+                                    Self::read_content(variant, inner)
+                                })?;
+                                Self::no_more_keys(map, de)?;
+                                Ok(value)
+                            }
+                            Some(TagOrContent::Content) => Err(de::duplicate_field("value")),
+                            None => Err(de::missing_field("type")),
+                        }
+                    }
+                    None => Err(de::missing_field("type")),
+                }
+            },
+            |de, seq| {
+                let Some(variant) = seq.next(de, |de| de.variant_name(WIRE_VARIANTS))? else {
+                    return Err(de::invalid_length(0, "adjacently tagged enum WireValue"));
+                };
+                match seq.next(de, |de| Self::read_content(variant, de))? {
+                    Some(value) => Ok(value),
+                    None => Err(de::invalid_length(1, "adjacently tagged enum WireValue")),
+                }
+            },
+        )
+    }
+
+    fn next_tag_or_content(
+        map: &mut MapReader,
+        de: &mut Deserializer<'_>,
+    ) -> guion_json::Result<Option<TagOrContent>> {
+        match map.next_key(de)? {
+            None => Ok(None),
+            Some(key) if key == "type" => Ok(Some(TagOrContent::Tag)),
+            Some(key) if key == "value" => Ok(Some(TagOrContent::Content)),
+            Some(key) => Err(de::invalid_string_value(&key, "type", "value")),
+        }
+    }
+
+    fn no_more_keys(map: &mut MapReader, de: &mut Deserializer<'_>) -> guion_json::Result<()> {
+        match Self::next_tag_or_content(map, de)? {
+            Some(TagOrContent::Tag) => Err(de::duplicate_field("type")),
+            Some(TagOrContent::Content) => Err(de::duplicate_field("value")),
+            None => Ok(()),
+        }
+    }
+}
+
+enum TagOrContent {
+    Tag,
+    Content,
+}
+
+impl ToJson for WireValue {
+    fn to_json<E: Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        out.begin_object();
+        out.object_key("type");
+        let tag = match self {
+            WireValue::Int(_) => "Int",
+            WireValue::Float64(_) => "Float64",
+            WireValue::Bool(_) => "Bool",
+            WireValue::Text(_) => "Text",
+            WireValue::Bytes(_) => "Bytes",
+            WireValue::Unit => "Unit",
+            WireValue::List(_) => "List",
+            WireValue::Map(_) => "Map",
+            WireValue::Record(_) => "Record",
+            WireValue::OptionNone => "OptionNone",
+            WireValue::OptionSome(_) => "OptionSome",
+            WireValue::ResultOk(_) => "ResultOk",
+            WireValue::ResultErr(_) => "ResultErr",
+            WireValue::Json(_) => "Json",
+        };
+        out.string(tag);
+        match self {
+            WireValue::Unit | WireValue::OptionNone => {}
+            WireValue::Int(text)
+            | WireValue::Float64(text)
+            | WireValue::Text(text)
+            | WireValue::Bytes(text) => {
+                out.object_key("value");
+                out.string(text);
+            }
+            WireValue::Bool(value) => {
+                out.object_key("value");
+                out.boolean(*value);
+            }
+            WireValue::List(items) => {
+                out.object_key("value");
+                out.begin_array();
+                for item in items {
+                    out.array_item();
+                    item.to_json(out)?;
+                }
+                out.end_array();
+            }
+            WireValue::Map(entries) => {
+                out.object_key("value");
+                out.begin_array();
+                for entry in entries {
+                    out.array_item();
+                    out.begin_object();
+                    out.object_key("key");
+                    out.string(&entry.key);
+                    out.object_key("value");
+                    entry.value.to_json(out)?;
+                    out.end_object();
+                }
+                out.end_array();
+            }
+            WireValue::Record(record) => {
+                out.object_key("value");
+                out.begin_object();
+                out.object_key("name");
+                out.string(&record.name);
+                out.object_key("fields");
+                out.begin_array();
+                for field in &record.fields {
+                    out.array_item();
+                    out.begin_object();
+                    out.object_key("name");
+                    out.string(&field.name);
+                    out.object_key("value");
+                    field.value.to_json(out)?;
+                    out.end_object();
+                }
+                out.end_array();
+                out.end_object();
+            }
+            WireValue::OptionSome(inner)
+            | WireValue::ResultOk(inner)
+            | WireValue::ResultErr(inner) => {
+                out.object_key("value");
+                inner.to_json(out)?;
+            }
+            WireValue::Json(value) => {
+                out.object_key("value");
+                value.to_json(out)?;
+            }
+        }
+        out.end_object();
+        Ok(())
+    }
+}
+
+impl ToJson for WireResponse {
+    fn to_json<E: Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        out.begin_object();
+        out.object_key("abi");
+        self.abi.to_json(out)?;
+        out.object_key("ok");
+        out.boolean(self.ok);
+        if let Some(value) = &self.value {
+            out.object_key("value");
+            value.to_json(out)?;
+        }
+        if let Some(stdout) = &self.stdout {
+            out.object_key("stdout");
+            out.string(stdout);
+        }
+        if let Some(steps) = self.steps {
+            out.object_key("steps");
+            out.u64(u64::from(steps));
+        }
+        if let Some(code) = &self.code {
+            out.object_key("code");
+            out.string(code);
+        }
+        if let Some(message) = &self.message {
+            out.object_key("message");
+            out.string(message);
+        }
+        out.end_object();
+        Ok(())
+    }
+}
+
+impl ToJson for WirePendingResponse {
+    fn to_json<E: Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        out.begin_object();
+        out.object_key("abi");
+        self.abi.to_json(out)?;
+        out.object_key("pending");
+        out.begin_object();
+        out.object_key("id");
+        out.u64(self.pending.id);
+        out.object_key("call");
+        out.string(&self.pending.call);
+        out.object_key("arguments");
+        out.begin_array();
+        for argument in &self.pending.arguments {
+            out.array_item();
+            argument.to_json(out)?;
+        }
+        out.end_array();
+        out.object_key("stdout");
+        out.string(&self.pending.stdout);
+        out.object_key("steps");
+        out.u64(u64::from(self.pending.steps));
+        out.end_object();
+        out.end_object();
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -573,7 +1158,7 @@ fn serialize_response_within(
     ceilings: WireCeilings,
 ) -> (Vec<u8>, u32) {
     let abi = response.abi;
-    match serde_json::to_vec(&response) {
+    match guion_json::to_vec(&response) {
         Ok(bytes) if bytes.len() <= ceilings.response_bytes => (bytes, success_status),
         Ok(_) => {
             serialize_limit_error_for(abi, "serialized response exceeds the browser ABI limit")
@@ -593,7 +1178,7 @@ fn serialize_limit_error_for(abi: AbiVersion, message: &str) -> (Vec<u8>, u32) {
         message: Some(message.into()),
     };
     // This fixed response is far below the response ceiling.
-    (serde_json::to_vec(&response).unwrap_or_default(), 1)
+    (guion_json::to_vec(&response).unwrap_or_default(), 1)
 }
 
 /// What a typed request produced: a finished response, or a run waiting on a host call.
@@ -619,7 +1204,7 @@ fn execute_typed(
     // caller sees exactly the default refusal.
     let mut parsed = None;
     if request_json.len() > MAX_REQUEST_BYTES {
-        match serde_json::from_slice::<WireRequest>(request_json) {
+        match read_request::<WireRequest>(request_json, WireRequest::read) {
             Ok(request) if requests_raised_sizes(&request) => parsed = Some(request),
             _ => {
                 return Err(AbiFailure::new(
@@ -640,7 +1225,7 @@ fn execute_typed(
     }
     let request: WireRequest = match parsed {
         Some(request) => request,
-        None => serde_json::from_slice(request_json)
+        None => read_request(request_json, WireRequest::read)
             .map_err(|error| AbiFailure::new("E_ABI_REQUEST", error.to_string()))?,
     };
     if request.abi != ABI_V1 && request.abi != ABI_V1_1 {
@@ -826,7 +1411,6 @@ fn check_host_capabilities(names: &[String]) -> Result<(), AbiFailure> {
     Ok(())
 }
 
-#[derive(Serialize)]
 struct WirePending {
     id: u64,
     call: String,
@@ -835,7 +1419,6 @@ struct WirePending {
     steps: u32,
 }
 
-#[derive(Serialize)]
 struct WirePendingResponse {
     abi: AbiVersion,
     pending: WirePending,
@@ -937,7 +1520,7 @@ fn conclude(
 
 /// Serialize a pending response. If it cannot be sent the run is over: drop it.
 fn serialize_pending(pending: WirePendingResponse, ceilings: WireCeilings) -> (Vec<u8>, u32) {
-    match serde_json::to_vec(&pending) {
+    match guion_json::to_vec(&pending) {
         Ok(bytes) if bytes.len() <= ceilings.response_bytes => (bytes, 2),
         outcome => {
             drop(take_waiting());
@@ -950,18 +1533,14 @@ fn serialize_pending(pending: WirePendingResponse, ceilings: WireCeilings) -> (V
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 struct ResumeRequest {
     id: u64,
-    #[serde(default)]
     result: Option<WireValue>,
-    #[serde(default)]
     error: Option<ResumeError>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 struct ResumeError {
     message: String,
 }
@@ -993,7 +1572,7 @@ pub fn resume_artifact_request(request_json: &[u8]) -> (Vec<u8>, u32) {
             ),
         );
     }
-    let request: ResumeRequest = match serde_json::from_slice(request_json) {
+    let request: ResumeRequest = match read_request(request_json, ResumeRequest::read) {
         Ok(request) => request,
         Err(error) => return refuse(waiting, AbiFailure::new("E_ABI_REQUEST", error.to_string())),
     };
@@ -1224,7 +1803,7 @@ fn decode_wire_value_within(
         )?))),
         WireValue::Json(value) => {
             check_json_bounds(&value, 0, nodes, ceilings)?;
-            Ok(Value::Json(SharedJson::from_serde(value)))
+            Ok(Value::Json(SharedJson::from_value(value)))
         }
     }
 }
@@ -1384,7 +1963,7 @@ fn encode_wire_value_within(
             ceilings,
         )?))),
         Value::Json(value) => {
-            let json = value.to_serde();
+            let json = value.to_value();
             check_json_bounds(&json, depth + 1, nodes, ceilings)?;
             Ok(WireValue::Json(json))
         }
@@ -1654,16 +2233,16 @@ mod typed_abi_tests {
             Value::OptionSome(Box::new(Value::Text("present".into()))),
             Value::ResultOk(Box::new(Value::Int(BigInt::from_i64(3)))),
             Value::ResultErr(Box::new(Value::Text("problem".into()))),
-            Value::Json(SharedJson::from_serde(
-                serde_json::from_str(r#"{"count":12345678901234567890,"ok":true}"#).unwrap(),
+            Value::Json(SharedJson::from_value(
+                guion_json::from_str(r#"{"count":12345678901234567890,"ok":true}"#).unwrap(),
             )),
         ];
 
         for value in samples {
             let mut nodes = 0;
             let encoded = encode_wire_value(&value, &records, 0, &mut nodes).unwrap();
-            let json = serde_json::to_vec(&encoded).unwrap();
-            let parsed: WireValue = serde_json::from_slice(&json).unwrap();
+            let json = guion_json::to_vec(&encoded).unwrap();
+            let parsed: WireValue = read_request(&json, WireValue::read).unwrap();
             let mut decoded_nodes = 0;
             let decoded = decode_wire_value(parsed, &records, 0, &mut decoded_nodes).unwrap();
             assert_eq!(decoded, value);
@@ -1735,8 +2314,8 @@ mod typed_abi_tests {
             assert!(
                 matches!(encoded, WireValue::Float64(ref hex) if hex == &format!("{bits:016x}"))
             );
-            let json = serde_json::to_vec(&encoded).unwrap();
-            let wire: WireValue = serde_json::from_slice(&json).unwrap();
+            let json = guion_json::to_vec(&encoded).unwrap();
+            let wire: WireValue = read_request(&json, WireValue::read).unwrap();
             let mut nodes = 0;
             let decoded = decode_wire_value(wire, &[], 0, &mut nodes).unwrap();
             let Value::Float64(decoded) = decoded else {

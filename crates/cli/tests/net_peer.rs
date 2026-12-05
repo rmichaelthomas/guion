@@ -258,7 +258,7 @@ fn inspect_reports_the_socket_effect_for_tcp_peer() {
     .unwrap();
     let output = guion(&scratch.0, &["inspect", "--json", "main.gu"]);
     assert!(output.status.success(), "{}", text_of(&output));
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     let effects: Vec<&str> = report["required_effects"]
         .as_array()
         .unwrap()

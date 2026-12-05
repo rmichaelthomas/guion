@@ -1125,7 +1125,7 @@ pub fn run_pure_instruction(
             }
             match crate::yaml::parse(&source) {
                 Ok(parsed) => {
-                    let shared = SharedJson::from_serde(parsed);
+                    let shared = SharedJson::from_value(parsed);
                     let value = finish_shared_json(
                         shared.as_ref().clone(),
                         limits,
@@ -1431,15 +1431,12 @@ pub fn run_pure_instruction(
                 instruction.span,
             )?;
 
-            let mut output = Vec::with_capacity(output_length);
             let rows = JsonTextPairRows {
                 groups: groups.as_ref(),
                 key_field: &key_field,
                 value_field: &value_field,
-                row_count,
             };
-            let mut serializer = serde_json::Serializer::new(&mut output);
-            serde::Serialize::serialize(&rows, &mut serializer).map_err(|error| {
+            let output = guion_json::to_vec(&rows).map_err(|error| {
                 RuntimeError::new("R_JSON_ENCODE", error.to_string(), instruction.span)
             })?;
             if output.len() != output_length {
@@ -1610,15 +1607,15 @@ pub fn run_pure_instruction(
                     labels.push(label);
                     code
                 };
-                codes.push(serde_json::Value::Number(serde_json::Number::from(
+                codes.push(guion_json::Value::Number(guion_json::Number::from(
                     code as u64,
                 )));
             }
             let labels = labels
                 .into_iter()
-                .map(serde_json::Value::String)
+                .map(guion_json::Value::String)
                 .collect::<Vec<_>>();
-            let value = serde_json::json!({ "codes": codes, "labels": labels });
+            let value = guion_json::json!({ "codes": codes, "labels": labels });
             push_stack!(finish_json_value(
                 value,
                 limits,
@@ -1815,15 +1812,15 @@ pub fn run_pure_instruction(
                     labels.push(label);
                     code
                 };
-                codes.push(serde_json::Value::Number(serde_json::Number::from(
+                codes.push(guion_json::Value::Number(guion_json::Number::from(
                     code as u64,
                 )));
             }
             let labels = labels
                 .into_iter()
-                .map(serde_json::Value::String)
+                .map(guion_json::Value::String)
                 .collect::<Vec<_>>();
-            let result = serde_json::json!({ "codes": codes, "labels": labels });
+            let result = guion_json::json!({ "codes": codes, "labels": labels });
             push_stack!(finish_json_value(
                 result,
                 limits,
@@ -2128,38 +2125,35 @@ struct JsonTextPairRows<'a> {
     groups: &'a TextMap,
     key_field: &'a str,
     value_field: &'a str,
-    row_count: usize,
 }
 
-impl serde::Serialize for JsonTextPairRows<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        use serde::ser::SerializeSeq;
-
-        let mut sequence = serializer.serialize_seq(Some(self.row_count))?;
+impl guion_json::ToJson for JsonTextPairRows<'_> {
+    fn to_json<E: guion_json::Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        out.begin_array();
         for (key, values) in self.groups {
             let Value::List(values) = values else {
-                return Err(serde::ser::Error::custom(
+                return Err(guion_json::Error::custom(
                     "json_stringify_pairs requires Map[Text, List[Text]]",
                 ));
             };
             for value in values.iter() {
                 let Value::Text(value) = value else {
-                    return Err(serde::ser::Error::custom(
+                    return Err(guion_json::Error::custom(
                         "json_stringify_pairs requires Map[Text, List[Text]]",
                     ));
                 };
-                sequence.serialize_element(&JsonTextPair {
+                out.array_item();
+                JsonTextPair {
                     key_field: self.key_field,
                     key,
                     value_field: self.value_field,
                     value: value.as_ref(),
-                })?;
+                }
+                .to_json(out)?;
             }
         }
-        sequence.end()
+        out.end_array();
+        Ok(())
     }
 }
 
@@ -2170,17 +2164,15 @@ struct JsonTextPair<'a> {
     value: &'a str,
 }
 
-impl serde::Serialize for JsonTextPair<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        use serde::ser::SerializeMap;
-
-        let mut object = serializer.serialize_map(Some(2))?;
-        object.serialize_entry(self.key_field, self.key)?;
-        object.serialize_entry(self.value_field, self.value)?;
-        object.end()
+impl guion_json::ToJson for JsonTextPair<'_> {
+    fn to_json<E: guion_json::Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        out.begin_object();
+        out.object_key(self.key_field);
+        out.string(self.key);
+        out.object_key(self.value_field);
+        out.string(self.value);
+        out.end_object();
+        Ok(())
     }
 }
 

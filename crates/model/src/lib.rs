@@ -526,15 +526,15 @@ mod tests {
     }
 
     #[test]
-    fn shared_json_direct_serde_matches_legacy_conversion() {
-        let value = SharedJson::from_serde(serde_json::json!({
+    fn shared_json_direct_output_matches_value_conversion() {
+        let value = SharedJson::from_value(guion_json::json!({
             "z": "line\nbreak",
             "a": ["é", 3, true, null],
             "float": 1.25,
         }));
 
-        let direct = serde_json::to_string(value.as_ref()).unwrap();
-        let legacy = serde_json::to_string(&value.to_serde()).unwrap();
+        let direct = guion_json::to_string(value.as_ref()).unwrap();
+        let legacy = guion_json::to_string(&value.to_value()).unwrap();
 
         assert_eq!(direct, legacy);
     }
@@ -1119,8 +1119,8 @@ mod tests {
                         span: Span::default(),
                     },
                     Instruction {
-                        op: Op::Const(Value::Json(SharedJson::from_serde(
-                            serde_json::from_str(
+                        op: Op::Const(Value::Json(SharedJson::from_value(
+                            guion_json::from_str(
                                 "{\"count\":123456789012345678901,\"name\":\"Guion\"}",
                             )
                             .unwrap(),
@@ -1610,6 +1610,13 @@ mod tests {
         assert_gated(Op::TextUpper, 90);
         assert_gated(Op::JsonKeys, 90);
         assert_gated(Op::JsonStringifyPretty, 90);
+    }
+
+    #[test]
+    fn json_write_options_are_gated_on_format_101() {
+        assert_gated(Op::JsonStringifyWith, 101);
+        assert_gated(Op::JsonReformat, 101);
+        assert_gated(Op::JsonKeysOrdered, 101);
     }
 
     #[test]
@@ -2295,7 +2302,7 @@ mod tests {
 
     #[test]
     fn cloning_json_values_shares_immutable_storage() {
-        let original = Value::Json(SharedJson::from_serde(serde_json::json!({
+        let original = Value::Json(SharedJson::from_value(guion_json::json!({
             "rows": [{"amount": 10}, {"amount": 20}]
         })));
         let copied = original.clone();
@@ -2325,7 +2332,7 @@ use shared::HybridCount;
 pub use shared::{ShareAcrossThreads, Shared};
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     fmt,
     ops::{Add, Mul, Sub},
 };
@@ -3165,7 +3172,7 @@ impl ShareAcrossThreads for SharedJson {
     }
 }
 
-impl ShareAcrossThreads for BTreeMap<String, Shared<SharedJson>> {
+impl ShareAcrossThreads for guion_json::Members<String, Shared<SharedJson>> {
     fn share_across_threads(&self) {
         for value in self.values() {
             value.share_across_threads();
@@ -3354,76 +3361,156 @@ impl PartialEq<&str> for SharedText {
 pub enum SharedJson {
     Null,
     Bool(bool),
-    Number(serde_json::Number),
+    Number(guion_json::Number),
     String(SharedText),
     Array(Shared<Vec<Shared<SharedJson>>>),
-    Object(Shared<BTreeMap<String, Shared<SharedJson>>>),
+    Object(Shared<guion_json::Members<String, Shared<SharedJson>>>),
 }
 
-impl serde::Serialize for SharedJson {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Null => serializer.serialize_unit(),
-            Self::Bool(value) => serializer.serialize_bool(*value),
-            Self::Number(value) => serde::Serialize::serialize(value, serializer),
-            Self::String(value) => serializer.serialize_str(value),
-            Self::Array(values) => {
-                use serde::ser::SerializeSeq;
+/// A [`SharedJson`] written with each object's members in the order they were inserted in.
+pub struct SharedJsonInOrder<'a>(pub &'a SharedJson);
 
-                let mut sequence = serializer.serialize_seq(Some(values.len()))?;
+impl guion_json::ToJson for SharedJsonInOrder<'_> {
+    fn to_json<E: guion_json::Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        match self.0 {
+            SharedJson::Array(values) => {
+                out.begin_array();
                 for value in values.iter() {
-                    sequence.serialize_element(value.as_ref())?;
+                    out.array_item();
+                    SharedJsonInOrder(value.as_ref()).to_json(out)?;
                 }
-                sequence.end()
+                out.end_array();
+                Ok(())
             }
-            Self::Object(values) => {
-                use serde::ser::SerializeMap;
-
-                let mut map = serializer.serialize_map(Some(values.len()))?;
-                for (key, value) in values.iter() {
-                    map.serialize_entry(key, value.as_ref())?;
+            SharedJson::Object(values) => {
+                out.begin_object();
+                for (key, value) in values.iter_in_order() {
+                    out.object_key(key);
+                    SharedJsonInOrder(value.as_ref()).to_json(out)?;
                 }
-                map.end()
+                out.end_object();
+                Ok(())
             }
+            scalar => guion_json::ToJson::to_json(scalar, out),
         }
     }
 }
 
+impl guion_json::ToJson for SharedJson {
+    fn to_json<E: guion_json::Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        match self {
+            Self::Null => out.null(),
+            Self::Bool(value) => out.boolean(*value),
+            Self::Number(value) => out.number_text(value.as_str()),
+            Self::String(value) => out.string(value),
+            Self::Array(values) => {
+                out.begin_array();
+                for value in values.iter() {
+                    out.array_item();
+                    value.as_ref().to_json(out)?;
+                }
+                out.end_array();
+            }
+            Self::Object(values) => {
+                out.begin_object();
+                for (key, value) in values.iter() {
+                    out.object_key(key);
+                    value.as_ref().to_json(out)?;
+                }
+                out.end_object();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Builds a [`SharedJson`] tree straight from the JSON parser, with no intermediate value.
+#[derive(Default)]
+pub struct SharedJsonBuilder;
+
+impl guion_json::Builder for SharedJsonBuilder {
+    type Value = SharedJson;
+    type Array = Vec<Shared<SharedJson>>;
+    type Object = guion_json::Members<String, Shared<SharedJson>>;
+
+    fn null(&mut self) -> SharedJson {
+        SharedJson::Null
+    }
+
+    fn boolean(&mut self, value: bool) -> SharedJson {
+        SharedJson::Bool(value)
+    }
+
+    fn number(&mut self, number: guion_json::Number) -> SharedJson {
+        SharedJson::Number(number)
+    }
+
+    fn string(&mut self, text: &str) -> SharedJson {
+        SharedJson::String(SharedText::from(text))
+    }
+
+    fn new_array(&mut self) -> Self::Array {
+        Vec::new()
+    }
+
+    fn push(&mut self, array: &mut Self::Array, value: SharedJson) {
+        array.push(Shared::new(value));
+    }
+
+    fn finish_array(&mut self, array: Self::Array) -> SharedJson {
+        SharedJson::Array(Shared::new(array))
+    }
+
+    fn new_object(&mut self) -> Self::Object {
+        guion_json::Members::new()
+    }
+
+    fn contains(&self, object: &Self::Object, key: &str) -> bool {
+        object.contains_key(key)
+    }
+
+    fn insert(&mut self, object: &mut Self::Object, key: String, value: SharedJson) {
+        object.insert(key, Shared::new(value));
+    }
+
+    fn finish_object(&mut self, object: Self::Object) -> SharedJson {
+        SharedJson::Object(Shared::new(object))
+    }
+}
+
 impl SharedJson {
-    pub fn from_serde(value: serde_json::Value) -> Shared<Self> {
+    pub fn from_value(value: guion_json::Value) -> Shared<Self> {
         Shared::new(match value {
-            serde_json::Value::Null => Self::Null,
-            serde_json::Value::Bool(value) => Self::Bool(value),
-            serde_json::Value::Number(value) => Self::Number(value),
-            serde_json::Value::String(value) => Self::String(SharedText::from(value)),
-            serde_json::Value::Array(values) => Self::Array(Shared::new(
-                values.into_iter().map(Self::from_serde).collect(),
+            guion_json::Value::Null => Self::Null,
+            guion_json::Value::Bool(value) => Self::Bool(value),
+            guion_json::Value::Number(value) => Self::Number(value),
+            guion_json::Value::String(value) => Self::String(SharedText::from(value)),
+            guion_json::Value::Array(values) => Self::Array(Shared::new(
+                values.into_iter().map(Self::from_value).collect(),
             )),
-            serde_json::Value::Object(values) => Self::Object(Shared::new(
+            guion_json::Value::Object(values) => Self::Object(Shared::new(
                 values
-                    .into_iter()
-                    .map(|(key, value)| (key, Self::from_serde(value)))
+                    .into_iter_in_order()
+                    .map(|(key, value)| (key, Self::from_value(value)))
                     .collect(),
             )),
         })
     }
 
-    pub fn to_serde(&self) -> serde_json::Value {
+    pub fn to_value(&self) -> guion_json::Value {
         match self {
-            Self::Null => serde_json::Value::Null,
-            Self::Bool(value) => serde_json::Value::Bool(*value),
-            Self::Number(value) => serde_json::Value::Number(value.clone()),
-            Self::String(value) => serde_json::Value::String(value.to_string()),
+            Self::Null => guion_json::Value::Null,
+            Self::Bool(value) => guion_json::Value::Bool(*value),
+            Self::Number(value) => guion_json::Value::Number(value.clone()),
+            Self::String(value) => guion_json::Value::String(value.to_string()),
             Self::Array(values) => {
-                serde_json::Value::Array(values.iter().map(|value| value.to_serde()).collect())
+                guion_json::Value::Array(values.iter().map(|value| value.to_value()).collect())
             }
-            Self::Object(values) => serde_json::Value::Object(
+            Self::Object(values) => guion_json::Value::Object(
                 values
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.to_serde()))
+                    .iter_in_order()
+                    .into_iter()
+                    .map(|(key, value)| (key.clone(), value.to_value()))
                     .collect(),
             ),
         }
@@ -3443,14 +3530,16 @@ impl SharedJson {
         }
     }
 
-    pub fn as_object(&self) -> Option<&BTreeMap<String, Shared<SharedJson>>> {
+    pub fn as_object(&self) -> Option<&guion_json::Members<String, Shared<SharedJson>>> {
         match self {
             Self::Object(values) => Some(values),
             _ => None,
         }
     }
 
-    pub fn as_object_mut(&mut self) -> Option<&mut BTreeMap<String, Shared<SharedJson>>> {
+    pub fn as_object_mut(
+        &mut self,
+    ) -> Option<&mut guion_json::Members<String, Shared<SharedJson>>> {
         match self {
             Self::Object(values) => Some(Shared::make_mut(values)),
             _ => None,
@@ -3464,7 +3553,7 @@ impl SharedJson {
         }
     }
 
-    pub fn as_number(&self) -> Option<&serde_json::Number> {
+    pub fn as_number(&self) -> Option<&guion_json::Number> {
         match self {
             Self::Number(value) => Some(value),
             _ => None,
@@ -3493,7 +3582,7 @@ impl SharedJson {
 
 impl fmt::Display for SharedJson {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match serde_json::to_string(self) {
+        match guion_json::to_string(self) {
             Ok(value) => f.write_str(&value),
             Err(_) => f.write_str("null"),
         }
@@ -5914,6 +6003,9 @@ pub enum Op {
     ParquetReadColumnsBytes,
     ParquetWriteColumns,
     JsonStringifyPretty,
+    JsonStringifyWith,
+    JsonReformat,
+    JsonKeysOrdered,
     IntToTextRadix,
     TextParseIntRadix,
     TomlGetTextList,
@@ -6151,7 +6243,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 100;
+    pub const CURRENT_VERSION: u32 = 101;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -6547,6 +6639,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 101 && artifact_uses_json_write(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                JSON_WRITE_REQUIRES_101,
             ));
         }
         if self.format_version < 100 && artifact_uses_format_100_bzip2_xz(self) {
@@ -7007,6 +7105,21 @@ impl Artifact {
                         w.u8(254);
                         w.u8(1);
                         w.u8(function.code());
+                    }
+                    Op::JsonStringifyWith => {
+                        w.u8(254);
+                        w.u8(2);
+                        w.u8(0);
+                    }
+                    Op::JsonReformat => {
+                        w.u8(254);
+                        w.u8(2);
+                        w.u8(1);
+                    }
+                    Op::JsonKeysOrdered => {
+                        w.u8(254);
+                        w.u8(2);
+                        w.u8(2);
                     }
                     Op::Process(function) => {
                         w.u8(185);
@@ -7933,6 +8046,23 @@ impl Artifact {
                                     format!("xz instruction has unknown function code {code}"),
                                 )
                             })?),
+                            2 if format_version >= 101 => match code {
+                                0 => Op::JsonStringifyWith,
+                                1 => Op::JsonReformat,
+                                2 => Op::JsonKeysOrdered,
+                                _ => {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!("JSON writer instruction has unknown function code {code}"),
+                                    ));
+                                }
+                            },
+                            2 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    JSON_WRITE_REQUIRES_101,
+                                ));
+                            }
                             _ => {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_ENCODING",
@@ -8896,6 +9026,20 @@ fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
             .code
             .iter()
             .any(|instruction| matches!(instruction.op, Op::List(_)))
+    })
+}
+
+const JSON_WRITE_REQUIRES_101: &str =
+    "json_stringify_ascii, json_stringify_with, json_reformat and json_keys_ordered require artifact format 101";
+
+fn artifact_uses_json_write(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::JsonStringifyWith | Op::JsonReformat | Op::JsonKeysOrdered
+            )
+        })
     })
 }
 
@@ -10010,7 +10154,7 @@ impl Writer {
             }
             Value::Json(value) => {
                 self.u8(8);
-                let encoded = serde_json::to_string(&value.to_serde()).map_err(|error| {
+                let encoded = guion_json::to_string(&value.to_value()).map_err(|error| {
                     ArtifactError::new(
                         "E_ARTIFACT_JSON",
                         format!("cannot encode JSON value: {error}"),
@@ -10279,8 +10423,8 @@ impl<'a> Reader<'a> {
                     trace,
                 })))
             }
-            8 => serde_json::from_str(&self.string()?)
-                .map(SharedJson::from_serde)
+            8 => guion_json::from_str(&self.string()?)
+                .map(SharedJson::from_value)
                 .map(Value::Json)
                 .map_err(|_| ArtifactError::new("E_ARTIFACT_JSON", "invalid JSON value encoding")),
             9 => Ok(Value::JsonError(Box::new(JsonErrorValue {

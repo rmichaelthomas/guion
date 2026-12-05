@@ -109,7 +109,7 @@ fn default_cli_reports_rust_compiler_import_diagnostics() {
         .output()
         .expect("run normal CLI compiler on a missing import");
     assert!(!output.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout)
         .expect("the normal CLI emits a structured compiler diagnostic");
     assert_eq!(report["kind"], "guion_diagnostic");
     assert_eq!(report["diagnostic"]["code"], expected.code);

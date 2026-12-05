@@ -1,0 +1,27 @@
+diff --git a/crates/cli/tests/language_conformance.rs b/crates/cli/tests/language_conformance.rs
+index f018146d..03ce5508 100644
+--- a/crates/cli/tests/language_conformance.rs
++++ b/crates/cli/tests/language_conformance.rs
+@@ -641,7 +641,21 @@ fn compile_rust(
+ ) -> (Option<Artifact>, Option<DiagnosticLocation>) {
+     case_project.write("main.gu", source);
+     match compile_project(&case_project.0.join("main.gu"), &case_project.0) {
+-        Ok(artifact) => (Some(artifact), None),
++        Ok(artifact) => {
++            if let Ok(dir) = std::env::var("GUION_ARTIFACT_LOG") {
++                use std::sync::atomic::{AtomicUsize, Ordering};
++                static NEXT: AtomicUsize = AtomicUsize::new(0);
++                let label = case_project.0.file_name().unwrap().to_string_lossy().into_owned();
++                let label = label.rsplit_once('-').map(|(l, _)| l).unwrap_or(&label).to_string();
++                let label = label.splitn(5, '-').last().unwrap_or("x").to_string();
++                let seq = NEXT.fetch_add(1, Ordering::SeqCst);
++                let _ = fs::write(
++                    Path::new(&dir).join(format!("{label}.{seq}.gub")),
++                    artifact.to_bytes().expect("artifact bytes"),
++                );
++            }
++            (Some(artifact), None)
++        }
+         Err(error) => (None, Some(compile_location(&error))),
+     }
+ }

@@ -1,6 +1,6 @@
 # Architecture
 
-Guion uses a Rust Cargo workspace with four crates. The CLI parses TOML manifests; the Python bridge uses `serde_json` for its framed protocol.
+Guion uses a Rust Cargo workspace with four crates. The CLI parses TOML manifests; the Python bridge writes its framed protocol with `guion-json`, the workspace's own JSON engine (`crates/json`, no dependencies), which also reads and writes every JSON value the runtime, the browser module and the tools handle.
 
 - `guion-model` owns source locations, diagnostics, mathematical integers, portable values including JSON trees and records, bytecode instructions, artifact encoding, and runtime errors.
 - `guion-compiler` tokenizes and parses the complete entry module graph, checks type and export visibility, records per-module source IDs, and lowers functions into portable stack bytecode.

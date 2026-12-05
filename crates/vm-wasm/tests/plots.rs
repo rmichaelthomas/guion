@@ -63,13 +63,13 @@ const CHARTS: [&str; 12] = [
 const STEP_BUDGET: u64 = 1_000_000;
 
 fn browser_chart(artifact: &[u8], name: &str) -> (String, u64) {
-    let request = serde_json::json!({
+    let request = guion_json::json!({
         "abi": {"major": 1, "minor": 0}, "entry": "chart_text",
         "arguments": [{"type": "Text", "value": name}], "capabilities": [],
         "limits": {"steps": STEP_BUDGET, "allowRaisedSteps": true},
     });
     let response = execute_artifact_request(artifact, request.to_string().as_bytes());
-    let response: serde_json::Value = serde_json::from_slice(&response).unwrap();
+    let response: guion_json::Value = guion_json::from_slice(&response).unwrap();
     assert_eq!(response["ok"], true, "{name}: {response}");
     (
         response["value"]["value"].as_str().unwrap().to_owned(),

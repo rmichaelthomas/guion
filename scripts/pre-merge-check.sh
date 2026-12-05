@@ -22,6 +22,7 @@ cargo xtask closeout --check-schema
 cargo xtask agent-reference --check
 cargo xtask artifact-format-audit
 python3 evaluation/agent-choice/validate_switch_conditions.py
+python3 -m unittest evaluation.tests.test_current_docs
 
 if [ "$1" = "speed" ]; then
   cargo build --locked --release -p guion-cli

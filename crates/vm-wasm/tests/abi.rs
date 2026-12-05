@@ -25,7 +25,7 @@ fn v1_accepts_typed_arguments_and_returns_a_typed_non_integer_value() {
         &artifact,
         br#"{"abi":{"major":1,"minor":0},"entry":"greet","arguments":[{"type":"Text","value":"Ada"}],"capabilities":[],"limits":{"steps":1000,"outputBytes":1024}}"#,
     );
-    let response: serde_json::Value = serde_json::from_slice(&response).unwrap();
+    let response: guion_json::Value = guion_json::from_slice(&response).unwrap();
     assert_eq!(response["abi"]["major"], 1);
     assert_eq!(response["ok"], true);
     assert_eq!(response["value"]["type"], "Text");
@@ -41,7 +41,7 @@ fn v1_preserves_arbitrary_precision_integer_arguments_and_results() {
         &artifact,
         br#"{"abi":{"major":1,"minor":0},"entry":"echo","arguments":[{"type":"Int","value":"1234567890123456789012345678901234567890"}],"capabilities":[]}"#,
     );
-    let response: serde_json::Value = serde_json::from_slice(&response).unwrap();
+    let response: guion_json::Value = guion_json::from_slice(&response).unwrap();
     assert_eq!(response["ok"], true);
     assert_eq!(response["value"]["type"], "Int");
     assert_eq!(
@@ -57,19 +57,19 @@ fn v1_fails_closed_for_capabilities_and_returns_stable_errors() {
         &artifact,
         br#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":["document.read"]}"#,
     );
-    let response: serde_json::Value = serde_json::from_slice(&response).unwrap();
+    let response: guion_json::Value = guion_json::from_slice(&response).unwrap();
     assert_eq!(response["ok"], false);
     assert_eq!(response["code"], "E_CAPABILITY_UNSUPPORTED");
 
     let malformed = execute_artifact_request(&artifact, b"{not json");
-    let malformed: serde_json::Value = serde_json::from_slice(&malformed).unwrap();
+    let malformed: guion_json::Value = guion_json::from_slice(&malformed).unwrap();
     assert_eq!(malformed["ok"], false);
     assert_eq!(malformed["code"], "E_ABI_REQUEST");
 
     let mut invalid_utf8 = br#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":[],"extra":"x"}"#.to_vec();
     *invalid_utf8.last_mut().unwrap() = 0xff;
     let invalid_utf8 = execute_artifact_request(&artifact, &invalid_utf8);
-    let invalid_utf8: serde_json::Value = serde_json::from_slice(&invalid_utf8).unwrap();
+    let invalid_utf8: guion_json::Value = guion_json::from_slice(&invalid_utf8).unwrap();
     assert_eq!(invalid_utf8["ok"], false);
     assert_eq!(invalid_utf8["code"], "E_ABI_REQUEST");
 }
@@ -82,7 +82,7 @@ fn v1_rejects_noncanonical_values_and_excessive_limits() {
         &artifact,
         br#"{"abi":{"major":1,"minor":0},"entry":"echo","arguments":[{"type":"Int","value":"01"}],"capabilities":[]}"#,
     );
-    let noncanonical: serde_json::Value = serde_json::from_slice(&noncanonical).unwrap();
+    let noncanonical: guion_json::Value = guion_json::from_slice(&noncanonical).unwrap();
     assert_eq!(noncanonical["ok"], false);
     assert_eq!(noncanonical["code"], "E_ABI_VALUE");
 
@@ -90,7 +90,7 @@ fn v1_rejects_noncanonical_values_and_excessive_limits() {
         &artifact,
         br#"{"abi":{"major":1,"minor":0},"entry":"echo","arguments":[{"type":"Int","value":"1"}],"capabilities":[],"limits":{"steps":10001}}"#,
     );
-    let too_many_steps: serde_json::Value = serde_json::from_slice(&too_many_steps).unwrap();
+    let too_many_steps: guion_json::Value = guion_json::from_slice(&too_many_steps).unwrap();
     assert_eq!(too_many_steps["ok"], false);
     assert_eq!(too_many_steps["code"], "E_ABI_LIMIT");
 }
@@ -103,7 +103,7 @@ fn v1_reports_typed_argument_mismatch_without_coercion() {
         &artifact,
         br#"{"abi":{"major":1,"minor":0},"entry":"echo","arguments":[{"type":"Int","value":"7"}],"capabilities":[]}"#,
     );
-    let response: serde_json::Value = serde_json::from_slice(&response).unwrap();
+    let response: guion_json::Value = guion_json::from_slice(&response).unwrap();
     assert_eq!(response["ok"], false);
     assert_eq!(response["code"], "R_CALL_TYPE");
 }
@@ -115,7 +115,7 @@ fn v1_enforces_the_caller_output_budget_and_strict_request_fields() {
         &artifact,
         br#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":[],"limits":{"outputBytes":1}}"#,
     );
-    let output_limited: serde_json::Value = serde_json::from_slice(&output_limited).unwrap();
+    let output_limited: guion_json::Value = guion_json::from_slice(&output_limited).unwrap();
     assert_eq!(output_limited["ok"], false);
     assert_eq!(output_limited["code"], "R_OUTPUT_LIMIT");
 
@@ -123,7 +123,7 @@ fn v1_enforces_the_caller_output_budget_and_strict_request_fields() {
         &artifact,
         br#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":[],"dom":true}"#,
     );
-    let unknown_field: serde_json::Value = serde_json::from_slice(&unknown_field).unwrap();
+    let unknown_field: guion_json::Value = guion_json::from_slice(&unknown_field).unwrap();
     assert_eq!(unknown_field["ok"], false);
     assert_eq!(unknown_field["code"], "E_ABI_REQUEST");
 }
@@ -141,7 +141,7 @@ fn v1_rejects_overdeep_values_before_vm_invocation() {
         r#"{{"abi":{{"major":1,"minor":0}},"entry":"echo","arguments":[{nested}],"capabilities":[]}}"#
     );
     let response = execute_artifact_request(&artifact, request.as_bytes());
-    let response: serde_json::Value = serde_json::from_slice(&response).unwrap();
+    let response: guion_json::Value = guion_json::from_slice(&response).unwrap();
     assert_eq!(response["ok"], false);
     assert_eq!(response["code"], "E_ABI_LIMIT");
 }
@@ -211,11 +211,11 @@ fn busy_loop(iterations: u32) -> Vec<u8> {
     ))
 }
 
-fn run_count(artifact: &[u8], limits: &str) -> serde_json::Value {
+fn run_count(artifact: &[u8], limits: &str) -> guion_json::Value {
     let request = format!(
         r#"{{"abi":{{"major":1,"minor":0}},"entry":"count","arguments":[],"capabilities":[],"limits":{limits}}}"#
     );
-    serde_json::from_slice(&execute_artifact_request(artifact, request.as_bytes())).unwrap()
+    guion_json::from_slice(&execute_artifact_request(artifact, request.as_bytes())).unwrap()
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn v1_allow_raised_steps_lifts_the_ceiling_to_the_stated_maximum_only() {
 
 const SIZES: &str = "fn echo(t: Text) -> Text:\n    return t\n\nfn count(xs: List[Int]) -> Int:\n    return len(xs)\n\nfn total(xs: List[Text]) -> Int:\n    var n = 0\n    for x in xs:\n        set n = n + len(x)\n    return n\n\nfn five(t: Text) -> List[Text]:\n    return [t, t, t, t, t]\n\nfn long(t: Text) -> Int:\n    var i = 0\n    while i < 10000:\n        set i = i + 1\n    return len(t) + i\n\nfn main() -> Int:\n    return 0\n";
 
-fn sized_request(entry: &str, arguments: serde_json::Value, limits: &str) -> String {
+fn sized_request(entry: &str, arguments: guion_json::Value, limits: &str) -> String {
     let limits = if limits.is_empty() {
         String::new()
     } else {
@@ -283,30 +283,30 @@ fn sized_request(entry: &str, arguments: serde_json::Value, limits: &str) -> Str
     )
 }
 
-fn run_sized(artifact: &[u8], request: &str) -> serde_json::Value {
-    serde_json::from_slice(&execute_artifact_request(artifact, request.as_bytes())).unwrap()
+fn run_sized(artifact: &[u8], request: &str) -> guion_json::Value {
+    guion_json::from_slice(&execute_artifact_request(artifact, request.as_bytes())).unwrap()
 }
 
-fn text_arg(bytes: usize) -> serde_json::Value {
-    serde_json::json!([{"type": "Text", "value": "a".repeat(bytes)}])
+fn text_arg(bytes: usize) -> guion_json::Value {
+    guion_json::json!([{"type": "Text", "value": "a".repeat(bytes)}])
 }
 
-fn int_list_arg(items: usize) -> serde_json::Value {
+fn int_list_arg(items: usize) -> guion_json::Value {
     let values: Vec<_> = (0..items)
-        .map(|_| serde_json::json!({"type": "Int", "value": "1"}))
+        .map(|_| guion_json::json!({"type": "Int", "value": "1"}))
         .collect();
-    serde_json::json!([{"type": "List", "value": values}])
+    guion_json::json!([{"type": "List", "value": values}])
 }
 
-fn text_list_arg(items: usize, bytes: usize) -> serde_json::Value {
+fn text_list_arg(items: usize, bytes: usize) -> guion_json::Value {
     let values: Vec<_> = (0..items)
-        .map(|_| serde_json::json!({"type": "Text", "value": "b".repeat(bytes)}))
+        .map(|_| guion_json::json!({"type": "Text", "value": "b".repeat(bytes)}))
         .collect();
-    serde_json::json!([{"type": "List", "value": values}])
+    guion_json::json!([{"type": "List", "value": values}])
 }
 
 /// The four inputs that sit just past a default ceiling, with the value each run returns.
-fn past_the_defaults() -> Vec<(&'static str, &'static str, serde_json::Value)> {
+fn past_the_defaults() -> Vec<(&'static str, &'static str, guion_json::Value)> {
     vec![
         // One Text of 65,537 bytes: one over the 64 KiB value ceiling.
         (
@@ -440,8 +440,8 @@ fn v1_allow_raised_sizes_hard_ceilings_hold_and_name_the_refusing_layer() {
     // Refused on length alone, before the request is parsed.
     let mut request = sized_request("echo", text_arg(1), raised).into_bytes();
     request.resize(MAX_RAISED_REQUEST_BYTES + 1, b' ');
-    let over: serde_json::Value =
-        serde_json::from_slice(&execute_artifact_request(&artifact, &request)).unwrap();
+    let over: guion_json::Value =
+        guion_json::from_slice(&execute_artifact_request(&artifact, &request)).unwrap();
     assert_eq!(over["code"], "E_ABI_LIMIT");
     assert_eq!(
         over["message"],
@@ -462,16 +462,16 @@ fn v1_allow_raised_sizes_lifts_no_other_ceiling() {
     assert_eq!(output["code"], "E_ABI_LIMIT");
     // Depth: a value nested 65 deep is refused. `OptionSome` adds one JSON level per wire
     // level, so the request parses and the wire depth check is what refuses it.
-    let mut nested = serde_json::json!({"type": "Unit"});
+    let mut nested = guion_json::json!({"type": "Unit"});
     for _ in 0..=MAX_WIRE_DEPTH {
-        nested = serde_json::json!({"type": "OptionSome", "value": nested});
+        nested = guion_json::json!({"type": "OptionSome", "value": nested});
     }
     let sizes = gub(SIZES);
     let deep = run_sized(
         &sizes,
         &sized_request(
             "count",
-            serde_json::json!([nested]),
+            guion_json::json!([nested]),
             r#"{"allowRaisedSizes":true}"#,
         ),
     );

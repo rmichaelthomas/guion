@@ -1,7 +1,7 @@
 //! The outside-program guardrail: `evaluation/outside/jsonl-summary/run.py` must produce
 //! byte-identical output to its Python twin, and no Guion median may be more than the noise
 //! allowance (5%) slower than `baseline-0.2.0.json`, which sits next to `run.py`.
-use serde_json::Value;
+use guion_json::Value;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -76,7 +76,7 @@ pub fn run(root: &Path, _args: &[String]) -> i32 {
         .status();
     let measured = fs::read_to_string(&output)
         .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        .and_then(|text| guion_json::from_str::<Value>(&text).ok());
     let _ = fs::remove_file(&output);
     if !status.is_ok_and(|status| status.success()) {
         eprintln!("outside-check: run.py failed (output mismatch between Guion and Python, or a run failed)");
@@ -88,7 +88,7 @@ pub fn run(root: &Path, _args: &[String]) -> i32 {
     };
     let baseline = match fs::read_to_string(directory.join("baseline-0.2.0.json"))
         .map_err(|error| error.to_string())
-        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|error| error.to_string()))
+        .and_then(|text| guion_json::from_str::<Value>(&text).map_err(|error| error.to_string()))
     {
         Ok(value) => value,
         Err(error) => {

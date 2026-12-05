@@ -66,7 +66,7 @@ fn a_record_is_one_valid_line_with_sorted_keys_whatever_the_field_order() {
         scratch.log(),
         "{\"level\":\"info\",\"msg\":\"hello\",\"alpha\":true,\"mid\":\"m\",\"zeta\":1}\n"
     );
-    let parsed: serde_json::Value = serde_json::from_str(scratch.log().trim_end()).unwrap();
+    let parsed: guion_json::Value = guion_json::from_str(scratch.log().trim_end()).unwrap();
     assert_eq!(parsed["zeta"], 1);
 }
 
@@ -112,7 +112,7 @@ fn log_info_now_is_refused_without_the_clock_grant_and_works_with_it() {
     let granted = run(&scratch, &["--allow-clock"], None, &source);
     ok(&granted);
     let line = scratch.log();
-    let parsed: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+    let parsed: guion_json::Value = guion_json::from_str(line.trim_end()).unwrap();
     assert!(parsed["ts"].as_str().unwrap().ends_with('Z'));
     assert!(line.starts_with("{\"ts\":\""));
     assert_eq!(line.matches('\n').count(), 1);
@@ -131,7 +131,7 @@ fn inspect_reports_the_clock_and_output_effects_of_the_logging_functions() {
         .output()
         .unwrap();
     ok(&report);
-    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&report.stdout).unwrap();
     assert_eq!(report["clock_grant"]["required_for_entry"], true);
     let text = report.to_string();
     assert!(text.contains("output.write"), "{text}");
@@ -186,7 +186,7 @@ fn every_level_filters_deterministically() {
             .log()
             .lines()
             .map(|line| {
-                let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                let value: guion_json::Value = guion_json::from_str(line).unwrap();
                 value["level"].as_str().unwrap().to_owned()
             })
             .collect();
@@ -254,7 +254,7 @@ fn newline_quote_nul_and_surrogate_pair_values_stay_on_one_valid_line() {
     let log = scratch.log();
     assert_eq!(log.matches('\n').count(), 1, "{log:?}");
     assert!(!log.contains('\r'));
-    let parsed: serde_json::Value = serde_json::from_str(log.trim_end()).unwrap();
+    let parsed: guion_json::Value = guion_json::from_str(log.trim_end()).unwrap();
     assert_eq!(parsed["msg"], "line1\nline2 \"quoted\"");
     assert_eq!(parsed["nl"], "a\nb\r\nc");
     assert_eq!(parsed["q"], "say \"hi\" \\ done");

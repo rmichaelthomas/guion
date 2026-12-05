@@ -206,7 +206,7 @@ fn inspect_reports_process_stdin() {
     let project = project("", LINES);
     let output = guion(&project, &["inspect", "--json"], None);
     assert!(output.status.success(), "{}", stderr(&output));
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     let text = report.to_string();
     let required = report["required_effects"].as_array().unwrap();
     assert!(

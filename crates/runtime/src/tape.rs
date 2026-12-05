@@ -6,11 +6,11 @@
 //! file system, network, clock, environment or anything else, and stops at the first
 //! operation that does not match what was recorded.
 
+use guion_json::{json, Value as Json};
 use guion_model::{
     BigInt, FileErrorValue, Float64, HttpErrorValue, JsonErrorValue, NativeResourceValue,
     RuntimeError, Shared, SharedJson, Span, TaskErrorValue, TextMap, Value,
 };
-use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -122,7 +122,7 @@ pub(crate) fn encode_value(value: &Value) -> Result<Json, String> {
             json!({"map": pairs})
         }
         Value::Json(document) => {
-            json!({"json": serde_json::to_value(document.as_ref()).map_err(|e| e.to_string())?})
+            json!({"json": guion_json::to_value(document.as_ref()).map_err(|e| e.to_string())?})
         }
         Value::TaskError(error) => json!({"task_error": {
             "index": error.index.to_string(), "code": error.code, "message": error.message,
@@ -198,7 +198,7 @@ pub(crate) fn decode_value(value: &Json) -> Result<Value, String> {
             }
             Value::Map(Shared::new(map))
         }
-        "json" => Value::Json(SharedJson::from_serde(body.clone())),
+        "json" => Value::Json(SharedJson::from_value(body.clone())),
         "task_error" => Value::TaskError(Box::new(TaskErrorValue {
             index: BigInt::parse(body["index"].as_str().ok_or_else(bad)?).map_err(|_| bad())?,
             code: body["code"].as_str().ok_or_else(bad)?.to_owned(),
@@ -404,7 +404,7 @@ impl Tape {
                     fail(format!("cannot read tape {}: {error}", path.display()))
                 })?;
                 let mut lines = text.lines();
-                let header: Json = serde_json::from_str(lines.next().unwrap_or(""))
+                let header: Json = guion_json::from_str(lines.next().unwrap_or(""))
                     .map_err(|error| fail(format!("tape header is not valid: {error}")))?;
                 let version = header["guion_tape"].as_u64();
                 if version != Some(TAPE_VERSION) && version != Some(TAPE_VERSION_LANES) {
@@ -431,7 +431,7 @@ impl Tape {
                 let mut lanes: HashMap<String, Lane> = HashMap::new();
                 let mut incomplete = HashSet::new();
                 for line in lines.filter(|line| !line.trim().is_empty()) {
-                    let entry: Json = serde_json::from_str(line)
+                    let entry: Json = guion_json::from_str(line)
                         .map_err(|error| fail(format!("tape entry is not valid: {error}")))?;
                     if entry.get("incomplete_lane").is_some() {
                         incomplete

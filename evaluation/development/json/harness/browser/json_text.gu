@@ -1,0 +1,52 @@
+import "std:json"
+import "std:types"
+
+fn probe(text: Text) -> Text:
+    match json_parse(text):
+        Ok(value):
+            return "ok " + json_stringify(value) + " | " + json_stringify_pretty(value, 2)
+        Err(problem):
+            return "err " + json_error_code(problem) + " " + int_to_text(json_error_line(problem)) + ":" + int_to_text(json_error_column(problem)) + " " + json_error_message(problem)
+
+fn transcript() -> Text:
+    var out = ""
+    var inputs: List[Text] = []
+    set inputs = list_push(inputs, "[]")
+    set inputs = list_push(inputs, "{}")
+    set inputs = list_push(inputs, "null")
+    set inputs = list_push(inputs, "-0")
+    set inputs = list_push(inputs, "1e400")
+    set inputs = list_push(inputs, "-1.5e-7")
+    set inputs = list_push(inputs, "123456789012345678901234567890")
+    set inputs = list_push(inputs, "0.1")
+    set inputs = list_push(inputs, "3.141592653589793238462643383279")
+    set inputs = list_push(inputs, "{\"b\":1,\"a\":[true,false,null],\"c\":{\"z\":\"\\u00e9\\ud83d\\ude00\"}}")
+    set inputs = list_push(inputs, "\"\\ud800\"")
+    set inputs = list_push(inputs, "\"\\n\\t\\\\\\\"\\/\"")
+    set inputs = list_push(inputs, "[1,2,]")
+    set inputs = list_push(inputs, "{\"a\":1,}")
+    set inputs = list_push(inputs, "{\"a\" 1}")
+    set inputs = list_push(inputs, "[1 2]")
+    set inputs = list_push(inputs, "{\"a\":1,\"a\":2}")
+    set inputs = list_push(inputs, "tru")
+    set inputs = list_push(inputs, "[\n  1,\n  2,\n  x\n]")
+    set inputs = list_push(inputs, "\"unterminated")
+    set inputs = list_push(inputs, "01")
+    set inputs = list_push(inputs, "1.")
+    set inputs = list_push(inputs, "[1] 2")
+    set inputs = list_push(inputs, "")
+    set inputs = list_push(inputs, "  \n ")
+    var index = 0
+    for text in inputs:
+        set out = out + int_to_text(index) + " " + probe(text) + "\n"
+        set index = index + 1
+    var deep = ""
+    var closing = ""
+    for level in range(0, 130):
+        set deep = deep + "["
+        set closing = closing + "]"
+    set out = out + "deep " + probe(deep + "1" + closing) + "\n"
+    return out
+
+fn main() -> Int:
+    return 0

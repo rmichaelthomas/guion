@@ -35,7 +35,7 @@ impl HttpBytesResponse {
     pub(crate) fn into_text_json(
         self,
         max_text_bytes: usize,
-    ) -> Result<serde_json::Value, HttpErrorValue> {
+    ) -> Result<guion_json::Value, HttpErrorValue> {
         if self.body.len() > max_text_bytes {
             return Err(http_error(
                 "R_HTTP_LIMIT",
@@ -44,7 +44,7 @@ impl HttpBytesResponse {
         }
         let body = String::from_utf8(self.body)
             .map_err(|_| http_error("R_HTTP_ENCODING", "HTTP response body is not valid UTF-8"))?;
-        Ok(serde_json::json!({
+        Ok(guion_json::json!({
             "status": self.status,
             "headers": self.headers,
             "body": body,

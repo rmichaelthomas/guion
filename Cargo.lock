@@ -867,8 +867,8 @@ name = "guion-bootstrap"
 version = "0.12.0"
 dependencies = [
  "guion-compiler",
+ "guion-json",
  "guion-model",
- "serde_json",
  "sha2",
 ]
 
@@ -877,12 +877,12 @@ name = "guion-cli"
 version = "0.12.0"
 dependencies = [
  "guion-compiler",
+ "guion-json",
  "guion-model",
  "guion-runtime",
  "libc",
  "reqwest",
  "ring",
- "serde_json",
  "sha2",
  "tokio",
  "toml",
@@ -893,8 +893,8 @@ dependencies = [
 name = "guion-compiler"
 version = "0.12.0"
 dependencies = [
+ "guion-json",
  "guion-model",
- "serde_json",
  "sha2",
 ]
 
@@ -908,12 +908,12 @@ dependencies = [
  "ark-serialize",
  "chacha20poly1305",
  "ed25519-dalek",
+ "guion-json",
  "hkdf",
  "hmac",
  "p256",
  "p384",
  "rsa",
- "serde_json",
  "sha1",
  "sha2",
  "sha3",
@@ -921,12 +921,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "guion-json"
+version = "0.12.0"
+
+[[package]]
 name = "guion-model"
 version = "0.12.0"
 dependencies = [
+ "guion-json",
  "hashbrown 0.16.1",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -941,6 +944,7 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "guion-compiler",
+ "guion-json",
  "guion-model",
  "guion-vm-core",
  "libc",
@@ -948,8 +952,6 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rustls",
- "serde",
- "serde_json",
  "sha2",
  "tokio",
  "webpki-roots",
@@ -962,6 +964,7 @@ version = "0.12.0"
 dependencies = [
  "guion-compiler",
  "guion-crypto",
+ "guion-json",
  "guion-model",
  "hmac",
  "icu_casemap",
@@ -969,8 +972,6 @@ dependencies = [
  "icu_properties",
  "memchr",
  "regex",
- "serde",
- "serde_json",
  "sha2",
  "toml_edit",
 ]
@@ -982,11 +983,10 @@ dependencies = [
  "base64",
  "guion-compiler",
  "guion-crypto",
+ "guion-json",
  "guion-model",
  "guion-runtime",
  "guion-vm-core",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -2676,10 +2676,10 @@ dependencies = [
 name = "xtask"
 version = "0.12.0"
 dependencies = [
+ "guion-json",
  "guion-model",
  "guion-vm-core",
  "proc-macro2",
- "serde_json",
  "sha2",
  "syn 2.0.119",
 ]

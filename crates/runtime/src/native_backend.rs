@@ -1665,12 +1665,12 @@ impl NativeBackend {
         self.cranelift_ir_instructions
     }
 
-    pub(crate) fn compile_profile_json(&self) -> serde_json::Value {
+    pub(crate) fn compile_profile_json(&self) -> guion_json::Value {
         let functions: Vec<_> = self
             .function_compile_profiles
             .iter()
             .map(|profile| {
-                serde_json::json!({
+                guion_json::json!({
                     "name": profile.name,
                     "bytecode_instructions": profile.bytecode_instructions,
                     "bytecode_blocks": profile.bytecode_blocks,
@@ -1682,10 +1682,10 @@ impl NativeBackend {
                 })
             })
             .collect();
-        serde_json::json!({
+        guion_json::json!({
             "functions": functions,
             "rejected_functions": self.function_rejection_profiles.iter().map(|profile| {
-                serde_json::json!({
+                guion_json::json!({
                     "name": profile.name,
                     "reason_code": profile.reason_code,
                     "reason": profile.reason,
@@ -1701,17 +1701,17 @@ impl NativeBackend {
         artifact: &Artifact,
         call_depth_limit: usize,
         max_integer_digits: usize,
-    ) -> serde_json::Value {
+    ) -> guion_json::Value {
         let (_, rejected) = native_eligibility_report(
             artifact,
             cfg!(feature = "native-value-bridge"),
             call_depth_limit,
             max_integer_digits,
         );
-        serde_json::json!({
+        guion_json::json!({
             "functions": [],
             "rejected_functions": rejected.into_iter().flatten().map(|profile| {
-                serde_json::json!({
+                guion_json::json!({
                     "name": profile.name,
                     "reason_code": profile.reason_code,
                     "reason": profile.reason,

@@ -5286,7 +5286,7 @@ impl Instance {
 
 impl Instance {
     /// Return diagnostic counters for the latest invocation when profiling is enabled.
-    pub fn runtime_profile(&self) -> Option<serde_json::Value> {
+    pub fn runtime_profile(&self) -> Option<guion_json::Value> {
         self.runtime_profile_metrics
             .as_ref()
             .map(|profile| profile.to_json())
@@ -5315,12 +5315,12 @@ impl Instance {
     }
 
     /// Native-to-VM side exits grouped by function and bytecode instruction.
-    pub fn native_deoptimization_sites(&self) -> serde_json::Value {
+    pub fn native_deoptimization_sites(&self) -> guion_json::Value {
         let sites = self
             .native_deoptimization_sites
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        serde_json::Value::Array(
+        guion_json::Value::Array(
             sites
                 .iter()
                 .filter_map(|((function_index, instruction_index), count)| {
@@ -5336,7 +5336,7 @@ impl Instance {
                             )
                         })
                         .unwrap_or_else(|| ("Unknown".into(), 0, 0));
-                    Some(serde_json::json!({
+                    Some(guion_json::json!({
                         "function": function.name,
                         "instruction": instruction_index,
                         "operation": operation,
@@ -5402,7 +5402,7 @@ impl Instance {
             .map_or(0, NativeBackend::cranelift_ir_instruction_count)
     }
 
-    pub fn native_compile_profile(&self) -> serde_json::Value {
+    pub fn native_compile_profile(&self) -> guion_json::Value {
         self.native.as_ref().map_or_else(
             || {
                 NativeBackend::eligibility_profile_json(
@@ -12490,19 +12490,7 @@ fn reader_runtime_error(
 
 #[cfg(test)]
 mod unique_json_parser_tests {
-    use super::{
-        escape_reserved_json_keys, parse_unique_json, parse_unique_shared_json, JsonDecodeError,
-    };
-
-    #[test]
-    fn does_not_copy_input_when_no_reserved_key_needs_rewriting() {
-        let source = r#"{"rows":[{"value":42,"label":"東京"}]}"#;
-        let (safe_source, reserved_key) = escape_reserved_json_keys(source);
-
-        assert!(reserved_key.is_none());
-        assert_eq!(safe_source, source);
-        assert!(std::ptr::eq(source.as_ptr(), safe_source.as_ptr()));
-    }
+    use super::{parse_unique_json, parse_unique_shared_json, JsonDecodeError};
 
     #[test]
     fn rejects_escaped_duplicate_keys_with_the_duplicate_location() {
@@ -12528,7 +12516,7 @@ mod unique_json_parser_tests {
     }
 
     #[test]
-    fn accepts_user_objects_with_serde_private_number_key() {
+    fn accepts_user_objects_with_a_key_spelled_like_a_number_token() {
         let source = r#"{"rows":[{"value":{"$serde_json::private::Number":{"nested":1}}}]}"#;
         let value = parse_unique_json(source).expect("reserved-looking object keys are valid JSON");
         assert_eq!(
@@ -12565,7 +12553,7 @@ mod unique_json_parser_tests {
             let shared =
                 parse_unique_shared_json(source).expect("shared JSON parser accepts fixture");
 
-            assert_eq!(shared.to_serde(), generic, "source: {source}");
+            assert_eq!(shared.to_value(), generic, "source: {source}");
         }
     }
 

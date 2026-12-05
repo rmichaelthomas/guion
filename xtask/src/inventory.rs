@@ -1,4 +1,4 @@
-use serde_json::Value;
+use guion_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -93,7 +93,7 @@ fn entry_names<'a>(entries: &'a [Value], kind: &'a str) -> impl Iterator<Item = 
 }
 
 pub fn validate_inventory(root: &Path) -> Result<Vec<String>, String> {
-    let manifest: Value = serde_json::from_str(&read(root, "language/conformance/manifest.json")?)
+    let manifest: Value = guion_json::from_str(&read(root, "language/conformance/manifest.json")?)
         .map_err(|error| format!("parse language/conformance/manifest.json: {error}"))?;
     if manifest.get("schema_version").and_then(Value::as_u64) != Some(1) {
         return Err("conformance manifest schema_version must be 1".into());

@@ -4174,7 +4174,7 @@ fn native_json_result_functions_compile_without_enabling_the_general_bridge() {
     let source = "fn accepts_text(value: Json) -> Bool:\n    return is_ok(json_try_text(value))\n\nfn main() -> Int:\n    let parsed = json_parse(\"\\\"guion\\\"\")\n    if is_ok(parsed):\n        if accepts_text(unwrap(parsed)):\n            return 0\n    return 1\n";
     let artifact = compile("native-json-host-bridge-opt-in.gu", source)
         .expect("mixed-value bridge fixture compiles");
-    let text_json = Value::Json(SharedJson::from_serde(serde_json::json!("guion")));
+    let text_json = Value::Json(SharedJson::from_value(guion_json::json!("guion")));
     let mut runtime = Runtime::new()
         .load(artifact.clone(), HostPolicy::default())
         .expect("runtime loads");
@@ -4366,10 +4366,10 @@ fn native_backend_keeps_json_result_tag_checks_in_the_native_tier_by_default() {
     let source = "fn accepts_text(value: Json) -> Bool:\n    return is_ok(json_try_text(value))\n\nfn has_text_field(value: Json) -> Bool:\n    let field = json_try_get(value, \"name\")\n    if is_ok(field):\n        return is_ok(json_try_text(unwrap(field)))\n    return false\n\nfn accepts_integer(value: Json) -> Bool:\n    return is_ok(json_try_int(value))\n\nfn get_text_field(value: Json) -> Result[Text, JsonError]:\n    let field = json_try_get(value, \"name\")\n    if is_ok(field):\n        return json_try_text(unwrap(field))\n    return Err(error(field))\n\nfn parse_integer(value: Json) -> Result[Int, JsonError]:\n    return json_try_int(value)\n\nfn main() -> Int:\n    return 0\n";
     let artifact = compile("native-json-result-tier.gu", source)
         .expect("JSON Result execution-tier fixture compiles");
-    let text_json = Value::Json(SharedJson::from_serde(serde_json::json!("guion")));
-    let number_json = Value::Json(SharedJson::from_serde(serde_json::json!(42)));
-    let object_json = Value::Json(SharedJson::from_serde(serde_json::json!({"name": "guion"})));
-    let missing_json = Value::Json(SharedJson::from_serde(serde_json::json!({})));
+    let text_json = Value::Json(SharedJson::from_value(guion_json::json!("guion")));
+    let number_json = Value::Json(SharedJson::from_value(guion_json::json!(42)));
+    let object_json = Value::Json(SharedJson::from_value(guion_json::json!({"name": "guion"})));
+    let missing_json = Value::Json(SharedJson::from_value(guion_json::json!({})));
 
     let mut native = Runtime::new()
         .load(artifact.clone(), HostPolicy::default())
@@ -4469,11 +4469,11 @@ fn native_backend_reads_json_fields_from_mixed_records_by_default() {
     let document = |value| {
         Value::Record(
             "Document".into(),
-            guion_model::Shared::new(vec![Value::Json(SharedJson::from_serde(value))]),
+            guion_model::Shared::new(vec![Value::Json(SharedJson::from_value(value))]),
         )
     };
-    let present = document(serde_json::json!({"name": "Guion"}));
-    let missing = document(serde_json::json!({}));
+    let present = document(guion_json::json!({"name": "Guion"}));
+    let missing = document(guion_json::json!({}));
 
     let mut native = Runtime::new()
         .load(artifact.clone(), HostPolicy::default())
@@ -4537,7 +4537,7 @@ fn native_json_result_helpers_deopt_without_changing_policy_errors() {
         .any(|name| name == "parse_text"));
     assert_eq!(native.native_deoptimizations(), 0);
 
-    let text = Value::Json(SharedJson::from_serde(serde_json::json!("x")));
+    let text = Value::Json(SharedJson::from_value(guion_json::json!("x")));
     let allocation_policy = HostPolicy {
         allocation_limit_bytes: 1,
         ..HostPolicy::default()
@@ -4566,7 +4566,7 @@ fn native_json_result_helpers_deopt_without_changing_policy_errors() {
     assert_eq!(native_error, vm_error);
     assert_eq!(native_error.code, "R_ALLOCATION_LIMIT");
 
-    let object = Value::Json(SharedJson::from_serde(serde_json::json!({"k": 1})));
+    let object = Value::Json(SharedJson::from_value(guion_json::json!({"k": 1})));
     let key_policy = HostPolicy {
         max_text_bytes: 3,
         ..HostPolicy::default()
@@ -4753,8 +4753,8 @@ fn native_backend_bridges_json_values_through_a_checked_host_call() {
     let source = "fn accepts_text(value: Json) -> Bool:\n    return is_ok(json_try_text(value))\n\nfn main() -> Int:\n    return 0\n";
     let artifact =
         compile("native-json-host-bridge.gu", source).expect("mixed-value bridge fixture compiles");
-    let text_json = Value::Json(SharedJson::from_serde(serde_json::json!("guion")));
-    let number_json = Value::Json(SharedJson::from_serde(serde_json::json!(42)));
+    let text_json = Value::Json(SharedJson::from_value(guion_json::json!("guion")));
+    let number_json = Value::Json(SharedJson::from_value(guion_json::json!(42)));
 
     let mut native = Runtime::new()
         .load(artifact.clone(), HostPolicy::default())
@@ -6099,7 +6099,7 @@ fn host_supplied_json_obeys_depth_size_and_collection_limits() {
     )
     .unwrap();
 
-    let oversized_collection = Value::Json(SharedJson::from_serde(serde_json::json!([1, 2, 3])));
+    let oversized_collection = Value::Json(SharedJson::from_value(guion_json::json!([1, 2, 3])));
     let policy = HostPolicy {
         max_collection_items: 2,
         ..HostPolicy::default()
@@ -6113,7 +6113,7 @@ fn host_supplied_json_obeys_depth_size_and_collection_limits() {
         "R_COLLECTION_LIMIT"
     );
 
-    let oversized_text = Value::Json(SharedJson::from_serde(serde_json::json!({ "a": "b" })));
+    let oversized_text = Value::Json(SharedJson::from_value(guion_json::json!({ "a": "b" })));
     let policy = HostPolicy {
         max_text_bytes: 8,
         ..HostPolicy::default()
@@ -6127,7 +6127,7 @@ fn host_supplied_json_obeys_depth_size_and_collection_limits() {
         "R_TEXT_LIMIT"
     );
 
-    let escaped_text = Value::Json(SharedJson::from_serde(serde_json::json!("\n\u{1}")));
+    let escaped_text = Value::Json(SharedJson::from_value(guion_json::json!("\n\u{1}")));
     let policy = HostPolicy {
         max_text_bytes: 9,
         ..HostPolicy::default()
@@ -6141,11 +6141,11 @@ fn host_supplied_json_obeys_depth_size_and_collection_limits() {
         "R_TEXT_LIMIT"
     );
 
-    let mut too_deep = serde_json::Value::Null;
+    let mut too_deep = guion_json::Value::Null;
     for _ in 0..65 {
-        too_deep = serde_json::json!([too_deep]);
+        too_deep = guion_json::json!([too_deep]);
     }
-    let too_deep = Value::Json(SharedJson::from_serde(too_deep));
+    let too_deep = Value::Json(SharedJson::from_value(too_deep));
     let mut instance = Runtime::new()
         .load(artifact, HostPolicy::default())
         .unwrap();
@@ -7009,7 +7009,7 @@ fn native_json_index_preserves_result_and_vm_errors() {
         "fn json_item(value: Json, index: Int) -> Json:\n    return json_index(value, index)\n\nfn main() -> Int:\n    return 0\n",
     )
     .unwrap();
-    let input = Value::Json(SharedJson::from_serde(serde_json::json!([
+    let input = Value::Json(SharedJson::from_value(guion_json::json!([
         "first", "second"
     ])));
     let mut native = Runtime::new()
@@ -7024,7 +7024,7 @@ fn native_json_index_preserves_result_and_vm_errors() {
     assert_eq!(native_value, vm_value);
     assert_eq!(
         native_value,
-        Value::Json(SharedJson::from_serde(serde_json::json!("second")))
+        Value::Json(SharedJson::from_value(guion_json::json!("second")))
     );
     assert!(native
         .native_function_names()
@@ -7047,7 +7047,7 @@ fn native_json_get_preserves_values_and_vm_errors() {
         "fn json_field(value: Json, key: Text) -> Json:\n    return json_get(value, key)\n\nfn main() -> Int:\n    return 0\n",
     )
     .unwrap();
-    let input = Value::Json(SharedJson::from_serde(serde_json::json!({
+    let input = Value::Json(SharedJson::from_value(guion_json::json!({
         "nested": { "answer": 42 }
     })));
     let mut native = Runtime::new()
@@ -7062,7 +7062,7 @@ fn native_json_get_preserves_values_and_vm_errors() {
     assert_eq!(native_value, vm_value);
     assert_eq!(
         native_value,
-        Value::Json(SharedJson::from_serde(serde_json::json!({ "answer": 42 })))
+        Value::Json(SharedJson::from_value(guion_json::json!({ "answer": 42 })))
     );
     assert!(native
         .native_function_names()
@@ -7071,7 +7071,7 @@ fn native_json_get_preserves_values_and_vm_errors() {
 
     for (value, key, expected_code) in [
         (
-            Value::Json(SharedJson::from_serde(serde_json::json!([]))),
+            Value::Json(SharedJson::from_value(guion_json::json!([]))),
             "nested",
             "R_JSON_TYPE",
         ),
@@ -7092,7 +7092,7 @@ fn native_json_stringify_preserves_text_and_vm_limits() {
         "fn stringify(value: Json) -> Text:\n    return json_stringify(value)\n\nfn main() -> Int:\n    return 0\n",
     )
     .unwrap();
-    let input = Value::Json(SharedJson::from_serde(serde_json::json!({
+    let input = Value::Json(SharedJson::from_value(guion_json::json!({
         "nested": ["東京", 42]
     })));
     let mut native = Runtime::new()
@@ -7154,7 +7154,7 @@ fn native_json_object_initialization_preserves_allocation_limits() {
     let mut vm = Runtime::vm_only()
         .load(artifact.clone(), HostPolicy::default())
         .unwrap();
-    let expected = Value::Json(SharedJson::from_serde(serde_json::json!({})));
+    let expected = Value::Json(SharedJson::from_value(guion_json::json!({})));
     assert_eq!(native.invoke("empty_object", vec![]).unwrap(), expected);
     assert_eq!(vm.invoke("empty_object", vec![]).unwrap(), expected);
     assert!(native
@@ -7189,7 +7189,7 @@ fn native_json_int_preserves_integer_and_allocation_limits() {
     let mut vm = Runtime::vm_only()
         .load(artifact.clone(), HostPolicy::default())
         .unwrap();
-    let expected = Value::Json(SharedJson::from_serde(serde_json::json!(42)));
+    let expected = Value::Json(SharedJson::from_value(guion_json::json!(42)));
     assert_eq!(native.invoke("encode", vec![]).unwrap(), expected);
     assert_eq!(vm.invoke("encode", vec![]).unwrap(), expected);
     assert!(native
@@ -7237,7 +7237,7 @@ fn native_json_text_preserves_unicode_and_vm_limits() {
     let mut vm = Runtime::vm_only()
         .load(artifact.clone(), HostPolicy::default())
         .unwrap();
-    let expected = Value::Json(SharedJson::from_serde(serde_json::json!("snow🙂")));
+    let expected = Value::Json(SharedJson::from_value(guion_json::json!("snow🙂")));
     assert_eq!(native.invoke("encode", vec![]).unwrap(), expected);
     assert_eq!(vm.invoke("encode", vec![]).unwrap(), expected);
     assert!(native
@@ -7592,8 +7592,8 @@ fn native_json_set_local_resumes_with_copy_on_write_aliases() {
         "fn update(report: Json, key: Text, value: Json) -> Text:\n    let original = report\n    var copy = report\n    set copy = json_set(copy, key, value)\n    return json_stringify(original) + \"|\" + json_stringify(copy)\n\nfn main() -> Int:\n    return 0\n",
     )
     .unwrap();
-    let input = Value::Json(SharedJson::from_serde(serde_json::json!({})));
-    let value = Value::Json(SharedJson::from_serde(serde_json::json!(42)));
+    let input = Value::Json(SharedJson::from_value(guion_json::json!({})));
+    let value = Value::Json(SharedJson::from_value(guion_json::json!(42)));
     let args = vec![input, Value::Text("answer".into()), value];
     let mut native = Runtime::new()
         .load(artifact.clone(), HostPolicy::default())
@@ -7647,8 +7647,8 @@ fn native_json_push_local_resumes_with_copy_on_write_aliases() {
         "fn append(report: Json, value: Json) -> Text:\n    let original = report\n    var copy = report\n    set copy = json_push(copy, value)\n    return json_stringify(original) + \"|\" + json_stringify(copy)\n\nfn main() -> Int:\n    return 0\n",
     )
     .unwrap();
-    let report = Value::Json(SharedJson::from_serde(serde_json::json!([])));
-    let item = Value::Json(SharedJson::from_serde(serde_json::json!(42)));
+    let report = Value::Json(SharedJson::from_value(guion_json::json!([])));
+    let item = Value::Json(SharedJson::from_value(guion_json::json!(42)));
     let args = vec![report, item];
     let mut native = Runtime::new()
         .load(artifact.clone(), HostPolicy::default())

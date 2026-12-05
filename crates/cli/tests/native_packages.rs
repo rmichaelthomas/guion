@@ -324,7 +324,7 @@ fn core_doctor_ignores_configured_python_and_reports_interop_disabled() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["python_interop"].as_str(), Some("disabled"));
     assert!(String::from_utf8_lossy(&output.stdout).contains("optional"));
 }

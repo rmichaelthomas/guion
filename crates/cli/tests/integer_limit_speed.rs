@@ -31,7 +31,7 @@ fn a_digit_limit_below_a_word_keeps_machine_code_off_and_says_why() {
     assert!(run.stdout.is_empty());
     let speed = guion(&["inspect", "--speed", "--json", "src/main.gu"]);
     assert!(speed.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&speed.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&speed.stdout).unwrap();
     let sq = report["functions"]
         .as_array()
         .unwrap()

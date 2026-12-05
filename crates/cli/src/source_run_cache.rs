@@ -246,29 +246,29 @@ fn input_identity(
     compiler_identity: &str,
     runtime_identity: &str,
 ) -> Result<String, ()> {
-    let mut fields = serde_json::Map::new();
-    fields.insert("schema".into(), serde_json::json!(CACHE_SCHEMA_VERSION));
+    let mut fields = guion_json::Map::new();
+    fields.insert("schema".into(), guion_json::json!(CACHE_SCHEMA_VERSION));
     fields.insert(
         "entry".into(),
-        serde_json::json!(logical_entry(entry, root)?),
+        guion_json::json!(logical_entry(entry, root)?),
     );
     fields.insert(
         "entry_sha256".into(),
-        serde_json::json!(sha256(&fs::read(entry).map_err(|_| ())?)),
+        guion_json::json!(sha256(&fs::read(entry).map_err(|_| ())?)),
     );
     fields.insert(
         "manifest".into(),
-        serde_json::json!(optional_file_identity(&manifest_path(root))?),
+        guion_json::json!(optional_file_identity(&manifest_path(root))?),
     );
     fields.insert(
         "lock".into(),
-        serde_json::json!(optional_file_identity(&lock_path(root))?),
+        guion_json::json!(optional_file_identity(&lock_path(root))?),
     );
-    fields.insert("compiler".into(), serde_json::json!(compiler_identity));
-    fields.insert("runtime".into(), serde_json::json!(runtime_identity));
+    fields.insert("compiler".into(), guion_json::json!(compiler_identity));
+    fields.insert("runtime".into(), guion_json::json!(runtime_identity));
     fields.insert(
         "target".into(),
-        serde_json::json!(format!(
+        guion_json::json!(format!(
             "{}-{}",
             std::env::consts::OS,
             std::env::consts::ARCH
@@ -276,28 +276,28 @@ fn input_identity(
     );
     fields.insert(
         "stdlib".into(),
-        serde_json::json!(root_identity(stdlib_root)?),
+        guion_json::json!(root_identity(stdlib_root)?),
     );
-    let mut packages = serde_json::Map::new();
+    let mut packages = guion_json::Map::new();
     let mut ordered_packages = package_roots.iter().collect::<Vec<_>>();
     ordered_packages.sort_by(|left, right| left.0.cmp(right.0));
     for (name, package_root) in ordered_packages {
         packages.insert(
             name.clone(),
-            serde_json::json!(root_identity(Some(package_root))?),
+            guion_json::json!(root_identity(Some(package_root))?),
         );
     }
-    fields.insert("packages".into(), serde_json::Value::Object(packages));
+    fields.insert("packages".into(), guion_json::Value::Object(packages));
     Ok(sha256(
-        serde_json::to_string(&fields).map_err(|_| ())?.as_bytes(),
+        guion_json::to_string(&fields).map_err(|_| ())?.as_bytes(),
     ))
 }
 
-fn optional_file_identity(path: &Path) -> Result<serde_json::Value, ()> {
+fn optional_file_identity(path: &Path) -> Result<guion_json::Value, ()> {
     match fs::read(path) {
-        Ok(bytes) => Ok(serde_json::json!({"present": true, "sha256": sha256(&bytes)})),
+        Ok(bytes) => Ok(guion_json::json!({"present": true, "sha256": sha256(&bytes)})),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok(serde_json::json!({"present": false}))
+            Ok(guion_json::json!({"present": false}))
         }
         Err(_) => Err(()),
     }
@@ -321,16 +321,16 @@ fn lock_path(root: &Path) -> PathBuf {
     }
 }
 
-fn root_identity(root: Option<&Path>) -> Result<serde_json::Value, ()> {
+fn root_identity(root: Option<&Path>) -> Result<guion_json::Value, ()> {
     let Some(root) = root else {
-        return Ok(serde_json::json!({"present": false}));
+        return Ok(guion_json::json!({"present": false}));
     };
     let canonical = root.canonicalize().map_err(|_| ())?;
     if !canonical.is_dir() {
         return Err(());
     }
     let digest = directory_digest(&canonical)?;
-    Ok(serde_json::json!({"present": true, "path": canonical, "sha256": digest}))
+    Ok(guion_json::json!({"present": true, "path": canonical, "sha256": digest}))
 }
 
 fn directory_digest(root: &Path) -> Result<String, ()> {
@@ -433,8 +433,8 @@ fn read_cache(path: &Path) -> Option<(CacheMetadata, Vec<u8>)> {
             .ok()?,
     ) as usize;
     let artifact_start = metadata_end.checked_add(metadata_len)?;
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes.get(metadata_end..artifact_start)?).ok()?;
+    let value: guion_json::Value =
+        guion_json::from_slice(bytes.get(metadata_end..artifact_start)?).ok()?;
     let metadata = CacheMetadata {
         schema_version: u32::try_from(value.get("schema_version")?.as_u64()?).ok()?,
         key_sha256: value.get("key_sha256")?.as_str()?.to_owned(),
@@ -458,7 +458,7 @@ fn write_cache(
     if !safe_directory(root, directory, true).map_err(|_| ())? {
         return Err(());
     }
-    let metadata_bytes = serde_json::to_vec(&serde_json::json!({
+    let metadata_bytes = guion_json::to_vec(&guion_json::json!({
         "schema_version": metadata.schema_version,
         "key_sha256": metadata.key_sha256,
         "source_graph_sha256": metadata.source_graph_sha256,

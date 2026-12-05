@@ -127,6 +127,8 @@ class CurrentDocumentationTests(unittest.TestCase):
         reference = (ROOT / "docs/reference.md").read_text(encoding="utf-8")
         self.assertIn(f"The runtime reads formats 14 through {current} and writes {current}", compatibility)
         self.assertIn(f"current format is {current}", reference)
+        specification = (ROOT / "language/artifact-format.md").read_text(encoding="utf-8")
+        self.assertIn(f"The current format is **{current}**.", specification)
 
     def test_user_docs_state_verified_platform_scope_and_python_launcher(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

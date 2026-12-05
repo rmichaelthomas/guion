@@ -233,7 +233,7 @@ fn the_xss_corpus_matches_an_independent_implementation_in_every_context() {
     );
     let run = app.guion(&["run", "--no-cache", "src/main.gu"]);
     assert!(run.ok, "{}", run.all());
-    let corpus_json = serde_json::to_string(CORPUS).unwrap();
+    let corpus_json = guion_json::to_string(CORPUS).unwrap();
     let mut child = Command::new("python3")
         .args(["-I", "-c", PYTHON_TWIN, &corpus_json])
         .stdin(std::process::Stdio::piped())
@@ -335,7 +335,7 @@ fn a_plain_interpolation_inside_a_script_element_fails_every_command() {
     expect_error(&test_run, "ScriptContext", TEMPLATE, template, "{{ x }}");
     let json = app.guion(&["check", "--json", "src/main.gu"]);
     assert!(!json.ok);
-    let report: serde_json::Value = serde_json::from_str(json.stdout.trim()).unwrap();
+    let report: guion_json::Value = guion_json::from_str(json.stdout.trim()).unwrap();
     assert_eq!(
         report["diagnostic"]["code"],
         tpl("ScriptContext"),
@@ -1036,7 +1036,7 @@ fn rendered_has_no_text_constructor_and_the_escapers_are_pure_and_handle_free() 
     );
     let run = app.guion(&["doc", "--json", "src/main.gu"]);
     assert!(run.ok, "{}", run.all());
-    let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_str(&run.stdout).unwrap();
     let functions = report["functions"].as_array().unwrap();
     let find = |name: &str| {
         functions

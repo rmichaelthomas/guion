@@ -213,7 +213,7 @@ fn short_name(name: &str) -> &str {
 }
 
 /// Every grant the entry-reachable code may need, deduplicated and ordered.
-pub fn needs(artifact: &Artifact, inspected: &serde_json::Value) -> Vec<Need> {
+pub fn needs(artifact: &Artifact, inspected: &guion_json::Value) -> Vec<Need> {
     let mut found = BTreeSet::new();
     let mut literal_hosts = BTreeSet::new();
     let mut fetches = false;
@@ -329,12 +329,12 @@ fn socket_need(kind: NeedKind, host: Option<String>, port: Option<String>) -> Ne
 }
 
 /// The report as JSON: each need with whether the project grants it and the grant that would.
-pub fn report_json(source: &str, needs: &[Need], policy: &HostPolicy) -> serde_json::Value {
+pub fn report_json(source: &str, needs: &[Need], policy: &HostPolicy) -> guion_json::Value {
     let entries = needs
         .iter()
         .map(|need| {
             let hint = need.hint();
-            serde_json::json!({
+            guion_json::json!({
                 "effect": need.kind.name(),
                 "description": need.phrase(),
                 "target": need.target,
@@ -350,7 +350,7 @@ pub fn report_json(source: &str, needs: &[Need], policy: &HostPolicy) -> serde_j
         .filter_map(Need::hint)
         .map(|hint| crate::grant_json(&hint))
         .collect::<Vec<_>>();
-    serde_json::json!({
+    guion_json::json!({
         "schema_version": 1,
         "kind": "guion_grants_report",
         "source": source,

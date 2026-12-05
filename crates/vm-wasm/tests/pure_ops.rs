@@ -54,11 +54,11 @@ fn native(artifact: &[u8], entry: &str) -> Outcome {
 }
 
 fn browser(artifact: &[u8], entry: &str) -> Outcome {
-    let request = serde_json::json!({
+    let request = guion_json::json!({
         "abi": {"major": 1, "minor": 0}, "entry": entry, "arguments": [],
         "capabilities": [], "limits": {"steps": 5_000_000u64, "allowRaisedSteps": true},
     });
-    let response: serde_json::Value = serde_json::from_slice(&execute_artifact_request(
+    let response: guion_json::Value = guion_json::from_slice(&execute_artifact_request(
         artifact,
         request.to_string().as_bytes(),
     ))
@@ -82,7 +82,7 @@ fn agree(name: &str, source: &str, entry: &str, fragments: &[&str]) {
     dump::dump_case(
         &format!("pure-{name}"),
         &artifact,
-        &serde_json::json!({
+        &guion_json::json!({
             "abi": {"major": 1, "minor": 0}, "entry": entry, "arguments": [],
             "capabilities": [], "limits": {"steps": 5_000_000u64, "allowRaisedSteps": true},
         })
@@ -1143,5 +1143,52 @@ fn main() -> Int:
 "#,
         "transcript",
         &["true:0:0:ok|true:2:2:ok|true:1:1:ok|true:1:1:ok|false:none:-1:ok|true:0:0:ok|true:0:0:ok|false:none:-1:ok|false:none:-1:ok|true:2:2:ok|false:none:-1:ok|true:9:9:ok|true:6:6:ok|true:2:2:ok|true:3:3:ok|true:2:2:ok|true:2:2:ok|true:1:1:ok"],
+    );
+}
+
+// `json_stringify_ascii`, `json_stringify_with` and `json_reformat` run in the browser VM with the
+// text and the errors of the native runtime.
+#[test]
+fn browser_json_writer_options_match_native() {
+    agree(
+        "json-writer-options",
+        r#"import "std:json"
+
+fn shown(result: Result[Text, JsonError]) -> Text:
+    match result:
+        Ok(text):
+            return text
+        Err(problem):
+            return json_error_code(problem)
+
+fn transcript() -> Text:
+    let doc = unwrap(json_parse("{\"b\":[1,2.5,\"é\\n日😀\\u007f\"],\"a\":{},\"c\":[]}"))
+    var out = json_stringify_ascii(doc) + "|"
+    set out = out + json_stringify_with(doc, None, false, true, ", ", ": ") + "|"
+    set out = out + json_stringify_with(doc, Some(2), true, true, ",", ": ") + "|"
+    set out = out + shown(json_reformat("{\"b\":1,\"a\":[{\"z\":1,\"y\":2}]}", Some(1), true, false, ",", ": ")) + "|"
+    let parsed = unwrap(json_parse("{\"b\":1,\"a\":[{\"z\":1,\"y\":2}]}"))
+    let built = json_set(json_set(unwrap(json_parse("{}")), "q", json_int(1)), "c", json_int(2))
+    set out = out + json_stringify_with(parsed, None, false, false, ",", ":") + "|" + json_stringify_with(built, None, false, false, ",", ":") + "|" + json_stringify_with(built, None, false, true, ",", ":") + "|"
+    match json_keys_ordered(built):
+        Ok(keys):
+            set out = out + keys[0] + keys[1] + "|"
+        Err(problem):
+            set out = out + json_error_code(problem) + "|"
+    match json_keys_ordered(json_int(1)):
+        Ok(keys):
+            set out = out + "ok|"
+        Err(problem):
+            set out = out + json_error_code(problem) + "|"
+    set out = out + shown(json_reformat("{\"b\":1,\"a\":2}", None, false, true, ", ", ": ")) + "|"
+    set out = out + shown(json_reformat("{\"a\":1,\"a\":2}", None, false, false, ",", ":")) + "|"
+    set out = out + shown(json_reformat("[1,", None, false, false, ",", ":"))
+    return out
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["{\"a\":{},\"b\":[1,2.5,\"\\u00e9\\n\\u65e5\\ud83d\\ude00\\u007f\"],\"c\":[]}|{\"a\": {}, \"b\": [1, 2.5, \"é\\n日😀\u{7f}\"], \"c\": []}|{\n  \"a\": {},\n  \"b\": [\n    1,\n    2.5,\n    \"\\u00e9\\n\\u65e5\\ud83d\\ude00\\u007f\"\n  ],\n  \"c\": []\n}|{\n \"b\": 1,\n \"a\": [\n  {\n   \"z\": 1,\n   \"y\": 2\n  }\n ]\n}|{\"b\":1,\"a\":[{\"z\":1,\"y\":2}]}|{\"q\":1,\"c\":2}|{\"c\":2,\"q\":1}|qc|R_JSON_TYPE|{\"a\": 2, \"b\": 1}|R_JSON_DUPLICATE_KEY|R_JSON_PARSE"],
     );
 }

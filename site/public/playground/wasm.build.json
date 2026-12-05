@@ -1,15 +1,15 @@
 {
   "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
   "wasmOpt": "wasm-opt version 134",
-  "adapterCargoLockSha256": "761303f8e015a144be34d87ee2b70285f759dbd79f8000dcf95dc795f9139926",
+  "adapterCargoLockSha256": "d019f5653c89c55a6db9e5a598377fe7edd5baa88fe35dc59a2ad3c3a61c03d9",
   "files": {
     "guion_compiler.wasm": {
-      "bytes": 850727,
-      "sha256": "b1b70b15ae8c35e28b456f81eefa5c7e8ff21c3d67dba2027e933554fa8f61ce"
+      "bytes": 802512,
+      "sha256": "7051966bdbe42d9b41e8fe79dd9cce69b77e7897893c4709ac8eae61c07c2cdc"
     },
     "guion_vm.wasm": {
-      "bytes": 5833749,
-      "sha256": "511c9596035ae78534f3eeac4fafafc982438d20e6dfbb074a722845eba45059"
+      "bytes": 5755894,
+      "sha256": "d11cde639eec30bba28d6d2c8184580948745eb0a738c05d06235a38ddfb8931"
     }
   }
 }

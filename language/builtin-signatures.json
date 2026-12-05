@@ -3096,6 +3096,42 @@
       "operation": "JsonStringifyPretty"
     },
     {
+      "name": "json_stringify_with_native",
+      "parameters": [
+        "Json",
+        "Bool",
+        "Int",
+        "Bool",
+        "Bool",
+        "Text",
+        "Text"
+      ],
+      "result": "Text",
+      "operation": "JsonStringifyWith"
+    },
+    {
+      "name": "json_reformat_native",
+      "parameters": [
+        "Text",
+        "Bool",
+        "Int",
+        "Bool",
+        "Bool",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Text, JsonError]",
+      "operation": "JsonReformat"
+    },
+    {
+      "name": "json_keys_ordered_native",
+      "parameters": [
+        "Json"
+      ],
+      "result": "Result[List[Text], JsonError]",
+      "operation": "JsonKeysOrdered"
+    },
+    {
       "name": "sleep_ms",
       "parameters": [
         "Int"

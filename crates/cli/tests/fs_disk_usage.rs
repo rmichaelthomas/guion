@@ -361,7 +361,7 @@ fn inspect_reports_filesystem_read() {
     .unwrap();
     let output = guion(&scratch.0, &["inspect", "--json", "all.gu"]);
     assert!(output.status.success(), "{}", stderr(&output));
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     let effects: Vec<String> = report["required_effects"]
         .as_array()
         .unwrap()

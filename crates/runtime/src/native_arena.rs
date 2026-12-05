@@ -3379,7 +3379,7 @@ impl NativeListArena {
                     return None;
                 }
                 let parsed =
-                    serde_json::from_str::<serde_json::Value>(&integer.to_string()).ok()?;
+                    guion_json::from_str::<guion_json::Value>(&integer.to_string()).ok()?;
                 let value = match finish_json_value(
                     parsed,
                     &runtime.limits,
@@ -3420,7 +3420,7 @@ impl NativeListArena {
                     return None;
                 }
                 let value = match finish_json_value(
-                    serde_json::Value::String(text.to_string()),
+                    guion_json::Value::String(text.to_string()),
                     &runtime.limits,
                     &runtime.budget,
                     instruction.span,
@@ -3438,7 +3438,7 @@ impl NativeListArena {
                     return None;
                 }
                 let value = match finish_json_value(
-                    serde_json::Value::Object(serde_json::Map::new()),
+                    guion_json::Value::Object(guion_json::Map::new()),
                     &runtime.limits,
                     &runtime.budget,
                     instruction.span,
@@ -3852,7 +3852,7 @@ impl NativeListArena {
                 else {
                     return None;
                 };
-                let text = serde_json::to_string(value.as_ref()).ok()?;
+                let text = guion_json::to_string(value.as_ref()).ok()?;
                 if text.len() > runtime.limits.max_text_bytes {
                     return None;
                 }

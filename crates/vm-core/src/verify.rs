@@ -2395,6 +2395,60 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                 }
                 state.stack.push(Type::Text);
             }
+            Op::JsonStringifyWith => {
+                // (Json, indented: Bool, indent: Int, ascii_only: Bool, sort_keys: Bool,
+                // item_separator: Text, key_separator: Text) -> Text
+                for want in [
+                    Type::Text,
+                    Type::Text,
+                    Type::Bool,
+                    Type::Bool,
+                    Type::Int,
+                    Type::Bool,
+                    Type::Json,
+                ] {
+                    if pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "json_stringify_with has the wrong operand types at instruction {pc}"
+                        ));
+                    }
+                }
+                state.stack.push(Type::Text);
+            }
+            Op::JsonKeysOrdered => {
+                if pop_type(&mut state.stack, pc)? != Type::Json {
+                    return Err(format!(
+                        "json_keys_ordered requires Json at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::List(Box::new(Type::Text))),
+                    Box::new(Type::JsonError),
+                ));
+            }
+            Op::JsonReformat => {
+                // (Text, indented: Bool, indent: Int, ascii_only: Bool, sort_keys: Bool,
+                // item_separator: Text, key_separator: Text) -> Result[Text, JsonError]
+                for want in [
+                    Type::Text,
+                    Type::Text,
+                    Type::Bool,
+                    Type::Bool,
+                    Type::Int,
+                    Type::Bool,
+                    Type::Text,
+                ] {
+                    if pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "json_reformat has the wrong operand types at instruction {pc}"
+                        ));
+                    }
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::Text),
+                    Box::new(Type::JsonError),
+                ));
+            }
             Op::Sleep => {
                 if pop_type(&mut state.stack, pc)? != Type::Int {
                     return Err(format!(

@@ -2,16 +2,16 @@
 //! bytecode IR to the stage-zero artifact writer.
 use std::{collections::BTreeMap, fs};
 
+use guion_json::Value as Json;
 use guion_model::{
     ArrayFunction, Artifact, BigInt, CodecFunction, CryptoFunction, ElementType, ExternalFunction,
     ExternalKind, Float64, FsFunction, Function, Instruction, MathFunction, NetFunction, Op,
     ProcessFunction, RecordDefinition, RecordField, RegexFunction, Span, TlsFunction, Type, Value,
 };
-use serde_json::Value as Json;
 
 pub fn assemble_file(input: &str, output: &str) -> Result<(), String> {
     let bytes = fs::read(input).map_err(|error| format!("cannot read IR `{input}`: {error}"))?;
-    let json: Json = serde_json::from_slice(&bytes)
+    let json: Json = guion_json::from_slice(&bytes)
         .map_err(|error| format!("invalid IR JSON `{input}`: {error}"))?;
     let artifact = assemble(&json)?;
     let encoded = artifact
@@ -420,7 +420,7 @@ fn parse_instruction(
 }
 
 fn jump_target(
-    instruction: &serde_json::Map<String, Json>,
+    instruction: &guion_json::Map<String, Json>,
     operation: &str,
     labels: &BTreeMap<usize, usize>,
 ) -> Result<usize, String> {

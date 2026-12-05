@@ -301,7 +301,7 @@ fn an_absolute_path_is_denied_with_the_same_fix_as_the_other_file_operations() {
             program.to_str().unwrap(),
         ],
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["program_stdout"], "R_HOST_DENIED\n", "{report}");
     let denial = &report["denials"][0];
     assert_eq!(denial["code"], "R_HOST_DENIED", "{report}");
@@ -357,7 +357,7 @@ fn inspect_reports_filesystem_write_and_read() {
     let effects = |file: &str| -> Vec<String> {
         let output = guion(&scratch.0, &["inspect", "--json", file]);
         assert!(output.status.success(), "{file}: {}", stderr(&output));
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
         report["required_effects"]
             .as_array()
             .unwrap()
