@@ -183,7 +183,7 @@ fn collect_licenses(root: &Path, target: &str, stage: &Path) -> Result<usize, St
     // Offline first (the release machine has every crate cached); a runner that fetched only what
     // its own build needs falls back to letting cargo download the rest of the graph's manifests.
     let metadata_args = |offline: bool| {
-        let mut args = vec!["metadata", "--manifest-path", "Cargo.toml"];
+        let mut args = vec!["metadata", "--manifest-path", "Cargo.toml", "--locked"];
         if offline {
             args.push("--offline");
         }
