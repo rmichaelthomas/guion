@@ -11,6 +11,8 @@ on:
     paths:
       - ".github/workflows/release-extra-targets.yml"
       - "crates/runtime/build.rs"
+      - "xtask/src/release.rs"
+      - "evaluation/tests/test_shipped_docs_repair.py"
   workflow_dispatch:
 
 permissions:
@@ -59,20 +61,13 @@ jobs:
 
       - name: Package
         run: |
-          mkdir -p dist stage
+          # The same staging, manifest, archive audit and tamper check as `cargo xtask release`.
           BIN=target/${{ matrix.triple }}/release/guion
           if [ "${{ matrix.target }}" = "windows-x86_64" ]; then BIN="$BIN.exe"; fi
-          sh scripts/stage-binary-package.sh ${{ matrix.target }} "$BIN" stage
-          if [ "${{ matrix.target }}" = "windows-x86_64" ]; then
-            powershell -Command "Compress-Archive -Path stage/guion-${{ matrix.target }} -DestinationPath dist/guion-${{ matrix.target }}.zip"
-          else
-            tar -C stage -czf dist/guion-${{ matrix.target }}.tar.gz guion-${{ matrix.target }}
-          fi
-          cd dist
-          for f in *; do
-            if command -v sha256sum >/dev/null; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
-            cat "$f.sha256"
-          done
+          cargo xtask package-binary --target ${{ matrix.target }} --binary "$BIN" --output dist
+          rm -rf stage && mkdir stage && mv dist/guion-${{ matrix.target }} stage/
+          ls dist
+          cat dist/*.sha256
 
       - name: Smoke test the packaged standard library
         run: |
@@ -82,6 +77,14 @@ jobs:
           OUT=$("$BIN" run std_smoke.gu | tr -d '\r')
           echo "output: $OUT"
           test "$OUT" = "std ok"
+
+      - name: Installed-archive test
+        run: |
+          # The same test the release-target matrix runs on the archives it builds.
+          PY=$(command -v python3 || command -v python)
+          ROOT="$PWD/stage/guion-${{ matrix.target }}"
+          if command -v cygpath >/dev/null; then ROOT=$(cygpath -w "$ROOT"); fi
+          GUION_INSTALL_ROOT="$ROOT" "$PY" evaluation/tests/test_shipped_docs_repair.py -v
 
       - name: Retain the package
         uses: actions/upload-artifact@v7.0.2

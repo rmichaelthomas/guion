@@ -1,10 +1,10 @@
 # Guion core
 
-This archive contains the Guion command-line tool and its self-hosted compiler for the listed ARM64 release target. The core commands do not require Python. Guion is pre-1.0; see the [stability policy](https://github.com/rmichaelthomas/guion/blob/main/docs/stability-policy.md) for what is and is not promised between releases.
+This archive contains the Guion command-line tool, its standard library and its documentation for one release target: the archive's file name and `release-manifest.json` name it. The core commands do not require Python. Guion is pre-1.0; see the [stability policy](https://github.com/rmichaelthomas/guion/blob/main/docs/stability-policy.md) for what is and is not promised between releases.
 
 ## Install
 
-From the extracted archive directory, run `sh install.sh` to install under `~/.local`, or pass a prefix such as `sh install.sh /chosen/prefix`. The installer creates `bin/guion` and keeps the versioned files under `share/guion/`. Add the chosen prefix's `bin` directory to your shell's `PATH` if you want to call `guion` directly. The installer does not edit shell startup files.
+From the extracted archive directory, run `sh install.sh` to install under `~/.local`, or pass a prefix such as `sh install.sh /chosen/prefix`. The installer creates `bin/guion` and keeps the versioned files under `share/guion/`. Add the chosen prefix's `bin` directory to your shell's `PATH` if you want to call `guion` directly. The installer does not edit shell startup files. The Windows archive has no installer: unzip it and add its `bin` folder to your `PATH`, or run `bin\guion.exe` from the extracted folder.
 
 To run directly from the extracted archive, use `./bin/guion`. For example:
 

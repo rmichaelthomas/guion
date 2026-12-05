@@ -18,6 +18,11 @@ const LINUX_TARGET: &str = "aarch64-unknown-linux-gnu";
 const LINUX_X86_64_TARGET: &str = "x86_64-unknown-linux-gnu";
 const MAC_TARGET: &str = "aarch64-apple-darwin";
 const MAC_X86_64_TARGET: &str = "x86_64-apple-darwin";
+const WINDOWS_X86_64_TARGET: &str = "x86_64-pc-windows-msvc";
+
+fn is_windows(target: &str) -> bool {
+    target == WINDOWS_X86_64_TARGET
+}
 
 fn is_mac(target: &str) -> bool {
     target == MAC_TARGET || target == MAC_X86_64_TARGET
@@ -175,20 +180,20 @@ fn files(root: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 fn collect_licenses(root: &Path, target: &str, stage: &Path) -> Result<usize, String> {
-    let output = run(
-        root,
-        "cargo",
-        &[
-            "metadata",
-            "--manifest-path",
-            "Cargo.toml",
-            "--offline",
-            "--format-version",
-            "1",
-            "--filter-platform",
-            target,
-        ],
-    )?;
+    // Offline first (the release machine has every crate cached); a runner that fetched only what
+    // its own build needs falls back to letting cargo download the rest of the graph's manifests.
+    let metadata_args = |offline: bool| {
+        let mut args = vec!["metadata", "--manifest-path", "Cargo.toml", "--locked"];
+        if offline {
+            args.push("--offline");
+        }
+        args.extend(["--format-version", "1", "--filter-platform", target]);
+        args
+    };
+    let mut output = run(root, "cargo", &metadata_args(true))?;
+    if !output.status.success() {
+        output = run(root, "cargo", &metadata_args(false))?;
+    }
     if !output.status.success() {
         return Err(format!(
             "cargo metadata failed: {}",
@@ -380,7 +385,67 @@ fn verify_package_manifest(package: &Path, expected_target: &str) -> Result<(), 
     Ok(())
 }
 
+/// The minimum Windows version a PE image declares, read from its own header (no tool needed, so
+/// it works on the Windows runner and on a Mac packaging a Windows binary): the machine type must
+/// be x86_64 and the operating-system version fields name the floor.
+fn pe_floor(binary: &Path) -> Result<String, String> {
+    let bytes = fs::read(binary).map_err(|error| format!("read {}: {error}", binary.display()))?;
+    pe_floor_of(&bytes)
+}
+
+fn pe_floor_of(bytes: &[u8]) -> Result<String, String> {
+    let u16_at = |at: usize| -> Result<u16, String> {
+        bytes
+            .get(at..at + 2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .ok_or_else(|| "truncated PE header".to_string())
+    };
+    if bytes.get(..2) != Some(b"MZ") {
+        return Err("Windows binary is not a PE image (no MZ header)".into());
+    }
+    let pe = bytes
+        .get(0x3c..0x40)
+        .map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]]) as usize)
+        .ok_or("truncated PE header")?;
+    if bytes.get(pe..pe + 4) != Some(b"PE\0\0") {
+        return Err("Windows binary has no PE signature".into());
+    }
+    if u16_at(pe + 4)? != 0x8664 {
+        return Err("Windows binary is not an x86_64 image".into());
+    }
+    let optional = pe + 24;
+    if u16_at(optional)? != 0x20b {
+        return Err("Windows binary is not a PE32+ image".into());
+    }
+    let (os_major, os_minor) = (u16_at(optional + 40)?, u16_at(optional + 42)?);
+    let (sub_major, sub_minor) = (u16_at(optional + 48)?, u16_at(optional + 50)?);
+    Ok(format!(
+        "Windows x86_64; PE operating-system version {os_major}.{os_minor}, subsystem version {sub_major}.{sub_minor}"
+    ))
+}
+
+/// The minimum macOS in `otool -l` output: `minos` of LC_BUILD_VERSION (Apple Silicon builds), or
+/// `version` of LC_VERSION_MIN_MACOSX (the older load command the x86_64 toolchain still writes).
+fn mac_floor_from_otool(text: &str) -> Option<String> {
+    let mut in_version_min = false;
+    for line in text.lines() {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.first() == Some(&"minos") && fields.len() > 1 {
+            return Some(format!("macOS {} (LC_BUILD_VERSION)", fields[1]));
+        }
+        if fields.first() == Some(&"cmd") {
+            in_version_min = fields.get(1) == Some(&"LC_VERSION_MIN_MACOSX");
+        } else if in_version_min && fields.first() == Some(&"version") && fields.len() > 1 {
+            return Some(format!("macOS {} (LC_VERSION_MIN_MACOSX)", fields[1]));
+        }
+    }
+    None
+}
+
 fn os_floor(root: &Path, target: &str, binary: &Path) -> Result<String, String> {
+    if is_windows(target) {
+        return pe_floor(binary);
+    }
     let path = binary.to_str().ok_or("release binary path is not UTF-8")?;
     if is_mac(target) {
         let output = run(root, "otool", &["-l", path])?;
@@ -390,13 +455,12 @@ fn os_floor(root: &Path, target: &str, binary: &Path) -> Result<String, String> 
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let fields = line.split_whitespace().collect::<Vec<_>>();
-            if fields.first() == Some(&"minos") && fields.len() > 1 {
-                return Ok(format!("macOS {} (LC_BUILD_VERSION)", fields[1]));
-            }
+        if let Some(floor) = mac_floor_from_otool(&String::from_utf8_lossy(&output.stdout)) {
+            return Ok(floor);
         }
-        return Err("Mach-O image contains no LC_BUILD_VERSION minimum OS".into());
+        return Err(
+            "Mach-O image contains neither LC_BUILD_VERSION nor LC_VERSION_MIN_MACOSX".into(),
+        );
     }
     let output = run(root, "readelf", &["--version-info", "--wide", path])?;
     if !output.status.success() {
@@ -678,6 +742,460 @@ fn sign_macos_binary(root: &Path, binary: &Path) -> Result<Option<String>, Strin
     )))
 }
 
+/// The file name of the `guion` binary inside a package for `target`.
+fn binary_name(target: &str) -> &'static str {
+    if is_windows(target) {
+        "bin/guion.exe"
+    } else {
+        "bin/guion"
+    }
+}
+
+/// Lays out one package under `stage` around the built binary: the binary, the standard library,
+/// the docs, the language contract, the installer (not on Windows), the dependency licenses and
+/// native notices, and `release-manifest.json` hashing all of it. Every release archive is staged
+/// here, whether `cargo xtask release` built the binary or `cargo xtask package-binary` was handed
+/// one. Returns the number of dependency license sets, the manifest, and (when `sign` is set on a
+/// macOS target) the signing note.
+fn stage_package(
+    root: &Path,
+    target: &str,
+    slug: &str,
+    binary: &Path,
+    stage: &Path,
+    profile_guided: bool,
+    sign: bool,
+) -> Result<(usize, Value, Option<String>), String> {
+    let staged_binary = stage.join(binary_name(target));
+    if let Some(parent) = staged_binary.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("create {}: {error}", parent.display()))?;
+    }
+    fs::copy(binary, &staged_binary).map_err(|error| format!("copy release binary: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&staged_binary, fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("mark release binary executable: {error}"))?;
+    }
+    let mut signing_note = None;
+    if sign {
+        if !is_mac(target) {
+            return Err(format!(
+                "signing is only available for macOS targets, not {target}"
+            ));
+        }
+        signing_note = sign_macos_binary(root, &staged_binary)?;
+    }
+    let share = stage.join("share/guion");
+    fs::create_dir_all(share.join("stdlib"))
+        .map_err(|error| format!("create package standard library: {error}"))?;
+    copy_tree(&root.join("language/stdlib"), &share.join("stdlib"))?;
+    copy_tree(
+        &root.join("distribution/README.md"),
+        &share.join("README.md"),
+    )?;
+    copy_tree(&root.join("LICENSE"), &share.join("LICENSE"))?;
+    copy_tree(
+        &root.join("THIRD-PARTY-NOTICES.md"),
+        &share.join("THIRD-PARTY-NOTICES.md"),
+    )?;
+    for doc in RELEASE_DOCS {
+        let path = root.join("docs").join(doc);
+        if path.is_file() {
+            copy_tree(&path, &share.join("docs").join(doc))?;
+        }
+    }
+    copy_tree(
+        &root.join("docs/agents/guion-reference.md"),
+        &stage.join("bin/guion-reference.md"),
+    )?;
+    copy_tree(
+        &root.join("language/artifact-format.md"),
+        &share.join("artifact-format.md"),
+    )?;
+    for doc in ["host-api.md", "spec.md"] {
+        copy_tree(
+            &root.join("language").join(doc),
+            &share.join("language").join(doc),
+        )?;
+    }
+    if !is_windows(target) {
+        copy_tree(
+            &root.join("distribution/install.sh"),
+            &stage.join("install.sh"),
+        )?;
+    }
+    let license_count = collect_licenses(root, target, stage)?;
+    let mut hashes = BTreeMap::new();
+    for path in files(stage)? {
+        let relative = path
+            .strip_prefix(stage)
+            .map_err(|_| "package path escaped stage")?
+            .to_string_lossy()
+            .replace('\\', "/");
+        hashes.insert(relative, sha256(&path)?);
+    }
+    let runtime_hash = sha256(&staged_binary)?;
+    let stdlib_files = files(&share.join("stdlib"))?;
+    let mut stdlib_hash = Sha256::new();
+    for path in stdlib_files {
+        let relative = path
+            .strip_prefix(share.join("stdlib"))
+            .map_err(|_| "stdlib path escaped package")?
+            .to_string_lossy()
+            .replace('\\', "/");
+        stdlib_hash.update((relative.len() as u64).to_le_bytes());
+        stdlib_hash.update(relative.as_bytes());
+        stdlib_hash
+            .update(fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?);
+        stdlib_hash.update([0]);
+    }
+    let minimum_os = os_floor(root, target, &staged_binary)?;
+    let manifest = json!({
+        "schema_version": 1, "product": "Guion core", "target": target,
+        "release_id": format!("{}-{slug}-{}", env!("CARGO_PKG_VERSION"), &runtime_hash[..12]),
+        "minimum_os": minimum_os,
+        "architecture": target_architecture(target), "python_or_uv_required": false,
+        "profile_guided": profile_guided,
+        "runtime_binary_sha256": runtime_hash,
+        "stdlib_sha256": format!("{:x}", stdlib_hash.finalize()), "files": hashes,
+        "native_components": "native-components.lock.json",
+        "sqlite": "statically linked bundled SQLite; loadable extensions disabled",
+        "libical": "statically linked; built-in timezone data enabled",
+        "release_dependencies": license_count
+    });
+    fs::write(
+        share.join("release-manifest.json"),
+        serde_json::to_vec_pretty(&manifest)
+            .map_err(|error| format!("encode release manifest: {error}"))?,
+    )
+    .map_err(|error| format!("write release manifest: {error}"))?;
+    Ok((license_count, manifest, signing_note))
+}
+
+/// Packs `output/<package_name>` into `<package_name>.tar.gz` (`.zip` for Windows), lists the
+/// archive back and audits every member path. Returns the archive and its member count.
+fn pack_archive(
+    root: &Path,
+    target: &str,
+    output: &Path,
+    package_name: &str,
+) -> Result<(PathBuf, usize), String> {
+    if is_windows(target) {
+        let archive = output.join(format!("{package_name}.zip"));
+        write_zip(&output.join(package_name), package_name, &archive)?;
+        let listing = list_zip(&archive)?;
+        let count = safe_archive_listing(&listing, package_name)?;
+        return Ok((archive, count));
+    }
+    let archive = output.join(format!("{package_name}.tar.gz"));
+    let args = [
+        "-czf",
+        archive.to_str().ok_or("archive path is not UTF-8")?,
+        "-C",
+        output.to_str().ok_or("release path is not UTF-8")?,
+        package_name,
+    ];
+    let packed = run(root, "tar", &args)?;
+    if !packed.status.success() {
+        return Err(format!(
+            "tar archive failed: {}",
+            String::from_utf8_lossy(&packed.stderr)
+        ));
+    }
+    let listed = run(
+        root,
+        "tar",
+        &["-tzf", archive.to_str().ok_or("archive path is not UTF-8")?],
+    )?;
+    if !listed.status.success() {
+        return Err(format!(
+            "cannot list release archive: {}",
+            String::from_utf8_lossy(&listed.stderr)
+        ));
+    }
+    let count = safe_archive_listing(&String::from_utf8_lossy(&listed.stdout), package_name)?;
+    Ok((archive, count))
+}
+
+/// Writes `package_root` as a zip whose member names are `package_name/...` with forward slashes
+/// (the archive writer is the project's own; PowerShell's `Compress-Archive` writes backslashes).
+fn write_zip(package_root: &Path, package_name: &str, archive: &Path) -> Result<(), String> {
+    use guion_vm_core::zip::{Kind, Writer};
+    let file = fs::File::create(archive)
+        .map_err(|error| format!("create {}: {error}", archive.display()))?;
+    let mut writer = Writer::new(std::io::BufWriter::new(file));
+    let mut directories = std::collections::BTreeSet::new();
+    let mut members = Vec::new();
+    for path in files(package_root)? {
+        let relative = path
+            .strip_prefix(package_root)
+            .map_err(|_| "package path escaped its root")?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut parent = Path::new(&relative).parent();
+        while let Some(directory) = parent.filter(|directory| !directory.as_os_str().is_empty()) {
+            directories.insert(directory.to_string_lossy().into_owned());
+            parent = directory.parent();
+        }
+        members.push((relative, path));
+    }
+    let modified = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+    writer
+        .add(
+            &format!("{package_name}/"),
+            Kind::Directory,
+            0o755,
+            modified,
+            0,
+            &mut std::io::empty(),
+            0,
+        )
+        .map_err(|error| format!("write zip: {error:?}"))?;
+    for directory in &directories {
+        writer
+            .add(
+                &format!("{package_name}/{directory}/"),
+                Kind::Directory,
+                0o755,
+                modified,
+                0,
+                &mut std::io::empty(),
+                0,
+            )
+            .map_err(|error| format!("write zip: {error:?}"))?;
+    }
+    for (relative, path) in members {
+        let size = fs::metadata(&path)
+            .map_err(|error| format!("stat {}: {error}", path.display()))?
+            .len();
+        let mut data =
+            fs::File::open(&path).map_err(|error| format!("open {}: {error}", path.display()))?;
+        let mode = if relative == "bin/guion.exe" {
+            0o755
+        } else {
+            0o644
+        };
+        writer
+            .add(
+                &format!("{package_name}/{relative}"),
+                Kind::File,
+                mode,
+                modified,
+                size,
+                &mut data,
+                6,
+            )
+            .map_err(|error| format!("write zip member {relative}: {error:?}"))?;
+    }
+    let mut inner = writer
+        .finish()
+        .map_err(|error| format!("finish zip: {error:?}"))?;
+    std::io::Write::flush(&mut inner).map_err(|error| format!("flush zip: {error}"))?;
+    Ok(())
+}
+
+/// The member names of a zip archive, one per line, read back from its central directory.
+fn list_zip(archive: &Path) -> Result<String, String> {
+    let mut file =
+        fs::File::open(archive).map_err(|error| format!("open {}: {error}", archive.display()))?;
+    let entries = guion_vm_core::zip::read_directory(&mut file, 100_000)
+        .map_err(|error| format!("cannot list release archive: {error:?}"))?;
+    Ok(entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Flips one byte of a shipped file in a copy of the package and requires the manifest check to
+/// reject the copy.
+fn tamper_check(output: &Path, current: &Path, target: &str) -> Result<Check, String> {
+    let tampered = output.join("tampered-package");
+    if tampered.exists() {
+        set_writable(&tampered)?;
+        fs::remove_dir_all(&tampered)
+            .map_err(|error| format!("remove old tamper fixture: {error}"))?;
+    }
+    copy_tree(current, &tampered)?;
+    let mut shipped = fs::read(tampered.join("share/guion/artifact-format.md"))
+        .map_err(|error| format!("read tamper fixture: {error}"))?;
+    if shipped.is_empty() {
+        return Err("packaged artifact format contract is empty".into());
+    }
+    shipped[0] ^= 1;
+    fs::write(tampered.join("share/guion/artifact-format.md"), shipped)
+        .map_err(|error| format!("write tamper fixture: {error}"))?;
+    let tamper_rejected = verify_package_manifest(&tampered, target).is_err();
+    fs::remove_dir_all(&tampered).map_err(|error| format!("remove tamper fixture: {error}"))?;
+    Ok(check(
+        "release-tamper-rejected",
+        if tamper_rejected { "passed" } else { "failed" },
+        vec!["Rust release manifest verification".into()],
+        Some(if tamper_rejected { 0 } else { 1 }),
+        "modified shipped file rejected by SHA-256 manifest verification".into(),
+    ))
+}
+
+/// Requires the manifest check to reject the package when it is verified against another target.
+fn mismatch_check(current: &Path, target: &str) -> Check {
+    let other_target = if is_mac(target) {
+        LINUX_TARGET
+    } else {
+        MAC_TARGET
+    };
+    let mismatch_rejected = verify_package_manifest(current, other_target).is_err();
+    check(
+        "release-dependency-target-mismatch",
+        if mismatch_rejected {
+            "passed"
+        } else {
+            "failed"
+        },
+        vec!["Rust release target verification".into()],
+        Some(if mismatch_rejected { 0 } else { 1 }),
+        format!("package built for a different target ({other_target}) rejected"),
+    )
+}
+
+/// The Rust triple and the package slug for a slug named on the command line.
+fn target_for_slug(slug: &str) -> Option<(&'static str, &'static str)> {
+    match slug {
+        "macos-aarch64" => Some((MAC_TARGET, "macos-aarch64")),
+        "macos-x86_64" => Some((MAC_X86_64_TARGET, "macos-x86_64")),
+        "debian-aarch64" => Some((LINUX_TARGET, "debian-aarch64")),
+        "debian-x86_64" => Some((LINUX_X86_64_TARGET, "debian-x86_64")),
+        "windows-x86_64" => Some((WINDOWS_X86_64_TARGET, "windows-x86_64")),
+        _ => None,
+    }
+}
+
+/// `cargo xtask package-binary --target SLUG --binary PATH [--profile-guided true|false]
+/// [--sign true|false] [--output DIR]`: packages a binary built elsewhere (the Intel Mac and
+/// Windows runners, or a binary signed afterwards) with the same contents, manifest, archive audit
+/// and tamper check as `cargo xtask release`. Nothing is signed unless `--sign true` is given.
+pub fn run_package_binary(root: &Path, args: &[String]) -> i32 {
+    match package_binary(root, args) {
+        Ok(checks) => {
+            let mut failed = false;
+            for item in &checks {
+                println!("{}: {} - {}", item.status, item.id, item.output);
+                failed |= item.status != "passed";
+            }
+            i32::from(failed)
+        }
+        Err(error) => {
+            eprintln!("package-binary: {error}");
+            2
+        }
+    }
+}
+
+fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|pair| pair[0] == name)
+        .map(|pair| pair[1].as_str())
+}
+
+fn bool_flag(args: &[String], name: &str) -> Result<bool, String> {
+    match flag(args, name) {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(other) => Err(format!("{name} takes true or false, not `{other}`")),
+    }
+}
+
+fn package_binary(root: &Path, args: &[String]) -> Result<Vec<Check>, String> {
+    const USAGE: &str = "usage: cargo xtask package-binary --target macos-aarch64|macos-x86_64|debian-aarch64|debian-x86_64|windows-x86_64 --binary PATH [--profile-guided true|false] [--sign true|false] [--output DIR]";
+    let slug_arg = flag(args, "--target").ok_or(USAGE)?;
+    let (target, slug) =
+        target_for_slug(slug_arg).ok_or_else(|| format!("unknown target `{slug_arg}`; {USAGE}"))?;
+    let binary = PathBuf::from(flag(args, "--binary").ok_or(USAGE)?);
+    if !binary.is_file() {
+        return Err(format!("binary {} is not a file", binary.display()));
+    }
+    let profile_guided = bool_flag(args, "--profile-guided")?;
+    let sign = bool_flag(args, "--sign")?;
+    let cargo_target_directory = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    let output = match flag(args, "--output") {
+        Some(path) => PathBuf::from(path),
+        None => release_output_path(root, slug, cargo_target_directory.as_deref()),
+    };
+    let package_name = format!("guion-{slug}");
+    let package_root = output.join(&package_name);
+    if package_root.exists() {
+        set_writable(&package_root)?;
+        fs::remove_dir_all(&package_root)
+            .map_err(|error| format!("remove old package tree: {error}"))?;
+    }
+    fs::create_dir_all(&output).map_err(|error| format!("create {}: {error}", output.display()))?;
+    let (license_count, manifest, signing_note) = stage_package(
+        root,
+        target,
+        slug,
+        &binary,
+        &package_root,
+        profile_guided,
+        sign,
+    )
+    .inspect_err(|_| {
+        let _ = fs::remove_dir_all(&package_root);
+    })?;
+    verify_package_manifest(&package_root, target)?;
+    let (archive, count) = pack_archive(root, target, &output, &package_name)?;
+    let digest = sha256(&archive)?;
+    let archive_name = archive
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("archive name is not UTF-8")?;
+    fs::write(
+        output.join(format!("{archive_name}.sha256")),
+        format!("{digest}  {archive_name}\n"),
+    )
+    .map_err(|error| format!("write checksum file: {error}"))?;
+    let mut checks = vec![
+        check(
+            "release-package-contents",
+            "passed",
+            vec!["cargo xtask package-binary".into()],
+            Some(0),
+            format!(
+                "{} ({}): {license_count} dependency license sets, release_id {}, archive has {count} safe members",
+                package_root.display(),
+                manifest["minimum_os"].as_str().unwrap_or("unknown OS floor"),
+                manifest["release_id"].as_str().unwrap_or("unknown")
+            ),
+        ),
+        check(
+            "release-archive-audit",
+            "passed",
+            vec!["Rust path/type audit + archive listing".into()],
+            Some(0),
+            format!(
+                "{} ({} bytes, sha256 {digest})",
+                archive.display(),
+                fs::metadata(&archive).map(|meta| meta.len()).unwrap_or(0)
+            ),
+        ),
+    ];
+    if let Some(note) = signing_note {
+        checks.push(check(
+            "release-macos-signing",
+            "passed",
+            vec!["codesign + notarytool".into()],
+            Some(0),
+            note,
+        ));
+    }
+    checks.push(tamper_check(&output, &package_root, target)?);
+    checks.push(mismatch_check(&package_root, target));
+    Ok(checks)
+}
+
 fn release_target(root: &Path, target: &str, slug: &str) -> Result<Vec<Check>, String> {
     let cargo_target_directory = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
     let build_args = if is_mac(target) {
@@ -768,94 +1286,16 @@ fn release_target(root: &Path, target: &str, slug: &str) -> Result<Vec<Check>, S
     let package_name = format!("guion-{slug}");
     let mut signing_note: Option<String> = None;
     let result = (|| {
-        fs::copy(&binary, stage.join("bin/guion"))
-            .map_err(|error| format!("copy release binary: {error}"))?;
-        if is_mac(target) {
-            signing_note = sign_macos_binary(root, &stage.join("bin/guion"))?;
-        }
-        let share = stage.join("share/guion");
-        fs::create_dir_all(share.join("stdlib"))
-            .map_err(|error| format!("create package standard library: {error}"))?;
-        copy_tree(&root.join("language/stdlib"), &share.join("stdlib"))?;
-        copy_tree(
-            &root.join("distribution/README.md"),
-            &share.join("README.md"),
+        let (license_count, manifest, note) = stage_package(
+            root,
+            target,
+            slug,
+            &binary,
+            &stage,
+            profile_guided,
+            is_mac(target),
         )?;
-        copy_tree(&root.join("LICENSE"), &share.join("LICENSE"))?;
-        copy_tree(
-            &root.join("THIRD-PARTY-NOTICES.md"),
-            &share.join("THIRD-PARTY-NOTICES.md"),
-        )?;
-        for doc in RELEASE_DOCS {
-            let path = root.join("docs").join(doc);
-            if path.is_file() {
-                copy_tree(&path, &share.join("docs").join(doc))?;
-            }
-        }
-        copy_tree(
-            &root.join("docs/agents/guion-reference.md"),
-            &stage.join("bin/guion-reference.md"),
-        )?;
-        copy_tree(
-            &root.join("language/artifact-format.md"),
-            &share.join("artifact-format.md"),
-        )?;
-        for doc in ["host-api.md", "spec.md"] {
-            copy_tree(
-                &root.join("language").join(doc),
-                &share.join("language").join(doc),
-            )?;
-        }
-        copy_tree(
-            &root.join("distribution/install.sh"),
-            &stage.join("install.sh"),
-        )?;
-        let license_count = collect_licenses(root, target, &stage)?;
-        let mut hashes = BTreeMap::new();
-        for path in files(&stage)? {
-            let relative = path
-                .strip_prefix(&stage)
-                .map_err(|_| "package path escaped stage")?
-                .to_string_lossy()
-                .replace('\\', "/");
-            hashes.insert(relative, sha256(&path)?);
-        }
-        let runtime_hash = sha256(&stage.join("bin/guion"))?;
-        let stdlib_files = files(&share.join("stdlib"))?;
-        let mut stdlib_hash = Sha256::new();
-        for path in stdlib_files {
-            let relative = path
-                .strip_prefix(share.join("stdlib"))
-                .map_err(|_| "stdlib path escaped package")?
-                .to_string_lossy();
-            stdlib_hash.update((relative.len() as u64).to_le_bytes());
-            stdlib_hash.update(relative.as_bytes());
-            stdlib_hash.update(
-                fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?,
-            );
-            stdlib_hash.update([0]);
-        }
-        let minimum_os = os_floor(root, target, &stage.join("bin/guion"))?;
-        let manifest = json!({
-            "schema_version": 1, "product": "Guion core", "target": target,
-            "release_id": format!("{}-{slug}-{}", env!("CARGO_PKG_VERSION"), &runtime_hash[..12]),
-            "minimum_os": minimum_os,
-            "architecture": target_architecture(target), "python_or_uv_required": false,
-            "profile_guided": profile_guided,
-            "runtime_binary_sha256": runtime_hash,
-            "stdlib_sha256": format!("{:x}", stdlib_hash.finalize()), "files": hashes,
-            "native_components": "native-components.lock.json",
-            "sqlite": "statically linked bundled SQLite; loadable extensions disabled",
-            "libical": "statically linked; built-in timezone data enabled",
-            "release_dependencies": license_count
-        });
-        fs::write(
-            share.join("release-manifest.json"),
-            serde_json::to_vec_pretty(&manifest)
-                .map_err(|error| format!("encode release manifest: {error}"))?,
-        )
-        .map_err(|error| format!("write release manifest: {error}"))?;
-        let archive = output.join(format!("{package_name}.tar.gz"));
+        signing_note = note;
         let package_root = output.join(&package_name);
         if package_root.exists() {
             set_writable(&package_root)?;
@@ -865,41 +1305,7 @@ fn release_target(root: &Path, target: &str, slug: &str) -> Result<Vec<Check>, S
         fs::rename(&stage, &package_root)
             .map_err(|error| format!("prepare named release root: {error}"))?;
         verify_package_manifest(&package_root, target)?;
-        let args = [
-            "-czf",
-            archive.to_str().ok_or("archive path is not UTF-8")?,
-            "-C",
-            output.to_str().ok_or("release path is not UTF-8")?,
-            package_root
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or("package root is not UTF-8")?,
-        ];
-        let packed = run(root, "tar", &args)?;
-        if !packed.status.success() {
-            return Err(format!(
-                "tar archive failed: {}",
-                String::from_utf8_lossy(&packed.stderr)
-            ));
-        }
-        let listed = run(
-            root,
-            "tar",
-            &["-tzf", archive.to_str().ok_or("archive path is not UTF-8")?],
-        )?;
-        if !listed.status.success() {
-            return Err(format!(
-                "cannot list release archive: {}",
-                String::from_utf8_lossy(&listed.stderr)
-            ));
-        }
-        let count = safe_archive_listing(
-            &String::from_utf8_lossy(&listed.stdout),
-            package_root
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or("package root is not UTF-8")?,
-        )?;
+        let (archive, count) = pack_archive(root, target, &output, &package_name)?;
         fs::rename(&package_root, &current)
             .map_err(|error| format!("publish release package: {error}"))?;
         Ok((license_count, count, archive, manifest))
@@ -934,50 +1340,15 @@ fn release_target(root: &Path, target: &str, slug: &str) -> Result<Vec<Check>, S
     }
     copy_tree(&current, &candidate)?;
     verify_package_manifest(&candidate, target)?;
-    let tampered = output.join("tampered-package");
-    if tampered.exists() {
-        set_writable(&tampered)?;
-        fs::remove_dir_all(&tampered)
-            .map_err(|error| format!("remove old tamper fixture: {error}"))?;
-    }
-    copy_tree(&current, &tampered)?;
-    let mut shipped = fs::read(tampered.join("share/guion/artifact-format.md"))
-        .map_err(|error| format!("read tamper fixture: {error}"))?;
-    if shipped.is_empty() {
-        return Err("packaged artifact format contract is empty".into());
-    }
-    shipped[0] ^= 1;
-    fs::write(tampered.join("share/guion/artifact-format.md"), shipped)
-        .map_err(|error| format!("write tamper fixture: {error}"))?;
-    let tamper_rejected = verify_package_manifest(&tampered, target).is_err();
-    fs::remove_dir_all(&tampered).map_err(|error| format!("remove tamper fixture: {error}"))?;
-    checks.push(check(
-        "release-tamper-rejected",
-        if tamper_rejected { "passed" } else { "failed" },
-        vec!["Rust release manifest verification".into()],
-        Some(if tamper_rejected { 0 } else { 1 }),
-        "modified shipped file rejected by SHA-256 manifest verification".into(),
-    ));
+    let tamper = tamper_check(&output, &current, target)?;
+    let tamper_rejected = tamper.status == "passed";
+    checks.push(tamper);
     if !tamper_rejected {
         return Ok(checks);
     }
-    let other_target = if is_mac(target) {
-        LINUX_TARGET
-    } else {
-        MAC_TARGET
-    };
-    let mismatch_rejected = verify_package_manifest(&current, other_target).is_err();
-    checks.push(check(
-        "release-dependency-target-mismatch",
-        if mismatch_rejected {
-            "passed"
-        } else {
-            "failed"
-        },
-        vec!["Rust release target verification".into()],
-        Some(if mismatch_rejected { 0 } else { 1 }),
-        format!("package built for a different target ({other_target}) rejected"),
-    ));
+    let mismatch = mismatch_check(&current, target);
+    let mismatch_rejected = mismatch.status == "passed";
+    checks.push(mismatch);
     if !mismatch_rejected {
         return Ok(checks);
     }
@@ -1176,7 +1547,10 @@ fn release_target(root: &Path, target: &str, slug: &str) -> Result<Vec<Check>, S
 }
 
 fn target_architecture(target: &str) -> &'static str {
-    if target == LINUX_X86_64_TARGET || target == MAC_X86_64_TARGET {
+    if target == LINUX_X86_64_TARGET
+        || target == MAC_X86_64_TARGET
+        || target == WINDOWS_X86_64_TARGET
+    {
         "x86_64"
     } else {
         "aarch64"
@@ -1213,9 +1587,10 @@ pub fn run_release(root: &Path, _args: &[String]) -> Vec<Check> {
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_licenses, release_binary_path, release_output_path, safe_archive_listing,
-        target_architecture, target_info_for, LINUX_TARGET, LINUX_X86_64_TARGET, MAC_TARGET,
-        RELEASE_DOCS,
+        collect_licenses, mac_floor_from_otool, package_binary, pe_floor_of, release_binary_path,
+        release_output_path, safe_archive_listing, target_architecture, target_info_for,
+        verify_package_manifest, LINUX_TARGET, LINUX_X86_64_TARGET, MAC_TARGET, MAC_X86_64_TARGET,
+        RELEASE_DOCS, WINDOWS_X86_64_TARGET,
     };
     use std::{fs, path::Path};
 
@@ -1285,6 +1660,20 @@ mod tests {
             release_output_path(root, "debian-x86_64", None),
             root.join("target/completion/releases/debian-x86_64")
         );
+    }
+
+    #[test]
+    fn release_id_carries_the_workspace_version() {
+        let manifest =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../Cargo.toml"))
+                .unwrap();
+        let workspace_version = manifest
+            .lines()
+            .skip_while(|line| line.trim() != "[workspace.package]")
+            .find_map(|line| line.strip_prefix("version = \""))
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap();
+        assert_eq!(env!("CARGO_PKG_VERSION"), workspace_version);
     }
 
     #[test]
@@ -1405,5 +1794,185 @@ mod tests {
             RELEASE_DOCS.contains(&"host-functions.md"),
             "the host functions page must ship under share/guion/docs"
         );
+    }
+
+    /// A minimal x86_64 PE image: MZ header, PE signature, COFF header, PE32+ optional header.
+    fn fake_pe() -> Vec<u8> {
+        let mut image = vec![0u8; 0x200];
+        image[..2].copy_from_slice(b"MZ");
+        image[0x3c] = 0x80;
+        image[0x80..0x84].copy_from_slice(b"PE\0\0");
+        image[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        let optional = 0x80 + 24;
+        image[optional..optional + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+        image[optional + 40..optional + 42].copy_from_slice(&6u16.to_le_bytes());
+        image[optional + 48..optional + 50].copy_from_slice(&6u16.to_le_bytes());
+        image
+    }
+
+    #[test]
+    fn windows_floor_is_read_from_the_pe_header() {
+        let floor = pe_floor_of(&fake_pe()).unwrap();
+        assert!(floor.contains("operating-system version 6.0"), "{floor}");
+        let mut arm = fake_pe();
+        arm[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
+        assert!(pe_floor_of(&arm).is_err());
+        assert!(pe_floor_of(b"not a pe").is_err());
+    }
+
+    #[test]
+    fn mac_floor_reads_both_version_load_commands() {
+        let build = "Load command 9\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform 1\n    minos 12.0\n      sdk 15.5\n";
+        assert_eq!(
+            mac_floor_from_otool(build).unwrap(),
+            "macOS 12.0 (LC_BUILD_VERSION)"
+        );
+        let min = "Load command 9\n      cmd LC_VERSION_MIN_MACOSX\n  cmdsize 16\n  version 10.12\n      sdk 15.5\nLoad command 10\n      cmd LC_SOURCE_VERSION\n  cmdsize 16\n  version 0.0\n";
+        assert_eq!(
+            mac_floor_from_otool(min).unwrap(),
+            "macOS 10.12 (LC_VERSION_MIN_MACOSX)"
+        );
+        assert!(mac_floor_from_otool("cmd LC_SOURCE_VERSION\n version 0.0\n").is_none());
+    }
+
+    /// The package a prebuilt binary gets, for a target, in a fresh output directory.
+    fn package_for(slug: &str, binary: Vec<u8>) -> (std::path::PathBuf, super::Value) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let work = std::env::temp_dir().join(format!(
+            "guion-package-binary-{slug}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&work).unwrap();
+        let input = work.join("input-binary");
+        fs::write(&input, binary).unwrap();
+        let args: Vec<String> = [
+            "--target",
+            slug,
+            "--binary",
+            input.to_str().unwrap(),
+            "--output",
+            work.join("out").to_str().unwrap(),
+        ]
+        .iter()
+        .map(|value| value.to_string())
+        .collect();
+        let checks = package_binary(root, &args).unwrap();
+        for item in &checks {
+            assert_eq!(item.status, "passed", "{}: {}", item.id, item.output);
+        }
+        let package = work.join("out").join(format!("guion-{slug}"));
+        let manifest = serde_json::from_slice(
+            &fs::read(package.join("share/guion/release-manifest.json")).unwrap(),
+        )
+        .unwrap();
+        (work, manifest)
+    }
+
+    fn manifest_files(manifest: &super::Value) -> std::collections::BTreeSet<String> {
+        manifest["files"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|path| !path.starts_with("share/guion/licenses/rust/"))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn a_prebuilt_windows_binary_gets_the_full_package() {
+        let (work, manifest) = package_for("windows-x86_64", fake_pe());
+        let package = work.join("out/guion-windows-x86_64");
+        let listed = manifest_files(&manifest);
+        for path in [
+            "bin/guion.exe",
+            "bin/guion-reference.md",
+            "share/guion/README.md",
+            "share/guion/LICENSE",
+            "share/guion/THIRD-PARTY-NOTICES.md",
+            "share/guion/artifact-format.md",
+            "share/guion/docs/reference.md",
+            "share/guion/language/spec.md",
+            "share/guion/language/host-api.md",
+            "share/guion/native-components.lock.json",
+            "share/guion/licenses/RUST-DEPENDENCIES.md",
+            "share/guion/licenses/native/libical-LGPL-2.1.txt",
+            "share/guion/licenses/native/UPSTREAM-NOTICES.md",
+            "share/guion/stdlib/calendar.gu",
+        ] {
+            assert!(listed.contains(path), "manifest does not list {path}");
+        }
+        assert!(!listed.contains("install.sh"), "Windows has no install.sh");
+        assert!(manifest["files"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .any(|path| path.starts_with("share/guion/licenses/rust/")));
+        assert_eq!(manifest["target"], WINDOWS_X86_64_TARGET);
+        assert_eq!(manifest["architecture"], "x86_64");
+        assert_eq!(manifest["python_or_uv_required"], false);
+        assert!(manifest["release_id"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{}-windows-x86_64-", env!("CARGO_PKG_VERSION"))));
+        assert!(work.join("out/guion-windows-x86_64.zip").is_file());
+        assert!(work.join("out/guion-windows-x86_64.zip.sha256").is_file());
+        verify_package_manifest(&package, WINDOWS_X86_64_TARGET).unwrap();
+        // A wrong target, a changed file and a missing file are all rejected.
+        assert!(verify_package_manifest(&package, MAC_X86_64_TARGET).is_err());
+        fs::write(package.join("share/guion/README.md"), "changed").unwrap();
+        assert!(verify_package_manifest(&package, WINDOWS_X86_64_TARGET).is_err());
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    /// `otool` is how a Mac package's minimum OS is read, so this runs on a Mac host, with this
+    /// test binary standing in for the prebuilt executable.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_prebuilt_mac_binary_gets_the_same_files_as_a_built_one() {
+        let exe = fs::read(std::env::current_exe().unwrap()).unwrap();
+        let (intel_work, intel) = package_for("macos-x86_64", exe.clone());
+        let (arm_work, arm) = package_for("macos-aarch64", exe);
+        // `cargo xtask release` stages through the same function, so a built package and a
+        // prebuilt one list the same files. The Rust dependency license folders are left out of the
+        // comparison: each target resolves its own platform crates.
+        assert_eq!(manifest_files(&intel), manifest_files(&arm));
+        assert!(manifest_files(&intel).contains("install.sh"));
+        assert!(intel_work.join("out/guion-macos-x86_64.tar.gz").is_file());
+        let (windows_work, windows) = package_for("windows-x86_64", fake_pe());
+        let mut mac_set = manifest_files(&intel);
+        mac_set.remove("install.sh");
+        mac_set.remove("bin/guion");
+        let mut windows_set = manifest_files(&windows);
+        windows_set.remove("bin/guion.exe");
+        assert_eq!(mac_set, windows_set);
+        for work in [intel_work, arm_work, windows_work] {
+            let _ = fs::remove_dir_all(&work);
+        }
+    }
+
+    #[test]
+    fn a_tampered_package_is_rejected_by_the_binary_packager() {
+        let (work, _) = package_for("windows-x86_64", fake_pe());
+        let package = work.join("out/guion-windows-x86_64");
+        let check =
+            super::tamper_check(&work.join("out"), &package, WINDOWS_X86_64_TARGET).unwrap();
+        assert_eq!(check.status, "passed", "{}", check.output);
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn the_windows_zip_has_forward_slash_members_under_one_root() {
+        let (work, _) = package_for("windows-x86_64", fake_pe());
+        let text = super::list_zip(&work.join("out/guion-windows-x86_64.zip")).unwrap();
+        assert!(text
+            .lines()
+            .any(|line| line == "guion-windows-x86_64/bin/guion.exe"));
+        assert!(!text.contains('\\'));
+        assert!(super::safe_archive_listing(&text, "guion-windows-x86_64").is_ok());
+        let _ = fs::remove_dir_all(&work);
     }
 }

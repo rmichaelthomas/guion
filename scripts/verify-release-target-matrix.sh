@@ -114,6 +114,22 @@ run_gate product-lifecycle product-lifecycle yes product --group lifecycle
 run_gate product-applications product-applications yes product --group applications --stage initial,follow-up
 run_gate release release yes release
 
+# The archive `cargo xtask release` just built, extracted outside the checkout, must pass the
+# installed-archive test (docs, manifest, licenses, the typo-repair flow).
+archive_status=1
+archive_log="$EVIDENCE_ROOT/logs/installed-archive.log"
+archive_file="$CARGO_TARGET_DIR/completion/releases/$TARGET/guion-$TARGET.tar.gz"
+archive_root="$TMPDIR/installed-archive"
+rm -rf "$archive_root"
+mkdir -p "$archive_root"
+if tar -xzf "$archive_file" -C "$archive_root" >"$archive_log" 2>&1 &&
+    GUION_INSTALL_ROOT="$archive_root/guion-$TARGET" python3 \
+        "$REPO_ROOT/evaluation/tests/test_shipped_docs_repair.py" -v >>"$archive_log" 2>&1; then
+    archive_status=0
+fi
+tail -n 20 "$archive_log"
+printf 'installed-archive\t%s\t%s\n' "$([[ $archive_status == 0 ]] && echo PASS || echo FAIL)" "$archive_status" >> "$EVIDENCE_ROOT/gate-status.tsv"
+
 for report in "${report_names[@]}"; do
     for target in "${targets[@]}"; do
         source="$TARGET_RUNS_ROOT/$report-$target.json"
