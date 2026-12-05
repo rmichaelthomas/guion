@@ -961,6 +961,10 @@ name = "guion-toml"
 version = "0.12.0"
 
 [[package]]
+name = "guion-unicode"
+version = "0.12.0"
+
+[[package]]
 name = "guion-vm-core"
 version = "0.12.0"
 dependencies = [
