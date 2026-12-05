@@ -12,18 +12,18 @@ const HANGUL_T_COUNT: u32 = 28;
 const HANGUL_S_COUNT: u32 = HANGUL_L_COUNT * HANGUL_V_COUNT * HANGUL_T_COUNT;
 
 fn dictionary_word(id: usize) -> &'static str {
-    let start = word(NAME_WORDS, 1 + id) as usize;
-    let end = word(NAME_WORDS, 2 + id) as usize;
-    let count = word(NAME_WORDS, 0) as usize;
+    let start = word(NAME_WORDS.get(), 1 + id) as usize;
+    let end = word(NAME_WORDS.get(), 2 + id) as usize;
+    let count = word(NAME_WORDS.get(), 0) as usize;
     let base = 4 * (count + 2);
-    std::str::from_utf8(&NAME_WORDS[base + start..base + end]).unwrap_or("")
+    std::str::from_utf8(&NAME_WORDS.get()[base + start..base + end]).unwrap_or("")
 }
 
 fn decode_name(stream_at: usize) -> (String, usize) {
     let mut at = stream_at;
     let mut name = String::new();
     loop {
-        let b = NAME_STREAM[at];
+        let b = NAME_STREAM.get()[at];
         at += 1;
         if b == 0x7f {
             break;
@@ -31,7 +31,7 @@ fn decode_name(stream_at: usize) -> (String, usize) {
         let id = if b < 0x80 {
             usize::from(b)
         } else {
-            let low = NAME_STREAM[at];
+            let low = NAME_STREAM.get()[at];
             at += 1;
             127 + ((usize::from(b & 0x7f) << 8) | usize::from(low))
         };
@@ -45,9 +45,9 @@ fn decode_name(stream_at: usize) -> (String, usize) {
 
 fn name_cp(index: usize) -> u32 {
     let at = index * 3;
-    u32::from(NAME_CPS[at])
-        | (u32::from(NAME_CPS[at + 1]) << 8)
-        | (u32::from(NAME_CPS[at + 2]) << 16)
+    u32::from(NAME_CPS.get()[at])
+        | (u32::from(NAME_CPS.get()[at + 1]) << 8)
+        | (u32::from(NAME_CPS.get()[at + 2]) << 16)
 }
 
 fn stored_name(cp: u32) -> Option<String> {
@@ -57,7 +57,7 @@ fn stored_name(cp: u32) -> Option<String> {
         match name_cp(mid).cmp(&cp) {
             std::cmp::Ordering::Equal => {
                 let block = mid / 32;
-                let mut at = word(NAME_BLOCKS, block) as usize;
+                let mut at = word(NAME_BLOCKS.get(), block) as usize;
                 for _ in 0..mid % 32 {
                     at = decode_name(at).1;
                 }

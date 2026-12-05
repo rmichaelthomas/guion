@@ -3,18 +3,18 @@
 use crate::tables::*;
 use crate::trie::{word, Trie};
 
-const T_GC: Trie = Trie::new(GC);
-const T_CCC: Trie = Trie::new(CCC);
-const T_SCRIPT: Trie = Trie::new(SCRIPT);
-const T_SCX: Trie = Trie::new(SCX);
-const T_BIDI: Trie = Trie::new(BIDI);
-const T_EAW: Trie = Trie::new(EAW);
-const T_AGE: Trie = Trie::new(AGE);
-const T_BLOCK: Trie = Trie::new(BLOCK);
-const T_NUMERIC: Trie = Trie::new(NUMERIC);
-const T_DECOMP_RAW: Trie = Trie::new(DECOMP_RAW);
-const T_BINARY0: Trie = Trie::new(BINARY0);
-const T_BINARY1: Trie = Trie::new(BINARY1);
+const T_GC: Trie = Trie::new(&GC);
+const T_CCC: Trie = Trie::new(&CCC);
+const T_SCRIPT: Trie = Trie::new(&SCRIPT);
+const T_SCX: Trie = Trie::new(&SCX);
+const T_BIDI: Trie = Trie::new(&BIDI);
+const T_EAW: Trie = Trie::new(&EAW);
+const T_AGE: Trie = Trie::new(&AGE);
+const T_BLOCK: Trie = Trie::new(&BLOCK);
+const T_NUMERIC: Trie = Trie::new(&NUMERIC);
+const T_DECOMP_RAW: Trie = Trie::new(&DECOMP_RAW);
+const T_BINARY0: Trie = Trie::new(&BINARY0);
+const T_BINARY1: Trie = Trie::new(&BINARY1);
 
 pub use crate::tables::{
     BC_L, EA_F, EA_H, EA_W, GC_CC, GC_CF, GC_CN, GC_CO, GC_CS, GC_LL, GC_LT, GC_LU, GC_MC, GC_ME,
@@ -171,7 +171,7 @@ pub fn decomposition(c: char) -> String {
     if at == 0 {
         return String::new();
     }
-    let head = word(DECOMP_RAW_POOL, at);
+    let head = word(DECOMP_RAW_POOL.get(), at);
     let (tag, count) = ((head >> 8) as usize, (head & 0xff) as usize);
     let mut out = String::new();
     if tag != 0 {
@@ -183,7 +183,7 @@ pub fn decomposition(c: char) -> String {
         if !out.is_empty() {
             out.push(' ');
         }
-        out.push_str(&format!("{:04X}", word(DECOMP_RAW_POOL, at + 1 + i)));
+        out.push_str(&format!("{:04X}", word(DECOMP_RAW_POOL.get(), at + 1 + i)));
     }
     out
 }

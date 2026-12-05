@@ -7,7 +7,7 @@ use crate::props::{combining_class, has_binary, is_case_ignorable, is_cased};
 use crate::tables::*;
 use crate::trie::Trie;
 
-const T_CASE: Trie = Trie::new(CASE);
+const T_CASE: Trie = Trie::new(&CASE);
 
 const FULL_LOWER_FLAG: u16 = 1;
 const FULL_UPPER_FLAG: u16 = 2;

@@ -39,12 +39,25 @@ pub fn emit_consts(tables: &mut RustOut, prefix: &str, aliases: &Aliases) {
     }
 }
 
+/// Tables that normalization reads for every character stay as they are (no first-use decoding on the hot
+/// path); everything else is compressed.
+const RAW_TABLES: [&str; 3] = ["NORM", "NORM_POOL", "COMPOSE"];
+
+/// Writes a table as a zstd frame (Guion's own encoder, level 19) and the static that decodes it on first use.
 pub fn emit_blob(output: &mut Output, tables: &mut RustOut, name: &str, bytes: Vec<u8>) {
-    let file = format!("{}.bin", name.to_lowercase());
+    if RAW_TABLES.contains(&name) {
+        let file = format!("{}.bin", name.to_lowercase());
+        tables.line(&format!(
+            "pub static {name}: &[u8] = include_bytes!({file:?});"
+        ));
+        output.add_bytes(&file, bytes);
+        return;
+    }
+    let file = format!("{}.zst", name.to_lowercase());
     tables.line(&format!(
-        "pub static {name}: &[u8] = include_bytes!({file:?});"
+        "pub static {name}: Blob = Blob::new(include_bytes!({file:?}));"
     ));
-    output.add_bytes(&file, bytes);
+    output.add_bytes(&file, guion_vm_core::zstd::compress(&bytes, 19));
 }
 
 fn ranges_into(

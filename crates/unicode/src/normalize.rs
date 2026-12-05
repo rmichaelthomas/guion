@@ -3,7 +3,7 @@
 use crate::tables::{COMPOSE, NORM, NORM_POOL};
 use crate::trie::{word, Trie};
 
-const T_NORM: Trie = Trie::new(NORM);
+const T_NORM: Trie<&'static [u8]> = Trie::new(NORM);
 
 const S_BASE: u32 = 0xAC00;
 const L_BASE: u32 = 0x1100;

@@ -13,8 +13,10 @@
 #[allow(dead_code, clippy::all)]
 mod tables;
 
+mod blob;
 pub mod case;
 pub mod collation;
+mod compress;
 pub mod linebreak;
 pub mod names;
 pub mod normalize;

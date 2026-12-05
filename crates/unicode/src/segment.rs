@@ -6,7 +6,7 @@
 use crate::tables::*;
 use crate::trie::Trie;
 
-pub(crate) const T_SEG: Trie = Trie::new(SEG);
+pub(crate) const T_SEG: Trie = Trie::new(&SEG);
 
 #[inline]
 pub(crate) fn seg(c: char) -> u32 {

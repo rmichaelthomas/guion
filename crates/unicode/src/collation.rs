@@ -43,7 +43,7 @@ impl Hasher for Fx {
 type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
 type FxSet<K> = HashSet<K, BuildHasherDefault<Fx>>;
 
-const T_SINGLE: Trie = Trie::new(COLL_SINGLE);
+const T_SINGLE: Trie = Trie::new(&COLL_SINGLE);
 
 /// A collation element. Weights are left aligned, with room below the root weights for tailoring: the
 /// primary's top byte is the script group's reordered position, then the 32-bit fractional weight, then 24
@@ -60,7 +60,7 @@ const COMMON_T: u32 = 0x0500_0000;
 
 fn root_ce(entry: usize) -> Ce {
     let at = entry * 8;
-    let b = &COLL_CES[at..at + 8];
+    let b = &COLL_CES.get()[at..at + 8];
     let p = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     let s = u16::from_le_bytes([b[4], b[5]]);
     let t = u16::from_le_bytes([b[6], b[7]]);
@@ -151,7 +151,7 @@ fn root() -> &'static Root {
         let mut primaries = BTreeSet::new();
         let mut secondaries = BTreeSet::new();
         let mut tertiaries = BTreeSet::new();
-        for entry in 0..COLL_CES.len() / 8 {
+        for entry in 0..COLL_CES.get().len() / 8 {
             let ce = root_ce(entry);
             primaries.insert(ce.p);
             secondaries.insert(ce.s);
@@ -335,7 +335,7 @@ fn rule_text(locale: &str, kind: &str) -> Option<&'static str> {
         .binary_search_by(|(l, k, _, _)| (*l, *k).cmp(&(locale, kind)))
         .ok()?;
     let (_, _, start, length) = COLL_RULES_INDEX[at];
-    std::str::from_utf8(&COLL_RULES[start as usize..(start + length) as usize]).ok()
+    std::str::from_utf8(&COLL_RULES.get()[start as usize..(start + length) as usize]).ok()
 }
 
 /// The locales that have a tailoring of their own (with the types that tailor them).
