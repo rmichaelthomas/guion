@@ -26,9 +26,9 @@ pub fn run_text_case_instruction(
         ));
     };
     let output = if upper {
-        text.to_uppercase()
+        guion_unicode::case::to_upper(&text, "")
     } else {
-        text.to_lowercase()
+        guion_unicode::case::to_lower(&text, "")
     };
     if output.len() > limits.max_text_bytes {
         return Err(RuntimeError::new(

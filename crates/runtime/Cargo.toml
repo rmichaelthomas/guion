@@ -14,6 +14,7 @@ native-value-bridge = []
 memchr = "2"
 guion-model.workspace = true
 guion-vm-core.workspace = true
+guion-unicode.workspace = true
 libc.workspace = true
 guion-json.workspace = true
 reqwest.workspace = true

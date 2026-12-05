@@ -3771,9 +3771,9 @@ impl NativeListArena {
                     return None;
                 };
                 let output = if matches!(instruction.op, Op::TextUpper) {
-                    text.to_uppercase()
+                    guion_unicode::case::to_upper(text, "")
                 } else {
-                    text.to_lowercase()
+                    guion_unicode::case::to_lower(text, "")
                 };
                 // Over the text limit is an error the interpreter raises when it runs the same
                 // instruction.

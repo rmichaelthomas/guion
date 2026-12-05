@@ -1620,6 +1620,22 @@ mod tests {
     }
 
     #[test]
+    fn the_complete_unicode_operations_are_gated_on_format_103() {
+        assert_gated(Op::UnicodeCase, 103);
+        assert_gated(Op::UnicodeIsNormalized, 103);
+        assert_gated(Op::UnicodeSegments, 103);
+        assert_gated(Op::UnicodeWidth, 103);
+        assert_gated(Op::UnicodeProperty, 103);
+        assert_gated(Op::UnicodeFlag, 103);
+        assert_gated(Op::UnicodeLookup, 103);
+        assert_gated(Op::UnicodeCompare, 103);
+        assert_gated(Op::UnicodeSortKey, 103);
+        assert_gated(Op::UnicodeCaselessEq, 103);
+        assert_gated(Op::UnicodeVersion, 103);
+        assert_gated(Op::UnicodeLocales, 103);
+    }
+
+    #[test]
     fn the_complete_toml_operations_are_gated_on_format_102() {
         assert_gated(Op::TomlParseWith, 102);
         assert_gated(Op::TomlGetJson, 102);
@@ -6036,6 +6052,18 @@ pub enum Op {
     TomlVersion,
     TomlLen,
     TomlGetInstant,
+    UnicodeCase,
+    UnicodeIsNormalized,
+    UnicodeSegments,
+    UnicodeWidth,
+    UnicodeProperty,
+    UnicodeFlag,
+    UnicodeLookup,
+    UnicodeCompare,
+    UnicodeSortKey,
+    UnicodeCaselessEq,
+    UnicodeVersion,
+    UnicodeLocales,
     IntToTextRadix,
     TextParseIntRadix,
     TomlGetTextList,
@@ -6273,7 +6301,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 102;
+    pub const CURRENT_VERSION: u32 = 103;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -6669,6 +6697,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 103 && artifact_uses_unicode_complete(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                UNICODE_COMPLETE_REQUIRES_103,
             ));
         }
         if self.format_version < 102 && artifact_uses_toml_complete(self) {
@@ -7221,6 +7255,66 @@ impl Artifact {
                         w.u8(254);
                         w.u8(3);
                         w.u8(12);
+                    }
+                    Op::UnicodeCase => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(0);
+                    }
+                    Op::UnicodeIsNormalized => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(1);
+                    }
+                    Op::UnicodeSegments => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(2);
+                    }
+                    Op::UnicodeWidth => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(3);
+                    }
+                    Op::UnicodeProperty => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(4);
+                    }
+                    Op::UnicodeFlag => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(5);
+                    }
+                    Op::UnicodeLookup => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(6);
+                    }
+                    Op::UnicodeCompare => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(7);
+                    }
+                    Op::UnicodeSortKey => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(8);
+                    }
+                    Op::UnicodeCaselessEq => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(9);
+                    }
+                    Op::UnicodeVersion => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(10);
+                    }
+                    Op::UnicodeLocales => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(11);
                     }
                     Op::Process(function) => {
                         w.u8(185);
@@ -8191,6 +8285,34 @@ impl Artifact {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_VERSION",
                                     TOML_COMPLETE_REQUIRES_102,
+                                ));
+                            }
+                            4 if format_version >= 103 => match code {
+                                0 => Op::UnicodeCase,
+                                1 => Op::UnicodeIsNormalized,
+                                2 => Op::UnicodeSegments,
+                                3 => Op::UnicodeWidth,
+                                4 => Op::UnicodeProperty,
+                                5 => Op::UnicodeFlag,
+                                6 => Op::UnicodeLookup,
+                                7 => Op::UnicodeCompare,
+                                8 => Op::UnicodeSortKey,
+                                9 => Op::UnicodeCaselessEq,
+                                10 => Op::UnicodeVersion,
+                                11 => Op::UnicodeLocales,
+                                _ => {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!(
+                                            "Unicode instruction has unknown function code {code}"
+                                        ),
+                                    ));
+                                }
+                            },
+                            4 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    UNICODE_COMPLETE_REQUIRES_103,
                                 ));
                             }
                             _ => {
@@ -9319,6 +9441,30 @@ fn artifact_uses_toml_lists(artifact: &Artifact) -> bool {
     })
 }
 
+const UNICODE_COMPLETE_REQUIRES_103: &str = "unicode_case, unicode_is_normalized, unicode_segments, unicode_width, unicode_property, unicode_flag, unicode_lookup, unicode_compare, unicode_sort_key, unicode_caseless_eq, unicode_version, unicode_locales require artifact format 103";
+
+fn artifact_uses_unicode_complete(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::UnicodeCase
+                    | Op::UnicodeIsNormalized
+                    | Op::UnicodeSegments
+                    | Op::UnicodeWidth
+                    | Op::UnicodeProperty
+                    | Op::UnicodeFlag
+                    | Op::UnicodeLookup
+                    | Op::UnicodeCompare
+                    | Op::UnicodeSortKey
+                    | Op::UnicodeCaselessEq
+                    | Op::UnicodeVersion
+                    | Op::UnicodeLocales
+            )
+        })
+    })
+}
+
 const TOML_COMPLETE_REQUIRES_102: &str = "toml_parse_with, toml_get_json, toml_put_json, toml_remove, toml_from_json, toml_kind, toml_get_float, toml_get_datetime, toml_put_float, toml_put_datetime, toml_version, toml_len and toml_get_instant require artifact format 102";
 
 fn artifact_uses_toml_complete(artifact: &Artifact) -> bool {
@@ -9968,6 +10114,18 @@ fn artifact_uses_task5_services(artifact: &Artifact) -> bool {
                         | Op::TomlVersion
                         | Op::TomlLen
                         | Op::TomlGetInstant
+                        | Op::UnicodeCase
+                        | Op::UnicodeIsNormalized
+                        | Op::UnicodeSegments
+                        | Op::UnicodeWidth
+                        | Op::UnicodeProperty
+                        | Op::UnicodeFlag
+                        | Op::UnicodeLookup
+                        | Op::UnicodeCompare
+                        | Op::UnicodeSortKey
+                        | Op::UnicodeCaselessEq
+                        | Op::UnicodeVersion
+                        | Op::UnicodeLocales
                         | Op::CalendarParse
                 )
             })

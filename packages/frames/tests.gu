@@ -160,8 +160,11 @@ fn test_display_width_follows_the_east_asian_width_ranges() -> Unit:
     assert(display_width("\u{231A}\u{26A1}\u{2705}\u{2B50}") == 8)
     assert(display_width("\u{3000}\u{FF01}\u{FFE6}\u{20000}\u{3FFFD}") == 10)
     assert(display_width("\u{1F680}\u{1F7E0}\u{1F947}\u{1FA70}\u{1FAF8}") == 10)
+    # Unicode 18.0 added wide emoji after the old last one, and the Jamo filler takes no columns.
+    assert(display_width("\u{1FAF9}") == 2)
+    assert(display_width("\u{1160}") == 1)
     # Narrow: one past each edge, text-style symbols, private use and halfwidth forms.
-    assert(display_width("\u{1160}\u{2319}\u{2764}\u{303F}\u{E000}\u{FF61}\u{1FAF9}") == 7)
+    assert(display_width("\u{1160}\u{2319}\u{2764}\u{303F}\u{E000}\u{FF61}\u{1FB00}") == 7)
     # Combining marks and zero-width characters take no columns.
     assert(display_width("e\u{301}\u{200B}") == 1)
     assert(display_width("a\u{65E5}b") == 4)

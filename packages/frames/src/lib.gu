@@ -16,4 +16,4 @@ pub import "apply.gu"
 pub import "parquet.gu"
 
 pub fn frames_version() -> Text:
-    return "0.3.0"
+    return "0.4.0"

@@ -9,10 +9,8 @@ license.workspace = true
 [dependencies]
 guion-model.workspace = true
 guion-crypto.workspace = true
+guion-unicode.workspace = true
 hmac.workspace = true
-icu_casemap.workspace = true
-icu_normalizer.workspace = true
-icu_properties.workspace = true
 sha2.workspace = true
 
 memchr = "2"

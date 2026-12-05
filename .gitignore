@@ -40,3 +40,5 @@ __pycache__/
 /docs/completion-report.md
 /docs/superpowers/
 /docs/history/
+
+/crates/unicode/inputs/

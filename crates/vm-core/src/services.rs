@@ -7,10 +7,9 @@ use std::{
 };
 
 use guion_toml::{Document, Kind, Paths, Value};
+use guion_unicode::normalize::{normalize, Form};
+use guion_unicode::props::is_white_space;
 use hmac::{Hmac, Mac};
-use icu_casemap::CaseMapper;
-use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
-use icu_properties::{props::WhiteSpace, CodePointSetData};
 use sha2::Sha256;
 
 pub const UNICODE_DATA_VERSION: &str = "18.0.0";
@@ -88,15 +87,14 @@ pub fn crypto_verify_hmac_sha256(key: &[u8], body: &[u8], expected: &[u8]) -> bo
 }
 
 pub fn text_casefold(text: &str) -> String {
-    CaseMapper::new().fold_string(text).into_owned()
+    guion_unicode::case::fold(text)
 }
 
 pub fn text_collapse_whitespace(text: &str) -> String {
-    let whitespace = CodePointSetData::new::<WhiteSpace>();
     let mut output = String::with_capacity(text.len());
     let mut needs_space = false;
     for scalar in text.chars() {
-        if whitespace.contains(scalar) {
+        if is_white_space(scalar) {
             needs_space = !output.is_empty();
         } else {
             if needs_space {
@@ -142,12 +140,11 @@ pub fn text_collapse_whitespace_if_changed(text: &str) -> Option<String> {
         return previous_was_whitespace.then(|| text_collapse_whitespace(text));
     }
 
-    let whitespace = CodePointSetData::new::<WhiteSpace>();
     first = true;
     previous_was_whitespace = false;
 
     for scalar in text.chars() {
-        if whitespace.contains(scalar) {
+        if is_white_space(scalar) {
             if first || previous_was_whitespace || scalar != ' ' {
                 return Some(text_collapse_whitespace(text));
             }
@@ -166,19 +163,108 @@ pub fn text_collapse_whitespace_if_changed(text: &str) -> Option<String> {
 }
 
 pub fn text_normalize(text: &str, form: &str) -> Result<String, ServiceError> {
-    let normalized = match form {
-        "NFC" => ComposingNormalizerBorrowed::new_nfc().normalize(text),
-        "NFD" => DecomposingNormalizerBorrowed::new_nfd().normalize(text),
-        "NFKC" => ComposingNormalizerBorrowed::new_nfkc().normalize(text),
-        "NFKD" => DecomposingNormalizerBorrowed::new_nfkd().normalize(text),
+    match Form::from_name(form) {
+        Some(form) => Ok(normalize(text, form)),
+        None => Err(ServiceError::new(
+            "E_NORMALIZATION_FORM",
+            "normalization form must be NFC, NFD, NFKC, or NFKD",
+        )),
+    }
+}
+
+fn unicode_error(code: &'static str, message: impl Into<String>) -> ServiceError {
+    ServiceError::new(code, message.into())
+}
+
+/// Case mapping by mode: `lower`, `upper`, `title`, `fold`, `fold_simple` or `fold_turkic`; `language` is a
+/// BCP 47 language (`tr`, `az`, `lt` have their own rules) or empty for the root rules.
+pub fn unicode_case(text: &str, mode: &str, language: &str) -> Result<String, ServiceError> {
+    use guion_unicode::case;
+    Ok(match mode {
+        "lower" => case::to_lower(text, language),
+        "upper" => case::to_upper(text, language),
+        "title" => case::to_title(text, language),
+        "fold" => case::fold(text),
+        "fold_simple" => case::fold_simple(text),
+        "fold_turkic" => case::fold_turkic(text),
         _ => {
-            return Err(ServiceError::new(
-                "E_NORMALIZATION_FORM",
-                "normalization form must be NFC, NFD, NFKC, or NFKD",
+            return Err(unicode_error(
+                "E_UNICODE_MODE",
+                "case mode must be lower, upper, title, fold, fold_simple, or fold_turkic",
             ));
         }
-    };
-    Ok(normalized.into_owned())
+    })
+}
+
+pub fn unicode_is_normalized(text: &str, form: &str) -> Result<bool, ServiceError> {
+    match Form::from_name(form) {
+        Some(form) => Ok(guion_unicode::normalize::is_normalized(text, form)),
+        None => Err(unicode_error(
+            "E_NORMALIZATION_FORM",
+            "normalization form must be NFC, NFD, NFKC, or NFKD",
+        )),
+    }
+}
+
+pub fn unicode_segments<'a>(text: &'a str, kind: &str) -> Result<Vec<&'a str>, ServiceError> {
+    guion_unicode::query::segments(text, kind).ok_or_else(|| {
+        unicode_error(
+            "E_UNICODE_SEGMENT_KIND",
+            "segment kind must be grapheme, word, sentence, or line",
+        )
+    })
+}
+
+fn unicode_scalar(code_point: &guion_model::BigInt) -> Result<char, ServiceError> {
+    code_point
+        .to_i64()
+        .and_then(|value| u32::try_from(value).ok())
+        .and_then(char::from_u32)
+        .ok_or_else(|| {
+            unicode_error(
+                "E_UNICODE_CODE_POINT",
+                "a code point is an Int from 0 to 0x10FFFF that is not a surrogate",
+            )
+        })
+}
+
+pub fn unicode_property(
+    code_point: &guion_model::BigInt,
+    name: &str,
+) -> Result<String, ServiceError> {
+    let scalar = unicode_scalar(code_point)?;
+    guion_unicode::query::property(scalar, name).ok_or_else(|| {
+        unicode_error(
+            "E_UNICODE_PROPERTY",
+            format!("unknown character property {name}"),
+        )
+    })
+}
+
+pub fn unicode_flag(code_point: &guion_model::BigInt, name: &str) -> Result<bool, ServiceError> {
+    let scalar = unicode_scalar(code_point)?;
+    guion_unicode::query::flag(scalar, name).ok_or_else(|| {
+        unicode_error(
+            "E_UNICODE_PROPERTY",
+            format!("unknown binary character property {name}"),
+        )
+    })
+}
+
+pub fn unicode_lookup(name: &str) -> Result<String, ServiceError> {
+    guion_unicode::names::lookup(name)
+        .ok_or_else(|| unicode_error("E_UNICODE_NAME", format!("no character is named {name}")))
+}
+
+pub fn unicode_compare(left: &str, right: &str, locale: &str) -> Result<i64, ServiceError> {
+    guion_unicode::collation::compare(left, right, locale)
+        .map(|order| order as i64)
+        .map_err(|message| unicode_error("E_UNICODE_LOCALE", message))
+}
+
+pub fn unicode_sort_key(text: &str, locale: &str) -> Result<Vec<u8>, ServiceError> {
+    guion_unicode::collation::sort_key(text, locale)
+        .map_err(|message| unicode_error("E_UNICODE_LOCALE", message))
 }
 
 #[derive(Debug)]
