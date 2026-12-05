@@ -23,10 +23,11 @@ pub use convert::{describe, invalid_type, Fields, FromJson};
 pub use emit::{
     to_string, to_string_in_source_order, to_string_pretty, to_string_with, to_value, to_vec,
     to_vec_pretty, to_writer, to_writer_pretty, write_json_str, write_json_str_ascii,
-    write_json_string, write_json_string_ascii, Emitter, Format, TextEmitter, ToJson, ValueEmitter,
+    write_json_string, write_json_string_ascii, Emitter, Format, InOrder, TextEmitter, ToJson,
+    ValueEmitter,
 };
 pub use error::{Category, Code, Error, Result};
-pub use map::Map;
+pub use map::{Map, Members};
 pub use number::Number;
 pub use parse::de;
 pub use parse::{

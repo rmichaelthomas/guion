@@ -49,9 +49,9 @@ const PROGRAM: &str = r#"import "std:json"
 fn main() -> Int:
     let doc = unwrap(json_parse("{\"b\":[1,2.5,\"é\\n日\",\"😀\"],\"a\":{\"k\":\"x,y:z\"},\"e\":{}}"))
     print(json_stringify_ascii(doc))
-    print(json_stringify_with(doc, None, false, ", ", ": "))
-    print(json_stringify_with(doc, None, true, ", ", ": "))
-    print(json_stringify_with(doc, Some(2), true, ",", ": "))
+    print(json_stringify_with(doc, None, false, true, ", ", ": "))
+    print(json_stringify_with(doc, None, true, true, ", ", ": "))
+    print(json_stringify_with(doc, Some(2), true, true, ",", ": "))
     return 0
 "#;
 
@@ -99,9 +99,35 @@ fn main() -> Int:
             set indent = Some(json_as_int(json_get(case, "indent")))
         let written = unwrap(json_reformat(source, indent, ascii_only, sort_keys, item, key))
         set failures = failures + check(index, case, written)
-        if sort_keys:
-            let value = unwrap(json_parse(source))
-            set failures = failures + check(index, case, json_stringify_with(value, indent, ascii_only, item, key))
+        let value = unwrap(json_parse(source))
+        set failures = failures + check(index, case, json_stringify_with(value, indent, ascii_only, sort_keys, item, key))
+        set checked = checked + 1
+    let built = json_get(fixture, "built")
+    for index in range(0, json_len(built)):
+        let case = json_index(built, index)
+        let ascii_only = json_as_bool(json_get(case, "ascii_only"))
+        let sort_keys = json_as_bool(json_get(case, "sort_keys"))
+        let item = json_as_text(json_get(case, "item_separator"))
+        let key = json_as_text(json_get(case, "key_separator"))
+        var indent: Option[Int] = None
+        if not json_is_null(json_get(case, "indent")):
+            set indent = Some(json_as_int(json_get(case, "indent")))
+        var object = unwrap(json_parse("{}"))
+        let steps = json_get(case, "steps")
+        for step in range(0, json_len(steps)):
+            let pair = json_index(steps, step)
+            set object = json_set(object, json_as_text(json_index(pair, 0)), unwrap(json_parse(json_as_text(json_index(pair, 1)))))
+        set failures = failures + check(index, case, json_stringify_with(object, indent, ascii_only, sort_keys, item, key))
+        let want = json_get(case, "keys_in_order")
+        let got = unwrap(json_keys_ordered(object))
+        if len(got) != json_len(want):
+            print("built " + int_to_text(index) + " key count differs")
+            set failures = failures + 1
+        else:
+            for position in range(0, len(got)):
+                if got[position] != json_as_text(json_index(want, position)):
+                    print("built " + int_to_text(index) + " key order differs")
+                    set failures = failures + 1
         set checked = checked + 1
     print("checked " + int_to_text(checked) + " failures " + int_to_text(failures))
     return failures
@@ -168,7 +194,7 @@ fn an_indent_outside_zero_to_sixteen_is_the_indent_fault() {
         r#"import "std:json"
 
 fn main() -> Int:
-    print(json_stringify_with(json_null(), Some(17), false, ",", ": "))
+    print(json_stringify_with(json_null(), Some(17), false, true, ",", ": "))
     return 0
 "#,
     );

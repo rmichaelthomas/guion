@@ -1616,6 +1616,7 @@ mod tests {
     fn json_write_options_are_gated_on_format_101() {
         assert_gated(Op::JsonStringifyWith, 101);
         assert_gated(Op::JsonReformat, 101);
+        assert_gated(Op::JsonKeysOrdered, 101);
     }
 
     #[test]
@@ -2331,7 +2332,7 @@ use shared::HybridCount;
 pub use shared::{ShareAcrossThreads, Shared};
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     fmt,
     ops::{Add, Mul, Sub},
 };
@@ -3171,7 +3172,7 @@ impl ShareAcrossThreads for SharedJson {
     }
 }
 
-impl ShareAcrossThreads for BTreeMap<String, Shared<SharedJson>> {
+impl ShareAcrossThreads for guion_json::Members<String, Shared<SharedJson>> {
     fn share_across_threads(&self) {
         for value in self.values() {
             value.share_across_threads();
@@ -3363,7 +3364,36 @@ pub enum SharedJson {
     Number(guion_json::Number),
     String(SharedText),
     Array(Shared<Vec<Shared<SharedJson>>>),
-    Object(Shared<BTreeMap<String, Shared<SharedJson>>>),
+    Object(Shared<guion_json::Members<String, Shared<SharedJson>>>),
+}
+
+/// A [`SharedJson`] written with each object's members in the order they were inserted in.
+pub struct SharedJsonInOrder<'a>(pub &'a SharedJson);
+
+impl guion_json::ToJson for SharedJsonInOrder<'_> {
+    fn to_json<E: guion_json::Emitter>(&self, out: &mut E) -> guion_json::Result<()> {
+        match self.0 {
+            SharedJson::Array(values) => {
+                out.begin_array();
+                for value in values.iter() {
+                    out.array_item();
+                    SharedJsonInOrder(value.as_ref()).to_json(out)?;
+                }
+                out.end_array();
+                Ok(())
+            }
+            SharedJson::Object(values) => {
+                out.begin_object();
+                for (key, value) in values.iter_in_order() {
+                    out.object_key(key);
+                    SharedJsonInOrder(value.as_ref()).to_json(out)?;
+                }
+                out.end_object();
+                Ok(())
+            }
+            scalar => guion_json::ToJson::to_json(scalar, out),
+        }
+    }
 }
 
 impl guion_json::ToJson for SharedJson {
@@ -3401,7 +3431,7 @@ pub struct SharedJsonBuilder;
 impl guion_json::Builder for SharedJsonBuilder {
     type Value = SharedJson;
     type Array = Vec<Shared<SharedJson>>;
-    type Object = BTreeMap<String, Shared<SharedJson>>;
+    type Object = guion_json::Members<String, Shared<SharedJson>>;
 
     fn null(&mut self) -> SharedJson {
         SharedJson::Null
@@ -3432,7 +3462,7 @@ impl guion_json::Builder for SharedJsonBuilder {
     }
 
     fn new_object(&mut self) -> Self::Object {
-        BTreeMap::new()
+        guion_json::Members::new()
     }
 
     fn contains(&self, object: &Self::Object, key: &str) -> bool {
@@ -3460,7 +3490,7 @@ impl SharedJson {
             )),
             guion_json::Value::Object(values) => Self::Object(Shared::new(
                 values
-                    .into_iter()
+                    .into_iter_in_order()
                     .map(|(key, value)| (key, Self::from_value(value)))
                     .collect(),
             )),
@@ -3478,7 +3508,8 @@ impl SharedJson {
             }
             Self::Object(values) => guion_json::Value::Object(
                 values
-                    .iter()
+                    .iter_in_order()
+                    .into_iter()
                     .map(|(key, value)| (key.clone(), value.to_value()))
                     .collect(),
             ),
@@ -3499,14 +3530,16 @@ impl SharedJson {
         }
     }
 
-    pub fn as_object(&self) -> Option<&BTreeMap<String, Shared<SharedJson>>> {
+    pub fn as_object(&self) -> Option<&guion_json::Members<String, Shared<SharedJson>>> {
         match self {
             Self::Object(values) => Some(values),
             _ => None,
         }
     }
 
-    pub fn as_object_mut(&mut self) -> Option<&mut BTreeMap<String, Shared<SharedJson>>> {
+    pub fn as_object_mut(
+        &mut self,
+    ) -> Option<&mut guion_json::Members<String, Shared<SharedJson>>> {
         match self {
             Self::Object(values) => Some(Shared::make_mut(values)),
             _ => None,
@@ -5972,6 +6005,7 @@ pub enum Op {
     JsonStringifyPretty,
     JsonStringifyWith,
     JsonReformat,
+    JsonKeysOrdered,
     IntToTextRadix,
     TextParseIntRadix,
     TomlGetTextList,
@@ -7082,6 +7116,11 @@ impl Artifact {
                         w.u8(2);
                         w.u8(1);
                     }
+                    Op::JsonKeysOrdered => {
+                        w.u8(254);
+                        w.u8(2);
+                        w.u8(2);
+                    }
                     Op::Process(function) => {
                         w.u8(185);
                         w.u8(function.code());
@@ -8010,6 +8049,7 @@ impl Artifact {
                             2 if format_version >= 101 => match code {
                                 0 => Op::JsonStringifyWith,
                                 1 => Op::JsonReformat,
+                                2 => Op::JsonKeysOrdered,
                                 _ => {
                                     return Err(ArtifactError::new(
                                         "E_ARTIFACT_ENCODING",
@@ -8990,14 +9030,16 @@ fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
 }
 
 const JSON_WRITE_REQUIRES_101: &str =
-    "json_stringify_ascii, json_stringify_with and json_reformat require artifact format 101";
+    "json_stringify_ascii, json_stringify_with, json_reformat and json_keys_ordered require artifact format 101";
 
 fn artifact_uses_json_write(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
-        function
-            .code
-            .iter()
-            .any(|instruction| matches!(instruction.op, Op::JsonStringifyWith | Op::JsonReformat))
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::JsonStringifyWith | Op::JsonReformat | Op::JsonKeysOrdered
+            )
+        })
     })
 }
 

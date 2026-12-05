@@ -338,6 +338,7 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         "JsonStringifyPretty" => Op::JsonStringifyPretty,
         "JsonStringifyWith" => Op::JsonStringifyWith,
         "JsonReformat" => Op::JsonReformat,
+        "JsonKeysOrdered" => Op::JsonKeysOrdered,
         "StdinReadLine" => Op::StdinReadLine,
         "StdinReadAll" => Op::StdinReadAll,
         "CryptoHmacSha256" => Op::CryptoHmacSha256,

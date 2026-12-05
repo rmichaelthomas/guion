@@ -3102,6 +3102,7 @@
         "Bool",
         "Int",
         "Bool",
+        "Bool",
         "Text",
         "Text"
       ],
@@ -3121,6 +3122,14 @@
       ],
       "result": "Result[Text, JsonError]",
       "operation": "JsonReformat"
+    },
+    {
+      "name": "json_keys_ordered_native",
+      "parameters": [
+        "Json"
+      ],
+      "result": "Result[List[Text], JsonError]",
+      "operation": "JsonKeysOrdered"
     },
     {
       "name": "sleep_ms",

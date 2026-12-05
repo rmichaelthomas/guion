@@ -45,8 +45,18 @@ fn every_python_dumps_case_matches() {
                 "case {index}: source {source:?} options {case:?}\n  python: {expected:?}\n  ours:   {got:?}"
             ));
         }
-        // Sorted output through the in-order writer is the same text when the source is sorted
-        // already and the keys read the same; the Value path must always agree with Python.
+        // The parsed value keeps the order of its text: writing it in that order is what
+        // `json.dumps(json.loads(text))` writes, with either route.
+        if !sorted {
+            let value: Value = guion_json::from_str(source).unwrap();
+            let got =
+                guion_json::to_string_with(&guion_json::InOrder(&value), format_of(case)).unwrap();
+            if got != expected {
+                failures.push(format!(
+                    "case {index} (parsed order): source {source:?}\n  python: {expected:?}\n  ours:   {got:?}"
+                ));
+            }
+        }
     }
     assert!(
         failures.is_empty(),
@@ -60,4 +70,63 @@ fn every_python_dumps_case_matches() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+#[test]
+fn objects_built_key_by_key_write_in_insertion_order() {
+    let fixture: Value =
+        guion_json::from_slice(&std::fs::read(fixture_path()).expect("fixture")).expect("parses");
+    let built = fixture["built"].as_array().expect("built");
+    assert!(built.len() >= 100);
+    for (index, case) in built.iter().enumerate() {
+        let mut object = guion_json::Map::new();
+        for step in case["steps"].as_array().unwrap() {
+            let key = step[0].as_str().unwrap().to_owned();
+            let value: Value = guion_json::from_str(step[1].as_str().unwrap()).unwrap();
+            object.insert(key, value);
+        }
+        let value = Value::Object(object);
+        let format = format_of(case);
+        let got = if case["sort_keys"].as_bool().unwrap() {
+            guion_json::to_string_with(&value, format).unwrap()
+        } else {
+            guion_json::to_string_with(&guion_json::InOrder(&value), format).unwrap()
+        };
+        assert_eq!(
+            got,
+            case["expected"].as_str().unwrap(),
+            "built case {index}"
+        );
+        let keys: Vec<&str> = match &value {
+            Value::Object(members) => members.keys_in_order().iter().map(|k| k.as_str()).collect(),
+            _ => unreachable!(),
+        };
+        let wanted: Vec<&str> = case["keys_in_order"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k.as_str().unwrap())
+            .collect();
+        assert_eq!(keys, wanted, "built case {index} keys");
+    }
+}
+
+#[test]
+fn equality_ignores_insertion_order_and_removal_forgets_a_key() {
+    let a: Value = guion_json::from_str(r#"{"b":1,"a":2}"#).unwrap();
+    let b: Value = guion_json::from_str(r#"{"a":2,"b":1}"#).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(
+        guion_json::to_string(&a).unwrap(),
+        guion_json::to_string(&b).unwrap()
+    );
+    let Value::Object(mut members) = a else {
+        unreachable!()
+    };
+    members.insert("c".into(), Value::Null);
+    members.insert("b".into(), Value::Bool(true));
+    assert_eq!(members.keys_in_order(), vec!["b", "a", "c"]);
+    members.remove("b");
+    members.insert("b".into(), Value::Null);
+    assert_eq!(members.keys_in_order(), vec!["a", "c", "b"]);
 }

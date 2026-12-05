@@ -39,9 +39,40 @@ for doc in docs:
                                    separators=(item, key)),
         })
 
+# Objects built in a program: `json_set` steps in the order the program adds keys, as
+# `d[key] = value` does for a dict (a new key goes last, a replaced key keeps its place).
+step_lists = [
+    [("b", "1"), ("a", "2"), ("c", "3")],
+    [("z", '"x"'), ("y", "[1,2]"), ("z", "null"), ("x", '{"q":1,"p":2}')],
+    [("\u00e9", "1"), ("e", "2"), ("\U0001F600", '"\u00fc"'), ("A", "[]"), ("a", "{}")],
+    [("k1", "1"), ("k2", "2"), ("k3", "3"), ("k1", "4"), ("k4", "5"), ("k2", "6")],
+    [("only", "true")],
+    [("n", '{"b":1,"a":{"d":4,"c":3}}'), ("m", '[{"y":1,"x":2}]'), ("a", "0")],
+    [("10", "1"), ("9", "2"), ("100", "3"), ("1", "4")],
+]
+built = []
+for steps in step_lists:
+    obj = {}
+    for key, text in steps:
+        obj[key] = json.loads(text)
+    for indent, ascii_only, sort_keys, (item, key_sep) in itertools.product(
+        [None, 2], asciis, sorts, [(",", ":"), (", ", ": ")]
+    ):
+        built.append({
+            "steps": [[k, t] for k, t in steps],
+            "indent": indent,
+            "ascii_only": ascii_only,
+            "sort_keys": sort_keys,
+            "item_separator": item,
+            "key_separator": key_sep,
+            "expected": json.dumps(obj, indent=indent, ensure_ascii=ascii_only, sort_keys=sort_keys,
+                                   separators=(item, key_sep)),
+            "keys_in_order": list(obj.keys()),
+        })
+
 out = os.path.join(os.path.dirname(__file__), "..", "fixtures", "python-dumps.json")
 with open(out, "w") as handle:
-    json.dump({"python": __import__("sys").version.split()[0], "cases": cases}, handle,
+    json.dump({"python": __import__("sys").version.split()[0], "cases": cases, "built": built}, handle,
               ensure_ascii=True, indent=0)
     handle.write("\n")
-print(len(cases), "cases")
+print(len(cases), "cases", len(built), "built")

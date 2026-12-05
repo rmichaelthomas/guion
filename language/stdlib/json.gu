@@ -78,16 +78,24 @@ fn json_indent_width(indent: Option[Int]) -> Int:
 # U+FFFF, lowercase hexadecimal), as Python's `json.dumps` does by default. The text is otherwise
 # json_stringify's.
 pub fn json_stringify_ascii(value: Json) -> Text:
-    return json_stringify_with_native(value, false, 0, true, ",", ":")
+    return json_stringify_with_native(value, false, 0, true, true, ",", ":")
 
 # json_stringify with the options of Python's `json.dumps`: `indent` is None for one line or
 # Some(width) for json_stringify_pretty's layout (0 to 16, otherwise R_JSON_INDENT); `ascii_only`
-# escapes every character outside ASCII as `\uXXXX`; `item_separator` is written between members
-# and `key_separator` between a key and its value (Python's defaults are ", " and ": " on one line,
-# "," and ": " when indented; json_stringify writes "," and ":"). A Json value keeps its keys in
-# ascending order, which is `sort_keys=True`; json_reformat keeps the order of a text.
-pub fn json_stringify_with(value: Json, indent: Option[Int], ascii_only: Bool, item_separator: Text, key_separator: Text) -> Text:
-    return json_stringify_with_native(value, is_some(indent), json_indent_width(indent), ascii_only, item_separator, key_separator)
+# escapes every character outside ASCII as `\uXXXX`; `sort_keys` true writes every object's keys in
+# ascending order and false in the order they were inserted in (a parsed object: the order of its
+# text; json_set adds a new key last and keeps a replaced key's place); `item_separator` is written
+# between members and `key_separator` between a key and its value (Python's defaults are ", " and
+# ": " on one line, "," and ": " when indented; json_stringify writes "," and ":").
+pub fn json_stringify_with(value: Json, indent: Option[Int], ascii_only: Bool, sort_keys: Bool, item_separator: Text, key_separator: Text) -> Text:
+    return json_stringify_with_native(value, is_some(indent), json_indent_width(indent), ascii_only, sort_keys, item_separator, key_separator)
+
+# The keys of an object in the order they were inserted in: a parsed object's keys in the order its
+# text writes them, then each key json_set added in the order it was added. `json_keys` gives them
+# in ascending order and `json_keys_in_order(text)` reads them from text. A value that is not an
+# object is Err with code R_JSON_TYPE.
+pub fn json_keys_ordered(value: Json) -> Result[List[Text], JsonError]:
+    return json_keys_ordered_native(value)
 
 # JSON text written again with the options of json_stringify_with and, when `sort_keys` is false,
 # with every object's members in the order the text has them, as Python's `json.dumps(json.loads(text),

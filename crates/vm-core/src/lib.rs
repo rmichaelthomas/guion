@@ -5570,6 +5570,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::JsonStringifyPretty => "JsonStringifyPretty",
         Op::JsonStringifyWith => "JsonStringifyWith",
         Op::JsonReformat => "JsonReformat",
+        Op::JsonKeysOrdered => "JsonKeysOrdered",
         Op::IntToTextRadix => "IntToTextRadix",
         Op::TextParseIntRadix => "TextParseIntRadix",
         Op::StdinReadLine => "StdinReadLine",
@@ -6657,7 +6658,7 @@ pub fn shared_json_metrics(value: &SharedJson, max_integer_digits: usize) -> Jso
                 item_count: items.len(),
                 oversized_integer: false,
                 allocation_bytes: size_of::<SharedJson>()
-                    .saturating_add(size_of::<BTreeMap<String, Shared<SharedJson>>>()),
+                    .saturating_add(size_of::<guion_json::Members<String, Shared<SharedJson>>>()),
                 encoded_len: 2usize.saturating_add(items.len().saturating_sub(1)),
             };
             for (key, child_value) in items.iter() {
@@ -6773,7 +6774,8 @@ pub fn shared_json_set_local_allocation(value: &Shared<SharedJson>, key: &str) -
         0
     };
     if outer_shared || Shared::strong_count(fields) > 1 {
-        allocation = allocation.saturating_add(size_of::<BTreeMap<String, Shared<SharedJson>>>());
+        allocation =
+            allocation.saturating_add(size_of::<guion_json::Members<String, Shared<SharedJson>>>());
         for existing_key in fields.keys() {
             allocation = allocation
                 .saturating_add(size_of::<String>() + existing_key.len())

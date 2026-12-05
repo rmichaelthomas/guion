@@ -30,7 +30,7 @@ This compatibility is a migration aid, not a guarantee that old names will remai
 
 Nothing is removed or renamed, and no word is newly reserved. Programs written for 0.12.0 compile and run unchanged.
 
-- **Artifact format 101.** The runtime reads formats 14 through 101 and writes 101. A program that uses `json_stringify_ascii`, `json_stringify_with` or `json_reformat` (`std:json`) needs format 101; an older runtime refuses such an artifact with `E_ARTIFACT_VERSION`. A program that uses none of them is the same bytes as before apart from the format number in its header.
+- **Artifact format 101.** The runtime reads formats 14 through 101 and writes 101. A program that uses `json_stringify_ascii`, `json_stringify_with`, `json_reformat` or `json_keys_ordered` (`std:json`) needs format 101; an older runtime refuses such an artifact with `E_ARTIFACT_VERSION`. A program that uses none of them is the same bytes as before apart from the format number in its header.
 
 ## Moving from 0.11.0 to 0.12.0
 

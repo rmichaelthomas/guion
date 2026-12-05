@@ -1164,9 +1164,22 @@ fn shown(result: Result[Text, JsonError]) -> Text:
 fn transcript() -> Text:
     let doc = unwrap(json_parse("{\"b\":[1,2.5,\"é\\n日😀\\u007f\"],\"a\":{},\"c\":[]}"))
     var out = json_stringify_ascii(doc) + "|"
-    set out = out + json_stringify_with(doc, None, false, ", ", ": ") + "|"
-    set out = out + json_stringify_with(doc, Some(2), true, ",", ": ") + "|"
+    set out = out + json_stringify_with(doc, None, false, true, ", ", ": ") + "|"
+    set out = out + json_stringify_with(doc, Some(2), true, true, ",", ": ") + "|"
     set out = out + shown(json_reformat("{\"b\":1,\"a\":[{\"z\":1,\"y\":2}]}", Some(1), true, false, ",", ": ")) + "|"
+    let parsed = unwrap(json_parse("{\"b\":1,\"a\":[{\"z\":1,\"y\":2}]}"))
+    let built = json_set(json_set(unwrap(json_parse("{}")), "q", json_int(1)), "c", json_int(2))
+    set out = out + json_stringify_with(parsed, None, false, false, ",", ":") + "|" + json_stringify_with(built, None, false, false, ",", ":") + "|" + json_stringify_with(built, None, false, true, ",", ":") + "|"
+    match json_keys_ordered(built):
+        Ok(keys):
+            set out = out + keys[0] + keys[1] + "|"
+        Err(problem):
+            set out = out + json_error_code(problem) + "|"
+    match json_keys_ordered(json_int(1)):
+        Ok(keys):
+            set out = out + "ok|"
+        Err(problem):
+            set out = out + json_error_code(problem) + "|"
     set out = out + shown(json_reformat("{\"b\":1,\"a\":2}", None, false, true, ", ", ": ")) + "|"
     set out = out + shown(json_reformat("{\"a\":1,\"a\":2}", None, false, false, ",", ":")) + "|"
     set out = out + shown(json_reformat("[1,", None, false, false, ",", ":"))
@@ -1176,6 +1189,6 @@ fn main() -> Int:
     return 0
 "#,
         "transcript",
-        &["{\"a\":{},\"b\":[1,2.5,\"\\u00e9\\n\\u65e5\\ud83d\\ude00\\u007f\"],\"c\":[]}|{\"a\": {}, \"b\": [1, 2.5, \"é\\n日😀\u{7f}\"], \"c\": []}|{\n  \"a\": {},\n  \"b\": [\n    1,\n    2.5,\n    \"\\u00e9\\n\\u65e5\\ud83d\\ude00\\u007f\"\n  ],\n  \"c\": []\n}|{\n \"b\": 1,\n \"a\": [\n  {\n   \"z\": 1,\n   \"y\": 2\n  }\n ]\n}|{\"a\": 2, \"b\": 1}|R_JSON_DUPLICATE_KEY|R_JSON_PARSE"],
+        &["{\"a\":{},\"b\":[1,2.5,\"\\u00e9\\n\\u65e5\\ud83d\\ude00\\u007f\"],\"c\":[]}|{\"a\": {}, \"b\": [1, 2.5, \"é\\n日😀\u{7f}\"], \"c\": []}|{\n  \"a\": {},\n  \"b\": [\n    1,\n    2.5,\n    \"\\u00e9\\n\\u65e5\\ud83d\\ude00\\u007f\"\n  ],\n  \"c\": []\n}|{\n \"b\": 1,\n \"a\": [\n  {\n   \"z\": 1,\n   \"y\": 2\n  }\n ]\n}|{\"b\":1,\"a\":[{\"z\":1,\"y\":2}]}|{\"q\":1,\"c\":2}|{\"c\":2,\"q\":1}|qc|R_JSON_TYPE|{\"a\": 2, \"b\": 1}|R_JSON_DUPLICATE_KEY|R_JSON_PARSE"],
     );
 }

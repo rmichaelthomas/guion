@@ -445,6 +445,9 @@ pub fn run_json_instruction(
                     span,
                 ));
             };
+            let Value::Bool(sort_keys) = pop(stack, span)? else {
+                return Err(invalid("json_stringify_with sort_keys must be Bool", span));
+            };
             let Value::Bool(ascii_only) = pop(stack, span)? else {
                 return Err(invalid("json_stringify_with ascii_only must be Bool", span));
             };
@@ -459,8 +462,12 @@ pub fn run_json_instruction(
             let Value::Json(value) = pop(stack, span)? else {
                 return Err(invalid("json_stringify_with requires Json", span));
             };
-            let text = guion_json::to_string_with(value.as_ref(), format)
-                .map_err(|error| RuntimeError::new("R_JSON_ENCODE", error.to_string(), span))?;
+            let text = if sort_keys {
+                guion_json::to_string_with(value.as_ref(), format)
+            } else {
+                guion_json::to_string_with(&guion_model::SharedJsonInOrder(value.as_ref()), format)
+            }
+            .map_err(|error| RuntimeError::new("R_JSON_ENCODE", error.to_string(), span))?;
             push_written_text(stack, text, &limits, budget, span)?;
         }
         Op::JsonReformat => {
@@ -556,6 +563,49 @@ pub fn run_json_instruction(
             )?;
             let keys: Vec<Value> = object
                 .keys()
+                .map(|key| Value::Text(key.as_str().into()))
+                .collect();
+            stack.push(Value::ResultOk(Box::new(Value::from_list_items(keys))));
+        }
+        Op::JsonKeysOrdered => {
+            let Value::Json(value) = pop(stack, span)? else {
+                return Err(invalid("json_keys_ordered requires Json", span));
+            };
+            let SharedJson::Object(object) = value.as_ref() else {
+                let found = match value.as_ref() {
+                    SharedJson::Null => "null",
+                    SharedJson::Bool(_) => "boolean",
+                    SharedJson::Number(_) => "number",
+                    SharedJson::String(_) => "string",
+                    SharedJson::Array(_) => "array",
+                    SharedJson::Object(_) => "object",
+                };
+                stack.push(Value::ResultErr(Box::new(Value::JsonError(Box::new(
+                    JsonErrorValue {
+                        code: "R_JSON_TYPE".into(),
+                        message: format!("json_keys_ordered expects a JSON object, found {found}"),
+                        line: 0,
+                        column: 0,
+                    },
+                )))));
+                return Ok(true);
+            };
+            if object.len() > limits.max_collection_items {
+                return Err(RuntimeError::new(
+                    "R_COLLECTION_LIMIT",
+                    "json_keys_ordered result exceeds the configured item limit",
+                    span,
+                ));
+            }
+            let key_bytes: usize = object.keys().map(String::len).sum();
+            charge_allocation(
+                budget,
+                crate::text_list_allocation(object.len(), key_bytes),
+                span,
+            )?;
+            let keys: Vec<Value> = object
+                .keys_in_order()
+                .into_iter()
                 .map(|key| Value::Text(key.as_str().into()))
                 .collect();
             stack.push(Value::ResultOk(Box::new(Value::from_list_items(keys))));

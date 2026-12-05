@@ -969,3 +969,33 @@ fn copy_value<E: Emitter>(parser: &mut crate::parse::Parser<'_>, out: &mut E) ->
     }
     Ok(())
 }
+
+/// A [`Value`] written with each object's members in the order they were inserted in (the order
+/// of the text it was parsed from) instead of key order.
+pub struct InOrder<'a>(pub &'a Value);
+
+impl ToJson for InOrder<'_> {
+    fn to_json<E: Emitter>(&self, out: &mut E) -> Result<()> {
+        match self.0 {
+            Value::Array(items) => {
+                out.begin_array();
+                for item in items {
+                    out.array_item();
+                    InOrder(item).to_json(out)?;
+                }
+                out.end_array();
+                Ok(())
+            }
+            Value::Object(members) => {
+                out.begin_object();
+                for (key, item) in members.iter_in_order() {
+                    out.object_key(key);
+                    InOrder(item).to_json(out)?;
+                }
+                out.end_object();
+                Ok(())
+            }
+            scalar => scalar.to_json(out),
+        }
+    }
+}
