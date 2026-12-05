@@ -157,3 +157,61 @@ fn grapheme_boundaries_match_icu() {
     println!("graphemes: {differences} of {checked} strings differ from ICU4X 2.4 beyond {explained} that hold a character new in Unicode 18.0 or an InCB linker");
     assert_eq!(differences, 0);
 }
+
+/// Lane C, the two sites that used Rust's own `to_uppercase` and `to_lowercase`: the same result for every
+/// character that existed before Unicode 18.0 and for text in context (the final sigma), except the four
+/// characters Unicode 18.0 gave a new uppercase letter (U+0277, U+027C, U+AB4B and U+AB4C).
+#[test]
+fn text_upper_and_lower_match_the_standard_library() {
+    let mut differences = 0;
+    let mut checked = 0;
+    for cp in 0..=0x10ffffu32 {
+        let Some(c) = char::from_u32(cp) else {
+            continue;
+        };
+        if guion_unicode::props::age(c) == "18.0" || guion_unicode::props::age(c) == "Unassigned" {
+            continue;
+        }
+        let s = c.to_string();
+        checked += 1;
+        if matches!(cp, 0x277 | 0x27C | 0xAB4B | 0xAB4C) {
+            assert_ne!(case::to_upper(&s, ""), s.to_uppercase());
+            continue;
+        }
+        if case::to_upper(&s, "") != s.to_uppercase() || case::to_lower(&s, "") != s.to_lowercase()
+        {
+            differences += 1;
+            if differences <= 5 {
+                println!(
+                    "U+{cp:04X}: upper {:?} vs {:?}, lower {:?} vs {:?}",
+                    case::to_upper(&s, ""),
+                    s.to_uppercase(),
+                    case::to_lower(&s, ""),
+                    s.to_lowercase()
+                );
+            }
+        }
+    }
+    println!("upper and lower: {checked} characters compared with the standard library, {differences} differences");
+    let corpus = corpus();
+    let mut text_differences = 0;
+    let moved = |c: char| matches!(c as u32, 0x277 | 0x27C | 0xAB4B | 0xAB4C);
+    for text in corpus.iter().filter(|t| {
+        !t.chars()
+            .any(|c| guion_unicode::props::age(c) == "18.0" || moved(c))
+    }) {
+        if case::to_upper(text, "") != text.to_uppercase()
+            || case::to_lower(text, "") != text.to_lowercase()
+        {
+            text_differences += 1;
+            if text_differences <= 5 {
+                println!("{text:?}");
+            }
+        }
+    }
+    println!(
+        "upper and lower: {} corpus strings, {text_differences} differences",
+        corpus.len()
+    );
+    assert_eq!(differences + text_differences, 0);
+}
