@@ -942,6 +942,25 @@ fn ten_thousand_random_documents_match_the_recorded_results() {
     compare("baseline-random.tsv", lines);
 }
 
+/// The mutation bases are recorded fixtures, so a repo file that later changes
+/// (a schema with new hashes, say) must keep the bytes it had when recorded.
+/// Read it from the commit that recorded the fixtures; fall back to the
+/// working tree when that history is not available (a shallow clone).
+fn pinned_repo_case(case: Case) -> Case {
+    let path = case.id.trim_start_matches("repo/").to_string();
+    let output = std::process::Command::new("git")
+        .args(["show", &format!("54ae01b4:{path}")])
+        .current_dir(repo_root())
+        .output();
+    match output {
+        Ok(out) if out.status.success() => Case {
+            id: case.id,
+            bytes: out.stdout,
+        },
+        _ => case,
+    }
+}
+
 fn mutation_bases() -> Vec<Case> {
     let mut bases: Vec<Case> = corpus_cases()
         .into_iter()
@@ -956,7 +975,8 @@ fn mutation_bases() -> Vec<Case> {
         repo_cases()
             .into_iter()
             .filter(|case| case.bytes.len() <= 4_000 && case.id.ends_with(".json"))
-            .take(150),
+            .take(150)
+            .map(|case| pinned_repo_case(case)),
     );
     bases
 }
