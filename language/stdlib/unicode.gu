@@ -131,7 +131,7 @@ pub fn unicode_lookup(name: Text) -> Result[Text, StdError]:
 
 # Compares two texts in the order of a locale (a BCP 47 tag such as "de", "sv", "zh-u-co-pinyin",
 # with options like "en-u-kn-true" for numeric order or "en-u-kf-upper" for uppercase first):
-# -1, 0 or 1. "" or "root" is the root order.
+# -1, 0 or 1. "" or "root" is the root order; "ducet" (or "und-u-co-ducet") is the UCA's own DUCET order.
 pub fn unicode_compare(left: Text, right: Text, locale: Text) -> Result[Int, StdError]:
     return native_unicode_compare(left, right, locale)
 

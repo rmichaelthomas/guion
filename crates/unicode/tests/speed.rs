@@ -118,3 +118,37 @@ fn lanes_are_within_one_and_a_half_times_icu4x() {
     }
     assert!(slow.is_empty(), "over 1.5 times ICU4X: {slow:?}");
 }
+
+/// The cost of the first use of each compressed table group, in a process that has used none of them.
+/// Run alone: `cargo test -p guion-unicode --test speed --release first_use -- --ignored --nocapture`.
+#[test]
+#[ignore = "a timing run"]
+fn first_use_decode_cost() {
+    use guion_unicode::{case, collation::Collator, names, props, segment};
+    let time = |label: &str, run: &dyn Fn()| {
+        let start = Instant::now();
+        run();
+        println!("first use, {label}: {:?}", start.elapsed());
+    };
+    time("properties (general category)", &|| {
+        std::hint::black_box(props::general_category('a'));
+    });
+    time("case (lower)", &|| {
+        std::hint::black_box(case::to_lower("Ab", ""));
+    });
+    time("segmentation (graphemes)", &|| {
+        std::hint::black_box(segment::graphemes("ab").len());
+    });
+    time("character names", &|| {
+        std::hint::black_box(names::name('a'));
+    });
+    time("collation, CLDR root", &|| {
+        std::hint::black_box(Collator::new("und").unwrap().sort_key("ab"));
+    });
+    time("collation, DUCET", &|| {
+        std::hint::black_box(Collator::new("ducet").unwrap().sort_key("ab"));
+    });
+    time("collation, German tailoring", &|| {
+        std::hint::black_box(Collator::new("de-u-co-phonebk").unwrap().sort_key("ab"));
+    });
+}
