@@ -10,6 +10,7 @@ the binary built after; the two output files must be identical.
 """
 import argparse
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -25,12 +26,37 @@ def sha(data: bytes) -> str:
 SCRATCH = b""
 
 
+VOLATILE = ("nanosecond", "elapsed", "duration", "_ms", "millisecond", "seconds", "timestamp")
+
+
+def steady(value):
+    """A run report carries timings and a package report carries a hash of the guion binary
+    itself; a run report also says whether the compile cache hit; all differ between two builds of the same source, so drop them before hashing."""
+    if isinstance(value, dict):
+        return {
+            key: steady(inner)
+            for key, inner in value.items()
+            if not any(word in key for word in VOLATILE) and key not in ("package_metadata_sha256", "source_cache")
+        }
+    if isinstance(value, list):
+        return [steady(inner) for inner in value]
+    return value
+
+
 def run(binary, args, cwd):
-    result = subprocess.run(
-        [binary] + args, cwd=cwd, capture_output=True, timeout=300
-    )
+    try:
+        result = subprocess.run(
+            [binary] + args, cwd=cwd, capture_output=True, timeout=20, stdin=subprocess.DEVNULL
+        )
+    except subprocess.TimeoutExpired:
+        return -1, "timeout", "timeout"
     out = result.stdout.replace(SCRATCH, b"<scratch>") if SCRATCH else result.stdout
     err = result.stderr.replace(SCRATCH, b"<scratch>") if SCRATCH else result.stderr
+    if args and args[0] in ("run", "package", "test"):
+        try:
+            out = json.dumps(steady(json.loads(out)), sort_keys=True).encode()
+        except ValueError:
+            pass
     return result.returncode, sha(out), sha(err)
 
 
@@ -71,7 +97,18 @@ def main():
             digest = sha(open(artifact, "rb").read()) if os.path.exists(artifact) else "-"
             row = [target, "build", str(build[0]), build[1], build[2], digest]
             lines.append("\t".join(row))
-            for command in (["check", "--json", target], ["lint", "--json", target]):
+            commands = [
+                ["check", "--json", target],
+                ["lint", "--json", target],
+                ["doc", "--json", target],
+                ["run", "--json", "--sealed", "--no-prompt", target],
+                ["test", "--json", target],
+            ]
+            if target in projects:
+                package_dir = os.path.join(scratch, f"{index}-package")
+                commands.append(["package", "--json", target, "--output", package_dir])
+                commands.append(["inspect", "--json", "--grants", target])
+            for command in commands:
                 code, out, err = run(binary, command, cwd)
                 lines.append("\t".join([target, command[0], str(code), out, err]))
             if os.path.exists(artifact):

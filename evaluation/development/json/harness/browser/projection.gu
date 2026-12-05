@@ -1,0 +1,34 @@
+import "std:json"
+import "std:types"
+
+fn show(result: Result[Json, JsonError]) -> Text:
+    match result:
+        Ok(value):
+            return "ok " + json_stringify(value)
+        Err(problem):
+            return "err " + json_error_code(problem) + " " + int_to_text(json_error_line(problem)) + ":" + int_to_text(json_error_column(problem)) + " " + json_error_message(problem)
+
+fn transcript() -> Text:
+    var out = ""
+    let rows = "[{\"id\":1,\"name\":\"a\",\"x\":1.5},{\"id\":2,\"name\":\"b\",\"x\":2},{\"id\":3,\"name\":\"c\",\"x\":-0.25}]"
+    let nested = "{\"meta\":{\"n\":3},\"data\":{\"items\":[{\"id\":7,\"tag\":\"p\"},{\"id\":8,\"tag\":\"q\"}]}}"
+    let no_path: List[Text] = []
+    let fields: List[Text] = ["id", "name", "x"]
+    let path: List[Text] = ["data", "items"]
+    let id_tag: List[Text] = ["id", "tag"]
+    let dup: List[Text] = ["id", "id"]
+    let missing: List[Text] = ["id", "nope"]
+    set out = out + "rows " + show(json_project_columns(rows, no_path, fields)) + "\n"
+    set out = out + "nested " + show(json_project_columns(nested, path, id_tag)) + "\n"
+    set out = out + "nulls " + show(json_project_columns("[{\"id\":1,\"name\":null},{\"id\":2,\"name\":\"x\"}]", no_path, ["id", "name"])) + "\n"
+    set out = out + "dup " + show(json_project_columns(rows, no_path, dup)) + "\n"
+    set out = out + "missing " + show(json_project_columns(rows, no_path, missing)) + "\n"
+    set out = out + "badpath " + show(json_project_columns(nested, ["data", "zzz"], id_tag)) + "\n"
+    set out = out + "bad " + show(json_project_columns("[{\"id\":1},", no_path, ["id"])) + "\n"
+    set out = out + "big " + show(json_project_columns("[{\"id\":123456789012345678901234567890}]", no_path, ["id"])) + "\n"
+    set out = out + "dupkey " + show(json_project_columns("[{\"id\":1,\"id\":2}]", no_path, ["id"])) + "\n"
+    set out = out + "cat " + json_stringify(json_text_categories(unwrap(json_parse(rows)), "name")) + "\n"
+    return out
+
+fn main() -> Int:
+    return 0

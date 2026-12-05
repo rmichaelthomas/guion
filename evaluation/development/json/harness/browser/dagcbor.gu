@@ -1,0 +1,35 @@
+import "std:json"
+import "std:encoding"
+import "std:types"
+
+fn encoded(text: Text) -> Text:
+    match json_parse(text):
+        Ok(value):
+            match dagcbor_encode(value):
+                Ok(bytes):
+                    return "ok " + hex_encode(bytes)
+                Err(problem):
+                    return "err " + problem.code
+        Err(problem):
+            return "parse " + json_error_code(problem)
+
+fn transcript() -> Text:
+    var inputs: List[Text] = []
+    set inputs = list_push(inputs, "null")
+    set inputs = list_push(inputs, "[1,2.0,-3,18446744073709551615,-18446744073709551616]")
+    set inputs = list_push(inputs, "{\"b\":1,\"a\":2,\"cc\":[true,false]}")
+    set inputs = list_push(inputs, "{\"x\":\"caf\\u00e9\",\"y\":1.5,\"z\":1e300}")
+    set inputs = list_push(inputs, "18446744073709551616")
+    set inputs = list_push(inputs, "1e400")
+    set inputs = list_push(inputs, "{\"/\":{\"bytes\":\"aGVsbG8\"}}")
+    set inputs = list_push(inputs, "{\"/\":\"bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi\"}")
+    set inputs = list_push(inputs, "{\"/\":1}")
+    var out = ""
+    var index = 0
+    for text in inputs:
+        set out = out + int_to_text(index) + " " + encoded(text) + "\n"
+        set index = index + 1
+    return out
+
+fn main() -> Int:
+    return 0

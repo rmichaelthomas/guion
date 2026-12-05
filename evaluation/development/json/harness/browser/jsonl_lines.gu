@@ -1,0 +1,23 @@
+import "std:json"
+import "std:text"
+import "std:types"
+
+fn describe(number: Int, raw: Text) -> Text:
+    match json_parse(raw):
+        Ok(value):
+            return int_to_text(number) + " ok " + json_stringify(value)
+        Err(problem):
+            return int_to_text(number) + " err " + json_error_code(problem) + " " + int_to_text(json_error_column(problem)) + " " + json_error_message(problem)
+
+fn transcript() -> Text:
+    let lines = text_split("{\"id\":1,\"tags\":[\"a\",\"b\"]}\n{\"id\":2,\"score\":2.50}\n\n[1,2,3]\n{bad\n\"just text\"\n{\"id\":3,\"name\":\"caf\\u00e9\"}\n12345678901234567890123\n", "\n")
+    var out = ""
+    var number = 1
+    for raw in lines:
+        if text_trim(raw) != "":
+            set out = out + describe(number, raw) + "\n"
+        set number = number + 1
+    return out
+
+fn main() -> Int:
+    return 0
