@@ -1,0 +1,5 @@
+Recorded on main (toml 1.1.8, toml_edit 0.25.13), release build, best of N runs, same machine, before the switch.
+Command: cargo run --release -p guion-cli --example toml_speed -- Cargo.lock
+lock 68452 bytes, generated 10485817 bytes
+lock: toml::from_str 0.386 ms, toml_edit DocumentMut 0.568 ms
+generated: toml::from_str 138.298 ms, toml_edit DocumentMut 162.550 ms

@@ -127,4 +127,97 @@ mod tests {
         let (_, again) = edited(&after, "clock", "enabled", "true");
         assert!(!again);
     }
+
+    // Lane B of the TOML build: the edits `guion approve-capabilities` makes, recorded from `toml_edit` on
+    // `main` and checked against the current engine. `GUION_TOML_RECORD=1` rewrites the fixture.
+    fn unescape(text: &str) -> String {
+        let mut out = String::new();
+        let mut characters = text.chars();
+        while let Some(character) = characters.next() {
+            if character == '\\' {
+                match characters.next() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => out.push(other),
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(character);
+            }
+        }
+        out
+    }
+
+    fn escape(text: &str) -> String {
+        text.replace('\\', "\\\\")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t")
+    }
+
+    #[test]
+    fn grant_edits_match_the_recorded_behaviour() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../evaluation/development/toml/fixtures");
+        let parse = std::fs::read_to_string(directory.join("baseline-parse.tsv")).unwrap();
+        let grants = [
+            ("network", "hosts", "a.example"),
+            ("network", "hosts", "b.example"),
+            ("process", "commands", "git"),
+            ("clock", "enabled", "true"),
+            ("environment", "variables", "HOME"),
+            ("capabilities", "host", "h"),
+            ("fs", "read", "data"),
+        ];
+        let mut rows = Vec::new();
+        for line in parse.lines() {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let name = fields[0];
+            let eligible = (name.starts_with("repo:")
+                && (name.ends_with("guion.toml") || name.ends_with("veritas.toml")))
+                || name.starts_with("synthetic:");
+            if !eligible || fields[2] != "ok" {
+                continue;
+            }
+            let text = unescape(fields[1]);
+            let mut current = text.clone();
+            for (table, key, grant_value) in grants {
+                // Each grant on the original, then the grants one after another on the same text.
+                let mut document = text.parse::<DocumentMut>().unwrap();
+                let single = apply(&mut document, table, key, grant_value);
+                rows.push(format!(
+                    "{name}\tsingle\t{table}.{key}\t{}",
+                    match single {
+                        Ok(changed) => format!("ok:{changed}:{}", escape(&document.to_string())),
+                        Err(error) => format!("err:{}", escape(&error)),
+                    }
+                ));
+                let mut document = current.parse::<DocumentMut>().unwrap();
+                let chained = apply(&mut document, table, key, grant_value);
+                rows.push(format!(
+                    "{name}\tchain\t{table}.{key}\t{}",
+                    match chained {
+                        Ok(changed) => {
+                            current = document.to_string();
+                            format!("ok:{changed}:{}", escape(&current))
+                        }
+                        Err(error) => format!("err:{}", escape(&error)),
+                    }
+                ));
+            }
+        }
+        let path = directory.join("baseline-grants.tsv");
+        let mut text = rows.join("\n");
+        text.push('\n');
+        if std::env::var_os("GUION_TOML_RECORD").is_some() {
+            std::fs::write(&path, text).unwrap();
+            return;
+        }
+        let recorded = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(recorded.lines().count(), rows.len());
+        for (want, got) in recorded.lines().zip(rows.iter()) {
+            assert_eq!(want, got);
+        }
+    }
 }
