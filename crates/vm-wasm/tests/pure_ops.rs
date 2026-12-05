@@ -1192,3 +1192,59 @@ fn main() -> Int:
         &["{\"a\":{},\"b\":[1,2.5,\"\\u00e9\\n\\u65e5\\ud83d\\ude00\\u007f\"],\"c\":[]}|{\"a\": {}, \"b\": [1, 2.5, \"é\\n日😀\u{7f}\"], \"c\": []}|{\n  \"a\": {},\n  \"b\": [\n    1,\n    2.5,\n    \"\\u00e9\\n\\u65e5\\ud83d\\ude00\\u007f\"\n  ],\n  \"c\": []\n}|{\n \"b\": 1,\n \"a\": [\n  {\n   \"z\": 1,\n   \"y\": 2\n  }\n ]\n}|{\"b\":1,\"a\":[{\"z\":1,\"y\":2}]}|{\"q\":1,\"c\":2}|{\"c\":2,\"q\":1}|qc|R_JSON_TYPE|{\"a\": 2, \"b\": 1}|R_JSON_DUPLICATE_KEY|R_JSON_PARSE"],
     );
 }
+
+#[test]
+fn browser_complete_toml_matches_native() {
+    agree(
+        "toml-complete",
+        r##"import "std:toml"
+import "std:json"
+import "std:types"
+import "std:time"
+
+fn show(result: Result[Text, StdError]) -> Text:
+    match result:
+        Ok(text):
+            return text
+        Err(problem):
+            return "ERR " + problem.code
+
+fn transcript() -> Text:
+    let document = unwrap(toml_parse("# c\nf = 1.5\nx = nan\nwhen = 1979-05-27T07:32:00Z\n[[srv]]\nname = \"a\"\n[[srv]]\nname = \"b\"\n"))
+    var out = show(toml_kind(document, ["srv"])) + "|" + show(toml_kind(document, ["nope"])) + "|" + toml_version(document)
+    match toml_get_float(document, ["x"]):
+        Ok(value):
+            set out = out + "|float"
+        Err(problem):
+            set out = out + "|" + problem.code
+    match toml_get_instant(document, ["when"]):
+        Ok(instant):
+            set out = out + "|" + int_to_text(instant.unix_microseconds)
+        Err(problem):
+            set out = out + "|" + problem.code
+    match toml_to_tagged_json(document):
+        Ok(value):
+            set out = out + "|" + json_stringify(value)
+        Err(problem):
+            set out = out + "|" + problem.code
+    match toml_parse_version("t = {\n a = 1,\n}\n", "1.0"):
+        Ok(other):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    let a = toml_put_json(document, ["opts", "extra"], unwrap(json_parse("{\"a\": [1, {\"b\": 2}]}")))
+    let b = toml_put_float(document, ["opts", "ratio"], 0.25)
+    let c = toml_remove(document, ["srv", "0"])
+    return out + "|" + toml_render(document)
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "array-of-tables|ERR E_TOML_MISSING|1.1|E_TOML_FLOAT|296638320000000|",
+            "|E_TOML_PARSE|# c\nf = 1.5",
+            "[opts]\nratio = 0.25\n\n[opts.extra]\na = [1, { b = 2 }]\n",
+        ],
+    );
+}
