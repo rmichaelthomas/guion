@@ -1,0 +1,17 @@
+[package]
+name = "guion-unicode-icu-harness"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Records what ICU4X 2.4 does (casefolding, normalization, collation, segmentation, speed) as fixtures for the guion-unicode build. Not a member of the repository workspace; the workspace lock never lists icu_collator or icu_segmenter."
+
+[dependencies]
+icu_casemap = "=2.4.0"
+icu_normalizer = "=2.4.0"
+icu_properties = "=2.4.0"
+icu_collator = "=2.4.0"
+icu_segmenter = "=2.4.0"
+icu_locale = "=2.4.0"
+
+# Standalone: not a member of the repository workspace.
+[workspace]

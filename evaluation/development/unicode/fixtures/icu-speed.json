@@ -1,0 +1,14 @@
+{
+  "bytes": 10000002,
+  "icu4x": "2.4.0",
+  "method": "best of 5, release build, single thread",
+  "casefold": 0.038909,
+  "uppercase": 0.039903,
+  "lowercase": 0.039345,
+  "nfc": 0.031274,
+  "nfd": 0.031203,
+  "nfkc": 0.037266,
+  "graphemes": 0.039664,
+  "collation_sort": 0.526171,
+  "collation_sort_keys": 0.127914
+}
