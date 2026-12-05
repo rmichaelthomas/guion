@@ -6,7 +6,7 @@
 //! Added modules, functions, records and record fields are reported as additions and pass.
 //! Everything else in the document (the `deprecated` note, `source`, summaries) is not part of
 //! the signature and is ignored.
-use serde_json::Value;
+use guion_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -15,7 +15,7 @@ fn read(path: &str) -> Result<Value, String> {
     let text =
         fs::read_to_string(Path::new(path)).map_err(|error| format!("read {path}: {error}"))?;
     let value: Value =
-        serde_json::from_str(&text).map_err(|error| format!("parse {path}: {error}"))?;
+        guion_json::from_str(&text).map_err(|error| format!("parse {path}: {error}"))?;
     if value["kind"] != "guion_std_surface" {
         return Err(format!(
             "{path} is not a `guion doc --all --json` document (kind `guion_std_surface`)"

@@ -78,7 +78,7 @@ fn site_cli_version_line_matches_the_binary() {
         .arg("--version")
         .output()
         .expect("start Guion version command");
-    let cli: serde_json::Value = serde_json::from_str(
+    let cli: guion_json::Value = guion_json::from_str(
         &std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../site/src/content/cli.json"),
@@ -138,8 +138,8 @@ fn temporal_resolver_api_and_example_are_discoverable_to_agents() {
     assert!(host_api.contains("gap"));
     assert!(host_api.contains("2026c"));
 
-    let index: serde_json::Value =
-        serde_json::from_slice(&fs::read(repository.join("docs/agents/index.json")).unwrap())
+    let index: guion_json::Value =
+        guion_json::from_slice(&fs::read(repository.join("docs/agents/index.json")).unwrap())
             .unwrap();
     let example = index["examples"]
         .as_array()
@@ -293,7 +293,7 @@ fn sync_json_reports_arguments_and_missing_python_configuration() {
         .unwrap();
     assert_eq!(no_python.status.code(), Some(1));
     assert!(no_python.stderr.is_empty());
-    let report: serde_json::Value = serde_json::from_slice(&no_python.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&no_python.stdout).unwrap();
     assert_eq!(report["kind"], "guion_sync_report");
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["status"], "failed");
@@ -304,7 +304,7 @@ fn sync_json_reports_arguments_and_missing_python_configuration() {
         .output()
         .unwrap();
     assert_eq!(missing.status.code(), Some(1));
-    let report: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&missing.stdout).unwrap();
     assert_eq!(report["kind"], "guion_sync_report");
     assert_eq!(report["diagnostic"]["code"], "E_PROJECT_NOT_FOUND");
 
@@ -313,7 +313,7 @@ fn sync_json_reports_arguments_and_missing_python_configuration() {
         .output()
         .unwrap();
     assert_eq!(args.status.code(), Some(1));
-    let report: serde_json::Value = serde_json::from_slice(&args.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&args.stdout).unwrap();
     assert_eq!(report["diagnostic"]["code"], "E_SYNC_ARGUMENT");
     let _ = fs::remove_dir_all(base);
 }
@@ -360,7 +360,7 @@ fn failed_dependency_update_preserves_the_previous_locked_environment() {
         .output()
         .unwrap();
     assert_eq!(report.status.code(), Some(1));
-    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&report.stdout).unwrap();
     assert_eq!(report["diagnostic"]["code"], "E_DEPENDENCY_INSTALL_FAILED");
     assert_eq!(
         fs::read_to_string(bridge.join("uv.lock")).unwrap(),
@@ -436,7 +436,7 @@ exit 99
         "{}",
         String::from_utf8_lossy(&report.stdout)
     );
-    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&report.stdout).unwrap();
     assert_eq!(report["status"], "succeeded");
     assert_eq!(report["updated"], true);
     let committed_uv_lock = fs::read_to_string(bridge.join("uv.lock")).unwrap();
@@ -460,7 +460,7 @@ exit 99
         "{}",
         String::from_utf8_lossy(&launched.stdout)
     );
-    let run_report: serde_json::Value = serde_json::from_slice(&launched.stdout).unwrap();
+    let run_report: guion_json::Value = guion_json::from_slice(&launched.stdout).unwrap();
     assert_eq!(run_report["status"], "passed");
     let _ = fs::remove_dir_all(base);
 }
@@ -474,7 +474,7 @@ fn core_doctor_json_reports_disabled_python_interop() {
         .unwrap();
     assert!(report.status.success());
     assert!(report.stderr.is_empty());
-    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&report.stdout).unwrap();
     assert_eq!(report["kind"], "guion_doctor_report");
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["python_interop"], "disabled");
@@ -498,7 +498,7 @@ fn doctor_json_reports_native_and_python_interop_readiness() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(report.stderr.is_empty());
-    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&report.stdout).unwrap();
     assert_eq!(report["kind"], "guion_doctor_report");
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["runtime"]["status"], "available");
@@ -518,7 +518,7 @@ fn doctor_json_reports_native_and_python_interop_readiness() {
         .output()
         .unwrap();
     assert!(explicit_python.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&explicit_python.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&explicit_python.stdout).unwrap();
     assert_eq!(report["capabilities"]["python_calls"], true);
     assert_eq!(report["python"]["sidecar_mode"], "explicit");
     assert_eq!(report["python"]["interpreter"], "/opt/custom/python3");
@@ -577,7 +577,7 @@ fn run_json_reports_python_native_images_loaded_dynamically() {
         "{}",
         String::from_utf8_lossy(&report.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&report.stdout).unwrap();
     assert_eq!(report["kind"], "guion_run_report");
     assert_eq!(
         report["python_native_image_observation"],
@@ -585,7 +585,7 @@ fn run_json_reports_python_native_images_loaded_dynamically() {
     );
     let library = fs::canonicalize(library).unwrap();
     assert!(report["python_native_images"].as_array().unwrap().contains(
-        &serde_json::Value::String(library.to_string_lossy().into_owned())
+        &guion_json::Value::String(library.to_string_lossy().into_owned())
     ));
     let _ = fs::remove_dir_all(base);
 }
@@ -637,7 +637,7 @@ fn run_json_keeps_python_native_images_observed_before_a_call_failure() {
         "{}",
         String::from_utf8_lossy(&report.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&report.stdout).unwrap();
     assert_eq!(report["status"], "failed");
     assert_eq!(report["diagnostic"]["code"], "R_PYTHON_CALL");
     assert_eq!(
@@ -646,7 +646,7 @@ fn run_json_keeps_python_native_images_observed_before_a_call_failure() {
     );
     let library = fs::canonicalize(library).unwrap();
     assert!(report["python_native_images"].as_array().unwrap().contains(
-        &serde_json::Value::String(library.to_string_lossy().into_owned())
+        &guion_json::Value::String(library.to_string_lossy().into_owned())
     ));
     let _ = fs::remove_dir_all(base);
 }
@@ -685,14 +685,14 @@ fn package_json_reports_package_identity_verification_and_argument_failures() {
         String::from_utf8_lossy(&packaged.stderr)
     );
     assert!(packaged.stderr.is_empty());
-    let report: serde_json::Value = serde_json::from_slice(&packaged.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&packaged.stdout).unwrap();
     assert_eq!(report["kind"], "guion_package_report");
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["directory"], package.to_string_lossy().as_ref());
     assert_eq!(report["package_schema_version"], 2);
     assert_eq!(
         report["artifact_sha256"],
-        serde_json::from_slice::<serde_json::Value>(
+        guion_json::from_slice::<guion_json::Value>(
             &fs::read(package.join("PACKAGE.json")).unwrap()
         )
         .unwrap()["artifact_sha256"]
@@ -715,7 +715,7 @@ fn package_json_reports_package_identity_verification_and_argument_failures() {
         String::from_utf8_lossy(&verified.stderr)
     );
     assert!(verified.stderr.is_empty());
-    let verification: serde_json::Value = serde_json::from_slice(&verified.stdout).unwrap();
+    let verification: guion_json::Value = guion_json::from_slice(&verified.stdout).unwrap();
     assert_eq!(verification["kind"], "guion_package_verification_report");
     assert_eq!(verification["status"], "verified");
 
@@ -726,7 +726,7 @@ fn package_json_reports_package_identity_verification_and_argument_failures() {
         .unwrap();
     assert_eq!(rejected.status.code(), Some(1));
     assert!(rejected.stderr.is_empty());
-    let diagnostic: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    let diagnostic: guion_json::Value = guion_json::from_slice(&rejected.stdout).unwrap();
     assert_eq!(diagnostic["diagnostic"]["code"], "E_PACKAGE_VERIFY_FAILED");
 
     let existing_output = Command::new(env!("CARGO_BIN_EXE_guion"))
@@ -741,7 +741,7 @@ fn package_json_reports_package_identity_verification_and_argument_failures() {
         .unwrap();
     assert_eq!(existing_output.status.code(), Some(1));
     assert!(existing_output.stderr.is_empty());
-    let diagnostic: serde_json::Value = serde_json::from_slice(&existing_output.stdout).unwrap();
+    let diagnostic: guion_json::Value = guion_json::from_slice(&existing_output.stdout).unwrap();
     assert_eq!(diagnostic["diagnostic"]["code"], "E_PACKAGE_OUTPUT_EXISTS");
 
     #[cfg(unix)]
@@ -762,7 +762,7 @@ fn package_json_reports_package_identity_verification_and_argument_failures() {
             .unwrap();
         assert_eq!(rejected.status.code(), Some(1));
         assert!(rejected.stderr.is_empty());
-        let diagnostic: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+        let diagnostic: guion_json::Value = guion_json::from_slice(&rejected.stdout).unwrap();
         assert_eq!(diagnostic["diagnostic"]["code"], "E_PACKAGE_OUTPUT_EXISTS");
         assert!(fs::symlink_metadata(&dangling)
             .unwrap()
@@ -801,7 +801,7 @@ fn package_json_reports_package_identity_verification_and_argument_failures() {
         String::from_utf8_lossy(&unicode_verified.stderr)
     );
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&unicode_verified.stdout).unwrap()["status"],
+        guion_json::from_slice::<guion_json::Value>(&unicode_verified.stdout).unwrap()["status"],
         "verified"
     );
     let unicode_launch = Command::new(unicode_package.join("run"))
@@ -824,7 +824,7 @@ fn package_json_reports_package_identity_verification_and_argument_failures() {
         .unwrap();
     assert_eq!(missing.status.code(), Some(1));
     assert!(missing.stderr.is_empty());
-    let diagnostic: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    let diagnostic: guion_json::Value = guion_json::from_slice(&missing.stdout).unwrap();
     assert_eq!(diagnostic["kind"], "guion_diagnostic");
     assert_eq!(diagnostic["diagnostic"]["code"], "E_PROJECT_NOT_FOUND");
 
@@ -852,7 +852,7 @@ fn package_json_reports_package_identity_verification_and_argument_failures() {
         .unwrap();
     assert_eq!(broken.status.code(), Some(1));
     assert!(broken.stderr.is_empty());
-    let diagnostic: serde_json::Value = serde_json::from_slice(&broken.stdout).unwrap();
+    let diagnostic: guion_json::Value = guion_json::from_slice(&broken.stdout).unwrap();
     assert_eq!(diagnostic["diagnostic"]["code"], "E_NAME_UNKNOWN");
     assert_eq!(diagnostic["diagnostic"]["line"], 2);
     let _ = fs::remove_dir_all(base);
@@ -904,8 +904,8 @@ fn package_builds_a_relocatable_app_with_declared_resources() {
     );
     assert!(package.join("app.gub").is_file());
     assert!(package.join("guion").is_file());
-    let package_report: serde_json::Value =
-        serde_json::from_slice(&fs::read(package.join("PACKAGE.json")).unwrap()).unwrap();
+    let package_report: guion_json::Value =
+        guion_json::from_slice(&fs::read(package.join("PACKAGE.json")).unwrap()).unwrap();
     let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
     assert_eq!(
         package_report["target"],
@@ -1148,8 +1148,8 @@ fn package_bundles_python_runtime_and_dependencies_for_offline_relocated_run() {
     assert!(package.join("examples/sample-feed.xml").is_file());
     assert!(package.join("feed_inbox.py").is_file());
     assert!(!package.join("main.gu").exists());
-    let package_metadata: serde_json::Value =
-        serde_json::from_slice(&fs::read(package.join("PACKAGE.json")).unwrap()).unwrap();
+    let package_metadata: guion_json::Value =
+        guion_json::from_slice(&fs::read(package.join("PACKAGE.json")).unwrap()).unwrap();
     assert_eq!(package_metadata["schema_version"], 2);
     assert!(package_metadata["python_runtime"]["python_runtime_sha256"]
         .as_str()
@@ -1279,8 +1279,8 @@ fn package_runs_compiled_python_wheels_after_relocation_without_python_setup() {
         guion_model::Artifact::CURRENT_VERSION,
         "native-wheel packaging must use the current artifact format"
     );
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&fs::read(package.join("PACKAGE.json")).unwrap()).unwrap();
+    let metadata: guion_json::Value =
+        guion_json::from_slice(&fs::read(package.join("PACKAGE.json")).unwrap()).unwrap();
     assert_eq!(metadata["python_runtime"]["version"], "3.14.8");
     assert_eq!(metadata["python_runtime"]["uv_version"], "0.13.4");
     println!(
@@ -1294,8 +1294,8 @@ fn package_runs_compiled_python_wheels_after_relocation_without_python_setup() {
     assert!(metadata["python_runtime"]["python_runtime_size_bytes"]
         .as_u64()
         .is_some_and(|size| size > 0));
-    let dependency_report: serde_json::Value =
-        serde_json::from_slice(&fs::read(package.join("PYTHON-DEPENDENCIES.json")).unwrap())
+    let dependency_report: guion_json::Value =
+        guion_json::from_slice(&fs::read(package.join("PYTHON-DEPENDENCIES.json")).unwrap())
             .unwrap();
     let packages = dependency_report["packages"].as_array().unwrap();
     assert!(packages.iter().any(|record| {
@@ -1320,8 +1320,8 @@ fn package_runs_compiled_python_wheels_after_relocation_without_python_setup() {
             .unwrap_or_else(|| panic!("dependency report is missing runtime component {required}"));
         assert!(!component["license_files"].as_array().unwrap().is_empty());
     }
-    let native_report: serde_json::Value =
-        serde_json::from_slice(&fs::read(package.join("NATIVE-DEPENDENCIES.json")).unwrap())
+    let native_report: guion_json::Value =
+        guion_json::from_slice(&fs::read(package.join("NATIVE-DEPENDENCIES.json")).unwrap())
             .unwrap();
     let cached_native_images = native_report["cached_images"]
         .as_array()
@@ -1448,24 +1448,24 @@ fn package_runs_compiled_python_wheels_after_relocation_without_python_setup() {
     let package_metadata_path = relocated.join("PACKAGE.json");
     let original_native_report = fs::read(&native_report_path).unwrap();
     let original_package_metadata = fs::read(&package_metadata_path).unwrap();
-    let mut modified_report: serde_json::Value =
-        serde_json::from_slice(&original_native_report).unwrap();
+    let mut modified_report: guion_json::Value =
+        guion_json::from_slice(&original_native_report).unwrap();
     let owner_image = modified_report["images"]
         .as_array_mut()
         .unwrap()
         .iter_mut()
         .find(|image| image["path"].as_str().unwrap().contains("site-packages"))
         .unwrap();
-    owner_image["owner"]["name"] = serde_json::Value::String("forged-owner".into());
-    let modified_report_bytes = serde_json::to_vec_pretty(&modified_report).unwrap();
+    owner_image["owner"]["name"] = guion_json::Value::String("forged-owner".into());
+    let modified_report_bytes = guion_json::to_vec_pretty(&modified_report).unwrap();
     fs::write(&native_report_path, &modified_report_bytes).unwrap();
-    let mut modified_metadata: serde_json::Value =
-        serde_json::from_slice(&original_package_metadata).unwrap();
+    let mut modified_metadata: guion_json::Value =
+        guion_json::from_slice(&original_package_metadata).unwrap();
     modified_metadata["native_dependency_report_sha256"] =
-        serde_json::Value::String(format!("{:x}", Sha256::digest(&modified_report_bytes)));
+        guion_json::Value::String(format!("{:x}", Sha256::digest(&modified_report_bytes)));
     fs::write(
         &package_metadata_path,
-        serde_json::to_vec_pretty(&modified_metadata).unwrap(),
+        guion_json::to_vec_pretty(&modified_metadata).unwrap(),
     )
     .unwrap();
     let rejected_owner = Command::new(env!("CARGO_BIN_EXE_guion"))
@@ -1720,7 +1720,7 @@ fn inspect_json_explains_exact_http_grants_for_runtime_urls() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["network_grant"]["required_for_entry"], true);
     assert_eq!(report["network_grant"]["manifest_key"], "[network].hosts");
     assert_eq!(
@@ -1768,7 +1768,7 @@ fn clock_grant_is_reported_and_can_be_enabled_by_manifest_or_run_option() {
         .output()
         .unwrap();
     assert!(inspect.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&inspect.stdout).unwrap();
     assert_eq!(report["clock_grant"]["required_for_entry"], true);
     assert_eq!(report["clock_grant"]["manifest_key"], "[clock].enabled");
     assert_eq!(
@@ -1843,7 +1843,7 @@ fn source_run_cache_hits_repeated_graph_and_invalidates_direct_and_transitive_ed
         String::from_utf8_lossy(&first.stdout),
         String::from_utf8_lossy(&first.stderr),
     );
-    let first: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    let first: guion_json::Value = guion_json::from_slice(&first.stdout).unwrap();
     assert_eq!(first["source_cache"], "miss");
     assert_eq!(first["program_stdout"], "before\n");
 
@@ -1853,7 +1853,7 @@ fn source_run_cache_hits_repeated_graph_and_invalidates_direct_and_transitive_ed
         "{}",
         String::from_utf8_lossy(&repeated.stderr)
     );
-    let repeated: serde_json::Value = serde_json::from_slice(&repeated.stdout).unwrap();
+    let repeated: guion_json::Value = guion_json::from_slice(&repeated.stdout).unwrap();
     assert_eq!(repeated["source_cache"], "hit");
     assert_eq!(repeated["program_stdout"], "before\n");
 
@@ -1868,7 +1868,7 @@ fn source_run_cache_hits_repeated_graph_and_invalidates_direct_and_transitive_ed
         "{}",
         String::from_utf8_lossy(&direct.stderr)
     );
-    let direct: serde_json::Value = serde_json::from_slice(&direct.stdout).unwrap();
+    let direct: guion_json::Value = guion_json::from_slice(&direct.stdout).unwrap();
     assert_eq!(direct["source_cache"], "miss");
     assert_eq!(direct["program_stdout"], "direct edit\n");
 
@@ -1888,7 +1888,7 @@ fn source_run_cache_hits_repeated_graph_and_invalidates_direct_and_transitive_ed
         "{}",
         String::from_utf8_lossy(&transitive.stderr)
     );
-    let transitive: serde_json::Value = serde_json::from_slice(&transitive.stdout).unwrap();
+    let transitive: guion_json::Value = guion_json::from_slice(&transitive.stdout).unwrap();
     assert_eq!(transitive["source_cache"], "miss");
     assert_eq!(transitive["program_stdout"], "transitive edit\n");
 }
@@ -1907,7 +1907,7 @@ fn source_run_cache_invalidates_manifest_lock_and_standard_library_changes() {
         "{}",
         String::from_utf8_lossy(&first.stderr)
     );
-    let first: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    let first: guion_json::Value = guion_json::from_slice(&first.stdout).unwrap();
     assert_eq!(first["source_cache"], "miss");
 
     let granted_clock = run_source_cache(&project, &["--allow-clock"]);
@@ -1917,7 +1917,7 @@ fn source_run_cache_invalidates_manifest_lock_and_standard_library_changes() {
         String::from_utf8_lossy(&granted_clock.stdout),
         String::from_utf8_lossy(&granted_clock.stderr),
     );
-    let granted_clock: serde_json::Value = serde_json::from_slice(&granted_clock.stdout).unwrap();
+    let granted_clock: guion_json::Value = guion_json::from_slice(&granted_clock.stdout).unwrap();
     assert_eq!(granted_clock["source_cache"], "miss");
 
     let mut manifest = fs::read_to_string(project.join("guion.toml")).unwrap();
@@ -1929,8 +1929,8 @@ fn source_run_cache_invalidates_manifest_lock_and_standard_library_changes() {
         "{}",
         String::from_utf8_lossy(&changed_manifest.stderr)
     );
-    let changed_manifest: serde_json::Value =
-        serde_json::from_slice(&changed_manifest.stdout).unwrap();
+    let changed_manifest: guion_json::Value =
+        guion_json::from_slice(&changed_manifest.stdout).unwrap();
     assert_eq!(changed_manifest["source_cache"], "miss");
 
     fs::write(
@@ -1945,7 +1945,7 @@ fn source_run_cache_invalidates_manifest_lock_and_standard_library_changes() {
         String::from_utf8_lossy(&changed_lock.stdout),
         String::from_utf8_lossy(&changed_lock.stderr),
     );
-    let changed_lock: serde_json::Value = serde_json::from_slice(&changed_lock.stdout).unwrap();
+    let changed_lock: guion_json::Value = guion_json::from_slice(&changed_lock.stdout).unwrap();
     assert_eq!(changed_lock["source_cache"], "miss");
 
     let (stdlib_project, _stdlib_cleanup) = source_cache_project("stdlib");
@@ -1971,7 +1971,7 @@ fn source_run_cache_invalidates_manifest_lock_and_standard_library_changes() {
         "{}",
         String::from_utf8_lossy(&stdlib_first.stderr)
     );
-    let stdlib_first: serde_json::Value = serde_json::from_slice(&stdlib_first.stdout).unwrap();
+    let stdlib_first: guion_json::Value = guion_json::from_slice(&stdlib_first.stdout).unwrap();
     assert_eq!(stdlib_first["source_cache"], "miss");
     let stdlib_repeat = Command::new(env!("CARGO_BIN_EXE_guion"))
         .args(["run", "--json", stdlib_project.to_str().unwrap()])
@@ -1983,7 +1983,7 @@ fn source_run_cache_invalidates_manifest_lock_and_standard_library_changes() {
         "{}",
         String::from_utf8_lossy(&stdlib_repeat.stderr)
     );
-    let stdlib_repeat: serde_json::Value = serde_json::from_slice(&stdlib_repeat.stdout).unwrap();
+    let stdlib_repeat: guion_json::Value = guion_json::from_slice(&stdlib_repeat.stdout).unwrap();
     assert_eq!(stdlib_repeat["source_cache"], "hit");
     fs::write(
         standard.join("greeting.gu"),
@@ -2000,7 +2000,7 @@ fn source_run_cache_invalidates_manifest_lock_and_standard_library_changes() {
         "{}",
         String::from_utf8_lossy(&changed_stdlib.stderr)
     );
-    let changed_stdlib: serde_json::Value = serde_json::from_slice(&changed_stdlib.stdout).unwrap();
+    let changed_stdlib: guion_json::Value = guion_json::from_slice(&changed_stdlib.stdout).unwrap();
     assert_eq!(changed_stdlib["source_cache"], "miss");
     assert_eq!(changed_stdlib["program_stdout"], "two\n");
 }
@@ -2028,7 +2028,7 @@ fn source_run_cache_rejects_corrupt_entries_and_project_root_symlink_escape() {
         "{}",
         String::from_utf8_lossy(&rebuilt.stderr)
     );
-    let rebuilt: serde_json::Value = serde_json::from_slice(&rebuilt.stdout).unwrap();
+    let rebuilt: guion_json::Value = guion_json::from_slice(&rebuilt.stdout).unwrap();
     assert_eq!(rebuilt["source_cache"], "miss");
     assert_eq!(rebuilt["program_stdout"], "42\n");
 
@@ -2051,7 +2051,7 @@ fn source_run_cache_rejects_corrupt_entries_and_project_root_symlink_escape() {
             "{}",
             String::from_utf8_lossy(&run.stderr)
         );
-        let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        let report: guion_json::Value = guion_json::from_slice(&run.stdout).unwrap();
         assert_eq!(report["source_cache"], "disabled");
         assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
     }
@@ -2080,7 +2080,7 @@ fn source_run_cache_no_cache_concurrent_writers_and_clean_are_bounded() {
         "{}",
         String::from_utf8_lossy(&bypass.stderr)
     );
-    let bypass: serde_json::Value = serde_json::from_slice(&bypass.stdout).unwrap();
+    let bypass: guion_json::Value = guion_json::from_slice(&bypass.stdout).unwrap();
     assert_eq!(bypass["source_cache"], "bypassed");
     assert_eq!(fs::read(&cache_file).unwrap(), original_cache);
 
@@ -2101,7 +2101,7 @@ fn source_run_cache_no_cache_concurrent_writers_and_clean_are_bounded() {
         "{}",
         String::from_utf8_lossy(&after.stderr)
     );
-    let after: serde_json::Value = serde_json::from_slice(&after.stdout).unwrap();
+    let after: guion_json::Value = guion_json::from_slice(&after.stdout).unwrap();
     assert_eq!(after["source_cache"], "hit");
     assert!(fs::metadata(&cache_file).unwrap().len() <= 128 * 1024 * 1024);
 
@@ -2141,7 +2141,7 @@ fn run_json_exposes_opt_in_compile_and_runtime_phase_timings() {
         String::from_utf8_lossy(&profiled.stdout),
         String::from_utf8_lossy(&profiled.stderr),
     );
-    let profiled: serde_json::Value = serde_json::from_slice(&profiled.stdout).unwrap();
+    let profiled: guion_json::Value = guion_json::from_slice(&profiled.stdout).unwrap();
     assert_eq!(profiled["program_stdout"], "42\n");
     assert_eq!(profiled["source_cache"], "bypassed");
     for phase in [
@@ -2170,7 +2170,7 @@ fn run_json_exposes_opt_in_compile_and_runtime_phase_timings() {
 
     let ordinary = run_source_cache(&project, &[]);
     assert!(ordinary.status.success());
-    let ordinary: serde_json::Value = serde_json::from_slice(&ordinary.stdout).unwrap();
+    let ordinary: guion_json::Value = guion_json::from_slice(&ordinary.stdout).unwrap();
     assert!(ordinary.get("phase_timings_ns").is_none());
 }
 
@@ -2194,16 +2194,16 @@ fn inspect_json_reports_transitive_runtime_and_opaque_python_effects() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["kind"], "guion_inspection_report");
     assert_eq!(report["schema_version"], 1);
     assert_eq!(
         report["functions"]["main"]["effects"],
-        serde_json::json!(["filesystem.read", "output.write", "python.opaque"])
+        guion_json::json!(["filesystem.read", "output.write", "python.opaque"])
     );
     assert_eq!(
         report["functions"]["load"]["effects"],
-        serde_json::json!(["filesystem.read"])
+        guion_json::json!(["filesystem.read"])
     );
     assert_eq!(report["python_calls"][0]["effect"], "opaque_external");
     assert_eq!(
@@ -2382,23 +2382,23 @@ fn inspect_json_compares_reachable_effects_with_manifest_grants() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert!(report["required_effects"]
         .as_array()
         .unwrap()
-        .contains(&serde_json::json!("network.http")));
+        .contains(&guion_json::json!("network.http")));
     assert!(report["required_effects"]
         .as_array()
         .unwrap()
-        .contains(&serde_json::json!("filesystem.write")));
+        .contains(&guion_json::json!("filesystem.write")));
     assert!(!report["required_effects"]
         .as_array()
         .unwrap()
-        .contains(&serde_json::json!("clock.read")));
+        .contains(&guion_json::json!("clock.read")));
     assert_eq!(report["manifest_grants"]["provenance"], "guion.toml");
     assert_eq!(
         report["manifest_grants"]["network_hosts"],
-        serde_json::json!(["api.example.test"])
+        guion_json::json!(["api.example.test"])
     );
     assert_eq!(
         report["grant_assessment"]["network_http"],
@@ -2425,7 +2425,7 @@ fn inspect_json_compares_reachable_effects_with_manifest_grants() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["grant_assessment"]["network_http"], "missing");
 
     fs::remove_file(base.join("guion.toml")).unwrap();
@@ -2435,7 +2435,7 @@ fn inspect_json_compares_reachable_effects_with_manifest_grants() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         report["grant_assessment"]["network_http"],
         "unknown_external_runner"
@@ -2469,7 +2469,7 @@ fn inspect_json_compares_reachable_effects_with_manifest_grants() {
         "{}",
         String::from_utf8_lossy(&inspected.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&inspected.stdout).unwrap();
     assert_eq!(
         report["manifest_grants"]["provenance"],
         "artifact_without_project_manifest"
@@ -2727,7 +2727,7 @@ fn build_json_reports_artifact_identity_and_source_diagnostics() {
         String::from_utf8_lossy(&built.stderr)
     );
     assert!(built.stderr.is_empty());
-    let report: serde_json::Value = serde_json::from_slice(&built.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&built.stdout).unwrap();
     assert_eq!(report["kind"], "guion_build_report");
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["source"], source.to_string_lossy().as_ref());
@@ -2764,7 +2764,7 @@ fn build_json_reports_artifact_identity_and_source_diagnostics() {
         .unwrap();
     assert_eq!(failed.status.code(), Some(1));
     assert!(failed.stderr.is_empty());
-    let diagnostic: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+    let diagnostic: guion_json::Value = guion_json::from_slice(&failed.stdout).unwrap();
     assert_eq!(diagnostic["kind"], "guion_diagnostic");
     assert_eq!(diagnostic["diagnostic"]["code"], "E_NAME_UNKNOWN");
     assert_eq!(diagnostic["diagnostic"]["line"], 2);
@@ -3010,11 +3010,11 @@ fn check_and_inspect_say_plainly_when_a_program_writes_files() {
         ));
         assert!(!guion(&[command, reader.to_str().unwrap()]).contains("writes files"));
     }
-    let report: serde_json::Value =
-        serde_json::from_str(&guion(&["check", "--json", writer.to_str().unwrap()])).unwrap();
+    let report: guion_json::Value =
+        guion_json::from_str(&guion(&["check", "--json", writer.to_str().unwrap()])).unwrap();
     assert_eq!(report["writes_files"], true);
-    let report: serde_json::Value =
-        serde_json::from_str(&guion(&["check", "--json", reader.to_str().unwrap()])).unwrap();
+    let report: guion_json::Value =
+        guion_json::from_str(&guion(&["check", "--json", reader.to_str().unwrap()])).unwrap();
     assert_eq!(report["writes_files"], false);
     let _ = fs::remove_dir_all(dir);
 }
@@ -3653,7 +3653,7 @@ fn doc_json_reports_function_record_and_python_signatures() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stderr.is_empty());
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["kind"], "guion_api_report");
     assert_eq!(report["schema_version"], 2);
     assert_eq!(report["functions"][0]["name"], "translate");
@@ -3692,7 +3692,7 @@ fn test_json_report_is_machine_readable_on_success_and_failure() {
         .output()
         .unwrap();
     assert!(passed.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&passed.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&passed.stdout).unwrap();
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["kind"], "guion_test_report");
     assert_eq!(report["summary"]["total"], 2);
@@ -3712,7 +3712,7 @@ fn test_json_report_is_machine_readable_on_success_and_failure() {
         .output()
         .unwrap();
     assert!(!failed.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&failed.stdout).unwrap();
     assert_eq!(report["summary"]["failed"], 1);
     assert_eq!(report["tests"][0]["status"], "failed");
     assert_eq!(report["tests"][0]["diagnostic"]["code"], "R_ASSERTION");
@@ -3740,7 +3740,7 @@ fn check_json_reports_compiler_success_and_source_diagnostics() {
         .output()
         .unwrap();
     assert!(passed.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&passed.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&passed.stdout).unwrap();
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["kind"], "guion_check_report");
     assert_eq!(report["status"], "passed");
@@ -3752,7 +3752,7 @@ fn check_json_reports_compiler_success_and_source_diagnostics() {
         .output()
         .unwrap();
     assert_eq!(failed.status.code(), Some(1));
-    let report: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&failed.stdout).unwrap();
     assert_eq!(report["kind"], "guion_diagnostic");
     assert_eq!(report["diagnostic"]["code"], "E_NAME_UNKNOWN");
     assert_eq!(report["diagnostic"]["source"], "main.gu");
@@ -3779,7 +3779,7 @@ fn run_json_report_captures_program_output_status_and_runtime_failure() {
         .output()
         .unwrap();
     assert_eq!(passed.status.code(), Some(23));
-    let report: serde_json::Value = serde_json::from_slice(&passed.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&passed.stdout).unwrap();
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["kind"], "guion_run_report");
     assert_eq!(report["status"], "passed");
@@ -3815,7 +3815,7 @@ fn run_json_report_captures_program_output_status_and_runtime_failure() {
         .output()
         .unwrap();
     assert_eq!(failed.status.code(), Some(1));
-    let report: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&failed.stdout).unwrap();
     assert_eq!(report["kind"], "guion_run_report");
     assert_eq!(report["status"], "failed");
     assert_eq!(report["program_stdout"], "before failure\n");
@@ -3829,7 +3829,7 @@ fn run_json_report_captures_program_output_status_and_runtime_failure() {
         .output()
         .unwrap();
     assert_eq!(compile_failed.status.code(), Some(1));
-    let report: serde_json::Value = serde_json::from_slice(&compile_failed.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&compile_failed.stdout).unwrap();
     assert_eq!(report["kind"], "guion_diagnostic");
     assert_eq!(report["diagnostic"]["code"], "E_NAME_UNKNOWN");
     assert_eq!(report["diagnostic"]["source"], "main.gu");
@@ -3857,7 +3857,7 @@ fn parallel_map_reuses_one_native_backend_across_workers() {
         .output()
         .unwrap();
     assert_eq!(run.status.code(), Some(0));
-    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&run.stdout).unwrap();
     assert_eq!(report["program_stdout"], "9327\n9327\n9327\n9327\n");
     assert_eq!(report["native_backend"]["compilations"], 1);
     assert!(report["native_backend"]["calls"].as_u64().unwrap() >= 4);
@@ -3887,7 +3887,7 @@ fn native_lowering_coalesces_straight_line_bytecode() {
         .output()
         .unwrap();
     assert_eq!(run.status.code(), Some(0));
-    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&run.stdout).unwrap();
     assert_eq!(report["program_stdout"], "42\n");
     let native = &report["native_backend"];
     let instructions = native["bytecode_instructions"].as_u64().unwrap();
@@ -3926,7 +3926,7 @@ fn run_json_step_limit_report_carries_used_and_limit() {
         .current_dir(&dir)
         .output()
         .unwrap();
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap_or_else(|e| {
         panic!(
             "{e}: {}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -4034,7 +4034,7 @@ fn doc_std_json_lists_json_get_text_safe() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["kind"], "guion_api_report");
     assert_eq!(report["schema_version"], 2);
     assert_eq!(report["source"], "std:json");
@@ -4111,7 +4111,7 @@ fn every_std_module_documents() {
             "std:{module}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
         let key = if RECORD_ONLY_STD_MODULES.contains(&module.as_str()) {
             "records"
         } else {
@@ -4132,7 +4132,7 @@ fn doc_all_json_is_sorted_and_covers_every_module() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["kind"], "guion_std_surface");
     assert_eq!(report["schema_version"], 1);
     let modules = report["modules"].as_array().unwrap();
@@ -4196,18 +4196,18 @@ fn check_json_reports_suggestions_only_when_there_are_candidates() {
         &["--json"],
         "fn iterate(n: Int) -> Int:\n    return n\n\nfn main() -> Int:\n    return iterat(1)\n",
     );
-    let report: serde_json::Value = serde_json::from_slice(&with.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&with.stdout).unwrap();
     assert_eq!(report["diagnostic"]["code"], "E_NAME_UNKNOWN");
     assert_eq!(
         report["diagnostic"]["suggestions"],
-        serde_json::json!(["iterate"])
+        guion_json::json!(["iterate"])
     );
     let without = check_unknown_call(
         "json-none",
         &["--json"],
         "fn main() -> Int:\n    return qzxwv(1)\n",
     );
-    let report: serde_json::Value = serde_json::from_slice(&without.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&without.stdout).unwrap();
     assert_eq!(report["diagnostic"]["code"], "E_NAME_UNKNOWN");
     assert!(report["diagnostic"].get("suggestions").is_none());
     let stderr = String::from_utf8_lossy(&without.stderr);
@@ -4270,9 +4270,9 @@ fn forming_a_function_value_attributes_its_effects_to_the_forming_function() {
         "{}",
         String::from_utf8_lossy(&inspect.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
-    let writer = serde_json::json!(["output.write"]);
-    let none = serde_json::json!([]);
+    let report: guion_json::Value = guion_json::from_slice(&inspect.stdout).unwrap();
+    let writer = guion_json::json!(["output.write"]);
+    let none = guion_json::json!([]);
     // Forming the value is enough; nothing calls it.
     assert_eq!(report["functions"]["former"]["effects"], writer);
     // Passing the name attributes the effect to the passer; the callee that only calls
@@ -4299,7 +4299,7 @@ fn forming_a_function_value_attributes_its_effects_to_the_forming_function() {
         "{}",
         String::from_utf8_lossy(&doc.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&doc.stdout).unwrap();
     let functions = report["functions"].as_array().unwrap();
     let find = |name: &str| {
         functions
@@ -4379,22 +4379,22 @@ fn inspect_json_reports_transitive_runtime_and_host_effects() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         report["functions"]["main"]["effects"],
-        serde_json::json!(["filesystem.read", "host.call", "output.write"])
+        guion_json::json!(["filesystem.read", "host.call", "output.write"])
     );
     assert_eq!(
         report["functions"]["title"]["effects"],
-        serde_json::json!(["host.call"])
+        guion_json::json!(["host.call"])
     );
     assert_eq!(
         report["functions"]["load"]["host_calls"],
-        serde_json::json!([])
+        guion_json::json!([])
     );
     assert_eq!(
         report["functions"]["main"]["host_calls"],
-        serde_json::json!(["app:lookup"])
+        guion_json::json!(["app:lookup"])
     );
     assert_eq!(report["host_calls"][0]["function"], "app:lookup");
     assert_eq!(report["host_calls"][0]["effect"], "host.call");
@@ -4402,7 +4402,7 @@ fn inspect_json_reports_transitive_runtime_and_host_effects() {
     assert_eq!(report["host_calls"][0]["parameters"][0]["type"], "Int");
     assert_eq!(report["host_calls"][0]["result"], "Text");
     assert_eq!(report["host_calls"][0]["reachable_from_entry"], true);
-    assert_eq!(report["python_calls"], serde_json::json!([]));
+    assert_eq!(report["python_calls"], guion_json::json!([]));
     let human = Command::new(env!("CARGO_BIN_EXE_guion"))
         .args(["inspect", file.to_str().unwrap()])
         .output()
@@ -4433,20 +4433,20 @@ fn doc_json_reports_host_function_signatures() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["host_functions"][0]["function"], "app:lookup");
     assert_eq!(report["host_functions"][0]["name"], "lookup");
     assert_eq!(report["host_functions"][0]["parameters"][0]["name"], "id");
     assert_eq!(report["host_functions"][0]["result"], "Text");
-    assert_eq!(report["python_functions"], serde_json::json!([]));
-    assert_eq!(report["optional_profiles"], serde_json::json!([]));
+    assert_eq!(report["python_functions"], guion_json::json!([]));
+    assert_eq!(report["optional_profiles"], guion_json::json!([]));
     let title = report["functions"]
         .as_array()
         .unwrap()
         .iter()
         .find(|function| function["name"] == "title")
         .unwrap();
-    assert_eq!(title["host_calls"], serde_json::json!(["app:lookup"]));
+    assert_eq!(title["host_calls"], guion_json::json!(["app:lookup"]));
     let human = Command::new(env!("CARGO_BIN_EXE_guion"))
         .args(["doc", source.to_str().unwrap()])
         .output()
@@ -4480,9 +4480,9 @@ fn check_succeeds_and_reports_the_host_effect_but_run_and_test_fail_unavailable(
     assert!(stdout.contains("effect host.call: app:lookup"), "{stdout}");
     let json = guion(&["check", "main.gu", "--json"]);
     assert!(json.status.success());
-    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(json["effects"], serde_json::json!(["host.call"]));
-    assert_eq!(json["host_calls"], serde_json::json!(["app:lookup"]));
+    let json: guion_json::Value = guion_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(json["effects"], guion_json::json!(["host.call"]));
+    assert_eq!(json["host_calls"], guion_json::json!(["app:lookup"]));
 
     let built = guion(&["build", "main.gu", "-o", "main.gub"]);
     assert!(
@@ -4517,12 +4517,12 @@ fn check_succeeds_and_reports_the_host_effect_but_run_and_test_fail_unavailable(
 
     let grants = guion(&["inspect", "--grants", "--json", "main.gu"]);
     assert!(grants.status.success());
-    let grants: serde_json::Value = serde_json::from_slice(&grants.stdout).unwrap();
+    let grants: guion_json::Value = guion_json::from_slice(&grants.stdout).unwrap();
     assert_eq!(grants["needs"][0]["effect"], "host_function");
     assert_eq!(grants["needs"][0]["target"], "app:lookup");
     assert_eq!(grants["needs"][0]["granted"], false);
-    assert_eq!(grants["needs"][0]["grant"], serde_json::Value::Null);
-    assert_eq!(grants["missing"], serde_json::json!([]));
+    assert_eq!(grants["needs"][0]["grant"], guion_json::Value::Null);
+    assert_eq!(grants["missing"], guion_json::json!([]));
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -4581,7 +4581,7 @@ fn the_documented_host_function_examples_check_and_inspect() {
         );
         let inspected = guion(&["inspect", "--json", path]);
         assert!(inspected.status.success(), "{path}");
-        let report: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+        let report: guion_json::Value = guion_json::from_slice(&inspected.stdout).unwrap();
         let found: Vec<&str> = report["host_calls"]
             .as_array()
             .unwrap()
@@ -4602,7 +4602,7 @@ fn the_documented_host_function_examples_check_and_inspect() {
             "{path}"
         );
     }
-    let report: serde_json::Value = serde_json::from_slice(
+    let report: guion_json::Value = guion_json::from_slice(
         &guion(&[
             "inspect",
             "--json",
@@ -4611,7 +4611,7 @@ fn the_documented_host_function_examples_check_and_inspect() {
         .stdout,
     )
     .unwrap();
-    let excerpt = serde_json::to_string_pretty(&serde_json::json!({
+    let excerpt = guion_json::to_string_pretty(&guion_json::json!({
         "host_calls": report["host_calls"]
     }))
     .unwrap();

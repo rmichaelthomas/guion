@@ -1,53 +1,15 @@
-use std::{
-    borrow::Cow,
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+//! `json_project_columns`: reads the rows of a JSON document straight into columns, without
+//! building the whole document, and with limits on items, nesting and integer size.
 
+use std::{borrow::Cow, collections::HashMap, collections::HashSet};
+
+use guion_json::{Code, Duplicates, Parser, Start, Value, ValueBuilder};
 use guion_model::JsonErrorValue;
-use serde::de::{DeserializeSeed, Error as DeError, MapAccess, SeqAccess, Visitor};
 
-use crate::json_decode::{
-    duplicate_json_key, escape_reserved_json_keys, restore_reserved_json_keys, source_position,
-    UniqueJsonSeed,
-};
+use crate::json_decode::source_position;
 
-const PRIVATE_NUMBER_KEY: &str = "$serde_json::private::Number";
 const INLINE_OBJECT_KEYS: usize = 4;
-
-struct JsonKey<'de>(Cow<'de, str>);
-
-impl<'de> serde::Deserialize<'de> for JsonKey<'de> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct KeyVisitor;
-
-        impl<'de> Visitor<'de> for KeyVisitor {
-            type Value = JsonKey<'de>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a JSON object key")
-            }
-
-            fn visit_borrowed_str<E: DeError>(self, value: &'de str) -> Result<Self::Value, E> {
-                Ok(JsonKey(Cow::Borrowed(value)))
-            }
-
-            fn visit_str<E: DeError>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(JsonKey(Cow::Owned(value.to_owned())))
-            }
-
-            fn visit_string<E: DeError>(self, value: String) -> Result<Self::Value, E> {
-                Ok(JsonKey(Cow::Owned(value)))
-            }
-        }
-
-        deserializer.deserialize_str(KeyVisitor)
-    }
-}
+const MAX_DEPTH: usize = 64;
 
 struct SeenKeys<'de> {
     inline: [Option<Cow<'de, str>>; INLINE_OBJECT_KEYS],
@@ -93,7 +55,7 @@ impl<'de> SeenKeys<'de> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum Mode {
     SearchPath(usize),
     Rows,
@@ -101,32 +63,67 @@ enum Mode {
     Ignore,
 }
 
-struct State {
+/// Why reading stopped.
+enum Failure {
+    /// The parser's own error, with its position.
+    Parse(guion_json::Error),
+    /// A limit or shape error that is not positioned yet: its position is where the parser is when
+    /// the enclosing array or object has been closed (or given up on).
+    Unpositioned { code: &'static str, message: String },
+    /// A limit or shape error with its position.
+    Fault {
+        code: &'static str,
+        message: String,
+        line: usize,
+        column: usize,
+    },
+    /// An object repeated a key; `offset` is where the second copy starts.
+    Duplicate { key: String, offset: usize },
+}
+
+impl From<guion_json::Error> for Failure {
+    fn from(error: guion_json::Error) -> Self {
+        Failure::Parse(error)
+    }
+}
+
+type Outcome = Result<(), Failure>;
+
+struct State<'f> {
     path: Vec<String>,
     fields: Vec<String>,
     field_indices: HashMap<String, usize>,
-    columns: Vec<Vec<serde_json::Value>>,
-    row_values: Vec<Option<serde_json::Value>>,
+    columns: Vec<Vec<Value>>,
+    row_values: Vec<Option<Value>>,
     found_rows: bool,
     items: usize,
     max_items: usize,
-    max_depth: usize,
     max_integer_digits: usize,
-    reserved_key: Option<String>,
-    duplicate: Rc<RefCell<Option<String>>>,
-    fault: Option<(String, String)>,
+    source: &'f str,
 }
 
-impl State {
-    fn fail<E: DeError>(&mut self, code: &str, message: &str) -> E {
-        self.fault = Some((code.to_owned(), message.to_owned()));
-        E::custom(message.to_owned())
+fn unpositioned(code: &'static str, message: &str) -> Failure {
+    Failure::Unpositioned {
+        code,
+        message: message.to_owned(),
     }
+}
 
-    fn add_items<E: DeError>(&mut self, count: usize) -> Result<(), E> {
+fn positioned(parser: &Parser<'_>, code: &'static str, message: &str) -> Failure {
+    let (line, column) = parser.position();
+    Failure::Fault {
+        code,
+        message: message.to_owned(),
+        line,
+        column,
+    }
+}
+
+impl State<'_> {
+    fn add_items(&mut self, count: usize) -> Outcome {
         self.items = self.items.saturating_add(count);
         if self.items > self.max_items {
-            return Err(self.fail(
+            return Err(unpositioned(
                 "R_COLLECTION_LIMIT",
                 "JSON collection exceeds the configured item limit",
             ));
@@ -134,16 +131,19 @@ impl State {
         Ok(())
     }
 
-    fn check_depth<E: DeError>(&mut self, depth: usize) -> Result<(), E> {
-        if depth > self.max_depth {
-            return Err(self.fail("R_JSON_DEPTH", "JSON nesting exceeds 64 levels"));
+    fn check_depth(&self, depth: usize) -> Outcome {
+        if depth > MAX_DEPTH {
+            return Err(unpositioned(
+                "R_JSON_DEPTH",
+                "JSON nesting exceeds 64 levels",
+            ));
         }
         Ok(())
     }
 
-    fn check_integer<E: DeError>(&mut self, digits: usize) -> Result<(), E> {
+    fn check_integer(&self, digits: usize) -> Outcome {
         if digits > self.max_integer_digits {
-            return Err(self.fail(
+            return Err(unpositioned(
                 "R_INTEGER_LIMIT",
                 "JSON integer exceeds the configured digit limit",
             ));
@@ -158,26 +158,10 @@ pub fn project_columns(
     fields: Vec<String>,
     max_items: usize,
     max_integer_digits: usize,
-) -> Result<serde_json::Value, JsonErrorValue> {
-    let (safe_source, reserved_key) = escape_reserved_json_keys(source);
-    let search_path = path
-        .iter()
-        .map(|part| {
-            if part == PRIVATE_NUMBER_KEY {
-                reserved_key.clone().unwrap_or_else(|| part.clone())
-            } else {
-                part.clone()
-            }
-        })
-        .collect::<Vec<_>>();
+) -> Result<Value, JsonErrorValue> {
     let mut field_indices = HashMap::with_capacity(fields.len());
     for (index, field) in fields.iter().enumerate() {
-        let source_field = if field == PRIVATE_NUMBER_KEY {
-            reserved_key.clone().unwrap_or_else(|| field.clone())
-        } else {
-            field.clone()
-        };
-        if field_indices.insert(source_field, index).is_some() {
+        if field_indices.insert(field.clone(), index).is_some() {
             return Err(json_error(
                 "R_JSON_FIELD",
                 format!("JSON projection repeats field {field:?}"),
@@ -188,9 +172,8 @@ pub fn project_columns(
     }
     let columns = (0..fields.len()).map(|_| Vec::new()).collect();
     let row_values = std::iter::repeat_with(|| None).take(fields.len()).collect();
-    let duplicate = Rc::new(RefCell::new(None));
-    let state = Rc::new(RefCell::new(State {
-        path: search_path,
+    let mut state = State {
+        path: path.clone(),
         fields,
         field_indices,
         columns,
@@ -198,58 +181,36 @@ pub fn project_columns(
         found_rows: false,
         items: 0,
         max_items,
-        max_depth: 64,
         max_integer_digits,
-        reserved_key: reserved_key.clone(),
-        duplicate: Rc::clone(&duplicate),
-        fault: None,
-    }));
-    let mut deserializer = serde_json::Deserializer::from_str(&safe_source);
+        source,
+    };
+    let mut parser = Parser::from_str(source).duplicates(Duplicates::Reject);
     let mode = if path.is_empty() {
         Mode::Rows
     } else {
         Mode::SearchPath(0)
     };
-    let parsed = ProjectSeed {
-        state: Rc::clone(&state),
-        mode,
-        depth: 1,
-    }
-    .deserialize(&mut deserializer);
-
-    if let Err(error) = parsed {
-        if let Some(key) = duplicate.borrow_mut().take() {
-            let offset = duplicate_json_key(source)
-                .map(|(_, offset)| offset)
-                .unwrap_or(source.len());
-            let (line, column) = source_position(source, offset);
-            let key = if reserved_key.as_deref() == Some(key.as_str()) {
-                PRIVATE_NUMBER_KEY.to_owned()
-            } else {
-                key
-            };
-            return Err(json_error(
-                "R_JSON_DUPLICATE_KEY",
-                format!("JSON object contains duplicate key `{key}`"),
+    let parsed = project_value(&mut parser, &mut state, mode, 1);
+    if let Err(failure) = parsed {
+        return Err(match failure {
+            Failure::Parse(error) => parse_failure(&error),
+            Failure::Duplicate { key, offset } => {
+                let (line, column) = source_position(source, offset);
+                duplicate_error(&key, line, column)
+            }
+            Failure::Fault {
+                code,
+                message,
                 line,
                 column,
-            ));
-        }
-        let (code, message) = state
-            .borrow_mut()
-            .fault
-            .take()
-            .unwrap_or_else(|| ("R_JSON_PARSE".to_owned(), error.to_string()));
-        return Err(json_error(&code, message, error.line(), error.column()));
+            } => json_error(code, message, line, column),
+            Failure::Unpositioned { code, message } => {
+                let (line, column) = parser.position();
+                json_error(code, message, line, column)
+            }
+        });
     }
-    deserializer.end().map_err(|error| {
-        json_error(
-            "R_JSON_PARSE",
-            error.to_string(),
-            error.line(),
-            error.column(),
-        )
-    })?;
+    parser.end().map_err(|error| parse_failure(&error))?;
     if let Some(offset) = oversized_integer_offset(source, max_integer_digits) {
         let (line, column) = source_position(source, offset);
         return Err(json_error(
@@ -260,7 +221,6 @@ pub fn project_columns(
         ));
     }
 
-    let mut state = state.borrow_mut();
     if !state.found_rows {
         return Err(json_error(
             "R_JSON_FIELD",
@@ -269,13 +229,34 @@ pub fn project_columns(
             1,
         ));
     }
-    let mut columns = serde_json::Map::new();
+    let mut columns = guion_json::Map::new();
     let fields = state.fields.clone();
     let values_by_column = std::mem::take(&mut state.columns);
     for (field, values) in fields.into_iter().zip(values_by_column) {
-        columns.insert(field, serde_json::Value::Array(values));
+        columns.insert(field, Value::Array(values));
     }
-    Ok(serde_json::Value::Object(columns))
+    Ok(Value::Object(columns))
+}
+
+fn duplicate_error(key: &str, line: usize, column: usize) -> JsonErrorValue {
+    json_error(
+        "R_JSON_DUPLICATE_KEY",
+        format!("JSON object contains duplicate key `{key}`"),
+        line,
+        column,
+    )
+}
+
+fn parse_failure(error: &guion_json::Error) -> JsonErrorValue {
+    if let Code::DuplicateKey(key) = error.code() {
+        return duplicate_error(key, error.line(), error.column());
+    }
+    json_error(
+        "R_JSON_PARSE",
+        error.to_string(),
+        error.line(),
+        error.column(),
+    )
 }
 
 fn json_error(
@@ -292,262 +273,254 @@ fn json_error(
     }
 }
 
-#[derive(Clone)]
-struct ProjectSeed {
-    state: Rc<RefCell<State>>,
-    mode: Mode,
-    depth: usize,
-}
+const SCALAR_SHAPE: &str = "JSON projection expected an object or row array";
 
-impl<'de> DeserializeSeed<'de> for ProjectSeed {
-    type Value = ();
-
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        deserializer.deserialize_any(ProjectVisitor {
-            state: self.state,
-            mode: self.mode,
-            depth: self.depth,
-        })
-    }
-}
-
-struct ProjectVisitor {
-    state: Rc<RefCell<State>>,
-    mode: Mode,
-    depth: usize,
-}
-
-impl<'de> Visitor<'de> for ProjectVisitor {
-    type Value = ();
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a JSON object containing the requested row array")
-    }
-
-    fn visit_bool<E: DeError>(self, _value: bool) -> Result<(), E> {
-        self.accept_scalar("JSON projection expected an object or row array")
-    }
-
-    fn visit_i64<E: DeError>(self, value: i64) -> Result<(), E> {
-        self.accept_integer(value.to_string().trim_start_matches('-').len())
-    }
-
-    fn visit_u64<E: DeError>(self, value: u64) -> Result<(), E> {
-        self.accept_integer(value.to_string().len())
-    }
-
-    fn visit_i128<E: DeError>(self, value: i128) -> Result<(), E> {
-        self.accept_integer(value.to_string().trim_start_matches('-').len())
-    }
-
-    fn visit_u128<E: DeError>(self, value: u128) -> Result<(), E> {
-        self.accept_integer(value.to_string().len())
-    }
-
-    fn visit_f64<E: DeError>(self, _value: f64) -> Result<(), E> {
-        self.accept_scalar("JSON projection expected an object or row array")
-    }
-
-    fn visit_str<E: DeError>(self, _value: &str) -> Result<(), E> {
-        self.accept_scalar("JSON projection expected an object or row array")
-    }
-
-    fn visit_string<E: DeError>(self, _value: String) -> Result<(), E> {
-        self.accept_scalar("JSON projection expected an object or row array")
-    }
-
-    fn visit_unit<E: DeError>(self) -> Result<(), E> {
-        self.accept_scalar("JSON projection expected an object or row array")
-    }
-
-    fn visit_none<E: DeError>(self) -> Result<(), E> {
-        self.accept_scalar("JSON projection expected an object or row array")
-    }
-
-    fn visit_some<D>(self, deserializer: D) -> Result<(), D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        ProjectSeed {
-            state: self.state,
-            mode: self.mode,
-            depth: self.depth,
-        }
-        .deserialize(deserializer)
-    }
-
-    fn visit_seq<A>(self, mut sequence: A) -> Result<(), A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        {
-            let mut state = self.state.borrow_mut();
-            state.check_depth(self.depth)?;
-            if !matches!(self.mode, Mode::Rows | Mode::Ignore) {
-                return Err(state.fail(
-                    "R_JSON_TYPE",
-                    "JSON projection path and rows must have the declared object/array shape",
-                ));
-            }
-            if matches!(self.mode, Mode::Rows) {
-                state.found_rows = true;
-            }
-        }
-        let rows = matches!(self.mode, Mode::Rows);
-        while let Some(()) = sequence.next_element_seed(ProjectSeed {
-            state: Rc::clone(&self.state),
-            mode: if rows { Mode::Row } else { Mode::Ignore },
-            depth: self.depth + 1,
-        })? {
-            self.state.borrow_mut().add_items::<A::Error>(1)?;
-        }
+/// A scalar is fine only inside a value that is being ignored.
+fn accept_scalar(parser: &Parser<'_>, mode: Mode) -> Outcome {
+    if matches!(mode, Mode::Ignore) {
         Ok(())
+    } else {
+        Err(positioned(parser, "R_JSON_TYPE", SCALAR_SHAPE))
     }
+}
 
-    fn visit_map<A>(self, mut map: A) -> Result<(), A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        {
-            let mut state = self.state.borrow_mut();
-            state.check_depth(self.depth)?;
-            if matches!(self.mode, Mode::Rows) {
-                return Err(state.fail(
-                    "R_JSON_TYPE",
-                    "JSON projection path must identify an array of row objects",
-                ));
+/// Puts the position on a failure raised inside a number or other scalar.
+fn position_scalar_failure(parser: &Parser<'_>, failure: Failure) -> Failure {
+    match failure {
+        Failure::Unpositioned { code, message } => {
+            let (line, column) = parser.position();
+            Failure::Fault {
+                code,
+                message,
+                line,
+                column,
             }
         }
-        if matches!(self.mode, Mode::Row) {
-            self.state.borrow_mut().row_values.fill(None);
+        other => other,
+    }
+}
+
+fn project_value(
+    parser: &mut Parser<'_>,
+    state: &mut State<'_>,
+    mode: Mode,
+    depth: usize,
+) -> Outcome {
+    match parser.start_value()? {
+        Start::Null | Start::Bool(_) | Start::String => accept_scalar(parser, mode),
+        Start::Number(number) => {
+            project_number(state, mode, depth, &number)
+                .map_err(|failure| position_scalar_failure(parser, failure))?;
+            // The checks above passed; whether the number may appear here is the same question as
+            // for any other scalar when it is an integer of 64 bits or fewer.
+            Ok(())
         }
-        let Some(first_key) = map.next_key::<JsonKey<'de>>()?.map(|key| key.0) else {
-            return if matches!(self.mode, Mode::Row) {
-                Err(self
-                    .state
-                    .borrow_mut()
-                    .fail("R_JSON_FIELD", "JSON row is missing projected fields"))
-            } else {
-                Ok(())
-            };
+        Start::Array => {
+            let body = project_array(parser, state, mode, depth);
+            finish_container(parser, body, |parser| parser.end_array())
+        }
+        Start::Object => {
+            let body = project_object(parser, state, mode, depth);
+            finish_container(parser, body, |parser| parser.end_object())
+        }
+    }
+}
+
+/// Closes an array or object after its members were read, or after a failure. A failure that has
+/// no position yet is positioned after the closing attempt, as the parser's own errors are.
+fn finish_container(
+    parser: &mut Parser<'_>,
+    body: Outcome,
+    end: impl FnOnce(&mut Parser<'_>) -> guion_json::Result<()>,
+) -> Outcome {
+    let closed = end(parser);
+    match body {
+        Ok(()) => closed.map_err(Failure::Parse),
+        Err(Failure::Unpositioned { code, message }) => {
+            let (line, column) = parser.position();
+            Err(Failure::Fault {
+                code,
+                message,
+                line,
+                column,
+            })
+        }
+        Err(other) => Err(other),
+    }
+}
+
+/// A number token. Integers that fit 64 bits are checked against the digit limit; any other number
+/// (a fraction, an exponent, or a larger integer) counts as a one-member object with a level of
+/// its own, which is how it has always been counted.
+fn project_number(
+    state: &mut State<'_>,
+    mode: Mode,
+    depth: usize,
+    number: &guion_json::Number,
+) -> Outcome {
+    let text = number.as_str();
+    let integer_digits = text.strip_prefix('-').unwrap_or(text);
+    if number.is_u64() || number.is_i64() {
+        state.check_integer(integer_digits.len())?;
+        return if matches!(mode, Mode::Ignore) {
+            Ok(())
+        } else {
+            Err(unpositioned("R_JSON_TYPE", SCALAR_SHAPE))
         };
-        if first_key.as_ref() == PRIVATE_NUMBER_KEY && !matches!(self.mode, Mode::Ignore) {
-            let number = map.next_value::<String>()?;
-            let digits = number
-                .strip_prefix('-')
-                .unwrap_or(&number)
-                .bytes()
-                .take_while(u8::is_ascii_digit)
-                .count();
-            self.state.borrow_mut().check_integer::<A::Error>(digits)?;
-            return self.accept_scalar("JSON projection expected an object or row array");
-        }
+    }
+    state.check_depth(depth)?;
+    if matches!(mode, Mode::Rows) {
+        return Err(unpositioned(
+            "R_JSON_TYPE",
+            "JSON projection path must identify an array of row objects",
+        ));
+    }
+    if matches!(mode, Mode::Row) {
+        state.row_values.fill(None);
+    }
+    if !matches!(mode, Mode::Ignore) {
+        let digits = integer_digits
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        state.check_integer(digits)?;
+        return Err(unpositioned("R_JSON_TYPE", SCALAR_SHAPE));
+    }
+    state.add_items(1)
+}
 
-        let mut seen = SeenKeys::new();
-        let mut key = Some(first_key);
-        while let Some(current_key) = key {
-            {
-                let mut state = self.state.borrow_mut();
-                state.add_items::<A::Error>(1)?;
-                if !seen.insert(current_key.clone()) {
-                    *state.duplicate.borrow_mut() = Some(current_key.to_string());
-                    return Err(A::Error::custom("duplicate JSON object key"));
-                }
-            }
-            let child_mode = match self.mode {
-                Mode::SearchPath(index) => {
-                    let state = self.state.borrow();
-                    if state
-                        .path
-                        .get(index)
-                        .is_some_and(|part| part == current_key.as_ref())
-                    {
-                        if index + 1 == state.path.len() {
-                            Mode::Rows
-                        } else {
-                            Mode::SearchPath(index + 1)
-                        }
+fn project_array(
+    parser: &mut Parser<'_>,
+    state: &mut State<'_>,
+    mode: Mode,
+    depth: usize,
+) -> Outcome {
+    state.check_depth(depth)?;
+    if !matches!(mode, Mode::Rows | Mode::Ignore) {
+        return Err(unpositioned(
+            "R_JSON_TYPE",
+            "JSON projection path and rows must have the declared object/array shape",
+        ));
+    }
+    if matches!(mode, Mode::Rows) {
+        state.found_rows = true;
+    }
+    let rows = matches!(mode, Mode::Rows);
+    let mut first = true;
+    while parser.array_has_next(&mut first)? {
+        project_value(
+            parser,
+            state,
+            if rows { Mode::Row } else { Mode::Ignore },
+            depth + 1,
+        )?;
+        state.add_items(1)?;
+    }
+    Ok(())
+}
+
+fn project_object(
+    parser: &mut Parser<'_>,
+    state: &mut State<'_>,
+    mode: Mode,
+    depth: usize,
+) -> Outcome {
+    state.check_depth(depth)?;
+    if matches!(mode, Mode::Rows) {
+        return Err(unpositioned(
+            "R_JSON_TYPE",
+            "JSON projection path must identify an array of row objects",
+        ));
+    }
+    if matches!(mode, Mode::Row) {
+        state.row_values.fill(None);
+    }
+    let mut first = true;
+    let mut key = parser.object_next_key(&mut first)?;
+    if key.is_none() {
+        return if matches!(mode, Mode::Row) {
+            Err(unpositioned(
+                "R_JSON_FIELD",
+                "JSON row is missing projected fields",
+            ))
+        } else {
+            Ok(())
+        };
+    }
+    let mut seen = SeenKeys::new();
+    while let Some((current_key, key_start)) = key {
+        state.add_items(1)?;
+        if !seen.insert(current_key.clone()) {
+            return Err(Failure::Duplicate {
+                key: current_key.to_string(),
+                offset: key_start,
+            });
+        }
+        let child_mode = match mode {
+            Mode::SearchPath(index) => {
+                if state
+                    .path
+                    .get(index)
+                    .is_some_and(|part| part == current_key.as_ref())
+                {
+                    if index + 1 == state.path.len() {
+                        Mode::Rows
                     } else {
-                        Mode::Ignore
+                        Mode::SearchPath(index + 1)
                     }
-                }
-                Mode::Row => {
-                    let selected = self
-                        .state
-                        .borrow()
-                        .field_indices
-                        .contains_key(current_key.as_ref());
-                    if selected {
-                        let mut duplicate = None;
-                        let value_result = map.next_value_seed(UniqueJsonSeed {
-                            duplicate: &mut duplicate,
-                        });
-                        if let Some(key) = duplicate.take() {
-                            *self.state.borrow().duplicate.borrow_mut() = Some(key);
-                        }
-                        let mut value = value_result?;
-                        if let Some(reserved_key) = self.state.borrow().reserved_key.clone() {
-                            restore_reserved_json_keys(&mut value, &reserved_key);
-                        }
-                        let (index, depth, max_integer_digits) = {
-                            let state = self.state.borrow();
-                            (
-                                state.field_indices[current_key.as_ref()],
-                                self.depth,
-                                state.max_integer_digits,
-                            )
-                        };
-                        let value_metrics = metrics(&value);
-                        if depth.saturating_add(value_metrics.depth) > 64 {
-                            return Err(self
-                                .state
-                                .borrow_mut()
-                                .fail("R_JSON_DEPTH", "JSON nesting exceeds 64 levels"));
-                        }
-                        if value_metrics
-                            .oversized_integer_digits
-                            .is_some_and(|digits| digits > max_integer_digits)
-                        {
-                            return Err(self.state.borrow_mut().fail(
-                                "R_INTEGER_LIMIT",
-                                "JSON integer exceeds the configured digit limit",
-                            ));
-                        }
-                        self.state
-                            .borrow_mut()
-                            .add_items::<A::Error>(value_metrics.item_count)?;
-                        self.state.borrow_mut().row_values[index] = Some(value);
-                        key = map.next_key::<JsonKey<'de>>()?.map(|key| key.0);
-                        continue;
-                    }
+                } else {
                     Mode::Ignore
                 }
-                Mode::Ignore => Mode::Ignore,
-                Mode::Rows => unreachable!(),
-            };
-            map.next_value_seed(ProjectSeed {
-                state: Rc::clone(&self.state),
-                mode: child_mode,
-                depth: self.depth + 1,
-            })?;
-            key = map.next_key::<JsonKey<'de>>()?.map(|key| key.0);
-        }
-        if matches!(self.mode, Mode::Row) {
-            let mut state = self.state.borrow_mut();
-            if let Some(missing) = state.row_values.iter().position(Option::is_none) {
-                let field = state.fields[missing].clone();
-                return Err(state.fail("R_JSON_FIELD", &format!("JSON row has no field {field:?}")));
             }
-            for index in 0..state.row_values.len() {
-                let value = state.row_values[index].take().expect("validated row field");
-                state.columns[index].push(value);
+            Mode::Row => {
+                if let Some(&index) = state.field_indices.get(current_key.as_ref()) {
+                    parser.expect_colon()?;
+                    let value = parser.parse_value(&mut ValueBuilder)?;
+                    let value_metrics = metrics(&value);
+                    if depth.saturating_add(value_metrics.depth) > MAX_DEPTH {
+                        return Err(unpositioned(
+                            "R_JSON_DEPTH",
+                            "JSON nesting exceeds 64 levels",
+                        ));
+                    }
+                    if value_metrics
+                        .oversized_integer_digits
+                        .is_some_and(|digits| digits > state.max_integer_digits)
+                    {
+                        return Err(unpositioned(
+                            "R_INTEGER_LIMIT",
+                            "JSON integer exceeds the configured digit limit",
+                        ));
+                    }
+                    state.add_items(value_metrics.item_count)?;
+                    state.row_values[index] = Some(value);
+                    key = parser.object_next_key(&mut first)?;
+                    continue;
+                }
+                Mode::Ignore
             }
-        }
-        Ok(())
+            Mode::Ignore => Mode::Ignore,
+            Mode::Rows => unreachable!("rows are read as an array"),
+        };
+        parser.expect_colon()?;
+        project_value(parser, state, child_mode, depth + 1)?;
+        key = parser.object_next_key(&mut first)?;
     }
+    if matches!(mode, Mode::Row) {
+        if let Some(missing) = state.row_values.iter().position(Option::is_none) {
+            let field = state.fields[missing].clone();
+            return Err(unpositioned(
+                "R_JSON_FIELD",
+                &format!("JSON row has no field {field:?}"),
+            ));
+        }
+        for index in 0..state.row_values.len() {
+            let value = state.row_values[index].take().expect("validated row field");
+            state.columns[index].push(value);
+        }
+    }
+    let _ = state.source;
+    Ok(())
 }
 
 fn oversized_integer_offset(source: &str, max_digits: usize) -> Option<usize> {
@@ -604,33 +577,14 @@ fn oversized_integer_offset(source: &str, max_digits: usize) -> Option<usize> {
     None
 }
 
-impl ProjectVisitor {
-    fn accept_scalar<E: DeError>(self, message: &str) -> Result<(), E> {
-        if matches!(self.mode, Mode::Ignore) {
-            Ok(())
-        } else {
-            self.wrong_shape(message)
-        }
-    }
-
-    fn accept_integer<E: DeError>(self, digits: usize) -> Result<(), E> {
-        self.state.borrow_mut().check_integer::<E>(digits)?;
-        self.accept_scalar("JSON projection expected an object or row array")
-    }
-
-    fn wrong_shape<E: DeError>(self, message: &str) -> Result<(), E> {
-        Err(self.state.borrow_mut().fail("R_JSON_TYPE", message))
-    }
-}
-
 struct Metrics {
     depth: usize,
     item_count: usize,
     oversized_integer_digits: Option<usize>,
 }
 
-fn metrics(value: &serde_json::Value) -> Metrics {
-    use serde_json::Value as V;
+fn metrics(value: &guion_json::Value) -> Metrics {
+    use guion_json::Value as V;
     match value {
         V::Null | V::Bool(_) | V::String(_) => Metrics {
             depth: 0,
@@ -686,16 +640,7 @@ fn metrics(value: &serde_json::Value) -> Metrics {
 mod tests {
     use std::borrow::Cow;
 
-    use super::{project_columns, JsonKey, SeenKeys};
-
-    #[test]
-    fn plain_object_keys_borrow_the_source_and_escaped_keys_remain_exact() {
-        let plain: JsonKey<'_> = serde_json::from_str("\"team\"").unwrap();
-        assert!(matches!(plain.0, Cow::Borrowed("team")));
-
-        let escaped: JsonKey<'_> = serde_json::from_str("\"te\\u0061m\"").unwrap();
-        assert_eq!(escaped.0, "team");
-    }
+    use super::{project_columns, SeenKeys};
 
     #[test]
     fn inline_and_spilled_object_key_sets_reject_duplicates() {
@@ -723,7 +668,7 @@ mod tests {
 
         assert_eq!(
             columns,
-            serde_json::json!({"n": [1, 2], "kind": ["first", "second"]})
+            guion_json::json!({"n": [1, 2], "kind": ["first", "second"]})
         );
     }
 

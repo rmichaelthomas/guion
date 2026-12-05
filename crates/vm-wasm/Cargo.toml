@@ -11,8 +11,7 @@ crate-type = ["cdylib", "rlib"]
 base64.workspace = true
 guion-model.workspace = true
 guion-vm-core.workspace = true
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json.workspace = true
+guion-json.workspace = true
 
 [dev-dependencies]
 guion-compiler.workspace = true

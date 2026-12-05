@@ -54,13 +54,40 @@ const KEYS: [&str; 7] = [
     "python",
 ];
 
+/// A TOML value as JSON. A date and time is the one-key object its own serialization uses.
+pub fn toml_to_json(value: &toml::Value) -> guion_json::Value {
+    use guion_json::{Map, Number, Value};
+    match value {
+        toml::Value::String(text) => Value::String(text.clone()),
+        toml::Value::Integer(number) => Value::Number(Number::from(*number)),
+        toml::Value::Float(number) => Number::from_f64(*number).map_or(Value::Null, Value::Number),
+        toml::Value::Boolean(flag) => Value::Bool(*flag),
+        toml::Value::Datetime(moment) => {
+            let mut object = Map::new();
+            object.insert(
+                "$__toml_private_datetime".to_owned(),
+                Value::String(moment.to_string()),
+            );
+            Value::Object(object)
+        }
+        toml::Value::Array(items) => Value::Array(items.iter().map(toml_to_json).collect()),
+        toml::Value::Table(table) => {
+            let mut object = Map::new();
+            for (key, item) in table {
+                object.insert(key.clone(), toml_to_json(item));
+            }
+            Value::Object(object)
+        }
+    }
+}
+
 impl Capabilities {
     pub fn is_empty(&self) -> bool {
         *self == Capabilities::default()
     }
 
-    pub fn to_toml_json(&self) -> serde_json::Value {
-        serde_json::to_value(self.to_toml()).unwrap_or(serde_json::Value::Null)
+    pub fn to_toml_json(&self) -> guion_json::Value {
+        toml_to_json(&self.to_toml())
     }
 
     pub fn from_toml(value: Option<&toml::Value>) -> Result<Capabilities, String> {

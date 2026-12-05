@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use guion_json::{json, Value};
 use xtask::surface_diff::compare;
 
 fn surface(functions: Value) -> Value {

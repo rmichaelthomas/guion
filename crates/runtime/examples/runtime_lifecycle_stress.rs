@@ -115,7 +115,7 @@ fn main() {
 
     println!(
         "{}",
-        serde_json::json!({
+        guion_json::json!({
             "array_size": array_size,
             "expected_sum": expected.to_string(),
             "warmups": warmups,

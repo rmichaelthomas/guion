@@ -385,7 +385,7 @@ fn a_server_sends_values_and_chunked_streams_over_a_real_socket() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn doc_json(module: &str) -> serde_json::Value {
+fn doc_json(module: &str) -> guion_json::Value {
     let result =
         output(Command::new(env!("CARGO_BIN_EXE_guion")).args(["doc", module, "--json"])).unwrap();
     assert!(
@@ -393,7 +393,7 @@ fn doc_json(module: &str) -> serde_json::Value {
         "{module}: {}",
         String::from_utf8_lossy(&result.stderr)
     );
-    serde_json::from_slice(&result.stdout).unwrap()
+    guion_json::from_slice(&result.stdout).unwrap()
 }
 
 const HANDLE_TYPES: &[&str] = &[
@@ -484,7 +484,7 @@ fn every_new_function_declares_its_effects() {
             .unwrap();
         assert_eq!(
             function["effects"],
-            serde_json::json!(["network.socket"]),
+            guion_json::json!(["network.socket"]),
             "{old}"
         );
     }

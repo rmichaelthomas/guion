@@ -221,14 +221,14 @@ fn inspection_reports_the_socket_effect_and_grants() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert_ok(&output);
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     assert!(report["required_effects"]
         .to_string()
         .contains("network.socket"));
     assert_eq!(report["socket_grant"]["required_for_entry"], true);
     assert_eq!(
         report["manifest_grants"]["socket_connect"],
-        serde_json::json!(["127.0.0.1:80"])
+        guion_json::json!(["127.0.0.1:80"])
     );
 }
 

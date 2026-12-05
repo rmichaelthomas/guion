@@ -240,7 +240,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                     let bridge_lock_digest = file_sha256(&bridge_lock).ok();
                     println!(
                         "{}",
-                        serde_json::json!({
+                        guion_json::json!({
                             "schema_version": 1,
                             "kind": "guion_sync_report",
                             "status": "succeeded",
@@ -536,11 +536,11 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                     metadata_path.display()
                 )
             })?;
-            let metadata: serde_json::Value = serde_json::from_slice(&metadata_bytes)
+            let metadata: guion_json::Value = guion_json::from_slice(&metadata_bytes)
                 .map_err(|error| format!("invalid package metadata: {error}"))?;
             println!(
                 "{}",
-                serde_json::json!({
+                guion_json::json!({
                     "schema_version": 1,
                     "kind": "guion_package_report",
                     "status": "packaged",
@@ -601,7 +601,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                     if json_verification {
                         println!(
                             "{}",
-                            serde_json::json!({
+                            guion_json::json!({
                                 "schema_version": 1,
                                 "kind": "guion_package_release_verification",
                                 "status": "verified",
@@ -650,11 +650,11 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         if json_verification {
             let metadata_bytes = fs::read(Path::new(path).join("PACKAGE.json"))
                 .map_err(|error| format!("cannot read package metadata: {error}"))?;
-            let metadata: serde_json::Value = serde_json::from_slice(&metadata_bytes)
+            let metadata: guion_json::Value = guion_json::from_slice(&metadata_bytes)
                 .map_err(|error| format!("invalid package metadata: {error}"))?;
             println!(
                 "{}",
-                serde_json::json!({
+                guion_json::json!({
                     "schema_version": 1,
                     "kind": "guion_package_verification_report",
                     "status": "verified",
@@ -885,7 +885,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             if json_lint {
                 println!(
                     "{}",
-                    serde_json::json!({
+                    guion_json::json!({
                         "schema_version": 1,
                         "kind": "guion_lint_report",
                         "source": path,
@@ -909,7 +909,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         if json_lint {
             println!(
                 "{}",
-                serde_json::json!({
+                guion_json::json!({
                     "schema_version": 1,
                     "kind": "guion_lint_report",
                     "source": path,
@@ -949,7 +949,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 Err(error) if json_run || json_inspect => {
                     println!(
                         "{}",
-                        serde_json::json!({
+                        guion_json::json!({
                             "schema_version": 1,
                             "kind": "guion_diagnostic",
                             "diagnostic": {
@@ -1026,7 +1026,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 .filter_map(|call| call["function"].as_str().map(str::to_owned))
                 .collect::<Vec<_>>();
             if json_check {
-                let mut report = serde_json::json!({
+                let mut report = guion_json::json!({
                     "schema_version": 1,
                     "kind": "guion_check_report",
                     "source": path,
@@ -1035,8 +1035,8 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                     "writes_files": writes_files
                 });
                 if !host_calls.is_empty() {
-                    report["effects"] = serde_json::json!(["host.call"]);
-                    report["host_calls"] = serde_json::json!(host_calls);
+                    report["effects"] = guion_json::json!(["host.call"]);
+                    report["host_calls"] = guion_json::json!(host_calls);
                 }
                 println!("{report}");
             } else {
@@ -1122,7 +1122,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             if json_build {
                 println!(
                     "{}",
-                    serde_json::json!({
+                    guion_json::json!({
                         "schema_version": 1,
                         "kind": "guion_build_report",
                         "source": path,
@@ -1180,7 +1180,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter_map(serde_json::Value::as_str)
+                        .filter_map(guion_json::Value::as_str)
                         .collect::<Vec<_>>();
                     println!(
                         "  {}{}: {}",
@@ -1197,7 +1197,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                                 .as_array()
                                 .into_iter()
                                 .flatten()
-                                .filter_map(serde_json::Value::as_str)
+                                .filter_map(guion_json::Value::as_str)
                                 .collect::<Vec<_>>();
                             if hosts.is_empty() {
                                 effects.join(", ")
@@ -1218,7 +1218,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(serde_json::Value::as_str)
+                    .filter_map(guion_json::Value::as_str)
                     .collect::<Vec<_>>();
                 println!(
                     "  package {package}: {}",
@@ -1460,7 +1460,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 Err(error) if json_run => {
                     println!(
                         "{}",
-                        serde_json::json!({
+                        guion_json::json!({
                             "schema_version": 1,
                             "kind": "guion_run_report",
                             "source": path,
@@ -1501,7 +1501,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 instance.python_native_image_observation().to_owned();
             let python_native_images = instance.python_native_images().to_vec();
             let runtime_profile = instance.runtime_profile();
-            let native_backend = serde_json::json!({
+            let native_backend = guion_json::json!({
                 "compiled_functions": instance.native_function_names(),
                 "compilations": instance.native_compilations(),
                 "bytecode_instructions": instance.native_bytecode_instructions(),
@@ -1538,7 +1538,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                         EffectOutcome::ReturnedError => "returned_error",
                         EffectOutcome::Interrupted => "interrupted",
                     };
-                    serde_json::json!({
+                    guion_json::json!({
                         "kind": kind,
                         "target": effect.target.as_str(),
                         "target_truncated": effect.target_truncated,
@@ -1551,7 +1551,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 .answered_grants()
                 .iter()
                 .map(|answer| {
-                    serde_json::json!({
+                    guion_json::json!({
                         "effect": answer.kind.name(),
                         "target": answer.target,
                         "always": answer.always,
@@ -1562,7 +1562,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 .denials()
                 .iter()
                 .map(|denial| {
-                    serde_json::json!({
+                    guion_json::json!({
                         "code": denial.code,
                         "message": denial.message,
                         "grant": denial.grant.as_ref().map(grant_json),
@@ -1578,7 +1578,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                         Err(_) => (
                             "failed",
                             1,
-                            Some(serde_json::json!({
+                            Some(guion_json::json!({
                                 "code": "E_MAIN_EXIT_CODE",
                                 "message": "main returned an exit code outside 0..255",
                                 "source": path
@@ -1588,7 +1588,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                     Ok(_) => (
                         "failed",
                         1,
-                        Some(serde_json::json!({
+                        Some(guion_json::json!({
                             "code": "E_MAIN_RETURN",
                             "message": "main must return Int or Unit",
                             "source": path
@@ -1600,7 +1600,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                         Some(runtime_diagnostic_json(&path, &artifact, &error)),
                     ),
                 };
-                let mut report = serde_json::json!({
+                let mut report = guion_json::json!({
                     "schema_version": 1,
                     "kind": "guion_run_report",
                     "source": path,
@@ -1622,7 +1622,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 });
                 add_runtime_profile(&mut report, runtime_profile);
                 if phase_timings_enabled {
-                    report["phase_timings_ns"] = serde_json::json!({
+                    report["phase_timings_ns"] = guion_json::json!({
                         "cli_to_report_excluding_process_startup_ns": cli_started
                             .expect("phase timing clock started")
                             .elapsed()
@@ -1762,7 +1762,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
         let python_runtime = python_bundle
             .as_ref()
             .map(|bundle| {
-                serde_json::json!({
+                guion_json::json!({
                     "version": bundle.version,
                     "uv_version": bundle.uv_version,
                     "uv_sha256": bundle.uv_sha256,
@@ -1774,9 +1774,9 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
                     "dependency_report_sha256": bundle.dependency_report_sha256,
                 })
             })
-            .unwrap_or(serde_json::Value::Null);
+            .unwrap_or(guion_json::Value::Null);
         #[cfg(not(feature = "python-interop"))]
-        let python_runtime = serde_json::Value::Null;
+        let python_runtime = guion_json::Value::Null;
         let mut resource_records = Vec::with_capacity(resources.len());
         for (source, relative) in &resources {
             let destination = stage.join(relative);
@@ -1791,7 +1791,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
                 )
             })?;
             let (digest, size_bytes) = sha256_path(&destination)?;
-            resource_records.push(serde_json::json!({
+            resource_records.push(guion_json::json!({
                 "path": relative.to_string_lossy(),
                 "sha256": digest,
                 "size_bytes": size_bytes,
@@ -1816,7 +1816,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
             "Guion application package\n\nRun with: ./run [arguments]\nCheck it with: ./guion verify-package .\nSet GUION_VERIFY_PACKAGE=1 to make the launcher verify the package before running. Full verification hashes the bundled runtime, resources, Python environment, and native images, so it can add noticeable startup time for large bundles. Verification hashes detect accidental corruption; they do not authenticate the publisher. The package contains a source-free Guion artifact, the matching host runtime, its project policy, and the resources listed in guion.toml [package].resources. NATIVE-DEPENDENCIES.json records macOS Mach-O dependencies and wheel images; linux-dependencies.json records Linux ELF dependencies, runtime resolutions, and required glibc versions. Both reports include architectures, hashes, and available distribution provenance. Python-assisted projects also include pinned managed CPython, uv, locked bridge project, offline dependency cache, Python distribution metadata, and CPython/uv/Tcl/Tk license notices. Prepared Guion distributions also contribute target-specific Rust dependency inventory and license files. The inventory does not assess legal compatibility. On macOS, `guion run --json` reports newly resident native images loaded by Python calls; transient loads between snapshots may not appear. The package is verified for macOS ARM64 or Debian 12-compatible GNU/Linux ARM64 with glibc. Run it on its named target; other operating systems, architectures, Linux distributions, and libc implementations are unverified.\n",
         )
         .map_err(|error| format!("cannot write package instructions: {error}"))?;
-        let package_metadata = serde_json::json!({
+        let package_metadata = guion_json::json!({
             "schema_version": 2,
             "application": application,
             "compiler_version": env!("CARGO_PKG_VERSION"),
@@ -1824,7 +1824,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
             "artifact_sha256": format!("{:x}", Sha256::digest(&artifact_bytes)),
             "runtime_sha256": runtime_sha256,
             "runtime_size_bytes": runtime_size_bytes,
-            "rust_notices": rust_notices.as_ref().map(|notices| serde_json::json!({
+            "rust_notices": rust_notices.as_ref().map(|notices| guion_json::json!({
                 "inventory_sha256": notices.inventory_sha256,
                 "files_sha256": notices.files_sha256,
                 "files_size_bytes": notices.files_size_bytes,
@@ -1834,7 +1834,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
             "python_runtime": python_runtime,
             "resources": resource_records,
         });
-        let package_metadata = serde_json::to_vec_pretty(&package_metadata)
+        let package_metadata = guion_json::to_vec_pretty(&package_metadata)
             .map_err(|error| format!("cannot encode package metadata: {error}"))?;
         fs::write(stage.join("PACKAGE.json"), package_metadata)
             .map_err(|error| format!("cannot write package metadata: {error}"))?;
@@ -1865,7 +1865,7 @@ fn install_application(package: &Path, prefix: &Path) -> Result<std::path::PathB
     let package = package
         .canonicalize()
         .map_err(|error| format!("cannot resolve package directory: {error}"))?;
-    let metadata: serde_json::Value = serde_json::from_slice(
+    let metadata: guion_json::Value = guion_json::from_slice(
         &fs::read(package.join("PACKAGE.json"))
             .map_err(|error| format!("cannot read package metadata: {error}"))?,
     )
@@ -1875,15 +1875,15 @@ fn install_application(package: &Path, prefix: &Path) -> Result<std::path::PathB
     )?;
     let name = application
         .get("name")
-        .and_then(serde_json::Value::as_str)
+        .and_then(guion_json::Value::as_str)
         .ok_or("package application name is missing")?;
     let id = application
         .get("id")
-        .and_then(serde_json::Value::as_str)
+        .and_then(guion_json::Value::as_str)
         .ok_or("package application id is missing")?;
     let version = application
         .get("version")
-        .and_then(serde_json::Value::as_str)
+        .and_then(guion_json::Value::as_str)
         .ok_or("package application version is missing")?;
     if safe_application_id(name) != id
         || id.is_empty()
@@ -2103,7 +2103,7 @@ fn compile_project_for_run(
     commands.sort();
     let mut sockets = sockets.to_vec();
     sockets.sort();
-    let runtime_identity = serde_json::json!({
+    let runtime_identity = guion_json::json!({
         "file_roots": file_roots,
         "http_hosts": http_hosts,
         "clock": clock_override,
@@ -2149,12 +2149,12 @@ fn compile_project_for_run(
     Ok((artifact, cache_status, compiler_timings))
 }
 
-fn compiler_phase_report(timings: &compiler_driver::CompilerPhaseTimings) -> serde_json::Value {
-    serde_json::json!({
+fn compiler_phase_report(timings: &compiler_driver::CompilerPhaseTimings) -> guion_json::Value {
+    guion_json::json!({
         "compiler_backend": "rust",
         "rust_compiler_compile_ns": timings.rust_compiler_compile_ns,
         "compile_program_ns": timings.compile_program_ns,
-        "modules": timings.modules.iter().map(|module| serde_json::json!({
+        "modules": timings.modules.iter().map(|module| guion_json::json!({
             "source_name": module.source_name,
             "source_bytes": module.source_bytes,
             "import_count": module.import_count,
@@ -2166,7 +2166,7 @@ fn compiler_phase_report(timings: &compiler_driver::CompilerPhaseTimings) -> ser
     })
 }
 
-fn add_runtime_profile(report: &mut serde_json::Value, runtime_profile: Option<serde_json::Value>) {
+fn add_runtime_profile(report: &mut guion_json::Value, runtime_profile: Option<guion_json::Value>) {
     if let Some(runtime_profile) = runtime_profile {
         report["runtime_profile"] = runtime_profile;
     }
@@ -2179,7 +2179,7 @@ fn python_doctor_report() -> String {
 
 #[cfg(not(feature = "python-interop"))]
 fn python_doctor_report() -> String {
-    serde_json::json!({
+    guion_json::json!({
         "schema_version": 1,
         "kind": "guion_doctor_report",
         "python_interop": "disabled",
@@ -2426,8 +2426,8 @@ fn verify_package(directory: &Path) -> Result<(), String> {
         )
     })?;
     let manifest_path = root.join("PACKAGE.json");
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&fs::read(&manifest_path).map_err(|error| {
+    let metadata: guion_json::Value =
+        guion_json::from_slice(&fs::read(&manifest_path).map_err(|error| {
             format!(
                 "cannot read package report {}: {error}",
                 manifest_path.display()
@@ -2511,7 +2511,7 @@ fn verify_package(directory: &Path) -> Result<(), String> {
             None,
             "native dependency report",
         )?;
-        let native_report: serde_json::Value = serde_json::from_slice(
+        let native_report: guion_json::Value = guion_json::from_slice(
             &fs::read(root.join("NATIVE-DEPENDENCIES.json"))
                 .map_err(|error| format!("cannot read native dependency report: {error}"))?,
         )
@@ -2536,7 +2536,7 @@ fn verify_package(directory: &Path) -> Result<(), String> {
                 .ok_or("invalid native dependency report: image owner is missing")?;
             let owner_kind = owner
                 .get("kind")
-                .and_then(serde_json::Value::as_str)
+                .and_then(guion_json::Value::as_str)
                 .ok_or("invalid native dependency report: image owner kind is missing")?;
             if path.contains("site-packages") && owner_kind != "python_distribution" {
                 return Err(format!(
@@ -2553,7 +2553,7 @@ fn verify_package(directory: &Path) -> Result<(), String> {
         }
         if let Some(cached_images) = native_report
             .get("cached_images")
-            .and_then(serde_json::Value::as_array)
+            .and_then(guion_json::Value::as_array)
         {
             for image in cached_images {
                 let path = image["path"]
@@ -2564,9 +2564,9 @@ fn verify_package(directory: &Path) -> Result<(), String> {
                     .ok_or("invalid native dependency report: cached image owner is missing")?;
                 if !path.starts_with(".uv-cache/")
                     || !path.contains("/archive-v")
-                    || owner.get("kind").and_then(serde_json::Value::as_str)
+                    || owner.get("kind").and_then(guion_json::Value::as_str)
                         != Some("python_distribution")
-                    || owner.get("environment").and_then(serde_json::Value::as_str)
+                    || owner.get("environment").and_then(guion_json::Value::as_str)
                         != Some("offline-wheel-cache")
                 {
                     return Err(format!(
@@ -2575,21 +2575,21 @@ fn verify_package(directory: &Path) -> Result<(), String> {
                 }
                 let name = owner
                     .get("name")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(guion_json::Value::as_str)
                     .filter(|name| !name.is_empty())
                     .ok_or(
                         "invalid native dependency report: cached image owner name is missing",
                     )?;
                 let version = owner
                     .get("version")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(guion_json::Value::as_str)
                     .filter(|version| !version.is_empty())
                     .ok_or(
                         "invalid native dependency report: cached image owner version is missing",
                     )?;
                 let record = owner
                     .get("record")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(guion_json::Value::as_str)
                     .ok_or(
                         "invalid native dependency report: cached owner RECORD path is missing",
                     )?;
@@ -2678,7 +2678,7 @@ fn verify_package(directory: &Path) -> Result<(), String> {
                 None,
                 "Python dependency report",
             )?;
-            let dependency_report: serde_json::Value = serde_json::from_slice(
+            let dependency_report: guion_json::Value = guion_json::from_slice(
                 &fs::read(root.join("PYTHON-DEPENDENCIES.json"))
                     .map_err(|error| format!("cannot read Python dependency report: {error}"))?,
             )
@@ -2686,7 +2686,7 @@ fn verify_package(directory: &Path) -> Result<(), String> {
             let packages = dependency_report["packages"]
                 .as_array()
                 .ok_or("invalid Python dependency report: packages must be an array")?;
-            let native_report: serde_json::Value = serde_json::from_slice(
+            let native_report: guion_json::Value = guion_json::from_slice(
                 &fs::read(root.join("NATIVE-DEPENDENCIES.json"))
                     .map_err(|error| format!("cannot read native dependency report: {error}"))?,
             )
@@ -3002,7 +3002,7 @@ fn speed_report(
         .load(artifact.clone(), policy)
         .map_err(|error| format!("cannot load the program: {error:?}"))?;
     let profile = instance.native_compile_profile();
-    let rejected: std::collections::HashMap<String, serde_json::Value> = profile
+    let rejected: std::collections::HashMap<String, guion_json::Value> = profile
         ["rejected_functions"]
         .as_array()
         .into_iter()
@@ -3027,7 +3027,7 @@ fn speed_report(
             })
             .and_then(|ip| function.code.get(ip))
             .map(|instruction| instruction.span.line);
-        rows.push(serde_json::json!({
+        rows.push(guion_json::json!({
             "function": function.name,
             "line": line,
             "runs_as": if entry.is_some() { "interpreter" } else { "machine code" },
@@ -3037,7 +3037,7 @@ fn speed_report(
         }));
     }
     if json {
-        println!("{}", serde_json::json!({ "functions": rows }));
+        println!("{}", guion_json::json!({ "functions": rows }));
         return Ok(ExitCode::SUCCESS);
     }
     println!(
@@ -3236,7 +3236,7 @@ fn inspection_report(
     artifact: &Artifact,
     project_root: &Path,
     artifact_without_project: bool,
-) -> serde_json::Value {
+) -> guion_json::Value {
     let mut direct_effects = vec![BTreeSet::<String>::new(); artifact.functions.len()];
     let mut calls = vec![BTreeSet::<usize>::new(); artifact.functions.len()];
     let mut python_calls = vec![BTreeSet::<usize>::new(); artifact.functions.len()];
@@ -3436,7 +3436,7 @@ fn inspection_report(
                 .collect::<Vec<_>>();
             (
                 function.name.clone(),
-                serde_json::json!({
+                guion_json::json!({
                 "direct_effects": direct_effects[index].iter().collect::<Vec<_>>(),
                 "effects": effects[index].iter().collect::<Vec<_>>(),
                 "host_calls": host_names(&host_reach[index]),
@@ -3445,7 +3445,7 @@ fn inspection_report(
                 }),
             )
         })
-        .collect::<serde_json::Map<_, _>>();
+        .collect::<guion_json::Map<_, _>>();
     let used_host = host_calls
         .iter()
         .flatten()
@@ -3505,7 +3505,7 @@ fn inspection_report(
                 let mut socket_bind = policy.allowed_bind.iter().cloned().collect::<Vec<_>>();
                 socket_bind.sort();
                 (
-                    serde_json::json!({
+                    guion_json::json!({
                         "provenance": "guion.toml",
                         "network_hosts": hosts,
                         "clock_enabled": policy.allow_clock,
@@ -3517,7 +3517,7 @@ fn inspection_report(
                 )
             }
             Err(error) => (
-                serde_json::json!({
+                guion_json::json!({
                     "provenance": "invalid_manifest",
                     "network_hosts": null,
                     "clock_enabled": null,
@@ -3528,7 +3528,7 @@ fn inspection_report(
         }
     } else if artifact_without_project {
         (
-            serde_json::json!({
+            guion_json::json!({
                 "provenance": "artifact_without_project_manifest",
                 "network_hosts": null,
                 "clock_enabled": null,
@@ -3537,7 +3537,7 @@ fn inspection_report(
         )
     } else {
         (
-            serde_json::json!({
+            guion_json::json!({
                 "provenance": "no_project_manifest",
                 "network_hosts": null,
                 "clock_enabled": null,
@@ -3577,7 +3577,7 @@ fn inspection_report(
             "not_required"
         }
     };
-    serde_json::json!({
+    guion_json::json!({
         "schema_version": 1,
         "kind": "guion_inspection_report",
         "source": source,
@@ -3595,7 +3595,7 @@ fn inspection_report(
             "caller_cli_grants": "not_supplied_to_inspect",
         },
         "functions": functions,
-        "python_calls": artifact.externals.iter().enumerate().filter(|(_, external)| external.kind == guion_model::ExternalKind::Python).map(|(index, external)| serde_json::json!({
+        "python_calls": artifact.externals.iter().enumerate().filter(|(_, external)| external.kind == guion_model::ExternalKind::Python).map(|(index, external)| guion_json::json!({
             "name": external.name,
             "module": external.module,
             "callable": external.callable,
@@ -3604,10 +3604,10 @@ fn inspection_report(
             "declaration_used": used_python.contains(&index),
             "declared_types_are_not_effect_proofs": true,
         })).collect::<Vec<_>>(),
-        "host_calls": artifact.externals.iter().enumerate().filter(|(_, external)| external.kind == guion_model::ExternalKind::Host).map(|(index, external)| serde_json::json!({
+        "host_calls": artifact.externals.iter().enumerate().filter(|(_, external)| external.kind == guion_model::ExternalKind::Host).map(|(index, external)| guion_json::json!({
             "function": format!("{}:{}", external.module, external.callable),
             "name": external.name,
-            "parameters": external.parameter_names.iter().zip(&external.parameters).map(|(name, ty)| serde_json::json!({"name": name, "type": display_type(ty)})).collect::<Vec<_>>(),
+            "parameters": external.parameter_names.iter().zip(&external.parameters).map(|(name, ty)| guion_json::json!({"name": name, "type": display_type(ty)})).collect::<Vec<_>>(),
             "result": display_type(&external.result),
             "effect": "host.call",
             "reachable_from_entry": reachable.iter().any(|function| host_calls[*function].contains(&index)),
@@ -3643,7 +3643,7 @@ fn inspection_report(
     })
 }
 
-fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> serde_json::Value {
+fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> guion_json::Value {
     let package_roots = native_packages::load_locked_roots(project_root).unwrap_or_default();
     let standard_root = compiler_driver::standard_library_root();
     let source_texts = artifact
@@ -3686,13 +3686,13 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> serde_j
         }).or_else(|| declarations.iter().find(|(_, name, _, public)| name == base_name && (*public || module_id.is_none())));
         let parameter_names = selected.map(|(_, _, names, _)| names.clone()).unwrap_or_default();
         let parameters = function.parameters.iter().enumerate().map(|(index, ty)| {
-            serde_json::json!({
+            guion_json::json!({
                 "name": parameter_names.get(index).cloned().unwrap_or_else(|| format!("arg{}", index + 1)),
                 "type": display_type(ty),
             })
         }).collect::<Vec<_>>();
         let effects = inspected["functions"].get(&function.name).and_then(|entry| entry["effects"].as_array()).cloned().unwrap_or_default();
-        let mut entry = serde_json::json!({
+        let mut entry = guion_json::json!({
             "name": function.name,
             "source": selected.map(|(source, _, _, _)| source.as_str()),
             "parameters": parameters,
@@ -3730,30 +3730,30 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> serde_j
                 .and_then(|name| name.split_once('/').map(|(package, _)| package.to_owned()))
         })
         .collect::<BTreeSet<_>>();
-    serde_json::json!({
+    guion_json::json!({
         "schema_version": 2,
         "kind": "guion_api_report",
         "source": source,
         "functions": functions,
-        "python_functions": artifact.externals.iter().filter(|external| external.kind == guion_model::ExternalKind::Python).map(|external| serde_json::json!({
+        "python_functions": artifact.externals.iter().filter(|external| external.kind == guion_model::ExternalKind::Python).map(|external| guion_json::json!({
             "name": external.name,
             "module": external.module,
             "callable": external.callable,
-            "parameters": external.parameter_names.iter().zip(&external.parameters).map(|(name, ty)| serde_json::json!({"name": name, "type": display_type(ty)})).collect::<Vec<_>>(),
+            "parameters": external.parameter_names.iter().zip(&external.parameters).map(|(name, ty)| guion_json::json!({"name": name, "type": display_type(ty)})).collect::<Vec<_>>(),
             "result": display_type(&external.result),
             "effect": "opaque_python_call",
             "profile_requirement": "python-interop",
         })).collect::<Vec<_>>(),
-        "host_functions": artifact.externals.iter().filter(|external| external.kind == guion_model::ExternalKind::Host).map(|external| serde_json::json!({
+        "host_functions": artifact.externals.iter().filter(|external| external.kind == guion_model::ExternalKind::Host).map(|external| guion_json::json!({
             "function": format!("{}:{}", external.module, external.callable),
             "name": external.name,
-            "parameters": external.parameter_names.iter().zip(&external.parameters).map(|(name, ty)| serde_json::json!({"name": name, "type": display_type(ty)})).collect::<Vec<_>>(),
+            "parameters": external.parameter_names.iter().zip(&external.parameters).map(|(name, ty)| guion_json::json!({"name": name, "type": display_type(ty)})).collect::<Vec<_>>(),
             "result": display_type(&external.result),
             "effect": "host.call",
         })).collect::<Vec<_>>(),
-        "records": artifact.records.iter().map(|record| serde_json::json!({
+        "records": artifact.records.iter().map(|record| guion_json::json!({
             "name": record.name.as_str(),
-            "fields": record.fields.iter().map(|field| serde_json::json!({"name": field.name, "type": display_type(&field.ty)})).collect::<Vec<_>>(),
+            "fields": record.fields.iter().map(|field| guion_json::json!({"name": field.name, "type": display_type(&field.ty)})).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "standard_library": {
             "profile": "core",
@@ -3773,14 +3773,14 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> serde_j
 /// not cover. A package function that calls into another package is attributed to the caller's
 /// package with the callee's effects, so an approval is checked against what really runs.
 fn package_effects_report(
-    functions: &[serde_json::Value],
+    functions: &[guion_json::Value],
     packages: &BTreeSet<String>,
     project_root: &Path,
-) -> serde_json::Value {
+) -> guion_json::Value {
     let approved = native_packages::project_approved_capabilities(project_root)
         .ok()
         .flatten();
-    let mut report = serde_json::Map::new();
+    let mut report = guion_json::Map::new();
     for package in packages {
         let prefix = format!("pkg:{package}/");
         let mut effects = BTreeSet::<String>::new();
@@ -3813,11 +3813,11 @@ fn package_effects_report(
                 beyond.extend(entry.uncovered_host_calls(&host_calls));
                 (entry.to_toml_json(), beyond)
             }
-            None => (serde_json::Value::Null, Vec::new()),
+            None => (guion_json::Value::Null, Vec::new()),
         };
         report.insert(
             package.clone(),
-            serde_json::json!({
+            guion_json::json!({
                 "effects": effects.iter().collect::<Vec<_>>(),
                 "host_calls": host_calls.iter().collect::<Vec<_>>(),
                 "approved": approved_json,
@@ -3825,7 +3825,7 @@ fn package_effects_report(
             }),
         );
     }
-    serde_json::Value::Object(report)
+    guion_json::Value::Object(report)
 }
 
 /// With `[approved-capabilities]` in the project manifest, a program whose linked packages reach
@@ -3946,8 +3946,8 @@ fn function_deprecations(source: &str) -> BTreeMap<String, (String, String)> {
     deprecations
 }
 
-fn deprecation_json(since: &str, replacement: &str) -> serde_json::Value {
-    serde_json::json!({"since": since, "use": replacement})
+fn deprecation_json(since: &str, replacement: &str) -> guion_json::Value {
+    guion_json::json!({"since": since, "use": replacement})
 }
 
 fn split_signature_parameters(parameters: &str) -> Vec<&str> {
@@ -4030,7 +4030,7 @@ fn shipped_std_module_names() -> Result<Vec<String>, String> {
 
 /// The public surface of one shipped module: the `guion_api_report` of a program that imports
 /// it, narrowed to the functions and records the module itself declares publicly.
-fn std_module_report(name: &str) -> Result<serde_json::Value, String> {
+fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let standard_root = compiler_driver::standard_library_root()
         .ok_or_else(|| "no standard-library root was found".to_owned())?;
@@ -4096,7 +4096,7 @@ fn std_module_report(name: &str) -> Result<serde_json::Value, String> {
             }
         }
     }
-    report["python_functions"] = serde_json::json!([]);
+    report["python_functions"] = guion_json::json!([]);
     // The module's one-line summary: a leading `# std:NAME: ...` comment line, if it has one.
     let summary_prefix = format!("# std:{name}: ");
     if let Some(summary) = module_text
@@ -4109,7 +4109,7 @@ fn std_module_report(name: &str) -> Result<serde_json::Value, String> {
         })
         .find_map(|line| line.strip_prefix(summary_prefix.as_str()))
     {
-        report["summary"] = serde_json::json!(summary.trim());
+        report["summary"] = guion_json::json!(summary.trim());
     }
     Ok(report)
 }
@@ -4134,7 +4134,7 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
             functions.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
             let mut records = report["records"].as_array().cloned().unwrap_or_default();
             records.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-            modules.push(serde_json::json!({
+            modules.push(guion_json::json!({
                 "module": name,
                 "functions": functions,
                 "records": records,
@@ -4142,7 +4142,7 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
         }
         println!(
             "{}",
-            serde_json::json!({
+            guion_json::json!({
                 "schema_version": 1,
                 "kind": "guion_std_surface",
                 "modules": modules,
@@ -4175,7 +4175,7 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn print_std_report_human(report: &serde_json::Value) {
+fn print_std_report_human(report: &guion_json::Value) {
     println!("API for {}", report["source"].as_str().unwrap_or("std"));
     if let Some(summary) = report["summary"].as_str() {
         println!("{summary}");
@@ -4204,7 +4204,7 @@ fn print_std_report_human(report: &serde_json::Value) {
     }
 }
 
-fn api_function_line(function: &serde_json::Value) -> String {
+fn api_function_line(function: &guion_json::Value) -> String {
     let parameters = function["parameters"]
         .as_array()
         .into_iter()
@@ -4222,7 +4222,7 @@ fn api_function_line(function: &serde_json::Value) -> String {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(serde_json::Value::as_str)
+        .filter_map(guion_json::Value::as_str)
         .collect::<Vec<_>>();
     format!(
         "fn {}({parameters}) -> {}{}",
@@ -4244,7 +4244,7 @@ fn api_function_line(function: &serde_json::Value) -> String {
     }
 }
 
-fn print_api_report_human(report: &serde_json::Value) {
+fn print_api_report_human(report: &guion_json::Value) {
     println!("API for {}", report["source"].as_str().unwrap_or("source"));
     if let Some(functions) = report["functions"].as_array() {
         for function in functions {
@@ -4279,7 +4279,7 @@ fn print_api_report_human(report: &serde_json::Value) {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(serde_json::Value::as_str)
+        .filter_map(guion_json::Value::as_str)
     {
         println!("  std:{module}");
     }
@@ -4523,7 +4523,7 @@ fn format_source_line(line: &str) -> String {
     formatted
 }
 
-fn lint_source(source: &str, source_path: &Path, project_root: &Path) -> Vec<serde_json::Value> {
+fn lint_source(source: &str, source_path: &Path, project_root: &Path) -> Vec<guion_json::Value> {
     let identifiers = source_identifiers(source);
     let mut diagnostics = Vec::new();
     let lines = source.lines().collect::<Vec<_>>();
@@ -4640,8 +4640,8 @@ fn lint_source(source: &str, source_path: &Path, project_root: &Path) -> Vec<ser
     diagnostics
 }
 
-fn lint_diagnostic(code: &str, message: String, line: usize, column: usize) -> serde_json::Value {
-    serde_json::json!({"code": code, "message": message, "line": line, "column": column, "severity": "warning"})
+fn lint_diagnostic(code: &str, message: String, line: usize, column: usize) -> guion_json::Value {
+    guion_json::json!({"code": code, "message": message, "line": line, "column": column, "severity": "warning"})
 }
 
 fn source_identifiers(source: &str) -> Vec<(String, usize)> {
@@ -4868,7 +4868,7 @@ fn normalize_http_host(input: &str) -> Result<String, String> {
 }
 
 /// Whether code reachable from the entry point can write, rename or remove files.
-fn entry_writes_files(report: &serde_json::Value) -> bool {
+fn entry_writes_files(report: &guion_json::Value) -> bool {
     report["functions"].as_object().is_some_and(|functions| {
         functions.values().any(|function| {
             function["entry_reachable"] == true
@@ -5323,7 +5323,7 @@ fn project_bridge_root(root: &Path) -> std::path::PathBuf {
     }
 }
 
-fn project_identity(root: &Path) -> Result<serde_json::Value, String> {
+fn project_identity(root: &Path) -> Result<guion_json::Value, String> {
     let manifest_path = project_manifest_path(root);
     let manifest: toml::Value = toml::from_str(
         &fs::read_to_string(&manifest_path)
@@ -5348,7 +5348,7 @@ fn project_identity(root: &Path) -> Result<serde_json::Value, String> {
     if !safe_version || version.is_empty() || version == "." || version == ".." {
         return Err("guion.toml [project].version must contain only letters, numbers, `.`, `-`, `+`, or `_`".into());
     }
-    Ok(serde_json::json!({"name": name, "id": safe_application_id(name), "version": version}))
+    Ok(guion_json::json!({"name": name, "id": safe_application_id(name), "version": version}))
 }
 
 /// `[record] redact = ["host-or-path", ...]` in guion.toml: calls that mention one of these keep
@@ -5443,7 +5443,7 @@ fn run_tests(
             if !json_report {
                 eprintln!("FAILED {}: {message}", test.name);
             }
-            results.push(serde_json::json!({
+            results.push(guion_json::json!({
                 "name": test.name,
                 "status": "failed",
                 "diagnostic": {
@@ -5502,7 +5502,7 @@ fn run_tests(
                 if !json_report {
                     println!("ok {}", test.name);
                 }
-                results.push(serde_json::json!({
+                results.push(guion_json::json!({
                     "name": test.name,
                     "status": "passed"
                 }));
@@ -5524,14 +5524,14 @@ fn run_tests(
                             .get(span.source_id as usize)
                             .map(String::as_str)
                             .unwrap_or(path);
-                        serde_json::json!({
+                        guion_json::json!({
                             "source": source,
                             "line": span.line,
                             "column": span.column
                         })
                     })
                     .collect::<Vec<_>>();
-                let mut diagnostic = serde_json::json!({
+                let mut diagnostic = guion_json::json!({
                     "code": error.code,
                     "message": error.message,
                     "trace": trace
@@ -5539,7 +5539,7 @@ fn run_tests(
                 if let Some(grant) = &error.grant {
                     diagnostic["grant"] = grant_json(grant);
                 }
-                results.push(serde_json::json!({
+                results.push(guion_json::json!({
                     "name": test.name,
                     "status": "failed",
                     "diagnostic": diagnostic
@@ -5553,7 +5553,7 @@ fn run_tests(
     if json_report {
         println!(
             "{}",
-            serde_json::json!({
+            guion_json::json!({
                 "schema_version": 1,
                 "kind": "guion_test_report",
                 "source": path,
@@ -5581,7 +5581,7 @@ fn run_tests(
 fn print_cli_diagnostic(code: &str, message: &str) {
     println!(
         "{}",
-        serde_json::json!({
+        guion_json::json!({
             "schema_version": 1,
             "kind": "guion_diagnostic",
             "diagnostic": {
@@ -5596,7 +5596,7 @@ fn print_cli_diagnostic(code: &str, message: &str) {
 fn print_sync_failure(code: &str, message: &str) {
     println!(
         "{}",
-        serde_json::json!({
+        guion_json::json!({
             "schema_version": 1,
             "kind": "guion_sync_report",
             "status": "failed",
@@ -5615,7 +5615,7 @@ fn file_sha256(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
-fn package_failure_diagnostic(message: &str) -> serde_json::Value {
+fn package_failure_diagnostic(message: &str) -> guion_json::Value {
     if let Some((location, detail)) = message.split_once(": error[") {
         if let Some((code, message)) = detail.split_once("]: ") {
             let mut location_parts = location.rsplitn(3, ':');
@@ -5627,7 +5627,7 @@ fn package_failure_diagnostic(message: &str) -> serde_json::Value {
                 .and_then(|part| part.parse::<u32>().ok());
             let source = location_parts.next();
             if let (Some(column), Some(line), Some(source)) = (column, line, source) {
-                return serde_json::json!({
+                return guion_json::json!({
                     "schema_version": 1,
                     "kind": "guion_diagnostic",
                     "diagnostic": {
@@ -5641,7 +5641,7 @@ fn package_failure_diagnostic(message: &str) -> serde_json::Value {
             }
         }
     }
-    serde_json::json!({
+    guion_json::json!({
         "schema_version": 1,
         "kind": "guion_diagnostic",
         "diagnostic": {
@@ -5667,8 +5667,8 @@ fn render_diagnostic(path: &str, error: &guion_model::Diagnostic) -> String {
     )
 }
 
-fn render_diagnostic_json(path: &str, error: &guion_model::Diagnostic) -> serde_json::Value {
-    let mut report = serde_json::json!({
+fn render_diagnostic_json(path: &str, error: &guion_model::Diagnostic) -> guion_json::Value {
+    let mut report = guion_json::json!({
         "schema_version": 1,
         "kind": "guion_diagnostic",
         "diagnostic": {
@@ -5680,7 +5680,7 @@ fn render_diagnostic_json(path: &str, error: &guion_model::Diagnostic) -> serde_
         }
     });
     if !error.suggestions().is_empty() {
-        report["diagnostic"]["suggestions"] = serde_json::json!(error.suggestions());
+        report["diagnostic"]["suggestions"] = guion_json::json!(error.suggestions());
     }
     report
 }
@@ -5689,7 +5689,7 @@ fn runtime_diagnostic_json(
     path: &str,
     artifact: &Artifact,
     error: &guion_model::RuntimeError,
-) -> serde_json::Value {
+) -> guion_json::Value {
     let trace = error
         .trace
         .iter()
@@ -5699,21 +5699,21 @@ fn runtime_diagnostic_json(
                 .get(span.source_id as usize)
                 .map(String::as_str)
                 .unwrap_or(path);
-            serde_json::json!({
+            guion_json::json!({
                 "source": source,
                 "line": span.line,
                 "column": span.column
             })
         })
         .collect::<Vec<_>>();
-    let mut diagnostic = serde_json::json!({
+    let mut diagnostic = guion_json::json!({
         "code": error.code,
         "message": error.message,
         "trace": trace
     });
     if let Some((used, limit)) = error.step_usage {
-        diagnostic["used"] = serde_json::json!(used);
-        diagnostic["limit"] = serde_json::json!(limit);
+        diagnostic["used"] = guion_json::json!(used);
+        diagnostic["limit"] = guion_json::json!(limit);
     }
     if let Some(grant) = &error.grant {
         diagnostic["grant"] = grant_json(grant);
@@ -5722,15 +5722,15 @@ fn runtime_diagnostic_json(
 }
 
 /// The machine form of a missing grant: the manifest table, key and value, and the run flag.
-fn grant_json(grant: &guion_model::GrantHint) -> serde_json::Value {
-    serde_json::json!({
+fn grant_json(grant: &guion_model::GrantHint) -> guion_json::Value {
+    guion_json::json!({
         "table": grant.table,
         "key": grant.key,
         "value": grant.value,
         "flag": if grant.flag.is_empty() {
-            serde_json::Value::Null
+            guion_json::Value::Null
         } else {
-            serde_json::Value::String(grant.flag.clone())
+            guion_json::Value::String(grant.flag.clone())
         },
     })
 }
@@ -5772,7 +5772,7 @@ mod tests {
     use super::{
         add_runtime_profile, copy_rust_notices, function_deprecations, publish_package_stage,
     };
-    use serde_json::json;
+    use guion_json::json;
     use std::fs;
 
     #[test]

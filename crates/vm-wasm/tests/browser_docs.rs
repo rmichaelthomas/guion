@@ -129,13 +129,13 @@ fn docs_name_r_host_unsupported_and_five_classes() {
     .unwrap()
     .to_bytes()
     .unwrap();
-    let response: serde_json::Value = serde_json::from_slice(&execute_artifact_request(
+    let response: guion_json::Value = guion_json::from_slice(&execute_artifact_request(
         &artifact,
         br#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":[]}"#,
     ))
     .unwrap();
     assert_eq!(response["code"], "R_HOST_UNSUPPORTED");
-    let response: serde_json::Value = serde_json::from_slice(&execute_artifact_request(
+    let response: guion_json::Value = guion_json::from_slice(&execute_artifact_request(
         &artifact,
         br#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":["x"]}"#,
     ))
@@ -147,9 +147,9 @@ fn docs_name_r_host_unsupported_and_five_classes() {
 fn function_values_and_higher_order_builtins_run_in_the_browser_vm() {
     let page = page();
     assert!(page.contains("map_list"));
-    let run = |source: &str| -> serde_json::Value {
+    let run = |source: &str| -> guion_json::Value {
         let artifact = compile("fixture.gu", source).unwrap().to_bytes().unwrap();
-        serde_json::from_slice(&execute_artifact_request(
+        guion_json::from_slice(&execute_artifact_request(
             &artifact,
             br#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":[]}"#,
         ))
@@ -172,8 +172,8 @@ fn function_values_and_higher_order_builtins_run_in_the_browser_vm() {
 
 #[test]
 fn agent_index_lists_browser_page() {
-    let index: serde_json::Value =
-        serde_json::from_slice(&fs::read(repository().join("docs/agents/index.json")).unwrap())
+    let index: guion_json::Value =
+        guion_json::from_slice(&fs::read(repository().join("docs/agents/index.json")).unwrap())
             .unwrap();
     assert_eq!(index["documents"]["browser"], "docs/browser.md");
     assert!(repository().join("docs/browser.md").is_file());
@@ -188,7 +188,7 @@ fn parallel_map_is_the_one_higher_order_operation_the_browser_vm_lacks() {
     .unwrap()
     .to_bytes()
     .unwrap();
-    let response: serde_json::Value = serde_json::from_slice(&execute_artifact_request(
+    let response: guion_json::Value = guion_json::from_slice(&execute_artifact_request(
         &artifact,
         br#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":[]}"#,
     ))
@@ -210,7 +210,7 @@ fn output_past_the_ceiling_is_r_output_limit() {
     .unwrap()
     .to_bytes()
     .unwrap();
-    let response: serde_json::Value = serde_json::from_slice(&execute_artifact_request(
+    let response: guion_json::Value = guion_json::from_slice(&execute_artifact_request(
         &artifact,
         br#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":[]}"#,
     ))

@@ -1,5 +1,5 @@
 use guion_crypto::{ed25519_public_key, ed25519_sign, ed25519_verify};
-use serde_json::Value;
+use guion_json::Value;
 
 fn unhex(text: &str) -> Vec<u8> {
     assert!(text.len().is_multiple_of(2), "odd hex length");
@@ -14,7 +14,7 @@ fn fixture(name: &str) -> Value {
         "{}/tests/fixtures/ed25519/{name}",
         env!("CARGO_MANIFEST_DIR")
     );
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    guion_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 fn field(case: &Value, key: &str) -> Vec<u8> {

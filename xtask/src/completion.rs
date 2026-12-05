@@ -1,4 +1,4 @@
-use serde_json::Value;
+use guion_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
@@ -18,7 +18,7 @@ pub struct CloseoutAudit {
 fn parse_json(path: &Path) -> Result<Value, String> {
     let contents =
         fs::read_to_string(path).map_err(|error| format!("read {}: {error}", path.display()))?;
-    serde_json::from_str(&contents).map_err(|error| format!("parse {}: {error}", path.display()))
+    guion_json::from_str(&contents).map_err(|error| format!("parse {}: {error}", path.display()))
 }
 
 fn relative_path(value: &str) -> Result<PathBuf, String> {

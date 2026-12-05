@@ -84,8 +84,8 @@ impl Drop for Server {
     }
 }
 
-fn parse(line: &str) -> serde_json::Value {
-    serde_json::from_str(line).unwrap_or_else(|error| panic!("not JSON ({error}): {line}"))
+fn parse(line: &str) -> guion_json::Value {
+    guion_json::from_str(line).unwrap_or_else(|error| panic!("not JSON ({error}): {line}"))
 }
 
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#;
@@ -163,7 +163,7 @@ fn mcp_wrong_typed_fields_get_error_replies_and_the_server_keeps_serving() {
     // A request that is not an object at all: Invalid Request with a null id.
     for line in ["[1,2,3]", "5", "\"ping\"", "null"] {
         let reply = parse(&server.call(line));
-        assert_eq!(reply["id"], serde_json::Value::Null, "{line}");
+        assert_eq!(reply["id"], guion_json::Value::Null, "{line}");
         assert_eq!(reply["error"]["code"], -32600, "{line}");
     }
 
@@ -190,7 +190,7 @@ fn mcp_wrong_typed_fields_get_error_replies_and_the_server_keeps_serving() {
 
     // An invalid request with no id is still answered, with a null id (JSON-RPC 2.0, section 5).
     let reply = parse(&server.call(r#"{"jsonrpc":"2.0","method":false}"#));
-    assert_eq!(reply["id"], serde_json::Value::Null);
+    assert_eq!(reply["id"], guion_json::Value::Null);
     assert_eq!(reply["error"]["code"], -32600);
 
     // The server is still serving.

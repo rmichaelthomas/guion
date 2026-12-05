@@ -11,5 +11,5 @@ path = "src/main.rs"
 [dependencies]
 guion-compiler.workspace = true
 guion-model.workspace = true
-serde_json.workspace = true
+guion-json.workspace = true
 sha2.workspace = true

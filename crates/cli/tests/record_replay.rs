@@ -517,7 +517,7 @@ fn a_json_run_report_carries_the_relaxed_replay_notice() {
         &directory,
         &["run", "--json", "--replay", "run.tape", "main.gu"],
     );
-    let report: serde_json::Value = serde_json::from_str(&text(&exact.stdout)).unwrap();
+    let report: guion_json::Value = guion_json::from_str(&text(&exact.stdout)).unwrap();
     assert_eq!(report["status"], "passed", "{report}");
     assert!(report["tape_notice"].is_null(), "{report}");
     // Edit the program without touching any outside call: the replay is relaxed, and says so.
@@ -527,7 +527,7 @@ fn a_json_run_report_carries_the_relaxed_replay_notice() {
         &directory,
         &["run", "--json", "--replay", "run.tape", "main.gu"],
     );
-    let report: serde_json::Value = serde_json::from_str(&text(&relaxed.stdout)).unwrap();
+    let report: guion_json::Value = guion_json::from_str(&text(&relaxed.stdout)).unwrap();
     assert_eq!(report["status"], "passed", "{report}");
     let notice = report["tape_notice"]
         .as_str()

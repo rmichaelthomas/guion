@@ -1,6 +1,6 @@
 use crate::completion::{audit_closeout, validate_completion_schema};
 use crate::inventory::validate_inventory;
-use serde_json::{json, Value};
+use guion_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -36,7 +36,7 @@ fn read_json(root: &Path, relative: &str) -> Result<Value, String> {
     let path = root.join(relative);
     let contents =
         fs::read_to_string(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
-    serde_json::from_str(&contents).map_err(|error| format!("parse {}: {error}", path.display()))
+    guion_json::from_str(&contents).map_err(|error| format!("parse {}: {error}", path.display()))
 }
 
 fn run_output(
@@ -786,7 +786,7 @@ fn write_target_report(
         .ok_or_else(|| format!("target report path has no parent: {}", path.display()))?;
     fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
     let temporary = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(report)
+    let bytes = guion_json::to_vec_pretty(report)
         .map_err(|error| format!("serialize target report: {error}"))?;
     fs::write(&temporary, bytes)
         .map_err(|error| format!("write {}: {error}", temporary.display()))?;
@@ -838,7 +838,7 @@ fn aggregate_target_reports(root: &Path, name: &str, report: Value) -> Result<Va
         let Ok(contents) = fs::read_to_string(&path) else {
             continue;
         };
-        let candidate: Value = serde_json::from_str(&contents)
+        let candidate: Value = guion_json::from_str(&contents)
             .map_err(|error| format!("parse {}: {error}", path.display()))?;
         if candidate.get("target").and_then(Value::as_str) != Some(target) {
             stale_target = true;
@@ -911,11 +911,11 @@ fn aggregate_target_reports(root: &Path, name: &str, report: Value) -> Result<Va
 
     let mut aggregate = report;
     aggregate["target"] = Value::String("both".into());
-    aggregate["completed_targets"] = serde_json::json!(completed);
-    aggregate["skipped_targets"] = serde_json::json!(skipped);
+    aggregate["completed_targets"] = guion_json::json!(completed);
+    aggregate["skipped_targets"] = guion_json::json!(skipped);
     aggregate["checks"] = Value::Array(checks);
     aggregate["status"] = Value::String(status.into());
-    aggregate["exit_status"] = serde_json::json!(if status == "passed" { 0 } else { 1 });
+    aggregate["exit_status"] = guion_json::json!(if status == "passed" { 0 } else { 1 });
     aggregate["message"] = if stale_target {
         Value::String(
             "target reports use different source snapshots; rerun every required target command"
@@ -940,7 +940,7 @@ fn write_report(root: &Path, name: &str, report: &Value) -> Result<(), String> {
     fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
     let temporary = path.with_extension("json.tmp");
     let bytes =
-        serde_json::to_vec_pretty(report).map_err(|error| format!("serialize report: {error}"))?;
+        guion_json::to_vec_pretty(report).map_err(|error| format!("serialize report: {error}"))?;
     fs::write(&temporary, bytes)
         .map_err(|error| format!("write {}: {error}", temporary.display()))?;
     fs::rename(&temporary, &path)
@@ -951,7 +951,7 @@ fn write_report(root: &Path, name: &str, report: &Value) -> Result<(), String> {
 fn print_json(value: &Value) -> Result<(), String> {
     println!(
         "{}",
-        serde_json::to_string_pretty(value).map_err(|error| format!("format output: {error}"))?
+        guion_json::to_string_pretty(value).map_err(|error| format!("format output: {error}"))?
     );
     Ok(())
 }
@@ -1125,7 +1125,7 @@ pub fn run(root: &Path, args: &[String]) -> i32 {
                     status: audit.status.clone(),
                     command: vec!["cargo".into(), "xtask".into(), "closeout".into()],
                     exit_status: Some(audit.exit_code),
-                    output: serde_json::to_string(invocation.audit_details.as_ref().unwrap())
+                    output: guion_json::to_string(invocation.audit_details.as_ref().unwrap())
                         .unwrap_or_default(),
                 });
             }
@@ -1270,7 +1270,7 @@ mod target_report_tests {
         aggregate_target_reports, requested_targets, source_revision_value, target_name_for,
         task_for,
     };
-    use serde_json::json;
+    use guion_json::json;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -1304,7 +1304,7 @@ mod target_report_tests {
         );
     }
 
-    fn report(target: &str) -> serde_json::Value {
+    fn report(target: &str) -> guion_json::Value {
         json!({
             "schema_version": 1,
             "status": "incomplete",

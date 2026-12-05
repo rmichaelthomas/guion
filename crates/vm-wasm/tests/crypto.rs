@@ -90,8 +90,8 @@ fn native(artifact: &[u8], entry: &str) -> Outcome {
     }
 }
 
-fn browser_response(artifact: &[u8], entry: &str, steps: u64) -> serde_json::Value {
-    let request = serde_json::json!({
+fn browser_response(artifact: &[u8], entry: &str, steps: u64) -> guion_json::Value {
+    let request = guion_json::json!({
         "abi": {"major": 1, "minor": 0}, "entry": entry, "arguments": [],
         "capabilities": [], "limits": {"steps": steps, "allowRaisedSteps": true},
     });
@@ -101,7 +101,7 @@ fn browser_response(artifact: &[u8], entry: &str, steps: u64) -> serde_json::Val
         &request.to_string(),
     );
     let response = execute_artifact_request(artifact, request.to_string().as_bytes());
-    serde_json::from_slice(&response).unwrap()
+    guion_json::from_slice(&response).unwrap()
 }
 
 fn browser(artifact: &[u8], entry: &str) -> Outcome {
@@ -422,9 +422,9 @@ fn beacon_text(name: &str) -> String {
 }
 
 /// The recorded receipt as typed entry arguments: the data the page would embed.
-fn receipt_arguments() -> Vec<serde_json::Value> {
-    let chains: serde_json::Value =
-        serde_json::from_str(&beacon_text("twine-chains.json")).unwrap();
+fn receipt_arguments() -> Vec<guion_json::Value> {
+    let chains: guion_json::Value =
+        guion_json::from_str(&beacon_text("twine-chains.json")).unwrap();
     let q_chain = "bafyriqhijw5soalbtppuwwjbskfiriqy6swa5qd5trgbzx4nypnu7mp7iyhx7m2iin2nxnglmngvjgirzb7bvlisxq3uygoik7ozbybxnftiw";
     let chain = chains
         .as_array()
@@ -432,17 +432,17 @@ fn receipt_arguments() -> Vec<serde_json::Value> {
         .iter()
         .find(|record| record["cid"]["/"] == q_chain)
         .expect("the CURBy-Q chain record is saved");
-    let pulses: serde_json::Value =
-        serde_json::from_str(&beacon_text("curby-q-pulses.json")).unwrap();
+    let pulses: guion_json::Value =
+        guion_json::from_str(&beacon_text("curby-q-pulses.json")).unwrap();
     let pulse = pulses
         .as_array()
         .unwrap()
         .iter()
         .find(|record| record["data"]["content"]["payload"]["stage"] == "randomness")
         .expect("a randomness pulse is saved");
-    let text = |value: String| serde_json::json!({"type": "Text", "value": value});
+    let text = |value: String| guion_json::json!({"type": "Text", "value": value});
     vec![
-        serde_json::json!({"type": "Int", "value": "1000"}),
+        guion_json::json!({"type": "Int", "value": "1000"}),
         text(SIG_1000.to_owned()),
         text(beacon_text("round1000.age")),
         text(chain.to_string()),
@@ -458,23 +458,23 @@ const RECEIPT_STEP_BUDGET: u64 = 100_000;
 
 fn browser_receipt(
     artifact: &[u8],
-    arguments: Vec<serde_json::Value>,
-    limits: serde_json::Value,
-) -> serde_json::Value {
-    let request = serde_json::json!({
+    arguments: Vec<guion_json::Value>,
+    limits: guion_json::Value,
+) -> guion_json::Value {
+    let request = guion_json::json!({
         "abi": {"major": 1, "minor": 0}, "entry": "check_receipt",
         "arguments": arguments, "capabilities": [], "limits": limits,
     });
     dump::dump_case("crypto-beacon-receipt", artifact, &request.to_string());
     let response = execute_artifact_request(artifact, request.to_string().as_bytes());
-    serde_json::from_slice(&response).unwrap()
+    guion_json::from_slice(&response).unwrap()
 }
 
-fn raised(steps: u64) -> serde_json::Value {
-    serde_json::json!({"steps": steps, "allowRaisedSteps": true})
+fn raised(steps: u64) -> guion_json::Value {
+    guion_json::json!({"steps": steps, "allowRaisedSteps": true})
 }
 
-fn native_receipt(artifact: &[u8], arguments: &[serde_json::Value]) -> String {
+fn native_receipt(artifact: &[u8], arguments: &[guion_json::Value]) -> String {
     let artifact = Artifact::from_bytes(artifact).expect("artifact reads");
     let mut runtime = Runtime::new()
         .load(artifact, HostPolicy::default())
@@ -509,13 +509,13 @@ fn browser_checks_a_full_receipt() {
 
     // Measured: 167,349 bytes of artifact and 34,008 steps. The default ceiling of
     // MAX_BROWSER_STEPS refuses the run ...
-    let refused = browser_receipt(&artifact, arguments.clone(), serde_json::json!({}));
+    let refused = browser_receipt(&artifact, arguments.clone(), guion_json::json!({}));
     assert_eq!(refused["ok"], false);
     assert_eq!(refused["code"], "R_STEP_LIMIT");
     let too_many = browser_receipt(
         &artifact,
         arguments.clone(),
-        serde_json::json!({"steps": RECEIPT_STEP_BUDGET}),
+        guion_json::json!({"steps": RECEIPT_STEP_BUDGET}),
     );
     assert_eq!(too_many["code"], "E_ABI_LIMIT");
 
@@ -535,7 +535,7 @@ fn browser_checks_a_full_receipt() {
     // A round value that is not the sealed round's: drand does not verify against the key it was
     // not signed for, and the tlock file refuses to open.
     let mut wrong = arguments.clone();
-    wrong[1] = serde_json::json!({"type": "Text", "value": SIG_1001});
+    wrong[1] = guion_json::json!({"type": "Text", "value": SIG_1001});
     let response = browser_receipt(&artifact, wrong.clone(), raised(RECEIPT_STEP_BUDGET));
     let transcript = response["value"]["value"].as_str().unwrap().to_owned();
     // The package's own code for this refusal, spelled in two parts so the generated agent
@@ -588,11 +588,11 @@ fn browser_is_unsupported() {
 
 // ---- Ed25519 and RFC 3161 timestamps: every Task 1 and Task 2 vector, browser against native ----
 
-fn json_fixture(name: &str) -> Vec<serde_json::Value> {
-    serde_json::from_slice(&crypto_fixture(name)).unwrap()
+fn json_fixture(name: &str) -> Vec<guion_json::Value> {
+    guion_json::from_slice(&crypto_fixture(name)).unwrap()
 }
 
-fn field(case: &serde_json::Value, name: &str) -> Vec<u8> {
+fn field(case: &guion_json::Value, name: &str) -> Vec<u8> {
     hex_to_bytes(case[name].as_str().unwrap().as_bytes())
 }
 

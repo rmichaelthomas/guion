@@ -109,7 +109,7 @@ fn new_publisher(registry: &LocalRegistry, id: &str) -> String {
         "-d",
         &format!("{{\"id\":\"{id}\"}}"),
     ]);
-    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let value: guion_json::Value = guion_json::from_str(&body).unwrap();
     value["token"].as_str().unwrap().to_owned()
 }
 
@@ -305,7 +305,7 @@ fn publish_add_yank_and_verify_against_the_local_registry() {
     assert!(added.status.success(), "{}", text(&added));
     let lock = std::fs::read_to_string(app.join("guion.lock")).unwrap();
     assert!(lock.contains("version = \"1.1.0\""), "{lock}");
-    let index: serde_json::Value = serde_json::from_str(&curl(&[
+    let index: guion_json::Value = guion_json::from_str(&curl(&[
         "-s",
         &format!("{}/index/number-tools.json", registry.url),
     ]))
@@ -325,7 +325,7 @@ fn publish_add_yank_and_verify_against_the_local_registry() {
                 .contains(index_hash)
         }
     );
-    let log_entry: serde_json::Value = serde_json::from_str(&curl(&[
+    let log_entry: guion_json::Value = guion_json::from_str(&curl(&[
         "-s",
         &format!(
             "{}/log/{:010}.json",
@@ -719,17 +719,17 @@ fn f1_a_library_declaring_every_capability_round_trips_through_the_registry() {
     let published = guion(&library, &registry, Some(&alice), &["publish"]);
     assert!(published.status.success(), "{}", text(&published));
 
-    let index: serde_json::Value = serde_json::from_str(&curl(&[
+    let index: guion_json::Value = guion_json::from_str(&curl(&[
         "-s",
         &format!("{}/index/web-kit.json", registry.url),
     ]))
     .unwrap();
     let declared = &index["versions"][0]["capabilities"];
-    assert_eq!(declared["network"], serde_json::json!(["api.example.com"]));
-    assert_eq!(declared["files"], serde_json::json!(["read"]));
-    assert_eq!(declared["environment"], serde_json::json!(["HOME"]));
-    assert_eq!(declared["processes"], serde_json::json!(["git"]));
-    assert_eq!(declared["clock"], serde_json::json!(true));
+    assert_eq!(declared["network"], guion_json::json!(["api.example.com"]));
+    assert_eq!(declared["files"], guion_json::json!(["read"]));
+    assert_eq!(declared["environment"], guion_json::json!(["HOME"]));
+    assert_eq!(declared["processes"], guion_json::json!(["git"]));
+    assert_eq!(declared["clock"], guion_json::json!(true));
 
     let app = work.join("app");
     new_project(&app, "pkg:web-kit/src/lib.gu", "one()");
@@ -890,7 +890,7 @@ fn f1_verify_package_fails_with_a_typed_error_on_a_tampered_archive_or_a_bad_sig
     assert!(guion(&library, &registry, Some(&alice), &["publish"])
         .status
         .success());
-    let index: serde_json::Value = serde_json::from_str(&curl(&[
+    let index: guion_json::Value = guion_json::from_str(&curl(&[
         "-s",
         &format!("{}/index/web-kit.json", registry.url),
     ]))
@@ -905,8 +905,8 @@ fn f1_verify_package_fails_with_a_typed_error_on_a_tampered_archive_or_a_bad_sig
     std::fs::write(&archive, &bytes).unwrap();
     let archive_path = archive.to_str().unwrap();
     let code_of = |output: &Output| -> String {
-        let value: serde_json::Value =
-            serde_json::from_slice(&output.stdout).unwrap_or(serde_json::Value::Null);
+        let value: guion_json::Value =
+            guion_json::from_slice(&output.stdout).unwrap_or(guion_json::Value::Null);
         value["diagnostic"]["code"]
             .as_str()
             .unwrap_or_default()
@@ -1173,12 +1173,12 @@ fn the_web_package_packs_installs_from_a_local_registry_and_tests_itself_there()
     let published = guion(&library, &registry, Some(&alice), &["publish"]);
     assert!(published.status.success(), "{}", text(&published));
 
-    let index: serde_json::Value =
-        serde_json::from_str(&curl(&["-s", &format!("{}/index/web.json", registry.url)])).unwrap();
+    let index: guion_json::Value =
+        guion_json::from_str(&curl(&["-s", &format!("{}/index/web.json", registry.url)])).unwrap();
     let declared = &index["versions"][0]["capabilities"];
-    assert_eq!(declared["files"], serde_json::json!(["read", "write"]));
-    assert_eq!(declared["network"], serde_json::json!(["127.0.0.1"]));
-    assert_eq!(declared["clock"], serde_json::json!(true));
+    assert_eq!(declared["files"], guion_json::json!(["read", "write"]));
+    assert_eq!(declared["network"], guion_json::json!(["127.0.0.1"]));
+    assert_eq!(declared["clock"], guion_json::json!(true));
     assert!(declared
         .get("environment")
         .is_none_or(|e| e.as_array().is_none_or(Vec::is_empty)));
@@ -1250,7 +1250,7 @@ fn a_release_whose_guion_requirement_is_unmet_is_skipped_for_an_older_one() {
     publish("1.1.0", Some(">=99.0.0"), 3);
 
     // The requirement reaches the index; the older release has none.
-    let index: serde_json::Value = serde_json::from_str(&curl(&[
+    let index: guion_json::Value = guion_json::from_str(&curl(&[
         "-s",
         &format!("{}/index/needy.json", registry.url),
     ]))

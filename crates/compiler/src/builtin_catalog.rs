@@ -15,8 +15,8 @@ pub(crate) struct BuiltinSignature {
 fn signatures() -> &'static HashMap<String, BuiltinSignature> {
     static SIGNATURES: OnceLock<HashMap<String, BuiltinSignature>> = OnceLock::new();
     SIGNATURES.get_or_init(|| {
-        let value: serde_json::Value =
-            serde_json::from_str(include_str!("../../../language/builtin-signatures.json"))
+        let value: guion_json::Value =
+            guion_json::from_str(include_str!("../../../language/builtin-signatures.json"))
                 .expect("checked-in builtin signature catalog must be valid JSON");
         value["entries"]
             .as_array()

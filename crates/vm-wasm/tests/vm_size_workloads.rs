@@ -103,7 +103,7 @@ fn text_ranking_loop_and_find_replace_workloads() {
     // The ranking loop: score every label, sort best first (ties by position), keep eight.
     let ranking = artifact("rank", include_str!("fixtures/text_ranking.gu"));
     let labels = labels();
-    let request = serde_json::json!({
+    let request = guion_json::json!({
         "abi": {"major": 1, "minor": 0},
         "entry": "rank",
         "arguments": [
@@ -115,12 +115,12 @@ fn text_ranking_loop_and_find_replace_workloads() {
     })
     .to_string();
     dump::dump_case("workload-text-ranking", &ranking, &request);
-    let response: serde_json::Value =
-        serde_json::from_slice(&execute_artifact_request(&ranking, request.as_bytes())).unwrap();
+    let response: guion_json::Value =
+        guion_json::from_slice(&execute_artifact_request(&ranking, request.as_bytes())).unwrap();
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(
         response["value"]["value"],
-        serde_json::json!(expected_top(&labels))
+        guion_json::json!(expected_top(&labels))
     );
     println!("text ranking steps: {}", response["steps"]);
 
@@ -139,10 +139,10 @@ fn text_ranking_loop_and_find_replace_workloads() {
             if index % 3 == 0 {
                 text.push_str("See the quarterly summary.");
             }
-            serde_json::json!({"id": format!("p{index}"), "text": text})
+            guion_json::json!({"id": format!("p{index}"), "text": text})
         })
         .collect();
-    let request = serde_json::json!({
+    let request = guion_json::json!({
         "abi": {"major": 1, "minor": 0},
         "entry": "find_replace",
         "arguments": [
@@ -155,8 +155,8 @@ fn text_ranking_loop_and_find_replace_workloads() {
     })
     .to_string();
     dump::dump_case("workload-find-replace-report", &replace, &request);
-    let response: serde_json::Value =
-        serde_json::from_slice(&execute_artifact_request(&replace, request.as_bytes())).unwrap();
+    let response: guion_json::Value =
+        guion_json::from_slice(&execute_artifact_request(&replace, request.as_bytes())).unwrap();
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(response["steps"], 54_517);
 }

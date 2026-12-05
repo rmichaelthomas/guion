@@ -54,11 +54,11 @@ fn native(artifact: &[u8], entry: &str) -> Outcome {
 }
 
 fn browser(artifact: &[u8], entry: &str) -> Outcome {
-    let request = serde_json::json!({
+    let request = guion_json::json!({
         "abi": {"major": 1, "minor": 0}, "entry": entry, "arguments": [],
         "capabilities": [], "limits": {"steps": 5_000_000u64, "allowRaisedSteps": true},
     });
-    let response: serde_json::Value = serde_json::from_slice(&execute_artifact_request(
+    let response: guion_json::Value = guion_json::from_slice(&execute_artifact_request(
         artifact,
         request.to_string().as_bytes(),
     ))
@@ -82,7 +82,7 @@ fn agree(name: &str, source: &str, entry: &str, fragments: &[&str]) {
     dump::dump_case(
         &format!("pure-{name}"),
         &artifact,
-        &serde_json::json!({
+        &guion_json::json!({
             "abi": {"major": 1, "minor": 0}, "entry": entry, "arguments": [],
             "capabilities": [], "limits": {"steps": 5_000_000u64, "allowRaisedSteps": true},
         })

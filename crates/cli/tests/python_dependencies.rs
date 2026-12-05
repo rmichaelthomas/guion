@@ -26,7 +26,7 @@ fn unavailable_uv_does_not_create_a_partial_environment() {
         .unwrap();
     assert!(!result.status.success());
     assert!(result.stderr.is_empty());
-    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["kind"], "guion_sync_report");
     assert_eq!(report["status"], "failed");
     assert_eq!(report["diagnostic"]["code"], "E_UV_NOT_FOUND");
@@ -50,7 +50,7 @@ fn unavailable_uv_does_not_create_a_partial_environment() {
         .output()
         .unwrap();
     assert!(!wrong_version.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&wrong_version.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&wrong_version.stdout).unwrap();
     assert_eq!(report["diagnostic"]["code"], "E_UV_VERSION_MISMATCH");
     assert!(
         !root.join(".guion").exists(),
@@ -94,7 +94,7 @@ fn locked_python_dependencies_sync_and_run_through_managed_interpreter() {
         String::from_utf8_lossy(&synced.stdout)
     );
     assert!(synced.stderr.is_empty());
-    let sync_report: serde_json::Value = serde_json::from_slice(&synced.stdout).unwrap();
+    let sync_report: guion_json::Value = guion_json::from_slice(&synced.stdout).unwrap();
     assert_eq!(sync_report["kind"], "guion_sync_report");
     assert_eq!(sync_report["schema_version"], 1);
     assert_eq!(sync_report["status"], "succeeded");

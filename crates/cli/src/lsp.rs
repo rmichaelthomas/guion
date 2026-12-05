@@ -4,7 +4,7 @@
 //! the compiler, hover, go to definition, completion and formatting. It reads and writes only
 //! the protocol: it never runs the program being edited.
 
-use serde_json::{json, Value};
+use guion_json::{json, Value};
 use std::{
     collections::HashMap,
     io::{BufRead, Write},
@@ -27,7 +27,7 @@ fn builtins() -> &'static Vec<Builtin> {
     static CATALOG: std::sync::OnceLock<Vec<Builtin>> = std::sync::OnceLock::new();
     CATALOG.get_or_init(|| {
         let catalog: Value =
-            serde_json::from_str(include_str!("../../../language/builtin-signatures.json"))
+            guion_json::from_str(include_str!("../../../language/builtin-signatures.json"))
                 .expect("checked-in builtin catalog is valid JSON");
         let mut found: Vec<Builtin> = catalog["entries"]
             .as_array()
@@ -357,7 +357,7 @@ fn read_message(input: &mut impl BufRead) -> Option<Value> {
     let length = length?;
     let mut body = vec![0u8; length];
     input.read_exact(&mut body).ok()?;
-    serde_json::from_slice(&body).ok()
+    guion_json::from_slice(&body).ok()
 }
 
 fn send(output: &mut dyn Write, message: &Value) {

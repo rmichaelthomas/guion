@@ -37,7 +37,7 @@ const TERM: &str = "quarterly";
 const REPLACEMENT: &str = "annual";
 
 /// A document of `paragraphs` paragraphs of about `bytes_each` bytes; every third holds `TERM`.
-fn document(paragraphs: usize, bytes_each: usize) -> serde_json::Value {
+fn document(paragraphs: usize, bytes_each: usize) -> guion_json::Value {
     let filler = "The committee reviewed the figures and agreed on the next steps. ";
     let items: Vec<_> = (0..paragraphs)
         .map(|index| {
@@ -51,13 +51,13 @@ fn document(paragraphs: usize, bytes_each: usize) -> serde_json::Value {
             if index % 3 == 0 {
                 text.push_str("See the quarterly summary.");
             }
-            serde_json::json!({"id": format!("p{index}"), "text": text})
+            guion_json::json!({"id": format!("p{index}"), "text": text})
         })
         .collect();
-    serde_json::json!({ "paragraphs": items })
+    guion_json::json!({ "paragraphs": items })
 }
 
-fn expected_edits(document: &serde_json::Value) -> serde_json::Value {
+fn expected_edits(document: &guion_json::Value) -> guion_json::Value {
     let edits: Vec<_> = document["paragraphs"]
         .as_array()
         .unwrap()
@@ -65,24 +65,24 @@ fn expected_edits(document: &serde_json::Value) -> serde_json::Value {
         .filter_map(|paragraph| {
             let text = paragraph["text"].as_str().unwrap();
             text.contains(TERM).then(|| {
-                serde_json::json!({
+                guion_json::json!({
                     "id": paragraph["id"],
                     "text": text.replace(TERM, REPLACEMENT),
                 })
             })
         })
         .collect();
-    serde_json::Value::Array(edits)
+    guion_json::Value::Array(edits)
 }
 
 struct Run {
     request_bytes: usize,
     response_bytes: usize,
-    response: serde_json::Value,
+    response: guion_json::Value,
 }
 
-fn run(artifact: &[u8], document: &serde_json::Value, limits: serde_json::Value) -> Run {
-    let request = serde_json::json!({
+fn run(artifact: &[u8], document: &guion_json::Value, limits: guion_json::Value) -> Run {
+    let request = guion_json::json!({
         "abi": {"major": 1, "minor": 0},
         "entry": "find_replace",
         "arguments": [
@@ -98,7 +98,7 @@ fn run(artifact: &[u8], document: &serde_json::Value, limits: serde_json::Value)
     Run {
         request_bytes: request.len(),
         response_bytes: response.len(),
-        response: serde_json::from_slice(&response).unwrap(),
+        response: guion_json::from_slice(&response).unwrap(),
     }
 }
 
@@ -123,7 +123,7 @@ fn report(case: &str, option: &str, run: &Run, artifact: &[u8]) {
     );
 }
 
-fn assert_edits(run: &Run, document: &serde_json::Value) {
+fn assert_edits(run: &Run, document: &guion_json::Value) {
     assert_eq!(run.response["ok"], true, "{}", run.response);
     assert_eq!(run.response["value"]["type"], "Json");
     assert_eq!(run.response["value"]["value"], expected_edits(document));
@@ -132,7 +132,7 @@ fn assert_edits(run: &Run, document: &serde_json::Value) {
 #[test]
 fn document_sized_inputs_through_the_browser_abi() {
     let artifact = artifact();
-    let raised = serde_json::json!({"steps": MAX_RAISED_BROWSER_STEPS, "allowRaisedSteps": true, "allowRaisedSizes": true});
+    let raised = guion_json::json!({"steps": MAX_RAISED_BROWSER_STEPS, "allowRaisedSteps": true, "allowRaisedSizes": true});
     println!(
         "| Case | Option | Outcome | Request bytes | Response bytes | Steps | Artifact bytes |"
     );
@@ -140,19 +140,19 @@ fn document_sized_inputs_through_the_browser_abi() {
 
     // Letter: about 12 KB in 40 paragraphs. Runs with no option at all.
     let letter = document(40, 300);
-    let plain = run(&artifact, &letter, serde_json::json!({}));
+    let plain = run(&artifact, &letter, guion_json::json!({}));
     report("Letter", "none", &plain, &artifact);
     assert_edits(&plain, &letter);
 
     // Report: about 600 KB in 1,500 paragraphs. Refused by default, runs with the options.
     let report_doc = document(1_500, 400);
-    let refused = run(&artifact, &report_doc, serde_json::json!({}));
+    let refused = run(&artifact, &report_doc, guion_json::json!({}));
     report("Report", "none", &refused, &artifact);
     assert_eq!(refused.response["code"], "E_ABI_LIMIT");
     let sizes_only = run(
         &artifact,
         &report_doc,
-        serde_json::json!({"allowRaisedSizes": true}),
+        guion_json::json!({"allowRaisedSizes": true}),
     );
     report("Report", "allowRaisedSizes", &sizes_only, &artifact);
     let raised_run = run(&artifact, &report_doc, raised.clone());

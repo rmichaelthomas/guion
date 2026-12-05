@@ -1,4 +1,4 @@
-use serde_json::Value;
+use guion_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path};
@@ -14,7 +14,7 @@ const REEVALUATION_BRIEF: &str = "field-kit-log";
 fn read_json(path: &Path) -> Result<Value, String> {
     let contents =
         fs::read_to_string(path).map_err(|error| format!("read {}: {error}", path.display()))?;
-    serde_json::from_str(&contents).map_err(|error| format!("parse {}: {error}", path.display()))
+    guion_json::from_str(&contents).map_err(|error| format!("parse {}: {error}", path.display()))
 }
 
 fn required_text<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
@@ -519,11 +519,11 @@ pub fn audit(root: &Path) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use guion_json::json;
     use std::path::Path;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn write_audit_fixture(root: &Path, recorded_order: serde_json::Value) {
+    fn write_audit_fixture(root: &Path, recorded_order: guion_json::Value) {
         let report_dir = root.join("evaluation/completion/builder/reports");
         std::fs::create_dir_all(&report_dir).unwrap();
         let classes = [

@@ -3,10 +3,10 @@
 //! Module state is per thread, so each test has a module of its own.
 
 use guion_compiler::compile;
+use guion_json::{json, Value as Json};
 use guion_model::{Artifact, BigInt, Value};
 use guion_runtime::{HostFunctionError, HostPolicy, Runtime};
 use guion_vm_wasm::*;
-use serde_json::{json, Value as Json};
 
 include!("common/golden_cases.rs");
 
@@ -33,12 +33,12 @@ fn request(entry: &str, arguments: Json, capabilities: &[&str]) -> Vec<u8> {
 
 fn execute(artifact: &[u8], request: &[u8]) -> (Json, u32) {
     let (response, status) = execute_artifact_request_with_status(artifact, request);
-    (serde_json::from_slice(&response).unwrap(), status)
+    (guion_json::from_slice(&response).unwrap(), status)
 }
 
 fn resume(answer: Json) -> (Json, u32) {
     let (response, status) = resume_artifact_request(answer.to_string().as_bytes());
-    (serde_json::from_slice(&response).unwrap(), status)
+    (guion_json::from_slice(&response).unwrap(), status)
 }
 
 fn int(value: &str) -> Json {
@@ -72,7 +72,7 @@ fn the_module_reports_abi_1_1() {
 
 #[test]
 fn abi_1_0_responses_are_byte_identical_to_the_module_before_1_1() {
-    let golden: Vec<Json> = serde_json::from_str(include_str!("data/abi_1_0_golden.json")).unwrap();
+    let golden: Vec<Json> = guion_json::from_str(include_str!("data/abi_1_0_golden.json")).unwrap();
     let cases = golden_cases();
     assert_eq!(golden.len(), cases.len());
     for (case, expected) in cases.iter().zip(&golden) {
@@ -299,7 +299,7 @@ fn malformed_resume_requests_are_refused_and_the_run_keeps_waiting() {
     }
     let (response, status) = resume_artifact_request(b"{not json");
     assert_eq!(status, 1);
-    assert_failure(&serde_json::from_slice(&response).unwrap(), "E_ABI_REQUEST");
+    assert_failure(&guion_json::from_slice(&response).unwrap(), "E_ABI_REQUEST");
     let (last, status) = resume(json!({"id": 1, "result": int("3")}));
     assert_eq!((status, &last["value"]), (0, &int("3")));
 }

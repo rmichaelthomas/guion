@@ -81,7 +81,7 @@ fn build_seed(repository: &Path) -> Result<(), String> {
     let artifact_path = self_host.join("compiler.gub");
     let manifest_path = self_host.join("compiler-seed.json");
     write_if_changed(&artifact_path, &bytes)?;
-    let manifest = serde_json::json!({
+    let manifest = guion_json::json!({
         "schema_version": 1,
         "artifact_format": Artifact::CURRENT_VERSION,
         "host_abi_version": 1,
@@ -92,7 +92,7 @@ fn build_seed(repository: &Path) -> Result<(), String> {
         "artifact_schema_sha256": artifact_schema_sha256,
         "regeneration_command": "cargo run --locked --offline -p guion-bootstrap --bin guion-stage0 -- seed .",
     });
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+    let manifest_bytes = guion_json::to_vec_pretty(&manifest)
         .map_err(|error| format!("cannot encode seed manifest: {error}"))?;
     write_if_changed(&manifest_path, &manifest_bytes)?;
     println!(

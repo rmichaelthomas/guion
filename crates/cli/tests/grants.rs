@@ -82,8 +82,8 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn json_of(output: &Output) -> serde_json::Value {
-    serde_json::from_slice(&output.stdout)
+fn json_of(output: &Output) -> guion_json::Value {
+    guion_json::from_slice(&output.stdout)
         .unwrap_or_else(|error| panic!("not JSON ({error}): {}", stdout(output)))
 }
 
@@ -161,7 +161,7 @@ fn a_run_with_every_grant_reports_no_denials() {
     let project = Project::new("fix-none", CLOCK_SOURCE, "");
     let report = json_of(&project.run(&["--json", "--allow-clock"]));
     assert_eq!(report["status"], "passed");
-    assert_eq!(report["denials"], serde_json::json!([]));
+    assert_eq!(report["denials"], guion_json::json!([]));
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn main() -> Int:
         .unwrap();
     let report = json_of(&output);
     assert_eq!(report["needs"][0]["computed"], true);
-    assert_eq!(report["missing"], serde_json::json!([]));
+    assert_eq!(report["missing"], guion_json::json!([]));
 }
 
 #[test]
@@ -757,16 +757,16 @@ fn main() -> Int:
         );
         assert!(ok, "{out}");
         let tape = std::fs::read_to_string(project.path().join("t.tape")).unwrap();
-        let header: serde_json::Value = serde_json::from_str(tape.lines().next().unwrap()).unwrap();
+        let header: guion_json::Value = guion_json::from_str(tape.lines().next().unwrap()).unwrap();
         assert_eq!(
             header["grants_from_question"],
-            serde_json::json!([{"effect": "clock", "target": "", "always": false}])
+            guion_json::json!([{"effect": "clock", "target": "", "always": false}])
         );
         // A recording made with a flag has no such entry.
         let flagged = project.run(&["--allow-clock", "--record", "f.tape"]);
         assert!(flagged.status.success(), "{}", stderr(&flagged));
         let tape = std::fs::read_to_string(project.path().join("f.tape")).unwrap();
-        let header: serde_json::Value = serde_json::from_str(tape.lines().next().unwrap()).unwrap();
+        let header: guion_json::Value = guion_json::from_str(tape.lines().next().unwrap()).unwrap();
         assert!(header.get("grants_from_question").is_none(), "{header}");
     }
 }

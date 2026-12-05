@@ -16,7 +16,7 @@
 //! and integers that do not fit 64 bits). `NO`, `yes`, `on` and `Null` are text. A quoted
 //! scalar and every mapping key is always text.
 
-use serde_json::{Map, Number, Value as Json};
+use guion_json::{Map, Number, Value as Json};
 
 const MAX_DEPTH: usize = 64;
 
@@ -1005,7 +1005,7 @@ fn plain_number(text: &str) -> Option<Number> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use guion_json::json;
 
     fn ok(text: &str) -> Json {
         parse(text).unwrap_or_else(|e| panic!("{text:?}: {e:?}"))

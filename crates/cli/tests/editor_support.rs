@@ -1,6 +1,6 @@
 //! `guion lsp` (scripted protocol messages) and `guion repl` (piped input).
 
-use serde_json::{json, Value};
+use guion_json::{json, Value};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -44,7 +44,7 @@ fn converse(messages: Vec<Value>) -> Vec<Value> {
             .parse()
             .unwrap();
         let body = &rest[split + 4..split + 4 + length];
-        found.push(serde_json::from_slice(body).unwrap());
+        found.push(guion_json::from_slice(body).unwrap());
         rest = &rest[split + 4 + length..];
     }
     found

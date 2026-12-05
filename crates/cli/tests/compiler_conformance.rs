@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use guion_compiler::{compile, compile_project, compile_project_with_roots, Diagnostic};
-use serde_json::Value;
+use guion_json::Value;
 
 struct TempProject(PathBuf);
 
@@ -238,7 +238,7 @@ fn python_syntax_recovery_cases_report_diagnostics_and_replacements() {
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let case_file = repository.join("language/conformance/python-recovery-cases.json");
     let corpus: Value =
-        serde_json::from_slice(&fs::read(&case_file).expect("read recovery corpus"))
+        guion_json::from_slice(&fs::read(&case_file).expect("read recovery corpus"))
             .expect("parse recovery corpus");
     assert_eq!(corpus["schema_version"], 1);
     let cases = corpus["cases"].as_array().expect("recovery cases");
@@ -544,8 +544,8 @@ fn bootstrap_resolver_uses_explicit_standard_and_locked_package_roots() {
 
 #[test]
 fn rust_compiler_consumes_fixed_builtin_types_from_the_shared_catalog() {
-    let catalog: serde_json::Value =
-        serde_json::from_str(include_str!("../../../language/builtin-signatures.json"))
+    let catalog: guion_json::Value =
+        guion_json::from_str(include_str!("../../../language/builtin-signatures.json"))
             .expect("builtin signature catalog must be valid JSON");
     let entries = catalog["entries"].as_array().expect("catalog entries");
     let mut cases = Vec::new();
@@ -603,7 +603,7 @@ fn rust_compiler_consumes_fixed_builtin_types_from_the_shared_catalog() {
     );
 
     for (name, parameters, _, arguments) in &cases {
-        let Some(first_type) = parameters.first().and_then(serde_json::Value::as_str) else {
+        let Some(first_type) = parameters.first().and_then(guion_json::Value::as_str) else {
             continue;
         };
         if first_type == "Any"

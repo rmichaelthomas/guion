@@ -10,7 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let results: Vec<_> = checks
         .iter()
         .map(|check| {
-            serde_json::json!({
+            guion_json::json!({
                 "id": check.id,
                 "status": check.status,
                 "command": check.command,
@@ -22,7 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(output.parent().unwrap())?;
     fs::write(
         &output,
-        serde_json::to_vec_pretty(&serde_json::json!({
+        guion_json::to_vec_pretty(&guion_json::json!({
             "schema_version": 1,
             "passed": passed,
             "checks": results,

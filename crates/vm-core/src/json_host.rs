@@ -25,14 +25,8 @@ const MAX_PRETTY_INDENT: i64 = 16;
 /// Pretty JSON text: one array element or object member per line, `width` spaces per level, `": "`
 /// between a key and its value, no trailing newline, `{}` and `[]` on one line when empty. Strings
 /// and numbers are written exactly as `json_stringify` writes them.
-fn pretty_json_text(value: &SharedJson, width: usize) -> Result<String, serde_json::Error> {
-    use serde::Serialize;
-    let indent = vec![b' '; width];
-    let formatter = serde_json::ser::PrettyFormatter::with_indent(&indent);
-    let mut output = Vec::new();
-    let mut serializer = serde_json::Serializer::with_formatter(&mut output, formatter);
-    value.serialize(&mut serializer)?;
-    Ok(String::from_utf8(output).expect("serde_json writes UTF-8"))
+fn pretty_json_text(value: &SharedJson, width: usize) -> Result<String, guion_json::Error> {
+    guion_json::to_string_with(value, guion_json::Format::pretty(width))
 }
 
 /// The `Err` value `json_parse` and `json_keys_in_order` return for text that does not decode.
@@ -52,67 +46,6 @@ fn json_decode_error_value(error: JsonDecodeError) -> Value {
         },
     };
     Value::ResultErr(Box::new(Value::JsonError(Box::new(error))))
-}
-
-/// The keys of the top-level object in `source`, in the order the text writes them. `source` must
-/// already have decoded as one JSON object, so every token is well formed.
-pub fn top_level_keys_in_order(source: &str) -> Vec<String> {
-    let bytes = source.as_bytes();
-    let skip_space = |mut at: usize| {
-        while bytes
-            .get(at)
-            .is_some_and(|byte| matches!(byte, b' ' | b'\n' | b'\r' | b'\t'))
-        {
-            at += 1;
-        }
-        at
-    };
-    // The end of the string literal that starts at `at` (one past its closing quote).
-    let string_end = |at: usize| {
-        let mut end = at + 1;
-        while end < bytes.len() {
-            match bytes[end] {
-                b'\\' => end += 2,
-                b'"' => return end + 1,
-                _ => end += 1,
-            }
-        }
-        end
-    };
-    let mut keys = Vec::new();
-    let mut at = skip_space(0);
-    if bytes.get(at) != Some(&b'{') {
-        return keys;
-    }
-    at = skip_space(at + 1);
-    while at < bytes.len() && bytes[at] == b'"' {
-        let end = string_end(at);
-        if let Ok(key) = serde_json::from_str::<String>(&source[at..end]) {
-            keys.push(key);
-        }
-        at = skip_space(end);
-        // The colon, then the value: skip to the `,` or `}` that is not inside a string or nesting.
-        at += 1;
-        let mut depth = 0usize;
-        while at < bytes.len() {
-            match bytes[at] {
-                b'"' => {
-                    at = string_end(at);
-                    continue;
-                }
-                b'{' | b'[' => depth += 1,
-                b'}' | b']' if depth > 0 => depth -= 1,
-                b',' | b'}' if depth == 0 => break,
-                _ => {}
-            }
-            at += 1;
-        }
-        if bytes.get(at) != Some(&b',') {
-            break;
-        }
-        at = skip_space(at + 1);
-    }
-    keys
 }
 
 fn invalid(message: &str, span: Span) -> RuntimeError {
@@ -152,14 +85,14 @@ pub fn run_json_instruction(
     let stack = &mut *context.stack;
     match &instruction.op {
         Op::JsonNull => {
-            let value = finish_json_value(serde_json::Value::Null, &limits, budget, span)?;
+            let value = finish_json_value(guion_json::Value::Null, &limits, budget, span)?;
             stack.push(value);
         }
         Op::JsonBool => {
             let Value::Bool(boolean) = pop(stack, span)? else {
                 return Err(invalid("json_bool requires Bool", span));
             };
-            let value = finish_json_value(serde_json::Value::Bool(boolean), &limits, budget, span)?;
+            let value = finish_json_value(guion_json::Value::Bool(boolean), &limits, budget, span)?;
             stack.push(value);
         }
         Op::JsonInt => {
@@ -173,7 +106,7 @@ pub fn run_json_instruction(
                     span,
                 ));
             }
-            let parsed = serde_json::from_str::<serde_json::Value>(&integer.to_string())
+            let parsed = guion_json::from_str::<guion_json::Value>(&integer.to_string())
                 .map_err(|error| RuntimeError::new("R_JSON_ENCODE", error.to_string(), span))?;
             stack.push(finish_json_value(parsed, &limits, budget, span)?);
         }
@@ -181,11 +114,11 @@ pub fn run_json_instruction(
             let Value::Float64(float) = pop(stack, span)? else {
                 return Err(invalid("json_float requires Float64", span));
             };
-            let number = serde_json::Number::from_f64(float.get()).ok_or_else(|| {
+            let number = guion_json::Number::from_f64(float.get()).ok_or_else(|| {
                 RuntimeError::new("R_JSON_TYPE", "JSON number must be finite", span)
             })?;
             stack.push(finish_json_value(
-                serde_json::Value::Number(number),
+                guion_json::Value::Number(number),
                 &limits,
                 budget,
                 span,
@@ -203,7 +136,7 @@ pub fn run_json_instruction(
                 ));
             }
             stack.push(finish_json_value(
-                serde_json::Value::String(text.to_string()),
+                guion_json::Value::String(text.to_string()),
                 &limits,
                 budget,
                 span,
@@ -211,7 +144,7 @@ pub fn run_json_instruction(
         }
         Op::JsonArray => {
             stack.push(finish_json_value(
-                serde_json::Value::Array(Vec::new()),
+                guion_json::Value::Array(Vec::new()),
                 &limits,
                 budget,
                 span,
@@ -219,7 +152,7 @@ pub fn run_json_instruction(
         }
         Op::JsonObject => {
             stack.push(finish_json_value(
-                serde_json::Value::Object(serde_json::Map::new()),
+                guion_json::Value::Object(guion_json::Map::new()),
                 &limits,
                 budget,
                 span,
@@ -396,7 +329,7 @@ pub fn run_json_instruction(
             let Value::Json(value) = pop(stack, span)? else {
                 return Err(invalid("json_stringify requires Json", span));
             };
-            let text = serde_json::to_string(value.as_ref())
+            let text = guion_json::to_string(value.as_ref())
                 .map_err(|error| RuntimeError::new("R_JSON_ENCODE", error.to_string(), span))?;
             if text.len() > limits.max_text_bytes {
                 return Err(RuntimeError::new(
@@ -530,7 +463,7 @@ pub fn run_json_instruction(
             let object_len = object.len();
             let finished = finish_shared_json(value, &limits, budget, span)?;
             drop(finished);
-            let keys = top_level_keys_in_order(&source);
+            let keys = guion_json::top_level_keys_in_order(&source);
             debug_assert_eq!(keys.len(), object_len);
             let key_bytes: usize = keys.iter().map(String::len).sum();
             charge_allocation(
@@ -774,7 +707,7 @@ pub fn run_json_instruction(
             Value::Json(value) if value.is_number() => {
                 let number = value
                     .as_number()
-                    .and_then(serde_json::Number::as_f64)
+                    .and_then(guion_json::Number::as_f64)
                     .ok_or_else(|| {
                         RuntimeError::new(
                             "R_JSON_TYPE",

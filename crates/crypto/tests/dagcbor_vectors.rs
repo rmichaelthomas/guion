@@ -1,17 +1,17 @@
 use guion_crypto::{dagcbor_encode, sha3_512};
-use serde_json::Value;
+use guion_json::Value;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn enc(json: &str) -> String {
-    let value: Value = serde_json::from_str(json).unwrap();
+    let value: Value = guion_json::from_str(json).unwrap();
     hex(&dagcbor_encode(&value).unwrap())
 }
 
 fn err(json: &str) -> &'static str {
-    let value: Value = serde_json::from_str(json).unwrap();
+    let value: Value = guion_json::from_str(json).unwrap();
     dagcbor_encode(&value).unwrap_err().code
 }
 
@@ -139,7 +139,7 @@ fn bad_links_are_link_errors() {
 
 #[test]
 fn deep_nesting_is_an_error_not_a_crash() {
-    // serde_json's parser stops at 128 levels, so build the deep value by hand.
+    // The parser stops at 128 levels, so build the deep value by hand.
     let mut value = Value::Array(vec![]);
     for _ in 0..1000 {
         value = Value::Array(vec![value]);
@@ -147,14 +147,14 @@ fn deep_nesting_is_an_error_not_a_crash() {
     assert_eq!(dagcbor_encode(&value).unwrap_err().code, "E_DAGCBOR_VALUE");
     let mut object = Value::Null;
     for _ in 0..1000 {
-        let mut map = serde_json::Map::new();
+        let mut map = guion_json::Map::new();
         map.insert("k".into(), object);
         object = Value::Object(map);
     }
     assert_eq!(dagcbor_encode(&object).unwrap_err().code, "E_DAGCBOR_VALUE");
     // Moderate nesting still encodes.
     let ok = format!("{}{}", "[".repeat(100), "]".repeat(100));
-    let value: Value = serde_json::from_str(&ok).unwrap();
+    let value: Value = guion_json::from_str(&ok).unwrap();
     assert!(dagcbor_encode(&value).is_ok());
 }
 
@@ -188,7 +188,7 @@ fn cid_of(value: &Value) -> String {
 /// The CID is over the whole `data` object (content and signature), not `data.content` alone.
 #[test]
 fn curby_chain_cid_recomputes() {
-    let chains: Value = serde_json::from_str(include_str!("fixtures/twine/chains.json")).unwrap();
+    let chains: Value = guion_json::from_str(include_str!("fixtures/twine/chains.json")).unwrap();
     let records = chains.as_array().unwrap();
     assert!(!records.is_empty());
     for record in records {

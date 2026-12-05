@@ -79,7 +79,7 @@ fn the_marker_shows_in_doc_json_and_unmarked_functions_are_unchanged() {
     let fixture = Fixture::new("deprecation-json");
     let output = fixture.guion(&["doc", "--json", "main.gu"]);
     assert!(output.status.success(), "{}", text(&output.stderr));
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     let functions = report["functions"].as_array().unwrap();
     let find = |name: &str| {
         functions
@@ -89,7 +89,7 @@ fn the_marker_shows_in_doc_json_and_unmarked_functions_are_unchanged() {
     };
     assert_eq!(
         find("increment")["deprecated"],
-        serde_json::json!({"since": "0.3.0", "use": "add_one"})
+        guion_json::json!({"since": "0.3.0", "use": "add_one"})
     );
     for name in ["add_one", "plain"] {
         assert!(
@@ -104,7 +104,7 @@ fn a_call_site_gets_the_lint_warning_and_nothing_else_does() {
     let fixture = Fixture::new("deprecation-lint");
     let output = fixture.guion(&["lint", "--json", "main.gu"]);
     assert!(output.status.success(), "{}", text(&output.stderr));
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).unwrap();
     let diagnostics = report["diagnostics"].as_array().unwrap();
     let deprecated = diagnostics
         .iter()

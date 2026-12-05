@@ -263,7 +263,7 @@ fn main() -> Int:
     let Value::Json(response) = *response else {
         panic!("expected a JSON response envelope");
     };
-    let response = response.to_serde();
+    let response = response.to_value();
     assert_eq!(response["status"], 429);
     assert_eq!(response["body"], "{\"next\":null}");
     assert_eq!(response["headers"]["content-type"], "application/json");
@@ -776,8 +776,8 @@ fn http_response_json_parses_valid_json_body() {
         .unwrap();
     assert_eq!(
         result,
-        Value::ResultOk(Box::new(Value::Json(SharedJson::from_serde(
-            serde_json::json!({"ok": true, "count": 42}),
+        Value::ResultOk(Box::new(Value::Json(SharedJson::from_value(
+            guion_json::json!({"ok": true, "count": 42}),
         ))))
     );
     let profile = instance.runtime_profile().expect("profile is enabled");
@@ -1341,7 +1341,7 @@ fn unknown_and_stacked_encodings_are_refused_not_passed_through() {
     );
 }
 
-fn fetch_envelope(response: Vec<u8>) -> serde_json::Value {
+fn fetch_envelope(response: Vec<u8>) -> guion_json::Value {
     let url = serve_raw_once(response);
     let source = format!(
         "fn response() -> Result[Json, HttpError]:\n    let headers: Map[Text, Text] = {{}}\n    return http_request(\"GET\", {url:?}, headers, \"\")\n\nfn main() -> Int:\n    return 0\n"
@@ -1356,7 +1356,7 @@ fn fetch_envelope(response: Vec<u8>) -> serde_json::Value {
     let Value::Json(response) = *response else {
         panic!("expected a JSON response envelope");
     };
-    response.to_serde()
+    response.to_value()
 }
 
 #[test]

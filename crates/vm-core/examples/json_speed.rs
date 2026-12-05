@@ -3,8 +3,8 @@
 //!
 //!     cargo run --release -p guion-vm-core --example json_speed
 
+use guion_json as j;
 use guion_vm_core::json_decode::parse_unique_shared_json;
-use serde_json as j;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 

@@ -65,14 +65,14 @@ fn public_names(keyword: &str) -> Vec<String> {
     names
 }
 
-fn web_doc() -> serde_json::Value {
+fn web_doc() -> guion_json::Value {
     let result = guion_in(&web_dir(), &["doc", "--json", "tests.gu"]);
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    serde_json::from_slice(&result.stdout).unwrap()
+    guion_json::from_slice(&result.stdout).unwrap()
 }
 
 #[test]
@@ -889,7 +889,7 @@ fn the_user_guide_names_every_public_function_and_record_of_the_package() {
 
 #[test]
 fn the_user_guide_is_indexed_and_carries_the_honest_limits() {
-    let index: serde_json::Value = serde_json::from_str(
+    let index: guion_json::Value = guion_json::from_str(
         &std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/agents/index.json"),
         )

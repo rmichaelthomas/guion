@@ -26,14 +26,14 @@ fn shipped_names() -> BTreeSet<String> {
         "{}",
         String::from_utf8_lossy(&doc.stderr)
     );
-    let surface: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    let surface: guion_json::Value = guion_json::from_slice(&doc.stdout).unwrap();
     let mut names = BTreeSet::new();
     for module in surface["modules"].as_array().unwrap() {
         for function in module["functions"].as_array().unwrap() {
             names.insert(function["name"].as_str().unwrap().to_owned());
         }
     }
-    let builtins: serde_json::Value = serde_json::from_str(
+    let builtins: guion_json::Value = guion_json::from_str(
         &std::fs::read_to_string(root().join("language/builtin-signatures.json")).unwrap(),
     )
     .unwrap();

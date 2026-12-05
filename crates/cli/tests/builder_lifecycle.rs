@@ -1,4 +1,4 @@
-use serde_json::Value;
+use guion_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -141,7 +141,7 @@ fn installed_core_completes_new_repair_format_lint_build_package_install_and_run
         &clean_path,
     );
     assert!(!rejected.status.success());
-    let diagnostic: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    let diagnostic: Value = guion_json::from_slice(&rejected.stdout).unwrap();
     assert_eq!(diagnostic["diagnostic"]["code"], "E_NAME_UNKNOWN");
     let lint_rejected = invoke(
         &guion,
@@ -150,7 +150,7 @@ fn installed_core_completes_new_repair_format_lint_build_package_install_and_run
         &clean_path,
     );
     assert!(!lint_rejected.status.success());
-    let lint_diagnostic: Value = serde_json::from_slice(&lint_rejected.stdout).unwrap();
+    let lint_diagnostic: Value = guion_json::from_slice(&lint_rejected.stdout).unwrap();
     assert_eq!(lint_diagnostic["diagnostic"]["code"], "E_NAME_UNKNOWN");
 
     let source = "import \"pkg:greeting/src/lib.gu\"\nimport \"unused.gu\"\n\nfn main()   ->   Int: # preserve comment  tail  \n    let abandoned   = \"  literal  # text \"\n    print( greeting(\"Guion\") )\n    return   0\n    print(\"unreachable\")\n    return 0\n\nfn test_starter() -> Unit:\n    assert(1 + 1 == 2)\n";
@@ -169,7 +169,7 @@ fn installed_core_completes_new_repair_format_lint_build_package_install_and_run
         String::from_utf8_lossy(&lint.stdout),
         String::from_utf8_lossy(&lint.stderr),
     );
-    let lint_report: Value = serde_json::from_slice(&lint.stdout).unwrap();
+    let lint_report: Value = guion_json::from_slice(&lint.stdout).unwrap();
     let codes = lint_report["diagnostics"]
         .as_array()
         .unwrap()
@@ -233,7 +233,7 @@ fn installed_core_completes_new_repair_format_lint_build_package_install_and_run
         &clean_path
     ))
     .contains("ok test_starter"));
-    let api: Value = serde_json::from_slice(
+    let api: Value = guion_json::from_slice(
         &invoke(
             &guion,
             &["doc", "--json", source_path.to_str().unwrap()],
@@ -253,7 +253,7 @@ fn installed_core_completes_new_repair_format_lint_build_package_install_and_run
     assert!(api["standard_library"]["available_modules"]
         .as_array()
         .is_some());
-    let capabilities: Value = serde_json::from_slice(
+    let capabilities: Value = guion_json::from_slice(
         &invoke(
             &guion,
             &["inspect", "--json", source_path.to_str().unwrap()],
@@ -264,7 +264,7 @@ fn installed_core_completes_new_repair_format_lint_build_package_install_and_run
     )
     .unwrap();
     assert_eq!(capabilities["schema_version"], 1);
-    let doctor: Value = serde_json::from_slice(
+    let doctor: Value = guion_json::from_slice(
         &invoke(&guion, &["doctor", "--json"], &project, &clean_path).stdout,
     )
     .unwrap();
@@ -307,7 +307,7 @@ fn installed_core_completes_new_repair_format_lint_build_package_install_and_run
         &clean_path,
     ));
     let metadata: Value =
-        serde_json::from_slice(&fs::read(package.join("PACKAGE.json")).unwrap()).unwrap();
+        guion_json::from_slice(&fs::read(package.join("PACKAGE.json")).unwrap()).unwrap();
     let app_id = metadata["application"]["id"].as_str().unwrap();
     let launched = Command::new(prefix.join("bin").join(app_id))
         .current_dir(fixture.path())

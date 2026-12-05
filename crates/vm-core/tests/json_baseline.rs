@@ -7,9 +7,8 @@
 //!
 //! `GUION_JSON_RECORD=1` rewrites the fixtures instead of checking them.
 
+use guion_json as j;
 use guion_vm_core::json_decode::{parse_unique_shared_json, JsonDecodeError};
-use guion_vm_core::top_level_keys_in_order;
-use serde_json as j;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -42,13 +41,7 @@ fn compact(value: &Value) -> String {
 }
 
 fn pretty(value: &Value, width: usize) -> String {
-    use serde::Serialize;
-    let indent = vec![b' '; width];
-    let formatter = j::ser::PrettyFormatter::with_indent(&indent);
-    let mut output = Vec::new();
-    let mut serializer = j::Serializer::with_formatter(&mut output, formatter);
-    value.serialize(&mut serializer).expect("pretty output");
-    String::from_utf8(output).expect("utf-8")
+    j::to_string_with(value, j::Format::pretty(width)).expect("pretty output")
 }
 
 fn number_from_f64(float: f64) -> Option<String> {
@@ -173,7 +166,9 @@ fn observe_full(bytes: &[u8], reserved_token: bool) -> String {
         (Some((_, Some(shared))), Some(text)) => {
             let encoded = j::to_string(shared).expect("shared output");
             fields.push(fnv(encoded.as_bytes()));
-            fields.push(fnv(top_level_keys_in_order(text).join("\u{1}").as_bytes()));
+            fields.push(fnv(j::top_level_keys_in_order(text)
+                .join("\u{1}")
+                .as_bytes()));
         }
         _ => fields.extend(["-".into(), "-".into()]),
     }
@@ -809,6 +804,17 @@ fn truncation_points(len: usize) -> Vec<usize> {
 
 // ---------------------------------------------------------------- fixture files
 
+/// Cases where the new engine deliberately differs from what was recorded: the case, the line it
+/// must now produce, and why. The recorded engine treated an object key spelled like its private
+/// number token specially and, when the text was cut off after a repeated copy of that key,
+/// reported the missing brace instead of the repeated key; the new engine reports the repeated
+/// key, as it does for every other key.
+const INTENDED_DIFFERENCES: &[(&str, &str, &str)] = &[(
+    "truncate/special/reserved-number-key-dup@64",
+    "truncate/special/reserved-number-key-dup@64\t7910682b8eb871f1:64\t-\t-\tD1:35:$serde_json::private::Number\t-",
+    "repeated key reported before the missing brace",
+)];
+
 fn compare(name: &str, lines: Vec<String>) {
     let path = json_dir().join("fixtures").join(name);
     let mut body = lines.join("\n");
@@ -829,6 +835,7 @@ fn compare(name: &str, lines: Vec<String>) {
     let mut checked = 0usize;
     let mut skipped = 0usize;
     let mut fixed_panics = 0usize;
+    let mut intended = 0usize;
     for line in &lines {
         let id = line.split('\t').next().unwrap_or("");
         seen.insert(id.to_owned());
@@ -842,6 +849,11 @@ fn compare(name: &str, lines: Vec<String>) {
         };
         if line == expected {
             checked += 1;
+        } else if let Some((_, now, _)) =
+            INTENDED_DIFFERENCES.iter().find(|(case, _, _)| *case == id)
+        {
+            assert_eq!(line, now, "{id} changed again");
+            intended += 1;
         } else if recorded_panic_fixed(line, expected) {
             fixed_panics += 1;
         } else if is_stale_repo_case(line, expected) {
@@ -868,7 +880,7 @@ fn compare(name: &str, lines: Vec<String>) {
             .join("\n")
     );
     eprintln!(
-        "{name}: {checked} cases identical, {fixed_panics} recorded panics now return a result, {skipped} repository files changed since recording"
+        "{name}: {checked} cases identical, {intended} intended differences, {fixed_panics} recorded panics now return a result, {skipped} repository files changed since recording"
     );
 }
 

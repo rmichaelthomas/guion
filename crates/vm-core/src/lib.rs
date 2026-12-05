@@ -37,7 +37,7 @@ pub mod bzip2;
 pub mod json_decode;
 mod json_host;
 mod list_host;
-pub use json_host::{run_json_instruction, top_level_keys_in_order};
+pub use json_host::run_json_instruction;
 pub use list_host::{apply_list_function, run_list_instruction};
 mod text_host;
 pub use text_host::{run_radix_instruction, run_text_case_instruction};
@@ -5135,7 +5135,7 @@ impl RuntimeProfileCounters {
     }
 
     #[inline]
-    pub fn to_json(&self) -> serde_json::Value {
+    pub fn to_json(&self) -> guion_json::Value {
         let sampled_mode = self.sampled_mode.load(Ordering::Relaxed);
         let gross_bytes = self
             .estimated_allocation_gross_bytes
@@ -5144,7 +5144,7 @@ impl RuntimeProfileCounters {
             .estimated_allocation_refunded_bytes
             .load(Ordering::Relaxed);
         let copy_size_bucket = |bucket: &CopySizeBucket| {
-            serde_json::json!({
+            guion_json::json!({
                 "copies": bucket.copies.load(Ordering::Relaxed),
                 "estimated_copy_bytes": bucket.estimated_copy_bytes.load(Ordering::Relaxed),
             })
@@ -5154,22 +5154,22 @@ impl RuntimeProfileCounters {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .map(|(name, count)| ((*name).to_owned(), serde_json::json!(count)))
-            .collect::<serde_json::Map<_, _>>();
+            .map(|(name, count)| ((*name).to_owned(), guion_json::json!(count)))
+            .collect::<guion_json::Map<_, _>>();
         let opcode_transition_counts = self
             .opcode_transition_counts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .map(|(name, count)| (name.clone(), serde_json::json!(count)))
-            .collect::<serde_json::Map<_, _>>();
+            .map(|(name, count)| (name.clone(), guion_json::json!(count)))
+            .collect::<guion_json::Map<_, _>>();
         let function_call_counts = self
             .function_call_counts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .map(|(name, count)| (name.clone(), serde_json::json!(count)))
-            .collect::<serde_json::Map<_, _>>();
+            .map(|(name, count)| (name.clone(), guion_json::json!(count)))
+            .collect::<guion_json::Map<_, _>>();
         let function_loop_backedge_counts = match (
             self.function_profile_names.get(),
             self.function_loop_backedge_counts.get(),
@@ -5179,10 +5179,10 @@ impl RuntimeProfileCounters {
                 .zip(counts)
                 .filter_map(|(name, count)| {
                     let count = count.load(Ordering::Relaxed);
-                    (count > 0).then(|| (name.clone(), serde_json::json!(count)))
+                    (count > 0).then(|| (name.clone(), guion_json::json!(count)))
                 })
-                .collect::<serde_json::Map<_, _>>(),
-            _ => serde_json::Map::new(),
+                .collect::<guion_json::Map<_, _>>(),
+            _ => guion_json::Map::new(),
         };
         let sampled_functions = self
             .sampled_function_counts
@@ -5192,7 +5192,7 @@ impl RuntimeProfileCounters {
             .map(|(name, counts)| {
                 (
                     name.clone(),
-                    serde_json::json!({
+                    guion_json::json!({
                         "sampled_frames": counts.sampled_frames,
                         "sampled_instructions": counts.sampled_instructions,
                         "sampled_loop_backedges": counts.sampled_loop_backedges,
@@ -5203,22 +5203,22 @@ impl RuntimeProfileCounters {
                     }),
                 )
             })
-            .collect::<serde_json::Map<_, _>>();
+            .collect::<guion_json::Map<_, _>>();
         let host_operation_counts = self
             .host_operation_counts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .map(|(name, count)| ((*name).to_owned(), serde_json::json!(count)))
-            .collect::<serde_json::Map<_, _>>();
+            .map(|(name, count)| ((*name).to_owned(), guion_json::json!(count)))
+            .collect::<guion_json::Map<_, _>>();
         let host_operation_nanoseconds = self
             .host_operation_nanoseconds
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .map(|(name, nanos)| ((*name).to_owned(), serde_json::json!(nanos)))
-            .collect::<serde_json::Map<_, _>>();
-        serde_json::json!({
+            .map(|(name, nanos)| ((*name).to_owned(), guion_json::json!(nanos)))
+            .collect::<guion_json::Map<_, _>>();
+        guion_json::json!({
             "scope": "latest guest invocation",
             "profile_detail": if sampled_mode { "sampled" } else { "detailed" },
             "estimated_guest_allocation_budget_charges": {
@@ -5253,9 +5253,9 @@ impl RuntimeProfileCounters {
             "function_loop_backedge_counts": function_loop_backedge_counts,
             "vm_interpreter": {
                 "instructions": if sampled_mode {
-                    serde_json::Value::Null
+                    guion_json::Value::Null
                 } else {
-                    serde_json::json!(self.vm_interpreter_instructions.load(Ordering::Relaxed))
+                    guion_json::json!(self.vm_interpreter_instructions.load(Ordering::Relaxed))
                 },
                 "instructions_are_sampled": sampled_mode,
                 "frames": self.vm_interpreter_frames.load(Ordering::Relaxed),
@@ -6480,8 +6480,8 @@ pub fn encoded_json_string_len(value: &str) -> usize {
     })
 }
 
-pub fn json_metrics(value: &serde_json::Value, max_integer_digits: usize) -> JsonMetrics {
-    use serde_json::Value as JsonValue;
+pub fn json_metrics(value: &guion_json::Value, max_integer_digits: usize) -> JsonMetrics {
+    use guion_json::Value as JsonValue;
     match value {
         JsonValue::Null | JsonValue::Bool(_) => JsonMetrics {
             depth: 0,
@@ -6543,7 +6543,7 @@ pub fn json_metrics(value: &serde_json::Value, max_integer_digits: usize) -> Jso
                 item_count: items.len(),
                 oversized_integer: false,
                 allocation_bytes: size_of::<JsonValue>()
-                    .saturating_add(size_of::<serde_json::Map<String, JsonValue>>()),
+                    .saturating_add(size_of::<guion_json::Map<String, JsonValue>>()),
                 encoded_len: 2usize.saturating_add(items.len().saturating_sub(1)),
             };
             for (key, child_value) in items {
@@ -6581,7 +6581,7 @@ pub fn json_exact_integer(value: &SharedJson) -> Option<BigInt> {
 }
 
 pub fn finish_json_value(
-    value: serde_json::Value,
+    value: guion_json::Value,
     limits: &VmLimits,
     budget: &Budget,
     span: Span,
@@ -6589,7 +6589,7 @@ pub fn finish_json_value(
     let metrics = json_metrics(&value, limits.max_integer_digits);
     validate_json_metrics(&metrics, limits, span)?;
     charge_allocation(budget, metrics.allocation_bytes, span)?;
-    Ok(Value::Json(SharedJson::from_serde(value)))
+    Ok(Value::Json(SharedJson::from_value(value)))
 }
 
 pub fn shared_json_metrics(value: &SharedJson, max_integer_digits: usize) -> JsonMetrics {
@@ -8478,7 +8478,7 @@ fn apply_crypto(
                 return Err(TYPE);
             };
             Ok(crypto_result(
-                guion_crypto::dagcbor_encode(&json.to_serde())
+                guion_crypto::dagcbor_encode(&json.to_value())
                     .map(|bytes| Value::Bytes(Shared::new(bytes))),
             ))
         }
@@ -8600,8 +8600,8 @@ fn apply_crypto(
                 guion_crypto::tsa_verify(&parts[3], &parts[2], &parts[1], &parts[0]).map(
                     |verified| {
                         let json = match verified {
-                            None => serde_json::Value::Null,
-                            Some(token) => serde_json::json!({
+                            None => guion_json::Value::Null,
+                            Some(token) => guion_json::json!({
                                 "gen_time_ms": token.gen_time_ms,
                                 "accuracy_ms": token.accuracy_ms,
                                 "serial_hex": hex_lower(&token.serial),
@@ -8609,7 +8609,7 @@ fn apply_crypto(
                                 "nonce_hex": hex_lower(&token.nonce),
                             }),
                         };
-                        Value::Json(SharedJson::from_serde(json))
+                        Value::Json(SharedJson::from_value(json))
                     },
                 ),
             ))
@@ -10341,7 +10341,7 @@ mod tests {
             ("-2.50e10", false),
             ("1E400", false),
         ] {
-            let number: serde_json::Number = serde_json::from_str(source).unwrap();
+            let number: guion_json::Number = guion_json::from_str(source).unwrap();
             let written = number.to_string();
             assert_eq!(number.as_str(), written);
             let metrics = shared_json_metrics(&SharedJson::Number(number), 3);

@@ -1,5 +1,5 @@
 //! Generate the compact, single-file programming reference for agents.
-use serde_json::Value;
+use guion_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -142,7 +142,7 @@ pub fn render(root: &Path) -> Result<String, String> {
     let spec = read(root, "language/spec.md")?;
     let host_api = read(root, "language/host-api.md")?;
     let builtin_text = read(root, "language/builtin-signatures.json")?;
-    let builtin_json: Value = serde_json::from_str(&builtin_text)
+    let builtin_json: Value = guion_json::from_str(&builtin_text)
         .map_err(|error| format!("parse language/builtin-signatures.json: {error}"))?;
     let entries = builtin_json["entries"]
         .as_array()

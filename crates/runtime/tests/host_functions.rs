@@ -160,8 +160,8 @@ fn a_record_and_a_json_value_round_trip() {
         .unwrap();
     instance
         .register_host_function("app:same", |args| match &args[0] {
-            Value::Json(json) => Ok(Value::Json(SharedJson::from_serde(
-                serde_json::from_str(&json.to_string()).unwrap(),
+            Value::Json(json) => Ok(Value::Json(SharedJson::from_value(
+                guion_json::from_str(&json.to_string()).unwrap(),
             ))),
             other => Err(HostFunctionError::new(format!("unexpected {other}"))),
         })

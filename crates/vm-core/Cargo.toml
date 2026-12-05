@@ -17,8 +17,7 @@ sha2.workspace = true
 toml_edit.workspace = true
 memchr = "2"
 regex = "1"
-serde.workspace = true
-serde_json.workspace = true
+guion-json.workspace = true
 
 [dev-dependencies]
 guion-compiler.workspace = true

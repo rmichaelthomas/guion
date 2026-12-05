@@ -39,14 +39,14 @@ fn loop_over(make: &str, bound: &str, zero: &str) -> String {
 }
 
 /// The native-backend section of `guion run --json`.
-fn native_report(scratch: &Scratch) -> serde_json::Value {
+fn native_report(scratch: &Scratch) -> guion_json::Value {
     let output = guion(scratch, &["run", "--json", "--no-cache", "main.gu"]);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("a JSON report");
+    let report: guion_json::Value = guion_json::from_slice(&output.stdout).expect("a JSON report");
     report["native_backend"].clone()
 }
 

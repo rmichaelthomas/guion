@@ -464,7 +464,7 @@ fn cli_option_map_distinguishes_missing_from_supplied_empty() {
 #[test]
 fn json_safe_accessors_keep_missing_null_and_boolean_types_distinct() {
     let value =
-        SharedJson::from_serde(serde_json::json!({"present": null, "truth": true, "count": 5}));
+        SharedJson::from_value(guion_json::json!({"present": null, "truth": true, "count": 5}));
     assert!(guion_runtime::stdlib_data::json_try_get(&value, "present")
         .unwrap()
         .is_null());
@@ -482,12 +482,12 @@ fn json_safe_accessors_keep_missing_null_and_boolean_types_distinct() {
         "E_JSON_TYPE"
     );
     assert_eq!(
-        guion_runtime::stdlib_data::json_try_int(&SharedJson::Number(serde_json::Number::from(5)))
+        guion_runtime::stdlib_data::json_try_int(&SharedJson::Number(guion_json::Number::from(5)))
             .unwrap()
             .to_string(),
         "5"
     );
-    let scalar = SharedJson::from_serde(serde_json::Value::Null);
+    let scalar = SharedJson::from_value(guion_json::Value::Null);
     assert_eq!(
         guion_runtime::stdlib_data::json_try_get(&scalar, "x")
             .unwrap_err()

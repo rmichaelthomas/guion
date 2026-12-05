@@ -83,7 +83,7 @@ fn main() -> Int:
             assert_eq!(instance.open_native_resource_count(), 0);
             completed += 1;
         }
-        samples.push(serde_json::json!({
+        samples.push(guion_json::json!({
             "invocations_completed": completed,
             "resident_bytes": resident_bytes(),
         }));
@@ -114,7 +114,7 @@ fn main() -> Int:
             return eprintln!("RSS evidence skipped for unsupported test host {os}-{arch}")
         }
     };
-    let report = serde_json::json!({
+    let report = guion_json::json!({
         "schema_version": 1,
         "kind": "runtime_lifecycle_memory_samples",
         "target": target,
@@ -135,7 +135,7 @@ fn main() -> Int:
         fs::create_dir_all(&results).unwrap();
         fs::write(
             results.join(format!("runtime-memory-{target}.json")),
-            serde_json::to_vec_pretty(&report).unwrap(),
+            guion_json::to_vec_pretty(&report).unwrap(),
         )
         .unwrap();
     }

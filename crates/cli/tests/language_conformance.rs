@@ -1,7 +1,7 @@
 use guion_compiler::{compile_project, Diagnostic};
+use guion_json::Value;
 use guion_model::{Artifact, BigInt, RuntimeError, Value as RuntimeValue};
 use guion_runtime::{EffectRecord, HostPolicy, Runtime};
-use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -649,7 +649,7 @@ fn compile_rust(
 #[test]
 fn manifest_current_language_corpus_compiles_and_runs() {
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let manifest: Value = serde_json::from_slice(
+    let manifest: Value = guion_json::from_slice(
         &fs::read(repository.join("language/conformance/manifest.json")).expect("read manifest"),
     )
     .expect("parse conformance manifest");
@@ -705,7 +705,7 @@ fn manifest_current_language_corpus_compiles_and_runs() {
 #[test]
 fn temporal_resolver_conformance_is_declared() {
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let manifest: Value = serde_json::from_slice(
+    let manifest: Value = guion_json::from_slice(
         &fs::read(repository.join("language/conformance/manifest.json")).unwrap(),
     )
     .unwrap();

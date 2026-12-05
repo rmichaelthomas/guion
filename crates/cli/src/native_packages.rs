@@ -325,12 +325,12 @@ pub fn publish_library(library: &Path) -> Result<String, String> {
             .map_err(|error| format!("cannot write the pinned manifest: {error}"))?;
         package_library(&source, &packaged)?;
         let archive = crate::registry::tar_directory(&packaged)?;
-        let mut meta = serde_json::json!({
+        let mut meta = guion_json::json!({
             "capabilities": manifest_capabilities_json(&manifest),
             "dependencies": {},
         });
         if let Some(guion) = &manifest.guion {
-            meta["guion"] = serde_json::json!(guion);
+            meta["guion"] = guion_json::json!(guion);
         }
         registry.publish(&manifest.name, &manifest.version, archive, meta)
     })();
@@ -338,8 +338,8 @@ pub fn publish_library(library: &Path) -> Result<String, String> {
     result
 }
 
-fn manifest_capabilities_json(manifest: &LibraryManifest) -> serde_json::Value {
-    serde_json::to_value(manifest.capabilities.to_toml()).unwrap_or_else(|_| serde_json::json!({}))
+fn manifest_capabilities_json(manifest: &LibraryManifest) -> guion_json::Value {
+    crate::package_capabilities::toml_to_json(&manifest.capabilities.to_toml())
 }
 
 /// Runs this same executable's `check` over a throwaway program that imports every exported

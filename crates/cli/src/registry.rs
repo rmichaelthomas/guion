@@ -5,7 +5,7 @@
 //! compiler and runtime never reach it.
 
 use crate::package_version::{resolve, Candidate, PackageIndex, Version, VersionReq};
-use serde_json::Value;
+use guion_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -185,7 +185,7 @@ impl Registry {
     fn get_json(&self, path: &str) -> Result<Option<Value>, String> {
         match self.get(path, MAX_INDEX_BYTES)? {
             None => Ok(None),
-            Some(bytes) => serde_json::from_slice(&bytes)
+            Some(bytes) => guion_json::from_slice(&bytes)
                 .map(Some)
                 .map_err(|error| format!("the registry returned invalid JSON for {path}: {error}")),
         }
@@ -587,7 +587,7 @@ impl Registry {
             .text()
             .await
             .map_err(|error| format!("cannot read the registry response: {error}"))?;
-        let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let body: Value = guion_json::from_str(&text).unwrap_or(Value::Null);
         if status.is_success() {
             return Ok(body);
         }
@@ -841,7 +841,7 @@ mod tests {
         key: &ring::signature::Ed25519KeyPair,
     ) -> String {
         let entry = log_entry_json(version, sha, None);
-        let value: Value = serde_json::from_str(&entry).unwrap();
+        let value: Value = guion_json::from_str(&entry).unwrap();
         let hash = value["hash"].as_str().unwrap();
         let signature = key.sign(format!("guion-registry-log-v1:1:{hash}").as_bytes());
         let hex: String = signature

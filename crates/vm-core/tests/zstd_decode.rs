@@ -15,9 +15,9 @@ fn read(name: &str) -> Vec<u8> {
     fs::read(fixtures().join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
-fn manifest() -> Vec<serde_json::Value> {
+fn manifest() -> Vec<guion_json::Value> {
     let text = fs::read_to_string(fixtures().join("manifest.json")).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let value: guion_json::Value = guion_json::from_str(&text).unwrap();
     value["fixtures"].as_array().unwrap().clone()
 }
 
@@ -52,8 +52,8 @@ fn every_libzstd_fixture_decodes_to_its_source() {
 
 #[test]
 fn golden_decompression_files_decode_to_what_libzstd_gives() {
-    let expected: serde_json::Value =
-        serde_json::from_slice(&read("golden/expected.json")).unwrap();
+    let expected: guion_json::Value =
+        guion_json::from_slice(&read("golden/expected.json")).unwrap();
     for (name, want) in expected.as_object().unwrap() {
         let frame = read(&format!("golden/{name}.zst"));
         let output = decompress(&frame, u64::MAX).unwrap_or_else(|error| panic!("{name}: {error}"));
