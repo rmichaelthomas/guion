@@ -75,6 +75,7 @@ pub mod parallel;
 pub use parallel::run_on_pool;
 mod register;
 pub mod services;
+pub mod toml_json;
 mod verify;
 pub mod yaml;
 pub mod zip;

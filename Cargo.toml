@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/json", "crates/model", "crates/crypto", "crates/compiler", "crates/vm-core", "crates/vm-wasm", "crates/runtime", "crates/cli", "crates/bootstrap", "xtask"]
+members = ["crates/json", "crates/toml", "crates/model", "crates/crypto", "crates/compiler", "crates/vm-core", "crates/vm-wasm", "crates/runtime", "crates/cli", "crates/bootstrap", "xtask"]
 
 [workspace.package]
 version = "0.12.0"
@@ -9,6 +9,7 @@ license = "MIT"
 
 [workspace.dependencies]
 guion-json = { path = "crates/json" }
+guion-toml = { path = "crates/toml" }
 guion-model = { path = "crates/model" }
 guion-compiler = { path = "crates/compiler" }
 guion-runtime = { path = "crates/runtime" }

@@ -1,0 +1,8 @@
+[package]
+name = "guion-toml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guion's own TOML engine: TOML 1.1 and 1.0 reading, a format-preserving editor and a serializer. No dependencies."
+
+[dependencies]
