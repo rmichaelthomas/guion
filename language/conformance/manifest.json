@@ -12724,6 +12724,370 @@
       }
     },
     {
+      "id": "opcode-toml-parse-with",
+      "kind": "opcode",
+      "name": "TomlParseWith",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-parse-with.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-parse-with.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-parse-with.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-toml-get-json",
+      "kind": "opcode",
+      "name": "TomlGetJson",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-get-json.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-get-json.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-get-json.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-toml-put-json",
+      "kind": "opcode",
+      "name": "TomlPutJson",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-put-json.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-put-json.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-put-json.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-toml-remove",
+      "kind": "opcode",
+      "name": "TomlRemove",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-remove.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-remove.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-remove.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-toml-from-json",
+      "kind": "opcode",
+      "name": "TomlFromJson",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-from-json.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-from-json.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-from-json.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-toml-kind",
+      "kind": "opcode",
+      "name": "TomlKind",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-kind.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-kind.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-kind.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-toml-get-float",
+      "kind": "opcode",
+      "name": "TomlGetFloat",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-get-float.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-get-float.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-get-float.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-toml-get-datetime",
+      "kind": "opcode",
+      "name": "TomlGetDatetime",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-get-datetime.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-get-datetime.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-get-datetime.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-toml-get-instant",
+      "kind": "opcode",
+      "name": "TomlGetInstant",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-get-instant.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-get-instant.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-get-instant.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-toml-put-float",
+      "kind": "opcode",
+      "name": "TomlPutFloat",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-put-float.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-put-float.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-put-float.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-toml-put-datetime",
+      "kind": "opcode",
+      "name": "TomlPutDatetime",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-put-datetime.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-put-datetime.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-put-datetime.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-toml-version",
+      "kind": "opcode",
+      "name": "TomlVersion",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-version.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-version.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-version.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
+      "id": "opcode-toml-len",
+      "kind": "opcode",
+      "name": "TomlLen",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-toml-len.positive",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode-toml-len.negative",
+          "state": "implemented",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode-toml-len.interaction",
+          "state": "implemented",
+          "owner_task": 3
+        }
+      }
+    },
+    {
       "id": "opcode-int-to-text-radix",
       "kind": "opcode",
       "name": "IntToTextRadix",

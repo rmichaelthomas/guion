@@ -1,5 +1,4 @@
 use super::CancellationToken;
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use guion_json::Value as JsonValue;
 use guion_json::{Emitter, ToJson};
 use guion_model::{BigInt, Float64, Shared, SharedJson, TextMap, Type, Value};
@@ -881,7 +880,7 @@ fn decode_value(value: &JsonValue, expected: &Type) -> Result<Value, PythonBridg
             .ok_or_else(invalid),
         ("bytes", Type::Bytes) => payload
             .as_str()
-            .and_then(|encoded| STANDARD.decode(encoded).ok())
+            .and_then(guion_vm_core::base64_standard_decode)
             .map(|bytes| Value::Bytes(Shared::new(bytes)))
             .ok_or_else(invalid),
         ("list", Type::List(item_type)) => payload

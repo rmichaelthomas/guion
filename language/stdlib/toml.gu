@@ -1,3 +1,4 @@
+import "std:time"
 import "std:types"
 pub import "std:http_types"
 
@@ -33,3 +34,150 @@ pub fn toml_put_bool(document: TomlDocument, path: List[Text], value: Bool) -> R
 
 pub fn toml_render(document: TomlDocument) -> Text:
     return native_toml_render(document)
+
+# ---- Complete TOML (artifact format 102) -------------------------------------------------------------
+#
+# Documents are read as TOML 1.1.0 unless `toml_parse_version` says "1.0", which rejects what only 1.1
+# allows (newlines and a trailing comma in inline tables, the `\e` and `\xHH` escapes, times without
+# seconds). A path is a list of keys; in the functions below a decimal segment also names a position in
+# an array or an array of tables (`["servers", "0", "host"]`). Everything an edit does not touch stays
+# byte for byte as it was written, comments and spacing included.
+#
+# Error codes: E_TOML_PARSE (with line and column), E_TOML_VERSION, E_TOML_LIMIT, E_TOML_MISSING (no value
+# at the path), E_TOML_TYPE, E_TOML_KEY, E_TOML_EDIT, E_TOML_JSON (a JSON value that is not TOML),
+# E_TOML_DATETIME.
+
+# A value read from a document. `kind` is one of string, integer, float, bool, datetime, datetime-local,
+# date-local, time-local, array, array-of-tables, table or inline-table. `text` is the value of a scalar as
+# text (a string as it is, a number or a date as TOML writes it, `true` or `false`) and empty for the
+# others. `tagged` is the whole value as tagged JSON (every scalar is {"type": kind, "value": text}), so
+# nothing is lost, floats that are inf or nan included.
+pub record TomlValue:
+    kind: Text
+    text: Text
+    tagged: Json
+
+pub fn toml_parse_version(source: Text, version: Text) -> Result[TomlDocument, StdError]:
+    return native_toml_parse_with(source, version)
+
+pub fn toml_version(document: TomlDocument) -> Text:
+    return native_toml_version(document)
+
+pub fn toml_kind(document: TomlDocument, path: List[Text]) -> Result[Text, StdError]:
+    return native_toml_kind(document, path)
+
+pub fn toml_len(document: TomlDocument, path: List[Text]) -> Result[Int, StdError]:
+    return native_toml_len(document, path)
+
+pub fn toml_get_float(document: TomlDocument, path: List[Text]) -> Result[Float64, StdError]:
+    return native_toml_get_float(document, path)
+
+# The date and time at the path as TOML writes it, whichever of the four kinds it is.
+pub fn toml_get_datetime(document: TomlDocument, path: List[Text]) -> Result[Text, StdError]:
+    return native_toml_get_datetime(document, path)
+
+# An offset date-time as an Instant (a fraction finer than a microsecond is cut off). A local date, time or
+# date-time names no instant and is E_TOML_TYPE.
+pub fn toml_get_instant(document: TomlDocument, path: List[Text]) -> Result[Instant, StdError]:
+    let micros = native_toml_get_instant(document, path)?
+    return Ok(Instant(micros))
+
+pub fn toml_get_date(document: TomlDocument, path: List[Text]) -> Result[Date, StdError]:
+    let kind = native_toml_kind(document, path)?
+    if kind != "date-local":
+        return Err(StdError("E_TOML_TYPE", "the value must be a local date", "", 0, 0))
+    let text = native_toml_get_datetime(document, path)?
+    match parse_date(text):
+        Ok(date):
+            return Ok(date)
+        Err(problem):
+            return Err(StdError("E_TOML_TYPE", "the value is not a date", "", 0, 0))
+
+fn toml_json_problem(problem: JsonError) -> StdError:
+    return StdError(json_error_code(problem), json_error_message(problem), "", 0, 0)
+
+pub fn toml_get(document: TomlDocument, path: List[Text]) -> Result[TomlValue, StdError]:
+    let kind = native_toml_kind(document, path)?
+    let tagged = native_toml_get_json(document, path, true)?
+    if kind == "table" or kind == "inline-table" or kind == "array" or kind == "array-of-tables":
+        return Ok(TomlValue(kind, "", tagged))
+    match json_try_get_text(tagged, "value"):
+        Ok(text):
+            return Ok(TomlValue(kind, text, tagged))
+        Err(problem):
+            return Err(toml_json_problem(problem))
+
+# The tables of an array of tables (or of an array of inline tables), in order.
+pub fn toml_get_array_of_tables(document: TomlDocument, path: List[Text]) -> Result[List[TomlValue], StdError]:
+    let kind = native_toml_kind(document, path)?
+    if kind != "array-of-tables" and kind != "array":
+        return Err(StdError("E_TOML_TYPE", "the value must be an array of tables", "", 0, 0))
+    let count = native_toml_len(document, path)?
+    var tables: List[TomlValue] = []
+    var index = 0
+    while index < count:
+        let element = toml_get(document, list_push(path, int_to_text(index)))?
+        if element.kind != "table" and element.kind != "inline-table":
+            return Err(StdError("E_TOML_TYPE", "element " + int_to_text(index) + " is not a table", "", 0, 0))
+        set tables = list_push(tables, element)
+        set index += 1
+    return Ok(tables)
+
+# The value at the path as plain JSON: a table is an object, an array an array, a date or time its text.
+# A float that is inf or nan has no JSON form and is E_TOML_JSON; toml_get_tagged_json holds it.
+pub fn toml_get_json(document: TomlDocument, path: List[Text]) -> Result[Json, StdError]:
+    return native_toml_get_json(document, path, false)
+
+pub fn toml_get_tagged_json(document: TomlDocument, path: List[Text]) -> Result[Json, StdError]:
+    return native_toml_get_json(document, path, true)
+
+pub fn toml_to_json(document: TomlDocument) -> Result[Json, StdError]:
+    return native_toml_get_json(document, [], false)
+
+pub fn toml_to_tagged_json(document: TomlDocument) -> Result[Json, StdError]:
+    return native_toml_get_json(document, [], true)
+
+# A new document from a JSON object (plain form: nested objects become tables, arrays of objects arrays of
+# tables) or from the tagged form.
+pub fn toml_from_json(value: Json) -> Result[TomlDocument, StdError]:
+    return native_toml_from_json(value, false)
+
+pub fn toml_from_tagged_json(value: Json) -> Result[TomlDocument, StdError]:
+    return native_toml_from_json(value, true)
+
+pub fn toml_put_float(document: TomlDocument, path: List[Text], value: Float64) -> Result[Unit, StdError]:
+    return native_toml_put_float(document, path, value)
+
+# A date and time written as TOML writes it (`1979-05-27T07:32:00Z`, `1979-05-27`, `07:32:00`).
+pub fn toml_put_datetime(document: TomlDocument, path: List[Text], value: Text) -> Result[Unit, StdError]:
+    return native_toml_put_datetime(document, path, value)
+
+# Puts any value at the path, replacing what is there; tables and arrays of objects become `[table]` and
+# `[[array]]` sections, as a person would write them.
+pub fn toml_put_json(document: TomlDocument, path: List[Text], value: Json) -> Result[Unit, StdError]:
+    return native_toml_put_json(document, path, value, false, false)
+
+# Like toml_put_json with tables written inline (`{ a = 1 }`) and arrays of objects as `[{ a = 1 }]`.
+pub fn toml_put_json_inline(document: TomlDocument, path: List[Text], value: Json) -> Result[Unit, StdError]:
+    return native_toml_put_json(document, path, value, false, true)
+
+pub fn toml_put_tagged_json(document: TomlDocument, path: List[Text], value: Json) -> Result[Unit, StdError]:
+    return native_toml_put_json(document, path, value, true, false)
+
+pub fn toml_put_tagged_json_inline(document: TomlDocument, path: List[Text], value: Json) -> Result[Unit, StdError]:
+    return native_toml_put_json(document, path, value, true, true)
+
+pub fn toml_put(document: TomlDocument, path: List[Text], value: TomlValue) -> Result[Unit, StdError]:
+    return native_toml_put_json(document, path, value.tagged, true, false)
+
+# An array of tables from a list of JSON objects, each written as a `[[...]]` section.
+pub fn toml_put_array_of_tables(document: TomlDocument, path: List[Text], tables: List[Json]) -> Result[Unit, StdError]:
+    var items = json_array()
+    for table in tables:
+        set items = json_push(items, table)
+    return native_toml_put_json(document, path, items, false, false)
+
+# Takes the value and the lines that wrote it out of the document (with the comments attached to them).
+# `Ok(false)` when there was nothing at the path.
+pub fn toml_remove(document: TomlDocument, path: List[Text]) -> Result[Bool, StdError]:
+    return native_toml_remove(document, path)

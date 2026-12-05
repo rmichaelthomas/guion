@@ -2747,6 +2747,101 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                     Box::new(Type::Record("StdError".into())),
                 ));
             }
+            Op::TomlParseWith => {
+                if pop_type(&mut state.stack, pc)? != Type::Text
+                    || pop_type(&mut state.stack, pc)? != Type::Text
+                {
+                    return Err(format!(
+                        "toml_parse_with requires Text source and Text version at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::NativeResource("TomlDocument".into())),
+                    Box::new(Type::Record("StdError".into())),
+                ));
+            }
+            Op::TomlFromJson => {
+                if pop_type(&mut state.stack, pc)? != Type::Bool
+                    || pop_type(&mut state.stack, pc)? != Type::Json
+                {
+                    return Err(format!(
+                        "toml_from_json requires Json and Bool at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::NativeResource("TomlDocument".into())),
+                    Box::new(Type::Record("StdError".into())),
+                ));
+            }
+            Op::TomlVersion => {
+                if pop_type(&mut state.stack, pc)? != Type::NativeResource("TomlDocument".into()) {
+                    return Err(format!(
+                        "toml_version requires TomlDocument at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Text);
+            }
+            Op::TomlGetJson
+            | Op::TomlRemove
+            | Op::TomlKind
+            | Op::TomlGetFloat
+            | Op::TomlGetDatetime
+            | Op::TomlGetInstant
+            | Op::TomlLen => {
+                let extra = instruction.op == Op::TomlGetJson;
+                if extra && pop_type(&mut state.stack, pc)? != Type::Bool {
+                    return Err(format!(
+                        "toml_get_json requires a Bool for the tagged form at instruction {pc}"
+                    ));
+                }
+                if pop_type(&mut state.stack, pc)? != Type::List(Box::new(Type::Text))
+                    || pop_type(&mut state.stack, pc)?
+                        != Type::NativeResource("TomlDocument".into())
+                {
+                    return Err(format!(
+                        "TOML lookup requires TomlDocument and List[Text] path at instruction {pc}"
+                    ));
+                }
+                let result = match instruction.op {
+                    Op::TomlGetJson => Type::Json,
+                    Op::TomlRemove => Type::Bool,
+                    Op::TomlKind | Op::TomlGetDatetime => Type::Text,
+                    Op::TomlGetFloat => Type::Float64,
+                    _ => Type::Int,
+                };
+                state.stack.push(Type::Result(
+                    Box::new(result),
+                    Box::new(Type::Record("StdError".into())),
+                ));
+            }
+            Op::TomlPutJson | Op::TomlPutFloat | Op::TomlPutDatetime => {
+                if instruction.op == Op::TomlPutJson
+                    && (pop_type(&mut state.stack, pc)? != Type::Bool
+                        || pop_type(&mut state.stack, pc)? != Type::Bool)
+                {
+                    return Err(format!(
+                        "toml_put_json requires Bool flags for the tagged and inline forms at instruction {pc}"
+                    ));
+                }
+                let value_type = match instruction.op {
+                    Op::TomlPutJson => Type::Json,
+                    Op::TomlPutFloat => Type::Float64,
+                    _ => Type::Text,
+                };
+                if pop_type(&mut state.stack, pc)? != value_type
+                    || pop_type(&mut state.stack, pc)? != Type::List(Box::new(Type::Text))
+                    || pop_type(&mut state.stack, pc)?
+                        != Type::NativeResource("TomlDocument".into())
+                {
+                    return Err(format!(
+                        "TOML edit requires matching document, path, and value types at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::Unit),
+                    Box::new(Type::Record("StdError".into())),
+                ));
+            }
             Op::TomlRender => {
                 if pop_type(&mut state.stack, pc)? != Type::NativeResource("TomlDocument".into()) {
                     return Err(format!(

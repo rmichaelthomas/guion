@@ -1791,8 +1791,8 @@ pub fn doctor_report() -> guion_json::Value {
 }
 
 fn parse_python_project(manifest: &str) -> Result<Option<PythonProject>, String> {
-    let value: toml::Value =
-        toml::from_str(manifest).map_err(|error| format!("invalid guion.toml: {error}"))?;
+    let value: guion_toml::Value =
+        guion_toml::from_str(manifest).map_err(|error| format!("invalid guion.toml: {error}"))?;
     let Some(python) = value.get("python") else {
         return Ok(None);
     };
@@ -1801,7 +1801,7 @@ fn parse_python_project(manifest: &str) -> Result<Option<PythonProject>, String>
         .ok_or("guion.toml [python] must be a table")?;
     let version = table
         .get("version")
-        .and_then(toml::Value::as_str)
+        .and_then(guion_toml::Value::as_str)
         .ok_or("guion.toml [python] requires a pinned `version` such as `3.14.8`")?
         .to_owned();
     if !is_pinned_python_version(&version) {
@@ -1848,30 +1848,31 @@ fn is_pinned_python_version(version: &str) -> bool {
 }
 
 fn render_pyproject(project: &PythonProject) -> String {
-    let mut metadata = toml::map::Map::new();
+    let mut metadata = guion_toml::map::Map::new();
     metadata.insert(
         "name".into(),
-        toml::Value::String("guion-python-bridge".into()),
+        guion_toml::Value::String("guion-python-bridge".into()),
     );
-    metadata.insert("version".into(), toml::Value::String("0.0.0".into()));
+    metadata.insert("version".into(), guion_toml::Value::String("0.0.0".into()));
     metadata.insert(
         "requires-python".into(),
-        toml::Value::String(format!("=={}", project.version)),
+        guion_toml::Value::String(format!("=={}", project.version)),
     );
     metadata.insert(
         "dependencies".into(),
-        toml::Value::Array(
+        guion_toml::Value::Array(
             project
                 .dependencies
                 .iter()
                 .cloned()
-                .map(toml::Value::String)
+                .map(guion_toml::Value::String)
                 .collect(),
         ),
     );
-    let mut root = toml::map::Map::new();
-    root.insert("project".into(), toml::Value::Table(metadata));
-    toml::to_string_pretty(&toml::Value::Table(root)).expect("serializing a TOML value cannot fail")
+    let mut root = guion_toml::map::Map::new();
+    root.insert("project".into(), guion_toml::Value::Table(metadata));
+    guion_toml::to_string_pretty(&guion_toml::Value::Table(root))
+        .expect("serializing a TOML value cannot fail")
 }
 
 fn find_uv() -> Result<PathBuf, String> {
@@ -1989,18 +1990,26 @@ fn verify_lock_metadata(
     }
     let lock_text = fs::read_to_string(lock_path)
         .map_err(|error| format!("cannot read {}: {error}", lock_path.display()))?;
-    let lock: toml::Value = toml::from_str(&lock_text).map_err(|error| {
+    let lock: guion_toml::Value = guion_toml::from_str(&lock_text).map_err(|error| {
         format!(
             "{} is invalid: {error}; run `guion sync --update`",
             lock_path.display()
         )
     })?;
-    let recorded_manifest = lock.get("manifest_sha256").and_then(toml::Value::as_str);
-    let recorded_uv_lock = lock.get("uv_lock_sha256").and_then(toml::Value::as_str);
-    let recorded_uv_version = lock.get("uv_version").and_then(toml::Value::as_str);
-    let recorded_python_version = lock.get("python_version").and_then(toml::Value::as_str);
-    let recorded_target = lock.get("target").and_then(toml::Value::as_str);
-    let format_version = lock.get("format_version").and_then(toml::Value::as_integer);
+    let recorded_manifest = lock
+        .get("manifest_sha256")
+        .and_then(guion_toml::Value::as_str);
+    let recorded_uv_lock = lock
+        .get("uv_lock_sha256")
+        .and_then(guion_toml::Value::as_str);
+    let recorded_uv_version = lock.get("uv_version").and_then(guion_toml::Value::as_str);
+    let recorded_python_version = lock
+        .get("python_version")
+        .and_then(guion_toml::Value::as_str);
+    let recorded_target = lock.get("target").and_then(guion_toml::Value::as_str);
+    let format_version = lock
+        .get("format_version")
+        .and_then(guion_toml::Value::as_integer);
     let current_target = format!("{}-{}", env::consts::OS, env::consts::ARCH);
     let current_uv_lock = sha256_file(uv_lock_path)?;
     if format_version != Some(1)
@@ -2022,26 +2031,29 @@ fn write_lock_metadata(
     python_version: &str,
     uv_version: &str,
 ) -> Result<(), String> {
-    let mut lock = toml::map::Map::new();
-    lock.insert("format_version".into(), toml::Value::Integer(1));
-    lock.insert("uv_version".into(), toml::Value::String(uv_version.into()));
+    let mut lock = guion_toml::map::Map::new();
+    lock.insert("format_version".into(), guion_toml::Value::Integer(1));
+    lock.insert(
+        "uv_version".into(),
+        guion_toml::Value::String(uv_version.into()),
+    );
     lock.insert(
         "python_version".into(),
-        toml::Value::String(python_version.into()),
+        guion_toml::Value::String(python_version.into()),
     );
     lock.insert(
         "target".into(),
-        toml::Value::String(format!("{}-{}", env::consts::OS, env::consts::ARCH)),
+        guion_toml::Value::String(format!("{}-{}", env::consts::OS, env::consts::ARCH)),
     );
     lock.insert(
         "manifest_sha256".into(),
-        toml::Value::String(manifest_digest.into()),
+        guion_toml::Value::String(manifest_digest.into()),
     );
     lock.insert(
         "uv_lock_sha256".into(),
-        toml::Value::String(uv_lock_digest.into()),
+        guion_toml::Value::String(uv_lock_digest.into()),
     );
-    let serialized = toml::to_string_pretty(&toml::Value::Table(lock))
+    let serialized = guion_toml::to_string_pretty(&guion_toml::Value::Table(lock))
         .map_err(|error| format!("cannot encode {}: {error}", lock_path.display()))?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2055,13 +2067,13 @@ fn write_lock_metadata(
 }
 
 fn pinned_uv_version() -> Result<String, String> {
-    let manifest: toml::Value = toml::from_str(include_str!(
+    let manifest: guion_toml::Value = guion_toml::from_str(include_str!(
         "../../../distribution/toolchains/manifest.toml"
     ))
     .map_err(|error| format!("invalid bundled toolchain manifest: {error}"))?;
     manifest
         .get("uv_version")
-        .and_then(toml::Value::as_str)
+        .and_then(guion_toml::Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| "bundled toolchain manifest has no uv_version".into())
 }
@@ -2260,7 +2272,7 @@ mod tests {
         .unwrap()
         .unwrap();
         let rendered = render_pyproject(&project);
-        let parsed: toml::Value = toml::from_str(&rendered).unwrap();
+        let parsed: guion_toml::Value = guion_toml::from_str(&rendered).unwrap();
         assert_eq!(
             parsed["project"]["requires-python"].as_str(),
             Some("==3.14.8")
@@ -2289,13 +2301,13 @@ mod tests {
         )
         .unwrap();
 
-        let mut lock: toml::Value =
-            toml::from_str(&fs::read_to_string(&lock_path).unwrap()).unwrap();
+        let mut lock: guion_toml::Value =
+            guion_toml::from_str(&fs::read_to_string(&lock_path).unwrap()).unwrap();
         let other_target = format!("{}-different", std::env::consts::ARCH);
         lock.as_table_mut()
             .unwrap()
-            .insert("target".into(), toml::Value::String(other_target));
-        fs::write(&lock_path, toml::to_string(&lock).unwrap()).unwrap();
+            .insert("target".into(), guion_toml::Value::String(other_target));
+        fs::write(&lock_path, guion_toml::to_string(&lock).unwrap()).unwrap();
 
         let result = verify_lock_metadata(&lock_path, "manifest-digest", &uv_lock_path, "3.14.8");
         assert!(

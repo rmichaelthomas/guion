@@ -1620,6 +1620,23 @@ mod tests {
     }
 
     #[test]
+    fn the_complete_toml_operations_are_gated_on_format_102() {
+        assert_gated(Op::TomlParseWith, 102);
+        assert_gated(Op::TomlGetJson, 102);
+        assert_gated(Op::TomlPutJson, 102);
+        assert_gated(Op::TomlRemove, 102);
+        assert_gated(Op::TomlFromJson, 102);
+        assert_gated(Op::TomlKind, 102);
+        assert_gated(Op::TomlGetFloat, 102);
+        assert_gated(Op::TomlGetDatetime, 102);
+        assert_gated(Op::TomlPutFloat, 102);
+        assert_gated(Op::TomlPutDatetime, 102);
+        assert_gated(Op::TomlVersion, 102);
+        assert_gated(Op::TomlLen, 102);
+        assert_gated(Op::TomlGetInstant, 102);
+    }
+
+    #[test]
     fn json_keys_in_order_is_gated_on_format_93() {
         assert_gated(Op::JsonKeysInOrder, 93);
     }
@@ -6006,6 +6023,19 @@ pub enum Op {
     JsonStringifyWith,
     JsonReformat,
     JsonKeysOrdered,
+    TomlParseWith,
+    TomlGetJson,
+    TomlPutJson,
+    TomlRemove,
+    TomlFromJson,
+    TomlKind,
+    TomlGetFloat,
+    TomlGetDatetime,
+    TomlPutFloat,
+    TomlPutDatetime,
+    TomlVersion,
+    TomlLen,
+    TomlGetInstant,
     IntToTextRadix,
     TextParseIntRadix,
     TomlGetTextList,
@@ -6243,7 +6273,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 101;
+    pub const CURRENT_VERSION: u32 = 102;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -6639,6 +6669,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 102 && artifact_uses_toml_complete(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                TOML_COMPLETE_REQUIRES_102,
             ));
         }
         if self.format_version < 101 && artifact_uses_json_write(self) {
@@ -7120,6 +7156,71 @@ impl Artifact {
                         w.u8(254);
                         w.u8(2);
                         w.u8(2);
+                    }
+                    Op::TomlParseWith => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(0);
+                    }
+                    Op::TomlGetJson => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(1);
+                    }
+                    Op::TomlPutJson => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(2);
+                    }
+                    Op::TomlRemove => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(3);
+                    }
+                    Op::TomlFromJson => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(4);
+                    }
+                    Op::TomlKind => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(5);
+                    }
+                    Op::TomlGetFloat => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(6);
+                    }
+                    Op::TomlGetDatetime => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(7);
+                    }
+                    Op::TomlPutFloat => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(8);
+                    }
+                    Op::TomlPutDatetime => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(9);
+                    }
+                    Op::TomlVersion => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(10);
+                    }
+                    Op::TomlLen => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(11);
+                    }
+                    Op::TomlGetInstant => {
+                        w.u8(254);
+                        w.u8(3);
+                        w.u8(12);
                     }
                     Op::Process(function) => {
                         w.u8(185);
@@ -8061,6 +8162,35 @@ impl Artifact {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_VERSION",
                                     JSON_WRITE_REQUIRES_101,
+                                ));
+                            }
+                            3 if format_version >= 102 => match code {
+                                0 => Op::TomlParseWith,
+                                1 => Op::TomlGetJson,
+                                2 => Op::TomlPutJson,
+                                3 => Op::TomlRemove,
+                                4 => Op::TomlFromJson,
+                                5 => Op::TomlKind,
+                                6 => Op::TomlGetFloat,
+                                7 => Op::TomlGetDatetime,
+                                8 => Op::TomlPutFloat,
+                                9 => Op::TomlPutDatetime,
+                                10 => Op::TomlVersion,
+                                11 => Op::TomlLen,
+                                12 => Op::TomlGetInstant,
+                                _ => {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!(
+                                            "TOML instruction has unknown function code {code}"
+                                        ),
+                                    ));
+                                }
+                            },
+                            3 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    TOML_COMPLETE_REQUIRES_102,
                                 ));
                             }
                             _ => {
@@ -9189,6 +9319,31 @@ fn artifact_uses_toml_lists(artifact: &Artifact) -> bool {
     })
 }
 
+const TOML_COMPLETE_REQUIRES_102: &str = "toml_parse_with, toml_get_json, toml_put_json, toml_remove, toml_from_json, toml_kind, toml_get_float, toml_get_datetime, toml_put_float, toml_put_datetime, toml_version, toml_len and toml_get_instant require artifact format 102";
+
+fn artifact_uses_toml_complete(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::TomlParseWith
+                    | Op::TomlGetJson
+                    | Op::TomlPutJson
+                    | Op::TomlRemove
+                    | Op::TomlFromJson
+                    | Op::TomlKind
+                    | Op::TomlGetFloat
+                    | Op::TomlGetDatetime
+                    | Op::TomlPutFloat
+                    | Op::TomlPutDatetime
+                    | Op::TomlVersion
+                    | Op::TomlLen
+                    | Op::TomlGetInstant
+            )
+        })
+    })
+}
+
 fn artifact_uses_stop_requested(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function.code.iter().any(|instruction| {
@@ -9800,6 +9955,19 @@ fn artifact_uses_task5_services(artifact: &Artifact) -> bool {
                         | Op::TomlPutInt
                         | Op::TomlPutBool
                         | Op::TomlRender
+                        | Op::TomlParseWith
+                        | Op::TomlGetJson
+                        | Op::TomlPutJson
+                        | Op::TomlRemove
+                        | Op::TomlFromJson
+                        | Op::TomlKind
+                        | Op::TomlGetFloat
+                        | Op::TomlGetDatetime
+                        | Op::TomlPutFloat
+                        | Op::TomlPutDatetime
+                        | Op::TomlVersion
+                        | Op::TomlLen
+                        | Op::TomlGetInstant
                         | Op::CalendarParse
                 )
             })

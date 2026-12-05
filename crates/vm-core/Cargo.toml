@@ -14,10 +14,11 @@ icu_casemap.workspace = true
 icu_normalizer.workspace = true
 icu_properties.workspace = true
 sha2.workspace = true
-toml_edit.workspace = true
+
 memchr = "2"
 regex = "1"
 guion-json.workspace = true
+guion-toml.workspace = true
 
 [dev-dependencies]
 guion-compiler.workspace = true

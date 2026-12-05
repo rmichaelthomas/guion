@@ -212,12 +212,12 @@ fn project_depends_on_web(root: &Path) -> bool {
     let Ok(manifest) = fs::read_to_string(root.join("guion.toml")) else {
         return false;
     };
-    let Ok(document) = toml::from_str::<toml::Value>(&manifest) else {
+    let Ok(document) = guion_toml::from_str(&manifest) else {
         return false;
     };
     document
         .get("dependencies")
-        .and_then(toml::Value::as_table)
+        .and_then(guion_toml::Value::as_table)
         .is_some_and(|dependencies| dependencies.contains_key("web"))
 }
 

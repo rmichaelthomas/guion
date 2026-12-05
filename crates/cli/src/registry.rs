@@ -92,7 +92,7 @@ impl Registry {
     pub fn configured(project: &Path) -> Result<Registry, String> {
         let from_manifest = |field: &str| -> Option<String> {
             let text = std::fs::read_to_string(project.join("guion.toml")).ok()?;
-            let value: toml::Value = toml::from_str(&text).ok()?;
+            let value: guion_toml::Value = guion_toml::from_str(&text).ok()?;
             value
                 .get("registry")?
                 .get(field)?

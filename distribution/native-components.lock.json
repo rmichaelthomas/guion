@@ -82,14 +82,6 @@
       "bundled_license_source": "Cargo registry package icu_properties_data-2.4.0"
     },
     {
-      "name": "toml_edit",
-      "version": "0.25.13+spec-1.1.0",
-      "source": "crates.io registry; exact package checksum is bound by Cargo.lock",
-      "cargo_checksum": "6975367e4d2ef766d86af01ffad14b622fecc8d4357a998fbc4deb6e9bacaf9b",
-      "license": "MIT OR Apache-2.0",
-      "bundled_license_source": "Cargo registry package toml_edit-0.25.13+spec-1.1.0"
-    },
-    {
       "name": "libical",
       "version": "4.0.5",
       "source": "https://github.com/libical/libical/releases/download/v4.0.5/libical-4.0.5.tar.gz",

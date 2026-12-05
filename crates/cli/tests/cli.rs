@@ -1101,6 +1101,33 @@ fn package_rejects_resources_that_collide_with_runtime_files() {
 }
 
 #[cfg(feature = "python-interop")]
+fn copy_project_without_managed_environment(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() == ".guion" || entry.file_name() == ".veritas" {
+            continue;
+        }
+        let source_path = entry.path();
+        let destination_path = destination.join(entry.file_name());
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            copy_project_without_managed_environment(&source_path, &destination_path);
+        } else if kind.is_file() {
+            fs::copy(source_path, destination_path).unwrap();
+        } else {
+            panic!(
+                "unsupported project fixture entry: {}",
+                source_path.display()
+            );
+        }
+    }
+}
+
+#[cfg(feature = "python-interop")]
 #[test]
 fn package_bundles_python_runtime_and_dependencies_for_offline_relocated_run() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

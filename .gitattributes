@@ -12,3 +12,6 @@
 # Brotli test data and tables are compared byte for byte.
 crates/vm-core/tests/fixtures/brotli/* binary
 crates/vm-core/src/brotli/*.bin binary
+
+# toml-test cases are compared byte for byte (CR, CRLF and invalid UTF-8 matter).
+evaluation/development/toml/toml-test/tests/** -text

@@ -7,7 +7,6 @@
 //!
 //! The exported ABI is the one the AllHereHTML loader already consumes.
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use guion_json::de::{self, Deserializer, MapReader, Struct};
 use guion_json::Value as JsonValue;
 use guion_json::{Emitter, ToJson};
@@ -1695,9 +1694,9 @@ fn decode_wire_value_within(
             if value.len() > ceilings.value_bytes.saturating_mul(4).div_ceil(3) + 4 {
                 return Err(AbiFailure::new("E_ABI_LIMIT", "byte value is too large"));
             }
-            let bytes = BASE64
-                .decode(value)
-                .map_err(|_| AbiFailure::new("E_ABI_VALUE", "Bytes value must be valid base64"))?;
+            let bytes = guion_vm_core::base64_standard_decode(&value).ok_or_else(|| {
+                AbiFailure::new("E_ABI_VALUE", "Bytes value must be valid base64")
+            })?;
             if bytes.len() > ceilings.value_bytes {
                 return Err(AbiFailure::new("E_ABI_LIMIT", "byte value is too large"));
             }
@@ -1850,7 +1849,9 @@ fn encode_wire_value_within(
             if value.len() > ceilings.value_bytes {
                 return Err(AbiFailure::new("E_ABI_LIMIT", "byte result is too large"));
             }
-            Ok(WireValue::Bytes(BASE64.encode(value.as_slice())))
+            Ok(WireValue::Bytes(guion_vm_core::base64_standard_encode(
+                value.as_slice(),
+            )))
         }
         Value::Unit => Ok(WireValue::Unit),
         Value::List(values) => {

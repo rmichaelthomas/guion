@@ -1255,6 +1255,140 @@ pub fn run_pure_instruction(
             .map(|()| Value::Unit);
             push_stack!(service_result_value(result));
         }
+        Op::TomlParseWith => {
+            let (Value::Text(version), Value::Text(source)) = (pop!(), pop!()) else {
+                return Err(RuntimeError::new(
+                    "R_TYPE_INVALID",
+                    "toml_parse_with takes Text source and Text version",
+                    instruction.span,
+                ));
+            };
+            let result = toml.parse_with(&source, &version).map(toml_document_value);
+            push_stack!(service_result_value(result));
+        }
+        Op::TomlFromJson => {
+            let (Value::Bool(tagged), Value::Json(json)) = (pop!(), pop!()) else {
+                return Err(RuntimeError::new(
+                    "R_TYPE_INVALID",
+                    "toml_from_json takes Json and Bool",
+                    instruction.span,
+                ));
+            };
+            let result = crate::toml_json::from_json(&json.to_value(), tagged)
+                .map_err(|message| crate::services::ServiceError::new("E_TOML_JSON", message))
+                .and_then(|value| toml.from_value(&value))
+                .map(toml_document_value);
+            push_stack!(service_result_value(result));
+        }
+        Op::TomlVersion => {
+            let (owner, id) = runtime_service_resource(&pop!(), "TomlDocument", instruction.span)?;
+            let version = toml
+                .version(crate::services::TomlHandle::from_parts(owner, id))
+                .map_err(|error| RuntimeError::new(error.code, error.message, instruction.span))?;
+            push_stack!(Value::Text(version.into()));
+        }
+        Op::TomlGetJson => {
+            let Value::Bool(tagged) = pop!() else {
+                return Err(RuntimeError::new(
+                    "R_TYPE_INVALID",
+                    "toml_get_json takes a Bool",
+                    instruction.span,
+                ));
+            };
+            let path = runtime_text_path(&pop!(), instruction.span)?;
+            let (owner, id) = runtime_service_resource(&pop!(), "TomlDocument", instruction.span)?;
+            let handle = crate::services::TomlHandle::from_parts(owner, id);
+            let found = toml.get_value(handle, &path).and_then(|value| {
+                crate::toml_json::to_json(&value, tagged)
+                    .map_err(|message| crate::services::ServiceError::new("E_TOML_JSON", message))
+            });
+            let result = match found {
+                Ok(json) => Ok(finish_json_value(
+                    json,
+                    limits,
+                    budget.as_ref(),
+                    instruction.span,
+                )?),
+                Err(error) => Err(error),
+            };
+            push_stack!(service_result_value(result));
+        }
+        Op::TomlPutJson => {
+            let (Value::Bool(inline), Value::Bool(tagged), Value::Json(json)) =
+                (pop!(), pop!(), pop!())
+            else {
+                return Err(RuntimeError::new(
+                    "R_TYPE_INVALID",
+                    "toml_put_json takes Json and two Bool flags",
+                    instruction.span,
+                ));
+            };
+            let path = runtime_text_path(&pop!(), instruction.span)?;
+            let (owner, id) = runtime_service_resource(&pop!(), "TomlDocument", instruction.span)?;
+            let handle = crate::services::TomlHandle::from_parts(owner, id);
+            let result = crate::toml_json::from_json(&json.to_value(), tagged)
+                .map_err(|message| crate::services::ServiceError::new("E_TOML_JSON", message))
+                .and_then(|value| toml.put_value(handle, &path, &value, inline))
+                .map(|()| Value::Unit);
+            push_stack!(service_result_value(result));
+        }
+        Op::TomlRemove
+        | Op::TomlKind
+        | Op::TomlGetFloat
+        | Op::TomlGetDatetime
+        | Op::TomlGetInstant
+        | Op::TomlLen => {
+            let path = runtime_text_path(&pop!(), instruction.span)?;
+            let (owner, id) = runtime_service_resource(&pop!(), "TomlDocument", instruction.span)?;
+            let handle = crate::services::TomlHandle::from_parts(owner, id);
+            let result = match instruction.op {
+                Op::TomlRemove => toml.remove(handle, &path).map(Value::Bool),
+                Op::TomlKind => toml
+                    .kind(handle, &path)
+                    .map(|kind| Value::Text(kind.into())),
+                Op::TomlGetFloat => toml.get_float(handle, &path).and_then(|number| {
+                    Float64::new(number).map(Value::Float64).ok_or_else(|| {
+                        crate::services::ServiceError::new(
+                            "E_TOML_FLOAT",
+                            "the float is inf or nan, which Float64 does not hold; read it with toml_get_tagged_json",
+                        )
+                    })
+                }),
+                Op::TomlGetDatetime => toml
+                    .get_datetime(handle, &path)
+                    .map(|text| Value::Text(text.into())),
+                Op::TomlGetInstant => toml
+                    .get_instant(handle, &path)
+                    .map(|micros| Value::Int(BigInt::from_i64(micros))),
+                _ => toml
+                    .len(handle, &path)
+                    .map(|length| Value::Int(BigInt::from_i64(length as i64))),
+            };
+            push_stack!(service_result_value(result));
+        }
+        Op::TomlPutFloat | Op::TomlPutDatetime => {
+            let replacement = pop!();
+            let path = runtime_text_path(&pop!(), instruction.span)?;
+            let (owner, id) = runtime_service_resource(&pop!(), "TomlDocument", instruction.span)?;
+            let handle = crate::services::TomlHandle::from_parts(owner, id);
+            let result = match (&instruction.op, replacement) {
+                (Op::TomlPutFloat, Value::Float64(value)) => {
+                    toml.put_float(handle, &path, value.get())
+                }
+                (Op::TomlPutDatetime, Value::Text(value)) => {
+                    toml.put_datetime(handle, &path, &value)
+                }
+                _ => {
+                    return Err(RuntimeError::new(
+                        "R_TYPE_INVALID",
+                        "TOML value type does not match the edit operation",
+                        instruction.span,
+                    ));
+                }
+            }
+            .map(|()| Value::Unit);
+            push_stack!(service_result_value(result));
+        }
         Op::TomlRender => {
             let (owner, id) = runtime_service_resource(&pop!(), "TomlDocument", instruction.span)?;
             let text = toml
@@ -2104,6 +2238,15 @@ pub fn service_error_value(error: crate::services::ServiceError) -> Value {
             Value::Int(BigInt::from_usize(error.column)),
         ]),
     )
+}
+
+fn toml_document_value(handle: crate::services::TomlHandle) -> Value {
+    let (owner, id) = handle.parts();
+    Value::NativeResource(Box::new(NativeResourceValue::new(
+        "TomlDocument",
+        owner,
+        id,
+    )))
 }
 
 pub fn service_result_value(result: Result<Value, crate::services::ServiceError>) -> Value {

@@ -167,6 +167,18 @@ toml_put_text/int/bool(TomlDocument, List[Text], Text/Int/Bool) -> Result[Unit, 
 toml_get_text_list(TomlDocument, List[Text]) -> Result[List[Text], StdError]
 toml_keys(TomlDocument, List[Text]) -> Result[List[Text], StdError]
 toml_render(TomlDocument) -> Text
+toml_parse_version(Text, Text) -> Result[TomlDocument, StdError]
+toml_version(TomlDocument) -> Text
+toml_kind/len(TomlDocument, List[Text]) -> Result[Text/Int, StdError]
+toml_get_float/datetime/instant(TomlDocument, List[Text]) -> Result[Float64/Text/Instant, StdError]
+toml_get(TomlDocument, List[Text]) -> Result[TomlValue, StdError]
+toml_get_array_of_tables(TomlDocument, List[Text]) -> Result[List[TomlValue], StdError]
+toml_get_json/get_tagged_json(TomlDocument, List[Text]) -> Result[Json, StdError]
+toml_to_json/to_tagged_json(TomlDocument) -> Result[Json, StdError]
+toml_from_json/from_tagged_json(Json) -> Result[TomlDocument, StdError]
+toml_put_json/put_json_inline/put_tagged_json/put_tagged_json_inline(TomlDocument, List[Text], Json) -> Result[Unit, StdError]
+toml_put_float/put_datetime(TomlDocument, List[Text], Float64/Text) -> Result[Unit, StdError]
+toml_remove(TomlDocument, List[Text]) -> Result[Bool, StdError]
 calendar_parse(Text) -> Result[List[CalendarEvent], StdError]
 ```
 

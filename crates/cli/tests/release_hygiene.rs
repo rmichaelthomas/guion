@@ -12,7 +12,7 @@ fn core_version(version: &str) -> &str {
 
 /// The `[workspace.package]` version of the root `Cargo.toml`.
 fn workspace_version(cargo_toml: &str) -> String {
-    let manifest: toml::Value = toml::from_str(cargo_toml).expect("Cargo.toml parses");
+    let manifest: guion_toml::Value = guion_toml::from_str(cargo_toml).expect("Cargo.toml parses");
     manifest["workspace"]["package"]["version"]
         .as_str()
         .expect("[workspace.package] has a version")

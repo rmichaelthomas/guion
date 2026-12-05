@@ -999,8 +999,9 @@ fn static_files_declare_a_file_read_effect_and_the_manifest_grants_match_the_mod
         .map(|effect| effect.as_str().unwrap())
         .collect();
     assert!(effects.contains(&"filesystem.read"), "{effects:?}");
-    let manifest: toml::Value =
-        toml::from_str(&std::fs::read_to_string(web_dir().join("guion.toml")).unwrap()).unwrap();
+    let manifest: guion_toml::Value =
+        guion_toml::from_str(&std::fs::read_to_string(web_dir().join("guion.toml")).unwrap())
+            .unwrap();
     let capabilities = &manifest["capabilities"];
     assert_eq!(capabilities["clock"].as_bool(), Some(true));
     assert!(capabilities.get("environment").is_none());

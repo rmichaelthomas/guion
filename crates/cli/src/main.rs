@@ -1707,7 +1707,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
     let manifest_path = project_manifest_path(&root);
     let manifest_text = fs::read_to_string(&manifest_path)
         .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-    let manifest: toml::Value = toml::from_str(&manifest_text)
+    let manifest: guion_toml::Value = guion_toml::from_str(&manifest_text)
         .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     let has_python_project = manifest.get("python").is_some();
     if has_python_project && !cfg!(feature = "python-interop") {
@@ -2819,7 +2819,7 @@ fn verify_package_file(
 }
 
 fn package_resources(
-    manifest: &toml::Value,
+    manifest: &guion_toml::Value,
     root: &std::path::Path,
 ) -> Result<Vec<(std::path::PathBuf, std::path::PathBuf)>, String> {
     use std::collections::BTreeSet;
@@ -4900,7 +4900,7 @@ fn runtime_policy(root: &std::path::Path) -> Result<HostPolicy, String> {
     }
     let text = fs::read_to_string(&manifest_path)
         .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-    let manifest: toml::Value = toml::from_str(&text)
+    let manifest: guion_toml::Value = guion_toml::from_str(&text)
         .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     let mut policy = cli_default;
     if let Some(runtime) = manifest.get("runtime") {
@@ -4974,7 +4974,7 @@ fn runtime_policy(root: &std::path::Path) -> Result<HostPolicy, String> {
         }
         let hosts = network
             .get("hosts")
-            .and_then(toml::Value::as_array)
+            .and_then(guion_toml::Value::as_array)
             .ok_or("guion.toml [network].hosts must be an array of exact host names")?;
         let hosts = hosts
             .iter()
@@ -5015,7 +5015,7 @@ fn runtime_policy(root: &std::path::Path) -> Result<HostPolicy, String> {
         }
         let variables = environment
             .get("variables")
-            .and_then(toml::Value::as_array)
+            .and_then(guion_toml::Value::as_array)
             .ok_or("guion.toml [environment].variables must be an array of names")?;
         for value in variables {
             let name = value
@@ -5041,7 +5041,7 @@ fn runtime_policy(root: &std::path::Path) -> Result<HostPolicy, String> {
         }
         let commands = process
             .get("commands")
-            .and_then(toml::Value::as_array)
+            .and_then(guion_toml::Value::as_array)
             .ok_or("guion.toml [process].commands must be an array of command names")?;
         for value in commands {
             let name = value
@@ -5118,7 +5118,7 @@ fn runtime_policy(root: &std::path::Path) -> Result<HostPolicy, String> {
         }
         policy.allow_clock = clock
             .get("enabled")
-            .and_then(toml::Value::as_bool)
+            .and_then(guion_toml::Value::as_bool)
             .ok_or("guion.toml [clock].enabled must be a boolean")?;
     }
     Ok(policy)
@@ -5149,7 +5149,7 @@ fn validate_command_name(name: &str) -> Result<(), String> {
 }
 
 fn runtime_usize(
-    runtime: &toml::map::Map<String, toml::Value>,
+    runtime: &guion_toml::map::Map<String, guion_toml::Value>,
     field: &str,
     default: usize,
 ) -> Result<usize, String> {
@@ -5165,7 +5165,7 @@ fn runtime_usize(
 }
 
 fn runtime_u64(
-    runtime: &toml::map::Map<String, toml::Value>,
+    runtime: &guion_toml::map::Map<String, guion_toml::Value>,
     field: &str,
     default: u64,
 ) -> Result<u64, String> {
@@ -5181,7 +5181,7 @@ fn runtime_u64(
 }
 
 fn runtime_nonnegative_usize(
-    runtime: &toml::map::Map<String, toml::Value>,
+    runtime: &guion_toml::map::Map<String, guion_toml::Value>,
     field: &str,
     default: usize,
 ) -> Result<usize, String> {
@@ -5219,14 +5219,18 @@ fn resolve_target(input: &str) -> Result<(std::path::PathBuf, std::path::PathBuf
     let manifest_path = project_manifest_path(&root);
     let manifest = fs::read_to_string(&manifest_path)
         .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-    let document: toml::Value = toml::from_str(&manifest)
+    let document: guion_toml::Value = guion_toml::from_str(&manifest)
         .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     let project = document
         .get("project")
-        .and_then(toml::Value::as_table)
+        .and_then(guion_toml::Value::as_table)
         .ok_or_else(|| "guion.toml must contain a [project] table".to_owned())?;
     for field in ["name", "version", "entry"] {
-        if project.get(field).and_then(toml::Value::as_str).is_none() {
+        if project
+            .get(field)
+            .and_then(guion_toml::Value::as_str)
+            .is_none()
+        {
             return Err(format!(
                 "guion.toml [project] requires text field `{field}`"
             ));
@@ -5325,22 +5329,22 @@ fn project_bridge_root(root: &Path) -> std::path::PathBuf {
 
 fn project_identity(root: &Path) -> Result<guion_json::Value, String> {
     let manifest_path = project_manifest_path(root);
-    let manifest: toml::Value = toml::from_str(
+    let manifest: guion_toml::Value = guion_toml::from_str(
         &fs::read_to_string(&manifest_path)
             .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?,
     )
     .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
     let project = manifest
         .get("project")
-        .and_then(toml::Value::as_table)
+        .and_then(guion_toml::Value::as_table)
         .ok_or("guion.toml must contain a [project] table")?;
     let name = project
         .get("name")
-        .and_then(toml::Value::as_str)
+        .and_then(guion_toml::Value::as_str)
         .ok_or("guion.toml [project].name must be text")?;
     let version = project
         .get("version")
-        .and_then(toml::Value::as_str)
+        .and_then(guion_toml::Value::as_str)
         .ok_or("guion.toml [project].version must be text")?;
     let safe_version = version.chars().all(|character| {
         character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '+' | '_')
@@ -5356,7 +5360,7 @@ fn project_identity(root: &Path) -> Result<guion_json::Value, String> {
 fn tape_redactions(project_root: &Path) -> Vec<String> {
     fs::read_to_string(project_root.join("guion.toml"))
         .ok()
-        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+        .and_then(|text| guion_toml::from_str(&text).ok())
         .and_then(|manifest| {
             manifest
                 .get("record")?

@@ -47,7 +47,6 @@ fn crypto_fixture(name: &str) -> Vec<u8> {
 
 /// The DER of the first certificate in a PEM fixture.
 fn pem_fixture(name: &str) -> Vec<u8> {
-    use base64::Engine;
     let text = String::from_utf8(crypto_fixture(name)).unwrap();
     let body: String = text
         .lines()
@@ -55,9 +54,7 @@ fn pem_fixture(name: &str) -> Vec<u8> {
         .skip(1)
         .take_while(|line| !line.starts_with("-----END"))
         .collect();
-    base64::engine::general_purpose::STANDARD
-        .decode(body)
-        .unwrap()
+    guion_vm_core::base64_standard_decode(&body).unwrap()
 }
 
 fn beacon_fixture(name: &str) -> Vec<u8> {

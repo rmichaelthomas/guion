@@ -55,14 +55,16 @@ const KEYS: [&str; 7] = [
 ];
 
 /// A TOML value as JSON. A date and time is the one-key object its own serialization uses.
-pub fn toml_to_json(value: &toml::Value) -> guion_json::Value {
+pub fn toml_to_json(value: &guion_toml::Value) -> guion_json::Value {
     use guion_json::{Map, Number, Value};
     match value {
-        toml::Value::String(text) => Value::String(text.clone()),
-        toml::Value::Integer(number) => Value::Number(Number::from(*number)),
-        toml::Value::Float(number) => Number::from_f64(*number).map_or(Value::Null, Value::Number),
-        toml::Value::Boolean(flag) => Value::Bool(*flag),
-        toml::Value::Datetime(moment) => {
+        guion_toml::Value::String(text) => Value::String(text.clone()),
+        guion_toml::Value::Integer(number) => Value::Number(Number::from(*number)),
+        guion_toml::Value::Float(number) => {
+            Number::from_f64(*number).map_or(Value::Null, Value::Number)
+        }
+        guion_toml::Value::Boolean(flag) => Value::Bool(*flag),
+        guion_toml::Value::Datetime(moment) => {
             let mut object = Map::new();
             object.insert(
                 "$__toml_private_datetime".to_owned(),
@@ -70,8 +72,8 @@ pub fn toml_to_json(value: &toml::Value) -> guion_json::Value {
             );
             Value::Object(object)
         }
-        toml::Value::Array(items) => Value::Array(items.iter().map(toml_to_json).collect()),
-        toml::Value::Table(table) => {
+        guion_toml::Value::Array(items) => Value::Array(items.iter().map(toml_to_json).collect()),
+        guion_toml::Value::Table(table) => {
             let mut object = Map::new();
             for (key, item) in table {
                 object.insert(key.clone(), toml_to_json(item));
@@ -90,7 +92,7 @@ impl Capabilities {
         toml_to_json(&self.to_toml())
     }
 
-    pub fn from_toml(value: Option<&toml::Value>) -> Result<Capabilities, String> {
+    pub fn from_toml(value: Option<&guion_toml::Value>) -> Result<Capabilities, String> {
         let Some(value) = value else {
             return Ok(Capabilities::default());
         };
@@ -158,10 +160,16 @@ impl Capabilities {
         Ok(capabilities)
     }
 
-    pub fn to_toml(&self) -> toml::Value {
-        let mut table = toml::map::Map::new();
+    pub fn to_toml(&self) -> guion_toml::Value {
+        let mut table = guion_toml::map::Map::new();
         let list = |items: &BTreeSet<String>| {
-            toml::Value::Array(items.iter().cloned().map(toml::Value::String).collect())
+            guion_toml::Value::Array(
+                items
+                    .iter()
+                    .cloned()
+                    .map(guion_toml::Value::String)
+                    .collect(),
+            )
         };
         if !self.network.is_empty() {
             table.insert("network".into(), list(&self.network));
@@ -179,12 +187,12 @@ impl Capabilities {
             table.insert("host".into(), list(&self.host));
         }
         if self.clock {
-            table.insert("clock".into(), toml::Value::Boolean(true));
+            table.insert("clock".into(), guion_toml::Value::Boolean(true));
         }
         if self.python {
-            table.insert("python".into(), toml::Value::Boolean(true));
+            table.insert("python".into(), guion_toml::Value::Boolean(true));
         }
-        toml::Value::Table(table)
+        guion_toml::Value::Table(table)
     }
 
     /// What `self` asks for beyond `approved`, one line per kind of access, in the form
@@ -376,7 +384,7 @@ mod tests {
     use super::*;
 
     fn parse(text: &str) -> Capabilities {
-        let value: toml::Value = toml::from_str(text).unwrap();
+        let value: guion_toml::Value = guion_toml::from_str(text).unwrap();
         Capabilities::from_toml(value.get("capabilities")).unwrap()
     }
 
@@ -402,7 +410,7 @@ mod tests {
             "[capabilities]\nbogus = true\n",
             "[capabilities]\nclock = \"yes\"\n",
         ] {
-            let value: toml::Value = toml::from_str(text).unwrap();
+            let value: guion_toml::Value = guion_toml::from_str(text).unwrap();
             assert!(
                 Capabilities::from_toml(value.get("capabilities")).is_err(),
                 "{text}"
@@ -434,7 +442,7 @@ mod tests {
         );
         for bad in ["notify", "App:notify", "app:", ":x", "a b:c"] {
             let text = format!("[capabilities]\nhost = [\"{bad}\"]\n");
-            let value: toml::Value = toml::from_str(&text).unwrap();
+            let value: guion_toml::Value = guion_toml::from_str(&text).unwrap();
             assert!(
                 Capabilities::from_toml(value.get("capabilities")).is_err(),
                 "{bad}"
