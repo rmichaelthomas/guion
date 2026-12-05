@@ -143,22 +143,117 @@ pub fn write_json_str(out: &mut String, text: &str) {
     out.push('"');
 }
 
-/// [`write_json_string_ascii`] onto a `String`.
+/// [`ESCAPE`] for `ensure_ascii`: DEL and every byte of a multi-byte character are marked `b'U'`.
+static ESCAPE_ASCII: [u8; 256] = {
+    let mut table = ESCAPE;
+    table[0x7f] = b'U';
+    let mut byte = 0x80;
+    while byte < 256 {
+        table[byte] = b'U';
+        byte += 1;
+    }
+    table
+};
+
+/// [`write_json_string_ascii`] onto a `String`, writing the runs that need no escape in one piece.
 pub fn write_json_str_ascii(out: &mut String, text: &str) {
-    let mut bytes = Vec::with_capacity(text.len() + 2);
-    write_json_string_ascii(&mut bytes, text);
-    // The writer emits ASCII only.
-    out.push_str(std::str::from_utf8(&bytes).unwrap_or(""));
+    out.reserve(text.len() + 2);
+    out.push('"');
+    let mut rest = text;
+    loop {
+        let Some(index) = rest
+            .bytes()
+            .position(|byte| ESCAPE_ASCII[byte as usize] != 0)
+        else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..index]);
+        let byte = rest.as_bytes()[index];
+        let escape = ESCAPE_ASCII[byte as usize];
+        if escape != b'U' {
+            out.push('\\');
+            if escape == b'u' {
+                out.push_str("u00");
+                out.push(HEX[(byte >> 4) as usize] as char);
+                out.push(HEX[(byte & 0xf) as usize] as char);
+            } else {
+                out.push(escape as char);
+            }
+            rest = &rest[index + 1..];
+            continue;
+        }
+        // DEL or a run of multi-byte characters: `\uXXXX` for each UTF-16 unit, gathered in a
+        // small buffer and appended a piece at a time.
+        let bytes = rest.as_bytes();
+        let mut used = index;
+        let mut buffer = [0u8; 256];
+        let mut length = 0;
+        while used < bytes.len() {
+            let lead = u32::from(bytes[used]);
+            // The text is valid UTF-8, so the continuation bytes are there.
+            let (code, size) = if lead < 0x80 {
+                if lead != 0x7f {
+                    break;
+                }
+                (lead, 1)
+            } else if lead < 0xe0 {
+                ((lead & 0x1f) << 6 | u32::from(bytes[used + 1] & 0x3f), 2)
+            } else if lead < 0xf0 {
+                (
+                    (lead & 0x0f) << 12
+                        | u32::from(bytes[used + 1] & 0x3f) << 6
+                        | u32::from(bytes[used + 2] & 0x3f),
+                    3,
+                )
+            } else {
+                (
+                    (lead & 0x07) << 18
+                        | u32::from(bytes[used + 1] & 0x3f) << 12
+                        | u32::from(bytes[used + 2] & 0x3f) << 6
+                        | u32::from(bytes[used + 3] & 0x3f),
+                    4,
+                )
+            };
+            used += size;
+            let mut put = |unit: u32| {
+                buffer[length] = b'\\';
+                buffer[length + 1] = b'u';
+                buffer[length + 2] = HEX[(unit >> 12) as usize & 0xf];
+                buffer[length + 3] = HEX[(unit >> 8) as usize & 0xf];
+                buffer[length + 4] = HEX[(unit >> 4) as usize & 0xf];
+                buffer[length + 5] = HEX[unit as usize & 0xf];
+                length += 6;
+            };
+            if code < 0x10000 {
+                put(code);
+            } else {
+                let offset = code - 0x10000;
+                put(0xd800 + (offset >> 10));
+                put(0xdc00 + (offset & 0x3ff));
+            }
+            if length > buffer.len() - 12 {
+                out.push_str(std::str::from_utf8(&buffer[..length]).expect("ASCII"));
+                length = 0;
+            }
+        }
+        out.push_str(std::str::from_utf8(&buffer[..length]).expect("ASCII"));
+        rest = &rest[used..];
+    }
+    out.push('"');
 }
 
 /// Like [`write_json_string`] but writes every non-ASCII character as `\uXXXX` (a surrogate pair
-/// above U+FFFF), so the output is pure ASCII. The hex digits are lowercase.
+/// above U+FFFF), so the output is pure ASCII. DEL (U+007F) is escaped too, as Python does. The hex
+/// digits are lowercase.
 pub fn write_json_string_ascii(out: &mut Vec<u8>, text: &str) {
     out.push(b'"');
     let mut buffer = [0u16; 2];
     for character in text.chars() {
         let code = character as u32;
-        if code < 0x80 {
+        // Python's `ensure_ascii` escapes everything outside space to `~`, so DEL goes out as
+        // `\u007f` too.
+        if code < 0x80 && code != 0x7f {
             let byte = code as u8;
             let escape = ESCAPE[byte as usize];
             if escape == 0 {
@@ -229,6 +324,10 @@ pub struct TextEmitter {
     compact: bool,
     /// A newline followed by the indent repeated, as far as any level has needed.
     lines: String,
+    /// The item separator is the default `,`.
+    item_comma: bool,
+    /// The key separator is the default (`:` compact, `: ` indented).
+    key_default: bool,
 }
 
 impl TextEmitter {
@@ -242,7 +341,17 @@ impl TextEmitter {
             && format.item_separator.is_none()
             && format.key_separator.is_none()
             && !format.ensure_ascii;
+        let item_comma = format
+            .item_separator
+            .as_deref()
+            .is_none_or(|text| text == ",");
+        let key_default = format
+            .key_separator
+            .as_deref()
+            .is_none_or(|text| text == if format.indent.is_some() { ": " } else { ":" });
         TextEmitter {
+            item_comma,
+            key_default,
             out: String::with_capacity(capacity),
             format,
             open: Vec::new(),
@@ -289,13 +398,9 @@ impl TextEmitter {
         let first = *count == 0;
         *count += 1;
         if !first {
-            if self.plain {
-                self.out.push(',');
-            } else {
-                match &self.format.item_separator {
-                    Some(separator) => self.out.push_str(separator),
-                    None => self.out.push(','),
-                }
+            match &self.format.item_separator {
+                Some(separator) if !self.item_comma => self.out.push_str(separator),
+                _ => self.out.push(','),
             }
         }
         if !self.compact {
@@ -411,14 +516,16 @@ impl Emitter for TextEmitter {
     fn object_key(&mut self, key: &str) {
         self.member_start();
         self.string(key);
-        if self.plain {
-            self.out.push(':');
+        if self.key_default {
+            if self.compact {
+                self.out.push(':');
+            } else {
+                self.out.push_str(": ");
+            }
             return;
         }
-        match &self.format.key_separator {
-            Some(separator) => self.out.push_str(separator),
-            None if self.format.indent.is_some() => self.out.push_str(": "),
-            None => self.out.push(':'),
+        if let Some(separator) = &self.format.key_separator {
+            self.out.push_str(separator);
         }
     }
 
@@ -814,4 +921,51 @@ impl ToJson for Map<String, Value> {
         out.end_object();
         Ok(())
     }
+}
+
+// ---------------------------------------------------------------- source order
+
+/// Rewrites a JSON document as text laid out by `format`, keeping the members of every object in
+/// the order the source writes them (a [`Value`] keeps its keys sorted, so the order can only
+/// come from the text). The source is read as [`parse_value_slice`](crate::parse_value_slice)
+/// reads it, with the same errors and the nesting limit; duplicate keys are written as they
+/// appear, so a caller that rejects them parses the text with `Duplicates::Reject` first.
+pub fn to_string_in_source_order(source: &str, format: Format) -> Result<String> {
+    let mut parser = crate::parse::Parser::from_str(source);
+    let mut out = TextEmitter::with_capacity(format, source.len() + source.len() / 4 + 16);
+    copy_value(&mut parser, &mut out)?;
+    parser.end()?;
+    Ok(out.into_string())
+}
+
+fn copy_value<E: Emitter>(parser: &mut crate::parse::Parser<'_>, out: &mut E) -> Result<()> {
+    use crate::parse::Start;
+    match parser.start_value()? {
+        Start::Null => out.null(),
+        Start::Bool(value) => out.boolean(value),
+        Start::Number(number) => out.number_text(number.as_str()),
+        Start::String => out.string(&parser.last_string()),
+        Start::Array => {
+            out.begin_array();
+            let mut first = true;
+            while parser.array_has_next(&mut first)? {
+                out.array_item();
+                copy_value(parser, out)?;
+            }
+            parser.end_array()?;
+            out.end_array();
+        }
+        Start::Object => {
+            out.begin_object();
+            let mut first = true;
+            while let Some((key, _)) = parser.object_next_key(&mut first)? {
+                parser.expect_colon()?;
+                out.object_key(&key);
+                copy_value(parser, out)?;
+            }
+            parser.end_object()?;
+            out.end_object();
+        }
+    }
+    Ok(())
 }

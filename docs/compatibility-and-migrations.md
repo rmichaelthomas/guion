@@ -26,6 +26,12 @@ The rename is a pre-1.0 transition. The current CLI retains read compatibility f
 
 This compatibility is a migration aid, not a guarantee that old names will remain supported through 1.0. New projects and new outputs use Guion names. A Guion project may continue to contain a legacy-named manifest while it is being migrated; avoid creating both old and new manifest or lock files in the same project, because that makes project identity ambiguous.
 
+## Moving from 0.12.0 to Unreleased
+
+Nothing is removed or renamed, and no word is newly reserved. Programs written for 0.12.0 compile and run unchanged.
+
+- **Artifact format 101.** The runtime reads formats 14 through 101 and writes 101. A program that uses `json_stringify_ascii`, `json_stringify_with` or `json_reformat` (`std:json`) needs format 101; an older runtime refuses such an artifact with `E_ARTIFACT_VERSION`. A program that uses none of them is the same bytes as before apart from the format number in its header.
+
 ## Moving from 0.11.0 to 0.12.0
 
 Nothing is removed or renamed, and no word is newly reserved except the module names `parquet` and `zip`. Programs written for 0.11.0 compile and run unchanged.

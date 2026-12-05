@@ -336,6 +336,8 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         "ParquetReadColumnsBytes" => Op::ParquetReadColumnsBytes,
         "ParquetWriteColumns" => Op::ParquetWriteColumns,
         "JsonStringifyPretty" => Op::JsonStringifyPretty,
+        "JsonStringifyWith" => Op::JsonStringifyWith,
+        "JsonReformat" => Op::JsonReformat,
         "StdinReadLine" => Op::StdinReadLine,
         "StdinReadAll" => Op::StdinReadAll,
         "CryptoHmacSha256" => Op::CryptoHmacSha256,

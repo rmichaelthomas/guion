@@ -89,6 +89,20 @@ fn main() {
             "{name}.pretty {:.3}",
             best_of_five(|| j::to_string_pretty(&value).unwrap())
         );
+        let options = || j::Format {
+            indent: Some("  ".to_string()),
+            ensure_ascii: true,
+            item_separator: Some(",".to_string()),
+            key_separator: Some(": ".to_string()),
+        };
+        println!(
+            "{name}.pretty_ascii {:.3}",
+            best_of_five(|| j::to_string_with(&value, options()).unwrap())
+        );
+        println!(
+            "{name}.reformat_in_order {:.3}",
+            best_of_five(|| j::to_string_in_source_order(&text, options()).unwrap())
+        );
     }
     let jsonl = std::fs::read(jsonl_path()).unwrap();
     println!(

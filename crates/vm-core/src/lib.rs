@@ -5568,6 +5568,8 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::ParquetReadColumnsBytes => "ParquetReadColumnsBytes",
         Op::ParquetWriteColumns => "ParquetWriteColumns",
         Op::JsonStringifyPretty => "JsonStringifyPretty",
+        Op::JsonStringifyWith => "JsonStringifyWith",
+        Op::JsonReformat => "JsonReformat",
         Op::IntToTextRadix => "IntToTextRadix",
         Op::TextParseIntRadix => "TextParseIntRadix",
         Op::StdinReadLine => "StdinReadLine",

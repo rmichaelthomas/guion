@@ -1145,3 +1145,37 @@ fn main() -> Int:
         &["true:0:0:ok|true:2:2:ok|true:1:1:ok|true:1:1:ok|false:none:-1:ok|true:0:0:ok|true:0:0:ok|false:none:-1:ok|false:none:-1:ok|true:2:2:ok|false:none:-1:ok|true:9:9:ok|true:6:6:ok|true:2:2:ok|true:3:3:ok|true:2:2:ok|true:2:2:ok|true:1:1:ok"],
     );
 }
+
+// `json_stringify_ascii`, `json_stringify_with` and `json_reformat` run in the browser VM with the
+// text and the errors of the native runtime.
+#[test]
+fn browser_json_writer_options_match_native() {
+    agree(
+        "json-writer-options",
+        r#"import "std:json"
+
+fn shown(result: Result[Text, JsonError]) -> Text:
+    match result:
+        Ok(text):
+            return text
+        Err(problem):
+            return json_error_code(problem)
+
+fn transcript() -> Text:
+    let doc = unwrap(json_parse("{\"b\":[1,2.5,\"é\\n日😀\\u007f\"],\"a\":{},\"c\":[]}"))
+    var out = json_stringify_ascii(doc) + "|"
+    set out = out + json_stringify_with(doc, None, false, ", ", ": ") + "|"
+    set out = out + json_stringify_with(doc, Some(2), true, ",", ": ") + "|"
+    set out = out + shown(json_reformat("{\"b\":1,\"a\":[{\"z\":1,\"y\":2}]}", Some(1), true, false, ",", ": ")) + "|"
+    set out = out + shown(json_reformat("{\"b\":1,\"a\":2}", None, false, true, ", ", ": ")) + "|"
+    set out = out + shown(json_reformat("{\"a\":1,\"a\":2}", None, false, false, ",", ":")) + "|"
+    set out = out + shown(json_reformat("[1,", None, false, false, ",", ":"))
+    return out
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["{\"a\":{},\"b\":[1,2.5,\"\\u00e9\\n\\u65e5\\ud83d\\ude00\\u007f\"],\"c\":[]}|{\"a\": {}, \"b\": [1, 2.5, \"é\\n日😀\u{7f}\"], \"c\": []}|{\n  \"a\": {},\n  \"b\": [\n    1,\n    2.5,\n    \"\\u00e9\\n\\u65e5\\ud83d\\ude00\\u007f\"\n  ],\n  \"c\": []\n}|{\n \"b\": 1,\n \"a\": [\n  {\n   \"z\": 1,\n   \"y\": 2\n  }\n ]\n}|{\"a\": 2, \"b\": 1}|R_JSON_DUPLICATE_KEY|R_JSON_PARSE"],
+    );
+}

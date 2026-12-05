@@ -78,5 +78,39 @@
       "guion_json_ms": 629.384,
       "ratio": 0.996
     }
+  },
+  "writer_options": {
+    "what": "json_stringify_with(ascii_only, indent 2, item ',' key ': ') against json_stringify_pretty (same layout, no options), and json_reformat in source order",
+    "target": "at most 1.2x json_stringify_pretty",
+    "machine": "Apple M1 Pro, shared with other work",
+    "load_average_at_end_of_runs": "3.63 5.12 5.63 (1, 5, 15 minute)",
+    "method": "cargo run --release -p guion-vm-core --example json_speed, best of 5 inside a run, lowest of three runs; milliseconds. The vm lane runs the built-ins from a Guion program (200 calls timed, best of 5, release CLI)",
+    "lanes": {
+      "twitter.pretty_ascii": {
+        "pretty_ms": 0.419,
+        "with_options_ms": 0.479,
+        "ratio": 1.143
+      },
+      "citm_catalog.pretty_ascii": {
+        "pretty_ms": 0.76,
+        "with_options_ms": 0.774,
+        "ratio": 1.018
+      },
+      "canada.pretty_ascii": {
+        "pretty_ms": 2.526,
+        "with_options_ms": 2.609,
+        "ratio": 1.033
+      },
+      "twitter.vm_200_calls": {
+        "pretty_ms": 95,
+        "with_options_ms": 105,
+        "ratio": 1.105
+      }
+    },
+    "reformat_in_source_order_ms": {
+      "twitter": 1.211,
+      "citm_catalog": 2.155,
+      "canada": 6.605
+    }
   }
 }

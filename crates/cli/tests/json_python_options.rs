@@ -69,3 +69,109 @@ fn the_options_write_what_python_json_dumps_writes() {
     );
     assert_eq!(text, expected);
 }
+
+const FIXTURE_PROGRAM: &str = r#"import "std:json"
+import "std:types"
+
+fn check(index: Int, case: Json, got: Text) -> Int:
+    let expected = json_as_text(json_get(case, "expected"))
+    if got == expected:
+        return 0
+    print("case " + int_to_text(index) + " differs")
+    print("  want " + expected)
+    print("  got  " + got)
+    return 1
+
+fn main() -> Int:
+    let fixture = unwrap(json_parse(unwrap(read_text("python-dumps.json"))))
+    let cases = json_get(fixture, "cases")
+    var failures = 0
+    var checked = 0
+    for index in range(0, json_len(cases)):
+        let case = json_index(cases, index)
+        let source = json_as_text(json_get(case, "source"))
+        let ascii_only = json_as_bool(json_get(case, "ascii_only"))
+        let sort_keys = json_as_bool(json_get(case, "sort_keys"))
+        let item = json_as_text(json_get(case, "item_separator"))
+        let key = json_as_text(json_get(case, "key_separator"))
+        var indent: Option[Int] = None
+        if not json_is_null(json_get(case, "indent")):
+            set indent = Some(json_as_int(json_get(case, "indent")))
+        let written = unwrap(json_reformat(source, indent, ascii_only, sort_keys, item, key))
+        set failures = failures + check(index, case, written)
+        if sort_keys:
+            let value = unwrap(json_parse(source))
+            set failures = failures + check(index, case, json_stringify_with(value, indent, ascii_only, item, key))
+        set checked = checked + 1
+    print("checked " + int_to_text(checked) + " failures " + int_to_text(failures))
+    return failures
+"#;
+
+#[test]
+fn the_python_dumps_fixture_matches_through_the_built_ins() {
+    let scratch = Scratch::new("json-dumps-fixture");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../evaluation/development/json/fixtures/python-dumps.json"),
+        scratch.0.join("python-dumps.json"),
+    )
+    .unwrap();
+    std::fs::write(scratch.0.join("main.gu"), FIXTURE_PROGRAM).unwrap();
+    let output = guion(
+        &scratch,
+        &["run", "--file-root", ".", "--no-prompt", "main.gu"],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("failures 0"),
+        "stdout: {}\nstderr: {}",
+        &stdout[..stdout.len().min(2000)],
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn reformat_keeps_the_source_order_and_reports_what_json_parse_reports() {
+    let text = stdout_of(
+        "json-reformat",
+        r#"import "std:json"
+
+fn show(result: Result[Text, JsonError]) -> Text:
+    match result:
+        Ok(text):
+            return text
+        Err(problem):
+            return json_error_code(problem) + " " + json_error_message(problem)
+
+fn main() -> Int:
+    print(show(json_reformat("{\"b\":1,\"a\":{\"z\":[],\"y\":{}}}", Some(2), false, false, ",", ": ")))
+    print(show(json_reformat("{\"b\":1,\"a\":2}", None, false, true, ",", ":")))
+    print(show(json_reformat("{\"a\":1,\"a\":2}", None, false, false, ",", ":")))
+    print(show(json_reformat("[1,", None, false, false, ",", ":")))
+    return 0
+"#,
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "{");
+    assert_eq!(lines[1], "  \"b\": 1,");
+    assert_eq!(lines[2], "  \"a\": {");
+    assert!(text.contains("{\"a\":2,\"b\":1}\n"), "{text}");
+    assert!(text.contains("R_JSON_DUPLICATE_KEY"), "{text}");
+    assert!(text.contains("R_JSON_PARSE"), "{text}");
+}
+
+#[test]
+fn an_indent_outside_zero_to_sixteen_is_the_indent_fault() {
+    let scratch = Scratch::new("json-indent-fault");
+    let output = run(
+        &scratch,
+        r#"import "std:json"
+
+fn main() -> Int:
+    print(json_stringify_with(json_null(), Some(17), false, ",", ": "))
+    return 0
+"#,
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("R_JSON_INDENT"));
+}

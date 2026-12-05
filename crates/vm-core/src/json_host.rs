@@ -48,6 +48,66 @@ fn json_decode_error_value(error: JsonDecodeError) -> Value {
     Value::ResultErr(Box::new(Value::JsonError(Box::new(error))))
 }
 
+/// The layout `json_stringify_with` and `json_reformat` ask for: pops the `indent` and `indented`
+/// operands, which lie under the flags and separators the caller already popped.
+fn write_format(
+    stack: &mut Vec<Value>,
+    ascii_only: bool,
+    item_separator: &str,
+    key_separator: &str,
+    name: &str,
+    span: Span,
+) -> Result<guion_json::Format, RuntimeError> {
+    // `json_reformat` has `sort_keys` above these; its caller popped it already.
+    let Value::Int(indent) = pop(stack, span)? else {
+        return Err(invalid(&format!("{name} indent must be Int"), span));
+    };
+    let Value::Bool(indented) = pop(stack, span)? else {
+        return Err(invalid(&format!("{name} indented must be Bool"), span));
+    };
+    let indent = if indented {
+        match indent.to_i64() {
+            Some(width) if (0..=MAX_PRETTY_INDENT).contains(&width) => {
+                Some(" ".repeat(width as usize))
+            }
+            _ => {
+                return Err(RuntimeError::new(
+                    "R_JSON_INDENT",
+                    format!("{name} takes an indent of 0 to {MAX_PRETTY_INDENT}"),
+                    span,
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    Ok(guion_json::Format {
+        indent,
+        ensure_ascii: ascii_only,
+        item_separator: Some(item_separator.to_owned()),
+        key_separator: Some(key_separator.to_owned()),
+    })
+}
+
+fn push_written_text(
+    stack: &mut Vec<Value>,
+    text: String,
+    limits: &VmLimits,
+    budget: &Budget,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    if text.len() > limits.max_text_bytes {
+        return Err(RuntimeError::new(
+            "R_TEXT_LIMIT",
+            "JSON output exceeds the configured byte limit",
+            span,
+        ));
+    }
+    charge_allocation(budget, size_of::<String>().saturating_add(text.len()), span)?;
+    stack.push(Value::Text(text.into()));
+    Ok(())
+}
+
 fn invalid(message: &str, span: Span) -> RuntimeError {
     RuntimeError::new("R_TYPE_INVALID", message, span)
 }
@@ -371,6 +431,92 @@ pub fn run_json_instruction(
             }
             charge_allocation(budget, size_of::<String>().saturating_add(text.len()), span)?;
             stack.push(Value::Text(text.into()));
+        }
+        Op::JsonStringifyWith => {
+            let Value::Text(key_separator) = pop(stack, span)? else {
+                return Err(invalid(
+                    "json_stringify_with key separator must be Text",
+                    span,
+                ));
+            };
+            let Value::Text(item_separator) = pop(stack, span)? else {
+                return Err(invalid(
+                    "json_stringify_with item separator must be Text",
+                    span,
+                ));
+            };
+            let Value::Bool(ascii_only) = pop(stack, span)? else {
+                return Err(invalid("json_stringify_with ascii_only must be Bool", span));
+            };
+            let format = write_format(
+                stack,
+                ascii_only,
+                &item_separator,
+                &key_separator,
+                "json_stringify_with",
+                span,
+            )?;
+            let Value::Json(value) = pop(stack, span)? else {
+                return Err(invalid("json_stringify_with requires Json", span));
+            };
+            let text = guion_json::to_string_with(value.as_ref(), format)
+                .map_err(|error| RuntimeError::new("R_JSON_ENCODE", error.to_string(), span))?;
+            push_written_text(stack, text, &limits, budget, span)?;
+        }
+        Op::JsonReformat => {
+            let Value::Text(key_separator) = pop(stack, span)? else {
+                return Err(invalid("json_reformat key separator must be Text", span));
+            };
+            let Value::Text(item_separator) = pop(stack, span)? else {
+                return Err(invalid("json_reformat item separator must be Text", span));
+            };
+            let Value::Bool(sort_keys) = pop(stack, span)? else {
+                return Err(invalid("json_reformat sort_keys must be Bool", span));
+            };
+            let Value::Bool(ascii_only) = pop(stack, span)? else {
+                return Err(invalid("json_reformat ascii_only must be Bool", span));
+            };
+            let format = write_format(
+                stack,
+                ascii_only,
+                &item_separator,
+                &key_separator,
+                "json_reformat",
+                span,
+            )?;
+            let Value::Text(source) = pop(stack, span)? else {
+                return Err(invalid("json_reformat requires Text", span));
+            };
+            if source.len() > limits.max_text_bytes {
+                return Err(RuntimeError::new(
+                    "R_TEXT_LIMIT",
+                    "JSON input exceeds the configured byte limit",
+                    span,
+                ));
+            }
+            // The text is decoded and limited exactly as json_parse does it.
+            let value = match parse_unique_shared_json(&source) {
+                Ok(value) => value,
+                Err(error) => {
+                    stack.push(json_decode_error_value(error));
+                    return Ok(true);
+                }
+            };
+            let text = if sort_keys {
+                guion_json::to_string_with(&value, format)
+            } else {
+                guion_json::to_string_in_source_order(&source, format)
+            }
+            .map_err(|error| RuntimeError::new("R_JSON_ENCODE", error.to_string(), span))?;
+            if text.len() > limits.max_text_bytes {
+                return Err(RuntimeError::new(
+                    "R_TEXT_LIMIT",
+                    "JSON output exceeds the configured byte limit",
+                    span,
+                ));
+            }
+            charge_allocation(budget, size_of::<String>().saturating_add(text.len()), span)?;
+            stack.push(Value::ResultOk(Box::new(Value::Text(text.into()))));
         }
         Op::JsonKeys => {
             let Value::Json(value) = pop(stack, span)? else {

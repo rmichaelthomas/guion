@@ -69,92 +69,29 @@ pub fn json_keys_in_order(source: Text) -> Result[List[Text], JsonError]:
 pub fn json_stringify_pretty(value: Json, indent: Int) -> Text:
     return json_stringify_pretty_native(value, indent)
 
-# One UTF-16 code unit written as `\uXXXX` with four lowercase hexadecimal digits.
-fn json_unicode_unit(unit: Int) -> Text:
-    var digits = int_to_text_radix(unit, 16)
-    while len(digits) < 4:
-        set digits = "0" + digits
-    return "\\u" + digits
-
-# The Unicode scalar value of one character, read from its UTF-8 bytes.
-fn json_code_point(character: Text) -> Int:
-    let bytes = bytes_to_ints(bytes_from_text(character))
-    let first = bytes[0]
-    if first < 128:
-        return first
-    if first < 224:
-        return (first - 192) * 64 + (bytes[1] - 128)
-    if first < 240:
-        return (first - 224) * 4096 + (bytes[1] - 128) * 64 + (bytes[2] - 128)
-    return (first - 240) * 262144 + (bytes[1] - 128) * 4096 + (bytes[2] - 128) * 64 + (bytes[3] - 128)
-
-# A character outside ASCII as `\uXXXX`, or as the escaped surrogate pair above U+FFFF.
-fn json_escape_character(character: Text) -> Text:
-    let code = json_code_point(character)
-    if code < 65536:
-        return json_unicode_unit(code)
-    let offset = code - 65536
-    return json_unicode_unit(55296 + offset // 1024) + json_unicode_unit(56320 + offset % 1024)
-
-# Rewrites JSON text that json_stringify or json_stringify_pretty wrote: the text of strings is left
-# alone except that, when `ascii_only` is set, every character outside ASCII is escaped; outside
-# strings each comma becomes `item_separator` and each colon `key_separator` (the space that
-# json_stringify_pretty writes after a colon is dropped first).
-fn json_rewrite(text: Text, ascii_only: Bool, item_separator: Text, key_separator: Text, pretty: Bool) -> Text:
-    let characters = text_chars(text)
-    var parts: List[Text] = []
-    var in_string = false
-    var escaped = false
-    var skip_space = false
-    for character in characters:
-        if skip_space:
-            set skip_space = false
-            if character == " ":
-                continue
-        if in_string:
-            if escaped:
-                set escaped = false
-                set parts = list_push(parts, character)
-            else:
-                if character == "\\":
-                    set escaped = true
-                    set parts = list_push(parts, character)
-                else:
-                    if character == "\"":
-                        set in_string = false
-                        set parts = list_push(parts, character)
-                    else:
-                        if ascii_only and json_code_point(character) >= 128:
-                            set parts = list_push(parts, json_escape_character(character))
-                        else:
-                            set parts = list_push(parts, character)
-        else:
-            if character == "\"":
-                set in_string = true
-                set parts = list_push(parts, character)
-            else:
-                if character == ",":
-                    set parts = list_push(parts, item_separator)
-                else:
-                    if character == ":":
-                        set parts = list_push(parts, key_separator)
-                        set skip_space = pretty
-                    else:
-                        set parts = list_push(parts, character)
-    return text_join(parts, "")
+fn json_indent_width(indent: Option[Int]) -> Int:
+    if is_some(indent):
+        return unwrap(indent)
+    return 0
 
 # json_stringify with every character outside ASCII written as `\uXXXX` (a pair of them above
-# U+FFFF), as Python's `json.dumps` does by default. The text is otherwise json_stringify's.
+# U+FFFF, lowercase hexadecimal), as Python's `json.dumps` does by default. The text is otherwise
+# json_stringify's.
 pub fn json_stringify_ascii(value: Json) -> Text:
-    return json_rewrite(json_stringify(value), true, ",", ":", false)
+    return json_stringify_with_native(value, false, 0, true, ",", ":")
 
 # json_stringify with the options of Python's `json.dumps`: `indent` is None for one line or
 # Some(width) for json_stringify_pretty's layout (0 to 16, otherwise R_JSON_INDENT); `ascii_only`
-# escapes every character outside ASCII as `\uXXXX`; `item_separator` replaces each comma and
-# `key_separator` each colon (Python's defaults are ", " and ": " on one line, "," and ": " when
-# indented; json_stringify writes "," and ":"). Keys are always in ascending order, which is
-# `sort_keys=True`.
+# escapes every character outside ASCII as `\uXXXX`; `item_separator` is written between members
+# and `key_separator` between a key and its value (Python's defaults are ", " and ": " on one line,
+# "," and ": " when indented; json_stringify writes "," and ":"). A Json value keeps its keys in
+# ascending order, which is `sort_keys=True`; json_reformat keeps the order of a text.
 pub fn json_stringify_with(value: Json, indent: Option[Int], ascii_only: Bool, item_separator: Text, key_separator: Text) -> Text:
-    if is_some(indent):
-        return json_rewrite(json_stringify_pretty(value, unwrap(indent)), ascii_only, item_separator, key_separator, true)
-    return json_rewrite(json_stringify(value), ascii_only, item_separator, key_separator, false)
+    return json_stringify_with_native(value, is_some(indent), json_indent_width(indent), ascii_only, item_separator, key_separator)
+
+# JSON text written again with the options of json_stringify_with and, when `sort_keys` is false,
+# with every object's members in the order the text has them, as Python's `json.dumps(json.loads(text),
+# sort_keys=False)` writes a dict. With `sort_keys` true the keys are in ascending order. The text is
+# read as json_parse reads it, with its errors and limits (a duplicate key is R_JSON_DUPLICATE_KEY).
+pub fn json_reformat(source: Text, indent: Option[Int], ascii_only: Bool, sort_keys: Bool, item_separator: Text, key_separator: Text) -> Result[Text, JsonError]:
+    return json_reformat_native(source, is_some(indent), json_indent_width(indent), ascii_only, sort_keys, item_separator, key_separator)

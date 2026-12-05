@@ -1613,6 +1613,12 @@ mod tests {
     }
 
     #[test]
+    fn json_write_options_are_gated_on_format_101() {
+        assert_gated(Op::JsonStringifyWith, 101);
+        assert_gated(Op::JsonReformat, 101);
+    }
+
+    #[test]
     fn json_keys_in_order_is_gated_on_format_93() {
         assert_gated(Op::JsonKeysInOrder, 93);
     }
@@ -5964,6 +5970,8 @@ pub enum Op {
     ParquetReadColumnsBytes,
     ParquetWriteColumns,
     JsonStringifyPretty,
+    JsonStringifyWith,
+    JsonReformat,
     IntToTextRadix,
     TextParseIntRadix,
     TomlGetTextList,
@@ -6201,7 +6209,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 100;
+    pub const CURRENT_VERSION: u32 = 101;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -6597,6 +6605,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 101 && artifact_uses_json_write(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                JSON_WRITE_REQUIRES_101,
             ));
         }
         if self.format_version < 100 && artifact_uses_format_100_bzip2_xz(self) {
@@ -7057,6 +7071,16 @@ impl Artifact {
                         w.u8(254);
                         w.u8(1);
                         w.u8(function.code());
+                    }
+                    Op::JsonStringifyWith => {
+                        w.u8(254);
+                        w.u8(2);
+                        w.u8(0);
+                    }
+                    Op::JsonReformat => {
+                        w.u8(254);
+                        w.u8(2);
+                        w.u8(1);
                     }
                     Op::Process(function) => {
                         w.u8(185);
@@ -7983,6 +8007,22 @@ impl Artifact {
                                     format!("xz instruction has unknown function code {code}"),
                                 )
                             })?),
+                            2 if format_version >= 101 => match code {
+                                0 => Op::JsonStringifyWith,
+                                1 => Op::JsonReformat,
+                                _ => {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!("JSON writer instruction has unknown function code {code}"),
+                                    ));
+                                }
+                            },
+                            2 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    JSON_WRITE_REQUIRES_101,
+                                ));
+                            }
                             _ => {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_ENCODING",
@@ -8946,6 +8986,18 @@ fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
             .code
             .iter()
             .any(|instruction| matches!(instruction.op, Op::List(_)))
+    })
+}
+
+const JSON_WRITE_REQUIRES_101: &str =
+    "json_stringify_ascii, json_stringify_with and json_reformat require artifact format 101";
+
+fn artifact_uses_json_write(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function
+            .code
+            .iter()
+            .any(|instruction| matches!(instruction.op, Op::JsonStringifyWith | Op::JsonReformat))
     })
 }
 
