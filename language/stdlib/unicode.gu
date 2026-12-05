@@ -24,16 +24,26 @@ pub fn unicode_normalize(value: Text, form: Text) -> Result[Text, StdError]:
 pub fn unicode_is_normalized(value: Text, form: Text) -> Result[Bool, StdError]:
     return native_unicode_is_normalized(value, form)
 
-# Case mapping with the language's own rules. `language` is a BCP 47 language such as "tr", "az"
-# or "lt" (Turkish and Azeri dotted and dotless I, Lithuanian dots above), or "" for the root
-# rules. Title case capitalizes the first cased letter of each word.
-pub fn unicode_to_lower(value: Text, language: Text) -> Text:
+# Case mapping: `unicode_lower`, `unicode_upper` and `unicode_title` use the root rules (a capital
+# sigma ending a word lowercases to the final form, ß uppercases to SS). The `_in` forms take a
+# BCP 47 language such as "tr", "az" or "lt" for the Turkish and Azeri dotted and dotless I and
+# the Lithuanian dots above. Title case capitalizes the first cased letter of each word.
+pub fn unicode_lower(value: Text) -> Text:
+    return native_unicode_case(value, "lower", "")
+
+pub fn unicode_upper(value: Text) -> Text:
+    return native_unicode_case(value, "upper", "")
+
+pub fn unicode_title(value: Text) -> Text:
+    return native_unicode_case(value, "title", "")
+
+pub fn unicode_lower_in(value: Text, language: Text) -> Text:
     return native_unicode_case(value, "lower", language)
 
-pub fn unicode_to_upper(value: Text, language: Text) -> Text:
+pub fn unicode_upper_in(value: Text, language: Text) -> Text:
     return native_unicode_case(value, "upper", language)
 
-pub fn unicode_to_title(value: Text, language: Text) -> Text:
+pub fn unicode_title_in(value: Text, language: Text) -> Text:
     return native_unicode_case(value, "title", language)
 
 # Whether two texts are equal without regard to case (full folding after NFD), and the same
@@ -89,13 +99,27 @@ pub fn unicode_width(value: Text) -> Int:
 # decomposition, name, name_aliases, line_break, grapheme_break, word_break, sentence_break and
 # width. `code_point` is an Int from 0 to 0x10FFFF that is not a surrogate. A property the
 # character has no value for is "".
-pub fn unicode_property(code_point: Int, name: Text) -> Result[Text, StdError]:
+pub fn unicode_property_value(code_point: Int, name: Text) -> Result[Text, StdError]:
     return native_unicode_property(code_point, name)
 
-# A binary character property by name, such as alphabetic, white_space, emoji, math,
-# extended_pictographic or id_start (any Unicode name or alias).
-pub fn unicode_has(code_point: Int, name: Text) -> Result[Bool, StdError]:
+# Whether the character has a binary property, by name: alphabetic, white_space, emoji, math,
+# extended_pictographic, id_start, and the rest of the standard's (any Unicode name or alias).
+pub fn unicode_property(code_point: Int, name: Text) -> Result[Bool, StdError]:
     return native_unicode_flag(code_point, name)
+
+# The general category ("Lu", "Nd", ...), the script ("Latin"), the numeric value ("5", "1/2", or ""
+# when there is none) and the East Asian width ("W", "Na", ...) of a character.
+pub fn unicode_category(code_point: Int) -> Result[Text, StdError]:
+    return native_unicode_property(code_point, "general_category")
+
+pub fn unicode_script(code_point: Int) -> Result[Text, StdError]:
+    return native_unicode_property(code_point, "script")
+
+pub fn unicode_numeric(code_point: Int) -> Result[Text, StdError]:
+    return native_unicode_property(code_point, "numeric_value")
+
+pub fn unicode_east_asian_width(code_point: Int) -> Result[Text, StdError]:
+    return native_unicode_property(code_point, "east_asian_width")
 
 pub fn unicode_name(code_point: Int) -> Result[Text, StdError]:
     return native_unicode_property(code_point, "name")
@@ -115,6 +139,106 @@ pub fn unicode_compare(left: Text, right: Text, locale: Text) -> Result[Int, Std
 # unicode_compare does, so the key can be stored and sorted without the locale.
 pub fn unicode_sort_key(value: Text, locale: Text) -> Result[Bytes, StdError]:
     return native_unicode_sort_key(value, locale)
+
+# Where the boundaries of a kind fall, as character positions from the start of `value`: each
+# position is the end of a piece, so the last is the length of `value` (an empty text has none).
+fn boundary_offsets(pieces: List[Text]) -> List[Int]:
+    var out: List[Int] = []
+    var at = 0
+    for piece in pieces:
+        set at = at + len(piece)
+        set out = list_push(out, at)
+    return out
+
+pub fn unicode_grapheme_breaks(value: Text) -> List[Int]:
+    return boundary_offsets(unicode_graphemes(value))
+
+pub fn unicode_word_breaks(value: Text) -> List[Int]:
+    return boundary_offsets(unicode_words(value))
+
+pub fn unicode_sentence_breaks(value: Text) -> List[Int]:
+    return boundary_offsets(unicode_sentences(value))
+
+# The places a line may break (UAX 14), as character positions: each is the end of a piece of
+# `unicode_line_pieces`.
+pub fn unicode_line_breaks(value: Text) -> List[Int]:
+    return boundary_offsets(unicode_line_pieces(value))
+
+fn ends_with_hard_break(piece: Text) -> Bool:
+    let size = len(piece)
+    if size == 0:
+        return false
+    let last = text_slice(piece, size - 1, size)
+    return last == "\n" or last == "\r" or last == "\u{B}" or last == "\u{C}" or last == "\u{85}" or last == "\u{2028}" or last == "\u{2029}"
+
+# The places a line must break (a hard line break ends the piece), as character positions; the end
+# of the text is not listed unless the text ends with one.
+pub fn unicode_mandatory_breaks(value: Text) -> List[Int]:
+    var out: List[Int] = []
+    var at = 0
+    for piece in unicode_line_pieces(value):
+        set at = at + len(piece)
+        if ends_with_hard_break(piece):
+            set out = list_push(out, at)
+    return out
+
+fn strip_end(text: Text) -> Text:
+    var end = len(text)
+    while end > 0:
+        let last = text_slice(text, end - 1, end)
+        if last == " " or last == "\n" or last == "\r" or last == "\u{B}" or last == "\u{C}" or last == "\u{85}" or last == "\u{2028}" or last == "\u{2029}" or last == "\t" or last == "\u{3000}":
+            set end = end - 1
+        else:
+            break
+    return text_slice(text, 0, end)
+
+# Splits one piece wider than the line into graphemes that fit, returning the full lines and the
+# last, partly filled one.
+fn split_wide(piece: Text, columns: Int, lines: List[Text]) -> List[Text]:
+    var out = lines
+    var current = ""
+    for grapheme in unicode_graphemes(piece):
+        if current != "" and native_unicode_width(current + grapheme) > columns:
+            set out = list_push(out, current)
+            set current = grapheme
+        else:
+            set current = current + grapheme
+    return list_push(out, current)
+
+# Wraps `value` into lines of at most `columns` terminal columns (`unicode_width`), breaking only
+# where UAX 14 allows and always after a hard line break. The spaces a line ends with are not kept
+# and do not count; a piece wider than a whole line is split between characters. `columns` below 1
+# is 1. The line breaks of `value` itself are not in the result.
+pub fn unicode_wrap(value: Text, columns: Int) -> List[Text]:
+    var limit = columns
+    if limit < 1:
+        set limit = 1
+    var lines: List[Text] = []
+    var current = ""
+    var open = false
+    for piece in unicode_line_pieces(value):
+        let candidate = current + piece
+        if open and native_unicode_width(strip_end(candidate)) > limit:
+            set lines = list_push(lines, strip_end(current))
+            set current = piece
+        else:
+            set current = candidate
+        set open = true
+        if native_unicode_width(strip_end(current)) > limit:
+            let parts = split_wide(strip_end(current), limit, [])
+            let count = len(parts)
+            var index = 0
+            while index < count - 1:
+                set lines = list_push(lines, parts[index])
+                set index = index + 1
+            set current = parts[count - 1]
+        if ends_with_hard_break(piece):
+            set lines = list_push(lines, strip_end(current))
+            set current = ""
+            set open = false
+    if current != "":
+        set lines = list_push(lines, strip_end(current))
+    return lines
 
 # The Unicode version the character data is from.
 pub fn unicode_version() -> Text:
