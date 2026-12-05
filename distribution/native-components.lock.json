@@ -34,22 +34,6 @@
       "bundled_license_source": "Cargo registry package sha2-0.10.9"
     },
     {
-      "name": "icu_casemap",
-      "version": "2.4.0",
-      "source": "crates.io registry; exact package checksum is bound by Cargo.lock",
-      "cargo_checksum": "1a6f143e9349267b80ae071a6ec25d4797c45756d8b2671a8b24b7b25b81ab94",
-      "license": "Unicode-3.0",
-      "bundled_license_source": "Cargo registry package icu_casemap-2.4.0"
-    },
-    {
-      "name": "icu_casemap_data",
-      "version": "2.4.0",
-      "source": "crates.io registry; exact package checksum is bound by Cargo.lock",
-      "cargo_checksum": "71a5c321208537711696af55bc2ab5dad939e4f6e0aef92dd6a2555deceedf3a",
-      "license": "Unicode-3.0",
-      "bundled_license_source": "Cargo registry package icu_casemap_data-2.4.0"
-    },
-    {
       "name": "icu_normalizer",
       "version": "2.4.0",
       "source": "crates.io registry; exact package checksum is bound by Cargo.lock",
@@ -97,12 +81,18 @@
       "source": "libsqlite3-sys 0.35.0 bundled amalgamation",
       "loadable_extensions": "disabled"
     },
+    "unicode_data": {
+      "unicode_version": "18.0.0",
+      "uca_version": "18.0.0",
+      "cldr_version": "49",
+      "source": "pinned by SHA-256 in xtask/src/unicode_data/mod.rs; tables generated into crates/unicode/src/generated",
+      "license": "Unicode-3.0"
+    },
     "icu4x": {
       "version": "2.4.0",
       "unicode_version": "18.0.0",
       "license": "Unicode-3.0",
       "data_crates": [
-        "icu_casemap_data",
         "icu_normalizer_data",
         "icu_properties_data"
       ]
