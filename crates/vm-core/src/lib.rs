@@ -37,7 +37,7 @@ pub mod bzip2;
 pub mod json_decode;
 mod json_host;
 mod list_host;
-pub use json_host::run_json_instruction;
+pub use json_host::{run_json_instruction, top_level_keys_in_order};
 pub use list_host::{apply_list_function, run_list_instruction};
 mod text_host;
 pub use text_host::{run_radix_instruction, run_text_case_instruction};

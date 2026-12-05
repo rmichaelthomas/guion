@@ -56,7 +56,7 @@ fn json_decode_error_value(error: JsonDecodeError) -> Value {
 
 /// The keys of the top-level object in `source`, in the order the text writes them. `source` must
 /// already have decoded as one JSON object, so every token is well formed.
-fn top_level_keys_in_order(source: &str) -> Vec<String> {
+pub fn top_level_keys_in_order(source: &str) -> Vec<String> {
     let bytes = source.as_bytes();
     let skip_space = |mut at: usize| {
         while bytes
