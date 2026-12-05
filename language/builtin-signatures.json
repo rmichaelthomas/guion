@@ -3217,6 +3217,109 @@
       "operation": "TomlGetInstant"
     },
     {
+      "name": "native_unicode_case",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Text",
+      "operation": "UnicodeCase"
+    },
+    {
+      "name": "native_unicode_is_normalized",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Bool, Record[StdError]]",
+      "operation": "UnicodeIsNormalized"
+    },
+    {
+      "name": "native_unicode_segments",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[List[Text], Record[StdError]]",
+      "operation": "UnicodeSegments"
+    },
+    {
+      "name": "native_unicode_width",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Int",
+      "operation": "UnicodeWidth"
+    },
+    {
+      "name": "native_unicode_property",
+      "parameters": [
+        "Int",
+        "Text"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "UnicodeProperty"
+    },
+    {
+      "name": "native_unicode_flag",
+      "parameters": [
+        "Int",
+        "Text"
+      ],
+      "result": "Result[Bool, Record[StdError]]",
+      "operation": "UnicodeFlag"
+    },
+    {
+      "name": "native_unicode_lookup",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "UnicodeLookup"
+    },
+    {
+      "name": "native_unicode_compare",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, Record[StdError]]",
+      "operation": "UnicodeCompare"
+    },
+    {
+      "name": "native_unicode_sort_key",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "UnicodeSortKey"
+    },
+    {
+      "name": "native_unicode_caseless_eq",
+      "parameters": [
+        "Text",
+        "Text",
+        "Bool"
+      ],
+      "result": "Bool",
+      "operation": "UnicodeCaselessEq"
+    },
+    {
+      "name": "native_unicode_version",
+      "parameters": [],
+      "result": "Text",
+      "operation": "UnicodeVersion"
+    },
+    {
+      "name": "native_unicode_locales",
+      "parameters": [],
+      "result": "List[Text]",
+      "operation": "UnicodeLocales"
+    },
+    {
       "name": "native_toml_put_float",
       "parameters": [
         "TomlDocument",

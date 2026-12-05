@@ -1389,6 +1389,137 @@ pub fn run_pure_instruction(
             .map(|()| Value::Unit);
             push_stack!(service_result_value(result));
         }
+        Op::UnicodeCase
+        | Op::UnicodeIsNormalized
+        | Op::UnicodeSegments
+        | Op::UnicodeWidth
+        | Op::UnicodeProperty
+        | Op::UnicodeFlag
+        | Op::UnicodeLookup
+        | Op::UnicodeCompare
+        | Op::UnicodeSortKey
+        | Op::UnicodeCaselessEq
+        | Op::UnicodeVersion
+        | Op::UnicodeLocales => {
+            let span = instruction.span;
+            let invalid = |message: &str| RuntimeError::new("R_TYPE_INVALID", message, span);
+            let result = match instruction.op {
+                Op::UnicodeVersion => {
+                    push_stack!(Value::Text(guion_unicode::UNICODE_VERSION.into()));
+                    return Ok(true);
+                }
+                Op::UnicodeLocales => {
+                    let items: Vec<Value> = guion_unicode::collation::locales()
+                        .into_iter()
+                        .map(|tag| Value::Text(tag.into()))
+                        .collect();
+                    push_stack!(Value::from_list_items(items));
+                    return Ok(true);
+                }
+                Op::UnicodeWidth => {
+                    let Value::Text(text) = pop!() else {
+                        return Err(invalid("unicode_width takes Text"));
+                    };
+                    push_stack!(Value::Int(BigInt::from_i64(
+                        guion_unicode::width::str_width(&text) as i64
+                    )));
+                    return Ok(true);
+                }
+                Op::UnicodeCaselessEq => {
+                    let (Value::Bool(compat), Value::Text(right), Value::Text(left)) =
+                        (pop!(), pop!(), pop!())
+                    else {
+                        return Err(invalid("unicode_caseless_eq takes two Text and a Bool"));
+                    };
+                    push_stack!(Value::Bool(if compat {
+                        guion_unicode::case::compat_caseless_eq(&left, &right)
+                    } else {
+                        guion_unicode::case::caseless_eq(&left, &right)
+                    }));
+                    return Ok(true);
+                }
+                Op::UnicodeCase => {
+                    let (Value::Text(language), Value::Text(mode), Value::Text(text)) =
+                        (pop!(), pop!(), pop!())
+                    else {
+                        return Err(invalid("unicode_case takes three Text"));
+                    };
+                    let output = crate::services::unicode_case(&text, &mode, &language)
+                        .map_err(|error| RuntimeError::new(error.code, error.message, span))?;
+                    if output.len() > limits.max_text_bytes {
+                        return Err(RuntimeError::new(
+                            "R_TEXT_LIMIT",
+                            "Unicode result exceeds the configured text limit",
+                            span,
+                        ));
+                    }
+                    charge_allocation(budget.as_ref(), output.len(), span)?;
+                    push_stack!(Value::Text(output.into()));
+                    return Ok(true);
+                }
+                Op::UnicodeIsNormalized => {
+                    let (Value::Text(form), Value::Text(text)) = (pop!(), pop!()) else {
+                        return Err(invalid("unicode_is_normalized takes two Text"));
+                    };
+                    crate::services::unicode_is_normalized(&text, &form).map(Value::Bool)
+                }
+                Op::UnicodeSegments => {
+                    let (Value::Text(kind), Value::Text(text)) = (pop!(), pop!()) else {
+                        return Err(invalid("unicode_segments takes two Text"));
+                    };
+                    match crate::services::unicode_segments(&text, &kind) {
+                        Ok(pieces) if pieces.len() > limits.max_collection_items => {
+                            return Err(RuntimeError::new(
+                                "R_COLLECTION_LIMIT",
+                                "unicode_segments result exceeds the configured item limit",
+                                span,
+                            ));
+                        }
+                        Ok(pieces) => Ok(Value::from_list_items(
+                            pieces
+                                .into_iter()
+                                .map(|piece| Value::Text(piece.into()))
+                                .collect(),
+                        )),
+                        Err(error) => Err(error),
+                    }
+                }
+                Op::UnicodeProperty | Op::UnicodeFlag => {
+                    let (Value::Text(name), Value::Int(code_point)) = (pop!(), pop!()) else {
+                        return Err(invalid("unicode_property takes an Int and a Text"));
+                    };
+                    if instruction.op == Op::UnicodeProperty {
+                        crate::services::unicode_property(&code_point, &name)
+                            .map(|text| Value::Text(text.into()))
+                    } else {
+                        crate::services::unicode_flag(&code_point, &name).map(Value::Bool)
+                    }
+                }
+                Op::UnicodeLookup => {
+                    let Value::Text(name) = pop!() else {
+                        return Err(invalid("unicode_lookup takes Text"));
+                    };
+                    crate::services::unicode_lookup(&name).map(|text| Value::Text(text.into()))
+                }
+                Op::UnicodeCompare => {
+                    let (Value::Text(locale), Value::Text(right), Value::Text(left)) =
+                        (pop!(), pop!(), pop!())
+                    else {
+                        return Err(invalid("unicode_compare takes three Text"));
+                    };
+                    crate::services::unicode_compare(&left, &right, &locale)
+                        .map(|order| Value::Int(BigInt::from_i64(order)))
+                }
+                _ => {
+                    let (Value::Text(locale), Value::Text(text)) = (pop!(), pop!()) else {
+                        return Err(invalid("unicode_sort_key takes two Text"));
+                    };
+                    crate::services::unicode_sort_key(&text, &locale)
+                        .map(|key| Value::Bytes(Shared::new(key)))
+                }
+            };
+            push_stack!(service_result_value(result));
+        }
         Op::TomlRender => {
             let (owner, id) = runtime_service_resource(&pop!(), "TomlDocument", instruction.span)?;
             let text = toml

@@ -18,6 +18,7 @@ pub mod linebreak;
 pub mod names;
 pub mod normalize;
 pub mod props;
+pub mod query;
 pub mod segment;
 mod trie;
 pub mod width;

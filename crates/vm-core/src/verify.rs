@@ -2842,6 +2842,104 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                     Box::new(Type::Record("StdError".into())),
                 ));
             }
+            Op::UnicodeCase => {
+                if pop_type(&mut state.stack, pc)? != Type::Text
+                    || pop_type(&mut state.stack, pc)? != Type::Text
+                    || pop_type(&mut state.stack, pc)? != Type::Text
+                {
+                    return Err(format!(
+                        "unicode_case requires three Text operands at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Text);
+            }
+            Op::UnicodeCompare => {
+                if pop_type(&mut state.stack, pc)? != Type::Text
+                    || pop_type(&mut state.stack, pc)? != Type::Text
+                    || pop_type(&mut state.stack, pc)? != Type::Text
+                {
+                    return Err(format!(
+                        "unicode_compare requires three Text operands at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::Int),
+                    Box::new(Type::Record("StdError".into())),
+                ));
+            }
+            Op::UnicodeIsNormalized | Op::UnicodeSegments | Op::UnicodeSortKey => {
+                if pop_type(&mut state.stack, pc)? != Type::Text
+                    || pop_type(&mut state.stack, pc)? != Type::Text
+                {
+                    return Err(format!("unicode_is_normalized, unicode_segments and unicode_sort_key require two Text operands at instruction {pc}"));
+                }
+                match instruction.op {
+                    Op::UnicodeIsNormalized => {
+                        state.stack.push(Type::Result(
+                            Box::new(Type::Bool),
+                            Box::new(Type::Record("StdError".into())),
+                        ));
+                    }
+                    Op::UnicodeSegments => {
+                        state.stack.push(Type::Result(
+                            Box::new(Type::List(Box::new(Type::Text))),
+                            Box::new(Type::Record("StdError".into())),
+                        ));
+                    }
+                    _ => {
+                        state.stack.push(Type::Result(
+                            Box::new(Type::Bytes),
+                            Box::new(Type::Record("StdError".into())),
+                        ));
+                    }
+                }
+            }
+            Op::UnicodeWidth => {
+                if pop_type(&mut state.stack, pc)? != Type::Text {
+                    return Err(format!("unicode_width requires Text at instruction {pc}"));
+                }
+                state.stack.push(Type::Int);
+            }
+            Op::UnicodeProperty | Op::UnicodeFlag => {
+                if pop_type(&mut state.stack, pc)? != Type::Text
+                    || pop_type(&mut state.stack, pc)? != Type::Int
+                {
+                    return Err(format!("unicode_property and unicode_flag require an Int and a Text at instruction {pc}"));
+                }
+                if instruction.op == Op::UnicodeProperty {
+                    state.stack.push(Type::Result(
+                        Box::new(Type::Text),
+                        Box::new(Type::Record("StdError".into())),
+                    ));
+                } else {
+                    state.stack.push(Type::Result(
+                        Box::new(Type::Bool),
+                        Box::new(Type::Record("StdError".into())),
+                    ));
+                }
+            }
+            Op::UnicodeLookup => {
+                if pop_type(&mut state.stack, pc)? != Type::Text {
+                    return Err(format!("unicode_lookup requires Text at instruction {pc}"));
+                }
+                state.stack.push(Type::Result(
+                    Box::new(Type::Text),
+                    Box::new(Type::Record("StdError".into())),
+                ));
+            }
+            Op::UnicodeCaselessEq => {
+                if pop_type(&mut state.stack, pc)? != Type::Bool
+                    || pop_type(&mut state.stack, pc)? != Type::Text
+                    || pop_type(&mut state.stack, pc)? != Type::Text
+                {
+                    return Err(format!(
+                        "unicode_caseless_eq requires two Text and a Bool at instruction {pc}"
+                    ));
+                }
+                state.stack.push(Type::Bool);
+            }
+            Op::UnicodeVersion => state.stack.push(Type::Text),
+            Op::UnicodeLocales => state.stack.push(Type::List(Box::new(Type::Text))),
             Op::TomlRender => {
                 if pop_type(&mut state.stack, pc)? != Type::NativeResource("TomlDocument".into()) {
                     return Err(format!(

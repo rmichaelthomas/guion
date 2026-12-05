@@ -362,3 +362,15 @@ pub fn line_breaks(text: &str) -> Vec<Break> {
     }
     out
 }
+
+/// The pieces `text` splits into at its line break opportunities (each piece keeps its trailing spaces and
+/// any hard break).
+pub fn lines(text: &str) -> Vec<&str> {
+    let mut start = 0;
+    let mut out = Vec::new();
+    for found in line_breaks(text) {
+        out.push(&text[start..found.offset]);
+        start = found.offset;
+    }
+    out
+}
