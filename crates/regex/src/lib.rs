@@ -44,6 +44,10 @@ const SHORT_TEXT: usize = 48;
 /// How many searches skip the lazy DFA after it gave up.
 const GIVE_UP_SKIP: u32 = 32;
 
+/// Failed one-pass looks in a row after which the next `PROBE_SKIP` searches go without one.
+const PROBE_FAILS: u32 = 4;
+const PROBE_SKIP: u32 = 64;
+
 /// The compiled-size limit in bytes, the same as the regex crate's default.
 pub const SIZE_LIMIT: usize = 1 << 20;
 /// The most (state, position) pairs the bounded backtracker may track: 256 KiB of bits.
@@ -170,6 +174,9 @@ struct Caches {
     bt: exec::BtScratch,
     /// Searches still to run without the lazy DFA, after it gave up on a text.
     skip_dfa: u32,
+    /// Failed one-pass looks at the next bytes in a row, and the searches that go without one.
+    probe_fails: u32,
+    probe_skip: u32,
 }
 
 struct InnerPlan {
@@ -305,6 +312,8 @@ impl Regex {
             full: RefCell::new(None),
             caches: RefCell::new(Caches {
                 skip_dfa: 0,
+                probe_fails: 0,
+                probe_skip: 0,
                 pike: None,
                 fwd: None,
                 rev: None,
@@ -581,6 +590,8 @@ impl Regex {
             inner: islot,
             bt,
             skip_dfa,
+            probe_fails,
+            probe_skip,
         } = &mut *guard;
         if *skip_dfa > 0 {
             *skip_dfa -= 1;
@@ -622,17 +633,31 @@ impl Regex {
                 fdfa.find_forward_stop(&self.fwd, fcache, hay, from, true, false, &mut 0, None)
                     .ok()
                     .flatten()
+            } else if *probe_skip > 0 {
+                *probe_skip -= 1;
+                None
             } else {
                 // A longer text: the same pass over its next few bytes, taken only when the
-                // search died inside them (so the answer cannot depend on what follows).
+                // search died inside them (so the answer cannot depend on what follows). A
+                // pattern whose passes keep failing is left to the ordinary search for a while.
                 let window = &hay[..from + SHORT_TEXT];
                 let mut dead = window.len();
-                match fdfa.find_forward_stop(
+                let found = match fdfa.find_forward_stop(
                     &self.fwd, fcache, window, from, true, false, &mut dead, None,
                 ) {
                     Ok(Some(end)) if dead < window.len() => Some(end),
                     _ => None,
+                };
+                if found.is_some() {
+                    *probe_fails = 0;
+                } else {
+                    *probe_fails += 1;
+                    if *probe_fails >= PROBE_FAILS {
+                        *probe_fails = 0;
+                        *probe_skip = PROBE_SKIP;
+                    }
                 }
+                found
             };
             let pre = (self.accelerated && !anchored).then_some(&self.prefilter);
             let end = match quick {
@@ -644,7 +669,9 @@ impl Regex {
                     Err(_) => {
                         // The states are too many for the text: the next searches go straight
                         // to the other engines, and the lazy DFA is tried again after those.
-                        *skip_dfa = GIVE_UP_SKIP;
+                        if std::mem::take(&mut fcache.thrashed) {
+                            *skip_dfa = GIVE_UP_SKIP;
+                        }
                         return None;
                     }
                 },

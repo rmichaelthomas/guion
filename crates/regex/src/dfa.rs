@@ -94,6 +94,9 @@ pub struct DfaCache {
     start_items: [Option<Box<[u32]>>; CTXS],
     memory: usize,
     clears: usize,
+    /// Set when a search gave up because the states are too many for the text (not when it
+    /// met a byte it does not handle).
+    pub thrashed: bool,
     states_at_clear: usize,
     last_clear_at: usize,
     scratch: Scratch,
@@ -109,6 +112,7 @@ impl DfaCache {
             start_items: Default::default(),
             memory: 0,
             clears: 0,
+            thrashed: false,
             states_at_clear: 0,
             last_clear_at: 0,
             scratch: Scratch {
@@ -350,6 +354,7 @@ impl LazyDfa {
             // makes progress, in which case a slower engine is the better choice.
             let progress = at.saturating_sub(cache.last_clear_at);
             if cache.clears >= 3 && progress < 10 * cache.states_at_clear {
+                cache.thrashed = true;
                 return Err(GaveUp);
             }
             cache.clear(self, at);
