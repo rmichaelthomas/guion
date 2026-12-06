@@ -1,13 +1,13 @@
 // Lane G: run `transcript` of regex_ops.gub through the browser VM (Wasm module) and print the
 // text it returns, for comparison with what the native runtime prints.
-//   node run_browser_vm.mjs VM.wasm regex_ops.gub
+//   node run_browser_vm.mjs VM.wasm regex_ops.gub [entry]   (entry: transcript, or bytes_transcript)
 import { readFile } from "node:fs/promises";
 
-const [vmPath, artifactPath] = process.argv.slice(2);
+const [vmPath, artifactPath, entry = "transcript"] = process.argv.slice(2);
 const vm = (await WebAssembly.instantiate(new WebAssembly.Module(await readFile(vmPath)), {})).exports;
 const artifact = new Uint8Array(await readFile(artifactPath));
 const request = new TextEncoder().encode(
-  JSON.stringify({ abi: { major: 1, minor: 0 }, entry: "transcript", arguments: [], capabilities: [] }),
+  JSON.stringify({ abi: { major: 1, minor: 0 }, entry, arguments: [], capabilities: [] }),
 );
 const a = vm.allocate_input(artifact.length);
 const r = vm.allocate_input(request.length);
