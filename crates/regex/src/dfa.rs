@@ -12,6 +12,36 @@ use crate::literal::Prefilter;
 use crate::nfa::{look_bit, Nfa, State, StateId};
 use crate::parse::Look;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// A fast hasher for keys that are not attacker-chosen byte strings (NFA state lists).
+#[derive(Default)]
+struct Fx(u64);
+
+impl Hasher for Fx {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
 
 /// Set on a transition entry that is not an ordinary state: unknown, dead, quit or match.
 const TAG: u32 = 1 << 31;
@@ -27,7 +57,7 @@ const CTX_WORD: u8 = 4;
 const CTXS: usize = 8;
 
 /// The default memory budget of one cache.
-pub const CACHE_CAPACITY: usize = 8 << 20;
+pub const CACHE_CAPACITY: usize = 64 << 20;
 
 /// Why a DFA search could not answer; the caller falls back to the Pike VM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +117,7 @@ struct Scratch {
 
 pub struct DfaCache {
     keys: Vec<Key>,
-    index: HashMap<Key, u32>,
+    index: FxMap<Key, u32>,
     trans: Vec<u32>,
     starts: [u32; 2 * CTXS],
     start_items: [Option<Box<[u32]>>; CTXS],
@@ -102,7 +132,7 @@ impl DfaCache {
     pub fn new(nfa: &Nfa, dfa: &LazyDfa) -> Self {
         let mut cache = DfaCache {
             keys: Vec::new(),
-            index: HashMap::new(),
+            index: FxMap::default(),
             trans: Vec::new(),
             starts: [UNKNOWN; 2 * CTXS],
             start_items: Default::default(),
@@ -499,10 +529,11 @@ impl LazyDfa {
             self.fresh_stamp(&mut scratch);
             for &id in &resolved[..limit] {
                 if let State::Sparse(edges) = &nfa.states[id as usize] {
-                    if let Some(&(_, _, target)) =
-                        edges.iter().find(|&&(lo, hi, _)| lo <= byte && byte <= hi)
-                    {
-                        self.expand(nfa, &mut scratch, target, None, &mut next_items);
+                    let at = edges.partition_point(|&(_, hi, _)| hi < byte);
+                    if let Some(&(lo, _, target)) = edges.get(at) {
+                        if lo <= byte {
+                            self.expand(nfa, &mut scratch, target, None, &mut next_items);
+                        }
                     }
                 }
             }
@@ -688,12 +719,13 @@ impl LazyDfa {
         let mut at = hi;
         while at > lo {
             at -= 1;
-            if at < min_start && at + 1 != hi {
-                return Err(Limited::Quadratic);
-            }
+            let over = at < min_start && at + 1 != hi;
             let class = self.map[hay[at] as usize] as usize;
             let mut n = cache.trans[sid as usize + class];
             if n & TAG == 0 {
+                if over {
+                    return Err(Limited::Quadratic);
+                }
                 sid = n;
                 continue;
             }
@@ -704,6 +736,9 @@ impl LazyDfa {
                 }
                 n = id;
                 if n & TAG == 0 {
+                    if over {
+                        return Err(Limited::Quadratic);
+                    }
                     sid = n;
                     continue;
                 }
@@ -712,6 +747,9 @@ impl LazyDfa {
                 DEAD_INDEX => return Ok(last),
                 QUIT_INDEX => return Err(Limited::GaveUp),
                 _ => {
+                    if over {
+                        return Err(Limited::Quadratic);
+                    }
                     // A match ended (in scan order) just before this byte.
                     last = Some(at + 1);
                     sid = n & !TAG;

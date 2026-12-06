@@ -332,6 +332,7 @@ mod tests {
             (r"[a-z]+ing", true),
             (r"\w+@\w+", true),
             (r"\s[a-zA-Z]{0,12}ing\s", true),
+            (r"[a-q][^u-z]{23}x", true),
         ] {
             eprintln!("{p} unicode={u}: {}", describe(p, u));
         }

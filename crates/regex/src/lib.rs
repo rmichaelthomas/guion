@@ -70,19 +70,64 @@ impl std::error::Error for Error {}
 /// Capture slots of one match: `slots[2 * i]` and `slots[2 * i + 1]` are group `i`'s span.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Captures {
-    pub slots: Vec<usize>,
+    slots: Slots,
+}
+
+/// The slots of a match; a match of the whole pattern alone needs no allocation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Slots {
+    Whole(usize, usize),
+    Groups(Vec<usize>),
 }
 
 impl Captures {
+    fn whole(start: usize, end: usize) -> Self {
+        Captures {
+            slots: Slots::Whole(start, end),
+        }
+    }
+
+    fn from_slots(slots: Vec<usize>) -> Self {
+        Captures {
+            slots: Slots::Groups(slots),
+        }
+    }
+
+    /// The slots: `slots()[2 * i]` and `slots()[2 * i + 1]` are group `i`'s span.
+    pub fn slots(&self) -> Vec<usize> {
+        match &self.slots {
+            Slots::Whole(s, e) => vec![*s, *e],
+            Slots::Groups(v) => v.clone(),
+        }
+    }
+
+    fn span(&self) -> (usize, usize) {
+        match &self.slots {
+            Slots::Whole(s, e) => (*s, *e),
+            Slots::Groups(v) => (v[0], v[1]),
+        }
+    }
+
     pub fn get(&self, group: usize) -> Option<(usize, usize)> {
-        let (s, e) = (*self.slots.get(2 * group)?, *self.slots.get(2 * group + 1)?);
+        let (s, e) = match &self.slots {
+            Slots::Whole(s, e) => {
+                if group != 0 {
+                    return None;
+                }
+                (*s, *e)
+            }
+            Slots::Groups(v) => (*v.get(2 * group)?, *v.get(2 * group + 1)?),
+        };
         (s != exec::NONE && e != exec::NONE).then_some((s, e))
     }
     pub fn len(&self) -> usize {
-        self.slots.len() / 2
+        match &self.slots {
+            Slots::Whole(..) => 1,
+            Slots::Groups(v) => v.len() / 2,
+        }
     }
     pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
+        self.len() == 0
     }
 }
 
@@ -334,9 +379,7 @@ impl Regex {
     }
 
     pub fn find_at(&self, hay: &str, start: usize) -> Result<Option<(usize, usize)>, Error> {
-        Ok(self
-            .search_at(hay, start, None, false)?
-            .map(|c| (c.slots[0], c.slots[1])))
+        Ok(self.search_at(hay, start, None, false)?.map(|c| c.span()))
     }
 
     pub fn captures_at(&self, hay: &str, start: usize) -> Result<Option<Captures>, Error> {
@@ -415,7 +458,7 @@ impl Regex {
                 bt.search(start, &mut out)
             };
             return match found {
-                Ok(true) => Ok(Some(Captures { slots: out })),
+                Ok(true) => Ok(Some(Captures::from_slots(out))),
                 Ok(false) => Ok(None),
                 Err(_) => Err(Self::limit_error()),
             };
@@ -431,7 +474,7 @@ impl Regex {
             } else {
                 self.prefilter.find_match(hay, start)
             };
-            return Ok(found.map(|(s, e)| Captures { slots: vec![s, e] }));
+            return Ok(found.map(|(s, e)| Captures::whole(s, e)));
         }
         if no_empty_at.is_none() && std::ptr::eq(nfa, &self.fwd) && end == hay.len() {
             if let Some(found) = self.run_dfa(hay, start, anchored, captures, &mut out) {
@@ -470,7 +513,7 @@ impl Regex {
             );
             debug_assert!(found);
         }
-        Ok(Some(Captures { slots: out }))
+        Ok(Some(Captures::from_slots(out)))
     }
 
     /// The lazy DFAs find the span; capture groups, when wanted, come from a second pass over just
@@ -633,28 +676,20 @@ impl Regex {
         out: &mut Vec<usize>,
         pike: &mut Option<exec::PikeCache>,
     ) -> Option<Option<Captures>> {
-        if !captures {
-            out.clear();
-            out.extend([begin, end]);
-            return Some(Some(Captures {
-                slots: std::mem::take(out),
-            }));
+        if !captures || self.groups == 1 {
+            return Some(Some(Captures::whole(begin, end)));
         }
         let window = end - begin;
         if self.fwd.states.len() * (window + 1) <= BACKTRACK_BITS {
             let budget = u64::MAX;
             let mut bt = exec::Backtracker::new(&self.fwd, hay, begin, end, true, budget);
             if matches!(bt.anchored(begin, out), Ok(true)) {
-                return Some(Some(Captures {
-                    slots: std::mem::take(out),
-                }));
+                return Some(Some(Captures::from_slots(std::mem::take(out))));
             }
         }
         let pike = pike.get_or_insert_with(|| exec::PikeCache::new(&self.fwd));
         if exec::pike_search(&self.fwd, pike, hay, begin, end, true, false, None, out) {
-            return Some(Some(Captures {
-                slots: std::mem::take(out),
-            }));
+            return Some(Some(Captures::from_slots(std::mem::take(out))));
         }
         None
     }
@@ -793,7 +828,7 @@ impl Matches<'_, '_> {
                     self.done = true;
                     return Ok(None);
                 };
-                let (start, end) = (m.slots[0], m.slots[1]);
+                let (start, end) = m.span();
                 if start == end && Some(end) == self.last_end {
                     if self.pos >= self.hay.len() {
                         self.done = true;
@@ -815,7 +850,7 @@ impl Matches<'_, '_> {
                     self.done = true;
                     return Ok(None);
                 };
-                let (start, end) = (m.slots[0], m.slots[1]);
+                let (start, end) = m.span();
                 self.must_advance = start == end;
                 self.pos = end;
                 Ok(Some(m))

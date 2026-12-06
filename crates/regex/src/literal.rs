@@ -385,7 +385,11 @@ fn trim_common(lits: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
 
 /// Bytes so frequent in text that stopping at each one costs more than the automaton saves.
 fn is_common_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b' ' || b == b'\n' || b == b'_' || b == b'\t'
+    (b.is_ascii_alphanumeric() && !b"jkqvxzJKQVXZ".contains(&b))
+        || b == b' '
+        || b == b'\n'
+        || b == b'_'
+        || b == b'\t'
 }
 
 fn has_look(node: &Node) -> bool {
