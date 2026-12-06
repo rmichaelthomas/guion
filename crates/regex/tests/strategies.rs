@@ -140,3 +140,120 @@ fn ordinary_patterns_use_the_automata_path() {
         assert_eq!(re.engine(), guion_regex::Engine::Automata, "{pattern}");
     }
 }
+
+const WORD_PATTERNS: &[&str] = &[
+    r"\bне\b",
+    r"\b\w+\b",
+    r"\B\w",
+    r"\w+\b",
+    r"\b\w",
+    r"\w\B",
+    r"\b[a-zа-я]{3}\b",
+    r"\b\w{4,}\b",
+    r"\bé\w*",
+    r"(?i)\bШерлок\b",
+    r"\b(?:привет|мир)\b",
+    r"\b\w+?\b",
+    r"\b",
+    r"\B",
+    r"\b{start}\w+",
+    r"\w+\b{end}",
+    r"\b{start-half}\w",
+    r"\w\b{end-half}",
+    r"\b\d+\b",
+    r"\b\p{Han}+\b",
+    r"(?m)^\b\w+$",
+    r"\w+\s+\b\w+\b",
+    r"[^\w]\b\w",
+    r"\b\w*ов\b",
+];
+
+const WORD_PARTS: &[&str] = &[
+    "не",
+    "ne",
+    "Шерлок",
+    "шерлок",
+    "привет",
+    "мир",
+    "слово",
+    "дом",
+    "ов",
+    "e\u{301}",
+    "é",
+    "é",
+    "日本語",
+    "漢字",
+    "😀",
+    "_",
+    "9",
+    "42",
+    "a",
+    "ab",
+    "abc",
+    "Z",
+    "ıİ",
+    "ſ",
+    "ǅ",
+    "\u{200d}",
+    "\u{0301}",
+    "²",
+    "—",
+    "«",
+    "»",
+    " ",
+    " ",
+    "\n",
+    "-",
+    ".",
+    "\u{a0}",
+    "\u{2003}",
+];
+
+fn word_text(rng: &mut Rng) -> String {
+    let mut out = String::new();
+    for _ in 0..rng.below(14) {
+        out.push_str(WORD_PARTS[rng.below(WORD_PARTS.len())]);
+    }
+    out
+}
+
+#[test]
+fn unicode_word_assertions_agree_between_the_automata_and_the_backtracker() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    for pattern in WORD_PATTERNS {
+        let flags = Flags::default();
+        let fast = Regex::new(pattern, flags).unwrap();
+        // An atomic group around the whole pattern keeps the leftmost-first answer and sends the
+        // search to the backtracker, which reads the characters around a position itself.
+        let oracle = Regex::new(&format!("(?>{pattern})"), flags).unwrap();
+        for _ in 0..3000 {
+            let hay = word_text(&mut rng);
+            for mode in [Iteration::Rust, Iteration::Python] {
+                let collect = |re: &Regex| {
+                    let mut it = re.find_iter(&hay, mode);
+                    let mut found = Vec::new();
+                    while let Some(m) = it.next_match().unwrap() {
+                        found.push(m.get(0).unwrap());
+                    }
+                    found
+                };
+                assert_eq!(
+                    collect(&fast),
+                    collect(&oracle),
+                    "pattern {pattern:?} on {hay:?} ({})",
+                    fast.debug_plan()
+                );
+            }
+            for start in [0, hay.len() / 2, hay.len()] {
+                let start = (start..=hay.len())
+                    .find(|&i| hay.is_char_boundary(i))
+                    .unwrap();
+                assert_eq!(
+                    fast.find_at(&hay, start).unwrap(),
+                    oracle.find_at(&hay, start).unwrap(),
+                    "pattern {pattern:?} on {hay:?} from {start}"
+                );
+            }
+        }
+    }
+}

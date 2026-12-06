@@ -562,6 +562,10 @@ impl Regex {
             } else {
                 &mut caches.spare
             };
+            run.set_prefilter(
+                (self.accelerated && !anchored && std::ptr::eq(nfa, &self.fwd))
+                    .then_some(&self.prefilter),
+            );
             let found = if anchored {
                 if nfa.utf8 && !exec::is_boundary(hay, start) {
                     Ok(false)
@@ -583,6 +587,8 @@ impl Regex {
                 return Ok(None);
             }
         }
+        let pre = (self.accelerated && !anchored && std::ptr::eq(nfa, &self.fwd))
+            .then_some(&self.prefilter);
         let pike = caches.pike.get_or_insert_with(|| exec::PikeCache::new(nfa));
         if !captures {
             // Only the span is wanted: the slots are kept between searches, and nothing is
@@ -596,6 +602,7 @@ impl Regex {
                 anchored,
                 false,
                 no_empty_at,
+                pre,
                 &mut caches.spare,
             );
             return Ok(found.then(|| Captures::whole(caches.spare[0], caches.spare[1])));
@@ -609,6 +616,7 @@ impl Regex {
             anchored,
             false,
             no_empty_at,
+            pre,
             &mut out,
         );
         if !found {
@@ -643,11 +651,6 @@ impl Regex {
         } = &mut *guard;
         if *skip_dfa > 0 {
             *skip_dfa -= 1;
-            return None;
-        }
-        // A short text with a byte the automaton gives up on is searched by the other engines
-        // without trying it first.
-        if fdfa.quits_on_non_ascii() && hay.len() <= SHORT_TEXT && !hay.is_ascii() {
             return None;
         }
         let fcache = fslot.get_or_insert_with(|| dfa::DfaCache::new(&self.fwd, fdfa));
@@ -878,7 +881,9 @@ impl Regex {
             }
         }
         let pike = pike.get_or_insert_with(|| exec::PikeCache::new(&self.fwd));
-        if exec::pike_search(&self.fwd, pike, hay, begin, end, true, false, None, out) {
+        if exec::pike_search(
+            &self.fwd, pike, hay, begin, end, true, false, None, None, out,
+        ) {
             return Some(Some(Captures::from_slots(std::mem::take(out))));
         }
         None

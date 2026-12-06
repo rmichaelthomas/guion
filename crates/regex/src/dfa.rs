@@ -25,7 +25,10 @@ const FIRST_STATE_INDEX: u32 = 3;
 const CTX_START: u8 = 1;
 const CTX_LF: u8 = 2;
 const CTX_WORD: u8 = 4;
-const CTXS: usize = 8;
+/// The previous byte was not ASCII: whether the character it ends is a word character is not
+/// known to the state, and is read from the text where a Unicode word assertion needs it.
+const CTX_HI: u8 = 8;
+const CTXS: usize = 16;
 
 /// The default memory budget of one cache.
 pub const CACHE_CAPACITY: usize = 64 << 20;
@@ -65,6 +68,11 @@ pub struct LazyDfa {
     stride: usize,
     looks: u32,
     quit_non_ascii: bool,
+    /// The Unicode word assertions of the pattern.
+    uword: u32,
+    /// Per NFA state: whether a Unicode word assertion can be reached from it over empty
+    /// transitions (so that a state waiting on another assertion may be decided on one).
+    reaches_uword: Vec<bool>,
     all_matches: bool,
     /// Whether the unanchored start state is a stop where a prefilter may skip ahead.
     accel: bool,
@@ -92,6 +100,9 @@ pub struct DfaCache {
     trans: Vec<u32>,
     starts: [u32; 2 * CTXS],
     start_items: [Option<Box<[u32]>>; CTXS],
+    /// Transitions that depend on the characters around a byte, by state, byte class and what
+    /// the characters are.
+    decoded: FxMap<u64, u32>,
     memory: usize,
     clears: usize,
     /// Set when a search gave up because the states are too many for the text (not when it
@@ -110,6 +121,7 @@ impl DfaCache {
             trans: Vec::new(),
             starts: [UNKNOWN; 2 * CTXS],
             start_items: Default::default(),
+            decoded: FxMap::default(),
             memory: 0,
             clears: 0,
             thrashed: false,
@@ -132,6 +144,7 @@ impl DfaCache {
         self.trans.clear();
         self.starts = [UNKNOWN; 2 * CTXS];
         self.start_items = Default::default();
+        self.decoded.clear();
         self.memory = 0;
         // Three fixed states: dead, quit, and dead-with-a-match (the answer to the end of input).
         for index in 0..FIRST_STATE_INDEX {
@@ -167,12 +180,6 @@ impl DfaCache {
 const DEAD_ID: u32 = TAG;
 
 impl LazyDfa {
-    /// Whether a non-ASCII byte makes a search give up (a Unicode word boundary is in the
-    /// pattern).
-    pub fn quits_on_non_ascii(&self) -> bool {
-        self.quit_non_ascii
-    }
-
     pub fn new(nfa: &Nfa, all_matches: bool) -> LazyDfa {
         // Bytes that no range or assertion tells apart share a class.
         let mut cut = [false; 257];
@@ -227,6 +234,31 @@ impl LazyDfa {
             map[b] = class as u8;
         }
         let classes = class + 1;
+        let mut reaches_uword = vec![false; nfa.states.len()];
+        if quit_non_ascii {
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for (id, state) in nfa.states.iter().enumerate() {
+                    let reach = match state {
+                        State::Look(look, next) => {
+                            look_bit(*look) & unicode_word_looks != 0
+                                || reaches_uword[*next as usize]
+                        }
+                        State::Split(a, b) => {
+                            reaches_uword[*a as usize] || reaches_uword[*b as usize]
+                        }
+                        State::Union(alts) => alts.iter().any(|&a| reaches_uword[a as usize]),
+                        State::Save(_, next) => reaches_uword[*next as usize],
+                        _ => false,
+                    };
+                    if reach && !reaches_uword[id] {
+                        reaches_uword[id] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
         LazyDfa {
             map,
             reps,
@@ -234,6 +266,8 @@ impl LazyDfa {
             stride: classes + 1,
             looks: nfa.looks,
             quit_non_ascii,
+            uword: unicode_word_looks,
+            reaches_uword,
             all_matches,
             accel: false,
         }
@@ -250,12 +284,18 @@ impl LazyDfa {
     /// Which assertions hold between the previous byte (described by `ctx`) and the next one
     /// (`None` at the end of the input).
     fn look_have(&self, ctx: u8, next: Option<u8>) -> u32 {
+        self.look_have_with(ctx, next, None)
+    }
+
+    /// Like `look_have`, with whether the character after the position is a word character given
+    /// when the next byte alone does not say.
+    fn look_have_with(&self, ctx: u8, next: Option<u8>, after: Option<bool>) -> u32 {
         let looks = self.looks;
         let mut have = 0;
         let start = ctx & CTX_START != 0;
         let lf = ctx & CTX_LF != 0;
         let before = ctx & CTX_WORD != 0;
-        let after = next.is_some_and(is_word_byte);
+        let after = after.unwrap_or_else(|| next.is_some_and(is_word_byte));
         let mut set = |look: Look, holds: bool| {
             if looks & look_bit(look) != 0 && holds {
                 have |= look_bit(look);
@@ -293,6 +333,9 @@ impl LazyDfa {
                 }
                 if is_word_byte(b) {
                     ctx |= CTX_WORD;
+                }
+                if b >= 0x80 && self.quit_non_ascii {
+                    ctx |= CTX_HI;
                 }
                 ctx
             }
@@ -391,9 +434,14 @@ impl LazyDfa {
         cache: &mut DfaCache,
         anchored: bool,
         prev: Option<u8>,
+        prev_word: bool,
         at: usize,
     ) -> Result<u32, GaveUp> {
-        let ctx = self.ctx_after(prev);
+        let mut ctx = self.ctx_after(prev);
+        if ctx & CTX_HI != 0 {
+            // The character before the start is read from the text.
+            ctx = if prev_word { CTX_WORD } else { 0 };
+        }
         let slot = usize::from(anchored) * CTXS + ctx as usize;
         if cache.starts[slot] != UNKNOWN {
             return Ok(cache.starts[slot]);
@@ -443,20 +491,97 @@ impl LazyDfa {
         class: usize,
         at: usize,
     ) -> Result<(u32, bool), GaveUp> {
+        self.determinize_with(nfa, cache, from, class, at, None)
+    }
+
+    /// The transition over a byte that a Unicode word assertion cannot be decided on from the byte
+    /// alone: the characters on both sides are read from the text.
+    #[allow(clippy::too_many_arguments)]
+    fn decode_step(
+        &self,
+        nfa: &Nfa,
+        cache: &mut DfaCache,
+        from: u32,
+        hay: &[u8],
+        boundary: usize,
+        class: usize,
+        at: usize,
+        forward: bool,
+    ) -> Result<u32, GaveUp> {
+        let (before, after) = if forward {
+            (
+                crate::looks::word_before_unicode(hay, boundary),
+                crate::looks::word_after_unicode(hay, boundary),
+            )
+        } else {
+            (
+                crate::looks::word_after_unicode(hay, boundary),
+                crate::looks::word_before_unicode(hay, boundary),
+            )
+        };
+        let variant = if nfa.utf8 && crate::looks::inside_char(hay, boundary) {
+            4
+        } else {
+            u8::from(before) | u8::from(after) << 1
+        };
+        let key = (u64::from(from) << 32) | ((class as u64) << 3) | u64::from(variant);
+        if let Some(&id) = cache.decoded.get(&key) {
+            return Ok(id);
+        }
+        let (id, cleared) = self.determinize_with(nfa, cache, from, class, at, Some(variant))?;
+        if !cleared {
+            cache.decoded.insert(key, id);
+        }
+        Ok(id)
+    }
+
+    /// Whether a Unicode word assertion is waiting among the items.
+    fn pending_unicode_word(&self, nfa: &Nfa, items: &[u32]) -> bool {
+        items.iter().any(|&item| match &nfa.states[item as usize] {
+            State::Look(..) => self.reaches_uword[item as usize],
+            _ => false,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn determinize_with(
+        &self,
+        nfa: &Nfa,
+        cache: &mut DfaCache,
+        from: u32,
+        class: usize,
+        at: usize,
+        decoded: Option<u8>,
+    ) -> Result<(u32, bool), GaveUp> {
         let from_index = from as usize / self.stride;
         let (items, ctx) = {
             let key = &cache.keys[from_index];
             (key.items.clone(), key.ctx)
         };
         let next_byte = (class < self.classes).then(|| self.reps[class]);
-        if self.quit_non_ascii && next_byte.is_some_and(|b| b >= 0x80) {
+        if self.quit_non_ascii
+            && decoded.is_none()
+            && (ctx & CTX_HI != 0 || next_byte.is_some_and(|b| b >= 0x80))
+            && self.pending_unicode_word(nfa, &items)
+        {
+            // The characters on both sides are needed: the search reads them from the text.
             let id = (QUIT_INDEX as usize * self.stride) as u32 | TAG;
             return Ok((id, false));
         }
-        let have = if self.has_looks() {
-            self.look_have(ctx, next_byte)
-        } else {
+        let have = if !self.has_looks() {
             0
+        } else if let Some(variant) = decoded {
+            let plain = self.look_have(ctx & !CTX_HI, next_byte);
+            if variant == 4 {
+                plain & !self.uword
+            } else {
+                let ctx =
+                    (ctx & !(CTX_WORD | CTX_HI)) | if variant & 1 != 0 { CTX_WORD } else { 0 };
+                let over = self.look_have_with(ctx, next_byte, Some(variant & 2 != 0));
+                (plain & !self.uword) | (over & self.uword)
+            }
+        } else {
+            self.look_have(ctx, next_byte)
         };
         let mut scratch = std::mem::replace(
             &mut cache.scratch,
@@ -580,10 +705,14 @@ impl LazyDfa {
     ) -> Result<Option<usize>, GaveUp> {
         let len = hay.len();
         *dead_at = len;
-        if self.quit_non_ascii && Self::prev_byte(hay, start).is_some_and(|b| b >= 0x80) {
-            return Err(GaveUp);
-        }
-        let mut sid = self.start_state(nfa, cache, anchored, Self::prev_byte(hay, start), start)?;
+        let mut sid = self.start_state(
+            nfa,
+            cache,
+            anchored,
+            Self::prev_byte(hay, start),
+            self.quit_non_ascii && crate::looks::word_before_unicode(hay, start),
+            start,
+        )?;
         let mut last = None;
         let mut at = start;
         if sid & TAG != 0 {
@@ -640,6 +769,14 @@ impl LazyDfa {
                     continue;
                 }
             }
+            if (n & !TAG) as usize / self.stride == QUIT_INDEX as usize {
+                let class = self.map[hay[at - 1] as usize] as usize;
+                n = self.decode_step(nfa, cache, sid, hay, at - 1, class, at, true)?;
+                if n & TAG == 0 {
+                    sid = n;
+                    continue;
+                }
+            }
             let index = (n & !TAG) as usize / self.stride;
             match index as u32 {
                 DEAD_INDEX => {
@@ -664,6 +801,8 @@ impl LazyDfa {
                                     cache,
                                     false,
                                     Self::prev_byte(hay, at),
+                                    self.quit_non_ascii
+                                        && crate::looks::word_before_unicode(hay, at),
                                     at,
                                 )? & !TAG;
                             }
@@ -689,6 +828,9 @@ impl LazyDfa {
                 cache.trans[sid as usize + class] = id;
             }
             n = id;
+        }
+        if (n & !TAG) as usize / self.stride == QUIT_INDEX as usize {
+            n = self.decode_step(nfa, cache, sid, hay, len, class, len, true)?;
         }
         if (n & !TAG) as usize / self.stride == MATCH_DEAD_INDEX as usize {
             last = Some(len);
@@ -722,10 +864,8 @@ impl LazyDfa {
         min_start: usize,
     ) -> Result<Option<usize>, Limited> {
         let prev = if hi < hay.len() { Some(hay[hi]) } else { None };
-        if self.quit_non_ascii && prev.is_some_and(|b| b >= 0x80) {
-            return Err(Limited::GaveUp);
-        }
-        let mut sid = self.start_state(nfa, cache, true, prev, hi)?;
+        let prev_word = self.quit_non_ascii && crate::looks::word_after_unicode(hay, hi);
+        let mut sid = self.start_state(nfa, cache, true, prev, prev_word, hi)?;
         sid &= !TAG;
         let mut last = None;
         let mut at = hi;
@@ -747,6 +887,16 @@ impl LazyDfa {
                     cache.trans[sid as usize + class] = id;
                 }
                 n = id;
+                if n & TAG == 0 {
+                    if over {
+                        return Err(Limited::Quadratic);
+                    }
+                    sid = n;
+                    continue;
+                }
+            }
+            if (n & !TAG) as usize / self.stride == QUIT_INDEX as usize {
+                n = self.decode_step(nfa, cache, sid, hay, at + 1, class, hi - at, false)?;
                 if n & TAG == 0 {
                     if over {
                         return Err(Limited::Quadratic);
@@ -781,6 +931,9 @@ impl LazyDfa {
                 cache.trans[sid as usize + class] = id;
             }
             n = id;
+        }
+        if (n & !TAG) as usize / self.stride == QUIT_INDEX as usize {
+            n = self.decode_step(nfa, cache, sid, hay, lo, class, hi - lo, false)?;
         }
         let index = ((n & !TAG) as usize / self.stride) as u32;
         if index == QUIT_INDEX {

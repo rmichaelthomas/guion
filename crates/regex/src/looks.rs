@@ -59,8 +59,18 @@ fn decode(bytes: &[u8]) -> Option<char> {
 }
 
 /// Whether `at` is in the middle of a UTF-8 sequence.
-fn inside_char(hay: &[u8], at: usize) -> bool {
+pub(crate) fn inside_char(hay: &[u8], at: usize) -> bool {
     at > 0 && at < hay.len() && hay[at] & 0xC0 == 0x80
+}
+
+/// Whether the character that ends at `at` is a word character.
+pub(crate) fn word_before_unicode(hay: &[u8], at: usize) -> bool {
+    word_before(hay, at, true)
+}
+
+/// Whether the character that starts at `at` is a word character.
+pub(crate) fn word_after_unicode(hay: &[u8], at: usize) -> bool {
+    word_after(hay, at, true)
 }
 
 fn word_before(hay: &[u8], at: usize, unicode: bool) -> bool {

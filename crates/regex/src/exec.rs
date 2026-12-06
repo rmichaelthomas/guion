@@ -177,6 +177,7 @@ pub fn pike_search(
     anchored: bool,
     earliest: bool,
     no_empty_at: Option<usize>,
+    pre: Option<&crate::literal::Prefilter>,
     out: &mut Vec<usize>,
 ) -> bool {
     let n = nfa.slots;
@@ -187,6 +188,13 @@ pub fn pike_search(
     cache.sides = Sides::new();
     let mut at = start;
     while at <= end {
+        // With no thread alive, the text up to the next place a match could begin is skipped.
+        if let (Some(pre), false, true) = (pre, matched, cache.current.list.is_empty()) {
+            match pre.find(hay, at) {
+                Some(p) if p <= end => at = p,
+                _ => return false,
+            }
+        }
         if !matched && (!anchored || at == start) && (!nfa.utf8 || is_boundary(hay, at)) {
             cache.slots.iter_mut().for_each(|s| *s = NONE);
             let PikeCache {
@@ -293,6 +301,8 @@ pub struct Backtracker<'a> {
     budget: u64,
     end: usize,
     no_empty_at: Option<usize>,
+    /// Where a match could begin, when the pattern has a prefilter for it.
+    pre: Option<&'a crate::literal::Prefilter>,
 }
 
 impl<'a> Backtracker<'a> {
@@ -322,6 +332,7 @@ impl<'a> Backtracker<'a> {
             budget,
             end,
             no_empty_at: None,
+            pre: None,
         }
     }
 
@@ -361,6 +372,7 @@ impl<'a> Backtracker<'a> {
             budget,
             end,
             no_empty_at: None,
+            pre: None,
         }
     }
 
@@ -376,6 +388,10 @@ impl<'a> Backtracker<'a> {
             scratch.visited = visited;
             scratch.touched = touched;
         }
+    }
+
+    pub fn set_prefilter(&mut self, pre: Option<&'a crate::literal::Prefilter>) {
+        self.pre = pre;
     }
 
     pub fn set_no_empty_at(&mut self, at: Option<usize>) {
@@ -399,6 +415,12 @@ impl<'a> Backtracker<'a> {
     pub fn search(&mut self, start: usize, out: &mut Vec<usize>) -> Result<bool, StepLimit> {
         let mut at = start;
         loop {
+            if let Some(pre) = self.pre {
+                match pre.find(self.hay, at) {
+                    Some(p) if p <= self.end => at = p,
+                    _ => return Ok(false),
+                }
+            }
             if (!self.nfa.utf8 || is_boundary(self.hay, at)) && self.anchored(at, out)? {
                 return Ok(true);
             }
@@ -409,6 +431,7 @@ impl<'a> Backtracker<'a> {
         }
     }
 
+    #[inline(always)]
     fn mark_visited(&mut self, state: StateId, pos: usize) -> bool {
         let Some(visited) = &mut self.visited else {
             return true;
@@ -435,10 +458,15 @@ impl<'a> Backtracker<'a> {
         pos: usize,
         must_end: Option<usize>,
     ) -> Result<Option<usize>, StepLimit> {
+        // Copies of the shared references and the counters, so the loop keeps them in registers
+        // instead of reloading them through `self` after every write.
+        let nfa = self.nfa;
+        let hay = self.hay;
+        let end = self.end;
+        let budget = self.budget;
+        let mut steps = self.steps;
         let base = self.stack.len();
         self.stack.push(Back::Try(state, pos));
-        let sub = must_end.is_some() || self.in_sub();
-        let _ = sub;
         while self.stack.len() > base {
             let Some(frame) = self.stack.pop() else { break };
             let (mut sid, mut at) = match frame {
@@ -455,14 +483,15 @@ impl<'a> Backtracker<'a> {
                 }
             };
             loop {
-                self.steps += 1;
-                if self.steps > self.budget {
+                steps += 1;
+                if steps > budget {
+                    self.steps = steps;
                     return Err(StepLimit);
                 }
                 if !self.mark_visited(sid, at) {
                     break;
                 }
-                match &self.nfa.states[sid as usize] {
+                match &nfa.states[sid as usize] {
                     State::Fail => break,
                     State::Match => {
                         if self.no_empty_at == Some(at) && self.slots[0] == at {
@@ -472,6 +501,7 @@ impl<'a> Backtracker<'a> {
                         // Drop the alternatives and the restore frames above the base: the
                         // slots stay as they are.
                         self.stack.truncate(base);
+                        self.steps = steps;
                         return Ok(Some(at));
                     }
                     State::SubMatch => {
@@ -479,15 +509,14 @@ impl<'a> Backtracker<'a> {
                             break;
                         }
                         // Keep the restore frames so the caller can unwind this path later.
-                        return Ok(Some(at)).inspect(|_| {
-                            // frames above base stay for the caller to collect
-                        });
+                        self.steps = steps;
+                        return Ok(Some(at));
                     }
                     State::Sparse(edges) => {
-                        if at >= self.end {
+                        if at >= end {
                             break;
                         }
-                        let b = self.hay[at];
+                        let b = hay[at];
                         match edge(edges, b) {
                             Some(next) => {
                                 sid = next;
@@ -497,14 +526,14 @@ impl<'a> Backtracker<'a> {
                         }
                     }
                     State::Split(a, b) => {
-                        let table = self.nfa.loop_of.get(sid as usize).copied();
+                        let table = nfa.loop_of.get(sid as usize).copied();
                         match table {
                             Some(t) if t != crate::nfa::NO_LOOP => {
                                 // A greedy loop over single bytes: take them all at once and
                                 // leave the ways to give them back as one frame.
-                                let table = &self.nfa.loop_tables[t as usize];
+                                let table = &nfa.loop_tables[t as usize];
                                 let mut p = at;
-                                while p < self.end && table[self.hay[p] as usize] {
+                                while p < end && table[hay[p] as usize] {
                                     p += 1;
                                 }
                                 self.stack.push(Back::Range(*b, at, p));
@@ -521,7 +550,7 @@ impl<'a> Backtracker<'a> {
                         sid = alts[0];
                     }
                     State::Look(look, next) => {
-                        if holds(*look, self.hay, at) {
+                        if holds(*look, hay, at) {
                             sid = *next;
                         } else {
                             break;
@@ -562,7 +591,10 @@ impl<'a> Backtracker<'a> {
                     }
                     State::Atomic { sub, next } => {
                         let sub_base = self.stack.len();
-                        match self.run(*sub, at, None)? {
+                        self.steps = steps;
+                        let sub_result = self.run(*sub, at, None)?;
+                        steps = self.steps;
+                        match sub_result {
                             Some(after) => {
                                 // The sub-run left its slot-restore frames on the stack above the
                                 // alternatives it abandoned; keep only the restores.
@@ -596,7 +628,9 @@ impl<'a> Backtracker<'a> {
                         };
                         let sub_base = self.stack.len();
                         let must = behind.then_some(at);
+                        self.steps = steps;
                         let result = self.run(*sub, start_at, must)?;
+                        steps = self.steps;
                         match (result.is_some(), *negate) {
                             (true, false) => {
                                 self.keep_restores(sub_base);
@@ -614,11 +648,8 @@ impl<'a> Backtracker<'a> {
                 }
             }
         }
+        self.steps = steps;
         Ok(None)
-    }
-
-    fn in_sub(&self) -> bool {
-        false
     }
 
     /// After a successful sub-run: drop the alternatives above `base` but keep the slot restores.
