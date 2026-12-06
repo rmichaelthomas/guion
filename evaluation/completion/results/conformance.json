@@ -1,10 +1,10 @@
 {
   "artifact_identities": {
-    "artifact_schema": "sha256:10925769fcb43fd3a4b0dac81b52c7d94723f96fa758b140aa43d2b13fb9709c",
-    "runtime": "sha256:fa8c546b30ade0eed298b62b48ba71fcc064d1917debad9168b1ca3fc9f7773f",
-    "stdlib": "sha256:73ce781aa68ca83eb6762cb296de2ae3bbae2c201672530f66b89bd790c03261"
+    "artifact_schema": "sha256:05fae6bc732a1633beb62b4e094ac6f28b30d0a29977890d363afbb76f5731ca",
+    "runtime": "sha256:4ec4932e54ae287fed3cd7e509a9738991038cda76d85a26e6faf36ae5384910",
+    "stdlib": "sha256:c37a91c439ec1eb42162da952947218d1553b5ee78af3c593d401d47b3b5aaaa"
   },
-  "changed_path_count": 23,
+  "changed_path_count": 24,
   "checks": [
     {
       "command": [
@@ -14,7 +14,7 @@
       ],
       "exit_status": 0,
       "id": "artifact-format-test-audit",
-      "output": "artifact-format equality assertions use guion_model::Artifact::CURRENT_VERSION (103)",
+      "output": "artifact-format equality assertions use guion_model::Artifact::CURRENT_VERSION (104)",
       "status": "passed"
     },
     {
@@ -30,7 +30,7 @@
       ],
       "exit_status": 0,
       "id": "rust-compiler-pipeline",
-      "output": "\nrunning 29 tests\ntest break_and_continue_outside_a_loop_report_e_no_loop ... ok\ntest accepts_a_value_function_when_every_if_branch_returns ... ok\ntest compiles_a_general_function_and_rejects_unknown_names_with_a_span ... ok\ntest break_and_continue_compile_inside_while_and_for_loops ... ok\ntest compiles_typed_python_declarations_and_rejects_signature_mismatches ... ok\ntest rejects_incomplete_source_instead_of_ignoring_trailing_tokens ... ok\ntest http_response_text_is_typechecked_for_http_response_only ... ok\ntest a_sort_key_that_reaches_a_host_call_is_effectful ... ok\ntest host_declaration_errors ... ok\ntest source_columns_count_unicode_characters_while_spans_keep_byte_offsets ... ok\ntest imported_module_instruction_keeps_its_own_source_id ... ok\ntest start_still_refuses_a_capturing_function_literal_at_check_time ... ok\ntest compiles_host_declarations_to_host_calls ... ok\ntest text_slice_is_typechecked_for_text_and_int_bounds ... ok\ntest http_response_helper_exports_its_minimal_types_without_loading_time_modules ... ok\ntest single_file_compile_expands_enums_for_the_browser_playground ... ok\ntest sorts_and_parallel_map_accept_a_capturing_function_literal ... ok\ntest public_import_reexports_public_functions_and_records ... ok\ntest unknown_local_variable_gets_no_suggestion ... ok\ntest profiled_compile_attributes_each_standard_library_module_once ... ok\ntest local_resolver_has_the_public_typed_signature_and_rejects_wrong_arguments ... ok\ntest typed_http_helper_remains_compatible_when_std_types_is_also_imported ... ok\ntest unknown_call_suggestions_are_capped_at_three_and_ordered ... ok\ntest unknown_map_call_offers_main_and_the_list_builtin ... ok\ntest unknown_call_suggests_the_nearest_builtin_and_keeps_the_code ... ok\ntest unknown_call_suggests_functions_from_the_module ... ok\ntest unknown_call_with_no_near_candidate_gets_none ... ok\ntest unknown_filter_call_suggests_filter_list ... ok\ntest the_list_form_suggestion_is_exact_and_needs_three_characters ... ok\n\ntest result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n\n    Finished `test` profile [optimized + debuginfo] target(s) in 0.04s\n     Running tests/pipeline.rs (target/debug/deps/pipeline-100b24fc155c1fc2)\n",
+      "output": "\nrunning 29 tests\ntest accepts_a_value_function_when_every_if_branch_returns ... ok\ntest compiles_a_general_function_and_rejects_unknown_names_with_a_span ... ok\ntest break_and_continue_outside_a_loop_report_e_no_loop ... ok\ntest break_and_continue_compile_inside_while_and_for_loops ... ok\ntest a_sort_key_that_reaches_a_host_call_is_effectful ... ok\ntest rejects_incomplete_source_instead_of_ignoring_trailing_tokens ... ok\ntest compiles_typed_python_declarations_and_rejects_signature_mismatches ... ok\ntest http_response_text_is_typechecked_for_http_response_only ... ok\ntest compiles_host_declarations_to_host_calls ... ok\ntest host_declaration_errors ... ok\ntest imported_module_instruction_keeps_its_own_source_id ... ok\ntest source_columns_count_unicode_characters_while_spans_keep_byte_offsets ... ok\ntest http_response_helper_exports_its_minimal_types_without_loading_time_modules ... ok\ntest start_still_refuses_a_capturing_function_literal_at_check_time ... ok\ntest single_file_compile_expands_enums_for_the_browser_playground ... ok\ntest text_slice_is_typechecked_for_text_and_int_bounds ... ok\ntest sorts_and_parallel_map_accept_a_capturing_function_literal ... ok\ntest public_import_reexports_public_functions_and_records ... ok\ntest local_resolver_has_the_public_typed_signature_and_rejects_wrong_arguments ... ok\ntest unknown_local_variable_gets_no_suggestion ... ok\ntest unknown_call_suggestions_are_capped_at_three_and_ordered ... ok\ntest profiled_compile_attributes_each_standard_library_module_once ... ok\ntest unknown_call_suggests_functions_from_the_module ... ok\ntest unknown_map_call_offers_main_and_the_list_builtin ... ok\ntest unknown_call_with_no_near_candidate_gets_none ... ok\ntest the_list_form_suggestion_is_exact_and_needs_three_characters ... ok\ntest typed_http_helper_remains_compatible_when_std_types_is_also_imported ... ok\ntest unknown_call_suggests_the_nearest_builtin_and_keeps_the_code ... ok\ntest unknown_filter_call_suggests_filter_list ... ok\n\ntest result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n\n   Compiling guion-compiler v0.12.0 (/Users/rmichaelthomas/guion/crates/compiler)\n    Finished `test` profile [optimized + debuginfo] target(s) in 7.40s\n     Running tests/pipeline.rs (target/debug/deps/pipeline-c10adb7bc6cd5fd7)\n",
       "status": "passed"
     },
     {
@@ -46,7 +46,7 @@
       ],
       "exit_status": 0,
       "id": "compiler-conformance-current-cases",
-      "output": "\nrunning 15 tests\ntest accepts_unicode_scalar_escapes_in_text_literals ... ok\ntest option_and_result_constructors_use_nested_expected_types ... ok\ntest rejects_the_current_type_and_control_flow_failures_with_stable_codes ... ok\ntest http_stdlib_exports_its_small_types_without_loading_time_or_json_modules ... ok\ntest parallel_workers_cannot_accept_or_return_native_resources ... ok\ntest cyclic_and_escaping_imports_fail_at_the_import_site ... ok\ntest public_import_collisions_are_reported_as_ambiguity ... ok\ntest private_imported_functions_are_not_visible_to_the_importer ... ok\ntest private_helpers_with_the_same_name_stay_module_local ... ok\ntest repeated_imports_resolve_to_one_module_instance ... ok\ntest bootstrap_resolver_uses_explicit_standard_and_locked_package_roots ... ok\ntest unicode_source_paths_and_independent_projects_compile ... ok\ntest concurrent_temporary_projects_remain_distinct_with_the_same_clock_tick ... ok\ntest rust_compiler_consumes_fixed_builtin_types_from_the_shared_catalog ... ok\ntest python_syntax_recovery_cases_report_diagnostics_and_replacements ... ok\n\ntest result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s\n\n\n    Finished `test` profile [optimized + debuginfo] target(s) in 0.19s\n     Running tests/compiler_conformance.rs (target/debug/deps/compiler_conformance-f66dda9f8e7cef09)\n",
+      "output": "\nrunning 15 tests\ntest accepts_unicode_scalar_escapes_in_text_literals ... ok\ntest option_and_result_constructors_use_nested_expected_types ... ok\ntest rejects_the_current_type_and_control_flow_failures_with_stable_codes ... ok\ntest http_stdlib_exports_its_small_types_without_loading_time_or_json_modules ... ok\ntest parallel_workers_cannot_accept_or_return_native_resources ... ok\ntest private_helpers_with_the_same_name_stay_module_local ... ok\ntest public_import_collisions_are_reported_as_ambiguity ... ok\ntest private_imported_functions_are_not_visible_to_the_importer ... ok\ntest cyclic_and_escaping_imports_fail_at_the_import_site ... ok\ntest repeated_imports_resolve_to_one_module_instance ... ok\ntest bootstrap_resolver_uses_explicit_standard_and_locked_package_roots ... ok\ntest unicode_source_paths_and_independent_projects_compile ... ok\ntest concurrent_temporary_projects_remain_distinct_with_the_same_clock_tick ... ok\ntest rust_compiler_consumes_fixed_builtin_types_from_the_shared_catalog ... ok\ntest python_syntax_recovery_cases_report_diagnostics_and_replacements ... ok\n\ntest result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s\n\n\n   Compiling ring v0.17.14\n   Compiling rustls v0.23.43\n   Compiling guion-cli v0.12.0 (/Users/rmichaelthomas/guion/crates/cli)\n   Compiling rustls-webpki v0.103.15\n   Compiling tokio-rustls v0.26.4\n   Compiling hyper-rustls v0.27.9\n   Compiling reqwest v0.12.28\n   Compiling guion-runtime v0.12.0 (/Users/rmichaelthomas/guion/crates/runtime)\n    Finished `test` profile [optimized + debuginfo] target(s) in 10.27s\n     Running tests/compiler_conformance.rs (target/debug/deps/compiler_conformance-91ddaa9787a91eb8)\n",
       "status": "passed"
     },
     {
@@ -64,7 +64,7 @@
       ],
       "exit_status": 0,
       "id": "full-language-conformance",
-      "output": "\nrunning 7 tests\ntest break_and_continue_cases_compile_and_run ... ok\ntest collection_updates_preserve_preexisting_aliases ... ok\ntest function_value_cases_compile_and_run ... ok\ntest manifest_current_language_corpus_compiles_and_runs ... ok\ntest sort_cases_compile_and_run ... ok\ntest temporal_resolver_conformance_is_declared ... ok\ntest unknown_call_suggestions_are_reported ... ok\n\ntest result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s\n\n\n    Finished `test` profile [optimized + debuginfo] target(s) in 0.13s\n     Running tests/language_conformance.rs (target/debug/deps/language_conformance-8dd70f134553df28)\n",
+      "output": "\nrunning 7 tests\ntest break_and_continue_cases_compile_and_run ... ok\ntest collection_updates_preserve_preexisting_aliases ... ok\ntest function_value_cases_compile_and_run ... ok\ntest manifest_current_language_corpus_compiles_and_runs ... ok\ntest sort_cases_compile_and_run ... ok\ntest temporal_resolver_conformance_is_declared ... ok\ntest unknown_call_suggestions_are_reported ... ok\n\ntest result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s\n\n\n   Compiling guion-cli v0.12.0 (/Users/rmichaelthomas/guion/crates/cli)\n    Finished `test` profile [optimized + debuginfo] target(s) in 0.44s\n     Running tests/language_conformance.rs (target/debug/deps/language_conformance-2130fa5d732758eb)\n",
       "status": "passed"
     },
     {
@@ -80,7 +80,7 @@
       ],
       "exit_status": 0,
       "id": "default-cli-compiler-driver",
-      "output": "\nrunning 3 tests\ntest default_cli_reports_rust_compiler_import_diagnostics ... ok\ntest default_cli_compiles_without_external_compiler_tools ... ok\ntest default_cli_resolves_standard_modules_through_their_virtual_grant ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s\n\n\n    Finished `test` profile [optimized + debuginfo] target(s) in 0.12s\n     Running tests/compiler_driver.rs (target/debug/deps/compiler_driver-702a80e44cbc46b3)\n",
+      "output": "\nrunning 3 tests\ntest default_cli_reports_rust_compiler_import_diagnostics ... ok\ntest default_cli_compiles_without_external_compiler_tools ... ok\ntest default_cli_resolves_standard_modules_through_their_virtual_grant ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s\n\n\n   Compiling guion-cli v0.12.0 (/Users/rmichaelthomas/guion/crates/cli)\n    Finished `test` profile [optimized + debuginfo] target(s) in 0.30s\n     Running tests/compiler_driver.rs (target/debug/deps/compiler_driver-f7944320668dd0b3)\n",
       "status": "passed"
     }
   ],
@@ -97,13 +97,13 @@
   "required_targets": [
     "macos-aarch64"
   ],
-  "runtime_hash": "sha256:fa8c546b30ade0eed298b62b48ba71fcc064d1917debad9168b1ca3fc9f7773f",
+  "runtime_hash": "sha256:4ec4932e54ae287fed3cd7e509a9738991038cda76d85a26e6faf36ae5384910",
   "schema_version": 1,
   "skipped_targets": [],
-  "source_revision": "14c5f21f0cd270df9a86476f0c711715289fcf41",
+  "source_revision": "cedf87cfd109c2c57755333c5704b3f3230552ce",
   "status": "passed",
-  "stdlib_hash": "sha256:73ce781aa68ca83eb6762cb296de2ae3bbae2c201672530f66b89bd790c03261",
+  "stdlib_hash": "sha256:c37a91c439ec1eb42162da952947218d1553b5ee78af3c593d401d47b3b5aaaa",
   "target": "macos-aarch64",
   "unsatisfied_goal_ids": [],
-  "working_tree_digest": "sha256:e432b2a2676f99f722617e69a5136856571ac0d9f02162f0ea32e75bc153e5a3"
+  "working_tree_digest": "sha256:4ff9ded348822ed518ea049f83a55bcf3b603c0960ef4fbfa504035e743cb395"
 }
