@@ -670,6 +670,7 @@ impl Regex {
     }
 
     /// The groups of a match whose span the automata found.
+    #[allow(clippy::too_many_arguments)]
     fn finish(
         &self,
         hay: &[u8],
