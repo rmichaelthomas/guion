@@ -67,6 +67,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libarchive-tools
 
+      - name: Fetch the full history (the JSON mutation bases are read from the commit that recorded them)
+        if: github.event_name != 'pull_request'
+        run: |
+          if [ -f .git/shallow ]; then git fetch --quiet --unshallow; fi
+
       - name: Fetch the large JSON corpus files (git-ignored) for the JSON baseline tests
         if: github.event_name != 'pull_request'
         run: sh evaluation/development/json/fetch-corpus.sh
