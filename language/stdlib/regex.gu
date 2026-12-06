@@ -178,6 +178,24 @@ fn regex_all_in(pattern: Text, flags: Int, text: Text, mode: Int) -> Result[List
         Err(error):
             return Err(error)
 
+# The byte spans of every match of `pattern` in `data`, which need not be UTF-8: each span list holds
+# the start and end byte offsets of group 0, then group 1 and so on (-1 for a group that did not take
+# part). The pattern matches bytes: `(?-u)` turns Unicode off so classes, `.` and `\xHH` stand for
+# single bytes, and an empty match may fall inside a character.
+pub fn regex_find_all_bytes_spans(pattern: Text, flags: Int, data: Bytes) -> Result[List[List[Int]], StdError]:
+    return native_regex_all_spans_bytes(pattern, flags, data, 0)
+
+# Every match of `pattern` in `data` as bytes (the whole match, group 0).
+pub fn regex_find_all_bytes(pattern: Text, data: Bytes) -> Result[List[Bytes], StdError]:
+    match native_regex_all_spans_bytes(pattern, 0, data, 0):
+        Ok(all):
+            var out: List[Bytes] = []
+            for spans in all:
+                set out = list_push(out, bytes_slice(data, spans[0], spans[1]))
+            return Ok(out)
+        Err(error):
+            return Err(error)
+
 # Python's re.match: a match that starts at the beginning of `text`.
 pub fn regex_match(pattern: Text, text: Text) -> Result[Option[RegexMatch], StdError]:
     return regex_search_in(pattern, 0, text, 0, 1)

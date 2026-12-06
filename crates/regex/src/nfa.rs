@@ -55,6 +55,8 @@ pub struct Nfa {
     pub slots: usize,
     pub looks: u32,
     pub size: usize,
+    /// Whether a search starts only at character boundaries (false for byte patterns).
+    pub utf8: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,7 +237,7 @@ impl Compiler {
     fn nullable(node: &Node) -> bool {
         match node {
             Node::Empty | Node::Look(_) | Node::LookAround { .. } => true,
-            Node::Lit(_) | Node::Class(_) => false,
+            Node::Lit(_) | Node::Class(_) | Node::Bytes(_) => false,
             Node::Cat(nodes) => nodes.iter().all(Self::nullable),
             Node::Alt(nodes) => nodes.iter().any(Self::nullable),
             Node::Rep { node, min, .. } => *min == 0 || Self::nullable(node),
@@ -250,6 +252,13 @@ impl Compiler {
             Node::Empty => Ok(next),
             Node::Lit(c) => self.literal(*c, next),
             Node::Class(ranges) => self.class(ranges, next),
+            Node::Bytes(ranges) => {
+                let edges = ranges
+                    .iter()
+                    .map(|&(lo, hi)| (lo as u8, hi as u8, next))
+                    .collect();
+                self.sparse(edges)
+            }
             Node::Look(look) => {
                 let look = if self.reverse { flip(*look) } else { *look };
                 self.looks |= look_bit(look);
@@ -519,5 +528,6 @@ pub fn compile(
         slots,
         looks: c.looks,
         size: c.size,
+        utf8: true,
     })
 }

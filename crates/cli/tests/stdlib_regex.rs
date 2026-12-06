@@ -194,3 +194,27 @@ fn main() -> Int:
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn byte_strings_that_are_not_utf8_are_searched_as_bytes() {
+    let source = r##"import "std:regex"
+fn main() -> Int:
+    let data = bytes_from_ints([104, 105, 255, 104, 105, 0, 200])
+    let found = unwrap(regex_find_all_bytes("(?-u)h.", data))
+    assert(len(found) == 2)
+    assert(bytes_to_ints(found[0]) == [104, 105])
+    let spans = unwrap(regex_find_all_bytes_spans("(?-u)\\xFF(h)", 0, data))
+    assert(spans == [[2, 4, 3, 4]])
+    let high = unwrap(regex_find_all_bytes_spans("(?-u)[\\x80-\\xFF]", 0, data))
+    assert(high == [[2, 3], [6, 7]])
+    let empties = unwrap(regex_find_all_bytes_spans("(?-u)", 0, bytes_from_ints([255, 255])))
+    assert(empties == [[0, 0], [1, 1], [2, 2]])
+    return 0
+"##;
+    let output = run_source("regex-bytes", source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

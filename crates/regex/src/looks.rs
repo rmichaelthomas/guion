@@ -58,6 +58,11 @@ fn decode(bytes: &[u8]) -> Option<char> {
     char::from_u32(value)
 }
 
+/// Whether `at` is in the middle of a UTF-8 sequence.
+fn inside_char(hay: &[u8], at: usize) -> bool {
+    at > 0 && at < hay.len() && hay[at] & 0xC0 == 0x80
+}
+
 fn word_before(hay: &[u8], at: usize, unicode: bool) -> bool {
     if unicode {
         prev_char(hay, at).is_some_and(is_word_char)
@@ -128,7 +133,10 @@ impl Default for Sides {
 pub fn holds_with(look: Look, hay: &[u8], at: usize, sides: &mut Sides) -> bool {
     match look {
         Look::WordUnicode => sides.word_before(hay, at) != sides.word_after(hay, at),
-        Look::NotWordUnicode => sides.word_before(hay, at) == sides.word_after(hay, at),
+        // Not a boundary does not hold inside a character, where there is no boundary to deny.
+        Look::NotWordUnicode => {
+            !inside_char(hay, at) && sides.word_before(hay, at) == sides.word_after(hay, at)
+        }
         Look::WordStartUnicode => !sides.word_before(hay, at) && sides.word_after(hay, at),
         Look::WordEndUnicode => sides.word_before(hay, at) && !sides.word_after(hay, at),
         Look::WordStartHalfUnicode => !sides.word_before(hay, at),
@@ -155,7 +163,9 @@ pub fn holds(look: Look, hay: &[u8], at: usize) -> bool {
         Look::WordAscii => word_before(hay, at, false) != word_after(hay, at, false),
         Look::NotWordAscii => word_before(hay, at, false) == word_after(hay, at, false),
         Look::WordUnicode => word_before(hay, at, true) != word_after(hay, at, true),
-        Look::NotWordUnicode => word_before(hay, at, true) == word_after(hay, at, true),
+        Look::NotWordUnicode => {
+            !inside_char(hay, at) && word_before(hay, at, true) == word_after(hay, at, true)
+        }
         Look::WordStartAscii => !word_before(hay, at, false) && word_after(hay, at, false),
         Look::WordEndAscii => word_before(hay, at, false) && !word_after(hay, at, false),
         Look::WordStartUnicode => !word_before(hay, at, true) && word_after(hay, at, true),

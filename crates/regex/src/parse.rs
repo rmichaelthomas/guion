@@ -40,6 +40,8 @@ pub enum Node {
     Lit(char),
     /// A set of scalar values (or of bytes below 0x80 when Unicode is off).
     Class(Ranges),
+    /// A set of bytes (a byte-mode class, `.` or `\xHH` with Unicode off).
+    Bytes(Ranges),
     Look(Look),
     Cat(Vec<Node>),
     Alt(Vec<Node>),
@@ -83,6 +85,9 @@ pub struct Flags {
     pub swap: bool,
     pub crlf: bool,
     pub ascii: bool,
+    /// The text searched is bytes, not necessarily UTF-8: with Unicode off (`(?-u)`) a class or
+    /// a `\xHH` stands for bytes, `.` matches any byte, and an empty match may fall anywhere.
+    pub bytes: bool,
 }
 
 impl Default for Flags {
@@ -96,6 +101,7 @@ impl Default for Flags {
             swap: false,
             crlf: false,
             ascii: false,
+            bytes: false,
         }
     }
 }
@@ -426,6 +432,7 @@ fn max_len(node: &Node) -> Option<usize> {
     match node {
         Node::Empty | Node::Look(_) | Node::LookAround { .. } => Some(0),
         Node::Lit(_) | Node::Class(_) => Some(4),
+        Node::Bytes(_) => Some(1),
         Node::Cat(nodes) => nodes.iter().map(max_len).sum(),
         Node::Alt(nodes) => nodes
             .iter()
@@ -445,7 +452,7 @@ fn max_len(node: &Node) -> Option<usize> {
 /// Whether the node holds nothing whose meaning depends on where it sits in the pattern.
 fn plain(node: &Node) -> bool {
     match node {
-        Node::Empty | Node::Lit(_) | Node::Class(_) | Node::Look(_) => true,
+        Node::Empty | Node::Lit(_) | Node::Class(_) | Node::Bytes(_) | Node::Look(_) => true,
         Node::Cat(nodes) | Node::Alt(nodes) => nodes.iter().all(plain),
         Node::Rep { node, .. } => plain(node),
         _ => false,
@@ -1708,6 +1715,9 @@ impl<'a> Parser<'a> {
 
     /// A finished class as a node; in byte mode the class must stay within ASCII.
     fn class_node(&self, ranges: Ranges, span: Span) -> Result<Node> {
+        if !self.flags.unicode && self.flags.bytes {
+            return Ok(Node::Bytes(ranges));
+        }
         if !self.flags.unicode && ranges.last().is_some_and(|r| r.1 >= 0x80) {
             self.defer(span, "pattern can match invalid UTF-8");
             return Ok(Node::Class(Ranges::new()));
@@ -1719,6 +1729,22 @@ impl<'a> Parser<'a> {
         match prim {
             Prim::Look(look, _) => Ok(Node::Look(look)),
             Prim::Dot(span) => {
+                if !self.flags.unicode && self.flags.bytes {
+                    let mut hole: Ranges = Vec::new();
+                    if !self.flags.s {
+                        hole.push((0x0A, 0x0A));
+                        if self.flags.crlf {
+                            hole.push((0x0D, 0x0D));
+                        }
+                    }
+                    let all: Ranges = vec![(0, 0xFF)];
+                    let class = if hole.is_empty() {
+                        all
+                    } else {
+                        difference(&all, &normalize(hole))
+                    };
+                    return Ok(Node::Bytes(class));
+                }
                 if !self.flags.unicode {
                     self.defer(span, "pattern can match invalid UTF-8");
                     return Ok(Node::Class(Ranges::new()));
@@ -1777,6 +1803,9 @@ impl<'a> Parser<'a> {
 
     fn literal_node(&self, c: char, kind: LitKind, span: Span) -> Result<Node> {
         if !self.flags.unicode && kind == LitKind::HexByte && (c as u32) > 0x7F {
+            if self.flags.bytes {
+                return Ok(Node::Bytes(vec![(c as u32, c as u32)]));
+            }
             self.defer(span, "pattern can match invalid UTF-8");
             return Ok(Node::Lit(c));
         }
@@ -1935,7 +1964,10 @@ impl<'a> Parser<'a> {
                 '[' => {
                     let item_start = self.off;
                     if let Some(cls) = self.ascii_class() {
-                        if !self.flags.unicode && cls.last().is_some_and(|r| r.1 >= 0x80) {
+                        if !self.flags.unicode
+                            && !self.flags.bytes
+                            && cls.last().is_some_and(|r| r.1 >= 0x80)
+                        {
                             self.defer((item_start, self.off), "pattern can match invalid UTF-8");
                             continue;
                         }
@@ -2009,7 +2041,7 @@ impl<'a> Parser<'a> {
             if negated {
                 class = negate(&class, 0xFF);
             }
-            if class.last().is_some_and(|r| r.1 >= 0x80) {
+            if !self.flags.bytes && class.last().is_some_and(|r| r.1 >= 0x80) {
                 self.defer((start, self.off), "pattern can match invalid UTF-8");
                 class = Ranges::new();
             }
@@ -2096,7 +2128,7 @@ impl<'a> Parser<'a> {
 pub fn fixed_width(node: &Node) -> Option<usize> {
     match node {
         Node::Empty | Node::Look(_) | Node::LookAround { .. } => Some(0),
-        Node::Lit(_) | Node::Class(_) => Some(1),
+        Node::Lit(_) | Node::Class(_) | Node::Bytes(_) => Some(1),
         Node::Cat(nodes) => nodes
             .iter()
             .try_fold(0usize, |total, n| total.checked_add(fixed_width(n)?)),

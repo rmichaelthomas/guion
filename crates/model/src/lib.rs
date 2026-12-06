@@ -1625,6 +1625,7 @@ mod tests {
             RegexFunction::Compile,
             RegexFunction::SearchSpans,
             RegexFunction::AllSpans,
+            RegexFunction::AllSpansBytes,
             RegexFunction::GroupNames,
             RegexFunction::Sub,
             RegexFunction::SplitLimit,
@@ -5610,10 +5611,13 @@ pub enum RegexFunction {
     SplitLimit,
     /// `(pattern, flags, text, template, count)`: `regex_replace` (`$1`, `${name}`) with a count.
     ReplaceCount,
+    /// `(pattern, flags, bytes, mode)`: the byte spans of every match in a byte string that need
+    /// not be UTF-8; the pattern matches bytes (`(?-u)` classes, `.` and `\xHH` stand for bytes).
+    AllSpansBytes,
 }
 
 impl RegexFunction {
-    const ALL: [RegexFunction; 14] = [
+    const ALL: [RegexFunction; 15] = [
         RegexFunction::IsMatch,
         RegexFunction::Find,
         RegexFunction::FindAll,
@@ -5628,6 +5632,7 @@ impl RegexFunction {
         RegexFunction::Sub,
         RegexFunction::SplitLimit,
         RegexFunction::ReplaceCount,
+        RegexFunction::AllSpansBytes,
     ];
 
     /// The first code written in group 5 of tag 254 (artifact format 104).
@@ -5661,6 +5666,7 @@ impl RegexFunction {
             RegexFunction::Sub => "RegexSub",
             RegexFunction::SplitLimit => "RegexSplitLimit",
             RegexFunction::ReplaceCount => "RegexReplaceCount",
+            RegexFunction::AllSpansBytes => "RegexAllSpansBytes",
         }
     }
 
@@ -5688,6 +5694,7 @@ impl RegexFunction {
                 vec![t.clone(), i.clone(), t.clone(), t, i]
             }
             RegexFunction::SplitLimit => vec![t.clone(), i.clone(), t, i],
+            RegexFunction::AllSpansBytes => vec![t, i.clone(), Type::Bytes, i],
         }
     }
 

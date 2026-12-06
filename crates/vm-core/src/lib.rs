@@ -8197,7 +8197,9 @@ pub(crate) fn regex_result_type(function: RegexFunction) -> Type {
             Type::Option(Box::new(list(Type::Int))),
             Type::Record("StdError".into()),
         ),
-        RegexFunction::AllSpans => (list(list(Type::Int)), Type::Record("StdError".into())),
+        RegexFunction::AllSpans | RegexFunction::AllSpansBytes => {
+            (list(list(Type::Int)), Type::Record("StdError".into()))
+        }
         RegexFunction::GroupNames | RegexFunction::SplitLimit => {
             (list(Type::Text), Type::Record("StdError".into()))
         }
@@ -8222,7 +8224,7 @@ const REGEX_ALL_FLAGS: i64 =
     REGEX_IGNORECASE | REGEX_MULTILINE | REGEX_DOTALL | REGEX_VERBOSE | REGEX_ASCII;
 
 thread_local! {
-    static REGEX_CACHE: std::cell::RefCell<std::collections::HashMap<(String, i64), std::rc::Rc<guion_regex::Regex>>> =
+    static REGEX_CACHE: std::cell::RefCell<std::collections::HashMap<(String, i64, bool), std::rc::Rc<guion_regex::Regex>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -8255,9 +8257,18 @@ impl RegexFailure {
 
 /// Compiles `pattern` with bounded program size, reusing a small per-thread cache. The cached
 /// `Regex` is shared rather than cloned: a clone starts with empty matcher caches.
+fn rust_mode() -> guion_regex::Iteration {
+    guion_regex::Iteration::Rust
+}
+
+fn python_mode() -> guion_regex::Iteration {
+    guion_regex::Iteration::Python
+}
+
 fn compile_regex(
     pattern: &str,
     flag_bits: i64,
+    bytes: bool,
 ) -> Result<std::rc::Rc<guion_regex::Regex>, RegexFailure> {
     if flag_bits & !REGEX_ALL_FLAGS != 0 {
         return Err(RegexFailure {
@@ -8274,7 +8285,7 @@ fn compile_regex(
         });
     }
     REGEX_CACHE.with(|cache| {
-        if let Some(found) = cache.borrow().get(&(pattern.to_string(), flag_bits)) {
+        if let Some(found) = cache.borrow().get(&(pattern.to_string(), flag_bits, bytes)) {
             return Ok(std::rc::Rc::clone(found));
         }
         let flags = guion_regex::Flags {
@@ -8283,6 +8294,7 @@ fn compile_regex(
             s: flag_bits & REGEX_DOTALL != 0,
             x: flag_bits & REGEX_VERBOSE != 0,
             ascii: flag_bits & REGEX_ASCII != 0,
+            bytes,
             ..guion_regex::Flags::default()
         };
         let compiled = std::rc::Rc::new(
@@ -8294,7 +8306,7 @@ fn compile_regex(
             cache.clear();
         }
         cache.insert(
-            (pattern.to_string(), flag_bits),
+            (pattern.to_string(), flag_bits, bytes),
             std::rc::Rc::clone(&compiled),
         );
         Ok(compiled)
@@ -8374,8 +8386,10 @@ fn apply_regex(
     let text_value = |text: &str| Value::Text(SharedText::from(text));
     let mut texts: Vec<String> = Vec::new();
     let mut ints: Vec<i64> = Vec::new();
+    let mut byte_subject: Option<Shared<Vec<u8>>> = None;
     for operand in operands.drain(..) {
         match operand {
+            Value::Bytes(bytes) => byte_subject = Some(bytes),
             Value::Text(text) => texts.push(text.to_string()),
             Value::Int(n) => ints.push(n.small().ok_or(TYPE)?),
             _ => return Err(TYPE),
@@ -8386,7 +8400,8 @@ fn apply_regex(
     }
     let new_style = function.code() >= RegexFunction::FIRST_GROUP5_CODE;
     let flag_bits = if new_style { ints[0] } else { 0 };
-    let compiled = match compile_regex(&texts[0], flag_bits) {
+    let bytes_mode = function == RegexFunction::AllSpansBytes;
+    let compiled = match compile_regex(&texts[0], flag_bits, bytes_mode) {
         Ok(compiled) => compiled,
         Err(failure) => {
             return Ok(Value::ResultErr(Box::new(if new_style {
@@ -8404,6 +8419,32 @@ fn apply_regex(
             text_value(&failure.message)
         }))
     };
+    if bytes_mode {
+        let data = byte_subject.ok_or(TYPE)?;
+        let mode = if ints[1] == 0 {
+            rust_mode()
+        } else {
+            python_mode()
+        };
+        let mut matches = compiled.captures_iter_bytes(&data, mode);
+        let mut found = Vec::new();
+        loop {
+            match matches.next_match() {
+                Ok(Some(m)) => {
+                    let mut items = Vec::with_capacity(m.len() * 2);
+                    for group in 0..m.len() {
+                        let (s, e) = m.get(group).map_or((-1, -1), |(s, e)| (s as i64, e as i64));
+                        items.push(Value::Int(BigInt::from_i64(s)));
+                        items.push(Value::Int(BigInt::from_i64(e)));
+                    }
+                    found.push(Value::List(Shared::new(items)));
+                }
+                Ok(None) => break,
+                Err(error) => return Ok(fail(error)),
+            }
+        }
+        return Ok(Value::ResultOk(Box::new(Value::List(Shared::new(found)))));
+    }
     let subject = if function == RegexFunction::GroupNames || function == RegexFunction::Compile {
         ""
     } else {
@@ -8504,7 +8545,7 @@ fn apply_regex(
             }
             Err(error) => return Ok(fail(error)),
         },
-        RegexFunction::Escape => unreachable!("handled above"),
+        RegexFunction::Escape | RegexFunction::AllSpansBytes => unreachable!("handled above"),
         RegexFunction::Compile => Value::Bool(true),
         RegexFunction::GroupNames => text_list(
             compiled

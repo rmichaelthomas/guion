@@ -48,7 +48,7 @@ fn the_regex_crates_own_test_data_matches() {
     let out = run("fixtures", &["suite", suite.to_str().unwrap()]);
     assert!(
         out.contains(
-            "suite: 1076 cases, 940 run, 136 not expressible through the string API, 0 differ"
+            "suite: 1076 cases, 1066 run, 10 not expressible (a line terminator other than the line feed), 0 differ"
         ),
         "{out}"
     );

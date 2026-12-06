@@ -4705,6 +4705,17 @@
       "operation": "RegexAllSpans"
     },
     {
+      "name": "native_regex_all_spans_bytes",
+      "parameters": [
+        "Text",
+        "Int",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[List[List[Int]], Record[StdError]]",
+      "operation": "RegexAllSpansBytes"
+    },
+    {
       "name": "native_regex_group_names",
       "parameters": [
         "Text",

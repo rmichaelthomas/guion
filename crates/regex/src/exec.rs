@@ -163,7 +163,7 @@ pub fn pike_search(
     cache.current.seen.clear();
     let mut at = start;
     while at <= end {
-        if !matched && (!anchored || at == start) && is_boundary(hay, at) {
+        if !matched && (!anchored || at == start) && (!nfa.utf8 || is_boundary(hay, at)) {
             cache.slots.iter_mut().for_each(|s| *s = NONE);
             let PikeCache {
                 current,
@@ -373,7 +373,7 @@ impl<'a> Backtracker<'a> {
     pub fn search(&mut self, start: usize, out: &mut Vec<usize>) -> Result<bool, StepLimit> {
         let mut at = start;
         loop {
-            if is_boundary(self.hay, at) && self.anchored(at, out)? {
+            if (!self.nfa.utf8 || is_boundary(self.hay, at)) && self.anchored(at, out)? {
                 return Ok(true);
             }
             if at >= self.end {

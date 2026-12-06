@@ -63,10 +63,6 @@ fn suite(path: &str) {
             cols.get(5).copied().unwrap_or(""),
         );
         total += 1;
-        if file == "regex-lite.toml" {
-            skipped += 1;
-            continue;
-        }
         let mut flags = Flags::default();
         let (mut anchored, mut limit1, mut compiles, mut bounds) = (false, false, true, None);
         let mut unsupported = false;
@@ -82,7 +78,8 @@ fn suite(path: &str) {
                     let (a, b) = v.split_once(':').unwrap();
                     bounds = Some((a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()));
                 }
-                "line-terminator" | "utf8" => unsupported = true,
+                "utf8" => flags.bytes = v == "false",
+                // a line terminator other than the line feed has no counterpart in Guion
                 _ => unsupported = true,
             }
         }
@@ -90,17 +87,12 @@ fn suite(path: &str) {
             skipped += 1;
             continue;
         }
-        let mut start = 0;
-        let mut hay_ref: &str = &hay;
-        if let Some((a, b)) = bounds {
-            if b != hay.len() {
-                // an end bound narrows the haystack the assertions see, which the string API does not do
-                skipped += 1;
-                continue;
-            }
-            start = a;
-            hay_ref = &hay;
+        if file == "regex-lite.toml" {
+            // regex-lite reads \d \w \s and case folding as ASCII only
+            flags.ascii = true;
+            flags.unicode = true;
         }
+        let (start, end) = bounds.unwrap_or((0, hay.len()));
         ran += 1;
         let result = Regex::with_limit(&pattern, flags, 10 << 20);
         let regex = match result {
@@ -127,10 +119,14 @@ fn suite(path: &str) {
         }
         let full = expected.contains(',');
         let mut got = Vec::new();
+        let bytes = hay.as_bytes();
         if anchored {
             let mut at = start;
             let mut last_end: Option<usize> = None;
-            while let Some(c) = regex.match_at_start(hay_ref, at).unwrap_or(None) {
+            while let Some(c) = regex
+                .search_bytes(bytes, at, end, true, true)
+                .unwrap_or(None)
+            {
                 let (s, e) = c.get(0).unwrap();
                 if !(s == e && last_end == Some(e)) {
                     got.push(spans(&c, full));
@@ -140,17 +136,20 @@ fn suite(path: &str) {
                 }
                 last_end = Some(e);
                 if s == e {
-                    match hay_ref[e..].chars().next() {
-                        Some(ch) => at = e + ch.len_utf8(),
-                        None => break,
+                    if e >= end {
+                        break;
                     }
+                    // one byte on: a position inside a character gives no match (see the engine)
+                    let next = e + 1;
+                    at = next;
                 } else {
                     at = e;
                 }
             }
         } else {
-            let mut it = regex.captures_iter(hay_ref, Iteration::Rust);
+            let mut it = regex.captures_iter_bytes(bytes, Iteration::Rust);
             it.set_start(start);
+            it.set_end(end);
             while let Ok(Some(c)) = it.next_match() {
                 got.push(spans(&c, full));
                 if limit1 {
@@ -165,7 +164,7 @@ fn suite(path: &str) {
         }
     }
     let _ = Iteration::Rust;
-    println!("suite: {total} cases, {ran} run, {skipped} not expressible through the string API, {bad} differ");
+    println!("suite: {total} cases, {ran} run, {skipped} not expressible (a line terminator other than the line feed), {bad} differ");
 }
 
 fn text_ranges(ranges: &[(u32, u32)]) -> String {

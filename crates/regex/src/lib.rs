@@ -235,8 +235,9 @@ impl Regex {
             message: format!("Compiled regex exceeds size limit of {limit} bytes."),
             span: None,
         };
-        let fwd = nfa::compile(&parsed.node, parsed.groups, parsed.irregular, false, limit)
+        let mut fwd = nfa::compile(&parsed.node, parsed.groups, parsed.irregular, false, limit)
             .map_err(|_| size_error())?;
+        fwd.utf8 = !flags.bytes;
         let usable = !parsed.irregular && dfa::supported(&fwd);
         let fwd_dfa = usable.then(|| dfa::LazyDfa::new(&fwd, false));
         let prefilter = literal::Prefilter::new(&parsed.node, parsed.irregular || !literals);
@@ -363,6 +364,27 @@ impl Regex {
 
     pub fn captures_at(&self, hay: &str, start: usize) -> Result<Option<Captures>, Error> {
         self.search_at(hay, start, None, true)
+    }
+
+    /// A search of `hay[start..end]` for a regex over bytes; the text outside the window stays
+    /// visible to assertions. `anchored` wants a match that starts at `start`.
+    pub fn search_bytes(
+        &self,
+        hay: &[u8],
+        start: usize,
+        end: usize,
+        anchored: bool,
+        captures: bool,
+    ) -> Result<Option<Captures>, Error> {
+        self.run(
+            &self.fwd,
+            hay,
+            start,
+            end.min(hay.len()),
+            anchored,
+            None,
+            captures,
+        )
     }
 
     /// The match starting exactly at `start`.
@@ -556,7 +578,7 @@ impl Regex {
                 let Some(begin) = begin else {
                     return Some(None);
                 };
-                if begin == hay.len() && !exec::is_boundary(hay, begin) {
+                if self.fwd.utf8 && begin == hay.len() && !exec::is_boundary(hay, begin) {
                     return Some(None);
                 }
                 break (begin, hay.len());
@@ -581,7 +603,7 @@ impl Regex {
                 rdfa.find_reverse(rev, rcache, hay, from, end).ok()??
             };
             // An empty match inside a character is not a match: look again after it.
-            if begin == end && !exec::is_boundary(hay, end) {
+            if self.fwd.utf8 && begin == end && !exec::is_boundary(hay, end) {
                 if anchored {
                     return Some(None);
                 }
@@ -729,15 +751,18 @@ impl Regex {
             if slot.is_none() {
                 let node =
                     parse::Node::Cat(vec![self.node.clone(), parse::Node::Look(parse::Look::End)]);
-                let compiled = nfa::compile(&node, self.groups, self.irregular, false, self.limit)
-                    .map_err(|_| Error {
-                        kind: ErrorKind::Size,
-                        message: format!(
-                            "Compiled regex exceeds size limit of {} bytes.",
-                            self.limit
-                        ),
-                        span: None,
-                    })?;
+                let mut compiled =
+                    nfa::compile(&node, self.groups, self.irregular, false, self.limit).map_err(
+                        |_| Error {
+                            kind: ErrorKind::Size,
+                            message: format!(
+                                "Compiled regex exceeds size limit of {} bytes.",
+                                self.limit
+                            ),
+                            span: None,
+                        },
+                    )?;
+                compiled.utf8 = self.fwd.utf8;
                 *slot = Some(std::rc::Rc::new(compiled));
             }
             std::rc::Rc::clone(slot.as_ref().unwrap())
@@ -784,10 +809,12 @@ pub fn escape(text: &str) -> String {
     out
 }
 
-fn next_boundary(hay: &str, at: usize) -> usize {
+fn next_boundary(hay: &[u8], at: usize, utf8: bool) -> usize {
     let mut next = at + 1;
-    while next < hay.len() && !hay.is_char_boundary(next) {
-        next += 1;
+    if utf8 {
+        while next < hay.len() && hay[next] & 0xC0 == 0x80 {
+            next += 1;
+        }
     }
     next
 }
@@ -795,7 +822,9 @@ fn next_boundary(hay: &str, at: usize) -> usize {
 /// The matches of a pattern in a text, one after another.
 pub struct Matches<'r, 'h> {
     regex: &'r Regex,
-    hay: &'h str,
+    hay: &'h [u8],
+    /// Where the search window ends (assertions still see all of `hay`).
+    end: usize,
     pos: usize,
     last_end: Option<usize>,
     must_advance: bool,
@@ -807,28 +836,43 @@ pub struct Matches<'r, 'h> {
 impl Regex {
     /// Iterates over the matches with capture groups (cheaper without: use `find_iter`).
     pub fn captures_iter<'r, 'h>(&'r self, hay: &'h str, mode: Iteration) -> Matches<'r, 'h> {
-        Matches {
-            regex: self,
-            hay,
-            pos: 0,
-            last_end: None,
-            must_advance: false,
-            mode,
-            done: false,
-            captures: true,
-        }
+        self.iter_bytes(hay.as_bytes(), mode, true)
     }
 
     pub fn find_iter<'r, 'h>(&'r self, hay: &'h str, mode: Iteration) -> Matches<'r, 'h> {
+        self.iter_bytes(hay.as_bytes(), mode, false)
+    }
+
+    /// `captures_iter` over bytes, which need not be UTF-8 (compile the pattern with
+    /// `Flags::bytes` for it to match any byte, an empty match to fall anywhere).
+    pub fn captures_iter_bytes<'r, 'h>(
+        &'r self,
+        hay: &'h [u8],
+        mode: Iteration,
+    ) -> Matches<'r, 'h> {
+        self.iter_bytes(hay, mode, true)
+    }
+
+    pub fn find_iter_bytes<'r, 'h>(&'r self, hay: &'h [u8], mode: Iteration) -> Matches<'r, 'h> {
+        self.iter_bytes(hay, mode, false)
+    }
+
+    fn iter_bytes<'r, 'h>(
+        &'r self,
+        hay: &'h [u8],
+        mode: Iteration,
+        captures: bool,
+    ) -> Matches<'r, 'h> {
         Matches {
             regex: self,
             hay,
+            end: hay.len(),
             pos: 0,
             last_end: None,
             must_advance: false,
             mode,
             done: false,
-            captures: false,
+            captures,
         }
     }
 }
@@ -839,27 +883,38 @@ impl Matches<'_, '_> {
         self.pos = at;
     }
 
+    /// Ends the search window at `end` (the text after it stays visible to assertions).
+    pub fn set_end(&mut self, end: usize) {
+        self.end = end.min(self.hay.len());
+    }
+
     /// The next match, or an error if a backtracking search ran out of steps.
     pub fn next_match(&mut self) -> Result<Option<Captures>, Error> {
-        if self.done || self.pos > self.hay.len() {
+        if self.done || self.pos > self.end {
             return Ok(None);
         }
         match self.mode {
             Iteration::Rust => loop {
-                let Some(m) = self
-                    .regex
-                    .search_at(self.hay, self.pos, None, self.captures)?
+                let Some(m) = self.regex.run(
+                    &self.regex.fwd,
+                    self.hay,
+                    self.pos,
+                    self.end,
+                    false,
+                    None,
+                    self.captures,
+                )?
                 else {
                     self.done = true;
                     return Ok(None);
                 };
                 let (start, end) = m.span();
                 if start == end && Some(end) == self.last_end {
-                    if self.pos >= self.hay.len() {
+                    if self.pos >= self.end {
                         self.done = true;
                         return Ok(None);
                     }
-                    self.pos = next_boundary(self.hay, self.pos);
+                    self.pos = next_boundary(self.hay, self.pos, self.regex.fwd.utf8);
                     continue;
                 }
                 self.pos = end;
@@ -868,9 +923,15 @@ impl Matches<'_, '_> {
             },
             Iteration::Python => {
                 let no_empty = self.must_advance.then_some(self.pos);
-                let Some(m) = self
-                    .regex
-                    .search_at(self.hay, self.pos, no_empty, self.captures)?
+                let Some(m) = self.regex.run(
+                    &self.regex.fwd,
+                    self.hay,
+                    self.pos,
+                    self.end,
+                    false,
+                    no_empty,
+                    self.captures,
+                )?
                 else {
                     self.done = true;
                     return Ok(None);

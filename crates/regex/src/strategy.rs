@@ -101,6 +101,7 @@ pub fn byte_len(node: &Node) -> (usize, Option<usize>) {
             };
             (lo, hi)
         }
+        Node::Bytes(_) => (1, Some(1)),
         Node::Cap { node, .. } => byte_len(node),
         _ => (0, None),
     }
@@ -130,6 +131,7 @@ fn can_consume_byte(node: &Node, byte: u8) -> bool {
             c.encode_utf8(&mut buf).as_bytes().contains(&byte)
         }
         Node::Class(ranges) => byte > 0x7f || class_has(ranges, u32::from(byte)),
+        Node::Bytes(ranges) => class_has(ranges, u32::from(byte)),
         Node::Rep { node, .. } | Node::Cap { node, .. } => can_consume_byte(node, byte),
         Node::Cat(nodes) | Node::Alt(nodes) => nodes.iter().any(|n| can_consume_byte(n, byte)),
         _ => true,
