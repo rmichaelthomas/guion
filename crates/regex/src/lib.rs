@@ -605,12 +605,23 @@ impl Regex {
             }
             // A short text that holds a match at its very start is answered by one anchored
             // pass: the start is known, so the reverse scan is not needed.
-            let quick = if !anchored && hay.len() - from <= SHORT_TEXT {
+            let quick = if anchored {
+                None
+            } else if hay.len() - from <= SHORT_TEXT {
                 fdfa.find_forward_stop(&self.fwd, fcache, hay, from, true, false, &mut 0, None)
                     .ok()
                     .flatten()
             } else {
-                None
+                // A longer text: the same pass over its next few bytes, taken only when the
+                // search died inside them (so the answer cannot depend on what follows).
+                let window = &hay[..from + SHORT_TEXT];
+                let mut dead = window.len();
+                match fdfa.find_forward_stop(
+                    &self.fwd, fcache, window, from, true, false, &mut dead, None,
+                ) {
+                    Ok(Some(end)) if dead < window.len() => Some(end),
+                    _ => None,
+                }
             };
             let pre = (self.accelerated && !anchored).then_some(&self.prefilter);
             let end = match quick {
