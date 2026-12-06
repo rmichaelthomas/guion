@@ -14,7 +14,7 @@ hmac.workspace = true
 sha2.workspace = true
 
 guion-bytes-search.workspace = true
-regex = "1"
+guion-regex.workspace = true
 guion-json.workspace = true
 guion-toml.workspace = true
 

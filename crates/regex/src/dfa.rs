@@ -221,10 +221,8 @@ impl LazyDfa {
         set(Look::End, next.is_none());
         set(Look::StartLF, start || lf);
         set(Look::EndLF, next.is_none() || next == Some(b'\n'));
-        for (ascii, unicode) in [(Look::WordAscii, Look::WordUnicode)] {
-            set(ascii, before != after);
-            set(unicode, before != after);
-        }
+        set(Look::WordAscii, before != after);
+        set(Look::WordUnicode, before != after);
         set(Look::NotWordAscii, before == after);
         set(Look::NotWordUnicode, before == after);
         set(Look::WordStartAscii, !before && after);

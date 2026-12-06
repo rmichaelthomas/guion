@@ -53,7 +53,6 @@ pub struct Nfa {
     pub start_unanchored: StateId,
     pub groups: usize,
     pub slots: usize,
-    pub reverse: bool,
     pub looks: u32,
     pub size: usize,
 }
@@ -387,7 +386,7 @@ pub fn utf8_sequences(lo: u32, hi: u32, out: &mut Vec<Vec<(u8, u8)>>) {
         }
     }
     let mut stack: Vec<(u32, u32)> = vec![(lo, hi)];
-    'outer: while let Some((mut start, mut end)) = stack.pop() {
+    'outer: while let Some((start, mut end)) = stack.pop() {
         loop {
             if start < 0xE000 && end > 0xD7FF {
                 stack.push((0xE000, end));
@@ -432,7 +431,7 @@ pub fn utf8_sequences(lo: u32, hi: u32, out: &mut Vec<Vec<(u8, u8)>>) {
             }
             let (mut a, mut b) = ([0u8; 4], [0u8; 4]);
             let n = char::from_u32(start).unwrap().encode_utf8(&mut a).len();
-            char::from_u32(end).unwrap().encode_utf8(&mut b).len();
+            let _ = char::from_u32(end).unwrap().encode_utf8(&mut b).len();
             out.push((0..n).map(|i| (a[i], b[i])).collect());
             continue 'outer;
         }
@@ -476,7 +475,6 @@ pub fn compile(
         start_unanchored: placeholder,
         groups,
         slots,
-        reverse,
         looks: c.looks,
         size: c.size,
     })

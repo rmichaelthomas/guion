@@ -250,7 +250,7 @@ fn has_look(node: &Node) -> bool {
 fn find_pairs(pairs: &[(u8, u8)], hay: &[u8]) -> Option<usize> {
     const BLOCK: usize = 32;
     let mut at = 0;
-    while at + BLOCK + 1 <= hay.len() {
+    while at + BLOCK < hay.len() {
         let a: &[u8; BLOCK] = hay[at..at + BLOCK].try_into().unwrap();
         let b: &[u8; BLOCK] = hay[at + 1..at + 1 + BLOCK].try_into().unwrap();
         let mut hit = [0u8; BLOCK];

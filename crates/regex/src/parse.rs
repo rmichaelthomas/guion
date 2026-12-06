@@ -286,7 +286,7 @@ struct Parser<'a> {
     open_classes: Vec<Span>,
 }
 
-fn is_meta(c: char) -> bool {
+pub fn is_meta(c: char) -> bool {
     matches!(
         c,
         '\\' | '.'
@@ -675,7 +675,7 @@ impl<'a> Parser<'a> {
                 }
                 '[' => {
                     let start = self.off;
-                    let class = self.parse_bracket(0)?;
+                    let class = self.parse_bracket()?;
                     let end = self.off;
                     let node = self.class_node(class, (start, end))?;
                     items.push(Item::Node(node));
@@ -1696,11 +1696,7 @@ impl<'a> Parser<'a> {
     fn class_literal(&self, prim: &Prim) -> Result<Option<u32>> {
         match prim {
             Prim::Lit { c, kind, span } => {
-                if self.flags.unicode {
-                    Ok(Some(*c as u32))
-                } else if *kind == LitKind::HexByte {
-                    Ok(Some(*c as u32))
-                } else if c.is_ascii() {
+                if self.flags.unicode || *kind == LitKind::HexByte || c.is_ascii() {
                     Ok(Some(*c as u32))
                 } else {
                     self.defer(*span, "Unicode not allowed here");
@@ -1778,7 +1774,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_bracket(&mut self, depth: usize) -> Result<Ranges> {
+    fn parse_bracket(&mut self) -> Result<Ranges> {
         let start = self.off;
         let unclosed = |p: &Self, span: Span| p.err(span, "unclosed character class");
         if !self.bump_and_bump_space() {
@@ -1842,7 +1838,7 @@ impl<'a> Parser<'a> {
                         operand = union(&operand, &normalize(cls));
                         continue;
                     }
-                    let nested = self.parse_bracket(depth + 1)?;
+                    let nested = self.parse_bracket()?;
                     operand = union(&operand, &nested);
                 }
                 ']' => {

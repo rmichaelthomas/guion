@@ -46,14 +46,14 @@ fn main() -> Int:
 }
 
 #[test]
-fn invalid_patterns_and_unsupported_features_return_errors_and_matching_stays_linear() {
+fn invalid_patterns_return_errors_and_ordinary_matching_stays_linear() {
     let source = r##"import "std:regex"
 import "std:types"
 fn main() -> Int:
     assert(not is_ok(regex_is_match("(", "x")))
     assert(not is_ok(regex_find_all("[a-", "x")))
-    assert(not is_ok(regex_is_match("(a)\\1", "aa")))
-    assert(not is_ok(regex_is_match("(?=a)a", "a")))
+    assert(not is_ok(regex_is_match("(?<=a+)b", "ab")))
+    assert(not is_ok(regex_is_match("(a)\\2", "aa")))
     match regex_is_match("(", "x"):
         Ok(found):
             return 1
@@ -69,6 +69,125 @@ fn main() -> Int:
     return 0
 "##;
     let output = run_source("regex-errors", source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+// Backreferences, lookaround, atomic groups, possessive quantifiers and conditionals are accepted;
+// the expected values come from CPython 3.15's re.
+#[test]
+fn python_features_match_cpython() {
+    let source = r##"import "std:regex"
+fn main() -> Int:
+    assert(unwrap(regex_is_match("(a)\\1", "aa")))
+    assert(not unwrap(regex_is_match("(a)\\1", "ab")))
+    assert(unwrap(regex_is_match("(?P<c>.)(?P=c)", "xyy")))
+    assert(unwrap(regex_find_all("(?<=a)b", "abab")) == ["b", "b"])
+    assert(unwrap(regex_find_all("(?<!a)b", "abbb")) == ["b", "b"])
+    assert(unwrap(regex_replace("(?>a+)b", "aaab aab", "X")) == "X X")
+    assert(unwrap(regex_replace("a*+b", "aaab", "X")) == "X")
+    assert(not unwrap(regex_is_match("a++a", "aaa")))
+    assert(unwrap(regex_find_all("(a)?(?(1)b|c)", "abc")) == ["ab", "c"])
+    assert(unwrap(regex_is_match("(?i)k", "\u{212a}")))
+    return 0
+"##;
+    let output = run_source("regex-python", source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn match_records_compiled_patterns_and_python_replacement_match_cpython() {
+    let source = r##"import "std:regex"
+import "std:types"
+fn shout(m: RegexMatch) -> Text:
+    return "<" + m.text + ">"
+
+fn main() -> Int:
+    let found = unwrap(unwrap(regex_find_match("(?P<y>\\d{4})-(\\d+)?", "on 2026- ok")))
+    assert(found.text == "2026-")
+    assert(found.start == 3)
+    assert(found.end == 8)
+    assert(len(found.groups) == 2)
+    assert(unwrap(found.groups[0]).start == 3)
+    assert(unwrap(found.groups[0]).end == 7)
+    assert(not is_some(found.groups[1]))
+    assert(unwrap(map_get(found.named, "y")).text == "2026")
+    assert(not is_some(unwrap(regex_match("b", "ab"))))
+    assert(is_some(unwrap(regex_fullmatch("a+", "aaa"))))
+    assert(not is_some(unwrap(regex_fullmatch("a+", "aab"))))
+    assert(not is_some(unwrap(regex_search_from("^b", "a\nb", 1))))
+    assert(unwrap(unwrap(regex_search_from("b", "abab", 2))).start == 3)
+    assert(unwrap(regex_group_names("(?P<a>.)(.)(?P<b>.)")) == ["a", "", "b"])
+    assert(unwrap(regex_sub("(\\w+) (\\w+)", "hello world", "\\2 \\1", 0)) == "world hello")
+    assert(unwrap(regex_sub("(?P<a>x)", "axbx", "[\\g<a>\\g<a>]", 1)) == "a[xx]bx")
+    assert(unwrap(regex_sub("x*", "abxd", "-", 0)) == "-a-b--d-")
+    assert(unwrap(regex_split_limit("(,)\\s*", "a, b,c", 1)) == ["a", ",", "b,c"])
+    assert(unwrap(regex_split_limit("x*", "axbc", 0)) == ["", "a", "", "b", "c", ""])
+    assert(unwrap(regex_replace_count("[0-9]+", "a1 b22 c3", "#", 2)) == "a# b# c3")
+    assert(unwrap(regex_replace_with("[0-9]+", "a1 b22", shout)) == "a<1> b<22>")
+    let re = unwrap(regex_compile("^b", regex_multiline()))
+    assert(unwrap(regex_compiled_is_match(re, "a\nb")))
+    assert(not unwrap(regex_is_match("^b", "a\nb")))
+    let ci = unwrap(regex_compile("straSSe", regex_ignorecase()))
+    assert(unwrap(regex_compiled_is_match(ci, "STRASSE")))
+    assert(unwrap(regex_compiled_find_all(ci, "strasse STRASSE")) == ["strasse", "STRASSE"])
+    assert(unwrap(regex_compiled_split(re, "a\nb\nc")) == ["a\n", "\nc"])
+    return 0
+"##;
+    let output = run_source("regex-records", source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn new_functions_report_syntax_size_and_limit_errors_with_codes() {
+    let source = r##"import "std:regex"
+import "std:types"
+fn main() -> Int:
+    match regex_compile("ab(", 0):
+        Ok(done):
+            return 1
+        Err(problem):
+            assert(problem.code == "E_REGEX_SYNTAX")
+            assert(problem.column == 3)
+    match regex_compile("a", 4):
+        Ok(done):
+            return 2
+        Err(problem):
+            assert(problem.code == "E_REGEX_FLAGS")
+    match regex_compile("(((a{1000}){1000}){1000}){1000}", 0):
+        Ok(done):
+            return 3
+        Err(problem):
+            assert(problem.code == "E_REGEX_SIZE")
+    var long = ""
+    var count = 0
+    while count < 40:
+        set long = long + "a"
+        set count = count + 1
+    match regex_find_match("(a+)+\\1b", long):
+        Ok(found):
+            return 4
+        Err(problem):
+            assert(problem.code == "E_REGEX_LIMIT")
+    match regex_sub("a", "a", "\\2", 0):
+        Ok(done):
+            return 5
+        Err(problem):
+            assert(problem.code == "E_REGEX_TEMPLATE")
+    return 0
+"##;
+    let output = run_source("regex-codes", source);
     assert!(
         output.status.success(),
         "{}",

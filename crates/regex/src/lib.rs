@@ -505,6 +505,19 @@ fn ends_with_end(node: &parse::Node) -> bool {
     }
 }
 
+/// The text with every character that has a meaning in a pattern escaped, so that the pattern
+/// matches the text literally.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if parse::is_meta(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn next_boundary(hay: &str, at: usize) -> usize {
     let mut next = at + 1;
     while next < hay.len() && !hay.is_char_boundary(next) {
