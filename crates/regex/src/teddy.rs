@@ -702,6 +702,154 @@ unsafe fn wide_find<const N: usize>(want: [u8; 3], hay: &[u8]) -> Result<usize, 
     }
 }
 
+/// A substring search that looks, a vector at a time, for two rare bytes of the needle at their
+/// offsets and checks the whole needle at each place both are. Where it meets too many false
+/// places the caller's own search finishes the text.
+#[derive(Debug)]
+pub struct PackedPair {
+    needle: Vec<u8>,
+    i: usize,
+    j: usize,
+}
+
+impl PackedPair {
+    pub fn new(needle: &[u8]) -> Option<PackedPair> {
+        if !cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) || needle.len() < 2 {
+            return None;
+        }
+        let rank = |k: usize| guion_bytes_search::byte_rank(needle[k]);
+        let mut order: Vec<usize> = (0..needle.len()).collect();
+        order.sort_by_key(|&k| (rank(k), k));
+        // Two different offsets; two different bytes when the needle has them.
+        let i = order[0];
+        let j = order
+            .iter()
+            .copied()
+            .skip(1)
+            .find(|&k| needle[k] != needle[i])
+            .unwrap_or(order[1]);
+        Some(PackedPair {
+            needle: needle.to_vec(),
+            i: i.min(j),
+            j: i.max(j),
+        })
+    }
+
+    /// The first place the needle starts in `hay`; `finish` searches the rest when this search
+    /// meets many false places.
+    pub fn find(&self, hay: &[u8], finish: impl Fn(&[u8]) -> Option<usize>) -> Option<usize> {
+        let m = self.needle.len();
+        if hay.len() < 2048 {
+            return finish(hay);
+        }
+        let (a, b) = (self.needle[self.i], self.needle[self.j]);
+        let mut pos = 0;
+        let mut false_hits = 0usize;
+        while pos + 64 + self.j < hay.len() && pos + m <= hay.len() {
+            // SAFETY: NEON is part of every aarch64 target and SSE2 of every x86_64 one; the
+            // loop bound keeps every load inside `hay`.
+            let found = unsafe { wide_pair(a, b, self.i, self.j, hay, pos) };
+            let Some(cand) = found else {
+                return self.tail(hay, hay.len().saturating_sub(self.j + 63).max(pos));
+            };
+            if cand + m <= hay.len()
+                && crate::literal::same_bytes(&hay[cand..cand + m], &self.needle)
+            {
+                return Some(cand);
+            }
+            false_hits += 1;
+            pos = cand + 1;
+            if false_hits >= 16 && pos < false_hits * 24 {
+                return finish(&hay[pos..]).map(|p| p + pos);
+            }
+        }
+        self.tail(hay, pos)
+    }
+
+    fn tail(&self, hay: &[u8], from: usize) -> Option<usize> {
+        let m = self.needle.len();
+        (from..hay.len().saturating_sub(m - 1))
+            .find(|&p| crate::literal::same_bytes(&hay[p..p + m], &self.needle))
+    }
+}
+
+/// The first position `p >= pos` below the loop's bound where `hay[p + i] == a` and
+/// `hay[p + j] == b`, looking at 64 positions a step.
+///
+/// # Safety
+/// The caller keeps `pos + 64 + j <= hay.len()` for the first step; later steps are checked here.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn wide_pair(a: u8, b: u8, i: usize, j: usize, hay: &[u8], mut pos: usize) -> Option<usize> {
+    use std::arch::aarch64::*;
+    // SAFETY: each load reads 16 bytes at `pos + k + i` or `+ j`, below `pos + 64 + j`, which the
+    // loop condition keeps within `hay`.
+    unsafe {
+        let (va, vb) = (vdupq_n_u8(a), vdupq_n_u8(b));
+        let base = hay.as_ptr();
+        while pos + 64 + j <= hay.len() {
+            let mut h = [vdupq_n_u8(0); 4];
+            for (k, slot) in h.iter_mut().enumerate() {
+                let x = vld1q_u8(base.add(pos + 16 * k + i));
+                let y = vld1q_u8(base.add(pos + 16 * k + j));
+                *slot = vandq_u8(vceqq_u8(x, va), vceqq_u8(y, vb));
+            }
+            if vmaxvq_u8(vorrq_u8(vorrq_u8(h[0], h[1]), vorrq_u8(h[2], h[3]))) != 0 {
+                for (k, v) in h.into_iter().enumerate() {
+                    let narrowed = vshrn_n_u16::<4>(vreinterpretq_u16_u8(v));
+                    let bits = vget_lane_u64::<0>(vreinterpret_u64_u8(narrowed));
+                    if bits != 0 {
+                        return Some(pos + 16 * k + (bits.trailing_zeros() / 4) as usize);
+                    }
+                }
+            }
+            pos += 64;
+        }
+    }
+    None
+}
+
+/// # Safety
+/// As for the aarch64 form.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn wide_pair(a: u8, b: u8, i: usize, j: usize, hay: &[u8], mut pos: usize) -> Option<usize> {
+    use std::arch::x86_64::*;
+    // SAFETY: each load reads 16 bytes at `pos + k + i` or `+ j`, below `pos + 64 + j`, which the
+    // loop condition keeps within `hay`.
+    unsafe {
+        let (va, vb) = (_mm_set1_epi8(a as i8), _mm_set1_epi8(b as i8));
+        let base = hay.as_ptr();
+        while pos + 64 + j <= hay.len() {
+            let mut h = [_mm_setzero_si128(); 4];
+            for (k, slot) in h.iter_mut().enumerate() {
+                let x = _mm_loadu_si128(base.add(pos + 16 * k + i) as *const __m128i);
+                let y = _mm_loadu_si128(base.add(pos + 16 * k + j) as *const __m128i);
+                *slot = _mm_and_si128(_mm_cmpeq_epi8(x, va), _mm_cmpeq_epi8(y, vb));
+            }
+            if _mm_movemask_epi8(_mm_or_si128(
+                _mm_or_si128(h[0], h[1]),
+                _mm_or_si128(h[2], h[3]),
+            )) != 0
+            {
+                for (k, v) in h.into_iter().enumerate() {
+                    let bits = _mm_movemask_epi8(v) as u32;
+                    if bits != 0 {
+                        return Some(pos + 16 * k + bits.trailing_zeros() as usize);
+                    }
+                }
+            }
+            pos += 64;
+        }
+    }
+    None
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+unsafe fn wide_pair(_: u8, _: u8, _: usize, _: usize, _: &[u8], _: usize) -> Option<usize> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -777,5 +925,29 @@ mod tests {
             hay[at] = b'a';
         }
         assert_eq!(find_any_byte(b"z", b""), None);
+    }
+
+    #[test]
+    fn the_packed_pair_search_finds_what_the_plain_search_finds() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..400 {
+            let needle: Vec<u8> = (0..2 + round % 6)
+                .map(|_| b"abc"[(next() % 3) as usize])
+                .collect();
+            let len = (next() % 400) as usize;
+            let hay: Vec<u8> = (0..len).map(|_| b"abc"[(next() % 3) as usize]).collect();
+            let want = hay.windows(needle.len()).position(|w| w == &needle[..]);
+            let pair = PackedPair::new(&needle).unwrap();
+            let got = pair.find(&hay, |rest| {
+                rest.windows(needle.len()).position(|w| w == &needle[..])
+            });
+            assert_eq!(got, want, "{needle:?} {hay:?}");
+        }
     }
 }

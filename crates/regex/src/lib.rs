@@ -211,6 +211,8 @@ pub struct Regex {
     min_len: usize,
     /// For a pattern that starts with `^` and ends with `$`: the longest text it can match.
     whole_max: Option<usize>,
+    /// Every match starts at the start of the text.
+    start_anchored: bool,
     fwd: nfa::Nfa,
     /// The reverse automaton and its DFA, built when a search first needs them.
     revs: std::cell::OnceCell<Option<(nfa::Nfa, dfa::LazyDfa)>>,
@@ -301,6 +303,7 @@ impl Regex {
             irregular: parsed.irregular,
             limit,
             min_len: strategy::byte_len(&node).0,
+            start_anchored: starts_anchored(&node),
             whole_max: if starts_anchored(&node) && end_anchored {
                 strategy::byte_len(&node).1
             } else {
@@ -507,6 +510,11 @@ impl Regex {
         {
             return Ok(None);
         }
+        // A pattern that begins with the start of the text matches there or nowhere.
+        if self.start_anchored && start > 0 {
+            return Ok(None);
+        }
+        let anchored = anchored || self.start_anchored;
         let mut out: Vec<usize> = Vec::new();
         if self.irregular {
             let budget = STEP_BUDGET + STEPS_PER_BYTE * (end - start) as u64;
