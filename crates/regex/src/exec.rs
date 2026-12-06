@@ -183,6 +183,8 @@ pub fn pike_search(
     let mut matched = false;
     cache.current.list.clear();
     cache.current.seen.clear();
+    // What the sides of a position are was worked out for the text of the last search.
+    cache.sides = Sides::new();
     let mut at = start;
     while at <= end {
         if !matched && (!anchored || at == start) && (!nfa.utf8 || is_boundary(hay, at)) {
