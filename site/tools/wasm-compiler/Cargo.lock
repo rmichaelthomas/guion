@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "guion-compiler"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "guion-json",
  "guion-model",
@@ -67,11 +67,11 @@ dependencies = [
 
 [[package]]
 name = "guion-json"
-version = "0.12.0"
+version = "0.13.0"
 
 [[package]]
 name = "guion-model"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "guion-json",
 ]

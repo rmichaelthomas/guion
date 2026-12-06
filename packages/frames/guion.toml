@@ -1,7 +1,7 @@
 [package]
 name = "frames"
 version = "0.4.0"
-guion = ">=0.12.0"
+guion = ">=0.13.0"
 entry = "src/lib.gu"
 exports = ["src/lib.gu", "src/column.gu", "src/math.gu", "src/frame.gu", "src/io.gu", "src/show.gu", "src/group.gu", "src/summary.gu", "src/join.gu", "src/window.gu", "src/reshape.gu", "src/text.gu", "src/cast.gu", "src/timestamp.gu", "src/apply.gu", "src/parquet.gu"]
 
