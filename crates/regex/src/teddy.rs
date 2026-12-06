@@ -94,7 +94,7 @@ pub struct Teddy {
     /// Chosen on the first search of enough text: the offsets at which the bytes of the literals
     /// are rarest in that text (which depends on the language: the lead byte of a Cyrillic
     /// letter is half of all the bytes, the byte after it much fewer).
-    tables: std::cell::OnceCell<Tables>,
+    tables: std::cell::OnceCell<Option<Tables>>,
 }
 
 impl Teddy {
@@ -122,7 +122,7 @@ impl Teddy {
     }
 
     /// The tables for the three offsets where `sample` accepts the fewest bytes.
-    fn choose(&self, sample: &[u8]) -> Tables {
+    fn choose(&self, sample: &[u8]) -> Option<Tables> {
         let lits = &self.lits;
         let reachable = self.shortest.min(OFFSETS);
         let mut scored: Vec<(usize, usize)> = (0..reachable)
@@ -154,6 +154,11 @@ impl Teddy {
                 m = i + 1;
             }
         }
+        // Too many candidates to beat the caller's other searches (a two-byte keyword set in
+        // ordinary text, say): leave it to them.
+        if best > 1.0 {
+            return None;
+        }
         let mut chosen: Vec<usize> = scored[..m].iter().map(|&(_, k)| k).collect();
         chosen.sort_unstable();
         let mut offs = [0usize; 3];
@@ -179,13 +184,13 @@ impl Teddy {
             lo[j] = [0xFF; 16];
             hi[j] = [0xFF; 16];
         }
-        Tables {
+        Some(Tables {
             m,
             offs,
             reach: offs[m - 1],
             lo,
             hi,
-        }
+        })
     }
 
     /// The same searcher with the vector code switched off, for tests that compare the two.
@@ -198,7 +203,7 @@ impl Teddy {
         let rest = &hay[p..];
         self.lits
             .iter()
-            .any(|l| rest.len() >= l.len() && rest[0] == l[0] && rest[..l.len()] == l[..])
+            .any(|l| rest.len() >= l.len() && crate::literal::same_bytes(&rest[..l.len()], l))
     }
 
     /// The first position where one of the literals starts, by looking at every position.
@@ -208,15 +213,23 @@ impl Teddy {
     }
 
     /// The first position where one of the literals starts.
-    pub fn find(&self, hay: &[u8]) -> Option<usize> {
-        #[allow(unused_mut)]
-        let mut pos = 0;
+    ///
+    /// `None` means the caller should search another way: the literals are too common in the
+    /// text first searched for this search to beat the other ones.
+    pub fn find(&self, hay: &[u8]) -> Option<Option<usize>> {
         if hay.len() < SAMPLE_MIN && self.tables.get().is_none() {
-            return (0..hay.len()).find(|&p| self.starts_at(hay, p));
+            return Some((0..hay.len()).find(|&p| self.starts_at(hay, p)));
         }
         let t = self
             .tables
-            .get_or_init(|| self.choose(&hay[..hay.len().min(SAMPLE)]));
+            .get_or_init(|| self.choose(&hay[..hay.len().min(SAMPLE)]))
+            .as_ref()?;
+        Some(self.find_vector(t, hay))
+    }
+
+    fn find_vector(&self, t: &Tables, hay: &[u8]) -> Option<usize> {
+        #[allow(unused_mut)]
+        let mut pos = 0;
         match self.isa {
             #[cfg(target_arch = "aarch64")]
             Isa::Neon => {
@@ -275,6 +288,14 @@ impl Teddy {
     #[target_feature(enable = "neon")]
     unsafe fn neon_loop<const M: usize>(&self, t: &Tables, hay: &[u8]) -> Option<usize> {
         let mut pos = 0;
+        // Four blocks at a time while none holds a candidate.
+        while pos + 64 + t.reach <= hay.len() {
+            // SAFETY: NEON is on; the loop bound keeps the loads of all four blocks inside.
+            if unsafe { neon_any4::<M>(t, hay, pos) } {
+                break;
+            }
+            pos += 64;
+        }
         while pos + 32 + t.reach <= hay.len() {
             // SAFETY: NEON is on; the loop bound keeps the 16-byte loads of both blocks, at
             // every offset, inside `hay`.
@@ -391,6 +412,28 @@ unsafe fn neon_blocks<const M: usize>(t: &Tables, hay: &[u8], pos: usize) -> (u6
             return (0, 0);
         }
         (neon_nibbles(a), neon_nibbles(b))
+    }
+}
+
+/// Whether any lane of the four blocks at `pos`, `pos + 16`, `pos + 32` and `pos + 48` is a
+/// candidate.
+///
+/// # Safety
+/// `pos + 64 + t.reach <= hay.len()`.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn neon_any4<const M: usize>(t: &Tables, hay: &[u8], pos: usize) -> bool {
+    use std::arch::aarch64::*;
+    // SAFETY: all four blocks are inside by the caller's bound.
+    unsafe {
+        let a = neon_acc::<M>(t, hay, pos);
+        let b = neon_acc::<M>(t, hay, pos + 16);
+        let c = neon_acc::<M>(t, hay, pos + 32);
+        let d = neon_acc::<M>(t, hay, pos + 48);
+        let both = vorrq_u8(vorrq_u8(a, b), vorrq_u8(c, d));
+        let wide = vreinterpretq_u64_u8(both);
+        vgetq_lane_u64::<0>(wide) | vgetq_lane_u64::<1>(wide) != 0
     }
 }
 
@@ -516,8 +559,12 @@ mod tests {
                 let hay: Vec<u8> = (0..len)
                     .map(|_| alphabet[rng.below(alphabet.len())])
                     .collect();
-                assert_eq!(fast.find(&hay), plain.find_scalar(&hay), "{lits:?} {hay:?}");
-                assert_eq!(plain.find(&hay), plain.find_scalar(&hay));
+                if let Some(found) = fast.find(&hay) {
+                    assert_eq!(found, plain.find_scalar(&hay), "{lits:?} {hay:?}");
+                }
+                if let Some(found) = plain.find(&hay) {
+                    assert_eq!(found, plain.find_scalar(&hay));
+                }
             }
         }
     }
@@ -529,8 +576,8 @@ mod tests {
         for at in 0..300 {
             let mut hay = vec![b'x'; 400];
             hay[at..at + 6].copy_from_slice(b"needle");
-            assert_eq!(t.find(&hay), Some(at));
-            assert_eq!(t.find(&hay[..at + 5]), None);
+            assert_eq!(t.find(&hay), Some(Some(at)));
+            assert_eq!(t.find(&hay[..at + 5]), Some(None));
         }
     }
 }

@@ -166,7 +166,7 @@ enum Kind {
         want_second: u8,
     },
     /// A vector search for the literals (checked, so it finds only real starts).
-    Teddy(Box<crate::teddy::Teddy>),
+    Teddy(Box<crate::teddy::Teddy>, Box<Kind>),
     /// Any other set of first bytes.
     Table(Box<[bool; 256]>),
 }
@@ -209,7 +209,7 @@ impl Prefilter {
         }
         // Looks make the literal match necessary but not sufficient.
         let exact = seq.lits.iter().all(|(_, e)| *e) && !has_look(node);
-        Self::from_lits(seq.lits.into_iter().map(|(l, _)| l).collect(), exact)
+        Self::build(seq.lits.into_iter().map(|(l, _)| l).collect(), exact, true)
     }
 
     /// The literals that every match of the node must begin with one of, when there are some.
@@ -228,6 +228,11 @@ impl Prefilter {
     }
 
     pub fn from_lits(all: Vec<Vec<u8>>, exact: bool) -> Self {
+        Self::build(all, exact, false)
+    }
+
+    /// `vector`: whether a vector search may be used for a set of literals.
+    fn build(all: Vec<Vec<u8>>, exact: bool, vector: bool) -> Self {
         let mut lits: Vec<Vec<u8>> = Vec::new();
         for l in &all {
             if !lits.contains(l) {
@@ -244,13 +249,12 @@ impl Prefilter {
             firsts.sort_unstable();
             firsts.dedup();
             let shortest = lits.iter().map(|l| l.len()).min().unwrap_or(0);
-            let teddy = if shortest >= 2 {
+            let teddy = if vector && shortest >= 2 {
                 crate::teddy::Teddy::new(&lits)
             } else {
                 None
             };
-            match best_pairs(&lits) {
-                _ if teddy.is_some() => Kind::Teddy(Box::new(teddy.unwrap())),
+            let base = match best_pairs(&lits) {
                 Some((first, second, pairs)) => match masks(&pairs) {
                     Some((mask_first, want_first, mask_second, want_second)) => Kind::Masked {
                         first,
@@ -268,6 +272,10 @@ impl Prefilter {
                 },
                 None if firsts.len() <= 3 => Kind::Bytes(firsts),
                 None => Self::table(&firsts),
+            };
+            match teddy {
+                Some(teddy) => Kind::Teddy(Box::new(teddy), Box::new(base)),
+                None => base,
             }
         };
         Prefilter { kind, lits, exact }
@@ -290,7 +298,7 @@ impl Prefilter {
                 let lit = &self.lits[0];
                 lit.len() >= 2 || !is_common_byte(lit[0])
             }
-            Kind::Pairs { .. } | Kind::Masked { .. } | Kind::Teddy(_) => true,
+            Kind::Pairs { .. } | Kind::Masked { .. } | Kind::Teddy(..) => true,
             Kind::Bytes(bytes) => bytes.iter().all(|&b| !is_common_byte(b)),
         }
     }
@@ -299,7 +307,7 @@ impl Prefilter {
     pub fn literal_len_at(&self, hay: &[u8], at: usize) -> Option<usize> {
         self.lits
             .iter()
-            .find(|lit| hay[at..].starts_with(lit))
+            .find(|lit| lit_at(hay, at, lit))
             .map(|lit| lit.len())
     }
 
@@ -315,8 +323,12 @@ impl Prefilter {
     /// The first position at or after `at` where a match could start.
     pub fn find(&self, hay: &[u8], at: usize) -> Option<usize> {
         let tail = &hay[at..];
-        let found = match &self.kind {
-            Kind::None => return Some(at),
+        Self::find_in(&self.kind, tail).map(|i| at + i)
+    }
+
+    fn find_in(kind: &Kind, tail: &[u8]) -> Option<usize> {
+        match kind {
+            Kind::None => Some(0),
             Kind::Single(finder) => finder.find(tail),
             Kind::Bytes(bytes) => match bytes.len() {
                 1 => find_byte(bytes[0], tail),
@@ -340,10 +352,12 @@ impl Prefilter {
                 (*second, *mask_second, *want_second),
                 tail,
             ),
-            Kind::Teddy(teddy) => teddy.find(tail),
+            Kind::Teddy(teddy, other) => match teddy.find(tail) {
+                Some(found) => found,
+                None => Self::find_in(other, tail),
+            },
             Kind::Table(table) => tail.iter().position(|&b| table[b as usize]),
-        };
-        found.map(|i| at + i)
+        }
     }
 
     /// The first occurrence of one of the literals at or after `at`: where it starts and its
@@ -363,7 +377,7 @@ impl Prefilter {
     pub fn match_at(&self, hay: &[u8], at: usize) -> Option<(usize, usize)> {
         self.lits
             .iter()
-            .find(|lit| hay[at..].starts_with(lit))
+            .find(|lit| lit_at(hay, at, lit))
             .map(|lit| (at, at + lit.len()))
     }
 
@@ -378,12 +392,35 @@ impl Prefilter {
         loop {
             let p = self.find(hay, from)?;
             for lit in &self.lits {
-                if hay[p..].starts_with(lit) {
+                if lit_at(hay, p, lit) {
                     return Some((p, p + lit.len()));
                 }
             }
             from = p + 1;
         }
+    }
+}
+
+/// Whether two slices of equal length are equal, a byte at a time (the literals are short, and a
+/// call to the library comparison costs more than the loop).
+#[inline]
+pub fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `lit` is at `at` of `hay` (the first byte is compared before the rest).
+#[inline]
+fn lit_at(hay: &[u8], at: usize, lit: &[u8]) -> bool {
+    match hay.get(at..at + lit.len()) {
+        Some(window) => same_bytes(window, lit),
+        None => false,
     }
 }
 

@@ -219,9 +219,14 @@ pub fn measure(engine: &dyn Engine, bench: &Bench, runs: usize) -> Option<(u64, 
         "count-spans" => engine.count_spans(&bench.haystack),
         _ => engine.count_captures(&bench.haystack),
     };
-    let first = Instant::now();
+    // One untimed run first: the lazily built tables of an engine (the first search of either
+    // engine builds some) must not decide how many repeats a short lane gets, or the clock's own
+    // cost ends up in the figure.
     let result = run(engine);
+    let first = Instant::now();
+    let again = run(engine);
     let once = first.elapsed();
+    assert_eq!(again, result);
     if once.as_secs_f64() > 4.0 {
         return None;
     }
