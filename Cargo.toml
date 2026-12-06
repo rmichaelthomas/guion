@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/bytes-search", "crates/regex", "crates/json", "crates/toml", "crates/unicode", "crates/model", "crates/crypto", "crates/compiler", "crates/vm-core", "crates/vm-wasm", "crates/runtime", "crates/cli", "crates/bootstrap", "xtask"]
 
 [workspace.package]
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 license = "MIT"
 

@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "guion-bootstrap"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "guion-compiler",
  "guion-json",
@@ -865,11 +865,11 @@ dependencies = [
 
 [[package]]
 name = "guion-bytes-search"
-version = "0.12.0"
+version = "0.13.0"
 
 [[package]]
 name = "guion-cli"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "guion-compiler",
  "guion-json",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "guion-compiler"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "guion-json",
  "guion-model",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "guion-crypto"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "ark-bls12-381",
  "ark-ec",
@@ -916,18 +916,18 @@ dependencies = [
 
 [[package]]
 name = "guion-json"
-version = "0.12.0"
+version = "0.13.0"
 
 [[package]]
 name = "guion-model"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "guion-json",
 ]
 
 [[package]]
 name = "guion-regex"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "guion-bytes-search",
  "guion-unicode",
@@ -935,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "guion-runtime"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "cc",
  "cranelift-codegen",
@@ -961,15 +961,15 @@ dependencies = [
 
 [[package]]
 name = "guion-toml"
-version = "0.12.0"
+version = "0.13.0"
 
 [[package]]
 name = "guion-unicode"
-version = "0.12.0"
+version = "0.13.0"
 
 [[package]]
 name = "guion-vm-core"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "guion-bytes-search",
  "guion-compiler",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "guion-vm-wasm"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "guion-compiler",
  "guion-crypto",
@@ -2536,7 +2536,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "guion-json",
  "guion-model",
