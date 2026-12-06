@@ -176,6 +176,9 @@ pub struct Prefilter {
     kind: Kind,
     lits: Vec<Vec<u8>>,
     exact: bool,
+    /// Every match starts with a word boundary and every literal with an ASCII word byte: a
+    /// candidate right after a word byte is no match.
+    word_start: bool,
 }
 
 impl std::fmt::Debug for Prefilter {
@@ -195,6 +198,7 @@ impl Prefilter {
             kind: Kind::None,
             lits: Vec::new(),
             exact: false,
+            word_start: false,
         }
     }
 
@@ -210,7 +214,14 @@ impl Prefilter {
         }
         // Looks make the literal match necessary but not sufficient.
         let exact = seq.lits.iter().all(|(_, e)| *e) && !has_look(node);
-        Self::build(seq.lits.into_iter().map(|(l, _)| l).collect(), exact, true)
+        let mut pre = Self::build(seq.lits.into_iter().map(|(l, _)| l).collect(), exact, true);
+        pre.word_start = !pre.exact
+            && starts_with_word_look(node)
+            && pre
+                .lits
+                .iter()
+                .all(|l| l[0].is_ascii_alphanumeric() || l[0] == b'_');
+        pre
     }
 
     /// The literals that every match of the node must begin with one of, when there are some.
@@ -241,6 +252,7 @@ impl Prefilter {
             }
         }
         if !exact {
+            lits = shorten(lits);
             lits = trim_common(lits);
         }
         let kind = if lits.len() == 1 {
@@ -284,7 +296,12 @@ impl Prefilter {
                 None => base,
             }
         };
-        Prefilter { kind, lits, exact }
+        Prefilter {
+            kind,
+            lits,
+            exact,
+            word_start: false,
+        }
     }
 
     fn table(firsts: &[u8]) -> Kind {
@@ -328,8 +345,21 @@ impl Prefilter {
 
     /// The first position at or after `at` where a match could start.
     pub fn find(&self, hay: &[u8], at: usize) -> Option<usize> {
-        let tail = &hay[at..];
-        Self::find_in(&self.kind, tail).map(|i| at + i)
+        let mut at = at;
+        loop {
+            let p = at + Self::find_in(&self.kind, &hay[at..])?;
+            if self.word_start && p > 0 {
+                let before = hay[p - 1];
+                if before.is_ascii_alphanumeric() || before == b'_' {
+                    at = p + 1;
+                    if at > hay.len() {
+                        return None;
+                    }
+                    continue;
+                }
+            }
+            return Some(p);
+        }
     }
 
     fn find_in(kind: &Kind, tail: &[u8]) -> Option<usize> {
@@ -439,6 +469,43 @@ fn lit_at(hay: &[u8], at: usize, lit: &[u8]) -> bool {
 }
 
 /// Literals that share a beginning need only that beginning found.
+/// A big set of candidates is cut to its first few bytes (and the literals that then start with
+/// another one dropped) until it is small enough for a vector search to verify cheaply: a longer
+/// literal only filters candidates the automaton would filter anyway.
+/// Whether every match must begin with a word boundary (or the start of a word).
+fn starts_with_word_look(node: &Node) -> bool {
+    use crate::parse::Look;
+    match node {
+        Node::Look(l) => matches!(
+            l,
+            Look::WordAscii | Look::WordUnicode | Look::WordStartAscii | Look::WordStartUnicode
+        ),
+        Node::Cat(nodes) => nodes.first().is_some_and(starts_with_word_look),
+        Node::Cap { node, .. } => starts_with_word_look(node),
+        _ => false,
+    }
+}
+
+fn shorten(mut lits: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    for (keep, limit) in [(5usize, 10usize), (4, 10), (3, 64), (2, 64), (1, 10)] {
+        if lits.len() <= limit {
+            break;
+        }
+        let mut cut: Vec<Vec<u8>> = Vec::new();
+        for l in &lits {
+            let c = l[..l.len().min(keep)].to_vec();
+            if !cut.contains(&c) {
+                cut.push(c);
+            }
+        }
+        // A literal that another one starts with stands for it.
+        let all = cut.clone();
+        cut.retain(|l| !all.iter().any(|o| o.len() < l.len() && l.starts_with(o)));
+        lits = cut;
+    }
+    lits
+}
+
 fn trim_common(lits: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     if lits.len() < 2 {
         return lits;

@@ -517,19 +517,7 @@ impl Regex {
         let anchored = anchored || self.start_anchored;
         let mut out: Vec<usize> = Vec::new();
         if self.irregular {
-            let budget = STEP_BUDGET + STEPS_PER_BYTE * (end - start) as u64;
-            let mut bt = exec::Backtracker::new(nfa, hay, start, end, false, budget);
-            bt.set_no_empty_at(no_empty_at);
-            let found = if anchored {
-                bt.anchored(start, &mut out)
-            } else {
-                bt.search(start, &mut out)
-            };
-            return match found {
-                Ok(true) => Ok(Some(Captures::from_slots(out))),
-                Ok(false) => Ok(None),
-                Err(_) => Err(Self::limit_error()),
-            };
+            return self.run_irregular(nfa, hay, start, end, anchored, no_empty_at);
         }
         if no_empty_at.is_none()
             && std::ptr::eq(nfa, &self.fwd)
@@ -549,6 +537,51 @@ impl Regex {
                 return Ok(found);
             }
         }
+        self.run_slow(nfa, hay, start, end, anchored, no_empty_at, captures, out)
+    }
+
+    /// A pattern with Python-only features: the step-budgeted backtracker.
+    #[inline(never)]
+    fn run_irregular(
+        &self,
+        nfa: &nfa::Nfa,
+        hay: &[u8],
+        start: usize,
+        end: usize,
+        anchored: bool,
+        no_empty_at: Option<usize>,
+    ) -> Result<Option<Captures>, Error> {
+        let mut out: Vec<usize> = Vec::new();
+        let budget = STEP_BUDGET + STEPS_PER_BYTE * (end - start) as u64;
+        let mut bt = exec::Backtracker::new(nfa, hay, start, end, false, budget);
+        bt.set_no_empty_at(no_empty_at);
+        let found = if anchored {
+            bt.anchored(start, &mut out)
+        } else {
+            bt.search(start, &mut out)
+        };
+        match found {
+            Ok(true) => Ok(Some(Captures::from_slots(out))),
+            Ok(false) => Ok(None),
+            Err(_) => Err(Self::limit_error()),
+        }
+    }
+
+    /// The searches that are not the lazy DFA's: kept out of `run` so that the common path has a
+    /// small frame.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn run_slow(
+        &self,
+        nfa: &nfa::Nfa,
+        hay: &[u8],
+        start: usize,
+        end: usize,
+        anchored: bool,
+        no_empty_at: Option<usize>,
+        captures: bool,
+        mut out: Vec<usize>,
+    ) -> Result<Option<Captures>, Error> {
         let mut guard = self.caches.borrow_mut();
         let caches = &mut *guard;
         // A short text: the backtracker with its visited set is quicker than the Pike VM.

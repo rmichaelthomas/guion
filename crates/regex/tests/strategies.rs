@@ -46,6 +46,10 @@ const PATTERNS: &[&str] = &[
     r"(?s).+Holmes",
     r"Holmes\b",
     r"\w+\b\s+ing",
+    r"\b(?:foo|bar|ab|xyz)\b",
+    r"\b(?:Holmes|Watson|sing)\w*",
+    r"(?i)\b(?:шерлок|ватсон|ab)\b",
+    r"(?:Holmes|Watson|Sherlock|lawyer|inn|abab|xyz|foo|bar|ing|aab)[a-z]",
 ];
 
 const WORDS: &[&str] = &[

@@ -83,6 +83,9 @@ struct Key {
     items: Box<[u32]>,
     ctx: u8,
     matched: bool,
+    /// The first item is the match: nothing the next byte brings can change the answer, so a
+    /// search that reaches this state stops there.
+    done: bool,
     /// The unanchored start state (only when the DFA is accelerated).
     start: bool,
 }
@@ -152,6 +155,7 @@ impl DfaCache {
                 items: Box::new([]),
                 ctx: 0,
                 matched: index == MATCH_DEAD_INDEX,
+                done: false,
                 start: false,
             });
             let base = self.trans.len();
@@ -418,10 +422,18 @@ impl LazyDfa {
         Ok((self.id_of(cache, index), cleared))
     }
 
+    /// Whether the first of the items is the match, in a search for the leftmost-first match.
+    fn is_done(&self, nfa: &Nfa, items: &[u32]) -> bool {
+        !self.all_matches
+            && items
+                .first()
+                .is_some_and(|&i| matches!(nfa.states[i as usize], State::Match))
+    }
+
     fn id_of(&self, cache: &DfaCache, index: u32) -> u32 {
         let plain = (index as usize * self.stride) as u32;
         let key = &cache.keys[index as usize];
-        if key.matched || key.start {
+        if key.matched || key.start || key.done {
             plain | TAG
         } else {
             plain
@@ -483,10 +495,12 @@ impl LazyDfa {
         if is_start {
             cache.start_items[ctx as usize] = Some(items.clone());
         }
+        let done = self.is_done(nfa, &items);
         let key = Key {
             items,
             ctx,
             matched: false,
+            done,
             start: is_start,
         };
         let (id, cleared) = self.intern(cache, key, at)?;
@@ -677,10 +691,12 @@ impl LazyDfa {
         let start = self.accel
             && !matched
             && cache.start_items[ctx as usize].as_deref() == Some(&next_items[..]);
+        let done = self.is_done(nfa, &next_items);
         let key = Key {
             items: next_items.into_boxed_slice(),
             ctx,
             matched,
+            done,
             start,
         };
         self.intern(cache, key, at)
@@ -834,6 +850,10 @@ impl LazyDfa {
                     return Ok(last);
                 }
                 QUIT_INDEX => return Err(GaveUp),
+                _ if cache.keys[index].done => {
+                    *dead_at = at;
+                    return Ok(Some(at));
+                }
                 _ if cache.keys[index].start => {
                     // Back at the start: no match is in progress, so the text up to the next
                     // place a match could begin is skipped.
