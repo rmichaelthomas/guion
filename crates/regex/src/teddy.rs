@@ -96,6 +96,9 @@ pub struct Teddy {
     isa: Isa,
     lits: Vec<Vec<u8>>,
     shortest: usize,
+    /// For each literal, its first eight bytes (fewer when it is shorter) and the mask of the
+    /// bytes that count: one masked word compare rejects most false candidates.
+    heads: Vec<(u64, u64)>,
     /// Chosen on the first search of enough text: the offsets at which the bytes of the literals
     /// are rarest in that text (which depends on the language: the lead byte of a Cyrillic
     /// letter is half of all the bytes, the byte after it much fewer).
@@ -122,6 +125,20 @@ impl Teddy {
             isa,
             lits: lits.to_vec(),
             shortest: lits.iter().map(|l| l.len()).min().unwrap_or(1),
+            heads: lits
+                .iter()
+                .map(|l| {
+                    let n = l.len().min(8);
+                    let mut key = [0u8; 8];
+                    key[..n].copy_from_slice(&l[..n]);
+                    let mask = if n == 8 {
+                        u64::MAX
+                    } else {
+                        (1u64 << (8 * n)) - 1
+                    };
+                    (u64::from_le_bytes(key), mask)
+                })
+                .collect(),
             tables: std::cell::OnceCell::new(),
         }
     }
@@ -216,10 +233,23 @@ impl Teddy {
 
     fn starts_at(&self, hay: &[u8], p: usize) -> bool {
         let rest = &hay[p..];
-        let fits =
-            |l: &Vec<u8>| rest.len() >= l.len() && crate::literal::same_bytes(&rest[..l.len()], l);
+        let word = rest.first_chunk::<8>().map(|w| u64::from_le_bytes(*w));
+        let fits_at = |i: usize| {
+            let l = &self.lits[i];
+            if rest.len() < l.len() {
+                return false;
+            }
+            if let Some(w) = word {
+                let (key, mask) = self.heads[i];
+                if w & mask != key {
+                    return false;
+                }
+                return l.len() <= 8 || crate::literal::same_bytes(&rest[8..l.len()], &l[8..]);
+            }
+            crate::literal::same_bytes(&rest[..l.len()], l)
+        };
         let Some(Some(t)) = self.tables.get() else {
-            return self.lits.iter().any(fits);
+            return (0..self.lits.len()).any(fits_at);
         };
         // Only the literals of the buckets that accept these bytes can start here.
         let mut mask = 0xFFu8;
@@ -232,10 +262,7 @@ impl Teddy {
         while mask != 0 {
             let bucket = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            if t.buckets[bucket]
-                .iter()
-                .any(|&i| fits(&self.lits[i as usize]))
-            {
+            if t.buckets[bucket].iter().any(|&i| fits_at(i as usize)) {
                 return true;
             }
         }
