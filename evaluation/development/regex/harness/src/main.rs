@@ -45,6 +45,7 @@ fn main() {
         Some("suite") => suite::run(&args[2], &args[3]),
         Some("classes") => classes::run_classes(&args[2]),
         Some("folds") => classes::run_folds(&args[2]),
+        Some("compare") => speed::compare(&args[2], &args[3], &args[4], args[5].parse().unwrap(), args.get(6).map_or("", String::as_str)),
         Some("speed") => speed::run(&args[2], &args[3], &args[4], args[5].parse().unwrap()),
         _ => {
             eprintln!("usage: regex-harness corpus|suite|classes|folds|speed ...");

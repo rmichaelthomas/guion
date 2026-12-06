@@ -22,10 +22,19 @@ name = "guion-bytes-search"
 version = "0.12.0"
 
 [[package]]
+name = "guion-regex"
+version = "0.12.0"
+dependencies = [
+ "guion-bytes-search",
+ "guion-unicode",
+]
+
+[[package]]
 name = "guion-regex-harness"
 version = "0.1.0"
 dependencies = [
  "guion-bytes-search",
+ "guion-regex",
  "guion-unicode",
  "memchr",
  "regex",

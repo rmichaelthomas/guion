@@ -37,6 +37,8 @@ use std::cell::RefCell;
 
 /// The compiled-size limit in bytes, the same as the regex crate's default.
 pub const SIZE_LIMIT: usize = 1 << 20;
+/// The most (state, position) pairs the bounded backtracker may track: 256 KiB of bits.
+const BACKTRACK_BITS: usize = 256 * 1024 * 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
@@ -108,8 +110,8 @@ pub enum Engine {
 
 struct Caches {
     pike: Option<exec::PikeCache>,
-    fwd: Option<dfa::Dfa>,
-    rev: Option<dfa::Dfa>,
+    fwd: Option<dfa::DfaCache>,
+    rev: Option<dfa::DfaCache>,
 }
 
 pub struct Regex {
@@ -120,6 +122,9 @@ pub struct Regex {
     limit: usize,
     fwd: nfa::Nfa,
     rev: Option<nfa::Nfa>,
+    end_anchored: bool,
+    fwd_dfa: Option<dfa::LazyDfa>,
+    rev_dfa: Option<dfa::LazyDfa>,
     prefilter: literal::Prefilter,
     node: parse::Node,
     full: RefCell<Option<std::rc::Rc<nfa::Nfa>>>,
@@ -162,6 +167,17 @@ impl Regex {
             )
             .ok()
         };
+        let usable = !parsed.irregular && dfa::supported(&fwd);
+        let fwd_dfa = usable.then(|| dfa::LazyDfa::new(&fwd, false));
+        let rev_dfa = match &rev {
+            Some(rev) if usable && dfa::supported(rev) => Some(dfa::LazyDfa::new(rev, true)),
+            _ => None,
+        };
+        let (fwd_dfa, rev_dfa) = if rev_dfa.is_some() {
+            (fwd_dfa, rev_dfa)
+        } else {
+            (None, None)
+        };
         let prefilter = literal::Prefilter::new(&parsed.node, parsed.irregular);
         let node = parsed.node;
         Ok(Regex {
@@ -172,6 +188,9 @@ impl Regex {
             limit,
             fwd,
             rev,
+            end_anchored: ends_with_end(&node),
+            fwd_dfa,
+            rev_dfa,
             prefilter,
             node,
             full: RefCell::new(None),
@@ -306,6 +325,24 @@ impl Regex {
                 Err(_) => Err(Self::limit_error()),
             };
         }
+        if no_empty_at.is_none()
+            && std::ptr::eq(nfa, &self.fwd)
+            && end == hay.len()
+            && self.prefilter.is_exact()
+            && (!captures || self.groups == 1)
+        {
+            let found = if anchored {
+                self.prefilter_at(hay, start)
+            } else {
+                self.prefilter.find_match(hay, start)
+            };
+            return Ok(found.map(|(s, e)| Captures { slots: vec![s, e] }));
+        }
+        if no_empty_at.is_none() && std::ptr::eq(nfa, &self.fwd) && end == hay.len() {
+            if let Some(found) = self.run_dfa(hay, start, anchored, captures, &mut out) {
+                return Ok(found);
+            }
+        }
         let mut caches = self.caches.borrow_mut();
         let pike = caches.pike.get_or_insert_with(|| exec::PikeCache::new(nfa));
         let found = exec::pike_search(
@@ -341,6 +378,96 @@ impl Regex {
         Ok(Some(Captures { slots: out }))
     }
 
+    /// The lazy DFAs find the span; capture groups, when wanted, come from a second pass over just
+    /// the matched part. `None` when the DFA could not decide (the caller runs the Pike VM).
+    fn run_dfa(
+        &self,
+        hay: &[u8],
+        start: usize,
+        anchored: bool,
+        captures: bool,
+        out: &mut Vec<usize>,
+    ) -> Option<Option<Captures>> {
+        let (fdfa, rdfa) = (self.fwd_dfa.as_ref()?, self.rev_dfa.as_ref()?);
+        let rev = self.rev.as_ref()?;
+        let mut guard = self.caches.borrow_mut();
+        let Caches {
+            pike,
+            fwd: fslot,
+            rev: rslot,
+        } = &mut *guard;
+        let fcache = fslot.get_or_insert_with(|| dfa::DfaCache::new(&self.fwd, fdfa));
+        let mut from = start;
+        let (begin, end) = loop {
+            if !self.prefilter.is_none() && !anchored {
+                match self.prefilter.find(hay, from) {
+                    Some(p) => from = p,
+                    None => return Some(None),
+                }
+            }
+            if self.end_anchored && !anchored {
+                let rcache = rslot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
+                let begin = rdfa.find_reverse(rev, rcache, hay, from, hay.len()).ok()?;
+                let Some(begin) = begin else {
+                    return Some(None);
+                };
+                if begin == hay.len() && !exec::is_boundary(hay, begin) {
+                    return Some(None);
+                }
+                break (begin, hay.len());
+            }
+            let end = fdfa
+                .find_forward(&self.fwd, fcache, hay, from, anchored, false)
+                .ok()?;
+            let Some(end) = end else {
+                return Some(None);
+            };
+            let begin = if anchored {
+                from
+            } else {
+                let rcache = rslot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
+                rdfa.find_reverse(rev, rcache, hay, from, end).ok()??
+            };
+            // An empty match inside a character is not a match: look again after it.
+            if begin == end && !exec::is_boundary(hay, end) {
+                if anchored {
+                    return Some(None);
+                }
+                from = end + 1;
+                continue;
+            }
+            break (begin, end);
+        };
+        if !captures {
+            out.clear();
+            out.extend([begin, end]);
+            return Some(Some(Captures {
+                slots: std::mem::take(out),
+            }));
+        }
+        let window = end - begin;
+        if self.fwd.states.len() * (window + 1) <= BACKTRACK_BITS {
+            let budget = u64::MAX;
+            let mut bt = exec::Backtracker::new(&self.fwd, hay, begin, end, true, budget);
+            if matches!(bt.anchored(begin, out), Ok(true)) {
+                return Some(Some(Captures {
+                    slots: std::mem::take(out),
+                }));
+            }
+        }
+        let pike = pike.get_or_insert_with(|| exec::PikeCache::new(&self.fwd));
+        if exec::pike_search(&self.fwd, pike, hay, begin, end, true, false, None, out) {
+            return Some(Some(Captures {
+                slots: std::mem::take(out),
+            }));
+        }
+        None
+    }
+
+    fn prefilter_at(&self, hay: &[u8], at: usize) -> Option<(usize, usize)> {
+        self.prefilter.match_at(hay, at)
+    }
+
     fn full_match(&self, hay: &[u8], start: usize) -> Result<Option<Captures>, Error> {
         let full = {
             let mut slot = self.full.borrow_mut();
@@ -365,6 +492,18 @@ impl Regex {
 }
 
 // ---- listing matches one after another ----
+
+/// Whether every match must end at the end of the text (the pattern ends with `$` in its
+/// non-multiline form), so that a search can start from the end.
+fn ends_with_end(node: &parse::Node) -> bool {
+    match node {
+        parse::Node::Look(parse::Look::End) => true,
+        parse::Node::Cat(nodes) => nodes.last().is_some_and(ends_with_end),
+        parse::Node::Alt(nodes) => nodes.iter().all(ends_with_end),
+        parse::Node::Cap { node, .. } => ends_with_end(node),
+        _ => false,
+    }
+}
 
 fn next_boundary(hay: &str, at: usize) -> usize {
     let mut next = at + 1;

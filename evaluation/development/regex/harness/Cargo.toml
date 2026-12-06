@@ -13,6 +13,7 @@ toml = "0.8"
 guion-unicode = { path = "../../../../crates/unicode" }
 memchr = "=2.8.3"
 guion-bytes-search = { path = "../../../../crates/bytes-search" }
+guion-regex = { path = "../../../../crates/regex" }
 
 # Standalone: not a member of the repository workspace.
 [workspace]

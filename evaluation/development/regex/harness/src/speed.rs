@@ -221,15 +221,20 @@ pub fn measure(engine: &dyn Engine, bench: &Bench, runs: usize) -> Option<(u64, 
     };
     let first = Instant::now();
     let result = run(engine);
-    if first.elapsed().as_secs_f64() > 4.0 {
+    let once = first.elapsed();
+    if once.as_secs_f64() > 4.0 {
         return None;
     }
+    // Short lanes are repeated so that one timing covers at least 2 ms.
+    let iters = ((2_000_000.0 / (once.as_nanos().max(1) as f64)).ceil() as u64).clamp(1, 20_000);
     let mut best = u128::MAX;
     for _ in 0..runs {
         let start = Instant::now();
-        let again = run(engine);
-        best = best.min(start.elapsed().as_nanos());
-        assert_eq!(again, result);
+        for _ in 0..iters {
+            let again = run(engine);
+            assert_eq!(again, result);
+        }
+        best = best.min(start.elapsed().as_nanos() / u128::from(iters));
     }
     Some((best as u64, result))
 }
@@ -270,4 +275,99 @@ pub fn run(defs: &str, data: &str, out: &str, runs: usize) {
     json.push_str("\n  ]\n}\n");
     std::fs::write(out, json).unwrap();
     eprintln!("speed: {done} lanes timed, {skipped} not run, {wrong} counts differ from rebar's");
+}
+
+pub struct Guion(pub guion_regex::Regex);
+
+impl Engine for Guion {
+    fn count(&self, haystack: &str) -> u64 {
+        let mut it = self.0.find_iter(haystack, guion_regex::Iteration::Rust);
+        let mut n = 0;
+        while let Ok(Some(_)) = it.next_match() {
+            n += 1;
+        }
+        n
+    }
+    fn count_spans(&self, haystack: &str) -> u64 {
+        let mut it = self.0.find_iter(haystack, guion_regex::Iteration::Rust);
+        let mut n = 0;
+        while let Ok(Some(m)) = it.next_match() {
+            let (s, e) = m.get(0).unwrap();
+            n += (e - s) as u64;
+        }
+        n
+    }
+    fn count_captures(&self, haystack: &str) -> u64 {
+        let mut it = self.0.captures_iter(haystack, guion_regex::Iteration::Rust);
+        let mut n = 0;
+        while let Ok(Some(c)) = it.next_match() {
+            for g in 0..c.len() {
+                if c.get(g).is_some() {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+}
+
+pub fn build_guion(bench: &Bench) -> Option<Guion> {
+    let flags = guion_regex::Flags { i: bench.case_insensitive, unicode: bench.unicode, ..Default::default() };
+    guion_regex::Regex::with_limit(&bench.pattern, flags, 1 << 28).ok().map(Guion)
+}
+
+/// Times guion-regex and the regex crate side by side, in one process, best of `runs`.
+pub fn compare(defs: &str, data: &str, out: &str, runs: usize, filter: &str) {
+    let benches = load(Path::new(defs), Path::new(data));
+    let mut json = String::from("{\n  \"benches\": [\n");
+    let mut rows = Vec::new();
+    let (mut skipped, mut wrong) = (0, 0);
+    for bench in &benches {
+        if !filter.is_empty() && !bench.name.contains(filter) {
+            continue;
+        }
+        let Some(theirs) = build_regex_crate(bench) else {
+            skipped += 1;
+            continue;
+        };
+        let Some(ours) = build_guion(bench) else {
+            eprintln!("guion-regex rejects: {}", bench.name);
+            wrong += 1;
+            continue;
+        };
+        let Some((ns_theirs, count_theirs)) = measure(&theirs, bench, runs) else {
+            skipped += 1;
+            continue;
+        };
+        let Some((ns_ours, count_ours)) = measure(&ours, bench, runs) else {
+            eprintln!("guion-regex too slow: {}", bench.name);
+            wrong += 1;
+            continue;
+        };
+        if count_ours != count_theirs {
+            eprintln!("COUNT DIFFERS {}: guion {count_ours} regex {count_theirs}", bench.name);
+            wrong += 1;
+        }
+        rows.push((bench.name.clone(), bench.model.clone(), bench.haystack.len(), ns_ours.max(1), ns_theirs.max(1)));
+    }
+    for (index, (name, model, bytes, ours, theirs)) in rows.iter().enumerate() {
+        if index > 0 {
+            json.push_str(",\n");
+        }
+        let _ = write!(json, "    {{\"name\": \"{name}\", \"model\": \"{model}\", \"bytes\": {bytes}, \"guion_ns\": {ours}, \"regex_ns\": {theirs}}}");
+    }
+    json.push_str("\n  ]\n}\n");
+    std::fs::write(out, json).unwrap();
+    let mut over = 0;
+    let mut sorted: Vec<_> = rows.iter().collect();
+    sorted.sort_by(|a, b| (b.3 as f64 / b.4 as f64).partial_cmp(&(a.3 as f64 / a.4 as f64)).unwrap());
+    for (name, _, _, ours, theirs) in sorted.iter().take(40) {
+        println!("{:6.2}x  {name}  (guion {ours} ns, regex {theirs} ns)", *ours as f64 / *theirs as f64);
+    }
+    for (_, _, _, ours, theirs) in &rows {
+        if *ours as f64 / *theirs as f64 > 1.5 {
+            over += 1;
+        }
+    }
+    eprintln!("compare: {} lanes, {over} over 1.5x, {skipped} not run, {wrong} problems", rows.len());
 }
