@@ -25,6 +25,23 @@ pub fn held_bytes() -> usize {
     HELD_BYTES.load(Ordering::Relaxed)
 }
 
+/// What the process held when the guest program began to run: the compiler's chunks, which are
+/// never returned, and the artifact.
+static RUN_BASE: AtomicUsize = AtomicUsize::new(0);
+
+/// Marks the start of a guest run. Compiling the program fills chunks that stay with the
+/// process afterwards; they are the compiler's, not the program's, so the limit does not count
+/// them. Without this the limit a program is given would depend on how much compiling it took
+/// (a cache miss compiles, a hit does not).
+pub fn mark_run_start() {
+    RUN_BASE.store(held_bytes(), Ordering::Relaxed);
+}
+
+/// The memory the guest program holds beyond what the process held when it began to run.
+pub fn held_by_program() -> usize {
+    held_bytes().saturating_sub(RUN_BASE.load(Ordering::Relaxed))
+}
+
 fn note_large(block: *mut u8, bytes: usize) -> *mut u8 {
     if !block.is_null() {
         HELD_BYTES.fetch_add(bytes, Ordering::Relaxed);

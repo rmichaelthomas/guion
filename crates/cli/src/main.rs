@@ -34,7 +34,7 @@ use guion_runtime::{EffectKind, EffectOutcome, HostPolicy, Runtime};
 fn main() -> ExitCode {
     // `allocation_limit_bytes` bounds the memory a program holds, measured by this binary's
     // allocator, rather than the total it ever allocates.
-    guion_runtime::set_live_memory_probe(pool_alloc::held_bytes);
+    guion_runtime::set_live_memory_probe(pool_alloc::held_by_program);
     let args = env::args().skip(1).collect();
     match execute(args) {
         Ok(code) => code,
@@ -1307,6 +1307,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             print_api_report_human(&api_report(&path, &project_root, &artifact));
         }
         "run" => {
+            pool_alloc::mark_run_start();
             #[cfg(feature = "python-interop")]
             let managed_interpreter = dependencies::interpreter_for_locked_run(&project_root)?;
             let runtime = if runtime_profile_sampled {

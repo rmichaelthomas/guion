@@ -136,7 +136,7 @@ fn kernel_temporaries_are_charged_to_the_allocation_budget() {
 fn a_loop_of_argsorts_under_a_small_budget_completes() {
     let (ok, stdout, stderr) = run_limited(
         "argsort-loop",
-        3_300_000,
+        3_000_000,
         "let a = array_i64_range(0, 100000, 1)\nvar total = 0\nvar i = 0\nwhile i < 200:\n    set total = total + array_size(array_argsort(a))\n    set i = i + 1\nprint(total)",
     );
     assert!(ok, "{stderr}");
