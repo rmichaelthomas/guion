@@ -268,6 +268,15 @@ pub fn fold(text: &str) -> String {
     out
 }
 
+/// The simple case folding of one character (status C and S).
+pub fn fold_simple_char(c: char) -> char {
+    if c.is_ascii() {
+        c.to_ascii_lowercase()
+    } else {
+        shifted(c, record(c as u32).4)
+    }
+}
+
 /// Simple case folding (status C and S): one character for one.
 pub fn fold_simple(text: &str) -> String {
     text.chars()

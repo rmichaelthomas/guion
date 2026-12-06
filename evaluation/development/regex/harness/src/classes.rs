@@ -24,6 +24,16 @@ fn class_of(pattern: &str) -> Option<ClassUnicode> {
         .ok()?;
     match hir.kind() {
         HirKind::Class(regex_syntax::hir::Class::Unicode(class)) => Some(class.clone()),
+        // A class of one character is simplified to a literal.
+        HirKind::Literal(literal) => {
+            let text = std::str::from_utf8(&literal.0).ok()?;
+            let mut chars = text.chars();
+            let c = chars.next()?;
+            chars
+                .next()
+                .is_none()
+                .then(|| ClassUnicode::new([ClassUnicodeRange::new(c, c)]))
+        }
         _ => None,
     }
 }

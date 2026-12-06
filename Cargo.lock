@@ -935,6 +935,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "guion-regex"
+version = "0.12.0"
+dependencies = [
+ "guion-bytes-search",
+ "guion-unicode",
+]
+
+[[package]]
 name = "guion-runtime"
 version = "0.12.0"
 dependencies = [
