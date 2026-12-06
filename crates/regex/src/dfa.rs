@@ -579,17 +579,26 @@ impl LazyDfa {
             // A match state as the start (the previous byte decided): handled like any other below.
             sid &= !TAG;
         }
+        let first = sid;
         while at < len {
             let n = cache.trans[sid as usize + self.map[hay[at] as usize] as usize];
             at += 1;
             if n & TAG == 0 {
-                if n == sid {
-                    // A state that goes back to itself: the bytes that keep it there are read
+                if n == sid && sid == first {
+                    // The start state going back to itself: the bytes that keep it there are read
                     // without waiting on the previous result, which is much faster.
                     let row = &cache.trans[sid as usize..sid as usize + self.stride];
                     let map = &self.map;
-                    while at + 8 <= len {
-                        let chunk = &hay[at..at + 8];
+                    // A few bytes one at a time first: most runs are short.
+                    let warm = (at + 4).min(len);
+                    while at < warm && row[map[hay[at] as usize] as usize] == sid {
+                        at += 1;
+                    }
+                    if at < warm {
+                        continue;
+                    }
+                    while at + 16 <= len {
+                        let chunk = &hay[at..at + 16];
                         let mut all = true;
                         for &b in chunk {
                             all &= row[map[b as usize] as usize] == sid;
@@ -597,7 +606,7 @@ impl LazyDfa {
                         if !all {
                             break;
                         }
-                        at += 8;
+                        at += 16;
                     }
                     while at < len && row[map[hay[at] as usize] as usize] == sid {
                         at += 1;

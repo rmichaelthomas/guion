@@ -37,6 +37,9 @@ pub use template::{expand_python, expand_rust, TemplateError};
 
 use std::cell::RefCell;
 
+/// The longest text, in bytes, for which a search first tries a match at its start.
+const SHORT_TEXT: usize = 48;
+
 /// The compiled-size limit in bytes, the same as the regex crate's default.
 pub const SIZE_LIMIT: usize = 1 << 20;
 /// The most (state, position) pairs the bounded backtracker may track: 256 KiB of bits.
@@ -599,14 +602,26 @@ impl Regex {
                     None => return Some(None),
                 }
             }
+            // A short text that holds a match at its very start is answered by one anchored
+            // pass: the start is known, so the reverse scan is not needed.
+            let quick = if !anchored && hay.len() - from <= SHORT_TEXT {
+                fdfa.find_forward_stop(&self.fwd, fcache, hay, from, true, false, &mut 0, None)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
             let pre = (self.accelerated && !anchored).then_some(&self.prefilter);
-            let end = fdfa
-                .find_forward_stop(&self.fwd, fcache, hay, from, anchored, false, &mut 0, pre)
-                .ok()?;
+            let end = match quick {
+                Some(end) => Some(end),
+                None => fdfa
+                    .find_forward_stop(&self.fwd, fcache, hay, from, anchored, false, &mut 0, pre)
+                    .ok()?,
+            };
             let Some(end) = end else {
                 return Some(None);
             };
-            let begin = if anchored {
+            let begin = if anchored || quick.is_some() {
                 from
             } else {
                 let rcache = rslot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
