@@ -8,6 +8,7 @@
 //! byte late: the state reached after a byte says that a match ended just before that byte, because
 //! the assertions at that position can only be decided once the next byte is known.
 
+use crate::literal::Prefilter;
 use crate::nfa::{look_bit, Nfa, State, StateId};
 use crate::parse::Look;
 use std::collections::HashMap;
@@ -26,11 +27,25 @@ const CTX_WORD: u8 = 4;
 const CTXS: usize = 8;
 
 /// The default memory budget of one cache.
-pub const CACHE_CAPACITY: usize = 2 << 20;
+pub const CACHE_CAPACITY: usize = 8 << 20;
 
 /// Why a DFA search could not answer; the caller falls back to the Pike VM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GaveUp;
+
+/// Why a limited reverse scan stopped without an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limited {
+    GaveUp,
+    /// The scan was still going below the point where a previous scan ended.
+    Quadratic,
+}
+
+impl From<GaveUp> for Limited {
+    fn from(_: GaveUp) -> Self {
+        Limited::GaveUp
+    }
+}
 
 fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
@@ -50,6 +65,8 @@ pub struct LazyDfa {
     looks: u32,
     quit_non_ascii: bool,
     all_matches: bool,
+    /// Whether the unanchored start state is a stop where a prefilter may skip ahead.
+    accel: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -57,6 +74,8 @@ struct Key {
     items: Box<[u32]>,
     ctx: u8,
     matched: bool,
+    /// The unanchored start state (only when the DFA is accelerated).
+    start: bool,
 }
 
 struct Scratch {
@@ -71,6 +90,7 @@ pub struct DfaCache {
     index: HashMap<Key, u32>,
     trans: Vec<u32>,
     starts: [u32; 2 * CTXS],
+    start_items: [Option<Box<[u32]>>; CTXS],
     memory: usize,
     clears: usize,
     states_at_clear: usize,
@@ -85,6 +105,7 @@ impl DfaCache {
             index: HashMap::new(),
             trans: Vec::new(),
             starts: [UNKNOWN; 2 * CTXS],
+            start_items: Default::default(),
             memory: 0,
             clears: 0,
             states_at_clear: 0,
@@ -105,6 +126,7 @@ impl DfaCache {
         self.index.clear();
         self.trans.clear();
         self.starts = [UNKNOWN; 2 * CTXS];
+        self.start_items = Default::default();
         self.memory = 0;
         // Three fixed states: dead, quit, and dead-with-a-match (the answer to the end of input).
         for index in 0..FIRST_STATE_INDEX {
@@ -112,6 +134,7 @@ impl DfaCache {
                 items: Box::new([]),
                 ctx: 0,
                 matched: index == MATCH_DEAD_INDEX,
+                start: false,
             });
             let base = self.trans.len();
             self.trans.resize(base + dfa.stride, UNKNOWN);
@@ -120,6 +143,11 @@ impl DfaCache {
                 *slot = if index == QUIT_INDEX { own } else { DEAD_ID };
             }
         }
+    }
+
+    pub fn debug_stats(&self) -> (usize, usize, usize) {
+        let items: usize = self.keys.iter().map(|k| k.items.len()).sum();
+        (self.keys.len(), items, self.memory)
     }
 
     fn clear(&mut self, dfa: &LazyDfa, at: usize) {
@@ -196,7 +224,12 @@ impl LazyDfa {
             looks: nfa.looks,
             quit_non_ascii,
             all_matches,
+            accel: false,
         }
+    }
+
+    pub fn set_accel(&mut self) {
+        self.accel = true;
     }
 
     fn has_looks(&self) -> bool {
@@ -332,7 +365,8 @@ impl LazyDfa {
 
     fn id_of(&self, cache: &DfaCache, index: u32) -> u32 {
         let plain = (index as usize * self.stride) as u32;
-        if cache.keys[index as usize].matched {
+        let key = &cache.keys[index as usize];
+        if key.matched || key.start {
             plain | TAG
         } else {
             plain
@@ -370,10 +404,16 @@ impl LazyDfa {
         };
         self.expand(nfa, &mut scratch, entry, None, &mut items);
         cache.scratch = scratch;
+        let items = items.into_boxed_slice();
+        let is_start = self.accel && !anchored;
+        if is_start {
+            cache.start_items[ctx as usize] = Some(items.clone());
+        }
         let key = Key {
-            items: items.into_boxed_slice(),
+            items,
             ctx,
             matched: false,
+            start: is_start,
         };
         let (id, cleared) = self.intern(cache, key, at)?;
         let _ = cleared;
@@ -481,10 +521,15 @@ impl LazyDfa {
         if next_items.is_empty() && !matched {
             return Ok((DEAD_ID, false));
         }
+        let ctx = self.ctx_after(next_byte);
+        let start = self.accel
+            && !matched
+            && cache.start_items[ctx as usize].as_deref() == Some(&next_items[..]);
         let key = Key {
             items: next_items.into_boxed_slice(),
-            ctx: self.ctx_after(next_byte),
+            ctx,
             matched,
+            start,
         };
         self.intern(cache, key, at)
     }
@@ -504,7 +549,24 @@ impl LazyDfa {
         anchored: bool,
         earliest: bool,
     ) -> Result<Option<usize>, GaveUp> {
+        self.find_forward_stop(nfa, cache, hay, start, anchored, earliest, &mut 0, None)
+    }
+
+    /// Like `find_forward`, and when no match is found `dead_at` is where the search stopped.
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_forward_stop(
+        &self,
+        nfa: &Nfa,
+        cache: &mut DfaCache,
+        hay: &[u8],
+        start: usize,
+        anchored: bool,
+        earliest: bool,
+        dead_at: &mut usize,
+        pre: Option<&Prefilter>,
+    ) -> Result<Option<usize>, GaveUp> {
         let len = hay.len();
+        *dead_at = len;
         if self.quit_non_ascii && Self::prev_byte(hay, start).is_some_and(|b| b >= 0x80) {
             return Err(GaveUp);
         }
@@ -537,8 +599,35 @@ impl LazyDfa {
             }
             let index = (n & !TAG) as usize / self.stride;
             match index as u32 {
-                DEAD_INDEX => return Ok(last),
+                DEAD_INDEX => {
+                    *dead_at = at;
+                    return Ok(last);
+                }
                 QUIT_INDEX => return Err(GaveUp),
+                _ if cache.keys[index].start => {
+                    // Back at the start: no match is in progress, so the text up to the next
+                    // place a match could begin is skipped.
+                    sid = n & !TAG;
+                    if let Some(pre) = pre {
+                        match pre.find(hay, at) {
+                            None => {
+                                *dead_at = len;
+                                return Ok(last);
+                            }
+                            Some(p) if p > at => {
+                                at = p;
+                                sid = self.start_state(
+                                    nfa,
+                                    cache,
+                                    false,
+                                    Self::prev_byte(hay, at),
+                                    at,
+                                )? & !TAG;
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
                 _ => {
                     last = Some(at - 1);
                     if earliest {
@@ -574,9 +663,24 @@ impl LazyDfa {
         lo: usize,
         hi: usize,
     ) -> Result<Option<usize>, GaveUp> {
+        self.find_reverse_limited(nfa, cache, hay, lo, hi, 0)
+            .map_err(|_| GaveUp)
+    }
+
+    /// Like `find_reverse`, but a scan that is still alive below `min_start` is `Quadratic`: the
+    /// caller then gives up on the literal strategy rather than rescan text it has seen.
+    pub fn find_reverse_limited(
+        &self,
+        nfa: &Nfa,
+        cache: &mut DfaCache,
+        hay: &[u8],
+        lo: usize,
+        hi: usize,
+        min_start: usize,
+    ) -> Result<Option<usize>, Limited> {
         let prev = if hi < hay.len() { Some(hay[hi]) } else { None };
         if self.quit_non_ascii && prev.is_some_and(|b| b >= 0x80) {
-            return Err(GaveUp);
+            return Err(Limited::GaveUp);
         }
         let mut sid = self.start_state(nfa, cache, true, prev, hi)?;
         sid &= !TAG;
@@ -584,6 +688,9 @@ impl LazyDfa {
         let mut at = hi;
         while at > lo {
             at -= 1;
+            if at < min_start && at + 1 != hi {
+                return Err(Limited::Quadratic);
+            }
             let class = self.map[hay[at] as usize] as usize;
             let mut n = cache.trans[sid as usize + class];
             if n & TAG == 0 {
@@ -603,7 +710,7 @@ impl LazyDfa {
             }
             match ((n & !TAG) as usize / self.stride) as u32 {
                 DEAD_INDEX => return Ok(last),
-                QUIT_INDEX => return Err(GaveUp),
+                QUIT_INDEX => return Err(Limited::GaveUp),
                 _ => {
                     // A match ended (in scan order) just before this byte.
                     last = Some(at + 1);
@@ -627,7 +734,7 @@ impl LazyDfa {
         }
         let index = ((n & !TAG) as usize / self.stride) as u32;
         if index == QUIT_INDEX {
-            return Err(GaveUp);
+            return Err(Limited::GaveUp);
         }
         let matched = index == MATCH_DEAD_INDEX || cache.keys[index as usize].matched;
         if matched {

@@ -17,6 +17,7 @@ mod looks;
 mod names;
 mod nfa;
 mod parse;
+mod strategy;
 mod template;
 
 pub use classes::{case_fold as fold_class, is_word_char};
@@ -112,6 +113,23 @@ struct Caches {
     pike: Option<exec::PikeCache>,
     fwd: Option<dfa::DfaCache>,
     rev: Option<dfa::DfaCache>,
+    inner: Option<dfa::DfaCache>,
+}
+
+struct InnerPlan {
+    pre: literal::Prefilter,
+    rev: nfa::Nfa,
+    dfa: dfa::LazyDfa,
+}
+
+/// How a search with no prefix literal is sped up by a literal further in.
+enum Reverse {
+    None,
+    /// The pattern ends with this literal; the whole reverse automaton finds the start.
+    Suffix(guion_bytes_search::Finder),
+    /// A top-level piece begins with one of these literals; a reverse automaton for what precedes
+    /// it finds the start.
+    Inner(Box<InnerPlan>),
 }
 
 pub struct Regex {
@@ -126,6 +144,9 @@ pub struct Regex {
     fwd_dfa: Option<dfa::LazyDfa>,
     rev_dfa: Option<dfa::LazyDfa>,
     prefilter: literal::Prefilter,
+    reverse: Reverse,
+    /// Whether the forward automaton skips ahead with the prefilter whenever it is at its start.
+    accelerated: bool,
     node: parse::Node,
     full: RefCell<Option<std::rc::Rc<nfa::Nfa>>>,
     caches: RefCell<Caches>,
@@ -143,6 +164,17 @@ impl Regex {
     }
 
     pub fn with_limit(pattern: &str, flags: Flags, limit: usize) -> Result<Regex, Error> {
+        Self::build(pattern, flags, limit, true)
+    }
+
+    /// The same pattern with no literal strategy at all, for checking the strategies against the
+    /// plain automata.
+    #[doc(hidden)]
+    pub fn without_literals(pattern: &str, flags: Flags) -> Result<Regex, Error> {
+        Self::build(pattern, flags, SIZE_LIMIT, false)
+    }
+
+    fn build(pattern: &str, flags: Flags, limit: usize, literals: bool) -> Result<Regex, Error> {
         let parsed = parse::parse(pattern, flags).map_err(|e| Error {
             kind: ErrorKind::Syntax,
             message: e.render(),
@@ -178,8 +210,43 @@ impl Regex {
         } else {
             (None, None)
         };
-        let prefilter = literal::Prefilter::new(&parsed.node, parsed.irregular);
+        let prefilter = literal::Prefilter::new(&parsed.node, parsed.irregular || !literals);
+        let accelerated = prefilter.is_fast() && !prefilter.is_exact();
+        let mut fwd_dfa = fwd_dfa;
+        if accelerated {
+            if let Some(dfa) = fwd_dfa.as_mut() {
+                dfa.set_accel();
+            }
+        }
         let node = parsed.node;
+        let end_anchored = ends_with_end(&node);
+        let mut reverse = Reverse::None;
+        if literals
+            && fwd_dfa.is_some()
+            && !end_anchored
+            && !prefilter.is_fast()
+            && !starts_anchored(&node)
+        {
+            match strategy::plan(&node) {
+                Some(strategy::Plan::Suffix { literal, .. }) => {
+                    reverse = Reverse::Suffix(guion_bytes_search::Finder::new(&literal));
+                }
+                Some(strategy::Plan::Inner { literals, prefix }) => {
+                    if let Ok(rev) = nfa::compile(&prefix, 1, false, true, limit.saturating_mul(4))
+                    {
+                        if dfa::supported(&rev) {
+                            let dfa = dfa::LazyDfa::new(&rev, true);
+                            reverse = Reverse::Inner(Box::new(InnerPlan {
+                                pre: literal::Prefilter::from_lits(literals, false),
+                                rev,
+                                dfa,
+                            }));
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
         Ok(Regex {
             pattern: pattern.to_string(),
             groups: parsed.groups,
@@ -188,21 +255,49 @@ impl Regex {
             limit,
             fwd,
             rev,
-            end_anchored: ends_with_end(&node),
+            end_anchored,
             fwd_dfa,
             rev_dfa,
             prefilter,
+            reverse,
+            accelerated,
             node,
             full: RefCell::new(None),
             caches: RefCell::new(Caches {
                 pike: None,
                 fwd: None,
                 rev: None,
+                inner: None,
             }),
         })
     }
 
     /// The estimated size in bytes of the compiled pattern, as limited by [`SIZE_LIMIT`].
+    #[doc(hidden)]
+    pub fn debug_plan(&self) -> String {
+        let r = match &self.reverse {
+            Reverse::None => "none",
+            Reverse::Suffix(_) => "suffix",
+            Reverse::Inner(_) => "inner",
+        };
+        format!(
+            "prefilter {:?} fast {} reverse {r} end_anchored {} dfa {}",
+            self.prefilter,
+            self.prefilter.is_fast(),
+            self.end_anchored,
+            self.fwd_dfa.is_some()
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn debug_dfa_states(&self) -> (usize, usize, usize) {
+        let c = self.caches.borrow();
+        match &c.fwd {
+            Some(f) => f.debug_stats(),
+            None => (0, 0, 0),
+        }
+    }
+
     pub fn compiled_size(&self) -> usize {
         self.fwd.size
     }
@@ -395,9 +490,18 @@ impl Regex {
             pike,
             fwd: fslot,
             rev: rslot,
+            inner: islot,
         } = &mut *guard;
         let fcache = fslot.get_or_insert_with(|| dfa::DfaCache::new(&self.fwd, fdfa));
         let mut from = start;
+        if !anchored && !matches!(self.reverse, Reverse::None) {
+            if let Some(found) = self.literal_search(hay, from, fcache, rslot, islot) {
+                return match found {
+                    None => Some(None),
+                    Some((begin, end)) => self.finish(hay, begin, end, captures, out, pike),
+                };
+            }
+        }
         let (begin, end) = loop {
             if !self.prefilter.is_none() && !anchored {
                 match self.prefilter.find(hay, from) {
@@ -416,8 +520,9 @@ impl Regex {
                 }
                 break (begin, hay.len());
             }
+            let pre = (self.accelerated && !anchored).then_some(&self.prefilter);
             let end = fdfa
-                .find_forward(&self.fwd, fcache, hay, from, anchored, false)
+                .find_forward_stop(&self.fwd, fcache, hay, from, anchored, false, &mut 0, pre)
                 .ok()?;
             let Some(end) = end else {
                 return Some(None);
@@ -438,6 +543,96 @@ impl Regex {
             }
             break (begin, end);
         };
+        self.finish(hay, begin, end, captures, out, pike)
+    }
+
+    /// The leftmost-first match found by a literal further in and a reverse scan from it.
+    /// `None` when the strategy cannot decide (the ordinary search runs instead).
+    fn literal_search(
+        &self,
+        hay: &[u8],
+        from: usize,
+        fcache: &mut dfa::DfaCache,
+        rslot: &mut Option<dfa::DfaCache>,
+        islot: &mut Option<dfa::DfaCache>,
+    ) -> Option<Option<(usize, usize)>> {
+        let fdfa = self.fwd_dfa.as_ref()?;
+        match &self.reverse {
+            Reverse::None => None,
+            Reverse::Suffix(finder) => {
+                let (rev, rdfa) = (self.rev.as_ref()?, self.rev_dfa.as_ref()?);
+                let rcache = rslot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
+                let len = finder.needle().len();
+                let mut span = from;
+                let mut min_start = 0;
+                loop {
+                    let Some(at) = finder.find_from(hay, span) else {
+                        return Some(None);
+                    };
+                    let lit_end = at + len;
+                    match rdfa.find_reverse_limited(rev, rcache, hay, from, lit_end, min_start) {
+                        Err(_) => return None,
+                        Ok(Some(begin)) => {
+                            return match fdfa
+                                .find_forward(&self.fwd, fcache, hay, begin, true, false)
+                            {
+                                Ok(Some(end)) => Some(Some((begin, end))),
+                                _ => None,
+                            };
+                        }
+                        Ok(None) => {
+                            span = at + 1;
+                            min_start = lit_end;
+                        }
+                    }
+                }
+            }
+            Reverse::Inner(plan) => {
+                let (pre, rev, rdfa) = (&plan.pre, &plan.rev, &plan.dfa);
+                let icache = islot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
+                let mut span = from;
+                let mut min_match_start = 0;
+                let mut min_pre_start = 0;
+                loop {
+                    let at = pre.find(hay, span);
+                    let Some(at) = at else {
+                        return Some(None);
+                    };
+                    if at < min_pre_start {
+                        return None;
+                    }
+                    let lit_end = at + pre.literal_len_at(hay, at).unwrap_or(pre.min_len());
+                    match rdfa.find_reverse_limited(rev, icache, hay, from, at, min_match_start) {
+                        Err(_) => return None,
+                        Ok(Some(begin)) => {
+                            let mut dead = 0;
+                            match fdfa.find_forward_stop(
+                                &self.fwd, fcache, hay, begin, true, false, &mut dead, None,
+                            ) {
+                                Ok(Some(end)) => return Some(Some((begin, end))),
+                                Ok(None) => min_pre_start = dead,
+                                Err(_) => return None,
+                            }
+                        }
+                        Ok(None) => {}
+                    }
+                    span = at + 1;
+                    min_match_start = lit_end;
+                }
+            }
+        }
+    }
+
+    /// The groups of a match whose span the automata found.
+    fn finish(
+        &self,
+        hay: &[u8],
+        begin: usize,
+        end: usize,
+        captures: bool,
+        out: &mut Vec<usize>,
+        pike: &mut Option<exec::PikeCache>,
+    ) -> Option<Option<Captures>> {
         if !captures {
             out.clear();
             out.extend([begin, end]);
@@ -492,6 +687,17 @@ impl Regex {
 }
 
 // ---- listing matches one after another ----
+
+/// Whether every match must start at the start of the text.
+fn starts_anchored(node: &parse::Node) -> bool {
+    match node {
+        parse::Node::Look(parse::Look::Start) => true,
+        parse::Node::Cat(nodes) => nodes.first().is_some_and(starts_anchored),
+        parse::Node::Alt(nodes) => nodes.iter().all(starts_anchored),
+        parse::Node::Cap { node, .. } => starts_anchored(node),
+        _ => false,
+    }
+}
 
 /// Whether every match must end at the end of the text (the pattern ends with `$` in its
 /// non-multiline form), so that a search can start from the end.

@@ -12,6 +12,11 @@ use crate::find_byte;
 /// the needle byte with the lowest rank.
 const RANK: [u8; 256] = build_rank();
 
+/// How common the byte is in typical text, 0 (never) to 255 (very common).
+pub fn byte_rank(byte: u8) -> u8 {
+    RANK[usize::from(byte)]
+}
+
 const fn build_rank() -> [u8; 256] {
     let mut rank = [0u8; 256];
     let mut byte = 0;
@@ -31,6 +36,8 @@ const fn build_rank() -> [u8; 256] {
             b'(' | b')' | b';' | b'=' | b'<' | b'>' | b'{' | b'}' | b'[' | b']' | b'\t' | b'\r' => {
                 130
             }
+            0xD0 | 0xD1 => 235,
+            0xE4..=0xE9 => 200,
             0xC3 | 0xE2 | 0x80..=0xBF => 110,
             0xC0 | 0xC1 | 0xF5..=0xFF => 0,
             0x00 | 0x01..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F | 0x7F => 10,

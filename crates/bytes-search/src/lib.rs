@@ -11,7 +11,7 @@ mod finder;
 
 pub(crate) use finder_support::{find_candidates, find_pair};
 
-pub use finder::{find, find_iter, FindIter, Finder};
+pub use finder::{byte_rank, find, find_iter, FindIter, Finder};
 
 /// Bytes examined per block by the scanners; wide enough that the compiler uses full vector
 /// registers, narrow enough that the position of a hit is found with one short scan.

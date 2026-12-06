@@ -3,10 +3,10 @@
 //! literals the scan alone finds the matches.
 
 use crate::parse::Node;
-use guion_bytes_search::{find_byte, find_byte2, find_byte3, Finder};
+use guion_bytes_search::{byte_rank, find_byte, find_byte2, find_byte3, Finder};
 
 const MAX_LITERALS: usize = 64;
-const MAX_LEN: usize = 24;
+const MAX_LEN: usize = 100;
 /// The most pairs (or first bytes) compared in one vector pass before a table scan is cheaper.
 const MAX_COMPARED: usize = 12;
 
@@ -17,6 +17,13 @@ struct Seq {
 }
 
 fn cross(a: Seq, b: Seq) -> Option<Seq> {
+    let exact_count = a.lits.iter().filter(|(_, e)| *e).count();
+    let inexact_count = a.lits.len() - exact_count;
+    if inexact_count + exact_count * b.lits.len() > MAX_LITERALS {
+        // Too many combinations: keep what is known and stop extending it.
+        let lits = a.lits.into_iter().map(|(l, _)| (l, false)).collect();
+        return Some(Seq { lits });
+    }
     let mut lits = Vec::new();
     for (x, x_exact) in a.lits {
         if !x_exact {
@@ -77,7 +84,17 @@ fn seq(node: &Node) -> Option<Seq> {
                 if acc.lits.iter().all(|(_, exact)| !exact) {
                     break;
                 }
-                acc = cross(acc, seq(node)?)?;
+                match seq(node) {
+                    Some(next) => acc = cross(acc, next)?,
+                    None => {
+                        // Nothing known about this part: what came before is a prefix only.
+                        acc.lits.iter_mut().for_each(|(_, exact)| *exact = false);
+                        break;
+                    }
+                }
+            }
+            if acc.lits.iter().any(|(l, _)| l.is_empty()) {
+                return None;
             }
             Some(acc)
         }
@@ -85,9 +102,9 @@ fn seq(node: &Node) -> Option<Seq> {
             let mut lits = Vec::new();
             for node in nodes {
                 lits.extend(seq(node)?.lits);
-                if lits.len() > MAX_LITERALS {
-                    return None;
-                }
+            }
+            if lits.len() > MAX_LITERALS {
+                lits = shrink(lits)?;
             }
             Some(Seq { lits })
         }
@@ -101,13 +118,53 @@ fn seq(node: &Node) -> Option<Seq> {
     }
 }
 
+/// Cuts the literals to the longest common length that leaves at most `MAX_LITERALS` of them
+/// (none when even single characters are too many); what is cut is no longer exact.
+fn shrink(lits: Vec<(Vec<u8>, bool)>) -> Option<Vec<(Vec<u8>, bool)>> {
+    let longest = lits.iter().map(|(l, _)| l.len()).max()?;
+    for keep in (1..=longest).rev() {
+        let mut out: Vec<(Vec<u8>, bool)> = Vec::new();
+        for (l, exact) in &lits {
+            let mut cut = l.len().min(keep);
+            while cut > 0 && std::str::from_utf8(&l[..cut]).is_err() {
+                cut -= 1;
+            }
+            if cut == 0 {
+                return None;
+            }
+            let item = (l[..cut].to_vec(), *exact && cut == l.len());
+            if !out.iter().any(|(x, _)| *x == item.0) {
+                out.push(item);
+            }
+        }
+        if out.len() <= MAX_LITERALS {
+            return Some(out);
+        }
+    }
+    None
+}
+
 enum Kind {
     None,
     Single(Finder),
     /// One to three first bytes.
     Bytes(Vec<u8>),
-    /// The first two bytes of every literal, compared together.
-    Pairs(Vec<(u8, u8)>),
+    /// Two bytes of every literal, at two offsets, compared together.
+    Pairs {
+        first: usize,
+        second: usize,
+        pairs: Vec<(u8, u8)>,
+    },
+    /// Two bytes at two offsets, each matched through a mask (a letter in either case is one
+    /// compare), for every combination of them.
+    Masked {
+        first: usize,
+        second: usize,
+        mask_first: u8,
+        want_first: u8,
+        mask_second: u8,
+        want_second: u8,
+    },
     /// Any other set of first bytes.
     Table(Box<[bool; 256]>),
 }
@@ -150,11 +207,33 @@ impl Prefilter {
         }
         // Looks make the literal match necessary but not sufficient.
         let exact = seq.lits.iter().all(|(_, e)| *e) && !has_look(node);
+        Self::from_lits(seq.lits.into_iter().map(|(l, _)| l).collect(), exact)
+    }
+
+    /// The literals that every match of the node must begin with one of, when there are some.
+    pub fn required_prefixes(node: &Node) -> Option<Vec<Vec<u8>>> {
+        let seq = seq(node)?;
+        if seq.lits.is_empty() || seq.lits.iter().any(|(l, _)| l.is_empty()) {
+            return None;
+        }
         let mut lits: Vec<Vec<u8>> = Vec::new();
-        for (l, _) in &seq.lits {
+        for (l, _) in seq.lits {
+            if !lits.contains(&l) {
+                lits.push(l);
+            }
+        }
+        Some(trim_common(lits))
+    }
+
+    pub fn from_lits(all: Vec<Vec<u8>>, exact: bool) -> Self {
+        let mut lits: Vec<Vec<u8>> = Vec::new();
+        for l in &all {
             if !lits.contains(l) {
                 lits.push(l.clone());
             }
+        }
+        if !exact {
+            lits = trim_common(lits);
         }
         let kind = if lits.len() == 1 {
             Kind::Single(Finder::new(&lits[0]))
@@ -162,19 +241,24 @@ impl Prefilter {
             let mut firsts: Vec<u8> = lits.iter().map(|l| l[0]).collect();
             firsts.sort_unstable();
             firsts.dedup();
-            if firsts.len() <= 3 {
-                Kind::Bytes(firsts)
-            } else if lits.iter().all(|l| l.len() >= 2) {
-                let mut pairs: Vec<(u8, u8)> = lits.iter().map(|l| (l[0], l[1])).collect();
-                pairs.sort_unstable();
-                pairs.dedup();
-                if pairs.len() <= MAX_COMPARED {
-                    Kind::Pairs(pairs)
-                } else {
-                    Self::table(&firsts)
-                }
-            } else {
-                Self::table(&firsts)
+            match best_pairs(&lits) {
+                Some((first, second, pairs)) => match masks(&pairs) {
+                    Some((mask_first, want_first, mask_second, want_second)) => Kind::Masked {
+                        first,
+                        second,
+                        mask_first,
+                        want_first,
+                        mask_second,
+                        want_second,
+                    },
+                    None => Kind::Pairs {
+                        first,
+                        second,
+                        pairs,
+                    },
+                },
+                None if firsts.len() <= 3 => Kind::Bytes(firsts),
+                None => Self::table(&firsts),
             }
         };
         Prefilter { kind, lits, exact }
@@ -186,6 +270,32 @@ impl Prefilter {
             table[b as usize] = true;
         }
         Kind::Table(table)
+    }
+
+    /// Whether scanning for the literals is clearly faster than running an automaton over the
+    /// text: a substring, or a few pairs of bytes, or a few rare first bytes.
+    pub fn is_fast(&self) -> bool {
+        match &self.kind {
+            Kind::None | Kind::Table(_) => false,
+            Kind::Single(_) => {
+                let lit = &self.lits[0];
+                lit.len() >= 2 || !is_common_byte(lit[0])
+            }
+            Kind::Pairs { .. } | Kind::Masked { .. } => true,
+            Kind::Bytes(bytes) => bytes.iter().all(|&b| !is_common_byte(b)),
+        }
+    }
+
+    /// The length of the literal that starts at `at`, if one does.
+    pub fn literal_len_at(&self, hay: &[u8], at: usize) -> Option<usize> {
+        self.lits
+            .iter()
+            .find(|lit| hay[at..].starts_with(lit))
+            .map(|lit| lit.len())
+    }
+
+    pub fn min_len(&self) -> usize {
+        self.lits.iter().map(|l| l.len()).min().unwrap_or(0)
     }
 
     pub fn is_none(&self) -> bool {
@@ -208,7 +318,23 @@ impl Prefilter {
                 2 => find_byte2(bytes[0], bytes[1], tail),
                 _ => find_byte3(bytes[0], bytes[1], bytes[2], tail),
             },
-            Kind::Pairs(pairs) => find_pairs(pairs, tail),
+            Kind::Pairs {
+                first,
+                second,
+                pairs,
+            } => find_pairs(pairs, *first, *second, tail),
+            Kind::Masked {
+                first,
+                second,
+                mask_first,
+                want_first,
+                mask_second,
+                want_second,
+            } => find_masked(
+                (*first, *mask_first, *want_first),
+                (*second, *mask_second, *want_second),
+                tail,
+            ),
             Kind::Table(table) => tail.iter().position(|&b| table[b as usize]),
         };
         found.map(|i| at + i)
@@ -237,6 +363,31 @@ impl Prefilter {
     }
 }
 
+/// Literals that share a beginning need only that beginning found.
+fn trim_common(lits: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    if lits.len() < 2 {
+        return lits;
+    }
+    let first = lits[0].clone();
+    let mut common = first.len();
+    for l in &lits[1..] {
+        common = common.min(first.iter().zip(l).take_while(|(a, b)| a == b).count());
+    }
+    while common > 0 && std::str::from_utf8(&first[..common]).is_err() {
+        common -= 1;
+    }
+    if common > 0 {
+        vec![first[..common].to_vec()]
+    } else {
+        lits
+    }
+}
+
+/// Bytes so frequent in text that stopping at each one costs more than the automaton saves.
+fn is_common_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b' ' || b == b'\n' || b == b'_' || b == b'\t'
+}
+
 fn has_look(node: &Node) -> bool {
     match node {
         Node::Look(_) => true,
@@ -246,13 +397,107 @@ fn has_look(node: &Node) -> bool {
     }
 }
 
-/// The first position where some pair of adjacent bytes is one of `pairs`, compared a block at a time.
-fn find_pairs(pairs: &[(u8, u8)], hay: &[u8]) -> Option<usize> {
+/// The two offsets of the literals, and the byte pairs found there, that make a candidate
+/// rarest: the offsets whose bytes are least common in text, if few enough pairs result.
+type Pairs = (usize, usize, Vec<(u8, u8)>);
+
+fn best_pairs(lits: &[Vec<u8>]) -> Option<Pairs> {
+    let shortest = lits.iter().map(|l| l.len()).min()?;
+    if shortest < 2 {
+        return None;
+    }
+    let reach = shortest.min(16);
+    // How common the bytes at each offset are, the commonest of them counting.
+    let mut scored: Vec<(usize, u32)> = (0..reach)
+        .map(|k| {
+            let worst = lits
+                .iter()
+                .map(|l| u32::from(byte_rank(l[k])))
+                .max()
+                .unwrap_or(0);
+            (k, worst)
+        })
+        .collect();
+    scored.sort_by_key(|&(k, score)| (score, k));
+    let mut best: Option<(u32, Pairs)> = None;
+    for a in 0..scored.len().min(4) {
+        for b in a + 1..scored.len().min(4) {
+            let (x, y) = (scored[a].0.min(scored[b].0), scored[a].0.max(scored[b].0));
+            let mut pairs: Vec<(u8, u8)> = lits.iter().map(|l| (l[x], l[y])).collect();
+            pairs.sort_unstable();
+            pairs.dedup();
+            if pairs.len() > MAX_COMPARED {
+                continue;
+            }
+            let cost = scored[a].1 + scored[b].1;
+            if best.as_ref().is_none_or(|(c, _)| cost < *c) {
+                best = Some((cost, (x, y, pairs)));
+            }
+        }
+    }
+    best.map(|(_, found)| found)
+}
+
+/// When the pairs are every combination of two sets of bytes and each set is one byte or two
+/// bytes that differ in a single bit, the (mask, wanted value) of each side.
+fn masks(pairs: &[(u8, u8)]) -> Option<(u8, u8, u8, u8)> {
+    let side = |values: Vec<u8>| -> Option<(u8, u8)> {
+        let mut values = values;
+        values.sort_unstable();
+        values.dedup();
+        match values.as_slice() {
+            [v] => Some((0xff, *v)),
+            [a, b] if (a ^ b).count_ones() == 1 => Some((!(a ^ b), *a & !(a ^ b))),
+            _ => None,
+        }
+    };
+    let (ma, va) = side(pairs.iter().map(|p| p.0).collect())?;
+    let (mb, vb) = side(pairs.iter().map(|p| p.1).collect())?;
+    let count_a = 1usize << (!ma).count_ones().min(1);
+    let count_b = 1usize << (!mb).count_ones().min(1);
+    let mut distinct = pairs.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    (distinct.len() == count_a * count_b).then_some((ma, va, mb, vb))
+}
+
+/// Like `find_pairs` for two masked bytes.
+fn find_masked(a: (usize, u8, u8), b: (usize, u8, u8), hay: &[u8]) -> Option<usize> {
+    const BLOCK: usize = 32;
+    let ((first, ma, va), (second, mb, vb)) = (a, b);
+    let reach = first.max(second);
+    let mut at = 0;
+    while at + BLOCK + reach <= hay.len() {
+        let x: &[u8; BLOCK] = hay[at + first..at + first + BLOCK].try_into().unwrap();
+        let y: &[u8; BLOCK] = hay[at + second..at + second + BLOCK].try_into().unwrap();
+        let mut any = 0u8;
+        for i in 0..BLOCK {
+            any |= u8::from((x[i] & ma) == va) & u8::from((y[i] & mb) == vb);
+        }
+        if any != 0 {
+            return (0..BLOCK)
+                .find(|&i| (x[i] & ma) == va && (y[i] & mb) == vb)
+                .map(|i| at + i);
+        }
+        at += BLOCK;
+    }
+    while at + reach < hay.len() {
+        if (hay[at + first] & ma) == va && (hay[at + second] & mb) == vb {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The first position `t` where some pair of the literals' bytes is at `t + first` and
+/// `t + second`, compared a block at a time.
+fn find_pairs(pairs: &[(u8, u8)], first: usize, second: usize, hay: &[u8]) -> Option<usize> {
     const BLOCK: usize = 32;
     let mut at = 0;
-    while at + BLOCK < hay.len() {
-        let a: &[u8; BLOCK] = hay[at..at + BLOCK].try_into().unwrap();
-        let b: &[u8; BLOCK] = hay[at + 1..at + 1 + BLOCK].try_into().unwrap();
+    while at + BLOCK + second <= hay.len() {
+        let a: &[u8; BLOCK] = hay[at + first..at + first + BLOCK].try_into().unwrap();
+        let b: &[u8; BLOCK] = hay[at + second..at + second + BLOCK].try_into().unwrap();
         let mut hit = [0u8; BLOCK];
         for &(x, y) in pairs {
             for i in 0..BLOCK {
@@ -268,8 +513,8 @@ fn find_pairs(pairs: &[(u8, u8)], hay: &[u8]) -> Option<usize> {
         }
         at += BLOCK;
     }
-    while at + 1 < hay.len() {
-        if pairs.contains(&(hay[at], hay[at + 1])) {
+    while at + second < hay.len() {
+        if pairs.contains(&(hay[at + first], hay[at + second])) {
             return Some(at);
         }
         at += 1;
