@@ -3,7 +3,7 @@
 //! literals the scan alone finds the matches.
 
 use crate::parse::Node;
-use guion_bytes_search::{byte_rank, find_byte, find_byte2, find_byte3, Finder};
+use guion_bytes_search::{byte_rank, Finder};
 
 const MAX_LITERALS: usize = 64;
 const MAX_LEN: usize = 100;
@@ -249,12 +249,16 @@ impl Prefilter {
             firsts.sort_unstable();
             firsts.dedup();
             let shortest = lits.iter().map(|l| l.len()).min().unwrap_or(0);
-            let teddy = if vector && shortest >= 2 {
+            // A few rare first bytes: scanning for them alone is the fastest search, and the
+            // automaton checks what follows.
+            let rare_firsts =
+                firsts.len() <= 3 && firsts.iter().all(|&b| b < 0x80 && !is_common_byte(b));
+            let teddy = if vector && shortest >= 2 && !rare_firsts {
                 crate::teddy::Teddy::new(&lits)
             } else {
                 None
             };
-            let base = match best_pairs(&lits) {
+            let base = match best_pairs(&lits).filter(|_| !(vector && rare_firsts)) {
                 Some((first, second, pairs)) => match masks(&pairs) {
                     Some((mask_first, want_first, mask_second, want_second)) => Kind::Masked {
                         first,
@@ -329,12 +333,11 @@ impl Prefilter {
     fn find_in(kind: &Kind, tail: &[u8]) -> Option<usize> {
         match kind {
             Kind::None => Some(0),
-            Kind::Single(finder) => finder.find(tail),
-            Kind::Bytes(bytes) => match bytes.len() {
-                1 => find_byte(bytes[0], tail),
-                2 => find_byte2(bytes[0], bytes[1], tail),
-                _ => find_byte3(bytes[0], bytes[1], bytes[2], tail),
+            Kind::Single(finder) => match finder.needle() {
+                [byte] => crate::teddy::find_any_byte(&[*byte], tail),
+                _ => finder.find(tail),
             },
+            Kind::Bytes(bytes) => crate::teddy::find_any_byte(bytes, tail),
             Kind::Pairs {
                 first,
                 second,

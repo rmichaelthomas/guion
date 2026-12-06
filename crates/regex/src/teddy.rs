@@ -71,6 +71,9 @@ fn detect() -> Isa {
 /// The lookup tables for the three offsets chosen.
 #[derive(Debug)]
 struct Tables {
+    /// The first bytes of the literals, when they are so rare in the text first searched that
+    /// scanning for them alone beats the lookups.
+    scan: Option<Vec<u8>>,
     /// The literals (their indices) that each bucket stands for.
     buckets: [Vec<u16>; 8],
     /// How many bytes of a literal are looked up (1 to 3), and at which offsets.
@@ -188,7 +191,14 @@ impl Teddy {
             lo[j] = [0xFF; 16];
             hi[j] = [0xFF; 16];
         }
+        let mut firsts_all: Vec<u8> = lits.iter().map(|l| l[0]).collect();
+        firsts_all.sort_unstable();
+        firsts_all.dedup();
+        let scan = (firsts_all.len() <= 3
+            && sample.iter().filter(|b| firsts_all.contains(b)).count() * 150 < sample.len())
+        .then_some(firsts_all);
         Some(Tables {
+            scan,
             buckets,
             m,
             offs,
@@ -259,6 +269,16 @@ impl Teddy {
     }
 
     fn find_vector(&self, t: &Tables, hay: &[u8]) -> Option<usize> {
+        if let Some(firsts) = &t.scan {
+            let mut pos = 0;
+            while let Some(i) = find_any_byte(firsts, &hay[pos..]) {
+                if self.starts_at(hay, pos + i) {
+                    return Some(pos + i);
+                }
+                pos += i + 1;
+            }
+            return None;
+        }
         #[allow(unused_mut)]
         let mut pos = 0;
         match self.isa {
@@ -550,6 +570,138 @@ unsafe fn wasm_block(t: &Tables, hay: &[u8], pos: usize) -> u16 {
     }
 }
 
+/// The index of the first byte of `hay` that is one of `needles` (one to three): sixty-four bytes a
+/// step on aarch64 and x86_64 with one combined test per step, the portable search elsewhere.
+pub fn find_any_byte(needles: &[u8], hay: &[u8]) -> Option<usize> {
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    {
+        let mut want = [needles[0]; 3];
+        for (i, &b) in needles.iter().enumerate() {
+            want[i] = b;
+        }
+        // One byte: the portable search reads eight bytes a load and is as quick.
+        if needles.len() > 1 && hay.len() >= 64 {
+            // SAFETY: NEON is part of every aarch64 target and SSE2 of every x86_64 one; the
+            // function loads 64 bytes only while 64 remain.
+            return match needles.len() {
+                1 => unsafe { wide_find::<1>(want, hay) },
+                2 => unsafe { wide_find::<2>(want, hay) },
+                _ => unsafe { wide_find::<3>(want, hay) },
+            }
+            .ok();
+        }
+        let tail = hay;
+        let found = match needles.len() {
+            1 => guion_bytes_search::find_byte(needles[0], tail),
+            2 => guion_bytes_search::find_byte2(needles[0], needles[1], tail),
+            _ => guion_bytes_search::find_byte3(needles[0], needles[1], needles[2], tail),
+        };
+        return found;
+    }
+    #[allow(unreachable_code)]
+    match needles.len() {
+        1 => guion_bytes_search::find_byte(needles[0], hay),
+        2 => guion_bytes_search::find_byte2(needles[0], needles[1], hay),
+        _ => guion_bytes_search::find_byte3(needles[0], needles[1], needles[2], hay),
+    }
+}
+
+/// `Ok(index)` of the first byte equal to one of `want` (a needle may repeat), `Err` when none.
+///
+/// # Safety
+/// `hay` holds at least 64 bytes.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn wide_find<const N: usize>(want: [u8; 3], hay: &[u8]) -> Result<usize, usize> {
+    use std::arch::aarch64::*;
+    let mut pos = 0;
+    // SAFETY: the loop bound keeps each 16-byte load inside `hay`.
+    unsafe {
+        let (a, b, c) = (
+            vdupq_n_u8(want[0]),
+            vdupq_n_u8(want[1]),
+            vdupq_n_u8(want[2]),
+        );
+        let hits =
+            |v: uint8x16_t| vorrq_u8(vceqq_u8(v, a), vorrq_u8(vceqq_u8(v, b), vceqq_u8(v, c)));
+        while pos + 64 <= hay.len() {
+            let p = hay.as_ptr().add(pos);
+            let h0 = hits(vld1q_u8(p));
+            let h1 = hits(vld1q_u8(p.add(16)));
+            let h2 = hits(vld1q_u8(p.add(32)));
+            let h3 = hits(vld1q_u8(p.add(48)));
+            if vmaxvq_u8(vorrq_u8(vorrq_u8(h0, h1), vorrq_u8(h2, h3))) != 0 {
+                // Four bits a byte; the first set one says which byte.
+                for (k, h) in [h0, h1, h2, h3].into_iter().enumerate() {
+                    let narrowed = vshrn_n_u16::<4>(vreinterpretq_u16_u8(h));
+                    let bits = vget_lane_u64::<0>(vreinterpret_u64_u8(narrowed));
+                    if bits != 0 {
+                        return Ok(pos + 16 * k + (bits.trailing_zeros() / 4) as usize);
+                    }
+                }
+            }
+            pos += 64;
+        }
+    }
+    match hay[pos..].iter().position(|b| want.contains(b)) {
+        Some(i) => Ok(pos + i),
+        None => Err(hay.len()),
+    }
+}
+
+/// # Safety
+/// `hay` holds at least 64 bytes.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn wide_find<const N: usize>(want: [u8; 3], hay: &[u8]) -> Result<usize, usize> {
+    use std::arch::x86_64::*;
+    let mut pos = 0;
+    // SAFETY: the loop bound keeps each 16-byte load inside `hay`.
+    unsafe {
+        let (a, b, c) = (
+            _mm_set1_epi8(want[0] as i8),
+            _mm_set1_epi8(want[1] as i8),
+            _mm_set1_epi8(want[2] as i8),
+        );
+        let hits = |v: __m128i| {
+            let mut h = _mm_cmpeq_epi8(v, a);
+            if N > 1 {
+                h = _mm_or_si128(h, _mm_cmpeq_epi8(v, b));
+            }
+            if N > 2 {
+                h = _mm_or_si128(h, _mm_cmpeq_epi8(v, c));
+            }
+            h
+        };
+        while pos + 64 <= hay.len() {
+            let p = hay.as_ptr().add(pos) as *const __m128i;
+            let h = [
+                hits(_mm_loadu_si128(p)),
+                hits(_mm_loadu_si128(p.add(1))),
+                hits(_mm_loadu_si128(p.add(2))),
+                hits(_mm_loadu_si128(p.add(3))),
+            ];
+            if _mm_movemask_epi8(_mm_or_si128(
+                _mm_or_si128(h[0], h[1]),
+                _mm_or_si128(h[2], h[3]),
+            )) != 0
+            {
+                for (k, v) in h.into_iter().enumerate() {
+                    let bits = _mm_movemask_epi8(v) as u32;
+                    if bits != 0 {
+                        return Ok(pos + 16 * k + bits.trailing_zeros() as usize);
+                    }
+                }
+            }
+            pos += 64;
+        }
+    }
+    match hay[pos..].iter().position(|b| want.contains(b)) {
+        Some(i) => Ok(pos + i),
+        None => Err(hay.len()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,5 +762,20 @@ mod tests {
             assert_eq!(t.find(&hay), Some(Some(at)));
             assert_eq!(t.find(&hay[..at + 5]), Some(None));
         }
+    }
+
+    #[test]
+    fn the_byte_search_finds_the_first_of_every_position() {
+        let mut hay = vec![b'a'; 300];
+        for at in 0..300 {
+            hay[at] = b'z';
+            assert_eq!(find_any_byte(b"z", &hay), Some(at));
+            assert_eq!(find_any_byte(b"qz", &hay), Some(at));
+            assert_eq!(find_any_byte(b"qrz", &hay), Some(at));
+            assert_eq!(find_any_byte(b"z", &hay[at..]), Some(0));
+            assert_eq!(find_any_byte(b"qz", &hay[..at]), None);
+            hay[at] = b'a';
+        }
+        assert_eq!(find_any_byte(b"z", b""), None);
     }
 }
