@@ -2356,6 +2356,7 @@ mod tests {
 
 mod array;
 mod shared;
+mod table;
 
 pub use array::{
     shape_size, ArrayData, ArrayFunction, ArrayOperand, ArrayValue, ElementClass, ElementType,
@@ -3701,7 +3702,7 @@ impl std::fmt::Display for RecordName {
 /// `Map`'s storage: hashed for lookups, and sorted by key whenever it is observed in order.
 #[derive(Clone, Default)]
 pub struct TextMap {
-    entries: hashbrown::HashTable<(SharedText, Value)>,
+    entries: table::Table<(SharedText, Value)>,
 }
 
 impl TextMap {
@@ -3741,13 +3742,16 @@ impl TextMap {
     pub fn get_hashed(&self, hash: u64, key: &str) -> Option<&Value> {
         self.entries
             .find(hash, |entry| &*entry.0 == key)
-            .map(|entry| &entry.1)
+            .map(|position| &self.entries.get(position).1)
     }
 
     pub fn get_key_value(&self, key: &str) -> Option<(&SharedText, &Value)> {
         self.entries
             .find(Self::hash_key(key), |entry| &*entry.0 == key)
-            .map(|entry| (&entry.0, &entry.1))
+            .map(|position| {
+                let entry = self.entries.get(position);
+                (&entry.0, &entry.1)
+            })
     }
 
     #[inline]
@@ -3758,9 +3762,8 @@ impl TextMap {
     /// `get_mut` for a caller that already has `hash_key(key)`.
     #[inline]
     pub fn get_mut_hashed(&mut self, hash: u64, key: &str) -> Option<&mut Value> {
-        self.entries
-            .find_mut(hash, |entry| &*entry.0 == key)
-            .map(|entry| &mut entry.1)
+        let position = self.entries.find(hash, |entry| &*entry.0 == key)?;
+        Some(&mut self.entries.get_mut(position).1)
     }
 
     #[inline]
@@ -3775,17 +3778,15 @@ impl TextMap {
         if let Some(existing) = self.get_mut_hashed(hash, &key) {
             return Some(std::mem::replace(existing, value));
         }
-        self.entries
-            .insert_unique(hash, (key, value), |entry| Self::hash_key(&entry.0));
+        self.entries.insert_unique(hash, (key, value));
         None
     }
 
     pub fn remove(&mut self, key: &str) -> Option<Value> {
-        let entry = self
+        let position = self
             .entries
-            .find_entry(Self::hash_key(key), |entry| &*entry.0 == key)
-            .ok()?;
-        Some(entry.remove().0 .1)
+            .find(Self::hash_key(key), |entry| &*entry.0 == key)?;
+        Some(self.entries.remove_at(position).1)
     }
 
     /// Entries in key order.

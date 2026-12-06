@@ -13,7 +13,7 @@ guion-unicode.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 
-memchr = "2"
+guion-bytes-search.workspace = true
 regex = "1"
 guion-json.workspace = true
 guion-toml.workspace = true

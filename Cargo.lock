@@ -873,6 +873,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "guion-bytes-search"
+version = "0.12.0"
+
+[[package]]
 name = "guion-cli"
 version = "0.12.0"
 dependencies = [
@@ -928,7 +932,6 @@ name = "guion-model"
 version = "0.12.0"
 dependencies = [
  "guion-json",
- "hashbrown 0.16.1",
 ]
 
 [[package]]
@@ -941,13 +944,13 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
+ "guion-bytes-search",
  "guion-compiler",
  "guion-json",
  "guion-model",
  "guion-unicode",
  "guion-vm-core",
  "libc",
- "memchr",
  "reqwest",
  "rusqlite",
  "rustls",
@@ -969,6 +972,7 @@ version = "0.12.0"
 name = "guion-vm-core"
 version = "0.12.0"
 dependencies = [
+ "guion-bytes-search",
  "guion-compiler",
  "guion-crypto",
  "guion-json",
@@ -976,7 +980,6 @@ dependencies = [
  "guion-toml",
  "guion-unicode",
  "hmac",
- "memchr",
  "regex",
  "sha2",
 ]

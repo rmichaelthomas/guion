@@ -1,0 +1,8 @@
+[package]
+name = "guion-bytes-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guion's own byte and substring search: find_byte, find_byte2, find_byte3, their reverse and iterator forms, and a reusable substring Finder (Two-Way with a rare-byte prefilter). Safe Rust, no dependencies."
+
+[dependencies]

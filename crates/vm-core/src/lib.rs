@@ -96,7 +96,7 @@ struct TextScalarIndex {
     /// from it walks only the scalars in between.
     cursor: (usize, usize),
     /// The searcher for the needle most recently looked for in this text.
-    finder: Option<memchr::memmem::Finder<'static>>,
+    finder: Option<guion_bytes_search::Finder>,
 }
 
 const TEXT_INDEX_STRIDE: usize = 64;
@@ -161,7 +161,7 @@ impl TextScalarIndex {
             .as_ref()
             .is_none_or(|finder| finder.needle() != needle.as_bytes())
         {
-            self.finder = Some(memchr::memmem::Finder::new(needle).into_owned());
+            self.finder = Some(guion_bytes_search::Finder::new(needle));
         }
         let finder = self.finder.as_ref().expect("finder was just stored");
         let Some(offset) = finder.find(&self.text.as_bytes()[byte_start..]) else {
@@ -213,8 +213,8 @@ pub fn text_find_scalar(text: &SharedText, needle: &str, from: usize) -> Option<
     // A one-byte needle (a separator) is the common case; skip building a substring searcher.
     let found = match needle.as_bytes() {
         [byte] if haystack.len() <= 32 => haystack.iter().position(|candidate| candidate == byte),
-        [byte] => memchr::memchr(*byte, haystack),
-        needle => memchr::memmem::find(haystack, needle),
+        [byte] => guion_bytes_search::find_byte(*byte, haystack),
+        needle => guion_bytes_search::find(haystack, needle),
     };
     Some(found.map(|offset| {
         if ascii {
@@ -264,7 +264,7 @@ pub fn text_scalar_range(text: &SharedText, start: usize, end: usize) -> Option<
 /// `None` when there are more than `limit` of them.
 pub fn text_match_offsets(text: &str, needle: &str, limit: usize) -> Option<Vec<usize>> {
     let mut offsets = Vec::new();
-    for offset in memchr::memmem::find_iter(text.as_bytes(), needle.as_bytes()) {
+    for offset in guion_bytes_search::find_iter(text.as_bytes(), needle.as_bytes()) {
         if offsets.len() == limit {
             return None;
         }
@@ -287,7 +287,7 @@ pub fn text_split_at(text: &str, offsets: &[usize], delimiter_len: usize) -> Vec
 
 /// The number of non-overlapping matches of a non-empty `needle`.
 pub fn text_match_count(text: &str, needle: &str) -> usize {
-    memchr::memmem::find_iter(text.as_bytes(), needle.as_bytes()).count()
+    guion_bytes_search::find_iter(text.as_bytes(), needle.as_bytes()).count()
 }
 
 /// `text` with every match of a non-empty `needle` replaced, as `text.replace(needle,
@@ -295,7 +295,7 @@ pub fn text_match_count(text: &str, needle: &str) -> usize {
 pub fn text_replace_all(text: &str, needle: &str, replacement: &str, total: usize) -> SharedText {
     let mut replaced = String::with_capacity(total);
     let mut start = 0;
-    for offset in memchr::memmem::find_iter(text.as_bytes(), needle.as_bytes()) {
+    for offset in guion_bytes_search::find_iter(text.as_bytes(), needle.as_bytes()) {
         replaced.push_str(&text[start..offset]);
         replaced.push_str(replacement);
         start = offset + needle.len();

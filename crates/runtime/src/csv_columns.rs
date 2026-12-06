@@ -907,17 +907,17 @@ fn for_each_record(
         }
         // The common record: whole in the buffer, valid UTF-8, no quote or stray carriage
         // return. Its fields are the pieces between commas, and nothing is copied.
-        if let Some(newline) = memchr::memchr(b'\n', available) {
+        if let Some(newline) = guion_bytes_search::find_byte(b'\n', available) {
             let consumed = newline + 1;
             if consumed <= resource.max_record_bytes {
                 let text = &available[..newline];
                 let text = text.strip_suffix(b"\r").unwrap_or(text);
-                if memchr::memchr2(b'"', b'\r', text).is_none() {
+                if guion_bytes_search::find_byte2(b'"', b'\r', text).is_none() {
                     if let Some(text) = as_str(text) {
                         if !text.is_empty() || blank_is_value.get() {
                             spans.clear();
                             let mut start = 0;
-                            for comma in memchr::memchr_iter(b',', text.as_bytes()) {
+                            for comma in guion_bytes_search::find_byte_iter(b',', text.as_bytes()) {
                                 spans.push(Span {
                                     start,
                                     end: comma,
@@ -1282,7 +1282,7 @@ fn parse_piece(
             break false;
         }
         let rest = &data[position..];
-        let (used, record) = match memchr::memchr(b'\n', rest) {
+        let (used, record) = match guion_bytes_search::find_byte(b'\n', rest) {
             Some(newline) => {
                 let record = &rest[..newline];
                 (newline + 1, record.strip_suffix(b"\r").unwrap_or(record))
@@ -1292,7 +1292,8 @@ fn parse_piece(
         };
         // The sequential fast path takes a record when its bytes with the newline are within
         // the limit; one byte of margin keeps the two readers' limits from disagreeing.
-        if used >= max_record_bytes || memchr::memchr2(b'"', b'\r', record).is_some() {
+        if used >= max_record_bytes || guion_bytes_search::find_byte2(b'"', b'\r', record).is_some()
+        {
             break true;
         }
         let Some(text) = as_str(record) else {
@@ -1301,7 +1302,7 @@ fn parse_piece(
         if !text.is_empty() || blank_is_value {
             spans.clear();
             let mut start = 0;
-            for comma in memchr::memchr_iter(b',', text.as_bytes()) {
+            for comma in guion_bytes_search::find_byte_iter(b',', text.as_bytes()) {
                 spans.push(Span {
                     start,
                     end: comma,
@@ -1413,7 +1414,7 @@ fn read_parallel(
             // The header: the first line that is not blank. It must be plain.
             let mut at = start;
             let names = loop {
-                let Some(newline) = memchr::memchr(b'\n', &buffer[at..]) else {
+                let Some(newline) = guion_bytes_search::find_byte(b'\n', &buffer[at..]) else {
                     sequential!(settler);
                 };
                 let line = &buffer[at..at + newline];
@@ -1422,7 +1423,9 @@ fn read_parallel(
                 if line.is_empty() {
                     continue;
                 }
-                if newline + 1 >= max_record_bytes || memchr::memchr2(b'"', b'\r', line).is_some() {
+                if newline + 1 >= max_record_bytes
+                    || guion_bytes_search::find_byte2(b'"', b'\r', line).is_some()
+                {
                     sequential!(settler);
                 }
                 let Some(text) = as_str(line) else {
@@ -1447,21 +1450,21 @@ fn read_parallel(
         let end = if eof {
             buffer.len()
         } else {
-            match memchr::memrchr(b'\n', &buffer[start..]) {
+            match guion_bytes_search::rfind_byte(b'\n', &buffer[start..]) {
                 Some(last) => start + last + 1,
                 None => sequential!(settler),
             }
         };
         if end > start {
             let data = &buffer[start..end];
-            if memchr::memchr(b'"', data).is_some() {
+            if guion_bytes_search::find_byte(b'"', data).is_some() {
                 sequential!(settler);
             }
             // Pieces of about equal size, each cut after a newline.
             let mut cuts = vec![0usize];
             for index in 1..threads {
                 let target = (data.len() / threads * index).max(*cuts.last().expect("a cut"));
-                let cut = match memchr::memchr(b'\n', &data[target..]) {
+                let cut = match guion_bytes_search::find_byte(b'\n', &data[target..]) {
                     Some(newline) => target + newline + 1,
                     None => data.len(),
                 };
