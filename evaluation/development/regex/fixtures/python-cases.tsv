@@ -1,0 +1,2113 @@
+all	0	(:)(:*)	a:b::c:::d		1:2;1:2;2:2|3:5;3:4;4:5|6:9;6:7;7:9
+all	0	(:+)	a:b::c:::d		1:2;1:2|3:5;3:5|6:9;6:9
+all	0	(?:ab)*+	ababc		0:4|4:4|5:5
+all	0	(?:ab)++	ababc		0:4
+all	0	(?:ab)?+	ababc		0:2|2:4|4:4|5:5
+all	0	(?:ab){1,3}+	ababc		0:4
+all	0	(?=(.)(.)?)	ab		0:0;0:1;1:2|1:1;1:2;n
+all	0	(?=<(?P<tag>\\w+)/?>(?:(?P<text>.+?)</(?P=tag)>)?)	<test><foo2/></test>		0:0;1:5;6:13|6:6;7:11;n
+all	0	(?=<(?P<tag>\\w+)/?>(?:(?P<text>.+?)</(?P=tag)>)?)	<test>Hello</test><foo/>		0:0;1:5;6:11|18:18;19:22;n
+all	0	(?=<(?P<tag>\\w+)/?>(?:(?P<text>.+?)</(?P=tag)>)?)	<test>Hello</test><foo/><foo/>		0:0;1:5;6:11|18:18;19:22;n|24:24;25:28;n
+all	0	(?>(?:ab)*)	ababc		0:4|4:4|5:5
+all	0	(?>(?:ab)+)	ababc		0:4
+all	0	(?>(?:ab)?)	ababc		0:2|2:4|4:4|5:5
+all	0	(?>(?:ab){1,3})	ababc		0:4
+all	0	(?>a*)	aab		0:2|2:2|3:3
+all	0	(?>a+)	aab		0:2
+all	0	(?>a?)	aab		0:1|1:2|2:2|3:3
+all	0	(?>a{1,3})	aab		0:2
+all	0	(?i)(a)\\1	aa Ā		0:2;0:1
+all	0	(aa)|(bb)	aa bb		0:2;0:2;n|3:5;n;3:5
+all	0	(a|(b))	aba		0:1;0:1;n|1:2;1:2;1:2|2:3;2:3;n
+all	0	(à)(à*)	aàbààcàààd		1:2;1:2;2:2|3:5;3:4;4:5|6:9;6:7;7:9
+all	0	(à+)	aàbààcàààd		1:2;1:2|3:5;3:5|6:9;6:9
+all	0	(а)(а*)	aаbааcаааd		1:2;1:2;2:2|3:5;3:4;4:5|6:9;6:7;7:9
+all	0	(а+)	aаbааcаааd		1:2;1:2|3:5;3:5|6:9;6:9
+all	0	(𝒜)(𝒜*)	a𝒜b𝒜𝒜c𝒜𝒜𝒜d		1:2;1:2;2:2|3:5;3:4;4:5|6:9;6:7;7:9
+all	0	(𝒜+)	a𝒜b𝒜𝒜c𝒜𝒜𝒜d		1:2;1:2|3:5;3:5|6:9;6:9
+all	0	.*	asdf		0:4|4:4
+all	0	:+	a:b::c:::d		1:2|3:5|6:9
+all	0	:+	abc		-
+all	0	[\\S\\s]	1x\n		0:1|1:2|2:3
+all	0	[\\d\\D]	1x\n		0:1|1:2|2:3
+all	0	[\\s\\S]	1x\n		0:1|1:2|2:3
+all	0	[\\w\\W]	1x\n		0:1|1:2|2:3
+all	0	\\B	 		0:0|1:1
+all	0	\\B	a		-
+all	0	\\b	 		-
+all	0	\\b	   		-
+all	0	\\b	a		0:0|1:1
+all	0	\\b|:+	a::bc		0:0|1:1|1:3|3:3|5:5
+all	0	\\b|\\w+	a::bc		0:0|0:1|1:1|3:3|3:5|5:5
+all	0	\\s	a b		1:2
+all	0	\\s|\\S	1x\n		0:1|1:2|2:3
+all	0	a*+	aab		0:2|2:2|3:3
+all	0	a++	aab		0:2
+all	0	a?+	aab		0:1|1:2|2:2|3:3
+all	0	ab+c	QabbbcR		1:6
+all	0	a{1,3}+	aab		0:2
+all	0	à+	aàbààcàààd		1:2|3:5|6:9
+all	0	а+	aаbааcаааd		1:2|3:5|6:9
+all	0	𝒜+	a𝒜b𝒜𝒜c𝒜𝒜𝒜d		1:2|3:5|6:9
+all	16	.*?yz	xyz		0:3
+all	16	.*yz	xyz		0:3
+all	16	.+?yz	xyz		0:3
+all	16	.+yz	xyz		0:3
+all	16	.??yz	xyz		0:3
+all	16	.?yz	xyz		0:3
+all	16	.{1}?yz	xyz		0:3
+all	16	.{1}yz	xyz		0:3
+all	256	\\B	 		0:0|1:1
+all	256	\\B	a		-
+all	256	\\b	 		-
+all	256	\\b	   		-
+all	256	\\b	a		0:0|1:1
+fullmatch	0	\u{0}	\u{0}	0	0:1
+fullmatch	0	\u{0}\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\\\t\\\n\\\u{b}\\\u{c}\\\r\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f}\\ !"\\#\\$%\\&'\\(\\)\\*\\+,\\-\\./0123456789:;<=>\\?@ABCDEFGHIJKLMNOPQRSTUVWXYZ\\[\\\\\\]\\^_`abcdefghijklmnopqrstuvwxyz\\{\\|\\}\\~\u{7f} ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ	\u{0}\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\t\n\u{b}\u{c}\r\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f} !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7f} ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ	0	0:256
+fullmatch	0	\u{1}	\u{1}	0	0:1
+fullmatch	0	\u{2}	\u{2}	0	0:1
+fullmatch	0	\u{3}	\u{3}	0	0:1
+fullmatch	0	\u{4}	\u{4}	0	0:1
+fullmatch	0	\u{5}	\u{5}	0	0:1
+fullmatch	0	\u{6}	\u{6}	0	0:1
+fullmatch	0	\u{7}	\u{7}	0	0:1
+fullmatch	0	\u{8}	\u{8}	0	0:1
+fullmatch	0	\u{e}	\u{e}	0	0:1
+fullmatch	0	\u{f}	\u{f}	0	0:1
+fullmatch	0	\u{10}	\u{10}	0	0:1
+fullmatch	0	\u{11}	\u{11}	0	0:1
+fullmatch	0	\u{12}	\u{12}	0	0:1
+fullmatch	0	\u{13}	\u{13}	0	0:1
+fullmatch	0	\u{14}	\u{14}	0	0:1
+fullmatch	0	\u{15}	\u{15}	0	0:1
+fullmatch	0	\u{16}	\u{16}	0	0:1
+fullmatch	0	\u{17}	\u{17}	0	0:1
+fullmatch	0	\u{18}	\u{18}	0	0:1
+fullmatch	0	\u{19}	\u{19}	0	0:1
+fullmatch	0	\u{1a}	\u{1a}	0	0:1
+fullmatch	0	\u{1b}	\u{1b}	0	0:1
+fullmatch	0	\u{1c}	\u{1c}	0	0:1
+fullmatch	0	\u{1d}	\u{1d}	0	0:1
+fullmatch	0	\u{1e}	\u{1e}	0	0:1
+fullmatch	0	\u{1f}	\u{1f}	0	0:1
+fullmatch	0	 a(?x: b) c	 ab c	0	0:5
+fullmatch	0	!	!	0	0:1
+fullmatch	0	"	"	0	0:1
+fullmatch	0	#x\na(?x:#y\nb)#z\nc	#x\nab#z\nc	0	0:9
+fullmatch	0	%	%	0	0:1
+fullmatch	0	'	'	0	0:1
+fullmatch	0	(?:[\\S\\s])+	1x\n	0	0:3
+fullmatch	0	(?:[\\d\\D])+	1x\n	0	0:3
+fullmatch	0	(?:[\\s\\S])+	1x\n	0	0:3
+fullmatch	0	(?:[\\w\\W])+	1x\n	0	0:3
+fullmatch	0	(?:\\s|\\S)+	1x\n	0	0:3
+fullmatch	0	(?:ab)*+	ab	0	0:2
+fullmatch	0	(?:ab)*+	abc	0	-
+fullmatch	0	(?:ab)*+c	abc	0	0:3
+fullmatch	0	(?:ab)++	ab	0	0:2
+fullmatch	0	(?:ab)++	abc	0	-
+fullmatch	0	(?:ab)++c	abc	0	0:3
+fullmatch	0	(?:ab)?+	ab	0	0:2
+fullmatch	0	(?:ab)?+	abc	0	-
+fullmatch	0	(?:ab)?+c	abc	0	0:3
+fullmatch	0	(?:ab){1,3}+	ab	0	0:2
+fullmatch	0	(?:ab){1,3}+	abc	0	-
+fullmatch	0	(?:ab){1,3}+c	abc	0	0:3
+fullmatch	0	(?=a|ab)ab	ab	0	0:2
+fullmatch	0	(?>(?:ab)*)	ab	0	0:2
+fullmatch	0	(?>(?:ab)*)	abc	0	-
+fullmatch	0	(?>(?:ab)*)c	abc	0	0:3
+fullmatch	0	(?>(?:ab)+)	ab	0	0:2
+fullmatch	0	(?>(?:ab)+)	abc	0	-
+fullmatch	0	(?>(?:ab)+)c	abc	0	0:3
+fullmatch	0	(?>(?:ab)?)	ab	0	0:2
+fullmatch	0	(?>(?:ab)?)	abc	0	-
+fullmatch	0	(?>(?:ab)?)c	abc	0	0:3
+fullmatch	0	(?>(?:ab){1,3})	ab	0	0:2
+fullmatch	0	(?>(?:ab){1,3})	abc	0	-
+fullmatch	0	(?>(?:ab){1,3})c	abc	0	0:3
+fullmatch	0	(?>a*)	a	0	0:1
+fullmatch	0	(?>a*)	ab	0	-
+fullmatch	0	(?>a*)b	ab	0	0:2
+fullmatch	0	(?>a+)	a	0	0:1
+fullmatch	0	(?>a+)	ab	0	-
+fullmatch	0	(?>a+)b	ab	0	0:2
+fullmatch	0	(?>a?)	a	0	0:1
+fullmatch	0	(?>a?)	ab	0	-
+fullmatch	0	(?>a?)b	ab	0	0:2
+fullmatch	0	(?>a{1,3})	a	0	0:1
+fullmatch	0	(?>a{1,3})	ab	0	-
+fullmatch	0	(?>a{1,3})b	ab	0	0:2
+fullmatch	0	(?m)abc$	abc\n	0	-
+fullmatch	0	(?s:(?=(?P<g0>.*?\\.))(?P=g0).*)\\z	a.txt	0	0:5;0:2
+fullmatch	0	(?s:(?>.*?\\.).*)\\z	a.txt	0	0:5
+fullmatch	0	(?x)\u{0}	\u{0}	0	0:1
+fullmatch	0	(?x)\u{1}	\u{1}	0	0:1
+fullmatch	0	(?x)\u{2}	\u{2}	0	0:1
+fullmatch	0	(?x)\u{3}	\u{3}	0	0:1
+fullmatch	0	(?x)\u{4}	\u{4}	0	0:1
+fullmatch	0	(?x)\u{5}	\u{5}	0	0:1
+fullmatch	0	(?x)\u{6}	\u{6}	0	0:1
+fullmatch	0	(?x)\u{7}	\u{7}	0	0:1
+fullmatch	0	(?x)\u{8}	\u{8}	0	0:1
+fullmatch	0	(?x)\u{e}	\u{e}	0	0:1
+fullmatch	0	(?x)\u{f}	\u{f}	0	0:1
+fullmatch	0	(?x)\u{10}	\u{10}	0	0:1
+fullmatch	0	(?x)\u{11}	\u{11}	0	0:1
+fullmatch	0	(?x)\u{12}	\u{12}	0	0:1
+fullmatch	0	(?x)\u{13}	\u{13}	0	0:1
+fullmatch	0	(?x)\u{14}	\u{14}	0	0:1
+fullmatch	0	(?x)\u{15}	\u{15}	0	0:1
+fullmatch	0	(?x)\u{16}	\u{16}	0	0:1
+fullmatch	0	(?x)\u{17}	\u{17}	0	0:1
+fullmatch	0	(?x)\u{18}	\u{18}	0	0:1
+fullmatch	0	(?x)\u{19}	\u{19}	0	0:1
+fullmatch	0	(?x)\u{1a}	\u{1a}	0	0:1
+fullmatch	0	(?x)\u{1b}	\u{1b}	0	0:1
+fullmatch	0	(?x)\u{1c}	\u{1c}	0	0:1
+fullmatch	0	(?x)\u{1d}	\u{1d}	0	0:1
+fullmatch	0	(?x)\u{1e}	\u{1e}	0	0:1
+fullmatch	0	(?x)\u{1f}	\u{1f}	0	0:1
+fullmatch	0	(?x) (?x) a	a	0	0:1
+fullmatch	0	(?x) a	a	0	0:1
+fullmatch	0	(?x) a(?-x: b) c	a bc	0	0:4
+fullmatch	0	(?x) a| b	a	0	0:1
+fullmatch	0	(?x) a| b	b	0	0:1
+fullmatch	0	(?x)!	!	0	0:1
+fullmatch	0	(?x)"	"	0	0:1
+fullmatch	0	(?x)#x\n(?x)#y\na	a	0	0:1
+fullmatch	0	(?x)#x\na	a	0	0:1
+fullmatch	0	(?x)#x\na(?-x:#y\nb)#z\nc	a#y\nbc	0	0:6
+fullmatch	0	(?x)#x\na|#y\nb	a	0	0:1
+fullmatch	0	(?x)#x\na|#y\nb	b	0	0:1
+fullmatch	0	(?x)%	%	0	0:1
+fullmatch	0	(?x)'	'	0	0:1
+fullmatch	0	(?x),	,	0	0:1
+fullmatch	0	(?x)/	/	0	0:1
+fullmatch	0	(?x)0	0	0	0:1
+fullmatch	0	(?x)1	1	0	0:1
+fullmatch	0	(?x)2	2	0	0:1
+fullmatch	0	(?x)3	3	0	0:1
+fullmatch	0	(?x)4	4	0	0:1
+fullmatch	0	(?x)5	5	0	0:1
+fullmatch	0	(?x)6	6	0	0:1
+fullmatch	0	(?x)7	7	0	0:1
+fullmatch	0	(?x)8	8	0	0:1
+fullmatch	0	(?x)9	9	0	0:1
+fullmatch	0	(?x):	:	0	0:1
+fullmatch	0	(?x);	;	0	0:1
+fullmatch	0	(?x)<	<	0	0:1
+fullmatch	0	(?x)=	=	0	0:1
+fullmatch	0	(?x)>	>	0	0:1
+fullmatch	0	(?x)@	@	0	0:1
+fullmatch	0	(?x)A	A	0	0:1
+fullmatch	0	(?x)B	B	0	0:1
+fullmatch	0	(?x)C	C	0	0:1
+fullmatch	0	(?x)D	D	0	0:1
+fullmatch	0	(?x)E	E	0	0:1
+fullmatch	0	(?x)F	F	0	0:1
+fullmatch	0	(?x)G	G	0	0:1
+fullmatch	0	(?x)H	H	0	0:1
+fullmatch	0	(?x)I	I	0	0:1
+fullmatch	0	(?x)J	J	0	0:1
+fullmatch	0	(?x)K	K	0	0:1
+fullmatch	0	(?x)L	L	0	0:1
+fullmatch	0	(?x)M	M	0	0:1
+fullmatch	0	(?x)N	N	0	0:1
+fullmatch	0	(?x)O	O	0	0:1
+fullmatch	0	(?x)P	P	0	0:1
+fullmatch	0	(?x)Q	Q	0	0:1
+fullmatch	0	(?x)R	R	0	0:1
+fullmatch	0	(?x)S	S	0	0:1
+fullmatch	0	(?x)T	T	0	0:1
+fullmatch	0	(?x)U	U	0	0:1
+fullmatch	0	(?x)V	V	0	0:1
+fullmatch	0	(?x)W	W	0	0:1
+fullmatch	0	(?x)X	X	0	0:1
+fullmatch	0	(?x)Y	Y	0	0:1
+fullmatch	0	(?x)Z	Z	0	0:1
+fullmatch	0	(?x)\\\t	\t	0	0:1
+fullmatch	0	(?x)\\\n	\n	0	0:1
+fullmatch	0	(?x)\\\u{b}	\u{b}	0	0:1
+fullmatch	0	(?x)\\\u{c}	\u{c}	0	0:1
+fullmatch	0	(?x)\\\r	\r	0	0:1
+fullmatch	0	(?x)\\ 	 	0	0:1
+fullmatch	0	(?x)\\#	#	0	0:1
+fullmatch	0	(?x)\\$	$	0	0:1
+fullmatch	0	(?x)\\&	&	0	0:1
+fullmatch	0	(?x)\\(	(	0	0:1
+fullmatch	0	(?x)\\)	)	0	0:1
+fullmatch	0	(?x)\\*	*	0	0:1
+fullmatch	0	(?x)\\+	+	0	0:1
+fullmatch	0	(?x)\\-	-	0	0:1
+fullmatch	0	(?x)\\.	.	0	0:1
+fullmatch	0	(?x)\\?	?	0	0:1
+fullmatch	0	(?x)\\[	[	0	0:1
+fullmatch	0	(?x)\\\\	\\	0	0:1
+fullmatch	0	(?x)\\]	]	0	0:1
+fullmatch	0	(?x)\\^	^	0	0:1
+fullmatch	0	(?x)\\{	{	0	0:1
+fullmatch	0	(?x)\\|	|	0	0:1
+fullmatch	0	(?x)\\}	}	0	0:1
+fullmatch	0	(?x)\\~	~	0	0:1
+fullmatch	0	(?x)_	_	0	0:1
+fullmatch	0	(?x)`	`	0	0:1
+fullmatch	0	(?x)a	a	0	0:1
+fullmatch	0	(?x)b	b	0	0:1
+fullmatch	0	(?x)c	c	0	0:1
+fullmatch	0	(?x)d	d	0	0:1
+fullmatch	0	(?x)e	e	0	0:1
+fullmatch	0	(?x)f	f	0	0:1
+fullmatch	0	(?x)g	g	0	0:1
+fullmatch	0	(?x)h	h	0	0:1
+fullmatch	0	(?x)i	i	0	0:1
+fullmatch	0	(?x)j	j	0	0:1
+fullmatch	0	(?x)k	k	0	0:1
+fullmatch	0	(?x)l	l	0	0:1
+fullmatch	0	(?x)m	m	0	0:1
+fullmatch	0	(?x)n	n	0	0:1
+fullmatch	0	(?x)o	o	0	0:1
+fullmatch	0	(?x)p	p	0	0:1
+fullmatch	0	(?x)q	q	0	0:1
+fullmatch	0	(?x)r	r	0	0:1
+fullmatch	0	(?x)s	s	0	0:1
+fullmatch	0	(?x)t	t	0	0:1
+fullmatch	0	(?x)u	u	0	0:1
+fullmatch	0	(?x)v	v	0	0:1
+fullmatch	0	(?x)w	w	0	0:1
+fullmatch	0	(?x)x	x	0	0:1
+fullmatch	0	(?x)y	y	0	0:1
+fullmatch	0	(?x)z	z	0	0:1
+fullmatch	0	(?x)\u{7f}	\u{7f}	0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x)		0	0:1
+fullmatch	0	(?x) 	 	0	0:1
+fullmatch	0	(?x)¡	¡	0	0:1
+fullmatch	0	(?x)¢	¢	0	0:1
+fullmatch	0	(?x)£	£	0	0:1
+fullmatch	0	(?x)¤	¤	0	0:1
+fullmatch	0	(?x)¥	¥	0	0:1
+fullmatch	0	(?x)¦	¦	0	0:1
+fullmatch	0	(?x)§	§	0	0:1
+fullmatch	0	(?x)¨	¨	0	0:1
+fullmatch	0	(?x)©	©	0	0:1
+fullmatch	0	(?x)ª	ª	0	0:1
+fullmatch	0	(?x)«	«	0	0:1
+fullmatch	0	(?x)¬	¬	0	0:1
+fullmatch	0	(?x)­	­	0	0:1
+fullmatch	0	(?x)®	®	0	0:1
+fullmatch	0	(?x)¯	¯	0	0:1
+fullmatch	0	(?x)°	°	0	0:1
+fullmatch	0	(?x)±	±	0	0:1
+fullmatch	0	(?x)²	²	0	0:1
+fullmatch	0	(?x)³	³	0	0:1
+fullmatch	0	(?x)´	´	0	0:1
+fullmatch	0	(?x)µ	µ	0	0:1
+fullmatch	0	(?x)¶	¶	0	0:1
+fullmatch	0	(?x)·	·	0	0:1
+fullmatch	0	(?x)¸	¸	0	0:1
+fullmatch	0	(?x)¹	¹	0	0:1
+fullmatch	0	(?x)º	º	0	0:1
+fullmatch	0	(?x)»	»	0	0:1
+fullmatch	0	(?x)¼	¼	0	0:1
+fullmatch	0	(?x)½	½	0	0:1
+fullmatch	0	(?x)¾	¾	0	0:1
+fullmatch	0	(?x)¿	¿	0	0:1
+fullmatch	0	(?x)À	À	0	0:1
+fullmatch	0	(?x)Á	Á	0	0:1
+fullmatch	0	(?x)Â	Â	0	0:1
+fullmatch	0	(?x)Ã	Ã	0	0:1
+fullmatch	0	(?x)Ä	Ä	0	0:1
+fullmatch	0	(?x)Å	Å	0	0:1
+fullmatch	0	(?x)Æ	Æ	0	0:1
+fullmatch	0	(?x)Ç	Ç	0	0:1
+fullmatch	0	(?x)È	È	0	0:1
+fullmatch	0	(?x)É	É	0	0:1
+fullmatch	0	(?x)Ê	Ê	0	0:1
+fullmatch	0	(?x)Ë	Ë	0	0:1
+fullmatch	0	(?x)Ì	Ì	0	0:1
+fullmatch	0	(?x)Í	Í	0	0:1
+fullmatch	0	(?x)Î	Î	0	0:1
+fullmatch	0	(?x)Ï	Ï	0	0:1
+fullmatch	0	(?x)Ð	Ð	0	0:1
+fullmatch	0	(?x)Ñ	Ñ	0	0:1
+fullmatch	0	(?x)Ò	Ò	0	0:1
+fullmatch	0	(?x)Ó	Ó	0	0:1
+fullmatch	0	(?x)Ô	Ô	0	0:1
+fullmatch	0	(?x)Õ	Õ	0	0:1
+fullmatch	0	(?x)Ö	Ö	0	0:1
+fullmatch	0	(?x)×	×	0	0:1
+fullmatch	0	(?x)Ø	Ø	0	0:1
+fullmatch	0	(?x)Ù	Ù	0	0:1
+fullmatch	0	(?x)Ú	Ú	0	0:1
+fullmatch	0	(?x)Û	Û	0	0:1
+fullmatch	0	(?x)Ü	Ü	0	0:1
+fullmatch	0	(?x)Ý	Ý	0	0:1
+fullmatch	0	(?x)Þ	Þ	0	0:1
+fullmatch	0	(?x)ß	ß	0	0:1
+fullmatch	0	(?x)à	à	0	0:1
+fullmatch	0	(?x)á	á	0	0:1
+fullmatch	0	(?x)â	â	0	0:1
+fullmatch	0	(?x)ã	ã	0	0:1
+fullmatch	0	(?x)ä	ä	0	0:1
+fullmatch	0	(?x)å	å	0	0:1
+fullmatch	0	(?x)æ	æ	0	0:1
+fullmatch	0	(?x)ç	ç	0	0:1
+fullmatch	0	(?x)è	è	0	0:1
+fullmatch	0	(?x)é	é	0	0:1
+fullmatch	0	(?x)ê	ê	0	0:1
+fullmatch	0	(?x)ë	ë	0	0:1
+fullmatch	0	(?x)ì	ì	0	0:1
+fullmatch	0	(?x)í	í	0	0:1
+fullmatch	0	(?x)î	î	0	0:1
+fullmatch	0	(?x)ï	ï	0	0:1
+fullmatch	0	(?x)ð	ð	0	0:1
+fullmatch	0	(?x)ñ	ñ	0	0:1
+fullmatch	0	(?x)ò	ò	0	0:1
+fullmatch	0	(?x)ó	ó	0	0:1
+fullmatch	0	(?x)ô	ô	0	0:1
+fullmatch	0	(?x)õ	õ	0	0:1
+fullmatch	0	(?x)ö	ö	0	0:1
+fullmatch	0	(?x)÷	÷	0	0:1
+fullmatch	0	(?x)ø	ø	0	0:1
+fullmatch	0	(?x)ù	ù	0	0:1
+fullmatch	0	(?x)ú	ú	0	0:1
+fullmatch	0	(?x)û	û	0	0:1
+fullmatch	0	(?x)ü	ü	0	0:1
+fullmatch	0	(?x)ý	ý	0	0:1
+fullmatch	0	(?x)þ	þ	0	0:1
+fullmatch	0	(?x)ÿ	ÿ	0	0:1
+fullmatch	0	(Python)\\1	PythonPython	0	0:12;0:6
+fullmatch	0	(Python|Perl)	Perl	0	0:4;0:4
+fullmatch	0	(Python|Perl|Tcl)	Perl	0	0:4;0:4
+fullmatch	0	([0a-z][a-z0-9]*,)+	a5,b7,c9,	0	0:9;6:9
+fullmatch	0	([a-z][a-z0-9]*,)+	a5,b7,c9,	0	0:9;6:9
+fullmatch	0	,	,	0	0:1
+fullmatch	0	.*(Python)	Python	0	0:6;0:6
+fullmatch	0	.*?	abc	0	0:3
+fullmatch	0	.*?$	abc	0	0:3
+fullmatch	0	.*Python	Python	0	0:6
+fullmatch	0	.*Python.*	Python	0	0:6
+fullmatch	0	.+\\B	abc	0	-
+fullmatch	0	.+\\B	ьюя	0	-
+fullmatch	0	.+\\b	abc	0	0:3
+fullmatch	0	.+\\b	ьюя	0	0:3
+fullmatch	0	/	/	0	0:1
+fullmatch	0	0	0	0	0:1
+fullmatch	0	1	1	0	0:1
+fullmatch	0	2	2	0	0:1
+fullmatch	0	3	3	0	0:1
+fullmatch	0	4	4	0	0:1
+fullmatch	0	5	5	0	0:1
+fullmatch	0	6	6	0	0:1
+fullmatch	0	7	7	0	0:1
+fullmatch	0	8	8	0	0:1
+fullmatch	0	9	9	0	0:1
+fullmatch	0	:	:	0	0:1
+fullmatch	0	;	;	0	0:1
+fullmatch	0	<	<	0	0:1
+fullmatch	0	=	=	0	0:1
+fullmatch	0	>	>	0	0:1
+fullmatch	0	@	@	0	0:1
+fullmatch	0	A	A	0	0:1
+fullmatch	0	B	B	0	0:1
+fullmatch	0	C	C	0	0:1
+fullmatch	0	D	D	0	0:1
+fullmatch	0	E	E	0	0:1
+fullmatch	0	F	F	0	0:1
+fullmatch	0	G	G	0	0:1
+fullmatch	0	H	H	0	0:1
+fullmatch	0	I	I	0	0:1
+fullmatch	0	J	J	0	0:1
+fullmatch	0	K	K	0	0:1
+fullmatch	0	L	L	0	0:1
+fullmatch	0	M	M	0	0:1
+fullmatch	0	N	N	0	0:1
+fullmatch	0	O	O	0	0:1
+fullmatch	0	P	P	0	0:1
+fullmatch	0	Python	Python	0	0:6
+fullmatch	0	Python|Perl	Perl	0	0:4
+fullmatch	0	Python|Perl|Tcl	Perl	0	0:4
+fullmatch	0	Q	Q	0	0:1
+fullmatch	0	R	R	0	0:1
+fullmatch	0	S	S	0	0:1
+fullmatch	0	T	T	0	0:1
+fullmatch	0	U	U	0	0:1
+fullmatch	0	V	V	0	0:1
+fullmatch	0	W	W	0	0:1
+fullmatch	0	X	X	0	0:1
+fullmatch	0	Y	Y	0	0:1
+fullmatch	0	Z	Z	0	0:1
+fullmatch	0	[\u{0}]	\u{0}	0	0:1
+fullmatch	0	[\u{1}]	\u{1}	0	0:1
+fullmatch	0	[\u{2}]	\u{2}	0	0:1
+fullmatch	0	[\u{3}]	\u{3}	0	0:1
+fullmatch	0	[\u{4}]	\u{4}	0	0:1
+fullmatch	0	[\u{5}]	\u{5}	0	0:1
+fullmatch	0	[\u{6}]	\u{6}	0	0:1
+fullmatch	0	[\u{7}]	\u{7}	0	0:1
+fullmatch	0	[\u{8}]	\u{8}	0	0:1
+fullmatch	0	[\u{e}]	\u{e}	0	0:1
+fullmatch	0	[\u{f}]	\u{f}	0	0:1
+fullmatch	0	[\u{10}]	\u{10}	0	0:1
+fullmatch	0	[\u{11}]	\u{11}	0	0:1
+fullmatch	0	[\u{12}]	\u{12}	0	0:1
+fullmatch	0	[\u{13}]	\u{13}	0	0:1
+fullmatch	0	[\u{14}]	\u{14}	0	0:1
+fullmatch	0	[\u{15}]	\u{15}	0	0:1
+fullmatch	0	[\u{16}]	\u{16}	0	0:1
+fullmatch	0	[\u{17}]	\u{17}	0	0:1
+fullmatch	0	[\u{18}]	\u{18}	0	0:1
+fullmatch	0	[\u{19}]	\u{19}	0	0:1
+fullmatch	0	[\u{1a}]	\u{1a}	0	0:1
+fullmatch	0	[\u{1b}]	\u{1b}	0	0:1
+fullmatch	0	[\u{1c}]	\u{1c}	0	0:1
+fullmatch	0	[\u{1d}]	\u{1d}	0	0:1
+fullmatch	0	[\u{1e}]	\u{1e}	0	0:1
+fullmatch	0	[\u{1f}]	\u{1f}	0	0:1
+fullmatch	0	[!]	!	0	0:1
+fullmatch	0	["]	"	0	0:1
+fullmatch	0	[%]	%	0	0:1
+fullmatch	0	[']	'	0	0:1
+fullmatch	0	[,]	,	0	0:1
+fullmatch	0	[/]	/	0	0:1
+fullmatch	0	[0]	0	0	0:1
+fullmatch	0	[1]	1	0	0:1
+fullmatch	0	[2]	2	0	0:1
+fullmatch	0	[3]	3	0	0:1
+fullmatch	0	[4]	4	0	0:1
+fullmatch	0	[5]	5	0	0:1
+fullmatch	0	[6]	6	0	0:1
+fullmatch	0	[7]	7	0	0:1
+fullmatch	0	[8]	8	0	0:1
+fullmatch	0	[9]	9	0	0:1
+fullmatch	0	[:]	:	0	0:1
+fullmatch	0	[;]	;	0	0:1
+fullmatch	0	[<]	<	0	0:1
+fullmatch	0	[=]	=	0	0:1
+fullmatch	0	[>]	>	0	0:1
+fullmatch	0	[@]	@	0	0:1
+fullmatch	0	[A]	A	0	0:1
+fullmatch	0	[B]	B	0	0:1
+fullmatch	0	[C]	C	0	0:1
+fullmatch	0	[D]	D	0	0:1
+fullmatch	0	[E]	E	0	0:1
+fullmatch	0	[F]	F	0	0:1
+fullmatch	0	[G]	G	0	0:1
+fullmatch	0	[H]	H	0	0:1
+fullmatch	0	[I]	I	0	0:1
+fullmatch	0	[J]	J	0	0:1
+fullmatch	0	[K]	K	0	0:1
+fullmatch	0	[L]	L	0	0:1
+fullmatch	0	[M]	M	0	0:1
+fullmatch	0	[N]	N	0	0:1
+fullmatch	0	[O]	O	0	0:1
+fullmatch	0	[P]	P	0	0:1
+fullmatch	0	[Q]	Q	0	0:1
+fullmatch	0	[R]	R	0	0:1
+fullmatch	0	[S]	S	0	0:1
+fullmatch	0	[T]	T	0	0:1
+fullmatch	0	[U]	U	0	0:1
+fullmatch	0	[V]	V	0	0:1
+fullmatch	0	[W]	W	0	0:1
+fullmatch	0	[X]	X	0	0:1
+fullmatch	0	[Y]	Y	0	0:1
+fullmatch	0	[Z]	Z	0	0:1
+fullmatch	0	[\\\t]	\t	0	0:1
+fullmatch	0	[\\\n]	\n	0	0:1
+fullmatch	0	[\\\u{b}]	\u{b}	0	0:1
+fullmatch	0	[\\\u{c}]	\u{c}	0	0:1
+fullmatch	0	[\\\r]	\r	0	0:1
+fullmatch	0	[\\ ]	 	0	0:1
+fullmatch	0	[\\#]	#	0	0:1
+fullmatch	0	[\\$]	$	0	0:1
+fullmatch	0	[\\&]	&	0	0:1
+fullmatch	0	[\\(]	(	0	0:1
+fullmatch	0	[\\)]	)	0	0:1
+fullmatch	0	[\\*]	*	0	0:1
+fullmatch	0	[\\+]	+	0	0:1
+fullmatch	0	[\\-]	-	0	0:1
+fullmatch	0	[\\.]	.	0	0:1
+fullmatch	0	[\\?]	?	0	0:1
+fullmatch	0	[\\[]	[	0	0:1
+fullmatch	0	[\\\\]	\\	0	0:1
+fullmatch	0	[\\]]	]	0	0:1
+fullmatch	0	[\\^]	^	0	0:1
+fullmatch	0	[\\{]	{	0	0:1
+fullmatch	0	[\\|]	|	0	0:1
+fullmatch	0	[\\}]	}	0	0:1
+fullmatch	0	[\\~]	~	0	0:1
+fullmatch	0	[_]	_	0	0:1
+fullmatch	0	[`]	`	0	0:1
+fullmatch	0	[a]	a	0	0:1
+fullmatch	0	[b]	b	0	0:1
+fullmatch	0	[c]	c	0	0:1
+fullmatch	0	[d]	d	0	0:1
+fullmatch	0	[e]	e	0	0:1
+fullmatch	0	[f]	f	0	0:1
+fullmatch	0	[g]	g	0	0:1
+fullmatch	0	[h]	h	0	0:1
+fullmatch	0	[i]	i	0	0:1
+fullmatch	0	[j]	j	0	0:1
+fullmatch	0	[k]	k	0	0:1
+fullmatch	0	[l]	l	0	0:1
+fullmatch	0	[m]	m	0	0:1
+fullmatch	0	[n]	n	0	0:1
+fullmatch	0	[o]	o	0	0:1
+fullmatch	0	[p]	p	0	0:1
+fullmatch	0	[q]	q	0	0:1
+fullmatch	0	[r]	r	0	0:1
+fullmatch	0	[s]	s	0	0:1
+fullmatch	0	[t]	t	0	0:1
+fullmatch	0	[u]	u	0	0:1
+fullmatch	0	[v]	v	0	0:1
+fullmatch	0	[w]	w	0	0:1
+fullmatch	0	[x]	x	0	0:1
+fullmatch	0	[y]	y	0	0:1
+fullmatch	0	[z]	z	0	0:1
+fullmatch	0	[\u{7f}]	\u{7f}	0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[]		0	0:1
+fullmatch	0	[ ]	 	0	0:1
+fullmatch	0	[¡]	¡	0	0:1
+fullmatch	0	[¢]	¢	0	0:1
+fullmatch	0	[£]	£	0	0:1
+fullmatch	0	[¤]	¤	0	0:1
+fullmatch	0	[¥]	¥	0	0:1
+fullmatch	0	[¦]	¦	0	0:1
+fullmatch	0	[§]	§	0	0:1
+fullmatch	0	[¨]	¨	0	0:1
+fullmatch	0	[©]	©	0	0:1
+fullmatch	0	[ª]	ª	0	0:1
+fullmatch	0	[«]	«	0	0:1
+fullmatch	0	[¬]	¬	0	0:1
+fullmatch	0	[­]	­	0	0:1
+fullmatch	0	[®]	®	0	0:1
+fullmatch	0	[¯]	¯	0	0:1
+fullmatch	0	[°]	°	0	0:1
+fullmatch	0	[±]	±	0	0:1
+fullmatch	0	[²]	²	0	0:1
+fullmatch	0	[³]	³	0	0:1
+fullmatch	0	[´]	´	0	0:1
+fullmatch	0	[µ]	µ	0	0:1
+fullmatch	0	[¶]	¶	0	0:1
+fullmatch	0	[·]	·	0	0:1
+fullmatch	0	[¸]	¸	0	0:1
+fullmatch	0	[¹]	¹	0	0:1
+fullmatch	0	[º]	º	0	0:1
+fullmatch	0	[»]	»	0	0:1
+fullmatch	0	[¼]	¼	0	0:1
+fullmatch	0	[½]	½	0	0:1
+fullmatch	0	[¾]	¾	0	0:1
+fullmatch	0	[¿]	¿	0	0:1
+fullmatch	0	[À]	À	0	0:1
+fullmatch	0	[Á]	Á	0	0:1
+fullmatch	0	[Â]	Â	0	0:1
+fullmatch	0	[Ã]	Ã	0	0:1
+fullmatch	0	[Ä]	Ä	0	0:1
+fullmatch	0	[Å]	Å	0	0:1
+fullmatch	0	[Æ]	Æ	0	0:1
+fullmatch	0	[Ç]	Ç	0	0:1
+fullmatch	0	[È]	È	0	0:1
+fullmatch	0	[É]	É	0	0:1
+fullmatch	0	[Ê]	Ê	0	0:1
+fullmatch	0	[Ë]	Ë	0	0:1
+fullmatch	0	[Ì]	Ì	0	0:1
+fullmatch	0	[Í]	Í	0	0:1
+fullmatch	0	[Î]	Î	0	0:1
+fullmatch	0	[Ï]	Ï	0	0:1
+fullmatch	0	[Ð]	Ð	0	0:1
+fullmatch	0	[Ñ]	Ñ	0	0:1
+fullmatch	0	[Ò]	Ò	0	0:1
+fullmatch	0	[Ó]	Ó	0	0:1
+fullmatch	0	[Ô]	Ô	0	0:1
+fullmatch	0	[Õ]	Õ	0	0:1
+fullmatch	0	[Ö]	Ö	0	0:1
+fullmatch	0	[×]	×	0	0:1
+fullmatch	0	[Ø]	Ø	0	0:1
+fullmatch	0	[Ù]	Ù	0	0:1
+fullmatch	0	[Ú]	Ú	0	0:1
+fullmatch	0	[Û]	Û	0	0:1
+fullmatch	0	[Ü]	Ü	0	0:1
+fullmatch	0	[Ý]	Ý	0	0:1
+fullmatch	0	[Þ]	Þ	0	0:1
+fullmatch	0	[ß]	ß	0	0:1
+fullmatch	0	[à]	à	0	0:1
+fullmatch	0	[á]	á	0	0:1
+fullmatch	0	[â]	â	0	0:1
+fullmatch	0	[ã]	ã	0	0:1
+fullmatch	0	[ä]	ä	0	0:1
+fullmatch	0	[å]	å	0	0:1
+fullmatch	0	[æ]	æ	0	0:1
+fullmatch	0	[ç]	ç	0	0:1
+fullmatch	0	[è]	è	0	0:1
+fullmatch	0	[é]	é	0	0:1
+fullmatch	0	[ê]	ê	0	0:1
+fullmatch	0	[ë]	ë	0	0:1
+fullmatch	0	[ì]	ì	0	0:1
+fullmatch	0	[í]	í	0	0:1
+fullmatch	0	[î]	î	0	0:1
+fullmatch	0	[ï]	ï	0	0:1
+fullmatch	0	[ð]	ð	0	0:1
+fullmatch	0	[ñ]	ñ	0	0:1
+fullmatch	0	[ò]	ò	0	0:1
+fullmatch	0	[ó]	ó	0	0:1
+fullmatch	0	[ô]	ô	0	0:1
+fullmatch	0	[õ]	õ	0	0:1
+fullmatch	0	[ö]	ö	0	0:1
+fullmatch	0	[÷]	÷	0	0:1
+fullmatch	0	[ø]	ø	0	0:1
+fullmatch	0	[ù]	ù	0	0:1
+fullmatch	0	[ú]	ú	0	0:1
+fullmatch	0	[û]	û	0	0:1
+fullmatch	0	[ü]	ü	0	0:1
+fullmatch	0	[ý]	ý	0	0:1
+fullmatch	0	[þ]	þ	0	0:1
+fullmatch	0	[ÿ]	ÿ	0	0:1
+fullmatch	0	\\\t	\t	0	0:1
+fullmatch	0	\\\n	\n	0	0:1
+fullmatch	0	\\\u{b}	\u{b}	0	0:1
+fullmatch	0	\\\u{c}	\u{c}	0	0:1
+fullmatch	0	\\\r	\r	0	0:1
+fullmatch	0	\\ 	 	0	0:1
+fullmatch	0	\\#	#	0	0:1
+fullmatch	0	\\$	$	0	0:1
+fullmatch	0	\\&	&	0	0:1
+fullmatch	0	\\(	(	0	0:1
+fullmatch	0	\\)	)	0	0:1
+fullmatch	0	\\*	*	0	0:1
+fullmatch	0	\\+	+	0	0:1
+fullmatch	0	\\-	-	0	0:1
+fullmatch	0	\\.	.	0	0:1
+fullmatch	0	\\?	?	0	0:1
+fullmatch	0	\\[	[	0	0:1
+fullmatch	0	\\\\	\\	0	0:1
+fullmatch	0	\\]	]	0	0:1
+fullmatch	0	\\^	^	0	0:1
+fullmatch	0	\\{	{	0	0:1
+fullmatch	0	\\|	|	0	0:1
+fullmatch	0	\\}	}	0	0:1
+fullmatch	0	\\~	~	0	0:1
+fullmatch	0	_	_	0	0:1
+fullmatch	0	`	`	0	0:1
+fullmatch	0	a	a	0	0:1
+fullmatch	0	a*+	a	0	0:1
+fullmatch	0	a*+	ab	0	-
+fullmatch	0	a*+b	ab	0	0:2
+fullmatch	0	a+	ab	0	-
+fullmatch	0	a++	a	0	0:1
+fullmatch	0	a++	ab	0	-
+fullmatch	0	a++b	ab	0	0:2
+fullmatch	0	a.*?b	ab	0	0:2
+fullmatch	0	a.*?b	abb	0	0:3
+fullmatch	0	a.*?b	axxb	0	0:4
+fullmatch	0	a?+	a	0	0:1
+fullmatch	0	a?+	ab	0	-
+fullmatch	0	a?+b	ab	0	0:2
+fullmatch	0	ab(?<=b)cd	abcd	0	0:4
+fullmatch	0	ab(?=c)cd	abcd	0	0:4
+fullmatch	0	abc$	abc\n	0	-
+fullmatch	0	abc\\Z	abc\n	0	-
+fullmatch	0	abc\\z	abc\n	0	-
+fullmatch	0	a{1,3}+	a	0	0:1
+fullmatch	0	a{1,3}+	ab	0	-
+fullmatch	0	a{1,3}+b	ab	0	0:2
+fullmatch	0	a|ab	ab	0	0:2
+fullmatch	0	b	b	0	0:1
+fullmatch	0	c	c	0	0:1
+fullmatch	0	d	d	0	0:1
+fullmatch	0	e	e	0	0:1
+fullmatch	0	f	f	0	0:1
+fullmatch	0	g	g	0	0:1
+fullmatch	0	h	h	0	0:1
+fullmatch	0	i	i	0	0:1
+fullmatch	0	j	j	0	0:1
+fullmatch	0	k	k	0	0:1
+fullmatch	0	l	l	0	0:1
+fullmatch	0	m	m	0	0:1
+fullmatch	0	n	n	0	0:1
+fullmatch	0	o	o	0	0:1
+fullmatch	0	p	p	0	0:1
+fullmatch	0	q	q	0	0:1
+fullmatch	0	r	r	0	0:1
+fullmatch	0	s	s	0	0:1
+fullmatch	0	t	t	0	0:1
+fullmatch	0	u	u	0	0:1
+fullmatch	0	v	v	0	0:1
+fullmatch	0	w	w	0	0:1
+fullmatch	0	x	x	0	0:1
+fullmatch	0	xxx☠☠☠xxx	xxx☠☠☠xxx	0	0:9
+fullmatch	0	y	y	0	0:1
+fullmatch	0	z	z	0	0:1
+fullmatch	0	\u{7f}	\u{7f}	0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0			0	0:1
+fullmatch	0	 	 	0	0:1
+fullmatch	0	¡	¡	0	0:1
+fullmatch	0	¢	¢	0	0:1
+fullmatch	0	£	£	0	0:1
+fullmatch	0	¤	¤	0	0:1
+fullmatch	0	¥	¥	0	0:1
+fullmatch	0	¦	¦	0	0:1
+fullmatch	0	§	§	0	0:1
+fullmatch	0	¨	¨	0	0:1
+fullmatch	0	©	©	0	0:1
+fullmatch	0	ª	ª	0	0:1
+fullmatch	0	«	«	0	0:1
+fullmatch	0	¬	¬	0	0:1
+fullmatch	0	­	­	0	0:1
+fullmatch	0	®	®	0	0:1
+fullmatch	0	¯	¯	0	0:1
+fullmatch	0	°	°	0	0:1
+fullmatch	0	±	±	0	0:1
+fullmatch	0	²	²	0	0:1
+fullmatch	0	³	³	0	0:1
+fullmatch	0	´	´	0	0:1
+fullmatch	0	µ	µ	0	0:1
+fullmatch	0	¶	¶	0	0:1
+fullmatch	0	·	·	0	0:1
+fullmatch	0	¸	¸	0	0:1
+fullmatch	0	¹	¹	0	0:1
+fullmatch	0	º	º	0	0:1
+fullmatch	0	»	»	0	0:1
+fullmatch	0	¼	¼	0	0:1
+fullmatch	0	½	½	0	0:1
+fullmatch	0	¾	¾	0	0:1
+fullmatch	0	¿	¿	0	0:1
+fullmatch	0	À	À	0	0:1
+fullmatch	0	Á	Á	0	0:1
+fullmatch	0	Â	Â	0	0:1
+fullmatch	0	Ã	Ã	0	0:1
+fullmatch	0	Ä	Ä	0	0:1
+fullmatch	0	Å	Å	0	0:1
+fullmatch	0	Æ	Æ	0	0:1
+fullmatch	0	Ç	Ç	0	0:1
+fullmatch	0	È	È	0	0:1
+fullmatch	0	É	É	0	0:1
+fullmatch	0	Ê	Ê	0	0:1
+fullmatch	0	Ë	Ë	0	0:1
+fullmatch	0	Ì	Ì	0	0:1
+fullmatch	0	Í	Í	0	0:1
+fullmatch	0	Î	Î	0	0:1
+fullmatch	0	Ï	Ï	0	0:1
+fullmatch	0	Ð	Ð	0	0:1
+fullmatch	0	Ñ	Ñ	0	0:1
+fullmatch	0	Ò	Ò	0	0:1
+fullmatch	0	Ó	Ó	0	0:1
+fullmatch	0	Ô	Ô	0	0:1
+fullmatch	0	Õ	Õ	0	0:1
+fullmatch	0	Ö	Ö	0	0:1
+fullmatch	0	×	×	0	0:1
+fullmatch	0	Ø	Ø	0	0:1
+fullmatch	0	Ù	Ù	0	0:1
+fullmatch	0	Ú	Ú	0	0:1
+fullmatch	0	Û	Û	0	0:1
+fullmatch	0	Ü	Ü	0	0:1
+fullmatch	0	Ý	Ý	0	0:1
+fullmatch	0	Þ	Þ	0	0:1
+fullmatch	0	ß	ß	0	0:1
+fullmatch	0	à	à	0	0:1
+fullmatch	0	à|àß	àß	0	0:2
+fullmatch	0	á	á	0	0:1
+fullmatch	0	â	â	0	0:1
+fullmatch	0	ã	ã	0	0:1
+fullmatch	0	ä	ä	0	0:1
+fullmatch	0	å	å	0	0:1
+fullmatch	0	æ	æ	0	0:1
+fullmatch	0	ç	ç	0	0:1
+fullmatch	0	è	è	0	0:1
+fullmatch	0	é	é	0	0:1
+fullmatch	0	ê	ê	0	0:1
+fullmatch	0	ë	ë	0	0:1
+fullmatch	0	ì	ì	0	0:1
+fullmatch	0	í	í	0	0:1
+fullmatch	0	î	î	0	0:1
+fullmatch	0	ï	ï	0	0:1
+fullmatch	0	ð	ð	0	0:1
+fullmatch	0	ñ	ñ	0	0:1
+fullmatch	0	ò	ò	0	0:1
+fullmatch	0	ó	ó	0	0:1
+fullmatch	0	ô	ô	0	0:1
+fullmatch	0	õ	õ	0	0:1
+fullmatch	0	ö	ö	0	0:1
+fullmatch	0	÷	÷	0	0:1
+fullmatch	0	ø	ø	0	0:1
+fullmatch	0	ù	ù	0	0:1
+fullmatch	0	ú	ú	0	0:1
+fullmatch	0	û	û	0	0:1
+fullmatch	0	ü	ü	0	0:1
+fullmatch	0	ý	ý	0	0:1
+fullmatch	0	þ	þ	0	0:1
+fullmatch	0	ÿ	ÿ	0	0:1
+fullmatch	0	а|аб	аб	0	0:2
+fullmatch	0	𝒜|𝒜𝒞	𝒜𝒞	0	0:2
+fullmatch	2	[a-c]+	ABC	0	0:3
+fullmatch	64	\ta	a	0	0:1
+fullmatch	64	\na	a	0	0:1
+fullmatch	64	\u{b}a	a	0	0:1
+fullmatch	64	\u{c}a	a	0	0:1
+fullmatch	64	\ra	a	0	0:1
+fullmatch	64	 (?x) a	a	0	0:1
+fullmatch	64	 a	a	0	0:1
+fullmatch	64	 a(?-x: b) c	a bc	0	0:4
+fullmatch	64	#x\n(?x)#y\na	a	0	0:1
+fullmatch	64	#x\na	a	0	0:1
+fullmatch	64	#x\na(?-x:#y\nb)#z\nc	a#y\nbc	0	0:6
+fullmatch	256	.+\\B	abc	0	-
+fullmatch	256	.+\\B	ьюя	0	0:3
+fullmatch	256	.+\\b	abc	0	0:3
+match	0	((a)|(b))(c)?	a	0	0:1;0:1;0:1;n;n
+match	0	((a)|(b))(c)?	ac	0	0:2;0:1;0:1;n;1:2
+match	0	((a)|(b))(c)?	b	0	0:1;0:1;n;0:1;n
+match	0	((a)|(b))(c)?	bc	0	0:2;0:1;n;0:1;1:2
+match	0	(?:(?P<a1>a)|(?P<b2>b))(?P<c3>c)?	a	0	0:1;0:1;n;n
+match	0	(?:(?P<a1>a)|(?P<b2>b))(?P<c3>c)?	ac	0	0:2;0:1;n;1:2
+match	0	(?:(?P<a1>a)|(?P<b2>b))(?P<c3>c)?	b	0	0:1;n;0:1;n
+match	0	(?P<g1>a)(?P<g2>b)?((?(g2)c|d))	abc	0	0:3;0:1;1:2;2:3
+match	0	(?P<g1>a)(?P<g2>b)?((?(g2)c|d))	abd	0	-
+match	0	(?P<g1>a)(?P<g2>b)?((?(g2)c|d))	ac	0	-
+match	0	(?P<g1>a)(?P<g2>b)?((?(g2)c|d))	ad	0	0:2;0:1;n;1:2
+match	0	(?a)\\w	à	0	-
+match	0	(?is).Ạ	\nạ	0	0:2
+match	0	(?is).ạ	\nẠ	0	0:2
+match	0	(?s)(?i).Ạ	\nạ	0	0:2
+match	0	(?s)(?i).ạ	\nẠ	0	0:2
+match	0	(Python)\\1	PythonPython	0	0:12;0:6
+match	0	(Python|Perl)	Perl	0	0:4;0:4
+match	0	(Python|Perl|Tcl)	Perl	0	0:4;0:4
+match	0	([0a-z][a-z0-9]*,)+	a5,b7,c9,	0	0:9;6:9
+match	0	([a-z][a-z0-9]*,)+	a5,b7,c9,	0	0:9;6:9
+match	0	.*(Python)	Python	0	0:6;0:6
+match	0	.*Python	Python	0	0:6
+match	0	.*Python.*	Python	0	0:6
+match	0	Python	Python	0	0:6
+match	0	Python|Perl	Perl	0	0:4
+match	0	Python|Perl|Tcl	Perl	0	0:4
+match	0	\\w	à	0	0:1
+match	0	^((x|y)*)*	xyyzy	0	0:3;3:3;2:3
+match	0	^((x|y)*)+	xyyzy	0	0:3;3:3;2:3
+match	0	^((x|y)*){0,}	xyyzy	0	0:3;3:3;2:3
+match	0	^((x|y)*){1,187}	xyyzy	0	0:3;3:3;2:3
+match	0	^((x|y)?)*	xyyzy	0	0:3;3:3;2:3
+match	0	^((x|y)?)+	xyyzy	0	0:3;3:3;2:3
+match	0	^((x|y)?){0,}	xyyzy	0	0:3;3:3;2:3
+match	0	^((x|y)?){1,187}	xyyzy	0	0:3;3:3;2:3
+match	0	^((x|y){0,})*	xyyzy	0	0:3;3:3;2:3
+match	0	^((x|y){0,})+	xyyzy	0	0:3;3:3;2:3
+match	0	^((x|y){0,}){0,}	xyyzy	0	0:3;3:3;2:3
+match	0	^((x|y){0,}){1,187}	xyyzy	0	0:3;3:3;2:3
+match	0	a(?>bc|b)c	abc	0	-
+match	0	a(?>bc|b)c	abcc	0	0:4
+match	0	abc	xyz	0	-
+match	2	(?a)À	à	0	-
+match	2	À	à	0	0:1
+match	16	(?i).Ạ	\nạ	0	0:2
+match	16	(?i).ạ	\nẠ	0	0:2
+match	18	.Ạ	\nạ	0	0:2
+match	18	.ạ	\nẠ	0	0:2
+match	256	\\w	à	0	-
+match	258	À	à	0	-
+reject	0	 (?x) (?i) Ạ			-
+reject	0	$|(?i)Ạ			-
+reject	0	(			-
+reject	0	($)?(?(1)|(?i)Ạ)			-
+reject	0	((((((((((a))))))))))\\41			-
+reject	0	((.)\\1+)			-
+reject	0	((a|b)			-
+reject	0	()()()()()()()()()()(?(1_0)a|b)			-
+reject	0	()(?( 1 )a|b)			-
+reject	0	()(?(+1)a|b)			-
+reject	0	()(?(-1)a|b)			-
+reject	0	()(?(1			-
+reject	0	()(?(1)a			-
+reject	0	()(?(1)a|b			-
+reject	0	()(?(1)a|b|c			-
+reject	0	()(?(1)a|b|c)			-
+reject	0	()(?(2)a)			-
+reject	0	()(?(¹)a|b)			-
+reject	0	()(?(१)a|b)			-
+reject	0	()(?(㊀)a|b)			-
+reject	0	(*)b			-
+reject	0	(?			-
+reject	0	(?#abc			-
+reject	0	(?(			-
+reject	0	(?())			-
+reject	0	(?(-1))			-
+reject	0	(?(1a))			-
+reject	0	(?(a))			-
+reject	0	(?(a.))			-
+reject	0	(?(©)y)			-
+reject	0	(?-			-
+reject	0	(?-+			-
+reject	0	(?-i			-
+reject	0	(?-i)			-
+reject	0	(?-i+			-
+reject	0	(?-iz			-
+reject	0	(?-z			-
+reject	0	(?:(?i)Ạ)			-
+reject	0	(?:*)			-
+reject	0	(?:*?)			-
+reject	0	(?:+)			-
+reject	0	(?:+?)			-
+reject	0	(?:?)			-
+reject	0	(?:??)			-
+reject	0	(?:{1,2})			-
+reject	0	(?:{1,2}?)			-
+reject	0	(?<			-
+reject	0	(?<!((.{4194304}){4194304}){4194304})			-
+reject	0	(?<=((.{4194304}){4194304}){4194304})			-
+reject	0	(?<>)			-
+reject	0	(?L)			-
+reject	0	(?P			-
+reject	0	(?P<			-
+reject	0	(?P<!>a)			-
+reject	0	(?P<)			-
+reject	0	(?P<1>)			-
+reject	0	(?P<1>a)			-
+reject	0	(?P<>)			-
+reject	0	(?P<?foo>)			-
+reject	0	(?P<a			-
+reject	0	(?P<a.>)			-
+reject	0	(?P<a>(?P=a))			-
+reject	0	(?P<a>)(?(0)a|b)			-
+reject	0	(?P<a>)(?(1073741823))			-
+reject	0	(?P<a>)(?P<a>)			-
+reject	0	(?P<a>)(?P=a			-
+reject	0	(?P<foo!>a)			-
+reject	0	(?P<foo_123			-
+reject	0	(?P<foo_123>a)(?P=!)			-
+reject	0	(?P<foo_123>a)(?P=1)			-
+reject	0	(?P<foo_123>a)(?P=foo_123			-
+reject	0	(?P<foo_123>a)(?P=foo_124			-
+reject	0	(?P<i d>aaa)a			-
+reject	0	(?P<id>aa)(?P=xd)			-
+reject	0	(?P<©>x)			-
+reject	0	(?P=			-
+reject	0	(?P=)			-
+reject	0	(?P=1)			-
+reject	0	(?P=<foo>)			-
+reject	0	(?P=a)			-
+reject	0	(?P=a.)			-
+reject	0	(?P=a1)			-
+reject	0	(?P=©)			-
+reject	0	(?Pxy)			-
+reject	0	(?a)(?-a:\\w)			-
+reject	0	(?au)\\w			-
+reject	0	(?au:a)			-
+reject	0	(?i			-
+reject	0	(?i) Ạ (?x)			-
+reject	0	(?i)((((((((((a))))))))))\\41			-
+reject	0	(?i)(*)b			-
+reject	0	(?i)(abc			-
+reject	0	(?i))(			-
+reject	0	(?i)*a			-
+reject	0	(?i)a**			-
+reject	0	(?i)a[			-
+reject	0	(?i)a[]b			-
+reject	0	(?i)a[b-a]			-
+reject	0	(?i)a\\			-
+reject	0	(?i)abc)			-
+reject	0	(?i+			-
+reject	0	(?i-i:a)			-
+reject	0	(?i:			-
+reject	0	(?iz			-
+reject	0	(?iz)			-
+reject	0	(?s).(?i)Ạ			-
+reject	0	(?z)			-
+reject	0	(^)?(?(1)(?i)Ạ)			-
+reject	0	(a)b(?<=(.)(?<=\\2))(c)			-
+reject	0	(a)b(?<=(.)\\2)(c)			-
+reject	0	(a)b(?<=(?(2)b|x))(c)			-
+reject	0	(a)b(?<=(?P<a>.)(?P=a))(c)			-
+reject	0	(a)b(?<=(a)(?(2)b|x))(c)			-
+reject	0	(abc			-
+reject	0	(abc\\1)			-
+reject	0	(a|b))			-
+reject	0	(€))			-
+reject	0	)			-
+reject	0	)(			-
+reject	0	*			-
+reject	0	*?			-
+reject	0	*a			-
+reject	0	+			-
+reject	0	+?			-
+reject	0	?			-
+reject	0	??			-
+reject	0	[			-
+reject	0	[\\567]			-
+reject	0	[\\911]			-
+reject	0	[\\A]			-
+reject	0	[\\B]			-
+reject	0	[\\C]			-
+reject	0	[\\E]			-
+reject	0	[\\F]			-
+reject	0	[\\G]			-
+reject	0	[\\H]			-
+reject	0	[\\I]			-
+reject	0	[\\J]			-
+reject	0	[\\K]			-
+reject	0	[\\L]			-
+reject	0	[\\M]			-
+reject	0	[\\NSNAKE}]			-
+reject	0	[\\N]			-
+reject	0	[\\N{			-
+reject	0	[\\N{KEYCAP NUMBER SIGN}]			-
+reject	0	[\\N{SNAKE]			-
+reject	0	[\\N{SNAKE]}			-
+reject	0	[\\N{SPAM}]			-
+reject	0	[\\N{}]			-
+reject	0	[\\O]			-
+reject	0	[\\P]			-
+reject	0	[\\Q]			-
+reject	0	[\\R]			-
+reject	0	[\\T]			-
+reject	0	[\\U0001234z]			-
+reject	0	[\\U00110000]			-
+reject	0	[\\V]			-
+reject	0	[\\X]			-
+reject	0	[\\Y]			-
+reject	0	[\\Z]			-
+reject	0	[\\c]			-
+reject	0	[\\e]			-
+reject	0	[\\g]			-
+reject	0	[\\h]			-
+reject	0	[\\i]			-
+reject	0	[\\j]			-
+reject	0	[\\k]			-
+reject	0	[\\l]			-
+reject	0	[\\m]			-
+reject	0	[\\o]			-
+reject	0	[\\p]			-
+reject	0	[\\q]			-
+reject	0	[\\u123z]			-
+reject	0	[\\w-b]			-
+reject	0	[\\x1z]			-
+reject	0	[\\y]			-
+reject	0	[\\z]			-
+reject	0	[^			-
+reject	0	[a			-
+reject	0	[a-			-
+reject	0	[a-\\w]			-
+reject	0	[b-a]			-
+reject	0	\\			-
+reject	0	\\1			-
+reject	0	\\567			-
+reject	0	\\911			-
+reject	0	\\C			-
+reject	0	\\E			-
+reject	0	\\F			-
+reject	0	\\G			-
+reject	0	\\H			-
+reject	0	\\I			-
+reject	0	\\J			-
+reject	0	\\K			-
+reject	0	\\L			-
+reject	0	\\M			-
+reject	0	\\N			-
+reject	0	\\NSNAKE}			-
+reject	0	\\N{			-
+reject	0	\\N{KEYCAP NUMBER SIGN}			-
+reject	0	\\N{SNAKE			-
+reject	0	\\N{SPAM}			-
+reject	0	\\N{}			-
+reject	0	\\O			-
+reject	0	\\P			-
+reject	0	\\Q			-
+reject	0	\\R			-
+reject	0	\\T			-
+reject	0	\\U0001234			-
+reject	0	\\U0001234z			-
+reject	0	\\U00110000			-
+reject	0	\\V			-
+reject	0	\\X			-
+reject	0	\\Y			-
+reject	0	\\c			-
+reject	0	\\e			-
+reject	0	\\g			-
+reject	0	\\h			-
+reject	0	\\i			-
+reject	0	\\j			-
+reject	0	\\k			-
+reject	0	\\l			-
+reject	0	\\m			-
+reject	0	\\o			-
+reject	0	\\p			-
+reject	0	\\q			-
+reject	0	\\u			-
+reject	0	\\u123			-
+reject	0	\\u123z			-
+reject	0	\\x1			-
+reject	0	\\x1z			-
+reject	0	\\y			-
+reject	0	^(?i)Ạ			-
+reject	0	^*			-
+reject	0	a**			-
+reject	0	a[			-
+reject	0	a[]b			-
+reject	0	a[b-a]			-
+reject	0	a\\			-
+reject	0	abc)			-
+reject	0	w(?# comment			-
+reject	0	x**			-
+reject	0	x**+			-
+reject	0	x**?			-
+reject	0	x*+*			-
+reject	0	x*+*+			-
+reject	0	x*+*?			-
+reject	0	x*++			-
+reject	0	x*+++			-
+reject	0	x*++?			-
+reject	0	x*+?			-
+reject	0	x*+?+			-
+reject	0	x*+??			-
+reject	0	x*+{1,2}			-
+reject	0	x*+{1,2}+			-
+reject	0	x*+{1,2}?			-
+reject	0	x*?*			-
+reject	0	x*?*+			-
+reject	0	x*?*?			-
+reject	0	x*?+			-
+reject	0	x*?++			-
+reject	0	x*?+?			-
+reject	0	x*??			-
+reject	0	x*??+			-
+reject	0	x*???			-
+reject	0	x*?{1,2}			-
+reject	0	x*?{1,2}+			-
+reject	0	x*?{1,2}?			-
+reject	0	x*{1,2}			-
+reject	0	x*{1,2}+			-
+reject	0	x*{1,2}?			-
+reject	0	x+*			-
+reject	0	x+*+			-
+reject	0	x+*?			-
+reject	0	x++*			-
+reject	0	x++*+			-
+reject	0	x++*?			-
+reject	0	x+++			-
+reject	0	x++++			-
+reject	0	x+++?			-
+reject	0	x++?			-
+reject	0	x++?+			-
+reject	0	x++??			-
+reject	0	x++{1,2}			-
+reject	0	x++{1,2}+			-
+reject	0	x++{1,2}?			-
+reject	0	x+?*			-
+reject	0	x+?*+			-
+reject	0	x+?*?			-
+reject	0	x+?+			-
+reject	0	x+?++			-
+reject	0	x+?+?			-
+reject	0	x+??			-
+reject	0	x+??+			-
+reject	0	x+???			-
+reject	0	x+?{1,2}			-
+reject	0	x+?{1,2}+			-
+reject	0	x+?{1,2}?			-
+reject	0	x+{1,2}			-
+reject	0	x+{1,2}+			-
+reject	0	x+{1,2}?			-
+reject	0	x?*			-
+reject	0	x?*+			-
+reject	0	x?*?			-
+reject	0	x?+*			-
+reject	0	x?+*+			-
+reject	0	x?+*?			-
+reject	0	x?++			-
+reject	0	x?+++			-
+reject	0	x?++?			-
+reject	0	x?+?			-
+reject	0	x?+?+			-
+reject	0	x?+??			-
+reject	0	x?+{1,2}			-
+reject	0	x?+{1,2}+			-
+reject	0	x?+{1,2}?			-
+reject	0	x??*			-
+reject	0	x??*+			-
+reject	0	x??*?			-
+reject	0	x??+			-
+reject	0	x??++			-
+reject	0	x??+?			-
+reject	0	x???			-
+reject	0	x???+			-
+reject	0	x????			-
+reject	0	x??{1,2}			-
+reject	0	x??{1,2}+			-
+reject	0	x??{1,2}?			-
+reject	0	x?{1,2}			-
+reject	0	x?{1,2}+			-
+reject	0	x?{1,2}?			-
+reject	0	x{1,2}*			-
+reject	0	x{1,2}*+			-
+reject	0	x{1,2}*?			-
+reject	0	x{1,2}+*			-
+reject	0	x{1,2}+*+			-
+reject	0	x{1,2}+*?			-
+reject	0	x{1,2}++			-
+reject	0	x{1,2}+++			-
+reject	0	x{1,2}++?			-
+reject	0	x{1,2}+?			-
+reject	0	x{1,2}+?+			-
+reject	0	x{1,2}+??			-
+reject	0	x{1,2}+{1,2}			-
+reject	0	x{1,2}+{1,2}+			-
+reject	0	x{1,2}+{1,2}?			-
+reject	0	x{1,2}?*			-
+reject	0	x{1,2}?*+			-
+reject	0	x{1,2}?*?			-
+reject	0	x{1,2}?+			-
+reject	0	x{1,2}?++			-
+reject	0	x{1,2}?+?			-
+reject	0	x{1,2}??			-
+reject	0	x{1,2}??+			-
+reject	0	x{1,2}???			-
+reject	0	x{1,2}?{1,2}			-
+reject	0	x{1,2}?{1,2}+			-
+reject	0	x{1,2}?{1,2}?			-
+reject	0	x{1,2}{1,2}			-
+reject	0	x{1,2}{1,2}+			-
+reject	0	x{1,2}{1,2}?			-
+reject	0	x{2,1}			-
+reject	0	{1,2}			-
+reject	0	{1,2}?			-
+reject	0	Ạ(?i)			-
+reject	64	\n                (\n                    abc\n                )\n                )\n                (\n                			-
+search	0			0	0:0
+search	0	\t\n\u{b}\r\u{c}\u{7}	\t\n\u{b}\r\u{c}\u{7}	0	0:6
+search	0	"(?:\\\\"|[^"])*?"	"\\""	0	0:4
+search	0	$	abc	0	3:3
+search	0	$b	b	0	-
+search	0	'__version__' is deprecated and slated for removal in Python 3.20	'__version__' is deprecated and slated for removal in Python 3.20	0	0:65
+search	0	((((((((((a))))))))))	a	0	0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1
+search	0	((((((((((a))))))))))\\10	aa	0	0:2;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1
+search	0	(((((((((a)))))))))	a	0	0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1
+search	0	(([a-z]+):)?([a-z]+)$	smil	0	0:4;n;n;0:4
+search	0	((a)(b)c)(d)	abcd	0	0:4;0:3;0:1;1:2;3:4
+search	0	((a))	abc	0	0:1;0:1;0:1
+search	0	()ef	def	0	1:3;1:1
+search	0	(.*)c(.*)	abcde	0	0:5;0:2;3:5
+search	0	(.+)(.*?)\\1	[abracadabra]	0	1:12;1:5;5:8
+search	0	(?<!-):(.*?)(?<!-):	a:bc-:de:f	0	1:9;2:8
+search	0	(?<!\\?)'(.*?)(?<!\\?)'	a'bc?'de'f	0	1:9;2:8
+search	0	(?<!\\\\):(.*?)(?<!\\\\):	a:bc\\:de:f	0	1:9;2:8
+search	0	(?<!abc)(d.f)	abcdefdof	0	6:9;6:9
+search	0	(?P<foo_123>a)	a	0	0:1;0:1
+search	0	(?P<foo_123>a)(?P=foo_123)	aa	0	0:2;0:1
+search	0	(?P<id>aa)(?P=id)	aaaa	0	0:4;0:2
+search	0	(?P<id>aaa)a	aaaa	0	0:4;0:3
+search	0	(?i)$	ABC	0	3:3
+search	0	(?i)$b	B	0	-
+search	0	(?i)((((((((((a))))))))))	A	0	0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1
+search	0	(?i)((((((((((a))))))))))\\10	AA	0	0:2;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1
+search	0	(?i)(((((((((a)))))))))	A	0	0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1
+search	0	(?i)((a)(b)c)(d)	ABCD	0	0:4;0:3;0:1;1:2;3:4
+search	0	(?i)((a))	ABC	0	0:1;0:1;0:1
+search	0	(?i)()ef	DEF	0	1:3;1:1
+search	0	(?i)(.*)c(.*)	ABCDE	0	0:5;0:2;3:5
+search	0	(?i)(?:(?:(?:(?:(?:(?:(?:(?:(?:(a))))))))))	A	0	0:1;0:1
+search	0	(?i)(?:(?:(?:(?:(?:(?:(?:(?:(?:(a|b|c))))))))))	C	0	0:1;0:1
+search	0	(?i)([a-c]*)\\1	ABCABC	0	0:6;0:3
+search	0	(?i)([abc])*bcd	ABCD	0	0:4;0:1
+search	0	(?i)([abc])*d	ABBBCD	0	0:6;4:5
+search	0	(?i)(a)b(c)	ABC	0	0:3;0:1;2:3
+search	0	(?i)(a+|b)*	AB	0	0:2;1:2
+search	0	(?i)(a+|b)+	AB	0	0:2;1:2
+search	0	(?i)(a+|b)?	AB	0	0:1;0:1
+search	0	(?i)(a+|b){0,1}	AB	0	0:1;0:1
+search	0	(?i)(a+|b){0,1}?	AB	0	0:0;n
+search	0	(?i)(a+|b){0,}	AB	0	0:2;1:2
+search	0	(?i)(a+|b){1,}	AB	0	0:2;1:2
+search	0	(?i)(abc)\\1	ABCABC	0	0:6;0:3
+search	0	(?i)(abc|)ef	ABCDEF	0	4:6;4:4
+search	0	(?i)(ab|a)b*c	ABC	0	0:3;0:2
+search	0	(?i)(ab|ab*)bc	ABC	0	0:3;0:1
+search	0	(?i)(ab|cd)e	ABCDE	0	2:5;2:4
+search	0	(?i)(a|b)c*d	ABCD	0	1:4;1:2
+search	0	(?i)(a|b|c|d|e)f	EF	0	0:2;0:1
+search	0	(?i)(bc+d$|ef*g.|h?i(j|k))	BCDD	0	-
+search	0	(?i)(bc+d$|ef*g.|h?i(j|k))	EFFG	0	-
+search	0	(?i)(bc+d$|ef*g.|h?i(j|k))	EFFGZ	0	0:5;0:5;n
+search	0	(?i)(bc+d$|ef*g.|h?i(j|k))	IJ	0	0:2;0:2;1:2
+search	0	(?i)(bc+d$|ef*g.|h?i(j|k))	REFFGZ	0	1:6;1:6;n
+search	0	(?i)M+	MMM	0	0:3
+search	0	(?i)[M]+	MMM	0	0:3
+search	0	(?i)[^ab]*	CDE	0	0:3
+search	0	(?i)[a-zA-Z_][a-zA-Z0-9_]*	ALPHA	0	0:5
+search	0	(?i)[abhgefdc]ij	HIJ	0	0:3
+search	0	(?i)[k]	AB	0	-
+search	0	(?i)[m]+	MMM	0	0:3
+search	0	(?i)\\((.*), (.*)\\)	(A, B)	0	0:6;1:2;4:5
+search	0	(?i)^	ABC	0	0:0
+search	0	(?i)^(ab|cd)e	ABCDE	0	-
+search	0	(?i)^a(bc+|b[eh])g|.h$	ABH	0	1:3;n
+search	0	(?i)^abc	ABCC	0	0:3
+search	0	(?i)^abc$	AABC	0	-
+search	0	(?i)^abc$	ABC	0	0:3
+search	0	(?i)^abc$	ABCC	0	-
+search	0	(?i)a([bc]*)(c*d)	ABCD	0	0:4;1:3;3:4
+search	0	(?i)a([bc]*)(c+d)	ABCD	0	0:4;1:2;2:4
+search	0	(?i)a([bc]*)c*	ABC	0	0:3;1:3
+search	0	(?i)a([bc]+)(c*d)	ABCD	0	0:4;1:3;3:4
+search	0	(?i)a*		0	0:0
+search	0	(?i)a+b+c	AABBABC	0	4:7
+search	0	(?i)a.*?c	ABCABC	0	0:3
+search	0	(?i)a.*?c	AXYZC	0	0:5
+search	0	(?i)a.*c	AXYZD	0	-
+search	0	(?i)a.+?c	ABCABC	0	0:3
+search	0	(?i)a.c	ABC	0	0:3
+search	0	(?i)a.c	AXC	0	0:3
+search	0	(?i)a.{0,5}?c	ABCABC	0	0:3
+search	0	(?i)a[-]?c	AC	0	0:2
+search	0	(?i)a[-b]	A-	0	0:2
+search	0	(?i)a[]]b	A]B	0	0:3
+search	0	(?i)a[^-b]c	A-C	0	-
+search	0	(?i)a[^-b]c	ADC	0	0:3
+search	0	(?i)a[^]b]c	ADC	0	0:3
+search	0	(?i)a[^]b]c	A]C	0	-
+search	0	(?i)a[^bc]d	ABD	0	-
+search	0	(?i)a[^bc]d	AED	0	0:3
+search	0	(?i)a[b-]	A-	0	0:2
+search	0	(?i)a[b-d]	AAC	0	1:3
+search	0	(?i)a[b-d]e	ABD	0	-
+search	0	(?i)a[b-d]e	ACE	0	0:3
+search	0	(?i)a[bc]d	ABC	0	-
+search	0	(?i)a[bc]d	ABD	0	0:3
+search	0	(?i)a[bcd]*dcdcde	ADCDCDE	0	0:7
+search	0	(?i)a[bcd]+dcdcde	ADCDCDE	0	-
+search	0	(?i)a\\(*b	A((B	0	0:4
+search	0	(?i)a\\(*b	AB	0	0:2
+search	0	(?i)a\\(b	A(B	0	0:3
+search	0	(?i)a\\\\b	A\\B	0	0:3
+search	0	(?i)a]	A]	0	0:2
+search	0	(?i)ab*	XABYABBBZ	0	1:3
+search	0	(?i)ab*	XAYABBBZ	0	1:2
+search	0	(?i)ab*?bc	ABBBBC	0	0:6
+search	0	(?i)ab*bc	ABBC	0	0:4
+search	0	(?i)ab*bc	ABC	0	0:3
+search	0	(?i)ab*c	ABC	0	0:3
+search	0	(?i)ab+?bc	ABBC	0	0:4
+search	0	(?i)ab+bc	ABBBBC	0	0:6
+search	0	(?i)ab+bc	ABC	0	-
+search	0	(?i)ab+bc	ABQ	0	-
+search	0	(?i)ab??bc	ABBBBC	0	-
+search	0	(?i)ab??bc	ABBC	0	0:4
+search	0	(?i)ab??bc	ABC	0	0:3
+search	0	(?i)ab??c	ABC	0	0:3
+search	0	(?i)abc		0	-
+search	0	(?i)abc	ABABC	0	2:5
+search	0	(?i)abc	ABC	0	0:3
+search	0	(?i)abc	ABX	0	-
+search	0	(?i)abc	AXC	0	-
+search	0	(?i)abc	XABCY	0	1:4
+search	0	(?i)abc	XBC	0	-
+search	0	(?i)abc$	AABC	0	1:4
+search	0	(?i)abcd*efg	ABCDEFG	0	0:7
+search	0	(?i)ab{0,1}?bc	ABC	0	0:3
+search	0	(?i)ab{0,1}?c	ABC	0	0:3
+search	0	(?i)ab{0,}?bc	ABBBBC	0	0:6
+search	0	(?i)ab{1,3}?bc	ABBBBC	0	0:6
+search	0	(?i)ab{1,}?bc	ABBBBC	0	0:6
+search	0	(?i)ab{1,}bc	ABQ	0	-
+search	0	(?i)ab{3,4}?bc	ABBBBC	0	0:6
+search	0	(?i)ab{4,5}?bc	ABBBBC	0	-
+search	0	(?i)ab|cd	ABC	0	0:2
+search	0	(?i)ab|cd	ABCD	0	0:2
+search	0	(?i)a{1,}b{1,}c	AABBABC	0	4:7
+search	0	(?i)a|b|c|d|e	E	0	0:1
+search	0	(?i)m+	MMM	0	0:3
+search	0	(?i)multiple words	MULTIPLE WORDS, YEAH	0	0:14
+search	0	(?i)multiple words of text	UH-UH	0	-
+search	0	(?i)w	W	0	0:1
+search	0	(?m)^abc	jkl\nabc\nxyz	0	4:7
+search	0	(?m)abc$	jkl\nxyzabc\n123	0	7:10
+search	0	(?ms).*?x\\s*\\z(.*)	xx\nx\n	0	0:5;5:5
+search	0	(?s)a.*b	acc\nccb	0	0:7
+search	0	(?s)a.b	a\nb	0	0:3
+search	0	(?s)a.b	a\rb	0	0:3
+search	0	(?s)a.{4,5}b	acc\nccb	0	0:7
+search	0	(?s:.)[^\\S\\s]	1x\n	0	-
+search	0	(?s:.)[^\\d\\D]	1x\n	0	-
+search	0	(?s:.)[^\\s\\S]	1x\n	0	-
+search	0	(?s:.)[^\\w\\W]	1x\n	0	-
+search	0	(?u)\\b.\\b	Ä	0	0:1
+search	0	(?u)\\w	Ä	0	0:1
+search	0	(?x) foo 	foo	0	0:3
+search	0	(?x)w# comment 1\n        x y\n        # comment 2\n        z	wxyz	0	0:4
+search	0	(Python)\\1	PythonPython	0	0:12;0:6
+search	0	(Python|Perl)	Perl	0	0:4;0:4
+search	0	(Python|Perl|Tcl)	Perl	0	0:4;0:4
+search	0	([0a-z][a-z0-9]*,)+	a5,b7,c9,	0	0:9;6:9
+search	0	([\\s]*)([\\S]*)([\\s]*)	 testing!1972	0	0:13;0:1;1:13;13:13
+search	0	([^.]*)\\.([^:]*):[T ]+(.*)	track1.title:TBlah blah blah	0	0:28;0:6;7:12;14:28
+search	0	([^/]*/)*sub1/	d:msgs/tdir/sub1/trial/away.cpp	0	0:17;7:12
+search	0	([^N]*N)+	abNNxyz	0	0:4;3:4
+search	0	([^N]*N)+	abNNxyzN	0	0:8;4:8
+search	0	([a-c]*)\\1	abcabc	0	0:6;0:3
+search	0	([a-c]+)\\1	abcabc	0	0:6;0:3
+search	0	([a-z][a-z0-9]*,)+	a5,b7,c9,	0	0:9;6:9
+search	0	([abc])*bcd	abcd	0	0:4;0:1
+search	0	([abc])*d	abbbcd	0	0:6;4:5
+search	0	([abc]*)\\1	abcabc	0	0:6;0:3
+search	0	([abc]*)x	abc	0	-
+search	0	([abc]*)x	abcx	0	0:4;0:3
+search	0	([ac])+x	aacx	0	0:4;2:3
+search	0	([xyz]*)x	abcx	0	3:4;3:3
+search	0	(\\s*)(\\S*)(\\s*)	 testing!1972	0	0:13;0:1;1:13;13:13
+search	0	(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)\\119	abcdefghijklk9	0	0:14;0:1;1:2;2:3;3:4;4:5;5:6;6:7;7:8;8:9;9:10;10:11;11:12
+search	0	(a)(b)c|ab	ab	0	0:2;n;n
+search	0	(a)+b|aac	aac	0	0:3;n
+search	0	(a)+x	aaax	0	0:4;2:3
+search	0	(a).+\\1	aba	0	0:3;0:1
+search	0	(a)\\1	aa	0	0:2;0:1
+search	0	(a)b(c)	abc	0	0:3;0:1;2:3
+search	0	(a)ba*\\1	aba	0	0:3;0:1
+search	0	(a+)+\\1	aa	0	0:2;0:1
+search	0	(a+).\\1$	aaaaa	0	0:5;0:2
+search	0	(a+)\\1	aa	0	0:2;0:1
+search	0	(a+)a\\1$	aaa	0	0:3;0:1
+search	0	(a+|b)*	ab	0	0:2;1:2
+search	0	(a+|b)+	ab	0	0:2;1:2
+search	0	(a+|b)?	ab	0	0:1;0:1
+search	0	(a+|b){0,1}	ab	0	0:1;0:1
+search	0	(a+|b){0,}	ab	0	0:2;1:2
+search	0	(a+|b){1,}	ab	0	0:2;1:2
+search	0	(aa|a)a\\1$	aaa	0	0:3;0:1
+search	0	(abc)\\1	abcabc	0	0:6;0:3
+search	0	(abc|)ef	abcdef	0	4:6;4:4
+search	0	(ab|a)b*c	abc	0	0:3;0:2
+search	0	(ab|ab*)bc	abc	0	0:3;0:1
+search	0	(ab|cd)e	abcde	0	2:5;2:4
+search	0	(a|aa)a\\1$	aaa	0	0:3;0:1
+search	0	(a|b)c*d	abcd	0	1:4;1:2
+search	0	(a|b|c|d|e)f	ef	0	0:2;0:1
+search	0	(bc+d$|ef*g.|h?i(j|k))	bcdd	0	-
+search	0	(bc+d$|ef*g.|h?i(j|k))	effg	0	-
+search	0	(bc+d$|ef*g.|h?i(j|k))	effgz	0	0:5;0:5;n
+search	0	(bc+d$|ef*g.|h?i(j|k))	ij	0	0:2;0:2;1:2
+search	0	(bc+d$|ef*g.|h?i(j|k))	reffgz	0	1:6;1:6;n
+search	0	(x?)?	x	0	0:1;0:1
+search	0	-isysroot\\s*(\\S+)	-fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  -fno-strict-overflow -Wsign-compare -Wunreachable-code -fno-common -dynamic -DNDEBUG -g -O3 -Wall	0	-
+search	0	.*(Python)	Python	0	0:6;0:6
+search	0	.*?\\S *:	xx:	0	0:3
+search	0	.*Python	Python	0	0:6
+search	0	.*Python.*	Python	0	0:6
+search	0	.*d	abc\nabd	0	4:7
+search	0	.☠+.	xxx☠☠☠xxx	0	2:7
+search	0	12(?!)|3	123	0	2:3
+search	0	123.*-	123abc-	0	0:7
+search	0	123.*-	123é-	0	0:5
+search	0	123.*-	123é€􏿿-	0	0:7
+search	0	123.*-	123€-	0	0:5
+search	0	123.*-	123􏿿-	0	0:5
+search	0	<(re\\.)?Match object; span=\\(0, 2\\), match='aa'>	<re.Match object; span=(0, 2), match='aa'>	0	0:42;1:4
+search	0	<(re\\.)?Match object; span=\\(1, 12\\), match='abracadabra'>	<re.Match object; span=(1, 12), match='abracadabra'>	0	0:52;1:4
+search	0	<(re\\.)?Match object; span=\\(1, 12\\), match=b'abracadabra'>	<re.Match object; span=(1, 12), match=b'abracadabra'>	0	0:53;1:4
+search	0	<(re\\.)?Match object; span=\\(3, 5\\), match='bb'>	<re.Match object; span=(3, 5), match='bb'>	0	0:42;1:4
+search	0	<key>ProductUserVisibleVersion</key>\\s*<string>(.*?)</string>	<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>BuildID</key>\n\t<string>0B27979E-B7E7-11F1-B3D2-24EC53F49301</string>\n\t<key>ProductBuildVersion</key>\n\t<string>26A434</string>\n\t<key>ProductCopyright</key>\n\t<string>1983-2026 Apple Inc.</string>\n\t<key>ProductName</key>\n\t<string>macOS</string>\n\t<key>ProductUserVisibleVersion</key>\n\t<string>27.0.1</string>\n\t<key>ProductVersion</key>\n\t<string>27.0.1</string>\n\t<key>iOSSupportVersion</key>\n\t<string>27.0</string>\n</dict>\n</plist>\n	0	420:481;466:472
+search	0	Cannot use capturing groups in re\\.Scanner	Cannot use capturing groups in re.Scanner	0	0:41
+search	0	Possible set difference	Possible set difference at position 4	0	0:23
+search	0	Python	Python	0	0:6
+search	0	Python|Perl	Perl	0	0:4
+search	0	Python|Perl|Tcl	Perl	0	0:4
+search	0	[\\0a]	\u{0}	0	0:1
+search	0	[\\1]	\u{1}	0	0:1
+search	0	[\\41]	!	0	0:1
+search	0	[\\D]+	1234abc5678	0	4:7
+search	0	[\\a][\\b][\\f][\\n][\\r][\\t][\\v]	\u{7}\u{8}\u{c}\n\r\t\u{b}	0	0:7
+search	0	[\\da-fA-F]+	123abc	0	0:6
+search	0	[\\t][\\n][\\v][\\r][\\f][\\b]	\t\n\u{b}\r\u{c}\u{8}	0	0:6
+search	0	[\\w-]+	laser_beam	0	0:10
+search	0	[\\w]+	--ab_cd0123--	0	2:11
+search	0	[^\\S\\s]	1x\n	0	-
+search	0	[^\\d\\D]	1x\n	0	-
+search	0	[^\\s\\S]	1x\n	0	-
+search	0	[^\\w\\W]	1x\n	0	-
+search	0	[^a\\0]	\u{0}	0	-
+search	0	[^ab]*	cde	0	0:3
+search	0	[a-zA-Z_][a-zA-Z0-9_]*	alpha	0	0:5
+search	0	[a\\0]	\u{0}	0	0:1
+search	0	[abhgefdc]ij	hij	0	0:3
+search	0	[k]	ab	0	-
+search	0	\\((.*), (.*)\\)	(a, b)	0	0:6;1:2;4:5
+search	0	\\0	\u{0}	0	0:1
+search	0	\\09	\u{0}9	0	0:2
+search	0	\\141	a	0	0:1
+search	0	\\B		0	0:0
+search	0	\\B	abc	0	1:1
+search	0	\\B	ьюя	0	1:1
+search	0	\\B(b.)\\B	abc bcd bc abxd	0	12:14;12:14
+search	0	\\Ba\\B	-a	0	-
+search	0	\\Ba\\B	-a-	0	-
+search	0	\\Ba\\B	a-	0	-
+search	0	\\Bx	xyz	0	-
+search	0	\\By\\B	xy	0	-
+search	0	\\By\\B	xyz	0	1:2
+search	0	\\By\\B	yz	0	-
+search	0	\\By\\b	xy	0	1:2
+search	0	\\Bz	xyz	0	2:3
+search	0	\\D+	1234abc5678	0	4:7
+search	0	\\a[\\b]\\f\\n\\r\\t\\v	\u{7}\u{8}\u{c}\n\r\t\u{b}	0	0:7
+search	0	\\b		0	-
+search	0	\\b(?=(\\t)|(x))x	a\tx	0	2:3;n;2:3
+search	0	\\b(abc)\\b	abc	0	0:3;0:3
+search	0	\\b(b.)\\b	abcd abc bcd bx	0	13:15;13:15
+search	0	\\b(ьюя)\\b	ьюя	0	0:3;0:3
+search	0	\\b.\\b	a	0	0:1
+search	0	\\ba\\b	-a	0	1:2
+search	0	\\ba\\b	-a-	0	1:2
+search	0	\\ba\\b	a-	0	0:1
+search	0	\\by\\B	yz	0	0:1
+search	0	\\by\\b	xy	0	-
+search	0	\\by\\b	xyz	0	-
+search	0	\\by\\b	yz	0	-
+search	0	\\d\\D\\w\\W\\s\\S	1aa! a	0	0:6
+search	0	\\s([^a])	 b	0	0:2;1:2
+search	0	\\s([^a]*)	 bb	0	0:3;1:3
+search	0	\\s(b)	 b	0	0:2;1:2
+search	0	\\t\\n\\v\\r\\f\\a	\t\n\u{b}\r\u{c}\u{7}	0	0:6
+search	0	\\w+	--ab_cd0123--	0	2:11
+search	0	\\x00f	\u{f}	0	-
+search	0	\\x00fe	þ	0	-
+search	0	\\x00ff	ÿ	0	-
+search	0	\\x00ffffffffffffff	ÿ	0	-
+search	0	\\xff	ÿ	0	0:1
+search	0	^	abc	0	0:0
+search	0	^((a)c)?(ab)$	ab	0	0:2;n;n;0:2
+search	0	^(.+)?B	AB	0	0:2;0:1
+search	0	^([ab]*?)(?!(b))c	abc	0	0:3;0:2;n
+search	0	^([ab]*?)(?<!(a))c	abc	0	0:3;0:2;n
+search	0	^([ab]*?)(?=(b)?)c	abc	0	0:3;0:2;n
+search	0	^(a+).\\1$	aaaa	0	-
+search	0	^(ab|cd)e	abcde	0	-
+search	0	^.*?$	one\ntwo\nthree\n	0	-
+search	0	^\\w+=(\\\\[\\000-\\277]|[^\\n\\\\])*	SRC=eval.c g.c blah blah blah \\\\\n\tapes.c	0	0:32;30:32
+search	0	^a(bc+|b[eh])g|.h$	abh	0	1:3;n
+search	0	^a*?$	foo	0	-
+search	0	^abc	abcc	0	0:3
+search	0	^abc	jkl\nabc\nxyz	0	-
+search	0	^abc$	aabc	0	-
+search	0	^abc$	abc	0	0:3
+search	0	^abc$	abcc	0	-
+search	0	a(?!b).	abad	0	2:4
+search	0	a(?:b|(c|e){1,2}?|d)+?(.)	ace	0	0:3;1:2;2:3
+search	0	a(?:b|c|d)(.)	ace	0	0:3;2:3
+search	0	a(?:b|c|d)*(.)	ace	0	0:3;2:3
+search	0	a(?:b|c|d)+?(.)	ace	0	0:3;2:3
+search	0	a(?=c|d).	abad	0	2:4
+search	0	a(?=d).	abad	0	2:4
+search	0	a([bc]*)(c*d)	abcd	0	0:4;1:3;3:4
+search	0	a([bc]*)(c+d)	abcd	0	0:4;1:2;2:4
+search	0	a([bc]*)c*	abc	0	0:3;1:3
+search	0	a([bc]+)(c*d)	abcd	0	0:4;1:3;3:4
+search	0	a*		0	0:0
+search	0	a+b+c	aabbabc	0	4:7
+search	0	a.*b	acc\nccb	0	-
+search	0	a.*c	axyzc	0	0:5
+search	0	a.*c	axyzd	0	-
+search	0	a.+?c	abcabc	0	0:3
+search	0	a.b	a\nb	0	-
+search	0	a.b	a\rb	0	0:3
+search	0	a.b	acb	0	0:3
+search	0	a.c	abc	0	0:3
+search	0	a.c	axc	0	0:3
+search	0	a.{4,5}b	acc\nccb	0	-
+search	0	a[ ]*?\\ (\\d+).*	a    10	0	0:7;5:7
+search	0	a[ ]*?\\ (\\d+).*	a   10	0	0:6;4:6
+search	0	a[-]?c	ac	0	0:2
+search	0	a[-b]	a-	0	0:2
+search	0	a[\\-b]	a-	0	0:2
+search	0	a[\\]]b	a]b	0	0:3
+search	0	a[]]b	a]b	0	0:3
+search	0	a[^-b]c	a-c	0	-
+search	0	a[^-b]c	adc	0	0:3
+search	0	a[^>]*?b	a>b	0	-
+search	0	a[^]b]c	a]c	0	-
+search	0	a[^]b]c	adc	0	0:3
+search	0	a[^bc]d	abd	0	-
+search	0	a[^bc]d	aed	0	0:3
+search	0	a[b-]	a-	0	0:2
+search	0	a[b-d]	aac	0	1:3
+search	0	a[b-d]e	abd	0	-
+search	0	a[b-d]e	ace	0	0:3
+search	0	a[bc]d	abc	0	-
+search	0	a[bc]d	abd	0	0:3
+search	0	a[bcd]*dcdcde	adcdcde	0	0:7
+search	0	a[bcd]+dcdcde	adcdcde	0	-
+search	0	a\\(*b	a((b	0	0:4
+search	0	a\\(*b	ab	0	0:2
+search	0	a\\(b	a(b	0	0:3
+search	0	a\\\\b	a\\b	0	0:3
+search	0	a\\s	a 	0	0:2
+search	0	a]	a]	0	0:2
+search	0	ab*	xabyabbbz	0	1:3
+search	0	ab*	xayabbbz	0	1:2
+search	0	ab*bc	abbbbc	0	0:6
+search	0	ab*bc	abbc	0	0:4
+search	0	ab*bc	abc	0	0:3
+search	0	ab*c	abc	0	0:3
+search	0	ab+bc	abbbbc	0	0:6
+search	0	ab+bc	abbc	0	0:4
+search	0	ab+bc	abc	0	-
+search	0	ab+bc	abq	0	-
+search	0	ab?bc	abbbbc	0	-
+search	0	ab?bc	abbc	0	0:4
+search	0	ab?bc	abc	0	0:3
+search	0	ab?c	abc	0	0:3
+search	0	abc		0	-
+search	0	abc	ababc	0	2:5
+search	0	abc	abc	0	0:3
+search	0	abc	abx	0	-
+search	0	abc	axc	0	-
+search	0	abc	xabcy	0	1:4
+search	0	abc	xbc	0	-
+search	0	abc$	aabc	0	1:4
+search	0	abcd*efg	abcdefg	0	0:7
+search	0	ab{0,1}bc	abc	0	0:3
+search	0	ab{0,1}c	abc	0	0:3
+search	0	ab{0,}bc	abbbbc	0	0:6
+search	0	ab{1,3}bc	abbbbc	0	0:6
+search	0	ab{1,}bc	abbbbc	0	0:6
+search	0	ab{1,}bc	abq	0	-
+search	0	ab{3,4}bc	abbbbc	0	0:6
+search	0	ab{4,5}bc	abbbbc	0	-
+search	0	ab|cd	abc	0	0:2
+search	0	ab|cd	abcd	0	0:2
+search	0	a{1,}b{1,}c	aabbabc	0	4:7
+search	0	a|b|c|d|e	e	0	0:1
+search	0	cannot create '_sre\\.SRE_Scanner' instances	cannot create '_sre.SRE_Scanner' instances	0	0:42
+search	0	cannot create 're\\.Match' instances	cannot create 're.Match' instances	0	0:34
+search	0	cannot create 're\\.Pattern' instances	cannot create 're.Pattern' instances	0	0:36
+search	0	got 'int'	expected string or bytes-like object, got 'int'	0	38:47
+search	0	got 'type'	expected string or bytes-like object, got 'type'	0	38:48
+search	0	looks too much behind	looks too much behind	0	0:21
+search	0	multiple words	multiple words, yeah	0	0:14
+search	0	multiple words of text	uh-uh	0	-
+search	0	no such group	no such group	0	0:13
+search	0	split\\(\\) got multiple values for argument 'flags'	split() got multiple values for argument 'flags'	0	0:48
+search	0	split\\(\\) got multiple values for argument 'maxsplit'	split() got multiple values for argument 'maxsplit'	0	0:51
+search	0	split\\(\\) takes from 2 to 4 positional arguments but 5 were given	split() takes from 2 to 4 positional arguments but 5 were given	0	0:63
+search	0	sub\\(\\) got multiple values for argument 'count'	sub() got multiple values for argument 'count'	0	0:46
+search	0	sub\\(\\) got multiple values for argument 'flags'	sub() got multiple values for argument 'flags'	0	0:46
+search	0	sub\\(\\) takes from 3 to 5 positional arguments but 6 were given	sub() takes from 3 to 5 positional arguments but 6 were given	0	0:61
+search	0	subn\\(\\) got multiple values for argument 'count'	subn() got multiple values for argument 'count'	0	0:47
+search	0	subn\\(\\) got multiple values for argument 'flags'	subn() got multiple values for argument 'flags'	0	0:47
+search	0	subn\\(\\) takes from 3 to 5 positional arguments but 6 were given	subn() takes from 3 to 5 positional arguments but 6 were given	0	0:62
+search	0	unknown group name 'ab'	unknown group name 'ab'	0	0:23
+search	0	w(?# comment 1)xy(?# comment 2)z	wxyz	0	0:4
+search	0	x	aaa	0	-
+search	0	x*	axx	0	0:0
+search	0	x*+	axx	0	0:0
+search	0	x+	axx	0	1:3
+search	0	x++	axx	0	1:3
+search	0	x\\B	xyz	0	0:1
+search	0	x\\b	xyz	0	-
+search	0	z\\B	xyz	0	-
+search	2			0	0:0
+search	2	\t\n\u{b}\r\u{c}\u{7}	\t\n\u{b}\r\u{c}\u{7}	0	0:6
+search	2	"(?:\\\\"|[^"])*?"	"\\""	0	0:4
+search	2	$	abc	0	3:3
+search	2	%\\(\\w+\\)[#0+ -]*(\\*|\\d+)?(\\.(\\*|\\d+))?[diouxefgcrsa%]	%(message)s	0	0:11;n;n;n
+search	2	((((((((((a))))))))))	a	0	0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1
+search	2	((((((((((a))))))))))\\10	aa	0	0:2;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1
+search	2	(((((((((a)))))))))	a	0	0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1
+search	2	(([a-z]+):)?([a-z]+)$	smil	0	0:4;n;n;0:4
+search	2	((a)(b)c)(d)	abcd	0	0:4;0:3;0:1;1:2;3:4
+search	2	((a))	abc	0	0:1;0:1;0:1
+search	2	()ef	def	0	1:3;1:1
+search	2	(.*)c(.*)	abcde	0	0:5;0:2;3:5
+search	2	(?<!-):(.*?)(?<!-):	a:bc-:de:f	0	1:9;2:8
+search	2	(?<!\\?)'(.*?)(?<!\\?)'	a'bc?'de'f	0	1:9;2:8
+search	2	(?<!\\\\):(.*?)(?<!\\\\):	a:bc\\:de:f	0	1:9;2:8
+search	2	(?<!abc)(d.f)	abcdefdof	0	6:9;6:9
+search	2	(?P<foo_123>a)	a	0	0:1;0:1
+search	2	(?P<foo_123>a)(?P=foo_123)	aa	0	0:2;0:1
+search	2	(?P<id>aa)(?P=id)	aaaa	0	0:4;0:2
+search	2	(?P<id>aaa)a	aaaa	0	0:4;0:3
+search	2	(?i)$	ABC	0	3:3
+search	2	(?i)((((((((((a))))))))))	A	0	0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1
+search	2	(?i)((((((((((a))))))))))\\10	AA	0	0:2;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1
+search	2	(?i)(((((((((a)))))))))	A	0	0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1;0:1
+search	2	(?i)((a)(b)c)(d)	ABCD	0	0:4;0:3;0:1;1:2;3:4
+search	2	(?i)((a))	ABC	0	0:1;0:1;0:1
+search	2	(?i)()ef	DEF	0	1:3;1:1
+search	2	(?i)(.*)c(.*)	ABCDE	0	0:5;0:2;3:5
+search	2	(?i)(?:(?:(?:(?:(?:(?:(?:(?:(?:(a))))))))))	A	0	0:1;0:1
+search	2	(?i)(?:(?:(?:(?:(?:(?:(?:(?:(?:(a|b|c))))))))))	C	0	0:1;0:1
+search	2	(?i)([a-c]*)\\1	ABCABC	0	0:6;0:3
+search	2	(?i)([abc])*bcd	ABCD	0	0:4;0:1
+search	2	(?i)([abc])*d	ABBBCD	0	0:6;4:5
+search	2	(?i)(a)b(c)	ABC	0	0:3;0:1;2:3
+search	2	(?i)(a+|b)*	AB	0	0:2;1:2
+search	2	(?i)(a+|b)+	AB	0	0:2;1:2
+search	2	(?i)(a+|b)?	AB	0	0:1;0:1
+search	2	(?i)(a+|b){0,1}	AB	0	0:1;0:1
+search	2	(?i)(a+|b){0,1}?	AB	0	0:0;n
+search	2	(?i)(a+|b){0,}	AB	0	0:2;1:2
+search	2	(?i)(a+|b){1,}	AB	0	0:2;1:2
+search	2	(?i)(abc)\\1	ABCABC	0	0:6;0:3
+search	2	(?i)(abc|)ef	ABCDEF	0	4:6;4:4
+search	2	(?i)(ab|a)b*c	ABC	0	0:3;0:2
+search	2	(?i)(ab|ab*)bc	ABC	0	0:3;0:1
+search	2	(?i)(ab|cd)e	ABCDE	0	2:5;2:4
+search	2	(?i)(a|b)c*d	ABCD	0	1:4;1:2
+search	2	(?i)(a|b|c|d|e)f	EF	0	0:2;0:1
+search	2	(?i)(bc+d$|ef*g.|h?i(j|k))	EFFGZ	0	0:5;0:5;n
+search	2	(?i)(bc+d$|ef*g.|h?i(j|k))	IJ	0	0:2;0:2;1:2
+search	2	(?i)(bc+d$|ef*g.|h?i(j|k))	REFFGZ	0	1:6;1:6;n
+search	2	(?i)M+	MMM	0	0:3
+search	2	(?i)[M]+	MMM	0	0:3
+search	2	(?i)[^ab]*	CDE	0	0:3
+search	2	(?i)[a-zA-Z_][a-zA-Z0-9_]*	ALPHA	0	0:5
+search	2	(?i)[abhgefdc]ij	HIJ	0	0:3
+search	2	(?i)[m]+	MMM	0	0:3
+search	2	(?i)\\((.*), (.*)\\)	(A, B)	0	0:6;1:2;4:5
+search	2	(?i)^	ABC	0	0:0
+search	2	(?i)^a(bc+|b[eh])g|.h$	ABH	0	1:3;n
+search	2	(?i)^abc	ABCC	0	0:3
+search	2	(?i)^abc$	ABC	0	0:3
+search	2	(?i)a([bc]*)(c*d)	ABCD	0	0:4;1:3;3:4
+search	2	(?i)a([bc]*)(c+d)	ABCD	0	0:4;1:2;2:4
+search	2	(?i)a([bc]*)c*	ABC	0	0:3;1:3
+search	2	(?i)a([bc]+)(c*d)	ABCD	0	0:4;1:3;3:4
+search	2	(?i)a*		0	0:0
+search	2	(?i)a+b+c	AABBABC	0	4:7
+search	2	(?i)a.*?c	ABCABC	0	0:3
+search	2	(?i)a.*?c	AXYZC	0	0:5
+search	2	(?i)a.+?c	ABCABC	0	0:3
+search	2	(?i)a.c	ABC	0	0:3
+search	2	(?i)a.c	AXC	0	0:3
+search	2	(?i)a.{0,5}?c	ABCABC	0	0:3
+search	2	(?i)a[-]?c	AC	0	0:2
+search	2	(?i)a[-b]	A-	0	0:2
+search	2	(?i)a[]]b	A]B	0	0:3
+search	2	(?i)a[^-b]c	ADC	0	0:3
+search	2	(?i)a[^]b]c	ADC	0	0:3
+search	2	(?i)a[^bc]d	AED	0	0:3
+search	2	(?i)a[b-]	A-	0	0:2
+search	2	(?i)a[b-d]	AAC	0	1:3
+search	2	(?i)a[b-d]e	ACE	0	0:3
+search	2	(?i)a[bc]d	ABD	0	0:3
+search	2	(?i)a[bcd]*dcdcde	ADCDCDE	0	0:7
+search	2	(?i)a\\(*b	A((B	0	0:4
+search	2	(?i)a\\(*b	AB	0	0:2
+search	2	(?i)a\\(b	A(B	0	0:3
+search	2	(?i)a\\\\b	A\\B	0	0:3
+search	2	(?i)a]	A]	0	0:2
+search	2	(?i)ab*	XABYABBBZ	0	1:3
+search	2	(?i)ab*	XAYABBBZ	0	1:2
+search	2	(?i)ab*?bc	ABBBBC	0	0:6
+search	2	(?i)ab*bc	ABBC	0	0:4
+search	2	(?i)ab*bc	ABC	0	0:3
+search	2	(?i)ab*c	ABC	0	0:3
+search	2	(?i)ab+?bc	ABBC	0	0:4
+search	2	(?i)ab+bc	ABBBBC	0	0:6
+search	2	(?i)ab??bc	ABBC	0	0:4
+search	2	(?i)ab??bc	ABC	0	0:3
+search	2	(?i)ab??c	ABC	0	0:3
+search	2	(?i)abc	ABABC	0	2:5
+search	2	(?i)abc	ABC	0	0:3
+search	2	(?i)abc	XABCY	0	1:4
+search	2	(?i)abc$	AABC	0	1:4
+search	2	(?i)abcd*efg	ABCDEFG	0	0:7
+search	2	(?i)ab{0,1}?bc	ABC	0	0:3
+search	2	(?i)ab{0,1}?c	ABC	0	0:3
+search	2	(?i)ab{0,}?bc	ABBBBC	0	0:6
+search	2	(?i)ab{1,3}?bc	ABBBBC	0	0:6
+search	2	(?i)ab{1,}?bc	ABBBBC	0	0:6
+search	2	(?i)ab{3,4}?bc	ABBBBC	0	0:6
+search	2	(?i)ab|cd	ABC	0	0:2
+search	2	(?i)ab|cd	ABCD	0	0:2
+search	2	(?i)a{1,}b{1,}c	AABBABC	0	4:7
+search	2	(?i)a|b|c|d|e	E	0	0:1
+search	2	(?i)m+	MMM	0	0:3
+search	2	(?i)multiple words	MULTIPLE WORDS, YEAH	0	0:14
+search	2	(?i)w	W	0	0:1
+search	2	(?m)^abc	jkl\nabc\nxyz	0	4:7
+search	2	(?m)abc$	jkl\nxyzabc\n123	0	7:10
+search	2	(?ms).*?x\\s*\\z(.*)	xx\nx\n	0	0:5;5:5
+search	2	(?s)a.*b	acc\nccb	0	0:7
+search	2	(?s)a.b	a\nb	0	0:3
+search	2	(?s)a.b	a\rb	0	0:3
+search	2	(?s)a.{4,5}b	acc\nccb	0	0:7
+search	2	(?u)\\b.\\b	Ä	0	0:1
+search	2	(?u)\\w	Ä	0	0:1
+search	2	(?x) foo 	foo	0	0:3
+search	2	(?x)w# comment 1\n        x y\n        # comment 2\n        z	wxyz	0	0:4
+search	2	([\\s]*)([\\S]*)([\\s]*)	 testing!1972	0	0:13;0:1;1:13;13:13
+search	2	([^.]*)\\.([^:]*):[T ]+(.*)	track1.title:TBlah blah blah	0	0:28;0:6;7:12;14:28
+search	2	([^/]*/)*sub1/	d:msgs/tdir/sub1/trial/away.cpp	0	0:17;7:12
+search	2	([^N]*N)+	abNNxyz	0	0:4;3:4
+search	2	([^N]*N)+	abNNxyzN	0	0:8;4:8
+search	2	([a-c]*)\\1	abcabc	0	0:6;0:3
+search	2	([a-c]+)\\1	abcabc	0	0:6;0:3
+search	2	([abc])*bcd	abcd	0	0:4;0:1
+search	2	([abc])*d	abbbcd	0	0:6;4:5
+search	2	([abc]*)\\1	abcabc	0	0:6;0:3
+search	2	([abc]*)x	abcx	0	0:4;0:3
+search	2	([ac])+x	aacx	0	0:4;2:3
+search	2	([xyz]*)x	abcx	0	3:4;3:3
+search	2	(\\s*)(\\S*)(\\s*)	 testing!1972	0	0:13;0:1;1:13;13:13
+search	2	(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)\\119	abcdefghijklk9	0	0:14;0:1;1:2;2:3;3:4;4:5;5:6;6:7;7:8;8:9;9:10;10:11;11:12
+search	2	(a)(b)c|ab	ab	0	0:2;n;n
+search	2	(a)+b|aac	aac	0	0:3;n
+search	2	(a)+x	aaax	0	0:4;2:3
+search	2	(a).+\\1	aba	0	0:3;0:1
+search	2	(a)\\1	aa	0	0:2;0:1
+search	2	(a)b(c)	abc	0	0:3;0:1;2:3
+search	2	(a)ba*\\1	aba	0	0:3;0:1
+search	2	(a+)+\\1	aa	0	0:2;0:1
+search	2	(a+).\\1$	aaaaa	0	0:5;0:2
+search	2	(a+)\\1	aa	0	0:2;0:1
+search	2	(a+)a\\1$	aaa	0	0:3;0:1
+search	2	(a+|b)*	ab	0	0:2;1:2
+search	2	(a+|b)+	ab	0	0:2;1:2
+search	2	(a+|b)?	ab	0	0:1;0:1
+search	2	(a+|b){0,1}	ab	0	0:1;0:1
+search	2	(a+|b){0,}	ab	0	0:2;1:2
+search	2	(a+|b){1,}	ab	0	0:2;1:2
+search	2	(aa|a)a\\1$	aaa	0	0:3;0:1
+search	2	(abc)\\1	abcabc	0	0:6;0:3
+search	2	(abc|)ef	abcdef	0	4:6;4:4
+search	2	(ab|a)b*c	abc	0	0:3;0:2
+search	2	(ab|ab*)bc	abc	0	0:3;0:1
+search	2	(ab|cd)e	abcde	0	2:5;2:4
+search	2	(a|aa)a\\1$	aaa	0	0:3;0:1
+search	2	(a|b)c*d	abcd	0	1:4;1:2
+search	2	(a|b|c|d|e)f	ef	0	0:2;0:1
+search	2	(bc+d$|ef*g.|h?i(j|k))	effgz	0	0:5;0:5;n
+search	2	(bc+d$|ef*g.|h?i(j|k))	ij	0	0:2;0:2;1:2
+search	2	(bc+d$|ef*g.|h?i(j|k))	reffgz	0	1:6;1:6;n
+search	2	(x?)?	x	0	0:1;0:1
+search	2	.*?\\S *:	xx:	0	0:3
+search	2	.*d	abc\nabd	0	4:7
+search	2	[\\0a]	\u{0}	0	0:1
+search	2	[\\1]	\u{1}	0	0:1
+search	2	[\\41]	!	0	0:1
+search	2	[\\D]+	1234abc5678	0	4:7
+search	2	[\\a][\\b][\\f][\\n][\\r][\\t][\\v]	\u{7}\u{8}\u{c}\n\r\t\u{b}	0	0:7
+search	2	[\\da-fA-F]+	123abc	0	0:6
+search	2	[\\t][\\n][\\v][\\r][\\f][\\b]	\t\n\u{b}\r\u{c}\u{8}	0	0:6
+search	2	[\\w-]+	laser_beam	0	0:10
+search	2	[\\w]+	--ab_cd0123--	0	2:11
+search	2	[^ab]*	cde	0	0:3
+search	2	[a-zA-Z_][a-zA-Z0-9_]*	alpha	0	0:5
+search	2	[a\\0]	\u{0}	0	0:1
+search	2	[abhgefdc]ij	hij	0	0:3
+search	2	\\((.*), (.*)\\)	(a, b)	0	0:6;1:2;4:5
+search	2	\\0	\u{0}	0	0:1
+search	2	\\09	\u{0}9	0	0:2
+search	2	\\141	a	0	0:1
+search	2	\\By\\B	xyz	0	1:2
+search	2	\\By\\b	xy	0	1:2
+search	2	\\Bz	xyz	0	2:3
+search	2	\\D+	1234abc5678	0	4:7
+search	2	\\a[\\b]\\f\\n\\r\\t\\v	\u{7}\u{8}\u{c}\n\r\t\u{b}	0	0:7
+search	2	\\b.\\b	a	0	0:1
+search	2	\\ba\\b	-a	0	1:2
+search	2	\\ba\\b	-a-	0	1:2
+search	2	\\ba\\b	a-	0	0:1
+search	2	\\by\\B	yz	0	0:1
+search	2	\\t\\n\\v\\r\\f\\a	\t\n\u{b}\r\u{c}\u{7}	0	0:6
+search	2	\\w+	--ab_cd0123--	0	2:11
+search	2	\\xff	ÿ	0	0:1
+search	2	^	abc	0	0:0
+search	2	^((a)c)?(ab)$	ab	0	0:2;n;n;0:2
+search	2	^(.+)?B	AB	0	0:2;0:1
+search	2	^([ab]*?)(?!(b))c	abc	0	0:3;0:2;n
+search	2	^([ab]*?)(?<!(a))c	abc	0	0:3;0:2;n
+search	2	^([ab]*?)(?=(b)?)c	abc	0	0:3;0:2;n
+search	2	^\\w+=(\\\\[\\000-\\277]|[^\\n\\\\])*	SRC=eval.c g.c blah blah blah \\\\\n\tapes.c	0	0:32;30:32
+search	2	^a(bc+|b[eh])g|.h$	abh	0	1:3;n
+search	2	^abc	abcc	0	0:3
+search	2	^abc$	abc	0	0:3
+search	2	a(?!b).	abad	0	2:4
+search	2	a(?:b|(c|e){1,2}?|d)+?(.)	ace	0	0:3;1:2;2:3
+search	2	a(?:b|c|d)(.)	ace	0	0:3;2:3
+search	2	a(?:b|c|d)*(.)	ace	0	0:3;2:3
+search	2	a(?:b|c|d)+?(.)	ace	0	0:3;2:3
+search	2	a(?=c|d).	abad	0	2:4
+search	2	a(?=d).	abad	0	2:4
+search	2	a([bc]*)(c*d)	abcd	0	0:4;1:3;3:4
+search	2	a([bc]*)(c+d)	abcd	0	0:4;1:2;2:4
+search	2	a([bc]*)c*	abc	0	0:3;1:3
+search	2	a([bc]+)(c*d)	abcd	0	0:4;1:3;3:4
+search	2	a*		0	0:0
+search	2	a+b+c	aabbabc	0	4:7
+search	2	a.*c	axyzc	0	0:5
+search	2	a.+?c	abcabc	0	0:3
+search	2	a.b	a\rb	0	0:3
+search	2	a.b	acb	0	0:3
+search	2	a.c	abc	0	0:3
+search	2	a.c	axc	0	0:3
+search	2	a[ ]*?\\ (\\d+).*	a    10	0	0:7;5:7
+search	2	a[ ]*?\\ (\\d+).*	a   10	0	0:6;4:6
+search	2	a[-]?c	ac	0	0:2
+search	2	a[-b]	a-	0	0:2
+search	2	a[\\-b]	a-	0	0:2
+search	2	a[\\]]b	a]b	0	0:3
+search	2	a[]]b	a]b	0	0:3
+search	2	a[^-b]c	adc	0	0:3
+search	2	a[^]b]c	adc	0	0:3
+search	2	a[^bc]d	aed	0	0:3
+search	2	a[b-]	a-	0	0:2
+search	2	a[b-d]	aac	0	1:3
+search	2	a[b-d]e	ace	0	0:3
+search	2	a[bc]d	abd	0	0:3
+search	2	a[bcd]*dcdcde	adcdcde	0	0:7
+search	2	a\\(*b	a((b	0	0:4
+search	2	a\\(*b	ab	0	0:2
+search	2	a\\(b	a(b	0	0:3
+search	2	a\\\\b	a\\b	0	0:3
+search	2	a]	a]	0	0:2
+search	2	ab*	xabyabbbz	0	1:3
+search	2	ab*	xayabbbz	0	1:2
+search	2	ab*bc	abbbbc	0	0:6
+search	2	ab*bc	abbc	0	0:4
+search	2	ab*bc	abc	0	0:3
+search	2	ab*c	abc	0	0:3
+search	2	ab+bc	abbbbc	0	0:6
+search	2	ab+bc	abbc	0	0:4
+search	2	ab?bc	abbc	0	0:4
+search	2	ab?bc	abc	0	0:3
+search	2	ab?c	abc	0	0:3
+search	2	abc	ababc	0	2:5
+search	2	abc	abc	0	0:3
+search	2	abc	xabcy	0	1:4
+search	2	abc$	aabc	0	1:4
+search	2	abcd*efg	abcdefg	0	0:7
+search	2	ab{0,1}bc	abc	0	0:3
+search	2	ab{0,1}c	abc	0	0:3
+search	2	ab{0,}bc	abbbbc	0	0:6
+search	2	ab{1,3}bc	abbbbc	0	0:6
+search	2	ab{1,}bc	abbbbc	0	0:6
+search	2	ab{3,4}bc	abbbbc	0	0:6
+search	2	ab|cd	abc	0	0:2
+search	2	ab|cd	abcd	0	0:2
+search	2	a{1,}b{1,}c	aabbabc	0	4:7
+search	2	a|b|c|d|e	e	0	0:1
+search	2	multiple words	multiple words, yeah	0	0:14
+search	2	w(?# comment 1)xy(?# comment 2)z	wxyz	0	0:4
+search	2	x\\B	xyz	0	0:1
+search	8	^\\Aabc\\Z$	\nabc\n	0	-
+search	8	^\\Aabc\\Z$	abc	0	0:3
+search	8	^\\Aabc\\z$	\nabc\n	0	-
+search	8	^\\Aabc\\z$	abc	0	0:3
+search	8	^abc$	\nabc\n	0	1:4
+search	256	\\B		0	0:0
+search	256	\\B	abc	0	1:1
+search	256	\\B	ьюя	0	0:0
+search	256	\\B(b.)\\B	abc bcd bc abxd	0	12:14;12:14
+search	256	\\b		0	-
+search	256	\\b	ьюя	0	-
+search	256	\\b(abc)\\b	abc	0	0:3;0:3
+search	256	\\b(b.)\\b	abcd abc bcd bx	0	13:15;13:15
+search	256	\\b(ьюя)\\b	ьюя	0	-
+search	256	\\d\\D\\w\\W\\s\\S	1aa! a	0	0:6
+split	0	(:)	:a:b::c	2	SS:SaS:Sb::c
+split	0	(:*)	:a:b::c	2	SS:SSSa:b::c
+split	0	(:+)	:a:b::c	2	SS:SaS:Sb::c
+split	0	:	:a:b::c	2	SSaSb::c
+split	0	:	a:b:c:d	2	SaSbSc:d
+split	0	[.。．｡]	a.b.c	0	SaSbSc
+sub	0	$	\n	0	#	#\n#
+sub	0	$	a\nb\n	0	#	a\nb#\n#
+sub	0	$	a\nb\nc	0	#	a\nb\nc#
+sub	0	a	aaaaa	1	b	baaaa
+sub	0	a	aaaaa	2	b	bbaaa
+sub	0	a(.)	aሴ	0	b\\1	bሴ
+sub	0	a(\\w)	ac	0	b\\1	bc
+sub	0	b*	xyz	2	x	xxxyz
+sub	8	$	\n	0	#	#\n#
+sub	8	$	a\nb\n	0	#	a#\nb#\n#
+sub	8	$	a\nb\nc	0	#	a#\nb#\nc#

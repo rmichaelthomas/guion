@@ -42,3 +42,5 @@ __pycache__/
 /docs/history/
 
 /crates/unicode/inputs/
+/evaluation/development/regex/harness/target/
+/evaluation/development/regex/rebar-data/

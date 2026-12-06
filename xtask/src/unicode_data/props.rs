@@ -387,7 +387,28 @@ pub fn generate(root: &Path, output: &mut Output, tables: &mut RustOut) -> Resul
     if !mirrored.is_empty() {
         binary.entry("Bidi_Mirrored".to_owned()).or_insert(mirrored);
     }
+    // The Other_* contributory properties are not part of the public property list; they get a table
+    // of their own that regex classes (`\p{Other_Math}` and the like) read.
+    let other: Vec<(String, Vec<(u32, u32)>)> = binary
+        .iter()
+        .filter(|(name, _)| name.starts_with("Other_"))
+        .map(|(name, ranges)| (name.clone(), ranges.clone()))
+        .collect();
     binary.retain(|name, _| !name.starts_with("Other_"));
+    let mut other_table = Table::new(0);
+    for (index, (_, ranges)) in other.iter().enumerate() {
+        for (low, high) in ranges {
+            for cp in *low..=*high {
+                other_table.values[cp as usize] |= 1u64 << index;
+            }
+        }
+    }
+    emit_blob(output, tables, "OTHER", other_table.to_bytes(8));
+    let other_names: Vec<&str> = other.iter().map(|(name, _)| name.as_str()).collect();
+    tables.line(&format!(
+        "pub static OTHER_NAMES: [&str; {}] = {other_names:?};",
+        other_names.len()
+    ));
     let names: Vec<String> = binary.keys().cloned().collect();
     if names.len() > 128 {
         return Err(format!(

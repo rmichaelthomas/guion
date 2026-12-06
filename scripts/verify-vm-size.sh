@@ -351,7 +351,8 @@ PY
   if cargo test --locked --offline -p guion-cli --test text_search >/dev/null 2>&1; then row B1 "text_contains/text_index_of agree with text_find (native)" PASS; else row B1 "text search tests (native)" FAIL; fi
   if cargo test --locked --offline -p guion-vm-wasm --test pure_ops browser_text_contains >/dev/null 2>&1; then row B2 "same cases in the browser VM, equal to native" PASS; else row B2 "text search tests (browser)" FAIL; fi
   # C: the shipped module against the baseline
-  [ -f "$OUT/cand/C0.wasm" ] || build_vm C0 release - -
+  # cargo decides whether the candidate is stale (it tracks every input); never trust a cached copy
+  build_vm C0 release - -
   dump_cases
   write_list "$OUT/ship.json" "C0:$OUT/cand/C0.wasm" "shipped:$REPO/site/public/playground/guion_vm.wasm"
   if harness check "$REPO" "$OUT" "$OUT/ship.json" >"$OUT/ship.txt" 2>&1 && grep -q '"equal": true' "$OUT/ship.txt" && ! grep -q '"equal": false' "$OUT/ship.txt"; then row C1 "shipped guion_vm.wasm answers byte for byte as C0 ($(grep -o '"cases": [0-9]*' "$OUT/ship.txt" | head -1) cases)" PASS; else row C1 "shipped module equals C0" FAIL; fi

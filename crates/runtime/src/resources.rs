@@ -542,8 +542,8 @@ fn read_bounded_record(
             resource.eof = true;
             break;
         }
-        let take =
-            memchr::memchr(delimiter, available).map_or(available.len(), |position| position + 1);
+        let take = guion_bytes_search::find_byte(delimiter, available)
+            .map_or(available.len(), |position| position + 1);
         let next_total = resource.bytes_read.saturating_add(take);
         let next_record = output.len().saturating_add(take);
         if next_total > resource.max_file_bytes || next_record > resource.max_record_bytes {
@@ -580,7 +580,7 @@ enum CsvState {
 /// None without consuming anything otherwise, and the general reader takes it from there.
 fn read_plain_csv_record(resource: &mut ReaderResource) -> Option<Vec<SharedText>> {
     let available = resource.reader.fill_buf().ok()?;
-    let newline = memchr::memchr(b'\n', available)?;
+    let newline = guion_bytes_search::find_byte(b'\n', available)?;
     let consumed = newline + 1;
     if resource.bytes_read.saturating_add(consumed) > resource.max_file_bytes
         || consumed > resource.max_record_bytes
@@ -589,13 +589,13 @@ fn read_plain_csv_record(resource: &mut ReaderResource) -> Option<Vec<SharedText
     }
     let line = &available[..newline];
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    if memchr::memchr2(b'"', b'\r', line).is_some() {
+    if guion_bytes_search::find_byte2(b'"', b'\r', line).is_some() {
         return None;
     }
     let line = std::str::from_utf8(line).ok()?;
     let mut fields = Vec::with_capacity(resource.last_field_count);
     let mut field_start = 0;
-    for comma in memchr::memchr_iter(b',', line.as_bytes()) {
+    for comma in guion_bytes_search::find_byte_iter(b',', line.as_bytes()) {
         fields.push(SharedText::from(&line[field_start..comma]));
         field_start = comma + 1;
     }

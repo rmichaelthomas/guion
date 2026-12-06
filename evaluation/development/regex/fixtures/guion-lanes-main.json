@@ -1,0 +1,19 @@
+{
+  "frames.read_csv_wall": 126.4516250230372,
+  "regex_lanes.find_all_casei_alt": 399.0,
+  "regex_lanes.find_all_dates": 87.0,
+  "regex_lanes.find_all_mail": 117.0,
+  "regex_lanes.find_all_unicode_class": 186.0,
+  "regex_lanes.is_match_miss": 188.0,
+  "regex_lanes.replace_groups": 248.0,
+  "regex_lanes.short_is_match_200000": 59.0,
+  "regex_lanes.split_alternation": 165.0,
+  "text_lanes.contains_tail": 243.0,
+  "text_lanes.find_byte_tail": 38.0,
+  "text_lanes.find_long_needle_tail": 98.0,
+  "text_lanes.find_miss": 97.0,
+  "text_lanes.replace_word": 121.0,
+  "text_lanes.split_comma": 115.0,
+  "text_lanes.split_newline": 114.0,
+  "text_lanes.split_phrase": 106.0
+}

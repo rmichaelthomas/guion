@@ -15,6 +15,7 @@ const T_NUMERIC: Trie = Trie::new(&NUMERIC);
 const T_DECOMP_RAW: Trie = Trie::new(&DECOMP_RAW);
 const T_BINARY0: Trie = Trie::new(&BINARY0);
 const T_BINARY1: Trie = Trie::new(&BINARY1);
+const T_OTHER: Trie = Trie::new(&OTHER);
 
 pub use crate::tables::{
     BC_L, EA_F, EA_H, EA_W, GC_CC, GC_CF, GC_CN, GC_CO, GC_CS, GC_LL, GC_LT, GC_LU, GC_MC, GC_ME,
@@ -217,6 +218,18 @@ pub fn binary_property_index(name: &str) -> Option<u8> {
 /// Whether `c` has the named binary property; `None` if there is no such property.
 pub fn binary_property(c: char, name: &str) -> Option<bool> {
     binary_property_index(name).map(|index| has_binary(c, index))
+}
+
+/// The contributory `Other_*` properties of PropList (`Other_Alphabetic`, `Other_Math` and so on):
+/// whether `c` has the named one, matched by its exact name; `None` if there is no such property.
+pub fn other_property(c: char, name: &str) -> Option<bool> {
+    let index = OTHER_NAMES.iter().position(|n| *n == name)?;
+    Some(T_OTHER.get64(c as u32) >> index & 1 == 1)
+}
+
+/// The names of the `Other_*` contributory properties.
+pub fn other_property_names() -> &'static [&'static str] {
+    &OTHER_NAMES
 }
 
 /// The canonical names of the binary properties.

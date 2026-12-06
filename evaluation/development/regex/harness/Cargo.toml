@@ -1,0 +1,23 @@
+[package]
+name = "guion-regex-harness"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Records what the regex crate (1.13.1) does as fixtures for the guion-regex build, and times it against rebar's definitions. Not a member of the repository workspace; the workspace lock never lists regex-automata's test-only dependencies."
+
+[dependencies]
+regex = "=1.13.1"
+regex-automata = "=0.4.18"
+regex-syntax = "=0.8.11"
+toml = "0.8"
+guion-unicode = { path = "../../../../crates/unicode" }
+memchr = "=2.8.3"
+guion-bytes-search = { path = "../../../../crates/bytes-search" }
+guion-regex = { path = "../../../../crates/regex" }
+
+# Standalone: not a member of the repository workspace.
+[workspace]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

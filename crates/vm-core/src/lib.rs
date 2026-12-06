@@ -96,7 +96,7 @@ struct TextScalarIndex {
     /// from it walks only the scalars in between.
     cursor: (usize, usize),
     /// The searcher for the needle most recently looked for in this text.
-    finder: Option<memchr::memmem::Finder<'static>>,
+    finder: Option<guion_bytes_search::Finder>,
 }
 
 const TEXT_INDEX_STRIDE: usize = 64;
@@ -161,7 +161,7 @@ impl TextScalarIndex {
             .as_ref()
             .is_none_or(|finder| finder.needle() != needle.as_bytes())
         {
-            self.finder = Some(memchr::memmem::Finder::new(needle).into_owned());
+            self.finder = Some(guion_bytes_search::Finder::new(needle));
         }
         let finder = self.finder.as_ref().expect("finder was just stored");
         let Some(offset) = finder.find(&self.text.as_bytes()[byte_start..]) else {
@@ -213,8 +213,8 @@ pub fn text_find_scalar(text: &SharedText, needle: &str, from: usize) -> Option<
     // A one-byte needle (a separator) is the common case; skip building a substring searcher.
     let found = match needle.as_bytes() {
         [byte] if haystack.len() <= 32 => haystack.iter().position(|candidate| candidate == byte),
-        [byte] => memchr::memchr(*byte, haystack),
-        needle => memchr::memmem::find(haystack, needle),
+        [byte] => guion_bytes_search::find_byte(*byte, haystack),
+        needle => guion_bytes_search::find(haystack, needle),
     };
     Some(found.map(|offset| {
         if ascii {
@@ -264,7 +264,7 @@ pub fn text_scalar_range(text: &SharedText, start: usize, end: usize) -> Option<
 /// `None` when there are more than `limit` of them.
 pub fn text_match_offsets(text: &str, needle: &str, limit: usize) -> Option<Vec<usize>> {
     let mut offsets = Vec::new();
-    for offset in memchr::memmem::find_iter(text.as_bytes(), needle.as_bytes()) {
+    for offset in guion_bytes_search::find_iter(text.as_bytes(), needle.as_bytes()) {
         if offsets.len() == limit {
             return None;
         }
@@ -287,7 +287,7 @@ pub fn text_split_at(text: &str, offsets: &[usize], delimiter_len: usize) -> Vec
 
 /// The number of non-overlapping matches of a non-empty `needle`.
 pub fn text_match_count(text: &str, needle: &str) -> usize {
-    memchr::memmem::find_iter(text.as_bytes(), needle.as_bytes()).count()
+    guion_bytes_search::find_iter(text.as_bytes(), needle.as_bytes()).count()
 }
 
 /// `text` with every match of a non-empty `needle` replaced, as `text.replace(needle,
@@ -295,7 +295,7 @@ pub fn text_match_count(text: &str, needle: &str) -> usize {
 pub fn text_replace_all(text: &str, needle: &str, replacement: &str, total: usize) -> SharedText {
     let mut replaced = String::with_capacity(total);
     let mut start = 0;
-    for offset in memchr::memmem::find_iter(text.as_bytes(), needle.as_bytes()) {
+    for offset in guion_bytes_search::find_iter(text.as_bytes(), needle.as_bytes()) {
         replaced.push_str(&text[start..offset]);
         replaced.push_str(replacement);
         start = offset + needle.len();
@@ -8181,55 +8181,198 @@ fn net_signature(function: guion_model::NetFunction) -> (Vec<Type>, Type) {
     }
 }
 
-/// The type a regex function pushes: `Result[T, Text]` (the error is the pattern's compile
-/// message), except `escape`, which cannot fail.
-fn regex_result_type(function: RegexFunction) -> Type {
-    let ok = match function {
-        RegexFunction::IsMatch => Type::Bool,
-        RegexFunction::Find => Type::Option(Box::new(Type::List(Box::new(Type::Text)))),
-        RegexFunction::FindAll | RegexFunction::Split => Type::List(Box::new(Type::Text)),
-        RegexFunction::Replace | RegexFunction::ReplaceFirst => Type::Text,
+/// The type a regex function pushes: `Result[T, Text]` for the original functions (the error is the
+/// pattern's compile message) and `Result[T, StdError]` for the format 104 ones; `escape` cannot
+/// fail.
+pub(crate) fn regex_result_type(function: RegexFunction) -> Type {
+    let list = |t: Type| Type::List(Box::new(t));
+    let (ok, error) = match function {
+        RegexFunction::IsMatch => (Type::Bool, Type::Text),
+        RegexFunction::Find => (Type::Option(Box::new(list(Type::Text))), Type::Text),
+        RegexFunction::FindAll | RegexFunction::Split => (list(Type::Text), Type::Text),
+        RegexFunction::Replace | RegexFunction::ReplaceFirst => (Type::Text, Type::Text),
         RegexFunction::Escape => return Type::Text,
+        RegexFunction::Compile => (Type::Bool, Type::Record("StdError".into())),
+        RegexFunction::SearchSpans => (
+            Type::Option(Box::new(list(Type::Int))),
+            Type::Record("StdError".into()),
+        ),
+        RegexFunction::AllSpans | RegexFunction::AllSpansBytes => {
+            (list(list(Type::Int)), Type::Record("StdError".into()))
+        }
+        RegexFunction::GroupNames | RegexFunction::SplitLimit => {
+            (list(Type::Text), Type::Record("StdError".into()))
+        }
+        RegexFunction::Sub | RegexFunction::ReplaceCount => {
+            (Type::Text, Type::Record("StdError".into()))
+        }
     };
-    Type::Result(Box::new(ok), Box::new(Type::Text))
+    Type::Result(Box::new(ok), Box::new(error))
 }
 
 const REGEX_MAX_PATTERN_BYTES: usize = 4096;
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
 const REGEX_CACHE_ENTRIES: usize = 64;
 
+/// Python's flag values, as `regex_compile` takes them.
+const REGEX_IGNORECASE: i64 = 2;
+const REGEX_MULTILINE: i64 = 8;
+const REGEX_DOTALL: i64 = 16;
+const REGEX_VERBOSE: i64 = 64;
+const REGEX_ASCII: i64 = 256;
+const REGEX_ALL_FLAGS: i64 =
+    REGEX_IGNORECASE | REGEX_MULTILINE | REGEX_DOTALL | REGEX_VERBOSE | REGEX_ASCII;
+
 thread_local! {
-    static REGEX_CACHE: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<regex::Regex>>> =
+    static REGEX_CACHE: std::cell::RefCell<std::collections::HashMap<(String, i64, bool), std::rc::Rc<guion_regex::Regex>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
+/// A failed regex call: the code and message of the error, and the position of a syntax error.
+struct RegexFailure {
+    code: &'static str,
+    message: String,
+    position: usize,
+}
+
+impl RegexFailure {
+    fn from_engine(error: &guion_regex::Error, pattern: &str) -> Self {
+        let (code, position) = match error.kind {
+            guion_regex::ErrorKind::Syntax => (
+                "E_REGEX_SYNTAX",
+                error.span.map_or(0, |(start, _)| {
+                    pattern[..start.min(pattern.len())].chars().count() + 1
+                }),
+            ),
+            guion_regex::ErrorKind::Size => ("E_REGEX_SIZE", 0),
+            guion_regex::ErrorKind::Limit => ("E_REGEX_LIMIT", 0),
+        };
+        RegexFailure {
+            code,
+            message: error.message.clone(),
+            position,
+        }
+    }
+}
+
 /// Compiles `pattern` with bounded program size, reusing a small per-thread cache. The cached
-/// `Regex` is shared rather than cloned: a clone starts with an empty matcher cache, which made
-/// every call rebuild its lazy DFA states.
-fn compile_regex(pattern: &str) -> Result<std::rc::Rc<regex::Regex>, String> {
+/// `Regex` is shared rather than cloned: a clone starts with empty matcher caches.
+fn rust_mode() -> guion_regex::Iteration {
+    guion_regex::Iteration::Rust
+}
+
+fn python_mode() -> guion_regex::Iteration {
+    guion_regex::Iteration::Python
+}
+
+fn compile_regex(
+    pattern: &str,
+    flag_bits: i64,
+    bytes: bool,
+) -> Result<std::rc::Rc<guion_regex::Regex>, RegexFailure> {
+    if flag_bits & !REGEX_ALL_FLAGS != 0 {
+        return Err(RegexFailure {
+            code: "E_REGEX_FLAGS",
+            message: format!("unknown regex flag bits {flag_bits}"),
+            position: 0,
+        });
+    }
     if pattern.len() > REGEX_MAX_PATTERN_BYTES {
-        return Err(format!(
-            "pattern is longer than {REGEX_MAX_PATTERN_BYTES} bytes"
-        ));
+        return Err(RegexFailure {
+            code: "E_REGEX_SIZE",
+            message: format!("pattern is longer than {REGEX_MAX_PATTERN_BYTES} bytes"),
+            position: 0,
+        });
     }
     REGEX_CACHE.with(|cache| {
-        if let Some(found) = cache.borrow().get(pattern) {
+        if let Some(found) = cache.borrow().get(&(pattern.to_string(), flag_bits, bytes)) {
             return Ok(std::rc::Rc::clone(found));
         }
+        let flags = guion_regex::Flags {
+            i: flag_bits & REGEX_IGNORECASE != 0,
+            m: flag_bits & REGEX_MULTILINE != 0,
+            s: flag_bits & REGEX_DOTALL != 0,
+            x: flag_bits & REGEX_VERBOSE != 0,
+            ascii: flag_bits & REGEX_ASCII != 0,
+            bytes,
+            ..guion_regex::Flags::default()
+        };
         let compiled = std::rc::Rc::new(
-            regex::RegexBuilder::new(pattern)
-                .size_limit(REGEX_SIZE_LIMIT)
-                .dfa_size_limit(REGEX_SIZE_LIMIT)
-                .build()
-                .map_err(|error| error.to_string())?,
+            guion_regex::Regex::with_limit(pattern, flags, REGEX_SIZE_LIMIT)
+                .map_err(|error| RegexFailure::from_engine(&error, pattern))?,
         );
         let mut cache = cache.borrow_mut();
         if cache.len() >= REGEX_CACHE_ENTRIES {
             cache.clear();
         }
-        cache.insert(pattern.to_string(), std::rc::Rc::clone(&compiled));
+        cache.insert(
+            (pattern.to_string(), flag_bits, bytes),
+            std::rc::Rc::clone(&compiled),
+        );
         Ok(compiled)
     })
+}
+
+fn regex_std_error(failure: &RegexFailure) -> Value {
+    Value::Record(
+        "StdError".into(),
+        Shared::new(vec![
+            Value::Text(SharedText::from(failure.code)),
+            Value::Text(SharedText::from(failure.message.as_str())),
+            Value::Text(SharedText::from("")),
+            Value::Int(BigInt::from_i64(i64::from(failure.position > 0))),
+            Value::Int(BigInt::from_i64(failure.position as i64)),
+        ]),
+    )
+}
+
+/// Converts the byte offsets of one text, asked for in increasing order, to scalar indexes.
+struct ScalarIndex<'a> {
+    text: &'a str,
+    byte: usize,
+    scalar: usize,
+}
+
+impl<'a> ScalarIndex<'a> {
+    fn new(text: &'a str) -> Self {
+        ScalarIndex {
+            text,
+            byte: 0,
+            scalar: 0,
+        }
+    }
+
+    fn at(&mut self, byte: usize) -> usize {
+        if byte < self.byte {
+            self.byte = 0;
+            self.scalar = 0;
+        }
+        self.scalar += self.text[self.byte..byte].chars().count();
+        self.byte = byte;
+        self.scalar
+    }
+}
+
+fn int_value(n: usize) -> Value {
+    Value::Int(BigInt::from_i64(n as i64))
+}
+
+fn spans_value(caps: &guion_regex::Captures, text: &str, index: &mut ScalarIndex<'_>) -> Value {
+    let _ = text;
+    let mut items = Vec::with_capacity(caps.len() * 2);
+    for group in 0..caps.len() {
+        match caps.get(group) {
+            Some((s, e)) => {
+                items.push(int_value(index.at(s)));
+                items.push(int_value(index.at(e)));
+            }
+            None => {
+                items.push(Value::Int(BigInt::from_i64(-1)));
+                items.push(Value::Int(BigInt::from_i64(-1)));
+            }
+        }
+    }
+    Value::List(Shared::new(items))
 }
 
 fn apply_regex(
@@ -8241,44 +8384,275 @@ fn apply_regex(
         "regex function received an invalid operand",
     );
     let text_value = |text: &str| Value::Text(SharedText::from(text));
-    let mut texts = Vec::with_capacity(operands.len());
+    let mut texts: Vec<String> = Vec::new();
+    let mut ints: Vec<i64> = Vec::new();
+    let mut byte_subject: Option<Shared<Vec<u8>>> = None;
     for operand in operands.drain(..) {
-        let Value::Text(text) = operand else {
-            return Err(TYPE);
-        };
-        texts.push(text.to_string());
+        match operand {
+            Value::Bytes(bytes) => byte_subject = Some(bytes),
+            Value::Text(text) => texts.push(text.to_string()),
+            Value::Int(n) => ints.push(n.small().ok_or(TYPE)?),
+            _ => return Err(TYPE),
+        }
     }
     if function == RegexFunction::Escape {
-        return Ok(text_value(&regex::escape(&texts[0])));
+        return Ok(text_value(&guion_regex::escape(&texts[0])));
     }
-    let compiled = match compile_regex(&texts[0]) {
+    let new_style = function.code() >= RegexFunction::FIRST_GROUP5_CODE;
+    let flag_bits = if new_style { ints[0] } else { 0 };
+    let bytes_mode = function == RegexFunction::AllSpansBytes;
+    let compiled = match compile_regex(&texts[0], flag_bits, bytes_mode) {
         Ok(compiled) => compiled,
-        Err(message) => return Ok(Value::ResultErr(Box::new(text_value(&message)))),
+        Err(failure) => {
+            return Ok(Value::ResultErr(Box::new(if new_style {
+                regex_std_error(&failure)
+            } else {
+                text_value(&failure.message)
+            })));
+        }
     };
-    let subject = texts[1].as_str();
+    let fail = |error: guion_regex::Error| {
+        let failure = RegexFailure::from_engine(&error, &texts[0]);
+        Value::ResultErr(Box::new(if new_style {
+            regex_std_error(&failure)
+        } else {
+            text_value(&failure.message)
+        }))
+    };
+    if bytes_mode {
+        let data = byte_subject.ok_or(TYPE)?;
+        let mode = if ints[1] == 0 {
+            rust_mode()
+        } else {
+            python_mode()
+        };
+        let mut matches = compiled.captures_iter_bytes(&data, mode);
+        let mut found = Vec::new();
+        loop {
+            match matches.next_match() {
+                Ok(Some(m)) => {
+                    let mut items = Vec::with_capacity(m.len() * 2);
+                    for group in 0..m.len() {
+                        let (s, e) = m.get(group).map_or((-1, -1), |(s, e)| (s as i64, e as i64));
+                        items.push(Value::Int(BigInt::from_i64(s)));
+                        items.push(Value::Int(BigInt::from_i64(e)));
+                    }
+                    found.push(Value::List(Shared::new(items)));
+                }
+                Ok(None) => break,
+                Err(error) => return Ok(fail(error)),
+            }
+        }
+        return Ok(Value::ResultOk(Box::new(Value::List(Shared::new(found)))));
+    }
+    let subject = if function == RegexFunction::GroupNames || function == RegexFunction::Compile {
+        ""
+    } else {
+        texts[1].as_str()
+    };
     let text_list = |items: Vec<&str>| {
         Value::List(Shared::new(
             items.into_iter().map(text_value).collect::<Vec<_>>(),
         ))
     };
+    let rust = guion_regex::Iteration::Rust;
+    let python = guion_regex::Iteration::Python;
+    // Every match of the subject, in the order the chosen rules list them.
+    let all = |mode, captures: bool| -> Result<Vec<guion_regex::Captures>, guion_regex::Error> {
+        let mut found = Vec::new();
+        let mut matches = if captures {
+            compiled.captures_iter(subject, mode)
+        } else {
+            compiled.find_iter(subject, mode)
+        };
+        while let Some(m) = matches.next_match()? {
+            found.push(m);
+        }
+        Ok(found)
+    };
     let ok = match function {
-        RegexFunction::IsMatch => Value::Bool(compiled.is_match(subject)),
-        RegexFunction::Find => match compiled.captures(subject) {
-            Some(captures) => Value::OptionSome(Box::new(text_list(
-                captures
-                    .iter()
-                    .map(|group| group.map_or("", |matched| matched.as_str()))
+        RegexFunction::IsMatch => match compiled.is_match_at(subject, 0) {
+            Ok(found) => Value::Bool(found),
+            Err(error) => return Ok(fail(error)),
+        },
+        RegexFunction::Find => match compiled.captures_at(subject, 0) {
+            Ok(Some(captures)) => Value::OptionSome(Box::new(text_list(
+                (0..captures.len())
+                    .map(|group| captures.get(group).map_or("", |(s, e)| &subject[s..e]))
                     .collect(),
             ))),
-            None => Value::OptionNone,
+            Ok(None) => Value::OptionNone,
+            Err(error) => return Ok(fail(error)),
         },
-        RegexFunction::FindAll => {
-            text_list(compiled.find_iter(subject).map(|m| m.as_str()).collect())
+        RegexFunction::FindAll => match all(rust, false) {
+            Ok(found) => text_list(
+                found
+                    .iter()
+                    .map(|m| {
+                        let (s, e) = m.get(0).expect("a match has a span");
+                        &subject[s..e]
+                    })
+                    .collect(),
+            ),
+            Err(error) => return Ok(fail(error)),
+        },
+        RegexFunction::Replace | RegexFunction::ReplaceFirst | RegexFunction::ReplaceCount => {
+            let limit = match function {
+                RegexFunction::ReplaceFirst => 1,
+                RegexFunction::ReplaceCount => {
+                    if ints[1] <= 0 {
+                        usize::MAX
+                    } else {
+                        ints[1] as usize
+                    }
+                }
+                _ => usize::MAX,
+            };
+            let template = &texts[2];
+            let mut out = String::with_capacity(subject.len());
+            let mut last = 0;
+            let mut matches = compiled.captures_iter(subject, rust);
+            let mut count = 0;
+            loop {
+                if count == limit {
+                    break;
+                }
+                let m = match matches.next_match() {
+                    Ok(Some(m)) => m,
+                    Ok(None) => break,
+                    Err(error) => return Ok(fail(error)),
+                };
+                let (s, e) = m.get(0).expect("a match has a span");
+                out.push_str(&subject[last..s]);
+                guion_regex::expand_rust(template, &m, compiled.capture_names(), subject, &mut out);
+                last = e;
+                count += 1;
+            }
+            out.push_str(&subject[last..]);
+            text_value(&out)
         }
-        RegexFunction::Replace => text_value(&compiled.replace_all(subject, texts[2].as_str())),
-        RegexFunction::ReplaceFirst => text_value(&compiled.replace(subject, texts[2].as_str())),
-        RegexFunction::Split => text_list(compiled.split(subject).collect()),
-        RegexFunction::Escape => unreachable!("handled above"),
+        RegexFunction::Split => match all(rust, false) {
+            Ok(found) => {
+                let mut pieces = Vec::new();
+                let mut last = 0;
+                for m in &found {
+                    let (s, e) = m.get(0).expect("a match has a span");
+                    pieces.push(&subject[last..s]);
+                    last = e;
+                }
+                pieces.push(&subject[last..]);
+                text_list(pieces)
+            }
+            Err(error) => return Ok(fail(error)),
+        },
+        RegexFunction::Escape | RegexFunction::AllSpansBytes => unreachable!("handled above"),
+        RegexFunction::Compile => Value::Bool(true),
+        RegexFunction::GroupNames => text_list(
+            compiled
+                .capture_names()
+                .iter()
+                .skip(1)
+                .map(|name| name.as_deref().unwrap_or(""))
+                .collect(),
+        ),
+        RegexFunction::SearchSpans => {
+            let (start_scalar, mode) = (ints[1], ints[2]);
+            let start_scalar = start_scalar.max(0) as usize;
+            let at = match subject.char_indices().nth(start_scalar) {
+                Some((byte, _)) => byte,
+                None if start_scalar == subject.chars().count() => subject.len(),
+                None => return Ok(Value::ResultOk(Box::new(Value::OptionNone))),
+            };
+            let found = match mode {
+                0 => compiled.captures_at(subject, at),
+                1 => compiled.match_at_start(subject, at),
+                _ => compiled.full_match_at(subject, at),
+            };
+            match found {
+                Ok(Some(captures)) => {
+                    let mut index = ScalarIndex::new(subject);
+                    Value::OptionSome(Box::new(spans_value(&captures, subject, &mut index)))
+                }
+                Ok(None) => Value::OptionNone,
+                Err(error) => return Ok(fail(error)),
+            }
+        }
+        RegexFunction::AllSpans => match all(if ints[1] == 0 { rust } else { python }, true) {
+            Ok(found) => {
+                let mut index = ScalarIndex::new(subject);
+                Value::List(Shared::new(
+                    found
+                        .iter()
+                        .map(|m| spans_value(m, subject, &mut index))
+                        .collect(),
+                ))
+            }
+            Err(error) => return Ok(fail(error)),
+        },
+        RegexFunction::Sub => {
+            let limit = if ints[1] <= 0 {
+                usize::MAX
+            } else {
+                ints[1] as usize
+            };
+            let mut out = String::with_capacity(subject.len());
+            let mut last = 0;
+            let mut matches = compiled.captures_iter(subject, python);
+            let mut count = 0;
+            while count < limit {
+                let m = match matches.next_match() {
+                    Ok(Some(m)) => m,
+                    Ok(None) => break,
+                    Err(error) => return Ok(fail(error)),
+                };
+                let (s, e) = m.get(0).expect("a match has a span");
+                out.push_str(&subject[last..s]);
+                if let Err(error) = guion_regex::expand_python(
+                    &texts[2],
+                    &m,
+                    compiled.capture_names(),
+                    subject,
+                    &mut out,
+                ) {
+                    return Ok(Value::ResultErr(Box::new(regex_std_error(&RegexFailure {
+                        code: "E_REGEX_TEMPLATE",
+                        message: error.0,
+                        position: 0,
+                    }))));
+                }
+                last = e;
+                count += 1;
+            }
+            out.push_str(&subject[last..]);
+            text_value(&out)
+        }
+        RegexFunction::SplitLimit => {
+            let limit = if ints[1] <= 0 {
+                usize::MAX
+            } else {
+                ints[1] as usize
+            };
+            let mut pieces: Vec<&str> = Vec::new();
+            let mut last = 0;
+            let mut matches = compiled.captures_iter(subject, python);
+            let mut count = 0;
+            while count < limit {
+                let m = match matches.next_match() {
+                    Ok(Some(m)) => m,
+                    Ok(None) => break,
+                    Err(error) => return Ok(fail(error)),
+                };
+                let (s, e) = m.get(0).expect("a match has a span");
+                pieces.push(&subject[last..s]);
+                for group in 1..m.len() {
+                    pieces.push(m.get(group).map_or("", |(a, b)| &subject[a..b]));
+                }
+                last = e;
+                count += 1;
+            }
+            pieces.push(&subject[last..]);
+            text_list(pieces)
+        }
     };
     Ok(Value::ResultOk(Box::new(ok)))
 }

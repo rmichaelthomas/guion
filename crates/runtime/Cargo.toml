@@ -11,7 +11,7 @@ python-interop = []
 native-value-bridge = []
 
 [dependencies]
-memchr = "2"
+guion-bytes-search.workspace = true
 guion-model.workspace = true
 guion-vm-core.workspace = true
 guion-unicode.workspace = true

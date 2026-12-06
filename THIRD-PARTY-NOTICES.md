@@ -54,6 +54,10 @@ authorization of the copyright holder.
 SPDX-License-Identifier: Unicode-3.0
 ```
 
+### Regular expressions
+
+`guion-regex` (`crates/regex`; it depends only on `guion-unicode` and `guion-bytes-search`) is Guion's own regular-expression engine, written in Rust in this tree, with no third-party dependency. Its pattern syntax follows the documented syntax of the Rust `regex` crate (MIT OR Apache-2.0, Copyright (c) The Rust Project Developers) and its error messages mirror that crate's; the Python features it adds follow the documented behaviour of CPython's `re`. No source from either project is compiled into Guion. The development tree keeps test data only, under `evaluation/development/regex/vendor/` and not shipped in a release: the `regex` crate's test data (`regex-testdata/`, MIT OR Apache-2.0, with `LICENSE-MIT` and `LICENSE-APACHE` beside it), CPython's `test_re.py` (`cpython/`, Python Software Foundation License, `LICENSE` beside it) and the rebar benchmark definitions (`rebar/`, UNLICENSE, `UNLICENSE` beside it).
+
 ### Compression and archives
 
 Guion's deflate, zlib and gzip (`crates/vm-core/src/deflate/`), zip (`crates/runtime/src/zip/`) and tar (`crates/runtime/src/tar/`) are written in Rust in this tree, with no dependency. The deflate encoder follows the algorithms of zlib 1.3 (Jean-loup Gailly and Mark Adler; the zlib License, https://zlib.net/zlib_license.html): its configuration table, its lazy and fast matchers, and its block-type choice by exact cost. The zlib License permits use, modification and redistribution with the notice kept; the code here is a new implementation in Rust, not a copy of zlib's C source. `std:compress` and `std:tar` no longer link `flate2` (with `miniz_oxide`, `adler2`, `simd-adler32` and `crc32fast`) or `tar` (with `filetime`); they were removed from `Cargo.lock`.

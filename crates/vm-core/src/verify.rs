@@ -1192,10 +1192,10 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                 }
             }
             Op::Regex(function) => {
-                for _ in 0..function.arity() {
-                    if pop_type(&mut state.stack, pc)? != Type::Text {
+                for want in function.operand_types().iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != want {
                         return Err(format!(
-                            "{} requires Text operands at instruction {pc}",
+                            "{} has the wrong operand types at instruction {pc}",
                             function.op_name()
                         ));
                     }

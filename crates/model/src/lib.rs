@@ -1620,6 +1620,24 @@ mod tests {
     }
 
     #[test]
+    fn the_complete_regex_operations_are_gated_on_format_104() {
+        for function in [
+            RegexFunction::Compile,
+            RegexFunction::SearchSpans,
+            RegexFunction::AllSpans,
+            RegexFunction::AllSpansBytes,
+            RegexFunction::GroupNames,
+            RegexFunction::Sub,
+            RegexFunction::SplitLimit,
+            RegexFunction::ReplaceCount,
+        ] {
+            assert_gated(Op::Regex(function), 104);
+        }
+        // The first seven keep tag 184 and their own format.
+        assert_gated(Op::Regex(RegexFunction::IsMatch), 55);
+    }
+
+    #[test]
     fn the_complete_unicode_operations_are_gated_on_format_103() {
         assert_gated(Op::UnicodeCase, 103);
         assert_gated(Op::UnicodeIsNormalized, 103);
@@ -2356,6 +2374,7 @@ mod tests {
 
 mod array;
 mod shared;
+mod table;
 
 pub use array::{
     shape_size, ArrayData, ArrayFunction, ArrayOperand, ArrayValue, ElementClass, ElementType,
@@ -3701,7 +3720,7 @@ impl std::fmt::Display for RecordName {
 /// `Map`'s storage: hashed for lookups, and sorted by key whenever it is observed in order.
 #[derive(Clone, Default)]
 pub struct TextMap {
-    entries: hashbrown::HashTable<(SharedText, Value)>,
+    entries: table::Table<(SharedText, Value)>,
 }
 
 impl TextMap {
@@ -3741,13 +3760,16 @@ impl TextMap {
     pub fn get_hashed(&self, hash: u64, key: &str) -> Option<&Value> {
         self.entries
             .find(hash, |entry| &*entry.0 == key)
-            .map(|entry| &entry.1)
+            .map(|position| &self.entries.get(position).1)
     }
 
     pub fn get_key_value(&self, key: &str) -> Option<(&SharedText, &Value)> {
         self.entries
             .find(Self::hash_key(key), |entry| &*entry.0 == key)
-            .map(|entry| (&entry.0, &entry.1))
+            .map(|position| {
+                let entry = self.entries.get(position);
+                (&entry.0, &entry.1)
+            })
     }
 
     #[inline]
@@ -3758,9 +3780,8 @@ impl TextMap {
     /// `get_mut` for a caller that already has `hash_key(key)`.
     #[inline]
     pub fn get_mut_hashed(&mut self, hash: u64, key: &str) -> Option<&mut Value> {
-        self.entries
-            .find_mut(hash, |entry| &*entry.0 == key)
-            .map(|entry| &mut entry.1)
+        let position = self.entries.find(hash, |entry| &*entry.0 == key)?;
+        Some(&mut self.entries.get_mut(position).1)
     }
 
     #[inline]
@@ -3775,17 +3796,15 @@ impl TextMap {
         if let Some(existing) = self.get_mut_hashed(hash, &key) {
             return Some(std::mem::replace(existing, value));
         }
-        self.entries
-            .insert_unique(hash, (key, value), |entry| Self::hash_key(&entry.0));
+        self.entries.insert_unique(hash, (key, value));
         None
     }
 
     pub fn remove(&mut self, key: &str) -> Option<Value> {
-        let entry = self
+        let position = self
             .entries
-            .find_entry(Self::hash_key(key), |entry| &*entry.0 == key)
-            .ok()?;
-        Some(entry.remove().0 .1)
+            .find(Self::hash_key(key), |entry| &*entry.0 == key)?;
+        Some(self.entries.remove_at(position).1)
     }
 
     /// Entries in key order.
@@ -5561,9 +5580,11 @@ impl ArchiveFunction {
     }
 }
 
-/// Regular-expression functions behind `Op::Regex`. Patterns use the linear-time RE2-style
-/// syntax of the Rust `regex` crate (no backreferences or lookaround). Codes are part of
-/// artifact format 55.
+/// Regular-expression functions behind `Op::Regex`. Patterns use the syntax of Guion's own engine
+/// (`guion-regex`): the RE2-style syntax with Unicode classes, plus Python's backreferences,
+/// lookaround, atomic groups, possessive quantifiers and conditionals. The first seven codes are
+/// part of artifact format 55 (tag 184); the rest are format 104 and are written in group 5 of tag
+/// 254.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegexFunction {
     IsMatch,
@@ -5573,10 +5594,30 @@ pub enum RegexFunction {
     ReplaceFirst,
     Split,
     Escape,
+    /// `(pattern, flags)`: compiles (and caches) the pattern; `Result[Bool, StdError]`.
+    Compile,
+    /// `(pattern, flags, text, start, mode)`: the spans of one match (flat list of group start and
+    /// end scalar indexes, -1 for a group that did not take part); mode 0 searches from `start`,
+    /// 1 matches at `start`, 2 must match from `start` to the end.
+    SearchSpans,
+    /// `(pattern, flags, text, mode)`: the spans of every match; mode 0 lists them as the `regex`
+    /// crate does (an empty match right after a match is skipped), mode 1 as Python 3.7 does.
+    AllSpans,
+    /// `(pattern, flags)`: the name of every group after group 0 (empty when unnamed).
+    GroupNames,
+    /// `(pattern, flags, text, template, count)`: Python's `re.sub` with `\1` and `\g<name>`.
+    Sub,
+    /// `(pattern, flags, text, maxsplit)`: Python's `re.split`, captured groups included.
+    SplitLimit,
+    /// `(pattern, flags, text, template, count)`: `regex_replace` (`$1`, `${name}`) with a count.
+    ReplaceCount,
+    /// `(pattern, flags, bytes, mode)`: the byte spans of every match in a byte string that need
+    /// not be UTF-8; the pattern matches bytes (`(?-u)` classes, `.` and `\xHH` stand for bytes).
+    AllSpansBytes,
 }
 
 impl RegexFunction {
-    const ALL: [RegexFunction; 7] = [
+    const ALL: [RegexFunction; 15] = [
         RegexFunction::IsMatch,
         RegexFunction::Find,
         RegexFunction::FindAll,
@@ -5584,7 +5625,18 @@ impl RegexFunction {
         RegexFunction::ReplaceFirst,
         RegexFunction::Split,
         RegexFunction::Escape,
+        RegexFunction::Compile,
+        RegexFunction::SearchSpans,
+        RegexFunction::AllSpans,
+        RegexFunction::GroupNames,
+        RegexFunction::Sub,
+        RegexFunction::SplitLimit,
+        RegexFunction::ReplaceCount,
+        RegexFunction::AllSpansBytes,
     ];
+
+    /// The first code written in group 5 of tag 254 (artifact format 104).
+    pub const FIRST_GROUP5_CODE: u8 = 7;
 
     pub fn code(self) -> u8 {
         Self::ALL
@@ -5607,6 +5659,14 @@ impl RegexFunction {
             RegexFunction::ReplaceFirst => "RegexReplaceFirst",
             RegexFunction::Split => "RegexSplit",
             RegexFunction::Escape => "RegexEscape",
+            RegexFunction::Compile => "RegexCompile",
+            RegexFunction::SearchSpans => "RegexSearchSpans",
+            RegexFunction::AllSpans => "RegexAllSpans",
+            RegexFunction::GroupNames => "RegexGroupNames",
+            RegexFunction::Sub => "RegexSub",
+            RegexFunction::SplitLimit => "RegexSplitLimit",
+            RegexFunction::ReplaceCount => "RegexReplaceCount",
+            RegexFunction::AllSpansBytes => "RegexAllSpansBytes",
         }
     }
 
@@ -5617,13 +5677,35 @@ impl RegexFunction {
             .find(|candidate| candidate.op_name() == name)
     }
 
-    /// Number of `Text` operands the function pops.
-    pub fn arity(self) -> usize {
+    /// The operand types, in push order.
+    pub fn operand_types(self) -> Vec<Type> {
+        let (t, i) = (Type::Text, Type::Int);
         match self {
-            RegexFunction::Replace | RegexFunction::ReplaceFirst => 3,
-            RegexFunction::Escape => 1,
-            _ => 2,
+            RegexFunction::Replace | RegexFunction::ReplaceFirst => vec![t.clone(), t.clone(), t],
+            RegexFunction::Escape => vec![t],
+            RegexFunction::IsMatch
+            | RegexFunction::Find
+            | RegexFunction::FindAll
+            | RegexFunction::Split => vec![t.clone(), t],
+            RegexFunction::Compile | RegexFunction::GroupNames => vec![t, i],
+            RegexFunction::SearchSpans => vec![t.clone(), i.clone(), t, i.clone(), i],
+            RegexFunction::AllSpans => vec![t.clone(), i.clone(), t, i],
+            RegexFunction::Sub | RegexFunction::ReplaceCount => {
+                vec![t.clone(), i.clone(), t.clone(), t, i]
+            }
+            RegexFunction::SplitLimit => vec![t.clone(), i.clone(), t, i],
+            RegexFunction::AllSpansBytes => vec![t, i.clone(), Type::Bytes, i],
         }
+    }
+
+    /// Number of operands the function pops.
+    pub fn arity(self) -> usize {
+        self.operand_types().len()
+    }
+
+    /// Whether the function is encoded in group 5 of tag 254 (artifact format 104).
+    pub fn is_group5(self) -> bool {
+        self.code() >= Self::FIRST_GROUP5_CODE
     }
 }
 
@@ -6301,7 +6383,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 103;
+    pub const CURRENT_VERSION: u32 = 104;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -6697,6 +6779,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 104 && artifact_uses_regex_complete(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                REGEX_COMPLETE_REQUIRES_104,
             ));
         }
         if self.format_version < 103 && artifact_uses_unicode_complete(self) {
@@ -7142,6 +7230,11 @@ impl Artifact {
                     }
                     Op::Fs(function) => {
                         w.u8(183);
+                        w.u8(function.code());
+                    }
+                    Op::Regex(function) if function.is_group5() => {
+                        w.u8(254);
+                        w.u8(5);
                         w.u8(function.code());
                     }
                     Op::Regex(function) => {
@@ -8315,6 +8408,23 @@ impl Artifact {
                                     UNICODE_COMPLETE_REQUIRES_103,
                                 ));
                             }
+                            5 if format_version >= 104 => match RegexFunction::from_code(code) {
+                                Some(function) if function.is_group5() => Op::Regex(function),
+                                _ => {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!(
+                                            "regex instruction has unknown function code {code}"
+                                        ),
+                                    ));
+                                }
+                            },
+                            5 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    REGEX_COMPLETE_REQUIRES_104,
+                                ));
+                            }
                             _ => {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_ENCODING",
@@ -9441,7 +9551,16 @@ fn artifact_uses_toml_lists(artifact: &Artifact) -> bool {
     })
 }
 
+const REGEX_COMPLETE_REQUIRES_104: &str = "regex_compile, regex_match, regex_fullmatch, regex_search_from, regex_find_match, regex_find_all_matches, regex_group_names, regex_sub, regex_split_limit and regex_replace_count require artifact format 104";
 const UNICODE_COMPLETE_REQUIRES_103: &str = "unicode_case, unicode_is_normalized, unicode_segments, unicode_width, unicode_property, unicode_flag, unicode_lookup, unicode_compare, unicode_sort_key, unicode_caseless_eq, unicode_version, unicode_locales require artifact format 103";
+
+fn artifact_uses_regex_complete(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(
+            |instruction| matches!(instruction.op, Op::Regex(function) if function.is_group5()),
+        )
+    })
+}
 
 fn artifact_uses_unicode_complete(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {

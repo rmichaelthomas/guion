@@ -1,3 +1,39 @@
+# std:regex: regular expressions.
+#
+# Syntax. The patterns of the Rust `regex` crate and of Python's `re`, with Unicode on by default:
+# literals and escapes (`\n \t \xHH \x{HHHH} \u0041 \U0001F600`), `.`, classes (`[a-z]`,
+# `[^a-z]`, `[[:alpha:]]`, `[a-z&&[^aeiou]]`, `[\p{L}--[a-z]]`), Perl classes `\d \w \s` (and
+# `\D \W \S`), Unicode properties `\p{Greek}`, `\p{Lu}`, `\pL`, `\p{Script=Latin}`,
+# `\p{Script_Extensions=...}`, `\p{Age=V6_0}` and the binary properties, anchors `^ $ \A \z \Z \b \B`,
+# `\b{start}` and the other word-boundary forms, repetition `* + ? {n} {n,} {n,m}` (lazy with a
+# trailing `?`), groups `(...)`, `(?:...)`, `(?P<name>...)`, `(?<name>...)`, alternation, and the
+# flags `i m s x U u R a` (also `(?i:...)` and `(?-i)`). `(?i)` uses Unicode simple case folding.
+#
+# Python features beyond that: backreferences `\1` and `(?P=name)`, lookahead `(?=...)` and `(?!...)`,
+# fixed-width lookbehind `(?<=...)` and `(?<!...)`, atomic groups `(?>...)`, possessive quantifiers
+# `*+ ++ ?+ {n,m}+`, conditionals `(?(1)yes|no)` and `(?(name)yes|no)`, and comments `(?#...)`.
+#
+# Time. A pattern without those Python features runs on automata (a lazy DFA finds the match, a
+# Pike VM or bounded backtracker with a visited set finds the groups), in time proportional to the
+# length of the text for any pattern. A pattern that uses one of them runs on a backtracking engine
+# with a step budget (10,000,000 steps plus 64 per byte of text); a search that spends it fails with
+# `E_REGEX_LIMIT` instead of hanging.
+#
+# Limits: a pattern of at most 4,096 bytes whose compiled form fits in 1 MiB (`E_REGEX_SIZE`).
+# Compiled patterns are cached, 64 per thread.
+#
+# Errors. The original functions return `Err(message)` with the message of the pattern error
+# (`E_REGEX_INVALID`); the functions added in format 104 return a `StdError` with the code
+# `E_REGEX_SYNTAX` (the column is the character position of the error in the pattern, from 1),
+# `E_REGEX_SIZE`, `E_REGEX_LIMIT`, `E_REGEX_FLAGS` (an unknown flag bit) or `E_REGEX_TEMPLATE` (a bad
+# `\g<name>` or group number in a replacement).
+#
+# Positions are Unicode scalar indexes, as `text_find` and `text_slice` count them. Matches are
+# leftmost-first. `regex_replace`, `regex_find_all` and `regex_split` follow the `regex` crate (an
+# empty match right after a match is skipped, replacements use `$1` and `${name}`); the functions
+# whose names say match, sub, `_matches` or `_limit` follow Python 3.7 (an empty match right after a
+# match is kept, replacements for `regex_sub` use `\1` and `\g<name>`).
+
 import "std:types"
 pub import "std:http_types"
 
@@ -45,3 +81,257 @@ pub fn regex_split(pattern: Text, text: Text) -> Result[List[Text], StdError]:
 
 pub fn regex_escape(text: Text) -> Text:
     return native_regex_escape(text)
+
+# ---- Compiled patterns, match records and the rest of Python's re (artifact format 104) ----------------
+
+# Python's flag values; combine them with `int_or`.
+pub fn regex_ignorecase() -> Int:
+    return 2
+
+pub fn regex_multiline() -> Int:
+    return 8
+
+pub fn regex_dotall() -> Int:
+    return 16
+
+pub fn regex_verbose() -> Int:
+    return 64
+
+pub fn regex_ascii() -> Int:
+    return 256
+
+# A compiled pattern: the pattern and its flags, checked once by `regex_compile`. The functions named
+# `regex_compiled_*` take it where the others take pattern text.
+pub record Regex:
+    pattern: Text
+    flags: Int
+
+# One group of a match: its text and the scalar indexes where it starts and ends.
+pub record RegexGroup:
+    text: Text
+    start: Int
+    end: Int
+
+# A match: the whole matched text, where it starts and ends, the numbered groups (group 1 first;
+# `None` for a group that did not take part), and the named groups that did take part.
+pub record RegexMatch:
+    text: Text
+    start: Int
+    end: Int
+    groups: List[Option[RegexGroup]]
+    named: Map[Text, RegexGroup]
+
+pub fn regex_compile(pattern: Text, flags: Int) -> Result[Regex, StdError]:
+    match native_regex_compile(pattern, flags):
+        Ok(done):
+            return Ok(Regex(pattern, flags))
+        Err(error):
+            return Err(error)
+
+fn regex_build_match(source: Text, names: List[Text], spans: List[Int]) -> RegexMatch:
+    let start = spans[0]
+    let end = spans[1]
+    var groups: List[Option[RegexGroup]] = []
+    var named: Map[Text, RegexGroup] = {}
+    var index = 1
+    let count = len(spans) / 2
+    while index < count:
+        let from = spans[index * 2]
+        let to = spans[index * 2 + 1]
+        if from < 0:
+            set groups = list_push(groups, None)
+        else:
+            let group = RegexGroup(text_slice(source, from, to), from, to)
+            set groups = list_push(groups, Some(group))
+            let name = names[index - 1]
+            if name != "":
+                set named = map_set(named, name, group)
+        set index = index + 1
+    return RegexMatch(text_slice(source, start, end), start, end, groups, named)
+
+fn regex_search_in(pattern: Text, flags: Int, text: Text, start: Int, mode: Int) -> Result[Option[RegexMatch], StdError]:
+    match native_regex_search_spans(pattern, flags, text, start, mode):
+        Ok(found):
+            match found:
+                Some(spans):
+                    match native_regex_group_names(pattern, flags):
+                        Ok(names):
+                            return Ok(Some(regex_build_match(text, names, spans)))
+                        Err(error):
+                            return Err(error)
+                None:
+                    return Ok(None)
+        Err(error):
+            return Err(error)
+
+fn regex_all_in(pattern: Text, flags: Int, text: Text, mode: Int) -> Result[List[RegexMatch], StdError]:
+    match native_regex_all_spans(pattern, flags, text, mode):
+        Ok(all):
+            match native_regex_group_names(pattern, flags):
+                Ok(names):
+                    var out: List[RegexMatch] = []
+                    for spans in all:
+                        set out = list_push(out, regex_build_match(text, names, spans))
+                    return Ok(out)
+                Err(error):
+                    return Err(error)
+        Err(error):
+            return Err(error)
+
+# The byte spans of every match of `pattern` in `data`, which need not be UTF-8: each span list holds
+# the start and end byte offsets of group 0, then group 1 and so on (-1 for a group that did not take
+# part). The pattern matches bytes: `(?-u)` turns Unicode off so classes, `.` and `\xHH` stand for
+# single bytes, and an empty match may fall inside a character.
+pub fn regex_find_all_bytes_spans(pattern: Text, flags: Int, data: Bytes) -> Result[List[List[Int]], StdError]:
+    return native_regex_all_spans_bytes(pattern, flags, data, 0)
+
+# Every match of `pattern` in `data` as bytes (the whole match, group 0).
+pub fn regex_find_all_bytes(pattern: Text, data: Bytes) -> Result[List[Bytes], StdError]:
+    match native_regex_all_spans_bytes(pattern, 0, data, 0):
+        Ok(all):
+            var out: List[Bytes] = []
+            for spans in all:
+                set out = list_push(out, bytes_slice(data, spans[0], spans[1]))
+            return Ok(out)
+        Err(error):
+            return Err(error)
+
+# Python's re.match: a match that starts at the beginning of `text`.
+pub fn regex_match(pattern: Text, text: Text) -> Result[Option[RegexMatch], StdError]:
+    return regex_search_in(pattern, 0, text, 0, 1)
+
+# Python's re.fullmatch: a match of the whole text.
+pub fn regex_fullmatch(pattern: Text, text: Text) -> Result[Option[RegexMatch], StdError]:
+    return regex_search_in(pattern, 0, text, 0, 2)
+
+# Python's re.search with a start position (`pattern.search(text, pos)`): `^` still means the start
+# of the text, and a lookbehind can see what is before `start`.
+pub fn regex_search_from(pattern: Text, text: Text, start: Int) -> Result[Option[RegexMatch], StdError]:
+    return regex_search_in(pattern, 0, text, start, 0)
+
+pub fn regex_find_match(pattern: Text, text: Text) -> Result[Option[RegexMatch], StdError]:
+    return regex_search_in(pattern, 0, text, 0, 0)
+
+pub fn regex_find_all_matches(pattern: Text, text: Text) -> Result[List[RegexMatch], StdError]:
+    return regex_all_in(pattern, 0, text, 1)
+
+# The names of the groups after group 0, in order: "" for a group without a name.
+pub fn regex_group_names(pattern: Text) -> Result[List[Text], StdError]:
+    return native_regex_group_names(pattern, 0)
+
+# Replaces every match with what `replacement` returns for it, as re.sub does with a function.
+pub fn regex_replace_with(pattern: Text, text: Text, replacement: fn(RegexMatch) -> Text) -> Result[Text, StdError]:
+    return regex_replace_with_in(pattern, 0, text, replacement)
+
+fn regex_replace_with_in(pattern: Text, flags: Int, text: Text, replacement: fn(RegexMatch) -> Text) -> Result[Text, StdError]:
+    match regex_all_in(pattern, flags, text, 1):
+        Ok(matches):
+            var out = ""
+            var last = 0
+            for found in matches:
+                set out = out + text_slice(text, last, found.start) + replacement(found)
+                set last = found.end
+            return Ok(out + text_slice(text, last, len(text)))
+        Err(error):
+            return Err(error)
+
+# Like regex_replace (`$1` and `${name}` in the replacement) but stops after `count` matches;
+# a count of 0 replaces every match.
+pub fn regex_replace_count(pattern: Text, text: Text, replacement: Text, count: Int) -> Result[Text, StdError]:
+    return native_regex_replace_count(pattern, 0, text, replacement, count)
+
+# Python's re.sub: `\1` and `\g<name>` in the replacement, `\n` and the other escapes, and a count of
+# 0 for every match.
+pub fn regex_sub(pattern: Text, text: Text, replacement: Text, count: Int) -> Result[Text, StdError]:
+    return native_regex_sub(pattern, 0, text, replacement, count)
+
+# Python's re.split: the pieces between matches, with the text of every group after each match
+# (an empty piece for a group that did not take part), at most `maxsplit` splits; 0 splits at every
+# match.
+pub fn regex_split_limit(pattern: Text, text: Text, maxsplit: Int) -> Result[List[Text], StdError]:
+    return native_regex_split_limit(pattern, 0, text, maxsplit)
+
+# ---- The same functions on a compiled Regex ----
+
+pub fn regex_compiled_is_match(re: Regex, text: Text) -> Result[Bool, StdError]:
+    match native_regex_search_spans(re.pattern, re.flags, text, 0, 0):
+        Ok(found):
+            return Ok(is_some(found))
+        Err(error):
+            return Err(error)
+
+pub fn regex_compiled_find(re: Regex, text: Text) -> Result[Option[List[Text]], StdError]:
+    match regex_search_in(re.pattern, re.flags, text, 0, 0):
+        Ok(found):
+            match found:
+                Some(m):
+                    var out: List[Text] = [m.text]
+                    for group in m.groups:
+                        match group:
+                            Some(g):
+                                set out = list_push(out, g.text)
+                            None:
+                                set out = list_push(out, "")
+                    return Ok(Some(out))
+                None:
+                    return Ok(None)
+        Err(error):
+            return Err(error)
+
+pub fn regex_compiled_find_all(re: Regex, text: Text) -> Result[List[Text], StdError]:
+    match native_regex_all_spans(re.pattern, re.flags, text, 0):
+        Ok(all):
+            var out: List[Text] = []
+            for spans in all:
+                set out = list_push(out, text_slice(text, spans[0], spans[1]))
+            return Ok(out)
+        Err(error):
+            return Err(error)
+
+pub fn regex_compiled_replace(re: Regex, text: Text, replacement: Text) -> Result[Text, StdError]:
+    return native_regex_replace_count(re.pattern, re.flags, text, replacement, 0)
+
+pub fn regex_compiled_replace_first(re: Regex, text: Text, replacement: Text) -> Result[Text, StdError]:
+    return native_regex_replace_count(re.pattern, re.flags, text, replacement, 1)
+
+pub fn regex_compiled_replace_count(re: Regex, text: Text, replacement: Text, count: Int) -> Result[Text, StdError]:
+    return native_regex_replace_count(re.pattern, re.flags, text, replacement, count)
+
+pub fn regex_compiled_split(re: Regex, text: Text) -> Result[List[Text], StdError]:
+    match native_regex_all_spans(re.pattern, re.flags, text, 0):
+        Ok(all):
+            var out: List[Text] = []
+            var last = 0
+            for spans in all:
+                set out = list_push(out, text_slice(text, last, spans[0]))
+                set last = spans[1]
+            return Ok(list_push(out, text_slice(text, last, len(text))))
+        Err(error):
+            return Err(error)
+
+pub fn regex_compiled_match(re: Regex, text: Text) -> Result[Option[RegexMatch], StdError]:
+    return regex_search_in(re.pattern, re.flags, text, 0, 1)
+
+pub fn regex_compiled_fullmatch(re: Regex, text: Text) -> Result[Option[RegexMatch], StdError]:
+    return regex_search_in(re.pattern, re.flags, text, 0, 2)
+
+pub fn regex_compiled_search_from(re: Regex, text: Text, start: Int) -> Result[Option[RegexMatch], StdError]:
+    return regex_search_in(re.pattern, re.flags, text, start, 0)
+
+pub fn regex_compiled_find_match(re: Regex, text: Text) -> Result[Option[RegexMatch], StdError]:
+    return regex_search_in(re.pattern, re.flags, text, 0, 0)
+
+pub fn regex_compiled_find_all_matches(re: Regex, text: Text) -> Result[List[RegexMatch], StdError]:
+    return regex_all_in(re.pattern, re.flags, text, 1)
+
+pub fn regex_compiled_group_names(re: Regex) -> Result[List[Text], StdError]:
+    return native_regex_group_names(re.pattern, re.flags)
+
+pub fn regex_compiled_replace_with(re: Regex, text: Text, replacement: fn(RegexMatch) -> Text) -> Result[Text, StdError]:
+    return regex_replace_with_in(re.pattern, re.flags, text, replacement)
+
+pub fn regex_compiled_sub(re: Regex, text: Text, replacement: Text, count: Int) -> Result[Text, StdError]:
+    return native_regex_sub(re.pattern, re.flags, text, replacement, count)
+
+pub fn regex_compiled_split_limit(re: Regex, text: Text, maxsplit: Int) -> Result[List[Text], StdError]:
+    return native_regex_split_limit(re.pattern, re.flags, text, maxsplit)

@@ -4673,6 +4673,93 @@
       "operation": "RegexEscape"
     },
     {
+      "name": "native_regex_compile",
+      "parameters": [
+        "Text",
+        "Int"
+      ],
+      "result": "Result[Bool, Record[StdError]]",
+      "operation": "RegexCompile"
+    },
+    {
+      "name": "native_regex_search_spans",
+      "parameters": [
+        "Text",
+        "Int",
+        "Text",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Option[List[Int]], Record[StdError]]",
+      "operation": "RegexSearchSpans"
+    },
+    {
+      "name": "native_regex_all_spans",
+      "parameters": [
+        "Text",
+        "Int",
+        "Text",
+        "Int"
+      ],
+      "result": "Result[List[List[Int]], Record[StdError]]",
+      "operation": "RegexAllSpans"
+    },
+    {
+      "name": "native_regex_all_spans_bytes",
+      "parameters": [
+        "Text",
+        "Int",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[List[List[Int]], Record[StdError]]",
+      "operation": "RegexAllSpansBytes"
+    },
+    {
+      "name": "native_regex_group_names",
+      "parameters": [
+        "Text",
+        "Int"
+      ],
+      "result": "Result[List[Text], Record[StdError]]",
+      "operation": "RegexGroupNames"
+    },
+    {
+      "name": "native_regex_sub",
+      "parameters": [
+        "Text",
+        "Int",
+        "Text",
+        "Text",
+        "Int"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "RegexSub"
+    },
+    {
+      "name": "native_regex_split_limit",
+      "parameters": [
+        "Text",
+        "Int",
+        "Text",
+        "Int"
+      ],
+      "result": "Result[List[Text], Record[StdError]]",
+      "operation": "RegexSplitLimit"
+    },
+    {
+      "name": "native_regex_replace_count",
+      "parameters": [
+        "Text",
+        "Int",
+        "Text",
+        "Text",
+        "Int"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "RegexReplaceCount"
+    },
+    {
       "name": "native_process_run",
       "parameters": [
         "Text",

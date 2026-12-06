@@ -1,0 +1,82 @@
+import "std:regex"
+import "std:text"
+import "std:types"
+
+# std:regex lanes over a 7 MB text, each call run a fixed number of times; prints `name ms`.
+
+fn make_text() -> Text:
+    var text = "the quick brown fox jumps over the lazy dog, mail bob@example.com on 2026-12-05;\n"
+    var count = 0
+    while count < 16:
+        set text = text + text
+        set count = count + 1
+    return text
+
+fn lane(name: Text, started: Int) -> Unit:
+    print(name + " " + int_to_text(unix_time_ms() - started))
+
+fn main() -> Int:
+    let body = make_text()
+    var round = 0
+    var sink = 0
+
+    let a = unix_time_ms()
+    set round = 0
+    while round < 200:
+        if unwrap(regex_is_match("zzz[0-9]+qqq", body)):
+            set sink = sink + 1
+        set round = round + 1
+    lane("is_match_miss", a)
+
+    let b = unix_time_ms()
+    set round = 0
+    while round < 20:
+        set sink = sink + len(unwrap(regex_find_all("[0-9]{4}-[0-9]{2}-[0-9]{2}", body)))
+        set round = round + 1
+    lane("find_all_dates", b)
+
+    let c = unix_time_ms()
+    set round = 0
+    while round < 20:
+        set sink = sink + len(unwrap(regex_find_all("\\w+@\\w+\\.com", body)))
+        set round = round + 1
+    lane("find_all_mail", c)
+
+    let d = unix_time_ms()
+    set round = 0
+    while round < 20:
+        set sink = sink + len(unwrap(regex_replace("(\\w+)@(\\w+)", body, "$2 at $1")))
+        set round = round + 1
+    lane("replace_groups", d)
+
+    let e = unix_time_ms()
+    set round = 0
+    while round < 20:
+        set sink = sink + len(unwrap(regex_split(",\\s*|;\\n", body)))
+        set round = round + 1
+    lane("split_alternation", e)
+
+    let f = unix_time_ms()
+    set round = 0
+    while round < 20:
+        set sink = sink + len(unwrap(regex_find_all("(?i)LAZY|quick|jumps", body)))
+        set round = round + 1
+    lane("find_all_casei_alt", f)
+
+    let g = unix_time_ms()
+    set round = 0
+    while round < 20:
+        set sink = sink + len(unwrap(regex_find_all("\\p{Lu}\\p{Ll}+|[a-z]{12,}", body)))
+        set round = round + 1
+    lane("find_all_unicode_class", g)
+
+    let h = unix_time_ms()
+    set round = 0
+    while round < 200000:
+        if unwrap(regex_is_match("^[a-z]+[0-9]{2}$", "abc42")):
+            set sink = sink + 1
+        set round = round + 1
+    lane("short_is_match_200000", h)
+
+    print("sink " + int_to_text(sink))
+    return 0
