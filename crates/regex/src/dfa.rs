@@ -583,6 +583,27 @@ impl LazyDfa {
             let n = cache.trans[sid as usize + self.map[hay[at] as usize] as usize];
             at += 1;
             if n & TAG == 0 {
+                if n == sid {
+                    // A state that goes back to itself: the bytes that keep it there are read
+                    // without waiting on the previous result, which is much faster.
+                    let row = &cache.trans[sid as usize..sid as usize + self.stride];
+                    let map = &self.map;
+                    while at + 8 <= len {
+                        let chunk = &hay[at..at + 8];
+                        let mut all = true;
+                        for &b in chunk {
+                            all &= row[map[b as usize] as usize] == sid;
+                        }
+                        if !all {
+                            break;
+                        }
+                        at += 8;
+                    }
+                    while at < len && row[map[hay[at] as usize] as usize] == sid {
+                        at += 1;
+                    }
+                    continue;
+                }
                 sid = n;
                 continue;
             }

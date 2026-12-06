@@ -188,6 +188,8 @@ pub struct Regex {
     limit: usize,
     /// The fewest bytes any match takes: a shorter text is refused without a search.
     min_len: usize,
+    /// For a pattern that starts with `^` and ends with `$`: the longest text it can match.
+    whole_max: Option<usize>,
     fwd: nfa::Nfa,
     /// The reverse automaton and its DFA, built when a search first needs them.
     revs: std::cell::OnceCell<Option<(nfa::Nfa, dfa::LazyDfa)>>,
@@ -278,6 +280,11 @@ impl Regex {
             irregular: parsed.irregular,
             limit,
             min_len: strategy::byte_len(&node).0,
+            whole_max: if starts_anchored(&node) && end_anchored {
+                strategy::byte_len(&node).1
+            } else {
+                None
+            },
             fwd,
             revs: std::cell::OnceCell::new(),
             end_anchored,
@@ -469,7 +476,10 @@ impl Regex {
         no_empty_at: Option<usize>,
         captures: bool,
     ) -> Result<Option<Captures>, Error> {
-        if start > end || end - start < self.min_len {
+        if start > end
+            || end - start < self.min_len
+            || self.whole_max.is_some_and(|m| hay.len() > m)
+        {
             return Ok(None);
         }
         let mut out: Vec<usize> = Vec::new();
