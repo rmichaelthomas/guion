@@ -7,7 +7,7 @@
 //! backtracking engine with a step budget and report [`ErrorKind::Limit`] when it is spent.
 //! Safe Rust only.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod classes;
 mod dfa;
@@ -19,6 +19,7 @@ mod names;
 mod nfa;
 mod parse;
 mod strategy;
+mod teddy;
 mod template;
 
 pub use classes::{case_fold as fold_class, is_word_char};

@@ -165,6 +165,8 @@ enum Kind {
         mask_second: u8,
         want_second: u8,
     },
+    /// A vector search for the literals (checked, so it finds only real starts).
+    Teddy(Box<crate::teddy::Teddy>),
     /// Any other set of first bytes.
     Table(Box<[bool; 256]>),
 }
@@ -241,7 +243,14 @@ impl Prefilter {
             let mut firsts: Vec<u8> = lits.iter().map(|l| l[0]).collect();
             firsts.sort_unstable();
             firsts.dedup();
+            let shortest = lits.iter().map(|l| l.len()).min().unwrap_or(0);
+            let teddy = if shortest >= 2 {
+                crate::teddy::Teddy::new(&lits)
+            } else {
+                None
+            };
             match best_pairs(&lits) {
+                _ if teddy.is_some() => Kind::Teddy(Box::new(teddy.unwrap())),
                 Some((first, second, pairs)) => match masks(&pairs) {
                     Some((mask_first, want_first, mask_second, want_second)) => Kind::Masked {
                         first,
@@ -281,7 +290,7 @@ impl Prefilter {
                 let lit = &self.lits[0];
                 lit.len() >= 2 || !is_common_byte(lit[0])
             }
-            Kind::Pairs { .. } | Kind::Masked { .. } => true,
+            Kind::Pairs { .. } | Kind::Masked { .. } | Kind::Teddy(_) => true,
             Kind::Bytes(bytes) => bytes.iter().all(|&b| !is_common_byte(b)),
         }
     }
@@ -331,6 +340,7 @@ impl Prefilter {
                 (*second, *mask_second, *want_second),
                 tail,
             ),
+            Kind::Teddy(teddy) => teddy.find(tail),
             Kind::Table(table) => tail.iter().position(|&b| table[b as usize]),
         };
         found.map(|i| at + i)

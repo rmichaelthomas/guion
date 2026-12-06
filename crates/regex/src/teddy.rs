@@ -1,0 +1,536 @@
+//! Teddy: a vector search for the first of a small set of literals.
+//!
+//! Each literal goes into one of eight buckets. For the first `m` (at most three) bytes of a
+//! literal, two 16-entry tables, indexed by the low and by the high nibble of a text byte, say
+//! which buckets accept that byte at that offset. A block of text is searched by looking up its
+//! bytes (one vector per offset), and-ing the answers, and any lane left non-zero is a candidate
+//! start, which is checked against the whole literals. So `find` returns only real starts, the
+//! same ones the plain search `find_scalar` returns, whichever instruction set ran.
+//!
+//! The vector code is NEON on aarch64, AVX2 or SSSE3 on x86_64 (picked at run time) and simd128 on
+//! wasm32 when the module is built with it; elsewhere `Teddy::new` gives nothing and the caller
+//! uses its scalar searches. Every `unsafe` block is one of two kinds, and says which: a call to a
+//! function that needs a CPU feature the code has just checked for, or an unaligned load of bytes
+//! that the loop bounds put inside the slice.
+#![allow(unsafe_code)]
+// Where no vector code is built (wasm32 without simd128) `Teddy::new` gives nothing, and the
+// rest is never used.
+#![cfg_attr(
+    not(any(
+        target_arch = "aarch64",
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )),
+    allow(dead_code, unused_variables)
+)]
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Isa {
+    #[cfg(target_arch = "aarch64")]
+    Neon,
+    #[cfg(target_arch = "x86_64")]
+    Avx2,
+    #[cfg(target_arch = "x86_64")]
+    Ssse3,
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    Simd128,
+    /// Never chosen: it keeps the enum non-empty where no vector code is built.
+    #[allow(dead_code)]
+    None,
+}
+
+fn detect() -> Isa {
+    #[cfg(target_arch = "aarch64")]
+    {
+        Isa::Neon
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            Isa::Avx2
+        } else if std::arch::is_x86_feature_detected!("ssse3") {
+            Isa::Ssse3
+        } else {
+            Isa::None
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        Isa::Simd128
+    }
+    #[cfg(not(any(
+        target_arch = "aarch64",
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
+    {
+        Isa::None
+    }
+}
+
+/// The lookup tables for the three offsets chosen.
+#[derive(Debug)]
+struct Tables {
+    /// How many bytes of a literal are looked up (1 to 3), and at which offsets.
+    m: usize,
+    offs: [usize; 3],
+    /// The largest offset: a block needs that many bytes past its sixteen.
+    reach: usize,
+    lo: [[u8; 16]; 3],
+    hi: [[u8; 16]; 3],
+}
+
+/// Text bytes looked at to choose the offsets, and the least text worth choosing on.
+const SAMPLE: usize = 16 * 1024;
+const SAMPLE_MIN: usize = 256;
+/// How many leading offsets of a literal are candidates.
+const OFFSETS: usize = 12;
+
+#[derive(Debug)]
+pub struct Teddy {
+    isa: Isa,
+    lits: Vec<Vec<u8>>,
+    shortest: usize,
+    /// Chosen on the first search of enough text: the offsets at which the bytes of the literals
+    /// are rarest in that text (which depends on the language: the lead byte of a Cyrillic
+    /// letter is half of all the bytes, the byte after it much fewer).
+    tables: std::cell::OnceCell<Tables>,
+}
+
+impl Teddy {
+    /// A searcher for `lits` (non-empty literals), when a vector instruction set is there and
+    /// the set is small enough to be worth it.
+    pub fn new(lits: &[Vec<u8>]) -> Option<Teddy> {
+        let isa = detect();
+        if isa == Isa::None
+            || lits.is_empty()
+            || lits.len() > 64
+            || lits.iter().any(|l| l.is_empty())
+        {
+            return None;
+        }
+        Some(Self::build(isa, lits))
+    }
+
+    fn build(isa: Isa, lits: &[Vec<u8>]) -> Teddy {
+        Teddy {
+            isa,
+            lits: lits.to_vec(),
+            shortest: lits.iter().map(|l| l.len()).min().unwrap_or(1),
+            tables: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The tables for the three offsets where `sample` accepts the fewest bytes.
+    fn choose(&self, sample: &[u8]) -> Tables {
+        let lits = &self.lits;
+        let reachable = self.shortest.min(OFFSETS);
+        let mut scored: Vec<(usize, usize)> = (0..reachable)
+            .map(|k| {
+                let mut lo_set = 0u16;
+                let mut hi_set = 0u16;
+                for l in lits {
+                    lo_set |= 1 << (l[k] & 0x0F);
+                    hi_set |= 1 << (l[k] >> 4);
+                }
+                let accepted = sample
+                    .iter()
+                    .filter(|&&b| lo_set >> (b & 0x0F) & 1 == 1 && hi_set >> (b >> 4) & 1 == 1)
+                    .count();
+                (accepted, k)
+            })
+            .collect();
+        scored.sort_unstable();
+        // The number of offsets that costs least per text byte: each one is a lookup in every
+        // block (about 0.01 ns a byte), each candidate a check of the literals (about 10 ns).
+        let mut m = 1;
+        let mut best = f64::MAX;
+        let mut rate = 1.0f64;
+        for (i, &(accepted, _)) in scored.iter().take(3).enumerate() {
+            rate *= (accepted as f64 + 1.0) / (sample.len() as f64 + 1.0);
+            let cost = 0.01 * (i + 1) as f64 + 10.0 * rate;
+            if cost < best {
+                best = cost;
+                m = i + 1;
+            }
+        }
+        let mut chosen: Vec<usize> = scored[..m].iter().map(|&(_, k)| k).collect();
+        chosen.sort_unstable();
+        let mut offs = [0usize; 3];
+        offs[..m].copy_from_slice(&chosen);
+        // Literals whose byte at the first chosen offset is the same share a bucket, which keeps
+        // that offset's tables from admitting combinations that no literal has.
+        let mut firsts: Vec<u8> = lits.iter().map(|l| l[offs[0]]).collect();
+        firsts.sort_unstable();
+        firsts.dedup();
+        let mut lo = [[0u8; 16]; 3];
+        let mut hi = [[0u8; 16]; 3];
+        for lit in lits {
+            let bucket = firsts.iter().position(|&b| b == lit[offs[0]]).unwrap_or(0) % 8;
+            let bit = 1u8 << bucket;
+            for j in 0..m {
+                let c = lit[offs[j]];
+                lo[j][(c & 0x0F) as usize] |= bit;
+                hi[j][(c >> 4) as usize] |= bit;
+            }
+        }
+        // An offset past `m` accepts anything.
+        for j in m..3 {
+            lo[j] = [0xFF; 16];
+            hi[j] = [0xFF; 16];
+        }
+        Tables {
+            m,
+            offs,
+            reach: offs[m - 1],
+            lo,
+            hi,
+        }
+    }
+
+    /// The same searcher with the vector code switched off, for tests that compare the two.
+    #[cfg(test)]
+    fn scalar_only(lits: &[Vec<u8>]) -> Teddy {
+        Self::build(Isa::None, lits)
+    }
+
+    fn starts_at(&self, hay: &[u8], p: usize) -> bool {
+        let rest = &hay[p..];
+        self.lits
+            .iter()
+            .any(|l| rest.len() >= l.len() && rest[0] == l[0] && rest[..l.len()] == l[..])
+    }
+
+    /// The first position where one of the literals starts, by looking at every position.
+    #[cfg(test)]
+    pub fn find_scalar(&self, hay: &[u8]) -> Option<usize> {
+        (0..hay.len()).find(|&p| self.starts_at(hay, p))
+    }
+
+    /// The first position where one of the literals starts.
+    pub fn find(&self, hay: &[u8]) -> Option<usize> {
+        #[allow(unused_mut)]
+        let mut pos = 0;
+        if hay.len() < SAMPLE_MIN && self.tables.get().is_none() {
+            return (0..hay.len()).find(|&p| self.starts_at(hay, p));
+        }
+        let t = self
+            .tables
+            .get_or_init(|| self.choose(&hay[..hay.len().min(SAMPLE)]));
+        match self.isa {
+            #[cfg(target_arch = "aarch64")]
+            Isa::Neon => {
+                // SAFETY: NEON is part of every aarch64 target.
+                return unsafe {
+                    match t.m {
+                        1 => self.neon_loop::<1>(t, hay),
+                        2 => self.neon_loop::<2>(t, hay),
+                        _ => self.neon_loop::<3>(t, hay),
+                    }
+                };
+            }
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2 => {
+                while pos + 32 + t.reach <= hay.len() {
+                    // SAFETY: `detect` saw AVX2; the loop bound keeps the 32-byte loads inside.
+                    let mask = unsafe { avx2_block(t, hay, pos) };
+                    if let Some(p) = self.candidates_wide(hay, pos, mask) {
+                        return Some(p);
+                    }
+                    pos += 32;
+                }
+            }
+            #[cfg(target_arch = "x86_64")]
+            Isa::Ssse3 => {
+                while pos + 16 + t.reach <= hay.len() {
+                    // SAFETY: `detect` saw SSSE3; the loop bound keeps the loads inside.
+                    let mask = unsafe { ssse3_block(t, hay, pos) };
+                    if let Some(p) = self.candidates_wide(hay, pos, u32::from(mask)) {
+                        return Some(p);
+                    }
+                    pos += 16;
+                }
+            }
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            Isa::Simd128 => {
+                while pos + 16 + t.reach <= hay.len() {
+                    // SAFETY: simd128 is enabled for this build; the loop bound keeps the
+                    // loads inside.
+                    let mask = unsafe { wasm_block(t, hay, pos) };
+                    if let Some(p) = self.candidates_wide(hay, pos, u32::from(mask)) {
+                        return Some(p);
+                    }
+                    pos += 16;
+                }
+            }
+            Isa::None => {}
+        }
+        (pos..hay.len()).find(|&p| self.starts_at(hay, p))
+    }
+
+    /// # Safety
+    /// Always safe to call on aarch64, where NEON is part of every target; `unsafe` only because
+    /// of `target_feature`.
+    #[cfg(target_arch = "aarch64")]
+    #[target_feature(enable = "neon")]
+    unsafe fn neon_loop<const M: usize>(&self, t: &Tables, hay: &[u8]) -> Option<usize> {
+        let mut pos = 0;
+        while pos + 32 + t.reach <= hay.len() {
+            // SAFETY: NEON is on; the loop bound keeps the 16-byte loads of both blocks, at
+            // every offset, inside `hay`.
+            let (first, second) = unsafe { neon_blocks::<M>(t, hay, pos) };
+            if first | second != 0 {
+                if let Some(p) = self.candidates_nibbles(hay, pos, first) {
+                    return Some(p);
+                }
+                if let Some(p) = self.candidates_nibbles(hay, pos + 16, second) {
+                    return Some(p);
+                }
+            }
+            pos += 32;
+        }
+        while pos + 16 + t.reach <= hay.len() {
+            // SAFETY: as above, for one block.
+            let (first, _) = unsafe { neon_blocks_one::<M>(t, hay, pos) };
+            if let Some(p) = self.candidates_nibbles(hay, pos, first) {
+                return Some(p);
+            }
+            pos += 16;
+        }
+        (pos..hay.len()).find(|&p| self.starts_at(hay, p))
+    }
+
+    /// The first real start among the lanes of a 16-lane result given as four bits per lane.
+    #[cfg(target_arch = "aarch64")]
+    fn candidates_nibbles(&self, hay: &[u8], pos: usize, mut bits: u64) -> Option<usize> {
+        while bits != 0 {
+            let lane = (bits.trailing_zeros() / 4) as usize;
+            if self.starts_at(hay, pos + lane) {
+                return Some(pos + lane);
+            }
+            bits &= !(0xF << (lane * 4));
+        }
+        None
+    }
+
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    fn candidates_wide(&self, hay: &[u8], pos: usize, mut bits: u32) -> Option<usize> {
+        while bits != 0 {
+            let lane = bits.trailing_zeros() as usize;
+            if self.starts_at(hay, pos + lane) {
+                return Some(pos + lane);
+            }
+            bits &= bits - 1;
+        }
+        None
+    }
+}
+
+/// The and of the lookups for one 16-byte block at `pos`.
+///
+/// # Safety
+/// `pos + 16 + t.reach <= hay.len()`.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn neon_acc<const M: usize>(
+    t: &Tables,
+    hay: &[u8],
+    pos: usize,
+) -> std::arch::aarch64::uint8x16_t {
+    use std::arch::aarch64::*;
+    // SAFETY (all loads): the caller's bound puts `pos + offs[j] + 16` within `hay` for j < m,
+    // and `vld1q_u8` reads 16 bytes with no alignment need.
+    unsafe {
+        let low_mask = vdupq_n_u8(0x0F);
+        let mut acc = vdupq_n_u8(0xFF);
+        for j in 0..M {
+            let v = vld1q_u8(hay.as_ptr().add(pos + t.offs[j]));
+            let lo = vld1q_u8(t.lo[j].as_ptr());
+            let hi = vld1q_u8(t.hi[j].as_ptr());
+            let a = vqtbl1q_u8(lo, vandq_u8(v, low_mask));
+            let b = vqtbl1q_u8(hi, vshrq_n_u8::<4>(v));
+            acc = vandq_u8(acc, vandq_u8(a, b));
+        }
+        acc
+    }
+}
+
+/// Four bits per lane (set when the lane's byte may start a literal) of one block.
+///
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon")]
+fn neon_nibbles(acc: std::arch::aarch64::uint8x16_t) -> u64 {
+    use std::arch::aarch64::*;
+    // Register-only operations: no memory is touched.
+    let nonzero = vtstq_u8(acc, acc);
+    let narrowed = vshrn_n_u16::<4>(vreinterpretq_u16_u8(nonzero));
+    vget_lane_u64::<0>(vreinterpret_u64_u8(narrowed))
+}
+
+/// The candidate lanes of the two blocks at `pos` and `pos + 16`.
+///
+/// # Safety
+/// `pos + 32 + t.reach <= hay.len()`.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn neon_blocks<const M: usize>(t: &Tables, hay: &[u8], pos: usize) -> (u64, u64) {
+    use std::arch::aarch64::*;
+    // SAFETY: both blocks are inside by the caller's bound.
+    unsafe {
+        let a = neon_acc::<M>(t, hay, pos);
+        let b = neon_acc::<M>(t, hay, pos + 16);
+        let both = vorrq_u8(a, b);
+        let wide = vreinterpretq_u64_u8(both);
+        if vgetq_lane_u64::<0>(wide) | vgetq_lane_u64::<1>(wide) == 0 {
+            return (0, 0);
+        }
+        (neon_nibbles(a), neon_nibbles(b))
+    }
+}
+
+/// The candidate lanes of the one block at `pos`.
+///
+/// # Safety
+/// `pos + 16 + t.reach <= hay.len()`.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn neon_blocks_one<const M: usize>(t: &Tables, hay: &[u8], pos: usize) -> (u64, u64) {
+    // SAFETY: the block is inside by the caller's bound.
+    unsafe { (neon_nibbles(neon_acc::<M>(t, hay, pos)), 0) }
+}
+
+/// # Safety
+/// SSSE3 is available and `pos + 16 + t.reach <= hay.len()`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn ssse3_block(t: &Tables, hay: &[u8], pos: usize) -> u16 {
+    use std::arch::x86_64::*;
+    // SAFETY (all loads): within `hay` by the caller's bound; `loadu` needs no alignment.
+    unsafe {
+        let low_mask = _mm_set1_epi8(0x0F);
+        let mut acc = _mm_set1_epi8(-1);
+        for j in 0..t.m {
+            let v = _mm_loadu_si128(hay.as_ptr().add(pos + t.offs[j]) as *const __m128i);
+            let lo = _mm_loadu_si128(t.lo[j].as_ptr() as *const __m128i);
+            let hi = _mm_loadu_si128(t.hi[j].as_ptr() as *const __m128i);
+            let a = _mm_shuffle_epi8(lo, _mm_and_si128(v, low_mask));
+            let b = _mm_shuffle_epi8(hi, _mm_and_si128(_mm_srli_epi16::<4>(v), low_mask));
+            acc = _mm_and_si128(acc, _mm_and_si128(a, b));
+        }
+        let zero = _mm_cmpeq_epi8(acc, _mm_setzero_si128());
+        !(_mm_movemask_epi8(zero) as u16)
+    }
+}
+
+/// # Safety
+/// AVX2 is available and `pos + 32 + t.reach <= hay.len()`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_block(t: &Tables, hay: &[u8], pos: usize) -> u32 {
+    use std::arch::x86_64::*;
+    // SAFETY (all loads): within `hay` by the caller's bound; `loadu` needs no alignment.
+    unsafe {
+        let low_mask = _mm256_set1_epi8(0x0F);
+        let mut acc = _mm256_set1_epi8(-1);
+        for j in 0..t.m {
+            let v = _mm256_loadu_si256(hay.as_ptr().add(pos + t.offs[j]) as *const __m256i);
+            let lo =
+                _mm256_broadcastsi128_si256(_mm_loadu_si128(t.lo[j].as_ptr() as *const __m128i));
+            let hi =
+                _mm256_broadcastsi128_si256(_mm_loadu_si128(t.hi[j].as_ptr() as *const __m128i));
+            let a = _mm256_shuffle_epi8(lo, _mm256_and_si256(v, low_mask));
+            let b = _mm256_shuffle_epi8(hi, _mm256_and_si256(_mm256_srli_epi16::<4>(v), low_mask));
+            acc = _mm256_and_si256(acc, _mm256_and_si256(a, b));
+        }
+        let zero = _mm256_cmpeq_epi8(acc, _mm256_setzero_si256());
+        !(_mm256_movemask_epi8(zero) as u32)
+    }
+}
+
+/// # Safety
+/// `pos + 16 + t.reach <= hay.len()`.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+unsafe fn wasm_block(t: &Tables, hay: &[u8], pos: usize) -> u16 {
+    use std::arch::wasm32::*;
+    // SAFETY (all loads): within `hay` by the caller's bound; `v128_load` needs no alignment.
+    unsafe {
+        let low_mask = u8x16_splat(0x0F);
+        let mut acc = u8x16_splat(0xFF);
+        for j in 0..t.m {
+            let v = v128_load(hay.as_ptr().add(pos + t.offs[j]) as *const v128);
+            let lo = v128_load(t.lo[j].as_ptr() as *const v128);
+            let hi = v128_load(t.hi[j].as_ptr() as *const v128);
+            let a = u8x16_swizzle(lo, v128_and(v, low_mask));
+            let b = u8x16_swizzle(hi, u8x16_shr(v, 4));
+            acc = v128_and(acc, v128_and(a, b));
+        }
+        let zero = u8x16_eq(acc, u8x16_splat(0));
+        !u8x16_bitmask(zero)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small deterministic generator, so that the test needs no outside crate.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn the_vector_search_finds_what_the_plain_search_finds() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let alphabet = b"abcdeABCDE \xCE\xB1\xD0\xA8\n";
+        for _ in 0..1500 {
+            let count = 1 + rng.below(9);
+            let lits: Vec<Vec<u8>> = (0..count)
+                .map(|_| {
+                    (0..1 + rng.below(6))
+                        .map(|_| alphabet[rng.below(alphabet.len())])
+                        .collect()
+                })
+                .collect();
+            let Some(fast) = Teddy::new(&lits) else {
+                continue;
+            };
+            let plain = Teddy::scalar_only(&lits);
+            for _ in 0..6 {
+                let len = rng.below(700);
+                let hay: Vec<u8> = (0..len)
+                    .map(|_| alphabet[rng.below(alphabet.len())])
+                    .collect();
+                assert_eq!(fast.find(&hay), plain.find_scalar(&hay), "{lits:?} {hay:?}");
+                assert_eq!(plain.find(&hay), plain.find_scalar(&hay));
+            }
+        }
+    }
+
+    #[test]
+    fn a_literal_at_every_offset_of_a_block_is_found() {
+        let lits = vec![b"needle".to_vec(), b"NEEDLE".to_vec(), b"hay".to_vec()];
+        let Some(t) = Teddy::new(&lits) else { return };
+        for at in 0..300 {
+            let mut hay = vec![b'x'; 400];
+            hay[at..at + 6].copy_from_slice(b"needle");
+            assert_eq!(t.find(&hay), Some(at));
+            assert_eq!(t.find(&hay[..at + 5]), None);
+        }
+    }
+}
