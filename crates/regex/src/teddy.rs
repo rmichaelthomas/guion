@@ -705,6 +705,9 @@ unsafe fn wide_find<const N: usize>(want: [u8; 3], hay: &[u8]) -> Result<usize, 
 /// A substring search that looks, a vector at a time, for two rare bytes of the needle at their
 /// offsets and checks the whole needle at each place both are. Where it meets too many false
 /// places the caller's own search finishes the text.
+/// Texts shorter than this are left to the caller's own search.
+pub const PACKED_MIN: usize = 2048;
+
 #[derive(Debug)]
 pub struct PackedPair {
     needle: Vec<u8>,
@@ -739,9 +742,6 @@ impl PackedPair {
     /// meets many false places.
     pub fn find(&self, hay: &[u8], finish: impl Fn(&[u8]) -> Option<usize>) -> Option<usize> {
         let m = self.needle.len();
-        if hay.len() < 2048 {
-            return finish(hay);
-        }
         let (a, b) = (self.needle[self.i], self.needle[self.j]);
         let mut pos = 0;
         let mut false_hits = 0usize;

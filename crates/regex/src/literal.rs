@@ -146,9 +146,8 @@ fn shrink(lits: Vec<(Vec<u8>, bool)>) -> Option<Vec<(Vec<u8>, bool)>> {
 
 enum Kind {
     None,
-    Single(Finder),
-    /// A longer single literal, searched by a vector search for two of its bytes.
-    Packed(crate::teddy::PackedPair, Finder),
+    /// One literal; a long text is searched by a vector search for two of its bytes.
+    Single(Finder, Option<Box<crate::teddy::PackedPair>>),
     /// One to three first bytes.
     Bytes(Vec<u8>),
     /// Two bytes of every literal, at two offsets, compared together.
@@ -245,11 +244,8 @@ impl Prefilter {
             lits = trim_common(lits);
         }
         let kind = if lits.len() == 1 {
-            let finder = Finder::new(&lits[0]);
-            match crate::teddy::PackedPair::new(&lits[0]).filter(|_| vector) {
-                Some(pair) => Kind::Packed(pair, finder),
-                None => Kind::Single(finder),
-            }
+            let pair = crate::teddy::PackedPair::new(&lits[0]).filter(|_| vector);
+            Kind::Single(Finder::new(&lits[0]), pair.map(Box::new))
         } else {
             let mut firsts: Vec<u8> = lits.iter().map(|l| l[0]).collect();
             firsts.sort_unstable();
@@ -304,11 +300,11 @@ impl Prefilter {
     pub fn is_fast(&self) -> bool {
         match &self.kind {
             Kind::None | Kind::Table(_) => false,
-            Kind::Single(_) => {
+            Kind::Single(..) => {
                 let lit = &self.lits[0];
                 lit.len() >= 2 || !is_common_byte(lit[0])
             }
-            Kind::Pairs { .. } | Kind::Masked { .. } | Kind::Teddy(..) | Kind::Packed(..) => true,
+            Kind::Pairs { .. } | Kind::Masked { .. } | Kind::Teddy(..) => true,
             Kind::Bytes(bytes) => bytes.iter().all(|&b| !is_common_byte(b)),
         }
     }
@@ -339,11 +335,13 @@ impl Prefilter {
     fn find_in(kind: &Kind, tail: &[u8]) -> Option<usize> {
         match kind {
             Kind::None => Some(0),
-            Kind::Single(finder) => match finder.needle() {
-                [byte] => crate::teddy::find_any_byte(&[*byte], tail),
+            Kind::Single(finder, pair) => match (finder.needle(), pair) {
+                ([byte], _) => crate::teddy::find_any_byte(&[*byte], tail),
+                (_, Some(pair)) if tail.len() >= crate::teddy::PACKED_MIN => {
+                    pair.find(tail, |rest| finder.find(rest))
+                }
                 _ => finder.find(tail),
             },
-            Kind::Packed(pair, finder) => pair.find(tail, |rest| finder.find(rest)),
             Kind::Bytes(bytes) => crate::teddy::find_any_byte(bytes, tail),
             Kind::Pairs {
                 first,
@@ -373,10 +371,6 @@ impl Prefilter {
     /// The first occurrence of one of the literals at or after `at`: where it starts and its
     /// length. The filter's candidates are checked here, so the caller sees only real ones.
     pub fn find_literal(&self, hay: &[u8], at: usize) -> Option<(usize, usize)> {
-        if let Kind::Packed(pair, finder) = &self.kind {
-            let p = at + pair.find(&hay[at..], |rest| finder.find(rest))?;
-            return Some((p, p + self.lits[0].len()));
-        }
         let mut from = at;
         loop {
             let p = self.find(hay, from)?;
@@ -397,10 +391,16 @@ impl Prefilter {
 
     /// For an exact prefilter: the leftmost-first match at or after `at`.
     pub fn find_match(&self, hay: &[u8], at: usize) -> Option<(usize, usize)> {
-        if let Kind::Single(finder) = &self.kind {
+        if let Kind::Single(finder, pair) = &self.kind {
             // One literal, found whole: the position is the match.
-            let p = at + finder.find(&hay[at..])?;
-            return Some((p, p + finder.needle().len()));
+            let tail = &hay[at..];
+            let p = match pair {
+                Some(pair) if tail.len() >= crate::teddy::PACKED_MIN => {
+                    pair.find(tail, |rest| finder.find(rest))?
+                }
+                _ => finder.find(tail)?,
+            };
+            return Some((at + p, at + p + finder.needle().len()));
         }
         let mut from = at;
         loop {
