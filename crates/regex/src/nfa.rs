@@ -57,6 +57,39 @@ pub struct Nfa {
     pub size: usize,
     /// Whether a search starts only at character boundaries (false for byte patterns).
     pub utf8: bool,
+    /// For a `Split` whose first branch takes some bytes straight back to the split (a greedy
+    /// loop over a class), the index of its byte table in `loop_tables`; `NO_LOOP` otherwise.
+    pub loop_of: Vec<u32>,
+    pub loop_tables: Vec<[bool; 256]>,
+}
+
+pub const NO_LOOP: u32 = u32::MAX;
+
+/// Finds the greedy single-byte loops of a state list.
+fn find_loops(states: &[State]) -> (Vec<u32>, Vec<[bool; 256]>) {
+    let mut of = vec![NO_LOOP; states.len()];
+    let mut tables = Vec::new();
+    for (sid, state) in states.iter().enumerate() {
+        let State::Split(a, _) = state else { continue };
+        let State::Sparse(edges) = &states[*a as usize] else {
+            continue;
+        };
+        let mut table = [false; 256];
+        let mut any = false;
+        for &(lo, hi, target) in edges.iter() {
+            if target as usize == sid {
+                any = true;
+                for b in lo..=hi {
+                    table[b as usize] = true;
+                }
+            }
+        }
+        if any {
+            of[sid] = tables.len() as u32;
+            tables.push(table);
+        }
+    }
+    (of, tables)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -520,6 +553,11 @@ pub fn compile(
     let any = c.sparse(vec![(0, 255, placeholder)])?;
     c.states[placeholder as usize] = State::Split(start, any);
     let slots = groups * 2 + c.extra as usize;
+    let (loop_of, loop_tables) = if reverse {
+        (Vec::new(), Vec::new())
+    } else {
+        find_loops(&c.states)
+    };
     Ok(Nfa {
         states: c.states,
         start,
@@ -529,5 +567,7 @@ pub fn compile(
         looks: c.looks,
         size: c.size,
         utf8: true,
+        loop_of,
+        loop_tables,
     })
 }

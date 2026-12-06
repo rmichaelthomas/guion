@@ -227,6 +227,8 @@ pub fn pike_search(
 enum Back {
     Try(StateId, usize),
     Restore(u32, usize),
+    /// The second branch of a loop split, at each position from `hi` down to `lo`.
+    Range(StateId, usize, usize),
 }
 
 /// The target of the edge that takes `byte` (the ranges are sorted and disjoint).
@@ -421,6 +423,12 @@ impl<'a> Backtracker<'a> {
                     continue;
                 }
                 Back::Try(sid, at) => (sid, at),
+                Back::Range(sid, lo, hi) => {
+                    if hi > lo {
+                        self.stack.push(Back::Range(sid, lo, hi - 1));
+                    }
+                    (sid, hi)
+                }
             };
             loop {
                 self.steps += 1;
@@ -465,7 +473,21 @@ impl<'a> Backtracker<'a> {
                         }
                     }
                     State::Split(a, b) => {
-                        self.stack.push(Back::Try(*b, at));
+                        let table = self.nfa.loop_of.get(sid as usize).copied();
+                        match table {
+                            Some(t) if t != crate::nfa::NO_LOOP => {
+                                // A greedy loop over single bytes: take them all at once and
+                                // leave the ways to give them back as one frame.
+                                let table = &self.nfa.loop_tables[t as usize];
+                                let mut p = at;
+                                while p < self.end && table[self.hay[p] as usize] {
+                                    p += 1;
+                                }
+                                self.stack.push(Back::Range(*b, at, p));
+                                at = p;
+                            }
+                            _ => self.stack.push(Back::Try(*b, at)),
+                        }
                         sid = *a;
                     }
                     State::Union(alts) => {
