@@ -1,0 +1,81 @@
+import "std:text"
+
+# Byte-search lanes: text_find, text_contains, text_split, text_replace over a 7 MB text. Each lane
+# runs its call a fixed number of times and prints `name milliseconds`.
+
+fn make_text() -> Text:
+    var text = "the quick brown fox jumps over the lazy dog,0123456789;\n"
+    var count = 0
+    while count < 17:
+        set text = text + text
+        set count = count + 1
+    return text
+
+fn lane(name: Text, started: Int) -> Unit:
+    print(name + " " + int_to_text(unix_time_ms() - started))
+
+fn main() -> Int:
+    let body = make_text()
+    let tail = body + "needle-at-the-very-end"
+    var round = 0
+    var sink = 0
+
+    let a = unix_time_ms()
+    set round = 0
+    while round < 400:
+        set sink = sink + text_find(tail, "needle-at-the-very-end", 0)
+        set round = round + 1
+    lane("find_long_needle_tail", a)
+
+    let b = unix_time_ms()
+    set round = 0
+    while round < 400:
+        set sink = sink + text_find(tail, "Q", 0)
+        set round = round + 1
+    lane("find_byte_tail", b)
+
+    let c = unix_time_ms()
+    set round = 0
+    while round < 400:
+        set sink = sink + text_find(body, "zzz-not-there", 0)
+        set round = round + 1
+    lane("find_miss", c)
+
+    let d = unix_time_ms()
+    set round = 0
+    while round < 400:
+        if text_contains(tail, "dog,0123456789;\nneedle"):
+            set sink = sink + 1
+        set round = round + 1
+    lane("contains_tail", d)
+
+    let e = unix_time_ms()
+    set round = 0
+    while round < 30:
+        set sink = sink + len(text_split(body, ","))
+        set round = round + 1
+    lane("split_comma", e)
+
+    let f = unix_time_ms()
+    set round = 0
+    while round < 30:
+        set sink = sink + len(text_split(body, "\n"))
+        set round = round + 1
+    lane("split_newline", f)
+
+    let g = unix_time_ms()
+    set round = 0
+    while round < 30:
+        set sink = sink + len(text_replace(body, "fox", "cat"))
+        set round = round + 1
+    lane("replace_word", g)
+
+    let h = unix_time_ms()
+    set round = 0
+    while round < 30:
+        set sink = sink + len(text_split(body, "lazy dog,0123"))
+        set round = round + 1
+    lane("split_phrase", h)
+
+    print("sink " + int_to_text(sink))
+    return 0

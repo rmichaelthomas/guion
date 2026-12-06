@@ -1,0 +1,1076 @@
+greedy	anchored.toml	(abc)+	abcabcabc	anchored=true	0:9,6:9
+nongreedy	anchored.toml	(abc)+?	abcabcabc	anchored=true	0:3,0:3;3:6,3:6;6:9,6:9
+word-boundary-unicode-01	anchored.toml	\\b\\w+\\b	βββ☃	anchored=true	0:6
+word-boundary-nounicode-01	anchored.toml	\\b\\w+\\b	abcβ	unicode=false;anchored=true	0:3
+no-match-at-start	anchored.toml	.c	abc	anchored=true	
+no-match-at-start-bounds	anchored.toml	.c	aabc	anchored=true;bounds=1:4	
+no-match-at-start-reverse-inner	anchored.toml	.c[a-z]	abcz	anchored=true	
+no-match-at-start-reverse-inner-bounds	anchored.toml	.c[a-z]	aabcz	anchored=true;bounds=1:5	
+no-match-at-start-reverse-anchored	anchored.toml	.c[a-z]$	abcz	anchored=true	
+no-match-at-start-reverse-anchored-bounds	anchored.toml	.c[a-z]$	aabcz	anchored=true;bounds=1:5	
+word-boundary-ascii	bytes.toml	 \\b	 δ	unicode=false;utf8=false	
+word-boundary-unicode	bytes.toml	 \\b	 δ	unicode=true;utf8=false	0:1
+word-boundary-ascii-not	bytes.toml	 \\B	 δ	unicode=false;utf8=false	0:1
+word-boundary-unicode-not	bytes.toml	 \\B	 δ	unicode=true;utf8=false	
+perl-word-ascii	bytes.toml	\\w+	aδ	unicode=false;utf8=false	0:1
+perl-word-unicode	bytes.toml	\\w+	aδ	unicode=true;utf8=false	0:3
+perl-decimal-ascii	bytes.toml	\\d+	1२३9	unicode=false;utf8=false	0:1;7:8
+perl-decimal-unicode	bytes.toml	\\d+	1२३9	unicode=true;utf8=false	0:8
+perl-whitespace-ascii	bytes.toml	\\s+	  	unicode=false;utf8=false	0:1
+perl-whitespace-unicode	bytes.toml	\\s+	  	unicode=true;utf8=false	0:4
+case-one-ascii	bytes.toml	a	A	unicode=false;utf8=false;case-insensitive=true	0:1
+case-one-unicode	bytes.toml	a	A	unicode=true;utf8=false;case-insensitive=true	0:1
+case-class-simple-ascii	bytes.toml	[a-z]+	AaAaA	unicode=false;utf8=false;case-insensitive=true	0:5
+case-class-ascii	bytes.toml	[a-z]+	aAKaA	unicode=false;utf8=false;case-insensitive=true	0:2;5:7
+case-class-unicode	bytes.toml	[a-z]+	aAKaA	unicode=true;utf8=false;case-insensitive=true	0:7
+negate-ascii	bytes.toml	[^a]	δ	unicode=false;utf8=false	0:1;1:2
+negate-unicode	bytes.toml	[^a]	δ	unicode=true;utf8=false	0:2
+null-bytes	bytes.toml	(?P<cstr>[^\\x00]+)\\x00	foo\u{0}	unicode=false;utf8=false	0:4,0:3
+word-boundary-ascii-100	bytes.toml	\\Bx\\B	áxβ	unicode=false;utf8=false	
+word-boundary-ascii-200	bytes.toml	\\B	0񾽞	unicode=false;utf8=false	2:2;3:3;4:4;5:5
+ranges	crazy.toml	(?-u)\\b(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\\b	num: 255		5:8
+ranges-not	crazy.toml	(?-u)\\b(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\\b	num: 256		
+float1	crazy.toml	[-+]?[0-9]*\\.?[0-9]+	0.1		0:3
+float2	crazy.toml	[-+]?[0-9]*\\.?[0-9]+	0.1.2	match-limit=1	0:3
+float3	crazy.toml	[-+]?[0-9]*\\.?[0-9]+	a1.2		1:4
+float4	crazy.toml	[-+]?[0-9]*\\.?[0-9]+	1.a		0:1
+float5	crazy.toml	^[-+]?[0-9]*\\.?[0-9]+$	1.a		
+email	crazy.toml	(?i-u)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,4}\\b	mine is jam.slam@gmail.com 		8:26
+email-not	crazy.toml	(?i-u)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,4}\\b	mine is jam.slam@gmail 		
+email-big	crazy.toml	[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?	mine is jam.slam@gmail.com 		8:26
+date1	crazy.toml	^(?:19|20)\\d\\d[- /.](?:0[1-9]|1[012])[- /.](?:0[1-9]|[12][0-9]|3[01])$	1900-01-01	unicode=false	0:10
+date2	crazy.toml	^(?:19|20)\\d\\d[- /.](?:0[1-9]|1[012])[- /.](?:0[1-9]|[12][0-9]|3[01])$	1900-00-01	unicode=false	
+date3	crazy.toml	^(?:19|20)\\d\\d[- /.](?:0[1-9]|1[012])[- /.](?:0[1-9]|[12][0-9]|3[01])$	1900-13-01	unicode=false	
+start-end-empty	crazy.toml	^$			0:0
+start-end-empty-rev	crazy.toml	$^			0:0
+start-end-empty-many-1	crazy.toml	^$^$^$			0:0
+start-end-empty-many-2	crazy.toml	^^^$$$			0:0
+start-end-empty-rep	crazy.toml	(?:^$)*	a\nb\nc		0:0;1:1;2:2;3:3;4:4;5:5
+start-end-empty-rep-rev	crazy.toml	(?:$^)*	a\nb\nc		0:0;1:1;2:2;3:3;4:4;5:5
+neg-class-letter	crazy.toml	[^ac]	acx		2:3
+neg-class-letter-comma	crazy.toml	[^a,]	a,x		2:3
+neg-class-letter-space	crazy.toml	[^a[:space:]]	a x		2:3
+neg-class-comma	crazy.toml	[^,]	,,x		2:3
+neg-class-space	crazy.toml	[^[:space:]]	 a		1:2
+neg-class-space-comma	crazy.toml	[^,[:space:]]	, a		2:3
+neg-class-comma-space	crazy.toml	[^[:space:],]	 ,a		2:3
+neg-class-ascii	crazy.toml	[^[:alpha:]Z]	A1		1:2
+lazy-many-many	crazy.toml	(?:(?:.*)*?)=	a=b		0:2
+lazy-many-optional	crazy.toml	(?:(?:.?)*?)=	a=b		0:2
+lazy-one-many-many	crazy.toml	(?:(?:.*)+?)=	a=b		0:2
+lazy-one-many-optional	crazy.toml	(?:(?:.?)+?)=	a=b		0:2
+lazy-range-min-many	crazy.toml	(?:(?:.*){1,}?)=	a=b		0:2
+lazy-range-many	crazy.toml	(?:(?:.*){1,2}?)=	a=b		0:2
+greedy-many-many	crazy.toml	(?:(?:.*)*)=	a=b		0:2
+greedy-many-optional	crazy.toml	(?:(?:.?)*)=	a=b		0:2
+greedy-one-many-many	crazy.toml	(?:(?:.*)+)=	a=b		0:2
+greedy-one-many-optional	crazy.toml	(?:(?:.?)+)=	a=b		0:2
+greedy-range-min-many	crazy.toml	(?:(?:.*){1,})=	a=b		0:2
+greedy-range-many	crazy.toml	(?:(?:.*){1,2})=	a=b		0:2
+empty1	crazy.toml				0:0
+empty2	crazy.toml		abc		0:0;1:1;2:2;3:3
+empty3	crazy.toml	(?:)	abc		0:0;1:1;2:2;3:3
+empty4	crazy.toml	(?:)*	abc		0:0;1:1;2:2;3:3
+empty5	crazy.toml	(?:)+	abc		0:0;1:1;2:2;3:3
+empty6	crazy.toml	(?:)?	abc		0:0;1:1;2:2;3:3
+empty7	crazy.toml	(?:)(?:)	abc		0:0;1:1;2:2;3:3
+empty8	crazy.toml	(?:)+|z	abc		0:0;1:1;2:2;3:3
+empty9	crazy.toml	z|(?:)+	abc		0:0;1:1;2:2;3:3
+empty10	crazy.toml	(?:)+|b	abc		0:0;1:1;2:2;3:3
+empty11	crazy.toml	b|(?:)+	abc		0:0;1:2;3:3
+basic	crlf.toml	(?mR)^[a-z]+$	abc\r\ndef\r\nxyz		0:3;5:8;10:13
+start-end-non-empty	crlf.toml	(?mR)^$	abc\r\ndef\r\nxyz		
+start-end-empty	crlf.toml	(?mR)^$			0:0
+start-end-before-after	crlf.toml	(?mR)^$	\r\n		0:0;2:2
+start-no-split	crlf.toml	(?mR)^	abc\r\ndef\r\nxyz		0:0;5:5;10:10
+start-no-split-adjacent	crlf.toml	(?mR)^	\r\n\r\n\r\n		0:0;2:2;4:4;6:6
+start-no-split-adjacent-cr	crlf.toml	(?mR)^	\r\r\r		0:0;1:1;2:2;3:3
+start-no-split-adjacent-lf	crlf.toml	(?mR)^	\n\n\n		0:0;1:1;2:2;3:3
+end-no-split	crlf.toml	(?mR)$	abc\r\ndef\r\nxyz		3:3;8:8;13:13
+end-no-split-adjacent	crlf.toml	(?mR)$	\r\n\r\n\r\n		0:0;2:2;4:4;6:6
+end-no-split-adjacent-cr	crlf.toml	(?mR)$	\r\r\r		0:0;1:1;2:2;3:3
+end-no-split-adjacent-lf	crlf.toml	(?mR)$	\n\n\n		0:0;1:1;2:2;3:3
+dot-no-crlf	crlf.toml	(?R).	\r\n\r\n\r\n		
+onepass-wrong-crlf-with-capture	crlf.toml	(?Rm:().$)	ZZ\r		1:2,1:1
+onepass-wrong-crlf-anchored	crlf.toml	(?Rm:.$)	ZZ\r	anchored=true;bounds=1:3	1:2
+100	empty.toml	|b	abc		0:0;1:1;2:2;3:3
+110	empty.toml	b|	abc		0:0;1:2;3:3
+120	empty.toml	|z	abc		0:0;1:1;2:2;3:3
+130	empty.toml	z|	abc		0:0;1:1;2:2;3:3
+200	empty.toml	|	abc		0:0;1:1;2:2;3:3
+210	empty.toml	||	abc		0:0;1:1;2:2;3:3
+220	empty.toml	||b	abc		0:0;1:1;2:2;3:3
+230	empty.toml	b||	abc		0:0;1:2;3:3
+240	empty.toml	||z	abc		0:0;1:1;2:2;3:3
+300	empty.toml	(?:)|b	abc		0:0;1:1;2:2;3:3
+310	empty.toml	b|(?:)	abc		0:0;1:2;3:3
+320	empty.toml	(?:|)	abc		0:0;1:1;2:2;3:3
+330	empty.toml	(?:|)|z	abc		0:0;1:1;2:2;3:3
+400	empty.toml	a(?:)|b	abc		0:1;1:2
+500	empty.toml				0:0
+510	empty.toml		a		0:0;1:1
+520	empty.toml		abc		0:0;1:1;2:2;3:3
+600	empty.toml	(?:|a)*	aaa		0:0;1:1;2:2;3:3
+610	empty.toml	(?:|a)+	aaa		0:0;1:1;2:2;3:3
+regression-many-repeat-no-stack-overflow	expensive.toml	^.{1,2500}	a		0:1
+backtrack-blow-visited-capacity	expensive.toml	\\pL{50}	abcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyZZ		0:50;50:100;100:150
+1	flags.toml	(?i)abc	ABC		0:3
+2	flags.toml	(?i)a(?-i)bc	Abc		0:3
+3	flags.toml	(?i)a(?-i)bc	ABC		
+4	flags.toml	(?is)a.	A\n		0:2
+5	flags.toml	(?is)a.(?-is)a.	A\nab		0:4
+6	flags.toml	(?is)a.(?-is)a.	A\na\n		
+7	flags.toml	(?is)a.(?-is:a.)?	A\na\n	match-limit=1	0:2
+8	flags.toml	(?U)a+	aa	match-limit=1	0:1
+9	flags.toml	(?U)a+?	aa		0:2
+10	flags.toml	(?U)(?-U)a+	aa		0:2
+11	flags.toml	(?m)(?:^\\d+$\\n?)+	123\n456\n789	unicode=false	0:11
+basic3	fowler/basic.toml	abracadabra$	abracadabracadabra	match-limit=1	7:18
+basic4	fowler/basic.toml	a...b	abababbb	match-limit=1	2:7
+basic5	fowler/basic.toml	XXXXXX	..XXXXXX	match-limit=1	2:8
+basic6	fowler/basic.toml	\\)	()	match-limit=1	1:2
+basic7	fowler/basic.toml	a]	a]a	anchored=true;match-limit=1	0:2
+basic9	fowler/basic.toml	\\}	}	anchored=true;match-limit=1	0:1
+basic10	fowler/basic.toml	\\]	]	anchored=true;match-limit=1	0:1
+basic12	fowler/basic.toml	]	]	anchored=true;match-limit=1	0:1
+basic15	fowler/basic.toml	^a	ax	anchored=true;match-limit=1	0:1
+basic16	fowler/basic.toml	\\^a	a^a	match-limit=1	1:3
+basic17	fowler/basic.toml	a\\^	a^	anchored=true;match-limit=1	0:2
+basic18	fowler/basic.toml	a$	aa	match-limit=1	1:2
+basic19	fowler/basic.toml	a\\$	a$	anchored=true;match-limit=1	0:2
+basic20	fowler/basic.toml	^$		anchored=true;match-limit=1	0:0
+basic21	fowler/basic.toml	$^		anchored=true;match-limit=1	0:0
+basic22	fowler/basic.toml	a($)	aa	match-limit=1	1:2,2:2
+basic23	fowler/basic.toml	a*(^a)	aa	anchored=true;match-limit=1	0:1,0:1
+basic24	fowler/basic.toml	(..)*(...)*	a	anchored=true;match-limit=1	0:0,-,-
+basic25	fowler/basic.toml	(..)*(...)*	abcd	anchored=true;match-limit=1	0:4,2:4,-
+basic26	fowler/basic.toml	(ab|a)(bc|c)	abc	anchored=true;match-limit=1	0:3,0:2,2:3
+basic27	fowler/basic.toml	(ab)c|abc	abc	anchored=true;match-limit=1	0:3,0:2
+basic28	fowler/basic.toml	a{0}b	ab	match-limit=1	1:2
+basic29	fowler/basic.toml	(a*)(b?)(b+)b{3}	aaabbbbbbb	anchored=true;match-limit=1	0:10,0:3,3:4,4:7
+basic30	fowler/basic.toml	(a*)(b{0,1})(b{1,})b{3}	aaabbbbbbb	anchored=true;match-limit=1	0:10,0:3,3:4,4:7
+basic32	fowler/basic.toml	((a|a)|a)	a	anchored=true;match-limit=1	0:1,0:1,0:1
+basic33	fowler/basic.toml	(a*)(a|aa)	aaaa	anchored=true;match-limit=1	0:4,0:3,3:4
+basic34	fowler/basic.toml	a*(a.|aa)	aaaa	anchored=true;match-limit=1	0:4,2:4
+basic35	fowler/basic.toml	a(b)|c(d)|a(e)f	aef	anchored=true;match-limit=1	0:3,-,-,1:2
+basic36	fowler/basic.toml	(a|b)?.*	b	anchored=true;match-limit=1	0:1,0:1
+basic37	fowler/basic.toml	(a|b)c|a(b|c)	ac	anchored=true;match-limit=1	0:2,0:1,-
+basic38	fowler/basic.toml	(a|b)c|a(b|c)	ab	anchored=true;match-limit=1	0:2,-,1:2
+basic39	fowler/basic.toml	(a|b)*c|(a|ab)*c	abc	anchored=true;match-limit=1	0:3,1:2,-
+basic40	fowler/basic.toml	(a|b)*c|(a|ab)*c	xc	match-limit=1	1:2,-,-
+basic41	fowler/basic.toml	(.a|.b).*|.*(.a|.b)	xa	anchored=true;match-limit=1	0:2,0:2,-
+basic42	fowler/basic.toml	a?(ab|ba)ab	abab	anchored=true;match-limit=1	0:4,0:2
+basic43	fowler/basic.toml	a?(ac{0}b|ba)ab	abab	anchored=true;match-limit=1	0:4,0:2
+basic44	fowler/basic.toml	ab|abab	abbabab	anchored=true;match-limit=1	0:2
+basic45	fowler/basic.toml	aba|bab|bba	baaabbbaba	match-limit=1	5:8
+basic46	fowler/basic.toml	aba|bab	baaabbbaba	match-limit=1	6:9
+basic47	fowler/basic.toml	(aa|aaa)*|(a|aaaaa)	aa	anchored=true;match-limit=1	0:2,0:2,-
+basic48	fowler/basic.toml	(a.|.a.)*|(a|.a...)	aa	anchored=true;match-limit=1	0:2,0:2,-
+basic49	fowler/basic.toml	ab|a	xabc	match-limit=1	1:3
+basic50	fowler/basic.toml	ab|a	xxabc	match-limit=1	2:4
+basic51	fowler/basic.toml	(Ab|cD)*	aBcD	case-insensitive=true;anchored=true;match-limit=1	0:4,2:4
+basic52	fowler/basic.toml	[^-]	--a	match-limit=1	2:3
+basic53	fowler/basic.toml	[a-]*	--a	anchored=true;match-limit=1	0:3
+basic54	fowler/basic.toml	[a-m-]*	--amoma--	anchored=true;match-limit=1	0:4
+basic55	fowler/basic.toml	:::1:::0:|:::1:1:0:	:::0:::1:::1:::0:	match-limit=1	8:17
+basic56	fowler/basic.toml	:::1:::0:|:::1:1:1:	:::0:::1:::1:::0:	match-limit=1	8:17
+basic57	fowler/basic.toml	[[:upper:]]	A	anchored=true;match-limit=1	0:1
+basic58	fowler/basic.toml	[[:lower:]]+	`az{	match-limit=1	1:3
+basic59	fowler/basic.toml	[[:upper:]]+	@AZ[	match-limit=1	1:3
+basic65	fowler/basic.toml	\\n	\n	anchored=true;match-limit=1	0:1
+basic66	fowler/basic.toml	\\n	\n	anchored=true;match-limit=1	0:1
+basic67	fowler/basic.toml	[^a]	\n	anchored=true;match-limit=1	0:1
+basic68	fowler/basic.toml	\\na	\na	anchored=true;match-limit=1	0:2
+basic69	fowler/basic.toml	(a)(b)(c)	abc	anchored=true;match-limit=1	0:3,0:1,1:2,2:3
+basic70	fowler/basic.toml	xxx	xxx	anchored=true;match-limit=1	0:3
+basic72	fowler/basic.toml	(?:^|[ (,;])(?:(?:(?:[Ff]eb[^ ]* *|0*2/|\\* */?)0*[6-7]))(?:[^0-9]|$)	feb 6,	anchored=true;match-limit=1	0:6
+basic74	fowler/basic.toml	(?:^|[ (,;])(?:(?:(?:[Ff]eb[^ ]* *|0*2/|\\* */?)0*[6-7]))(?:[^0-9]|$)	2/7	anchored=true;match-limit=1	0:3
+basic76	fowler/basic.toml	(?:^|[ (,;])(?:(?:(?:[Ff]eb[^ ]* *|0*2/|\\* */?)0*[6-7]))(?:[^0-9]|$)	feb 1,Feb 6	match-limit=1	5:11
+basic78	fowler/basic.toml	(((?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:x))))))))))))))))))))))))))))))	x	anchored=true;match-limit=1	0:1,0:1,0:1
+basic80	fowler/basic.toml	(((?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:x))))))))))))))))))))))))))))))*	xx	anchored=true;match-limit=1	0:2,1:2,1:2
+basic81	fowler/basic.toml	a?(ab|ba)*	ababababababababababababababababababababababababababababababababababababababababa	anchored=true;match-limit=1	0:81,79:81
+basic82	fowler/basic.toml	abaa|abbaa|abbbaa|abbbbaa	ababbabbbabbbabbbbabbbbaa	match-limit=1	18:25
+basic83	fowler/basic.toml	abaa|abbaa|abbbaa|abbbbaa	ababbabbbabbbabbbbabaa	match-limit=1	18:22
+basic84	fowler/basic.toml	aaac|aabc|abac|abbc|baac|babc|bbac|bbbc	baaabbbabac	match-limit=1	7:11
+basic86	fowler/basic.toml	.*	\u{1}\u{7f}	anchored=true;match-limit=1	0:2
+basic87	fowler/basic.toml	aaaa|bbbb|cccc|ddddd|eeeeee|fffffff|gggg|hhhh|iiiii|jjjjj|kkkkk|llll	XaaaXbbbXcccXdddXeeeXfffXgggXhhhXiiiXjjjXkkkXlllXcbaXaaaa	match-limit=1	53:57
+basic89	fowler/basic.toml	a*a*a*a*a*b	aaaaaaaaab	anchored=true;match-limit=1	0:10
+basic90	fowler/basic.toml	^		anchored=true;match-limit=1	0:0
+basic91	fowler/basic.toml	$		anchored=true;match-limit=1	0:0
+basic92	fowler/basic.toml	^$		anchored=true;match-limit=1	0:0
+basic93	fowler/basic.toml	^a$	a	anchored=true;match-limit=1	0:1
+basic94	fowler/basic.toml	abc	abc	anchored=true;match-limit=1	0:3
+basic95	fowler/basic.toml	abc	xabcy	match-limit=1	1:4
+basic96	fowler/basic.toml	abc	ababc	match-limit=1	2:5
+basic97	fowler/basic.toml	ab*c	abc	anchored=true;match-limit=1	0:3
+basic98	fowler/basic.toml	ab*bc	abc	anchored=true;match-limit=1	0:3
+basic99	fowler/basic.toml	ab*bc	abbc	anchored=true;match-limit=1	0:4
+basic100	fowler/basic.toml	ab*bc	abbbbc	anchored=true;match-limit=1	0:6
+basic101	fowler/basic.toml	ab+bc	abbc	anchored=true;match-limit=1	0:4
+basic102	fowler/basic.toml	ab+bc	abbbbc	anchored=true;match-limit=1	0:6
+basic103	fowler/basic.toml	ab?bc	abbc	anchored=true;match-limit=1	0:4
+basic104	fowler/basic.toml	ab?bc	abc	anchored=true;match-limit=1	0:3
+basic105	fowler/basic.toml	ab?c	abc	anchored=true;match-limit=1	0:3
+basic106	fowler/basic.toml	^abc$	abc	anchored=true;match-limit=1	0:3
+basic107	fowler/basic.toml	^abc	abcc	anchored=true;match-limit=1	0:3
+basic108	fowler/basic.toml	abc$	aabc	match-limit=1	1:4
+basic109	fowler/basic.toml	^	abc	anchored=true;match-limit=1	0:0
+basic110	fowler/basic.toml	$	abc	match-limit=1	3:3
+basic111	fowler/basic.toml	a.c	abc	anchored=true;match-limit=1	0:3
+basic112	fowler/basic.toml	a.c	axc	anchored=true;match-limit=1	0:3
+basic113	fowler/basic.toml	a.*c	axyzc	anchored=true;match-limit=1	0:5
+basic114	fowler/basic.toml	a[bc]d	abd	anchored=true;match-limit=1	0:3
+basic115	fowler/basic.toml	a[b-d]e	ace	anchored=true;match-limit=1	0:3
+basic116	fowler/basic.toml	a[b-d]	aac	match-limit=1	1:3
+basic117	fowler/basic.toml	a[-b]	a-	anchored=true;match-limit=1	0:2
+basic118	fowler/basic.toml	a[b-]	a-	anchored=true;match-limit=1	0:2
+basic119	fowler/basic.toml	a]	a]	anchored=true;match-limit=1	0:2
+basic120	fowler/basic.toml	a[]]b	a]b	anchored=true;match-limit=1	0:3
+basic121	fowler/basic.toml	a[^bc]d	aed	anchored=true;match-limit=1	0:3
+basic122	fowler/basic.toml	a[^-b]c	adc	anchored=true;match-limit=1	0:3
+basic123	fowler/basic.toml	a[^]b]c	adc	anchored=true;match-limit=1	0:3
+basic124	fowler/basic.toml	ab|cd	abc	anchored=true;match-limit=1	0:2
+basic125	fowler/basic.toml	ab|cd	abcd	anchored=true;match-limit=1	0:2
+basic126	fowler/basic.toml	a\\(b	a(b	anchored=true;match-limit=1	0:3
+basic127	fowler/basic.toml	a\\(*b	ab	anchored=true;match-limit=1	0:2
+basic128	fowler/basic.toml	a\\(*b	a((b	anchored=true;match-limit=1	0:4
+basic129	fowler/basic.toml	((a))	abc	anchored=true;match-limit=1	0:1,0:1,0:1
+basic130	fowler/basic.toml	(a)b(c)	abc	anchored=true;match-limit=1	0:3,0:1,2:3
+basic131	fowler/basic.toml	a+b+c	aabbabc	match-limit=1	4:7
+basic132	fowler/basic.toml	a*	aaa	anchored=true;match-limit=1	0:3
+basic133	fowler/basic.toml	(a*)*	-	anchored=true;match-limit=1	0:0,0:0
+basic134	fowler/basic.toml	(a*)+	-	anchored=true;match-limit=1	0:0,0:0
+basic135	fowler/basic.toml	(a*|b)*	-	anchored=true;match-limit=1	0:0,0:0
+basic136	fowler/basic.toml	(a+|b)*	ab	anchored=true;match-limit=1	0:2,1:2
+basic137	fowler/basic.toml	(a+|b)+	ab	anchored=true;match-limit=1	0:2,1:2
+basic138	fowler/basic.toml	(a+|b)?	ab	anchored=true;match-limit=1	0:1,0:1
+basic139	fowler/basic.toml	[^ab]*	cde	anchored=true;match-limit=1	0:3
+basic140	fowler/basic.toml	(^)*	-	anchored=true;match-limit=1	0:0,0:0
+basic141	fowler/basic.toml	a*		anchored=true;match-limit=1	0:0
+basic142	fowler/basic.toml	([abc])*d	abbbcd	anchored=true;match-limit=1	0:6,4:5
+basic143	fowler/basic.toml	([abc])*bcd	abcd	anchored=true;match-limit=1	0:4,0:1
+basic144	fowler/basic.toml	a|b|c|d|e	e	anchored=true;match-limit=1	0:1
+basic145	fowler/basic.toml	(a|b|c|d|e)f	ef	anchored=true;match-limit=1	0:2,0:1
+basic146	fowler/basic.toml	((a*|b))*	-	anchored=true;match-limit=1	0:0,0:0,0:0
+basic147	fowler/basic.toml	abcd*efg	abcdefg	anchored=true;match-limit=1	0:7
+basic148	fowler/basic.toml	ab*	xabyabbbz	match-limit=1	1:3
+basic149	fowler/basic.toml	ab*	xayabbbz	match-limit=1	1:2
+basic150	fowler/basic.toml	(ab|cd)e	abcde	match-limit=1	2:5,2:4
+basic151	fowler/basic.toml	[abhgefdc]ij	hij	anchored=true;match-limit=1	0:3
+basic152	fowler/basic.toml	(a|b)c*d	abcd	match-limit=1	1:4,1:2
+basic153	fowler/basic.toml	(ab|ab*)bc	abc	anchored=true;match-limit=1	0:3,0:1
+basic154	fowler/basic.toml	a([bc]*)c*	abc	anchored=true;match-limit=1	0:3,1:3
+basic155	fowler/basic.toml	a([bc]*)(c*d)	abcd	anchored=true;match-limit=1	0:4,1:3,3:4
+basic156	fowler/basic.toml	a([bc]+)(c*d)	abcd	anchored=true;match-limit=1	0:4,1:3,3:4
+basic157	fowler/basic.toml	a([bc]*)(c+d)	abcd	anchored=true;match-limit=1	0:4,1:2,2:4
+basic158	fowler/basic.toml	a[bcd]*dcdcde	adcdcde	anchored=true;match-limit=1	0:7
+basic159	fowler/basic.toml	(ab|a)b*c	abc	anchored=true;match-limit=1	0:3,0:2
+basic160	fowler/basic.toml	((a)(b)c)(d)	abcd	anchored=true;match-limit=1	0:4,0:3,0:1,1:2,3:4
+basic161	fowler/basic.toml	[A-Za-z_][A-Za-z0-9_]*	alpha	anchored=true;match-limit=1	0:5
+basic162	fowler/basic.toml	^a(bc+|b[eh])g|.h$	abh	match-limit=1	1:3,-
+basic163	fowler/basic.toml	(bc+d$|ef*g.|h?i(j|k))	effgz	anchored=true;match-limit=1	0:5,0:5,-
+basic164	fowler/basic.toml	(bc+d$|ef*g.|h?i(j|k))	ij	anchored=true;match-limit=1	0:2,0:2,1:2
+basic165	fowler/basic.toml	(bc+d$|ef*g.|h?i(j|k))	reffgz	match-limit=1	1:6,1:6,-
+basic166	fowler/basic.toml	(((((((((a)))))))))	a	anchored=true;match-limit=1	0:1,0:1,0:1,0:1,0:1,0:1,0:1,0:1,0:1,0:1
+basic167	fowler/basic.toml	multiple words	multiple words yeah	anchored=true;match-limit=1	0:14
+basic168	fowler/basic.toml	(.*)c(.*)	abcde	anchored=true;match-limit=1	0:5,0:2,3:5
+basic169	fowler/basic.toml	abcd	abcd	anchored=true;match-limit=1	0:4
+basic170	fowler/basic.toml	a(bc)d	abcd	anchored=true;match-limit=1	0:4,1:3
+basic171	fowler/basic.toml	a[\\x01-\\x03]?c	a\u{2}c	anchored=true;match-limit=1	0:3
+basic172	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Muammar Qaddafi	anchored=true;match-limit=1	0:15,-,10:12
+basic173	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Mo'ammar Gadhafi	anchored=true;match-limit=1	0:16,-,11:13
+basic174	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Muammar Kaddafi	anchored=true;match-limit=1	0:15,-,10:12
+basic175	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Muammar Qadhafi	anchored=true;match-limit=1	0:15,-,10:12
+basic176	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Muammar Gadafi	anchored=true;match-limit=1	0:14,-,10:11
+basic177	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Mu'ammar Qadafi	anchored=true;match-limit=1	0:15,-,11:12
+basic178	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Moamar Gaddafi	anchored=true;match-limit=1	0:14,-,9:11
+basic179	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Mu'ammar Qadhdhafi	anchored=true;match-limit=1	0:18,-,13:15
+basic180	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Muammar Khaddafi	anchored=true;match-limit=1	0:16,-,11:13
+basic181	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Muammar Ghaddafy	anchored=true;match-limit=1	0:16,-,11:13
+basic182	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Muammar Ghadafi	anchored=true;match-limit=1	0:15,-,11:12
+basic183	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Muammar Ghaddafi	anchored=true;match-limit=1	0:16,-,11:13
+basic184	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Muamar Kaddafi	anchored=true;match-limit=1	0:14,-,9:11
+basic185	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Muammar Quathafi	anchored=true;match-limit=1	0:16,-,11:13
+basic186	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Muammar Gheddafi	anchored=true;match-limit=1	0:16,-,11:13
+basic187	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Moammar Khadafy	anchored=true;match-limit=1	0:15,-,11:12
+basic188	fowler/basic.toml	M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]	Moammar Qudhafi	anchored=true;match-limit=1	0:15,-,10:12
+basic189	fowler/basic.toml	a+(b|c)*d+	aabcdd	anchored=true;match-limit=1	0:6,3:4
+basic190	fowler/basic.toml	^.+$	vivi	anchored=true;match-limit=1	0:4
+basic191	fowler/basic.toml	^(.+)$	vivi	anchored=true;match-limit=1	0:4,0:4
+basic192	fowler/basic.toml	^([^!.]+).att.com!(.+)$	gryphon.att.com!eby	anchored=true;match-limit=1	0:19,0:7,16:19
+basic193	fowler/basic.toml	^([^!]+!)?([^!]+)$	bas	anchored=true;match-limit=1	0:3,-,0:3
+basic194	fowler/basic.toml	^([^!]+!)?([^!]+)$	bar!bas	anchored=true;match-limit=1	0:7,0:4,4:7
+basic195	fowler/basic.toml	^([^!]+!)?([^!]+)$	foo!bas	anchored=true;match-limit=1	0:7,0:4,4:7
+basic196	fowler/basic.toml	^.+!([^!]+!)([^!]+)$	foo!bar!bas	anchored=true;match-limit=1	0:11,4:8,8:11
+basic197	fowler/basic.toml	((foo)|(bar))!bas	bar!bas	anchored=true;match-limit=1	0:7,0:3,-,0:3
+basic198	fowler/basic.toml	((foo)|(bar))!bas	foo!bar!bas	match-limit=1	4:11,4:7,-,4:7
+basic199	fowler/basic.toml	((foo)|(bar))!bas	foo!bas	anchored=true;match-limit=1	0:7,0:3,0:3,-
+basic200	fowler/basic.toml	((foo)|bar)!bas	bar!bas	anchored=true;match-limit=1	0:7,0:3,-
+basic201	fowler/basic.toml	((foo)|bar)!bas	foo!bar!bas	match-limit=1	4:11,4:7,-
+basic202	fowler/basic.toml	((foo)|bar)!bas	foo!bas	anchored=true;match-limit=1	0:7,0:3,0:3
+basic203	fowler/basic.toml	(foo|(bar))!bas	bar!bas	anchored=true;match-limit=1	0:7,0:3,0:3
+basic204	fowler/basic.toml	(foo|(bar))!bas	foo!bar!bas	match-limit=1	4:11,4:7,4:7
+basic205	fowler/basic.toml	(foo|(bar))!bas	foo!bas	anchored=true;match-limit=1	0:7,0:3,-
+basic206	fowler/basic.toml	(foo|bar)!bas	bar!bas	anchored=true;match-limit=1	0:7,0:3
+basic207	fowler/basic.toml	(foo|bar)!bas	foo!bar!bas	match-limit=1	4:11,4:7
+basic208	fowler/basic.toml	(foo|bar)!bas	foo!bas	anchored=true;match-limit=1	0:7,0:3
+basic209	fowler/basic.toml	^(([^!]+!)?([^!]+)|.+!([^!]+!)([^!]+))$	foo!bar!bas	anchored=true;match-limit=1	0:11,0:11,-,-,4:8,8:11
+basic210	fowler/basic.toml	^([^!]+!)?([^!]+)$|^.+!([^!]+!)([^!]+)$	bas	anchored=true;match-limit=1	0:3,-,0:3,-,-
+basic211	fowler/basic.toml	^([^!]+!)?([^!]+)$|^.+!([^!]+!)([^!]+)$	bar!bas	anchored=true;match-limit=1	0:7,0:4,4:7,-,-
+basic212	fowler/basic.toml	^([^!]+!)?([^!]+)$|^.+!([^!]+!)([^!]+)$	foo!bar!bas	anchored=true;match-limit=1	0:11,-,-,4:8,8:11
+basic213	fowler/basic.toml	^([^!]+!)?([^!]+)$|^.+!([^!]+!)([^!]+)$	foo!bas	anchored=true;match-limit=1	0:7,0:4,4:7,-,-
+basic214	fowler/basic.toml	^(([^!]+!)?([^!]+)|.+!([^!]+!)([^!]+))$	bas	anchored=true;match-limit=1	0:3,0:3,-,0:3,-,-
+basic215	fowler/basic.toml	^(([^!]+!)?([^!]+)|.+!([^!]+!)([^!]+))$	bar!bas	anchored=true;match-limit=1	0:7,0:7,0:4,4:7,-,-
+basic216	fowler/basic.toml	^(([^!]+!)?([^!]+)|.+!([^!]+!)([^!]+))$	foo!bar!bas	anchored=true;match-limit=1	0:11,0:11,-,-,4:8,8:11
+basic217	fowler/basic.toml	^(([^!]+!)?([^!]+)|.+!([^!]+!)([^!]+))$	foo!bas	anchored=true;match-limit=1	0:7,0:7,0:4,4:7,-,-
+basic218	fowler/basic.toml	.*(/XXX).*	/XXX	anchored=true;match-limit=1	0:4,0:4
+basic219	fowler/basic.toml	.*(\\\\XXX).*	\\XXX	anchored=true;match-limit=1	0:4,0:4
+basic220	fowler/basic.toml	\\\\XXX	\\XXX	anchored=true;match-limit=1	0:4
+basic221	fowler/basic.toml	.*(/000).*	/000	anchored=true;match-limit=1	0:4,0:4
+basic222	fowler/basic.toml	.*(\\\\000).*	\\000	anchored=true;match-limit=1	0:4,0:4
+basic223	fowler/basic.toml	\\\\000	\\000	anchored=true;match-limit=1	0:4
+nullsubexpr3	fowler/nullsubexpr.toml	(a*)*	a	anchored=true;match-limit=1	0:1,0:1
+nullsubexpr4	fowler/nullsubexpr.toml	(a*)*	x	anchored=true;match-limit=1	0:0,0:0
+nullsubexpr5	fowler/nullsubexpr.toml	(a*)*	aaaaaa	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr6	fowler/nullsubexpr.toml	(a*)*	aaaaaax	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr7	fowler/nullsubexpr.toml	(a*)+	a	anchored=true;match-limit=1	0:1,0:1
+nullsubexpr8	fowler/nullsubexpr.toml	(a*)+	x	anchored=true;match-limit=1	0:0,0:0
+nullsubexpr9	fowler/nullsubexpr.toml	(a*)+	aaaaaa	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr10	fowler/nullsubexpr.toml	(a*)+	aaaaaax	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr11	fowler/nullsubexpr.toml	(a+)*	a	anchored=true;match-limit=1	0:1,0:1
+nullsubexpr12	fowler/nullsubexpr.toml	(a+)*	x	anchored=true;match-limit=1	0:0,-
+nullsubexpr13	fowler/nullsubexpr.toml	(a+)*	aaaaaa	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr14	fowler/nullsubexpr.toml	(a+)*	aaaaaax	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr15	fowler/nullsubexpr.toml	(a+)+	a	anchored=true;match-limit=1	0:1,0:1
+nullsubexpr16	fowler/nullsubexpr.toml	(a+)+	x	match-limit=1	
+nullsubexpr17	fowler/nullsubexpr.toml	(a+)+	aaaaaa	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr18	fowler/nullsubexpr.toml	(a+)+	aaaaaax	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr20	fowler/nullsubexpr.toml	([a]*)*	a	anchored=true;match-limit=1	0:1,0:1
+nullsubexpr21	fowler/nullsubexpr.toml	([a]*)*	x	anchored=true;match-limit=1	0:0,0:0
+nullsubexpr22	fowler/nullsubexpr.toml	([a]*)*	aaaaaa	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr23	fowler/nullsubexpr.toml	([a]*)*	aaaaaax	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr24	fowler/nullsubexpr.toml	([a]*)+	a	anchored=true;match-limit=1	0:1,0:1
+nullsubexpr25	fowler/nullsubexpr.toml	([a]*)+	x	anchored=true;match-limit=1	0:0,0:0
+nullsubexpr26	fowler/nullsubexpr.toml	([a]*)+	aaaaaa	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr27	fowler/nullsubexpr.toml	([a]*)+	aaaaaax	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr28	fowler/nullsubexpr.toml	([^b]*)*	a	anchored=true;match-limit=1	0:1,0:1
+nullsubexpr29	fowler/nullsubexpr.toml	([^b]*)*	b	anchored=true;match-limit=1	0:0,0:0
+nullsubexpr30	fowler/nullsubexpr.toml	([^b]*)*	aaaaaa	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr31	fowler/nullsubexpr.toml	([^b]*)*	aaaaaab	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr32	fowler/nullsubexpr.toml	([ab]*)*	a	anchored=true;match-limit=1	0:1,0:1
+nullsubexpr33	fowler/nullsubexpr.toml	([ab]*)*	aaaaaa	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr34	fowler/nullsubexpr.toml	([ab]*)*	ababab	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr35	fowler/nullsubexpr.toml	([ab]*)*	bababa	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr36	fowler/nullsubexpr.toml	([ab]*)*	b	anchored=true;match-limit=1	0:1,0:1
+nullsubexpr37	fowler/nullsubexpr.toml	([ab]*)*	bbbbbb	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr38	fowler/nullsubexpr.toml	([ab]*)*	aaaabcde	anchored=true;match-limit=1	0:5,0:5
+nullsubexpr39	fowler/nullsubexpr.toml	([^a]*)*	b	anchored=true;match-limit=1	0:1,0:1
+nullsubexpr40	fowler/nullsubexpr.toml	([^a]*)*	bbbbbb	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr41	fowler/nullsubexpr.toml	([^a]*)*	aaaaaa	anchored=true;match-limit=1	0:0,0:0
+nullsubexpr42	fowler/nullsubexpr.toml	([^ab]*)*	ccccxx	anchored=true;match-limit=1	0:6,0:6
+nullsubexpr43	fowler/nullsubexpr.toml	([^ab]*)*	ababab	anchored=true;match-limit=1	0:0,0:0
+nullsubexpr46	fowler/nullsubexpr.toml	((z)+|a)*	zabcde	anchored=true;match-limit=1	0:2,1:2,0:1
+nullsubexpr64	fowler/nullsubexpr.toml	(a*)*(x)	x	anchored=true;match-limit=1	0:1,0:0,0:1
+nullsubexpr65	fowler/nullsubexpr.toml	(a*)*(x)	ax	anchored=true;match-limit=1	0:2,0:1,1:2
+nullsubexpr66	fowler/nullsubexpr.toml	(a*)*(x)	axa	anchored=true;match-limit=1	0:2,0:1,1:2
+nullsubexpr68	fowler/nullsubexpr.toml	(a*)+(x)	x	anchored=true;match-limit=1	0:1,0:0,0:1
+nullsubexpr69	fowler/nullsubexpr.toml	(a*)+(x)	ax	anchored=true;match-limit=1	0:2,0:1,1:2
+nullsubexpr70	fowler/nullsubexpr.toml	(a*)+(x)	axa	anchored=true;match-limit=1	0:2,0:1,1:2
+nullsubexpr72	fowler/nullsubexpr.toml	(a*){2}(x)	x	anchored=true;match-limit=1	0:1,0:0,0:1
+nullsubexpr73	fowler/nullsubexpr.toml	(a*){2}(x)	ax	anchored=true;match-limit=1	0:2,1:1,1:2
+nullsubexpr74	fowler/nullsubexpr.toml	(a*){2}(x)	axa	anchored=true;match-limit=1	0:2,1:1,1:2
+repetition10	fowler/repetition.toml	((..)|(.))		match-limit=1	
+repetition11	fowler/repetition.toml	((..)|(.))((..)|(.))		match-limit=1	
+repetition12	fowler/repetition.toml	((..)|(.))((..)|(.))((..)|(.))		match-limit=1	
+repetition14	fowler/repetition.toml	((..)|(.)){1}		match-limit=1	
+repetition15	fowler/repetition.toml	((..)|(.)){2}		match-limit=1	
+repetition16	fowler/repetition.toml	((..)|(.)){3}		match-limit=1	
+repetition18	fowler/repetition.toml	((..)|(.))*		anchored=true;match-limit=1	0:0,-,-,-
+repetition20	fowler/repetition.toml	((..)|(.))	a	anchored=true;match-limit=1	0:1,0:1,-,0:1
+repetition21	fowler/repetition.toml	((..)|(.))((..)|(.))	a	match-limit=1	
+repetition22	fowler/repetition.toml	((..)|(.))((..)|(.))((..)|(.))	a	match-limit=1	
+repetition24	fowler/repetition.toml	((..)|(.)){1}	a	anchored=true;match-limit=1	0:1,0:1,-,0:1
+repetition25	fowler/repetition.toml	((..)|(.)){2}	a	match-limit=1	
+repetition26	fowler/repetition.toml	((..)|(.)){3}	a	match-limit=1	
+repetition28	fowler/repetition.toml	((..)|(.))*	a	anchored=true;match-limit=1	0:1,0:1,-,0:1
+repetition30	fowler/repetition.toml	((..)|(.))	aa	anchored=true;match-limit=1	0:2,0:2,0:2,-
+repetition31	fowler/repetition.toml	((..)|(.))((..)|(.))	aa	anchored=true;match-limit=1	0:2,0:1,-,0:1,1:2,-,1:2
+repetition32	fowler/repetition.toml	((..)|(.))((..)|(.))((..)|(.))	aa	match-limit=1	
+repetition34	fowler/repetition.toml	((..)|(.)){1}	aa	anchored=true;match-limit=1	0:2,0:2,0:2,-
+repetition35	fowler/repetition.toml	((..)|(.)){2}	aa	anchored=true;match-limit=1	0:2,1:2,-,1:2
+repetition36	fowler/repetition.toml	((..)|(.)){3}	aa	match-limit=1	
+repetition38	fowler/repetition.toml	((..)|(.))*	aa	anchored=true;match-limit=1	0:2,0:2,0:2,-
+repetition40	fowler/repetition.toml	((..)|(.))	aaa	anchored=true;match-limit=1	0:2,0:2,0:2,-
+repetition41	fowler/repetition.toml	((..)|(.))((..)|(.))	aaa	anchored=true;match-limit=1	0:3,0:2,0:2,-,2:3,-,2:3
+repetition42	fowler/repetition.toml	((..)|(.))((..)|(.))((..)|(.))	aaa	anchored=true;match-limit=1	0:3,0:1,-,0:1,1:2,-,1:2,2:3,-,2:3
+repetition44	fowler/repetition.toml	((..)|(.)){1}	aaa	anchored=true;match-limit=1	0:2,0:2,0:2,-
+repetition46	fowler/repetition.toml	((..)|(.)){2}	aaa	anchored=true;match-limit=1	0:3,2:3,0:2,2:3
+repetition47	fowler/repetition.toml	((..)|(.)){3}	aaa	anchored=true;match-limit=1	0:3,2:3,-,2:3
+repetition50	fowler/repetition.toml	((..)|(.))*	aaa	anchored=true;match-limit=1	0:3,2:3,0:2,2:3
+repetition52	fowler/repetition.toml	((..)|(.))	aaaa	anchored=true;match-limit=1	0:2,0:2,0:2,-
+repetition53	fowler/repetition.toml	((..)|(.))((..)|(.))	aaaa	anchored=true;match-limit=1	0:4,0:2,0:2,-,2:4,2:4,-
+repetition54	fowler/repetition.toml	((..)|(.))((..)|(.))((..)|(.))	aaaa	anchored=true;match-limit=1	0:4,0:2,0:2,-,2:3,-,2:3,3:4,-,3:4
+repetition56	fowler/repetition.toml	((..)|(.)){1}	aaaa	anchored=true;match-limit=1	0:2,0:2,0:2,-
+repetition57	fowler/repetition.toml	((..)|(.)){2}	aaaa	anchored=true;match-limit=1	0:4,2:4,2:4,-
+repetition59	fowler/repetition.toml	((..)|(.)){3}	aaaa	anchored=true;match-limit=1	0:4,3:4,0:2,3:4
+repetition61	fowler/repetition.toml	((..)|(.))*	aaaa	anchored=true;match-limit=1	0:4,2:4,2:4,-
+repetition63	fowler/repetition.toml	((..)|(.))	aaaaa	anchored=true;match-limit=1	0:2,0:2,0:2,-
+repetition64	fowler/repetition.toml	((..)|(.))((..)|(.))	aaaaa	anchored=true;match-limit=1	0:4,0:2,0:2,-,2:4,2:4,-
+repetition65	fowler/repetition.toml	((..)|(.))((..)|(.))((..)|(.))	aaaaa	anchored=true;match-limit=1	0:5,0:2,0:2,-,2:4,2:4,-,4:5,-,4:5
+repetition67	fowler/repetition.toml	((..)|(.)){1}	aaaaa	anchored=true;match-limit=1	0:2,0:2,0:2,-
+repetition68	fowler/repetition.toml	((..)|(.)){2}	aaaaa	anchored=true;match-limit=1	0:4,2:4,2:4,-
+repetition70	fowler/repetition.toml	((..)|(.)){3}	aaaaa	anchored=true;match-limit=1	0:5,4:5,2:4,4:5
+repetition73	fowler/repetition.toml	((..)|(.))*	aaaaa	anchored=true;match-limit=1	0:5,4:5,2:4,4:5
+repetition75	fowler/repetition.toml	((..)|(.))	aaaaaa	anchored=true;match-limit=1	0:2,0:2,0:2,-
+repetition76	fowler/repetition.toml	((..)|(.))((..)|(.))	aaaaaa	anchored=true;match-limit=1	0:4,0:2,0:2,-,2:4,2:4,-
+repetition77	fowler/repetition.toml	((..)|(.))((..)|(.))((..)|(.))	aaaaaa	anchored=true;match-limit=1	0:6,0:2,0:2,-,2:4,2:4,-,4:6,4:6,-
+repetition79	fowler/repetition.toml	((..)|(.)){1}	aaaaaa	anchored=true;match-limit=1	0:2,0:2,0:2,-
+repetition80	fowler/repetition.toml	((..)|(.)){2}	aaaaaa	anchored=true;match-limit=1	0:4,2:4,2:4,-
+repetition81	fowler/repetition.toml	((..)|(.)){3}	aaaaaa	anchored=true;match-limit=1	0:6,4:6,4:6,-
+repetition83	fowler/repetition.toml	((..)|(.))*	aaaaaa	anchored=true;match-limit=1	0:6,4:6,4:6,-
+repetition-expensive90	fowler/repetition.toml	X(.?){0,}Y	X1234567Y	anchored=true;match-limit=1	0:9,7:8
+repetition-expensive91	fowler/repetition.toml	X(.?){1,}Y	X1234567Y	anchored=true;match-limit=1	0:9,7:8
+repetition-expensive92	fowler/repetition.toml	X(.?){2,}Y	X1234567Y	anchored=true;match-limit=1	0:9,7:8
+repetition-expensive93	fowler/repetition.toml	X(.?){3,}Y	X1234567Y	anchored=true;match-limit=1	0:9,7:8
+repetition-expensive94	fowler/repetition.toml	X(.?){4,}Y	X1234567Y	anchored=true;match-limit=1	0:9,7:8
+repetition-expensive95	fowler/repetition.toml	X(.?){5,}Y	X1234567Y	anchored=true;match-limit=1	0:9,7:8
+repetition-expensive96	fowler/repetition.toml	X(.?){6,}Y	X1234567Y	anchored=true;match-limit=1	0:9,7:8
+repetition-expensive97	fowler/repetition.toml	X(.?){7,}Y	X1234567Y	anchored=true;match-limit=1	0:9,7:8
+repetition-expensive98	fowler/repetition.toml	X(.?){8,}Y	X1234567Y	anchored=true;match-limit=1	0:9,8:8
+repetition-expensive100	fowler/repetition.toml	X(.?){0,8}Y	X1234567Y	anchored=true;match-limit=1	0:9,8:8
+repetition-expensive102	fowler/repetition.toml	X(.?){1,8}Y	X1234567Y	anchored=true;match-limit=1	0:9,8:8
+repetition-expensive104	fowler/repetition.toml	X(.?){2,8}Y	X1234567Y	anchored=true;match-limit=1	0:9,8:8
+repetition-expensive106	fowler/repetition.toml	X(.?){3,8}Y	X1234567Y	anchored=true;match-limit=1	0:9,8:8
+repetition-expensive108	fowler/repetition.toml	X(.?){4,8}Y	X1234567Y	anchored=true;match-limit=1	0:9,8:8
+repetition-expensive110	fowler/repetition.toml	X(.?){5,8}Y	X1234567Y	anchored=true;match-limit=1	0:9,8:8
+repetition-expensive112	fowler/repetition.toml	X(.?){6,8}Y	X1234567Y	anchored=true;match-limit=1	0:9,8:8
+repetition-expensive114	fowler/repetition.toml	X(.?){7,8}Y	X1234567Y	anchored=true;match-limit=1	0:9,8:8
+repetition-expensive115	fowler/repetition.toml	X(.?){8,8}Y	X1234567Y	anchored=true;match-limit=1	0:9,8:8
+repetition-expensive127	fowler/repetition.toml	(a|ab|c|bcd){0,}(d*)	ababcd	anchored=true;match-limit=1	0:1,0:1,1:1
+repetition-expensive129	fowler/repetition.toml	(a|ab|c|bcd){1,}(d*)	ababcd	anchored=true;match-limit=1	0:1,0:1,1:1
+repetition-expensive130	fowler/repetition.toml	(a|ab|c|bcd){2,}(d*)	ababcd	anchored=true;match-limit=1	0:6,3:6,6:6
+repetition-expensive131	fowler/repetition.toml	(a|ab|c|bcd){3,}(d*)	ababcd	anchored=true;match-limit=1	0:6,3:6,6:6
+repetition-expensive132	fowler/repetition.toml	(a|ab|c|bcd){4,}(d*)	ababcd	match-limit=1	
+repetition-expensive134	fowler/repetition.toml	(a|ab|c|bcd){0,10}(d*)	ababcd	anchored=true;match-limit=1	0:1,0:1,1:1
+repetition-expensive136	fowler/repetition.toml	(a|ab|c|bcd){1,10}(d*)	ababcd	anchored=true;match-limit=1	0:1,0:1,1:1
+repetition-expensive137	fowler/repetition.toml	(a|ab|c|bcd){2,10}(d*)	ababcd	anchored=true;match-limit=1	0:6,3:6,6:6
+repetition-expensive138	fowler/repetition.toml	(a|ab|c|bcd){3,10}(d*)	ababcd	anchored=true;match-limit=1	0:6,3:6,6:6
+repetition-expensive139	fowler/repetition.toml	(a|ab|c|bcd){4,10}(d*)	ababcd	match-limit=1	
+repetition-expensive141	fowler/repetition.toml	(a|ab|c|bcd)*(d*)	ababcd	anchored=true;match-limit=1	0:1,0:1,1:1
+repetition-expensive143	fowler/repetition.toml	(a|ab|c|bcd)+(d*)	ababcd	anchored=true;match-limit=1	0:1,0:1,1:1
+repetition-expensive149	fowler/repetition.toml	(ab|a|c|bcd){0,}(d*)	ababcd	anchored=true;match-limit=1	0:6,4:5,5:6
+repetition-expensive151	fowler/repetition.toml	(ab|a|c|bcd){1,}(d*)	ababcd	anchored=true;match-limit=1	0:6,4:5,5:6
+repetition-expensive153	fowler/repetition.toml	(ab|a|c|bcd){2,}(d*)	ababcd	anchored=true;match-limit=1	0:6,4:5,5:6
+repetition-expensive155	fowler/repetition.toml	(ab|a|c|bcd){3,}(d*)	ababcd	anchored=true;match-limit=1	0:6,4:5,5:6
+repetition-expensive156	fowler/repetition.toml	(ab|a|c|bcd){4,}(d*)	ababcd	match-limit=1	
+repetition-expensive158	fowler/repetition.toml	(ab|a|c|bcd){0,10}(d*)	ababcd	anchored=true;match-limit=1	0:6,4:5,5:6
+repetition-expensive160	fowler/repetition.toml	(ab|a|c|bcd){1,10}(d*)	ababcd	anchored=true;match-limit=1	0:6,4:5,5:6
+repetition-expensive162	fowler/repetition.toml	(ab|a|c|bcd){2,10}(d*)	ababcd	anchored=true;match-limit=1	0:6,4:5,5:6
+repetition-expensive164	fowler/repetition.toml	(ab|a|c|bcd){3,10}(d*)	ababcd	anchored=true;match-limit=1	0:6,4:5,5:6
+repetition-expensive165	fowler/repetition.toml	(ab|a|c|bcd){4,10}(d*)	ababcd	match-limit=1	
+repetition-expensive167	fowler/repetition.toml	(ab|a|c|bcd)*(d*)	ababcd	anchored=true;match-limit=1	0:6,4:5,5:6
+repetition-expensive169	fowler/repetition.toml	(ab|a|c|bcd)+(d*)	ababcd	anchored=true;match-limit=1	0:6,4:5,5:6
+1	iter.toml	a	aaa		0:1;1:2;2:3
+2	iter.toml	a	aba		0:1;2:3
+empty1	iter.toml				0:0
+empty2	iter.toml		abc		0:0;1:1;2:2;3:3
+empty3	iter.toml	(?:)	abc		0:0;1:1;2:2;3:3
+empty4	iter.toml	(?:)*	abc		0:0;1:1;2:2;3:3
+empty5	iter.toml	(?:)+	abc		0:0;1:1;2:2;3:3
+empty6	iter.toml	(?:)?	abc		0:0;1:1;2:2;3:3
+empty7	iter.toml	(?:)(?:)	abc		0:0;1:1;2:2;3:3
+empty8	iter.toml	(?:)+|z	abc		0:0;1:1;2:2;3:3
+empty9	iter.toml	z|(?:)+	abc		0:0;1:1;2:2;3:3
+empty10	iter.toml	(?:)+|b	abc		0:0;1:1;2:2;3:3
+empty11	iter.toml	b|(?:)+	abc		0:0;1:2;3:3
+start1	iter.toml	^a	a		0:1
+start2	iter.toml	^a	aa		0:1
+anchored1	iter.toml	a	a	anchored=true	0:1
+anchored2	iter.toml	a	aa	anchored=true	0:1;1:2
+anchored3	iter.toml	a	aaba	anchored=true	0:1;1:2
+nonempty-followedby-empty	iter.toml	abc|.*?	abczzz		0:3;4:4;5:5;6:6
+nonempty-followedby-oneempty	iter.toml	abc|.*?	abcz		0:3;4:4
+nonempty-followedby-onemixed	iter.toml	abc|.*?	abczabc		0:3;4:7
+nonempty-followedby-twomixed	iter.toml	abc|.*?	abczzabc		0:3;4:4;5:8
+nul	line-terminator.toml	(?m)^[a-z]+$	\u{0}abc\u{0}	line-terminator=\\x00	1:4
+dot-changes-with-line-terminator	line-terminator.toml	.	\u{0}\n	line-terminator=\\x00	1:2
+not-line-feed	line-terminator.toml	(?m)^[a-z]+$	\nabc\n	line-terminator=\\x00	
+carriage	line-terminator.toml	(?m)^[a-z]+	ABC\rabc	line-terminator=\\r;bounds=4:7	4:7
+word-byte	line-terminator.toml	(?m)^[a-z]+$	ZabcZ	line-terminator=Z	1:4
+non-word-byte	line-terminator.toml	(?m)^[a-z]+$	%abc%	line-terminator=%	1:4
+word-boundary	line-terminator.toml	(?m)^\\b[a-z]+\\b$	ZabcZ	line-terminator=Z	
+word-boundary-at	line-terminator.toml	(?m)^\\b[a-z]+\\b$	ZabcZ	anchored=true;line-terminator=Z;bounds=1:4	
+not-word-boundary-at	line-terminator.toml	(?m)^\\B[a-z]+\\B$	ZabcZ	anchored=true;line-terminator=Z;bounds=1:4	1:4
+ascii-literal	misc.toml	a	a		0:1
+ascii-literal-not	misc.toml	a	z		
+ascii-literal-anchored	misc.toml	a	a	anchored=true	0:1
+ascii-literal-anchored-not	misc.toml	a	z	anchored=true	
+anchor-start-end-line	misc.toml	(?m)^bar$	foo\nbar\nbaz		4:7
+prefix-literal-match	misc.toml	^abc	abc		0:3
+prefix-literal-match-ascii	misc.toml	^abc	abc	unicode=false;utf8=false	0:3
+prefix-literal-no-match	misc.toml	^abc	zabc		
+one-literal-edge	misc.toml	abc	xxxxxab		
+terminates	misc.toml	a$	a		0:1
+suffix-100	misc.toml	.*abcd	abcd		0:4
+suffix-200	misc.toml	.*(?:abcd)+	abcd		0:4
+suffix-300	misc.toml	.*(?:abcd)+	abcdabcd		0:8
+suffix-400	misc.toml	.*(?:abcd)+	abcdxabcd		0:9
+suffix-500	misc.toml	.*x(?:abcd)+	abcdxabcd		0:9
+suffix-600	misc.toml	[^abcd]*x(?:abcd)+	abcdxabcd		4:9
+basic1	multiline.toml	(?m)^[a-z]+$	abc\ndef\nxyz		0:3;4:7;8:11
+basic1-crlf	multiline.toml	(?Rm)^[a-z]+$	abc\ndef\nxyz		0:3;4:7;8:11
+basic1-crlf-cr	multiline.toml	(?Rm)^[a-z]+$	abc\rdef\rxyz		0:3;4:7;8:11
+basic2	multiline.toml	(?m)^$	abc\ndef\nxyz		
+basic2-crlf	multiline.toml	(?Rm)^$	abc\ndef\nxyz		
+basic2-crlf-cr	multiline.toml	(?Rm)^$	abc\rdef\rxyz		
+basic3	multiline.toml	(?m)^	abc\ndef\nxyz		0:0;4:4;8:8
+basic3-crlf	multiline.toml	(?Rm)^	abc\ndef\nxyz		0:0;4:4;8:8
+basic3-crlf-cr	multiline.toml	(?Rm)^	abc\rdef\rxyz		0:0;4:4;8:8
+basic4	multiline.toml	(?m)$	abc\ndef\nxyz		3:3;7:7;11:11
+basic4-crlf	multiline.toml	(?Rm)$	abc\ndef\nxyz		3:3;7:7;11:11
+basic4-crlf-cr	multiline.toml	(?Rm)$	abc\rdef\rxyz		3:3;7:7;11:11
+basic5	multiline.toml	(?m)^[a-z]	abc\ndef\nxyz		0:1;4:5;8:9
+basic5-crlf	multiline.toml	(?Rm)^[a-z]	abc\ndef\nxyz		0:1;4:5;8:9
+basic5-crlf-cr	multiline.toml	(?Rm)^[a-z]	abc\rdef\rxyz		0:1;4:5;8:9
+basic6	multiline.toml	(?m)[a-z]^	abc\ndef\nxyz		
+basic6-crlf	multiline.toml	(?Rm)[a-z]^	abc\ndef\nxyz		
+basic6-crlf-cr	multiline.toml	(?Rm)[a-z]^	abc\rdef\rxyz		
+basic7	multiline.toml	(?m)[a-z]$	abc\ndef\nxyz		2:3;6:7;10:11
+basic7-crlf	multiline.toml	(?Rm)[a-z]$	abc\ndef\nxyz		2:3;6:7;10:11
+basic7-crlf-cr	multiline.toml	(?Rm)[a-z]$	abc\rdef\rxyz		2:3;6:7;10:11
+basic8	multiline.toml	(?m)$[a-z]	abc\ndef\nxyz		
+basic8-crlf	multiline.toml	(?Rm)$[a-z]	abc\ndef\nxyz		
+basic8-crlf-cr	multiline.toml	(?Rm)$[a-z]	abc\rdef\rxyz		
+basic9	multiline.toml	(?m)^$			0:0
+basic9-crlf	multiline.toml	(?Rm)^$			0:0
+repeat1	multiline.toml	(?m)(?:^$)*	a\nb\nc		0:0;1:1;2:2;3:3;4:4;5:5
+repeat1-crlf	multiline.toml	(?Rm)(?:^$)*	a\nb\nc		0:0;1:1;2:2;3:3;4:4;5:5
+repeat1-crlf-cr	multiline.toml	(?Rm)(?:^$)*	a\rb\rc		0:0;1:1;2:2;3:3;4:4;5:5
+repeat1-no-multi	multiline.toml	(?:^$)*	a\nb\nc		0:0;1:1;2:2;3:3;4:4;5:5
+repeat1-no-multi-crlf	multiline.toml	(?R)(?:^$)*	a\nb\nc		0:0;1:1;2:2;3:3;4:4;5:5
+repeat1-no-multi-crlf-cr	multiline.toml	(?R)(?:^$)*	a\rb\rc		0:0;1:1;2:2;3:3;4:4;5:5
+repeat2	multiline.toml	(?m)(?:^|a)+	a\naaa\n		0:0;2:2;3:5;6:6
+repeat2-crlf	multiline.toml	(?Rm)(?:^|a)+	a\naaa\n		0:0;2:2;3:5;6:6
+repeat2-crlf-cr	multiline.toml	(?Rm)(?:^|a)+	a\raaa\r		0:0;2:2;3:5;6:6
+repeat2-no-multi	multiline.toml	(?:^|a)+	a\naaa\n		0:0;2:5
+repeat2-no-multi-crlf	multiline.toml	(?R)(?:^|a)+	a\naaa\n		0:0;2:5
+repeat2-no-multi-crlf-cr	multiline.toml	(?R)(?:^|a)+	a\raaa\r		0:0;2:5
+repeat3	multiline.toml	(?m)(?:^|a)*	a\naaa\n		0:0;1:1;2:2;3:5;6:6
+repeat3-crlf	multiline.toml	(?Rm)(?:^|a)*	a\naaa\n		0:0;1:1;2:2;3:5;6:6
+repeat3-crlf-cr	multiline.toml	(?Rm)(?:^|a)*	a\raaa\r		0:0;1:1;2:2;3:5;6:6
+repeat3-no-multi	multiline.toml	(?:^|a)*	a\naaa\n		0:0;1:1;2:5;6:6
+repeat3-no-multi-crlf	multiline.toml	(?R)(?:^|a)*	a\naaa\n		0:0;1:1;2:5;6:6
+repeat3-no-multi-crlf-cr	multiline.toml	(?R)(?:^|a)*	a\raaa\r		0:0;1:1;2:5;6:6
+repeat4	multiline.toml	(?m)(?:^|a+)	a\naaa\n		0:0;2:2;3:5;6:6
+repeat4-crlf	multiline.toml	(?Rm)(?:^|a+)	a\naaa\n		0:0;2:2;3:5;6:6
+repeat4-crlf-cr	multiline.toml	(?Rm)(?:^|a+)	a\raaa\r		0:0;2:2;3:5;6:6
+repeat4-no-multi	multiline.toml	(?:^|a+)	a\naaa\n		0:0;2:5
+repeat4-no-multi-crlf	multiline.toml	(?R)(?:^|a+)	a\naaa\n		0:0;2:5
+repeat4-no-multi-crlf-cr	multiline.toml	(?R)(?:^|a+)	a\raaa\r		0:0;2:5
+repeat5	multiline.toml	(?m)(?:^|a*)	a\naaa\n		0:0;1:1;2:2;3:5;6:6
+repeat5-crlf	multiline.toml	(?Rm)(?:^|a*)	a\naaa\n		0:0;1:1;2:2;3:5;6:6
+repeat5-crlf-cr	multiline.toml	(?Rm)(?:^|a*)	a\raaa\r		0:0;1:1;2:2;3:5;6:6
+repeat5-no-multi	multiline.toml	(?:^|a*)	a\naaa\n		0:0;1:1;2:5;6:6
+repeat5-no-multi-crlf	multiline.toml	(?R)(?:^|a*)	a\naaa\n		0:0;1:1;2:5;6:6
+repeat5-no-multi-crlf-cr	multiline.toml	(?R)(?:^|a*)	a\raaa\r		0:0;1:1;2:5;6:6
+repeat6	multiline.toml	(?m)(?:^[a-z])+	abc\ndef\nxyz		0:1;4:5;8:9
+repeat6-crlf	multiline.toml	(?Rm)(?:^[a-z])+	abc\ndef\nxyz		0:1;4:5;8:9
+repeat6-crlf-cr	multiline.toml	(?Rm)(?:^[a-z])+	abc\rdef\rxyz		0:1;4:5;8:9
+repeat6-no-multi	multiline.toml	(?:^[a-z])+	abc\ndef\nxyz		0:1
+repeat6-no-multi-crlf	multiline.toml	(?R)(?:^[a-z])+	abc\ndef\nxyz		0:1
+repeat6-no-multi-crlf-cr	multiline.toml	(?R)(?:^[a-z])+	abc\rdef\rxyz		0:1
+repeat7	multiline.toml	(?m)(?:^[a-z]{3}\\n?)+	abc\ndef\nxyz		0:11
+repeat7-crlf	multiline.toml	(?Rm)(?:^[a-z]{3}\\n?)+	abc\ndef\nxyz		0:11
+repeat7-crlf-cr	multiline.toml	(?Rm)(?:^[a-z]{3}\\r?)+	abc\rdef\rxyz		0:11
+repeat7-no-multi	multiline.toml	(?:^[a-z]{3}\\n?)+	abc\ndef\nxyz		0:4
+repeat7-no-multi-crlf	multiline.toml	(?R)(?:^[a-z]{3}\\n?)+	abc\ndef\nxyz		0:4
+repeat7-no-multi-crlf-cr	multiline.toml	(?R)(?:^[a-z]{3}\\r?)+	abc\rdef\rxyz		0:4
+repeat8	multiline.toml	(?m)(?:^[a-z]{3}\\n?)*	abc\ndef\nxyz		0:11
+repeat8-crlf	multiline.toml	(?Rm)(?:^[a-z]{3}\\n?)*	abc\ndef\nxyz		0:11
+repeat8-crlf-cr	multiline.toml	(?Rm)(?:^[a-z]{3}\\r?)*	abc\rdef\rxyz		0:11
+repeat8-no-multi	multiline.toml	(?:^[a-z]{3}\\n?)*	abc\ndef\nxyz		0:4;5:5;6:6;7:7;8:8;9:9;10:10;11:11
+repeat8-no-multi-crlf	multiline.toml	(?R)(?:^[a-z]{3}\\n?)*	abc\ndef\nxyz		0:4;5:5;6:6;7:7;8:8;9:9;10:10;11:11
+repeat8-no-multi-crlf-cr	multiline.toml	(?R)(?:^[a-z]{3}\\r?)*	abc\rdef\rxyz		0:4;5:5;6:6;7:7;8:8;9:9;10:10;11:11
+repeat9	multiline.toml	(?m)(?:\\n?[a-z]{3}$)+	abc\ndef\nxyz		0:11
+repeat9-crlf	multiline.toml	(?Rm)(?:\\n?[a-z]{3}$)+	abc\ndef\nxyz		0:11
+repeat9-crlf-cr	multiline.toml	(?Rm)(?:\\r?[a-z]{3}$)+	abc\rdef\rxyz		0:11
+repeat9-no-multi	multiline.toml	(?:\\n?[a-z]{3}$)+	abc\ndef\nxyz		7:11
+repeat9-no-multi-crlf	multiline.toml	(?R)(?:\\n?[a-z]{3}$)+	abc\ndef\nxyz		7:11
+repeat9-no-multi-crlf-cr	multiline.toml	(?R)(?:\\r?[a-z]{3}$)+	abc\rdef\rxyz		7:11
+repeat10	multiline.toml	(?m)(?:\\n?[a-z]{3}$)*	abc\ndef\nxyz		0:11
+repeat10-crlf	multiline.toml	(?Rm)(?:\\n?[a-z]{3}$)*	abc\ndef\nxyz		0:11
+repeat10-crlf-cr	multiline.toml	(?Rm)(?:\\r?[a-z]{3}$)*	abc\rdef\rxyz		0:11
+repeat10-no-multi	multiline.toml	(?:\\n?[a-z]{3}$)*	abc\ndef\nxyz		0:0;1:1;2:2;3:3;4:4;5:5;6:6;7:11
+repeat10-no-multi-crlf	multiline.toml	(?R)(?:\\n?[a-z]{3}$)*	abc\ndef\nxyz		0:0;1:1;2:2;3:3;4:4;5:5;6:6;7:11
+repeat10-no-multi-crlf-cr	multiline.toml	(?R)(?:\\r?[a-z]{3}$)*	abc\rdef\rxyz		0:0;1:1;2:2;3:3;4:4;5:5;6:6;7:11
+repeat11	multiline.toml	(?m)^*	\naa\n		0:0;1:1;2:2;3:3;4:4
+repeat11-crlf	multiline.toml	(?Rm)^*	\naa\n		0:0;1:1;2:2;3:3;4:4
+repeat11-crlf-cr	multiline.toml	(?Rm)^*	\raa\r		0:0;1:1;2:2;3:3;4:4
+repeat11-no-multi	multiline.toml	^*	\naa\n		0:0;1:1;2:2;3:3;4:4
+repeat11-no-multi-crlf	multiline.toml	(?R)^*	\naa\n		0:0;1:1;2:2;3:3;4:4
+repeat11-no-multi-crlf-cr	multiline.toml	(?R)^*	\raa\r		0:0;1:1;2:2;3:3;4:4
+repeat12	multiline.toml	(?m)^+	\naa\n		0:0;1:1;4:4
+repeat12-crlf	multiline.toml	(?Rm)^+	\naa\n		0:0;1:1;4:4
+repeat12-crlf-cr	multiline.toml	(?Rm)^+	\raa\r		0:0;1:1;4:4
+repeat12-no-multi	multiline.toml	^+	\naa\n		0:0
+repeat12-no-multi-crlf	multiline.toml	(?R)^+	\naa\n		0:0
+repeat12-no-multi-crlf-cr	multiline.toml	(?R)^+	\raa\r		0:0
+repeat13	multiline.toml	(?m)$*	\naa\n		0:0;1:1;2:2;3:3;4:4
+repeat13-crlf	multiline.toml	(?Rm)$*	\naa\n		0:0;1:1;2:2;3:3;4:4
+repeat13-crlf-cr	multiline.toml	(?Rm)$*	\raa\r		0:0;1:1;2:2;3:3;4:4
+repeat13-no-multi	multiline.toml	$*	\naa\n		0:0;1:1;2:2;3:3;4:4
+repeat13-no-multi-crlf	multiline.toml	(?R)$*	\naa\n		0:0;1:1;2:2;3:3;4:4
+repeat13-no-multi-crlf-cr	multiline.toml	(?R)$*	\raa\r		0:0;1:1;2:2;3:3;4:4
+repeat14	multiline.toml	(?m)$+	\naa\n		0:0;3:3;4:4
+repeat14-crlf	multiline.toml	(?Rm)$+	\naa\n		0:0;3:3;4:4
+repeat14-crlf-cr	multiline.toml	(?Rm)$+	\raa\r		0:0;3:3;4:4
+repeat14-no-multi	multiline.toml	$+	\naa\n		4:4
+repeat14-no-multi-crlf	multiline.toml	(?R)$+	\naa\n		4:4
+repeat14-no-multi-crlf-cr	multiline.toml	(?R)$+	\raa\r		4:4
+repeat15	multiline.toml	(?m)(?:$\\n)+	\n\naaa\n\n		0:2;5:7
+repeat15-crlf	multiline.toml	(?Rm)(?:$\\n)+	\n\naaa\n\n		0:2;5:7
+repeat15-crlf-cr	multiline.toml	(?Rm)(?:$\\r)+	\r\raaa\r\r		0:2;5:7
+repeat15-no-multi	multiline.toml	(?:$\\n)+	\n\naaa\n\n		
+repeat15-no-multi-crlf	multiline.toml	(?R)(?:$\\n)+	\n\naaa\n\n		
+repeat15-no-multi-crlf-cr	multiline.toml	(?R)(?:$\\r)+	\r\raaa\r\r		
+repeat16	multiline.toml	(?m)(?:$\\n)*	\n\naaa\n\n		0:2;3:3;4:4;5:7
+repeat16-crlf	multiline.toml	(?Rm)(?:$\\n)*	\n\naaa\n\n		0:2;3:3;4:4;5:7
+repeat16-crlf-cr	multiline.toml	(?Rm)(?:$\\r)*	\r\raaa\r\r		0:2;3:3;4:4;5:7
+repeat16-no-multi	multiline.toml	(?:$\\n)*	\n\naaa\n\n		0:0;1:1;2:2;3:3;4:4;5:5;6:6;7:7
+repeat16-no-multi-crlf	multiline.toml	(?R)(?:$\\n)*	\n\naaa\n\n		0:0;1:1;2:2;3:3;4:4;5:5;6:6;7:7
+repeat16-no-multi-crlf-cr	multiline.toml	(?R)(?:$\\r)*	\r\raaa\r\r		0:0;1:1;2:2;3:3;4:4;5:5;6:6;7:7
+repeat17	multiline.toml	(?m)(?:$\\n^)+	\n\naaa\n\n		0:2;5:7
+repeat17-crlf	multiline.toml	(?Rm)(?:$\\n^)+	\n\naaa\n\n		0:2;5:7
+repeat17-crlf-cr	multiline.toml	(?Rm)(?:$\\r^)+	\r\raaa\r\r		0:2;5:7
+repeat17-no-multi	multiline.toml	(?:$\\n^)+	\n\naaa\n\n		
+repeat17-no-multi-crlf	multiline.toml	(?R)(?:$\\n^)+	\n\naaa\n\n		
+repeat17-no-multi-crlf-cr	multiline.toml	(?R)(?:$\\r^)+	\r\raaa\r\r		
+repeat18	multiline.toml	(?m)(?:^|$)+	\n\naaa\n\n		0:0;1:1;2:2;5:5;6:6;7:7
+repeat18-crlf	multiline.toml	(?Rm)(?:^|$)+	\n\naaa\n\n		0:0;1:1;2:2;5:5;6:6;7:7
+repeat18-crlf-cr	multiline.toml	(?Rm)(?:^|$)+	\r\raaa\r\r		0:0;1:1;2:2;5:5;6:6;7:7
+repeat18-no-multi	multiline.toml	(?:^|$)+	\n\naaa\n\n		0:0;7:7
+repeat18-no-multi-crlf	multiline.toml	(?R)(?:^|$)+	\n\naaa\n\n		0:0;7:7
+repeat18-no-multi-crlf-cr	multiline.toml	(?R)(?:^|$)+	\r\raaa\r\r		0:0;7:7
+match-line-100	multiline.toml	(?m)^.+$	aa\naaaaaaaaaaaaaaaaaaa\n		0:2;3:22
+match-line-100-crlf	multiline.toml	(?Rm)^.+$	aa\naaaaaaaaaaaaaaaaaaa\n		0:2;3:22
+match-line-100-crlf-cr	multiline.toml	(?Rm)^.+$	aa\raaaaaaaaaaaaaaaaaaa\r		0:2;3:22
+match-line-200	multiline.toml	(?m)^.+$	aa\naaaaaaaaaaaaaaaaaaa\n	unicode=false;utf8=false	0:2;3:22
+match-line-200-crlf	multiline.toml	(?Rm)^.+$	aa\naaaaaaaaaaaaaaaaaaa\n	unicode=false;utf8=false	0:2;3:22
+match-line-200-crlf-cr	multiline.toml	(?Rm)^.+$	aa\raaaaaaaaaaaaaaaaaaa\r	unicode=false;utf8=false	0:2;3:22
+case1	no-unicode.toml	a	A	unicode=false;case-insensitive=true	0:1
+case2	no-unicode.toml	[a-z]+	AaAaA	unicode=false;case-insensitive=true	0:5
+case3	no-unicode.toml	[a-z]+	aAKaA	case-insensitive=true	0:7
+case4	no-unicode.toml	[a-z]+	aAKaA	unicode=false;case-insensitive=true	0:2;5:7
+negate1	no-unicode.toml	[^a]	δ		0:2
+negate2	no-unicode.toml	[^a]	δ	unicode=false;utf8=false	0:1;1:2
+null-bytes1	no-unicode.toml	[^\\x00]+\\x00	foo\u{0}	unicode=false;utf8=false	0:4
+word-ascii	no-unicode.toml	\\w+	aδ	unicode=false	0:1
+word-unicode	no-unicode.toml	\\w+	aδ		0:3
+decimal-ascii	no-unicode.toml	\\d+	1२३9	unicode=false	0:1;7:8
+decimal-unicode	no-unicode.toml	\\d+	1२३9		0:8
+space-ascii	no-unicode.toml	\\s+	  	unicode=false	0:1
+space-unicode	no-unicode.toml	\\s+	  		0:4
+iter1-bytes	no-unicode.toml		☃	utf8=false	0:0;1:1;2:2;3:3
+iter1-utf8	no-unicode.toml		☃		0:0;3:3
+anchored-iter-empty-utf8	no-unicode.toml		a☃z	utf8=true;anchored=true	0:0;1:1
+perl-class-decimal	regex-lite.toml	\\d	᠕	unicode=true	
+perl-class-space	regex-lite.toml	\\s	 	unicode=true	
+perl-class-word	regex-lite.toml	\\w	δ	unicode=true	
+word-boundary	regex-lite.toml	\\b	δ	unicode=true	
+word-boundary-negated	regex-lite.toml	\\B	δ	unicode=true	0:0;2:2
+empty-no-split-codepoint	regex-lite.toml		💩	unicode=true	0:0;4:4
+dot-always-matches-codepoint	regex-lite.toml	.	💩	unicode=false	0:4
+negated-class-always-matches-codepoint	regex-lite.toml	[^a]	💩	unicode=false	0:4
+case-insensitive-is-ascii-only	regex-lite.toml	s	ſ	unicode=true;case-insensitive=true	
+invalid-regex-no-crash-100	regression.toml	(*)		compiles=false	
+invalid-regex-no-crash-200	regression.toml	(?:?)		compiles=false	
+invalid-regex-no-crash-300	regression.toml	(?)		compiles=false	
+invalid-regex-no-crash-400	regression.toml	*		compiles=false	
+unsorted-binary-search-100	regression.toml	(?i-u)[a_]+	A_		0:2
+unsorted-binary-search-200	regression.toml	(?i-u)[A_]+	a_		0:2
+unicode-case-lower-nocase-flag	regression.toml	(?i)\\p{Ll}+	ΛΘΓΔα		0:10
+negated-char-class-100	regression.toml	(?i)[^x]	x		
+negated-char-class-200	regression.toml	(?i)[^x]	X		
+ascii-word-underscore	regression.toml	[[:word:]]	_		0:1
+captures-repeat	regression.toml	([a-f]){2}(?P<foo>[x-z])	abx		0:3,1:2,2:3
+alt-in-alt-100	regression.toml	ab?|$	az		0:1;2:2
+alt-in-alt-200	regression.toml	^(?:.*?)(?:\\n|\\r\\n?|$)	ab\rcd		0:3
+leftmost-first-prefix	regression.toml	z*azb	azb		0:3
+many-alternates	regression.toml	1|2|3|4|5|6|7|8|9|10|int	int		0:3
+word-boundary-alone-100	regression.toml	\\b	Should this (work?)		0:0;6:6;7:7;11:11;13:13;17:17
+word-boundary-alone-200	regression.toml	\\b	a b c		0:0;1:1;2:2;3:3;4:4;5:5
+word-boundary-ascii-no-capture	regression.toml	\\B	𨼾	unicode=false;utf8=false	0:0;1:1;2:2;3:3;4:4
+word-boundary-ascii-capture	regression.toml	(?:\\B)	𨼾	unicode=false;utf8=false	0:0;1:1;2:2;3:3;4:4
+partial-anchor	regression.toml	^a|b	ba		0:1
+endl-or-word-boundary	regression.toml	(?m:$)|(?-u:\\b)	񠡎		4:4
+zero-or-end	regression.toml	(?i-u:\\x00)|$	󦠯		4:4
+y-or-endl	regression.toml	(?i-u:y)|(?m:$)	򴌱		4:4
+word-boundary-start-x	regression.toml	(?u:\\b)^(?-u:X)	X		0:1
+word-boundary-ascii-start-x	regression.toml	(?-u:\\b)^(?-u:X)	X		0:1
+end-not-word-boundary	regression.toml	$\\B	񜄤򵝬	unicode=false;utf8=false	8:8
+partial-anchor-alternate-begin	regression.toml	^a|z	yyyyya		
+partial-anchor-alternate-end	regression.toml	a$|z	ayyyyy		
+lits-unambiguous-100	regression.toml	(?:ABC|CDA|BC)X	CDAX		0:4
+lits-unambiguous-200	regression.toml	((IMG|CAM|MG|MB2)_|(DSCN|CIMG))(?P<n>[0-9]+)$	CIMG2341		0:8,0:4,-,0:4,4:8
+negated-full-byte-range	regression.toml	[^\\x00-\\xFF]		unicode=false;utf8=false	
+strange-anchor-non-complete-prefix	regression.toml	a^{2}			
+strange-anchor-non-complete-suffix	regression.toml	${2}a			
+captures-after-dfa-premature-end-100	regression.toml	a(b*(X|$))?	abcbX		0:1,-,-
+captures-after-dfa-premature-end-200	regression.toml	a(bc*(X|$))?	abcbX		0:1,-,-
+captures-after-dfa-premature-end-300	regression.toml	(aa$)?	aaz		0:0,-;1:1,-;2:2,-;3:3,-
+captures-after-dfa-premature-end-400	regression.toml	(a)\\d*\\.?\\d+\\b	a0.0c		0:2,0:1
+literal-panic	regression.toml	typename type\\-parameter\\-[0-9]+\\-[0-9]+::.+	test		
+empty-flag-expr	regression.toml	(?:(?:(?x)))			0:0
+invalid-repetition	regression.toml	(?m){1,1}		compiles=false	
+flags-are-unset	regression.toml	(?:(?i)foo)|Bar	foo Foo bar Bar		0:3;4:7;12:15
+empty-group-with-unicode	regression.toml	(?:)Ј01	zЈ01		1:5
+word-boundary-weird	regression.toml	\\b..\\b	I have 12, he has 2!		0:2;7:9;9:11;11:13;17:19
+word-boundary-weird-ascii	regression.toml	\\b..\\b	I have 12, he has 2!	unicode=false;utf8=false	0:2;7:9;9:11;11:13;17:19
+word-boundary-weird-minimal-ascii	regression.toml	\\b..\\b	az,,b	unicode=false;utf8=false	0:2;2:4
+reverse-suffix-100	regression.toml	[0-4][0-4][0-4]000	153.230000		4:10
+reverse-suffix-200	regression.toml	[0-9][0-9][0-9]000	153.230000\n		4:10
+reverse-suffix-300	regression.toml	\\w+foobar\\b	xyzfoobarZ	unicode=false;utf8=false	
+reverse-suffix-start-of-match-failure-010	regression.toml	.abb|b	zabb		0:4
+reverse-suffix-start-of-match-failure-011	regression.toml	.bb|b	zabb		1:4
+reverse-suffix-start-of-match-failure-012	regression.toml	.abb|b	zzzabbz		2:6
+reverse-suffix-start-of-match-failure-020	regression.toml	\\s+\\w+bb|b	 zabb		0:5
+reverse-suffix-start-of-match-failure-030	regression.toml	(?:[a-wyz]{3}|[a-wyz]).b	xaaabb		1:6
+reverse-suffix-start-of-match-failure-040	regression.toml	(?:[ac-z]{2}b[ac-z])?[ac-z]b	!aabaab		1:7
+reverse-suffix-start-of-match-failure-050	regression.toml	(?:[a-z]cb|c)[a-z]*b	!acbzb		1:6
+reverse-suffix-rejected-fallback-prefilter-010	regression.toml	(?:ab|c)*c	cabac	match-limit=1	0:1
+reverse-suffix-required-class-separator-010	regression.toml	\\w+\\s+Holmes	abcHolmes xyz Holmes		10:20
+reverse-suffix-required-class-separator-020	regression.toml	(?:.abc)?a+b+c	xabcabc		0:7
+adjacent-line-boundary-100	regression.toml	(?m)^(?:[^ ]+?)$	line1\nline2		0:5;6:11
+adjacent-line-boundary-200	regression.toml	(?m)^(?:[^ ]+?)$	A\nB		0:1;2:3
+anchored-prefix-100	regression.toml	^a[[:^space:]]	a 		
+anchored-prefix-200	regression.toml	^a[[:^space:]]	foo boo a		
+anchored-prefix-300	regression.toml	^-[a-z]	r-f		
+aho-corasick-100	regression.toml	samwise|sam|a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z|A|B|C|D|E|F|G|H|I|J|K|L|M|N|O|P|Q|R|S|T|U|V|W|X|Y|Z	samwise		0:7
+interior-anchor-capture	regression.toml	(a$)b$	ab		
+ruff-whitespace-around-keywords	regression.toml	^(a|ab)$	ab	unicode=false;utf8=true;anchored=true	0:2,0:2
+i429-0	regression.toml	(?:(?-u:\\b)|(?u:h))+	h	unicode=true;utf8=false	0:0;1:1
+i429-1	regression.toml	(?u:\\B)	鋸	unicode=true;utf8=false	
+i429-2	regression.toml	(?:(?u:\\b)|(?s-u:.))+	oB	unicode=true;utf8=false	0:0;1:2
+i429-3	regression.toml	(?:(?-u:\\B)|(?su:.))+	󾾀	unicode=true;utf8=false	0:0;1:1;2:2;3:3;4:4
+i429-3-utf8	regression.toml	(?:(?-u:\\B)|(?su:.))+	󾾀	unicode=true;utf8=true	0:0;4:4
+i429-4	regression.toml	(?m:$)(?m:^)(?su:.)	\n‣	unicode=true;utf8=false	0:1
+i429-5	regression.toml	(?m:$)^(?m:^)	\n	unicode=true;utf8=false	0:0
+i429-6	regression.toml	(?P<kp>(?iu:do)(?m:$))*	dodo	unicode=true;utf8=false	0:0,-;1:1,-;2:4,2:4
+i429-7	regression.toml	(?u:\\B)	䡁	unicode=true;utf8=false	
+i429-8	regression.toml	(?:(?-u:\\b)|(?u:[\\u{0}-W]))+	0	unicode=true;utf8=false	0:0;1:1
+i429-9	regression.toml	((?m:$)(?-u:\\B)(?s-u:.)(?-u:\\B)$)	\n\n	unicode=true;utf8=false	1:2,1:2
+i429-10	regression.toml	(?m:$)(?m:$)^(?su:.)	\n¨ 	unicode=true;utf8=false	0:1
+i429-11	regression.toml	(?-u:\\B)(?m:^)	0\n	unicode=true;utf8=false	2:2
+i429-12	regression.toml	(?:(?u:\\b)|(?-u:.))+	0	unicode=true;utf8=false	0:0;1:1
+fowler-basic154-unanchored	regression.toml	a([bc]*)c*	abc		0:3,1:3
+word-boundary-interact-poorly-with-literal-optimizations	regression.toml	(?i:(?:\\b|_)win(?:32|64|dows)?(?:\\b|_))	ubi-Darwin-x86_64.tar.gz		
+impossible-branch	regression.toml	.*[^\\s\\S]A|B	B		0:1
+captures-wrong-order	regression.toml	(a){0}(a)	a		0:1,-,0:1
+negated-unicode-word-boundary-dfa-fail	regression.toml	\\B.*	!˗		0:3
+missed-match	regression.toml	e..+e.ee>	Zeee.eZZZZZZZZeee>eeeeeee>		1:26
+reverse-inner-plus-shorter-than-expected	regression.toml	(?:(\\d+)[:.])?(\\d{1,2})[:.](\\d{2})	102:12:39		0:9,0:3,4:6,7:9
+reverse-inner-short	regression.toml	(?:([0-9][0-9][0-9]):)?([0-9][0-9]):([0-9][0-9])	102:12:39		0:9,0:3,4:6,7:9
+reverse-inner-start-of-match-failure-010	regression.toml	(?:..acbb|b)a(?:c|d)	xzbacbbac		1:9
+reverse-inner-start-of-match-failure-011	regression.toml	(?:\\s+.\\w+acbb|b)a(?:c|d)	 xzbacbbac		0:10
+reverse-inner-later-literal-010	regression.toml	(?:..acbb|b)a(?:c|d)	xzbacbbac		1:9
+reverse-inner-start-of-match-failure-020	regression.toml	(?:[ac-z]{3}|[ac-z])(?:aba|baa)	!aaabaa		1:7
+reverse-inner-rejected-fallback-prefilter-010	regression.toml	(?:ab|c)*c[de]*	cabac	match-limit=1	0:1
+reverse-inner-required-class-separator-010	regression.toml	\\w+\\s+Holmes\\s+\\w+	abcHolmes xyz Holmes tail		10:25
+reverse-inner-required-class-separator-020	regression.toml	(?:.abc)?a+b+c.*	xabcabc		0:7
+reverse-inner-leading-class-separator-010	regression.toml	\\s[A-Za-z]{0,12}ing\\s	 xingabcing 		0:12
+non-prefix-literal-quit-state	regression.toml	.+\\b\\n	β77\n		0:5
+hir-optimization-out-of-order-class	regression.toml	^[[:alnum:]./-]+$	a-b		0:3
+improper-reverse-suffix-optimization	regression.toml	(\\\\N\\{[^}]+})|([{}])	hiya \\N{snowman} bye		5:16,5:16,-
+unicode-word-start	substring.toml	\\b[0-9]+\\b	β123	bounds=2:5	
+unicode-word-end	substring.toml	\\b[0-9]+\\b	123β	bounds=0:3	
+ascii-word-start	substring.toml	\\b[0-9]+\\b	β123	unicode=false;bounds=2:5	2:5
+ascii-word-end	substring.toml	\\b[0-9]+\\b	123β	unicode=false;bounds=0:3	0:3
+literal1	unicode.toml	☃	☃		0:3
+literal2	unicode.toml	☃+	☃		0:3
+literal3	unicode.toml	☃+	☃	case-insensitive=true	0:3
+literal4	unicode.toml	Δ	δ	case-insensitive=true	0:2
+wb-100	unicode.toml	\\d\\b	6δ		
+wb-200	unicode.toml	\\d\\b	6 		0:1
+wb-300	unicode.toml	\\d\\B	6δ		0:1
+wb-400	unicode.toml	\\d\\B	6 		
+class1	unicode.toml	[☃Ⅰ]+	☃		0:3
+class2	unicode.toml	\\pN	Ⅰ		0:3
+class3	unicode.toml	\\pN+	Ⅰ1Ⅱ2		0:8
+class4	unicode.toml	\\PN+	abⅠ		0:2
+class5	unicode.toml	[\\PN]+	abⅠ		0:2
+class6	unicode.toml	[^\\PN]+	abⅠ		2:5
+class7	unicode.toml	\\p{Lu}+	ΛΘΓΔα		0:8
+class8	unicode.toml	\\p{Lu}+	ΛΘΓΔα	case-insensitive=true	0:10
+class9	unicode.toml	\\pL+	ΛΘΓΔα		0:10
+class10	unicode.toml	\\p{Ll}+	ΛΘΓΔα		8:10
+perl1	unicode.toml	\\w+	dδd		0:4
+perl2	unicode.toml	\\w+	⥡		
+perl3	unicode.toml	\\W+	⥡		0:3
+perl4	unicode.toml	\\d+	1२३9		0:8
+perl5	unicode.toml	\\d+	Ⅱ		
+perl6	unicode.toml	\\D+	Ⅱ		0:3
+perl7	unicode.toml	\\s+	 		0:3
+perl8	unicode.toml	\\s+	☃		
+perl9	unicode.toml	\\S+	☃		0:3
+class-gencat1	unicode.toml	\\p{Cased_Letter}	Ａ		0:3
+class-gencat2	unicode.toml	\\p{Close_Punctuation}	❯		0:3
+class-gencat3	unicode.toml	\\p{Connector_Punctuation}	⁀		0:3
+class-gencat4	unicode.toml	\\p{Control}			0:2
+class-gencat5	unicode.toml	\\p{Currency_Symbol}	￡		0:3
+class-gencat6	unicode.toml	\\p{Dash_Punctuation}	〰		0:3
+class-gencat7	unicode.toml	\\p{Decimal_Number}	𑓙		0:4
+class-gencat8	unicode.toml	\\p{Enclosing_Mark}	꙲		0:3
+class-gencat9	unicode.toml	\\p{Final_Punctuation}	⸡		0:3
+class-gencat10	unicode.toml	\\p{Format}	󠁿		0:4
+class-gencat11	unicode.toml	\\p{Initial_Punctuation}	⸜		0:3
+class-gencat12	unicode.toml	\\p{Letter}	Έ		0:2
+class-gencat13	unicode.toml	\\p{Letter_Number}	ↂ		0:3
+class-gencat14	unicode.toml	\\p{Line_Separator}	 		0:3
+class-gencat15	unicode.toml	\\p{Lowercase_Letter}	ϛ		0:2
+class-gencat16	unicode.toml	\\p{Mark}	󠇯		0:4
+class-gencat17	unicode.toml	\\p{Math}	⋿		0:3
+class-gencat18	unicode.toml	\\p{Modifier_Letter}	𖭃		0:4
+class-gencat19	unicode.toml	\\p{Modifier_Symbol}	🏿		0:4
+class-gencat20	unicode.toml	\\p{Nonspacing_Mark}	𞥊		0:4
+class-gencat21	unicode.toml	\\p{Number}	⓿		0:3
+class-gencat22	unicode.toml	\\p{Open_Punctuation}	｟		0:3
+class-gencat23	unicode.toml	\\p{Other}	௉		0:3
+class-gencat24	unicode.toml	\\p{Other_Letter}	ꓷ		0:3
+class-gencat25	unicode.toml	\\p{Other_Number}	㉏		0:3
+class-gencat26	unicode.toml	\\p{Other_Punctuation}	𞥞		0:4
+class-gencat27	unicode.toml	\\p{Other_Symbol}	⅌		0:3
+class-gencat28	unicode.toml	\\p{Paragraph_Separator}	 		0:3
+class-gencat29	unicode.toml	\\p{Private_Use}	􏿽		0:4
+class-gencat30	unicode.toml	\\p{Punctuation}	𑁍		0:4
+class-gencat31	unicode.toml	\\p{Separator}	　		0:3
+class-gencat32	unicode.toml	\\p{Space_Separator}	 		0:3
+class-gencat33	unicode.toml	\\p{Spacing_Mark}	𖽾		0:4
+class-gencat34	unicode.toml	\\p{Symbol}	⯈		0:3
+class-gencat35	unicode.toml	\\p{Titlecase_Letter}	ῼ		0:3
+class-gencat36	unicode.toml	\\p{Unassigned}	􏿿		0:4
+class-gencat37	unicode.toml	\\p{Uppercase_Letter}	Ꝋ		0:3
+class-emoji1	unicode.toml	\\p{Emoji}	⏩		0:3
+class-emoji2	unicode.toml	\\p{emoji}	🈚		0:4
+class-emoji3	unicode.toml	\\p{extendedpictographic}	🩮		0:4
+class-emoji4	unicode.toml	\\p{extendedpictographic}	🿽		0:4
+class-gcb1	unicode.toml	\\p{grapheme_cluster_break=prepend}	𑵆		0:4
+class-gcb2	unicode.toml	\\p{gcb=regional_indicator}	🇦		0:4
+class-gcb3	unicode.toml	\\p{gcb=ri}	🇧		0:4
+class-gcb4	unicode.toml	\\p{regionalindicator}	🇿		0:4
+class-gcb5	unicode.toml	\\p{gcb=lvt}	즉		0:3
+class-gcb6	unicode.toml	\\p{gcb=zwj}	‍		0:3
+class-word-break1	unicode.toml	\\p{word_break=Hebrew_Letter}	צּ		0:3
+class-word-break2	unicode.toml	\\p{wb=hebrewletter}	צּ		0:3
+class-word-break3	unicode.toml	\\p{wb=ExtendNumLet}	＿		0:3
+class-word-break4	unicode.toml	\\p{wb=WSegSpace}	　		0:3
+class-word-break5	unicode.toml	\\p{wb=numeric}	𞥐		0:4
+class-sentence-break1	unicode.toml	\\p{sentence_break=Lower}	ѩ		0:2
+class-sentence-break2	unicode.toml	\\p{sb=lower}	ѩ		0:2
+class-sentence-break3	unicode.toml	\\p{sb=Close}	｠		0:3
+class-sentence-break4	unicode.toml	\\p{sb=Close}	🙷		0:4
+class-sentence-break5	unicode.toml	\\p{sb=SContinue}	､		0:3
+empty-utf8yes	utf8.toml		☃	unicode=true;utf8=true	0:0;3:3
+empty-utf8no	utf8.toml		☃	unicode=true;utf8=false	0:0;1:1;2:2;3:3
+empty-utf8yes-bounds	utf8.toml		𝛃	unicode=true;utf8=true;bounds=1:3	
+empty-utf8no-bounds	utf8.toml		𝛃	unicode=true;utf8=false;bounds=1:3	1:1;2:2;3:3
+empty-utf8yes-anchored	utf8.toml		𝛃	unicode=true;utf8=true;anchored=true	0:0
+empty-utf8no-anchored	utf8.toml		𝛃	unicode=true;utf8=false;anchored=true	0:0;1:1;2:2;3:3;4:4
+empty-utf8yes-anchored-bounds	utf8.toml		𝛃	unicode=true;utf8=true;anchored=true;bounds=1:3	
+empty-utf8no-anchored-bounds	utf8.toml		𝛃	unicode=true;utf8=false;anchored=true;bounds=1:3	1:1;2:2;3:3
+empty-utf8yes-startbound	utf8.toml		𝛃	unicode=true;utf8=true;bounds=1:4	4:4
+empty-utf8no-startbound	utf8.toml		𝛃	unicode=true;utf8=false;bounds=1:4	1:1;2:2;3:3;4:4
+empty-utf8yes-anchored-startbound	utf8.toml		𝛃	unicode=true;utf8=true;anchored=true;bounds=1:4	
+empty-utf8no-anchored-startbound	utf8.toml		𝛃	unicode=true;utf8=false;anchored=true;bounds=1:4	1:1;2:2;3:3;4:4
+empty-utf8yes-anchored-endbound	utf8.toml		𝛃	unicode=true;utf8=true;anchored=true;bounds=4:4	4:4
+empty-utf8no-anchored-endbound	utf8.toml		𝛃	unicode=true;utf8=false;anchored=true;bounds=4:4	4:4
+word-start-ascii-010	word-boundary-special.toml	\\b{start}	a	unicode=false	0:0
+word-start-ascii-020	word-boundary-special.toml	\\b{start}	a 	unicode=false	0:0
+word-start-ascii-030	word-boundary-special.toml	\\b{start}	 a 	unicode=false	1:1
+word-start-ascii-040	word-boundary-special.toml	\\b{start}		unicode=false	
+word-start-ascii-050	word-boundary-special.toml	\\b{start}	ab	unicode=false	0:0
+word-start-ascii-060	word-boundary-special.toml	\\b{start}	𝛃	unicode=false	
+word-start-ascii-060-bounds	word-boundary-special.toml	\\b{start}	𝛃	unicode=false;bounds=2:3	
+word-start-ascii-070	word-boundary-special.toml	\\b{start}	 𝛃 	unicode=false	
+word-start-ascii-080	word-boundary-special.toml	\\b{start}	𝛃𐆀	unicode=false	
+word-start-ascii-090	word-boundary-special.toml	\\b{start}	𝛃b	unicode=false	4:4
+word-start-ascii-110	word-boundary-special.toml	\\b{start}	b𝛃	unicode=false	0:0
+word-end-ascii-010	word-boundary-special.toml	\\b{end}	a	unicode=false	1:1
+word-end-ascii-020	word-boundary-special.toml	\\b{end}	a 	unicode=false	1:1
+word-end-ascii-030	word-boundary-special.toml	\\b{end}	 a 	unicode=false	2:2
+word-end-ascii-040	word-boundary-special.toml	\\b{end}		unicode=false	
+word-end-ascii-050	word-boundary-special.toml	\\b{end}	ab	unicode=false	2:2
+word-end-ascii-060	word-boundary-special.toml	\\b{end}	𝛃	unicode=false	
+word-end-ascii-060-bounds	word-boundary-special.toml	\\b{end}	𝛃	unicode=false;bounds=2:3	
+word-end-ascii-070	word-boundary-special.toml	\\b{end}	 𝛃 	unicode=false	
+word-end-ascii-080	word-boundary-special.toml	\\b{end}	𝛃𐆀	unicode=false	
+word-end-ascii-090	word-boundary-special.toml	\\b{end}	𝛃b	unicode=false	5:5
+word-end-ascii-110	word-boundary-special.toml	\\b{end}	b𝛃	unicode=false	1:1
+word-start-unicode-010	word-boundary-special.toml	\\b{start}	a	unicode=true	0:0
+word-start-unicode-020	word-boundary-special.toml	\\b{start}	a 	unicode=true	0:0
+word-start-unicode-030	word-boundary-special.toml	\\b{start}	 a 	unicode=true	1:1
+word-start-unicode-040	word-boundary-special.toml	\\b{start}		unicode=true	
+word-start-unicode-050	word-boundary-special.toml	\\b{start}	ab	unicode=true	0:0
+word-start-unicode-060	word-boundary-special.toml	\\b{start}	𝛃	unicode=true	0:0
+word-start-unicode-060-bounds	word-boundary-special.toml	\\b{start}	𝛃	unicode=true;bounds=2:3	
+word-start-unicode-070	word-boundary-special.toml	\\b{start}	 𝛃 	unicode=true	1:1
+word-start-unicode-080	word-boundary-special.toml	\\b{start}	𝛃𐆀	unicode=true	0:0
+word-start-unicode-090	word-boundary-special.toml	\\b{start}	𝛃b	unicode=true	0:0
+word-start-unicode-110	word-boundary-special.toml	\\b{start}	b𝛃	unicode=true	0:0
+word-end-unicode-010	word-boundary-special.toml	\\b{end}	a	unicode=true	1:1
+word-end-unicode-020	word-boundary-special.toml	\\b{end}	a 	unicode=true	1:1
+word-end-unicode-030	word-boundary-special.toml	\\b{end}	 a 	unicode=true	2:2
+word-end-unicode-040	word-boundary-special.toml	\\b{end}		unicode=true	
+word-end-unicode-050	word-boundary-special.toml	\\b{end}	ab	unicode=true	2:2
+word-end-unicode-060	word-boundary-special.toml	\\b{end}	𝛃	unicode=true	4:4
+word-end-unicode-060-bounds	word-boundary-special.toml	\\b{end}	𝛃	unicode=true;bounds=2:3	
+word-end-unicode-070	word-boundary-special.toml	\\b{end}	 𝛃 	unicode=true	5:5
+word-end-unicode-080	word-boundary-special.toml	\\b{end}	𝛃𐆀	unicode=true	4:4
+word-end-unicode-090	word-boundary-special.toml	\\b{end}	𝛃b	unicode=true	5:5
+word-end-unicode-110	word-boundary-special.toml	\\b{end}	b𝛃	unicode=true	5:5
+word-start-half-ascii-010	word-boundary-special.toml	\\b{start-half}	a	unicode=false	0:0
+word-start-half-ascii-020	word-boundary-special.toml	\\b{start-half}	a 	unicode=false	0:0;2:2
+word-start-half-ascii-030	word-boundary-special.toml	\\b{start-half}	 a 	unicode=false	0:0;1:1;3:3
+word-start-half-ascii-040	word-boundary-special.toml	\\b{start-half}		unicode=false	0:0
+word-start-half-ascii-050	word-boundary-special.toml	\\b{start-half}	ab	unicode=false	0:0
+word-start-half-ascii-060	word-boundary-special.toml	\\b{start-half}	𝛃	unicode=false	0:0;4:4
+word-start-half-ascii-060-noutf8	word-boundary-special.toml	\\b{start-half}	𝛃	unicode=false;utf8=false	0:0;1:1;2:2;3:3;4:4
+word-start-half-ascii-060-bounds	word-boundary-special.toml	\\b{start-half}	𝛃	unicode=false;bounds=2:3	
+word-start-half-ascii-070	word-boundary-special.toml	\\b{start-half}	 𝛃 	unicode=false	0:0;1:1;5:5;6:6
+word-start-half-ascii-080	word-boundary-special.toml	\\b{start-half}	𝛃𐆀	unicode=false	0:0;4:4;8:8
+word-start-half-ascii-090	word-boundary-special.toml	\\b{start-half}	𝛃b	unicode=false	0:0;4:4
+word-start-half-ascii-110	word-boundary-special.toml	\\b{start-half}	b𝛃	unicode=false	0:0;5:5
+word-end-half-ascii-010	word-boundary-special.toml	\\b{end-half}	a	unicode=false	1:1
+word-end-half-ascii-020	word-boundary-special.toml	\\b{end-half}	a 	unicode=false	1:1;2:2
+word-end-half-ascii-030	word-boundary-special.toml	\\b{end-half}	 a 	unicode=false	0:0;2:2;3:3
+word-end-half-ascii-040	word-boundary-special.toml	\\b{end-half}		unicode=false	0:0
+word-end-half-ascii-050	word-boundary-special.toml	\\b{end-half}	ab	unicode=false	2:2
+word-end-half-ascii-060	word-boundary-special.toml	\\b{end-half}	𝛃	unicode=false	0:0;4:4
+word-end-half-ascii-060-bounds	word-boundary-special.toml	\\b{end-half}	𝛃	unicode=false;bounds=2:3	
+word-end-half-ascii-070	word-boundary-special.toml	\\b{end-half}	 𝛃 	unicode=false	0:0;1:1;5:5;6:6
+word-end-half-ascii-080	word-boundary-special.toml	\\b{end-half}	𝛃𐆀	unicode=false	0:0;4:4;8:8
+word-end-half-ascii-090	word-boundary-special.toml	\\b{end-half}	𝛃b	unicode=false	0:0;5:5
+word-end-half-ascii-110	word-boundary-special.toml	\\b{end-half}	b𝛃	unicode=false	1:1;5:5
+word-start-half-unicode-010	word-boundary-special.toml	\\b{start-half}	a	unicode=true	0:0
+word-start-half-unicode-020	word-boundary-special.toml	\\b{start-half}	a 	unicode=true	0:0;2:2
+word-start-half-unicode-030	word-boundary-special.toml	\\b{start-half}	 a 	unicode=true	0:0;1:1;3:3
+word-start-half-unicode-040	word-boundary-special.toml	\\b{start-half}		unicode=true	0:0
+word-start-half-unicode-050	word-boundary-special.toml	\\b{start-half}	ab	unicode=true	0:0
+word-start-half-unicode-060	word-boundary-special.toml	\\b{start-half}	𝛃	unicode=true	0:0
+word-start-half-unicode-060-bounds	word-boundary-special.toml	\\b{start-half}	𝛃	unicode=true;bounds=2:3	
+word-start-half-unicode-070	word-boundary-special.toml	\\b{start-half}	 𝛃 	unicode=true	0:0;1:1;6:6
+word-start-half-unicode-080	word-boundary-special.toml	\\b{start-half}	𝛃𐆀	unicode=true	0:0;8:8
+word-start-half-unicode-090	word-boundary-special.toml	\\b{start-half}	𝛃b	unicode=true	0:0
+word-start-half-unicode-110	word-boundary-special.toml	\\b{start-half}	b𝛃	unicode=true	0:0
+word-end-half-unicode-010	word-boundary-special.toml	\\b{end-half}	a	unicode=true	1:1
+word-end-half-unicode-020	word-boundary-special.toml	\\b{end-half}	a 	unicode=true	1:1;2:2
+word-end-half-unicode-030	word-boundary-special.toml	\\b{end-half}	 a 	unicode=true	0:0;2:2;3:3
+word-end-half-unicode-040	word-boundary-special.toml	\\b{end-half}		unicode=true	0:0
+word-end-half-unicode-050	word-boundary-special.toml	\\b{end-half}	ab	unicode=true	2:2
+word-end-half-unicode-060	word-boundary-special.toml	\\b{end-half}	𝛃	unicode=true	4:4
+word-end-half-unicode-060-bounds	word-boundary-special.toml	\\b{end-half}	𝛃	unicode=true;bounds=2:3	
+word-end-half-unicode-070	word-boundary-special.toml	\\b{end-half}	 𝛃 	unicode=true	0:0;5:5;6:6
+word-end-half-unicode-080	word-boundary-special.toml	\\b{end-half}	𝛃𐆀	unicode=true	4:4;8:8
+word-end-half-unicode-090	word-boundary-special.toml	\\b{end-half}	𝛃b	unicode=true	5:5
+word-end-half-unicode-110	word-boundary-special.toml	\\b{end-half}	b𝛃	unicode=true	5:5
+word-start-half-ascii-carriage	word-boundary-special.toml	\\b{start-half}[a-z]+	ABC\rabc	bounds=4:7	4:7
+word-start-half-ascii-linefeed	word-boundary-special.toml	\\b{start-half}[a-z]+	ABC\nabc	bounds=4:7	4:7
+word-start-half-ascii-customlineterm	word-boundary-special.toml	\\b{start-half}[a-z]+	ABC!abc	line-terminator=!;bounds=4:7	4:7
+wb1	word-boundary.toml	\\b		unicode=false	
+wb2	word-boundary.toml	\\b	a	unicode=false	0:0;1:1
+wb3	word-boundary.toml	\\b	ab	unicode=false	0:0;2:2
+wb4	word-boundary.toml	^\\b	ab	unicode=false	0:0
+wb5	word-boundary.toml	\\b$	ab	unicode=false	2:2
+wb6	word-boundary.toml	^\\b$	ab	unicode=false	
+wb7	word-boundary.toml	\\bbar\\b	nobar bar foo bar	unicode=false	6:9;14:17
+wb8	word-boundary.toml	a\\b	faoa x	unicode=false	3:4
+wb9	word-boundary.toml	\\bbar	bar x	unicode=false	0:3
+wb10	word-boundary.toml	\\bbar	foo\nbar x	unicode=false	4:7
+wb11	word-boundary.toml	bar\\b	foobar	unicode=false	3:6
+wb12	word-boundary.toml	bar\\b	foobar\nxxx	unicode=false	3:6
+wb13	word-boundary.toml	(?:foo|bar|[A-Z])\\b	foo	unicode=false	0:3
+wb14	word-boundary.toml	(?:foo|bar|[A-Z])\\b	foo\n	unicode=false	0:3
+wb15	word-boundary.toml	\\b(?:foo|bar|[A-Z])	foo	unicode=false	0:3
+wb16	word-boundary.toml	\\b(?:foo|bar|[A-Z])\\b	X	unicode=false	0:1
+wb17	word-boundary.toml	\\b(?:foo|bar|[A-Z])\\b	XY	unicode=false	
+wb18	word-boundary.toml	\\b(?:foo|bar|[A-Z])\\b	bar	unicode=false	0:3
+wb19	word-boundary.toml	\\b(?:foo|bar|[A-Z])\\b	foo	unicode=false	0:3
+wb20	word-boundary.toml	\\b(?:foo|bar|[A-Z])\\b	foo\n	unicode=false	0:3
+wb21	word-boundary.toml	\\b(?:foo|bar|[A-Z])\\b	ffoo bbar N x	unicode=false	10:11
+wb22	word-boundary.toml	\\b(?:fo|foo)\\b	fo	unicode=false	0:2
+wb23	word-boundary.toml	\\b(?:fo|foo)\\b	foo	unicode=false	0:3
+wb24	word-boundary.toml	\\b\\b		unicode=false	
+wb25	word-boundary.toml	\\b\\b	a	unicode=false	0:0;1:1
+wb26	word-boundary.toml	\\b$		unicode=false	
+wb27	word-boundary.toml	\\b$	x	unicode=false	1:1
+wb28	word-boundary.toml	\\b$	y x	unicode=false	3:3
+wb29	word-boundary.toml	(?-u:\\b).$	x		0:1
+wb30	word-boundary.toml	^\\b(?:fo|foo)\\b	fo	unicode=false	0:2
+wb31	word-boundary.toml	^\\b(?:fo|foo)\\b	foo	unicode=false	0:3
+wb32	word-boundary.toml	^\\b$		unicode=false	
+wb33	word-boundary.toml	^\\b$	x	unicode=false	
+wb34	word-boundary.toml	^(?-u:\\b).$	x		0:1
+wb35	word-boundary.toml	^(?-u:\\b).(?-u:\\b)$	x		0:1
+wb36	word-boundary.toml	^^^^^\\b$$$$$		unicode=false	
+wb37	word-boundary.toml	^^^^^(?-u:\\b).$$$$$	x		0:1
+wb38	word-boundary.toml	^^^^^\\b$$$$$	x	unicode=false	
+wb39	word-boundary.toml	^^^^^(?-u:\\b\\b\\b).(?-u:\\b\\b\\b)$$$$$	x		0:1
+wb40	word-boundary.toml	(?-u:\\b).+(?-u:\\b)	$$abc$$		2:5
+wb41	word-boundary.toml	\\b	a b c	unicode=false	0:0;1:1;2:2;3:3;4:4;5:5
+wb42	word-boundary.toml	\\bfoo\\b	zzz foo zzz	unicode=false	4:7
+wb43	word-boundary.toml	\\b^	ab	unicode=false	0:0
+wb44	word-boundary.toml	$\\b	ab	unicode=false	2:2
+nb1	word-boundary.toml	\\Bfoo\\B	n foo xfoox that	unicode=false;utf8=false	7:10
+nb2	word-boundary.toml	a\\B	faoa x	unicode=false;utf8=false	1:2
+nb3	word-boundary.toml	\\Bbar	bar x	unicode=false;utf8=false	
+nb4	word-boundary.toml	\\Bbar	foo\nbar x	unicode=false;utf8=false	
+nb5	word-boundary.toml	bar\\B	foobar	unicode=false;utf8=false	
+nb6	word-boundary.toml	bar\\B	foobar\nxxx	unicode=false;utf8=false	
+nb7	word-boundary.toml	(?:foo|bar|[A-Z])\\B	foox	unicode=false;utf8=false	0:3
+nb8	word-boundary.toml	(?:foo|bar|[A-Z])\\B	foo\n	unicode=false;utf8=false	
+nb9	word-boundary.toml	\\B		unicode=false;utf8=false	0:0
+nb10	word-boundary.toml	\\B	x	unicode=false;utf8=false	
+nb11	word-boundary.toml	\\B(?:foo|bar|[A-Z])	foo	unicode=false;utf8=false	
+nb12	word-boundary.toml	\\B(?:foo|bar|[A-Z])\\B	xXy	unicode=false;utf8=false	1:2
+nb13	word-boundary.toml	\\B(?:foo|bar|[A-Z])\\B	XY	unicode=false;utf8=false	
+nb14	word-boundary.toml	\\B(?:foo|bar|[A-Z])\\B	XYZ	unicode=false;utf8=false	1:2
+nb15	word-boundary.toml	\\B(?:foo|bar|[A-Z])\\B	abara	unicode=false;utf8=false	1:4
+nb16	word-boundary.toml	\\B(?:foo|bar|[A-Z])\\B	xfoo_	unicode=false;utf8=false	1:4
+nb17	word-boundary.toml	\\B(?:foo|bar|[A-Z])\\B	xfoo\n	unicode=false;utf8=false	
+nb18	word-boundary.toml	\\B(?:foo|bar|[A-Z])\\B	foo bar vNX	unicode=false;utf8=false	9:10
+nb19	word-boundary.toml	\\B(?:fo|foo)\\B	xfoo	unicode=false;utf8=false	1:3
+nb20	word-boundary.toml	\\B(?:foo|fo)\\B	xfooo	unicode=false;utf8=false	1:4
+nb21	word-boundary.toml	\\B\\B		unicode=false;utf8=false	0:0
+nb22	word-boundary.toml	\\B\\B	x	unicode=false;utf8=false	
+nb23	word-boundary.toml	\\B$		unicode=false;utf8=false	0:0
+nb24	word-boundary.toml	\\B$	x	unicode=false;utf8=false	
+nb25	word-boundary.toml	\\B$	y x	unicode=false;utf8=false	
+nb26	word-boundary.toml	\\B.$	x	unicode=false;utf8=false	
+nb27	word-boundary.toml	^\\B(?:fo|foo)\\B	fo	unicode=false;utf8=false	
+nb28	word-boundary.toml	^\\B(?:fo|foo)\\B	fo	unicode=false;utf8=false	
+nb29	word-boundary.toml	^\\B		unicode=false;utf8=false	0:0
+nb30	word-boundary.toml	^\\B	x	unicode=false;utf8=false	
+nb31	word-boundary.toml	^\\B\\B		unicode=false;utf8=false	0:0
+nb32	word-boundary.toml	^\\B\\B	x	unicode=false;utf8=false	
+nb33	word-boundary.toml	^\\B$		unicode=false;utf8=false	0:0
+nb34	word-boundary.toml	^\\B$	x	unicode=false;utf8=false	
+nb35	word-boundary.toml	^\\B.$	x	unicode=false;utf8=false	
+nb36	word-boundary.toml	^\\B.\\B$	x	unicode=false;utf8=false	
+nb37	word-boundary.toml	^^^^^\\B$$$$$		unicode=false;utf8=false	0:0
+nb38	word-boundary.toml	^^^^^\\B.$$$$$	x	unicode=false;utf8=false	
+nb39	word-boundary.toml	^^^^^\\B$$$$$	x	unicode=false;utf8=false	
+unicode1	word-boundary.toml	\\bx\\b	«x		2:3
+unicode1-only-ascii	word-boundary.toml	\\bx\\b	«x	unicode=false	2:3
+unicode2	word-boundary.toml	\\bx\\b	x»		0:1
+unicode2-only-ascii	word-boundary.toml	\\bx\\b	x»	unicode=false	0:1
+unicode3	word-boundary.toml	\\bx\\b	áxβ		
+unicode3-only-ascii	word-boundary.toml	\\bx\\b	áxβ	unicode=false	2:3
+unicode4	word-boundary.toml	\\Bx\\B	áxβ		2:3
+unicode4-only-ascii	word-boundary.toml	\\Bx\\B	áxβ	unicode=false;utf8=false	
+unicode5	word-boundary.toml	\\b	0񾽞		0:0;1:1
+unicode5-only-ascii	word-boundary.toml	\\b	0񾽞	unicode=false;utf8=false	0:0;1:1
+unicode5-not	word-boundary.toml	\\B	0񾽞		5:5
+unicode5-not-only-ascii	word-boundary.toml	\\B	0񾽞	unicode=false;utf8=false	2:2;3:3;4:4;5:5
+unicode6	word-boundary.toml	\\b[0-9]+\\b	foo 123 bar 456 quux 789		4:7;12:15;21:24
+unicode7	word-boundary.toml	\\b[0-9]+\\b	foo 123 bar a456 quux 789		4:7;22:25
+unicode8	word-boundary.toml	\\b[0-9]+\\b	foo 123 bar 456a quux 789		4:7;22:25
+alt-with-assertion-repetition	word-boundary.toml	(?:\\b|%)+	z%	anchored=true;bounds=1:2	1:1
