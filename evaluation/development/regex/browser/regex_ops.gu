@@ -1,0 +1,160 @@
+import "std:regex"
+import "std:text"
+import "std:types"
+
+# One call of every function of std:regex; `transcript` returns what each gave, one line each, so the
+# native runtime and the browser VM can be compared byte for byte.
+
+fn show_opt_group(group: Option[RegexGroup]) -> Text:
+    match group:
+        Some(found):
+            return f"{found.text}@{int_to_text(found.start)}-{int_to_text(found.end)}"
+        None:
+            return "-"
+
+fn show_match(found: RegexMatch) -> Text:
+    var out = f"{found.text}@{int_to_text(found.start)}-{int_to_text(found.end)}["
+    for group in found.groups:
+        set out = out + show_opt_group(group) + ","
+    set out = out + "]{"
+    for key in ["u", "h", "y"]:
+        match map_get(found.named, key):
+            Some(group):
+                set out = out + key + "=" + show_opt_group(Some(group)) + ","
+            None:
+                set out = out + ""
+    return out + "}"
+
+fn show_opt_match(result: Result[Option[RegexMatch], StdError]) -> Text:
+    match result:
+        Ok(found):
+            match found:
+                Some(m):
+                    return show_match(m)
+                None:
+                    return "none"
+        Err(error):
+            return "error " + error.code
+
+fn show_matches(result: Result[List[RegexMatch], StdError]) -> Text:
+    match result:
+        Ok(found):
+            var out = ""
+            for m in found:
+                set out = out + show_match(m) + " | "
+            return out
+        Err(error):
+            return "error " + error.code
+
+fn show_texts(result: Result[List[Text], StdError]) -> Text:
+    match result:
+        Ok(parts):
+            return text_join(parts, "|")
+        Err(error):
+            return "error " + error.code
+
+fn show_text(result: Result[Text, StdError]) -> Text:
+    match result:
+        Ok(text):
+            return text
+        Err(error):
+            return "error " + error.code
+
+fn show_bool(result: Result[Bool, StdError]) -> Text:
+    match result:
+        Ok(found):
+            if found:
+                return "true"
+            return "false"
+        Err(error):
+            return "error " + error.code
+
+fn show_find(result: Result[Option[List[Text]], StdError]) -> Text:
+    match result:
+        Ok(found):
+            match found:
+                Some(groups):
+                    return text_join(groups, "|")
+                None:
+                    return "none"
+        Err(error):
+            return "error " + error.code
+
+fn keep_upper(found: RegexMatch) -> Text:
+    return "<" + text_upper(found.text) + ">"
+
+fn repeat_a(doublings: Int) -> Text:
+    var out = "a"
+    var count = 0
+    while count < doublings:
+        set out = out + out
+        set count = count + 1
+    return out
+
+fn line(label: Text, value: Text) -> Text:
+    return label + "=" + value + "\n"
+
+fn transcript() -> Text:
+    let text = "Ünï 2026-12-05 and 2027-01-06; bob@example.com, STRASSE straße"
+    var out = ""
+    set out = out + line("is_match", show_bool(regex_is_match("\\d{4}-\\d{2}", text)))
+    set out = out + line("is_match_err", show_bool(regex_is_match("(", text)))
+    set out = out + line("find", show_find(regex_find("(\\d{4})-(\\d{2})-(\\d{2})", text)))
+    set out = out + line("find_all", show_texts(regex_find_all("\\p{Lu}\\p{Ll}+", text)))
+    set out = out + line("replace", show_text(regex_replace("(\\d{4})-(\\d{2})", text, "$2/$1")))
+    set out = out + line("replace_first", show_text(regex_replace_first("\\d+", text, "#")))
+    set out = out + line("split", show_texts(regex_split("[;,]\\s*", text)))
+    set out = out + line("escape", regex_escape("a.b*c[d]"))
+    set out = out + line("flags", int_to_text(regex_ignorecase() + regex_multiline() + regex_dotall() + regex_verbose() + regex_ascii()))
+    set out = out + line("compile_ok", show_text(map_result_text(regex_compile("(?P<y>\\d{4})", regex_ignorecase()))))
+    set out = out + line("compile_err", show_text(map_result_text(regex_compile("(?P<y>", 0))))
+    set out = out + line("compile_flags", show_text(map_result_text(regex_compile("a", 4096))))
+    set out = out + line("match", show_opt_match(regex_match("\\w+", text)))
+    set out = out + line("fullmatch", show_opt_match(regex_fullmatch("\\w+", "abc")))
+    set out = out + line("fullmatch_none", show_opt_match(regex_fullmatch("\\w+", "abc def")))
+    set out = out + line("search_from", show_opt_match(regex_search_from("(\\d{4})-(\\d\\d)", text, 12)))
+    set out = out + line("find_match", show_opt_match(regex_find_match("(?P<u>[a-z]+)@(?P<h>[a-z.]+)", text)))
+    set out = out + line("find_all_matches", show_matches(regex_find_all_matches("(\\d+)-(\\d+)?", text)))
+    set out = out + line("group_names", show_texts(regex_group_names("(?P<a>x)(y)(?P<b>z)")))
+    set out = out + line("replace_with", show_text(regex_replace_with("[a-z]+@[a-z]+", text, keep_upper)))
+    set out = out + line("replace_count", show_text(regex_replace_count("\\d+", text, "N", 2)))
+    set out = out + line("sub", show_text(regex_sub("(\\d{4})-(\\d{2})-(\\d{2})", text, "\\3.\\2.\\g<1>", 0)))
+    set out = out + line("sub_err", show_text(regex_sub("(a)", "a", "\\g<9>", 0)))
+    set out = out + line("split_limit", show_texts(regex_split_limit("(,|;)\\s*", text, 1)))
+    set out = out + line("backref", show_opt_match(regex_find_match("(\\w)\\1", "hello")))
+    set out = out + line("lookahead", show_texts(regex_find_all("\\d+(?=-)", text)))
+    set out = out + line("lookbehind", show_texts(regex_find_all("(?<=@)[a-z]+", text)))
+    set out = out + line("atomic", show_bool(regex_is_match("(?>a+)b", "aaab")))
+    set out = out + line("possessive", show_bool(regex_is_match("a++a", "aaa")))
+    set out = out + line("conditional", show_texts(regex_find_all("(\\()?\\d+(?(1)\\))", "(12) 34 (56")))
+    set out = out + line("casei_unicode", show_texts(regex_find_all("(?i)strasse|straße", text)))
+    set out = out + line("limit", show_bool(regex_is_match("(a+)+(?=b)\\1c", repeat_a(15))))
+    let compiled = unwrap(regex_compile("(\\d+)-(\\d+)", 0))
+    set out = out + line("c_is_match", show_bool(regex_compiled_is_match(compiled, text)))
+    set out = out + line("c_find", show_find(regex_compiled_find(compiled, text)))
+    set out = out + line("c_find_all", show_texts(regex_compiled_find_all(compiled, text)))
+    set out = out + line("c_replace", show_text(regex_compiled_replace(compiled, text, "$2-$1")))
+    set out = out + line("c_replace_first", show_text(regex_compiled_replace_first(compiled, text, "X")))
+    set out = out + line("c_replace_count", show_text(regex_compiled_replace_count(compiled, text, "X", 1)))
+    set out = out + line("c_split", show_texts(regex_compiled_split(compiled, text)))
+    set out = out + line("c_match", show_opt_match(regex_compiled_match(compiled, "12-34 rest")))
+    set out = out + line("c_fullmatch", show_opt_match(regex_compiled_fullmatch(compiled, "12-34")))
+    set out = out + line("c_search_from", show_opt_match(regex_compiled_search_from(compiled, text, 20)))
+    set out = out + line("c_find_match", show_opt_match(regex_compiled_find_match(compiled, text)))
+    set out = out + line("c_find_all_matches", show_matches(regex_compiled_find_all_matches(compiled, text)))
+    set out = out + line("c_group_names", show_texts(regex_compiled_group_names(compiled)))
+    set out = out + line("c_replace_with", show_text(regex_compiled_replace_with(compiled, text, keep_upper)))
+    set out = out + line("c_sub", show_text(regex_compiled_sub(compiled, text, "\\2/\\1", 1)))
+    set out = out + line("c_split_limit", show_texts(regex_compiled_split_limit(compiled, text, 1)))
+    return out
+
+fn map_result_text(result: Result[Regex, StdError]) -> Result[Text, StdError]:
+    match result:
+        Ok(re):
+            return Ok(re.pattern + "/" + int_to_text(re.flags))
+        Err(error):
+            return Err(error)
+
+fn main() -> Int:
+    print(transcript())
+    return 0

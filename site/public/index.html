@@ -732,7 +732,7 @@
 <div class="ahi"><section id="slot-hero-headline" class="instrument family-typography-reading renderer-kinetic-headline interaction-progressive-css" data-ahi="ahi.typography-reading.kinetic-headline" data-ahi-renderer="kinetic-headline" data-ahi-element="section" data-ahi-version="1"><section class="instrument-semantic instrument-semantic-section" data-ahi-semantic="section"><header class="kinetic-headline"><h2>A language for the work ahead.</h2><p class="headline-deck">Programming, re-examined</p><p>A general-purpose programming language and toolchain built around one challenge: make useful software easier to write, understand, run, and deliver.</p></header></section></section></div>
 <div class="v-dev hero-specs">
 <dl class="specs">
-<div><dt>Version</dt><dd><code>guion 0.12.0 (artifact format 103, timezone data 2026c)</code></dd></div>
+<div><dt>Version</dt><dd><code>guion 0.12.0 (artifact format 104, timezone data 2026c)</code></dd></div>
 <div><dt>Files</dt><dd><code>.gu</code> source · <code>.gub</code> artifact · <code>guion.toml</code> · <code>guion.lock</code> · <code>.guion/</code></dd></div>
 <div><dt>Compiler</dt><dd>Rust, in process. Guion has compiled itself: a compiler written in Guion is kept as a historical proof</dd></div>
 <div><dt>Runtime</dt><dd>Rust, with explicit host permissions</dd></div>
@@ -768,7 +768,7 @@
 <rect x="336" y="268" width="288" height="230" rx="18" fill="#10261e" stroke="#11251d" stroke-width="2.5"/>
 <text x="396" y="302" font-family="ui-monospace,Menlo,monospace" font-size="14" fill="#d9f987">hello.gub · 342 bytes</text>
 <g font-family="ui-monospace,Menlo,monospace" font-size="12" fill="#e7efe5" style="white-space:pre">
-<text x="372" y="346" xml:space="preserve">56 52 54 41 67 00 00 00  <tspan fill="#7fa592">VRTAg...</tspan></text>
+<text x="372" y="346" xml:space="preserve">56 52 54 41 68 00 00 00  <tspan fill="#7fa592">VRTAh...</tspan></text>
 <text x="372" y="374" xml:space="preserve">0d 00 00 00 70 6c 61 79  <tspan fill="#7fa592">....play</tspan></text>
 <text x="372" y="402" xml:space="preserve">67 72 6f 75 6e 64 2e 67  <tspan fill="#7fa592">ground.g</tspan></text>
 <text x="372" y="430" xml:space="preserve" fill="#7fa592">…</text>
@@ -879,7 +879,7 @@ guion --version</code></pre>
 <tr><th scope="row">Host</th><td>no capabilities granted; file, network, database, clock and process operations return <code>R_HOST_UNSUPPORTED</code></td></tr>
 <tr><th scope="row">Builtins</th><td>no sorting, no <code>map_list</code>, <code>filter_list</code>, <code>fold_list</code>, <code>any_list</code> or <code>all_list</code>, and no <code>parallel_map</code>; they return <code>R_HOST_UNSUPPORTED</code>. Function values themselves work</td></tr>
 <tr><th scope="row">Call</th><td><code>execute_artifact_v1</code> with <code>entry: "main"</code>, <code>capabilities: []</code>; the response JSON is the source of truth</td></tr>
-<tr><th scope="row">Weight</th><td>7.9 MB of Wasm, fetched on first Run</td></tr>
+<tr><th scope="row">Weight</th><td>7.3 MB of Wasm, fetched on first Run</td></tr>
 </tbody>
 </table>
 </div>
@@ -1193,9 +1193,9 @@ entry = &quot;main.gu&quot;
 [network]
 hosts = [&quot;api.example.test&quot;]
 </code></pre></div>
-<div><p class="mono muted">report (schema_version 1, captured with guion 0.12.0 (artifact format 103, timezone data 2026c))</p><pre class="code light"><code>{
+<div><p class="mono muted">report (schema_version 1, captured with guion 0.12.0 (artifact format 104, timezone data 2026c))</p><pre class="code light"><code>{
   <span class="k">&quot;analysis_scope&quot;</span>: &quot;reachable direct calls and parallel_map worker functions; host effects are categorized from bytecode operations&quot;,
-  <span class="k">&quot;artifact_format&quot;</span>: 103,
+  <span class="k">&quot;artifact_format&quot;</span>: 104,
   <span class="k">&quot;capability_claim&quot;</span>: &quot;static_bytecode_reachability_not_sandbox&quot;,
   <span class="k">&quot;clock_grant&quot;</span>: {
     <span class="k">&quot;grant_model&quot;</span>: &quot;wall-clock reads are denied unless explicitly enabled&quot;,
@@ -1675,12 +1675,12 @@ hosts = [&quot;api.example.test&quot;]
 <div class="footer-about">
 <p class="smallcaps">Good to know</p>
 <p>Guion is MIT licensed. Third-party notices are kept in the project repository. To say a claim is wrong, write to <a href="mailto:rmichael@rmichaelthomas.com">rmichael@rmichaelthomas.com</a>.</p>
-<p class="v-plain">This page is about 110 KB of HTML and 60 KB of styles, with 14.8 KB of JavaScript and 0 requests to anyone else. The 7.9 MB playground loads only when you press Run.</p>
+<p class="v-plain">This page is about 110 KB of HTML and 60 KB of styles, with 14.8 KB of JavaScript and 0 requests to anyone else. The 7.3 MB playground loads only when you press Run.</p>
 <table class="v-dev spec-table"><caption>Page weight</caption><tbody>
 <tr><th scope="row">HTML</th><td>110 KB</td></tr>
 <tr><th scope="row">CSS</th><td>60 KB</td></tr>
 <tr><th scope="row">JavaScript</th><td>14.8 KB (the playground loader; inert until Run)</td></tr>
-<tr><th scope="row">Wasm</th><td>7.9 MB, fetched on first Run</td></tr>
+<tr><th scope="row">Wasm</th><td>7.3 MB, fetched on first Run</td></tr>
 <tr><th scope="row">Remote requests</th><td>0</td></tr>
 </tbody></table>
 </div>
