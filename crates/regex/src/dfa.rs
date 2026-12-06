@@ -428,6 +428,7 @@ impl LazyDfa {
         }
     }
 
+    #[inline(always)]
     fn start_state(
         &self,
         nfa: &Nfa,
@@ -446,6 +447,19 @@ impl LazyDfa {
         if cache.starts[slot] != UNKNOWN {
             return Ok(cache.starts[slot]);
         }
+        self.build_start_state(nfa, cache, anchored, ctx, slot, at)
+    }
+
+    #[inline(never)]
+    fn build_start_state(
+        &self,
+        nfa: &Nfa,
+        cache: &mut DfaCache,
+        anchored: bool,
+        ctx: u8,
+        slot: usize,
+        at: usize,
+    ) -> Result<u32, GaveUp> {
         let mut scratch = std::mem::replace(
             &mut cache.scratch,
             Scratch {
@@ -721,6 +735,42 @@ impl LazyDfa {
         }
         let first = sid;
         while at < len {
+            // Away from the start state, four bytes at a time: the transitions are read in a chain
+            // and only checked for a tag as they come, which keeps the loop's own bookkeeping off
+            // the critical path.
+            {
+                let trans = &cache.trans[..];
+                let map = &self.map;
+                while sid != first && at + 4 <= len {
+                    let n0 = trans[sid as usize + map[hay[at] as usize] as usize];
+                    if n0 & TAG != 0 {
+                        break;
+                    }
+                    let n1 = trans[n0 as usize + map[hay[at + 1] as usize] as usize];
+                    if n1 & TAG != 0 {
+                        sid = n0;
+                        at += 1;
+                        break;
+                    }
+                    let n2 = trans[n1 as usize + map[hay[at + 2] as usize] as usize];
+                    if n2 & TAG != 0 {
+                        sid = n1;
+                        at += 2;
+                        break;
+                    }
+                    let n3 = trans[n2 as usize + map[hay[at + 3] as usize] as usize];
+                    if n3 & TAG != 0 {
+                        sid = n2;
+                        at += 3;
+                        break;
+                    }
+                    sid = n3;
+                    at += 4;
+                }
+                if at >= len {
+                    break;
+                }
+            }
             let n = cache.trans[sid as usize + self.map[hay[at] as usize] as usize];
             at += 1;
             if n & TAG == 0 {
