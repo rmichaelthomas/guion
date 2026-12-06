@@ -174,6 +174,8 @@ struct Caches {
     bt: exec::BtScratch,
     /// Searches still to run without the lazy DFA, after it gave up on a text.
     skip_dfa: u32,
+    /// Where a search that wants only a span keeps its slots.
+    spare: Vec<usize>,
     /// Failed one-pass looks at the next bytes in a row, and the searches that go without one.
     probe_fails: u32,
     probe_skip: u32,
@@ -312,6 +314,7 @@ impl Regex {
             full: RefCell::new(None),
             caches: RefCell::new(Caches {
                 skip_dfa: 0,
+                spare: Vec::new(),
                 probe_fails: 0,
                 probe_skip: 0,
                 pike: None,
@@ -535,25 +538,12 @@ impl Regex {
                 return Ok(found);
             }
         }
-        let mut caches = self.caches.borrow_mut();
+        let mut guard = self.caches.borrow_mut();
+        let caches = &mut *guard;
         let pike = caches.pike.get_or_insert_with(|| exec::PikeCache::new(nfa));
-        let found = exec::pike_search(
-            nfa,
-            pike,
-            hay,
-            start,
-            end,
-            anchored,
-            !captures && no_empty_at.is_none(),
-            no_empty_at,
-            &mut out,
-        );
-        if !found {
-            return Ok(None);
-        }
         if !captures {
-            // Only the span was wanted; `earliest` stopped at the first match state, so redo the
-            // search for the leftmost-first end.
+            // Only the span is wanted: the slots are kept between searches, and nothing is
+            // allocated for a match.
             let found = exec::pike_search(
                 nfa,
                 pike,
@@ -563,9 +553,23 @@ impl Regex {
                 anchored,
                 false,
                 no_empty_at,
-                &mut out,
+                &mut caches.spare,
             );
-            debug_assert!(found);
+            return Ok(found.then(|| Captures::whole(caches.spare[0], caches.spare[1])));
+        }
+        let found = exec::pike_search(
+            nfa,
+            pike,
+            hay,
+            start,
+            end,
+            anchored,
+            false,
+            no_empty_at,
+            &mut out,
+        );
+        if !found {
+            return Ok(None);
         }
         Ok(Some(Captures::from_slots(out)))
     }
@@ -592,9 +596,15 @@ impl Regex {
             skip_dfa,
             probe_fails,
             probe_skip,
+            ..
         } = &mut *guard;
         if *skip_dfa > 0 {
             *skip_dfa -= 1;
+            return None;
+        }
+        // A short text with a byte the automaton gives up on is searched by the other engines
+        // without trying it first.
+        if fdfa.quits_on_non_ascii() && hay.len() <= SHORT_TEXT && !hay.is_ascii() {
             return None;
         }
         let fcache = fslot.get_or_insert_with(|| dfa::DfaCache::new(&self.fwd, fdfa));

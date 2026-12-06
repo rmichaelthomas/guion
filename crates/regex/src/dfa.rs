@@ -167,6 +167,12 @@ impl DfaCache {
 const DEAD_ID: u32 = TAG;
 
 impl LazyDfa {
+    /// Whether a non-ASCII byte makes a search give up (a Unicode word boundary is in the
+    /// pattern).
+    pub fn quits_on_non_ascii(&self) -> bool {
+        self.quit_non_ascii
+    }
+
     pub fn new(nfa: &Nfa, all_matches: bool) -> LazyDfa {
         // Bytes that no range or assertion tells apart share a class.
         let mut cut = [false; 257];
