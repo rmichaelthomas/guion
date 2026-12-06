@@ -85,6 +85,18 @@ impl PikeCache {
     }
 }
 
+/// Copies a thread's slots (two for a search that wants a span, which a library call costs more
+/// than).
+#[inline(always)]
+fn copy_slots(dst: &mut [usize], src: &[usize]) {
+    if dst.len() == 2 {
+        dst[0] = src[0];
+        dst[1] = src[1];
+    } else {
+        dst.copy_from_slice(src);
+    }
+}
+
 /// Adds the closure of `state` at position `at` to `threads`, carrying `slots`.
 #[allow(clippy::too_many_arguments)]
 fn closure(
@@ -98,6 +110,16 @@ fn closure(
     state: StateId,
 ) {
     let n = nfa.slots;
+    // Most targets are a state that takes a byte: no exploring to do.
+    if matches!(nfa.states[state as usize], State::Match | State::Sparse(_)) {
+        if !threads.seen.contains(state) {
+            threads.seen.insert(state);
+            let base = state as usize * n;
+            copy_slots(&mut threads.table[base..base + n], slots);
+            threads.list.push(state);
+        }
+        return;
+    }
     stack.push(Frame::Explore(state));
     while let Some(frame) = stack.pop() {
         match frame {
@@ -110,7 +132,7 @@ fn closure(
                 match &nfa.states[sid as usize] {
                     State::Match | State::Sparse(_) => {
                         let base = sid as usize * n;
-                        threads.table[base..base + n].copy_from_slice(slots);
+                        copy_slots(&mut threads.table[base..base + n], slots);
                         threads.list.push(sid);
                         break;
                     }
@@ -179,17 +201,24 @@ pub fn pike_search(
         let byte = (at < end).then(|| hay[at]);
         let mut index = 0;
         while index < cache.current.list.len() {
-            let sid = cache.current.list[index];
+            let PikeCache {
+                current,
+                next,
+                stack,
+                slots,
+                sides,
+            } = &mut *cache;
+            let sid = current.list[index];
             index += 1;
             let base = sid as usize * n;
             match &nfa.states[sid as usize] {
                 State::Match => {
-                    let (s0, s1) = (cache.current.table[base], cache.current.table[base + 1]);
+                    let (s0, s1) = (current.table[base], current.table[base + 1]);
                     if no_empty_at == Some(at) && s0 == at && s1 == at {
                         continue;
                     }
                     out.clear();
-                    out.extend_from_slice(&cache.current.table[base..base + nfa.groups * 2]);
+                    out.extend_from_slice(&current.table[base..base + nfa.groups * 2]);
                     matched = true;
                     if earliest {
                         return true;
@@ -199,14 +228,7 @@ pub fn pike_search(
                 State::Sparse(edges) => {
                     let Some(b) = byte else { continue };
                     if let Some(target) = edge(edges, b) {
-                        let PikeCache {
-                            current,
-                            next,
-                            stack,
-                            slots,
-                            sides,
-                        } = cache;
-                        slots.copy_from_slice(&current.table[base..base + n]);
+                        copy_slots(slots, &current.table[base..base + n]);
                         closure(nfa, next, stack, slots, sides, hay, at + 1, target);
                     }
                 }

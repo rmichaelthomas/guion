@@ -41,6 +41,9 @@ use std::cell::RefCell;
 /// The longest text, in bytes, for which a search first tries a match at its start.
 const SHORT_TEXT: usize = 48;
 
+/// How many searches skip the lazy DFA after it gave up.
+const GIVE_UP_SKIP: u32 = 32;
+
 /// The compiled-size limit in bytes, the same as the regex crate's default.
 pub const SIZE_LIMIT: usize = 1 << 20;
 /// The most (state, position) pairs the bounded backtracker may track: 256 KiB of bits.
@@ -165,6 +168,8 @@ struct Caches {
     rev: Option<dfa::DfaCache>,
     inner: Option<dfa::DfaCache>,
     bt: exec::BtScratch,
+    /// Searches still to run without the lazy DFA, after it gave up on a text.
+    skip_dfa: u32,
 }
 
 struct InnerPlan {
@@ -299,6 +304,7 @@ impl Regex {
             node,
             full: RefCell::new(None),
             caches: RefCell::new(Caches {
+                skip_dfa: 0,
                 pike: None,
                 fwd: None,
                 rev: None,
@@ -574,7 +580,12 @@ impl Regex {
             rev: rslot,
             inner: islot,
             bt,
+            skip_dfa,
         } = &mut *guard;
+        if *skip_dfa > 0 {
+            *skip_dfa -= 1;
+            return None;
+        }
         let fcache = fslot.get_or_insert_with(|| dfa::DfaCache::new(&self.fwd, fdfa));
         let mut from = start;
         if !anchored && !matches!(self.reverse, Reverse::None) {
@@ -626,9 +637,17 @@ impl Regex {
             let pre = (self.accelerated && !anchored).then_some(&self.prefilter);
             let end = match quick {
                 Some(end) => Some(end),
-                None => fdfa
+                None => match fdfa
                     .find_forward_stop(&self.fwd, fcache, hay, from, anchored, false, &mut 0, pre)
-                    .ok()?,
+                {
+                    Ok(end) => end,
+                    Err(_) => {
+                        // The states are too many for the text: the next searches go straight
+                        // to the other engines, and the lazy DFA is tried again after those.
+                        *skip_dfa = GIVE_UP_SKIP;
+                        return None;
+                    }
+                },
             };
             let Some(end) = end else {
                 return Some(None);
