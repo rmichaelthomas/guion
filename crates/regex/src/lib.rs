@@ -656,14 +656,13 @@ impl Regex {
                 let mut min_match_start = 0;
                 let mut min_pre_start = 0;
                 loop {
-                    let at = pre.find(hay, span);
-                    let Some(at) = at else {
+                    let Some((at, lit_len)) = pre.find_literal(hay, span) else {
                         return Some(None);
                     };
                     if at < min_pre_start {
                         return None;
                     }
-                    let lit_end = at + pre.literal_len_at(hay, at).unwrap_or(pre.min_len());
+                    let lit_end = at + lit_len;
                     match rdfa.find_reverse_limited(rev, icache, hay, from, at, min_match_start) {
                         Err(_) => return None,
                         Ok(Some(begin)) => {

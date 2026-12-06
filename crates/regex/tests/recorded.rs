@@ -84,11 +84,11 @@ fn cpythons_test_re_cases_pass_apart_from_the_listed_differences() {
         "all: 64 of 64",
         "search: 731 of 731",
         "split: 6 of 6",
-        "fullmatch: 882 of 884",
+        "fullmatch: 884 of 884",
         "match: 42 of 51",
         "sub: 9 of 11",
-        "reject: 227 of 366",
-        "total: 1961 of 2113",
+        "reject: 233 of 366",
+        "total: 1969 of 2113",
     ] {
         assert!(out.lines().any(|l| l == line), "missing {line:?} in\n{out}");
     }

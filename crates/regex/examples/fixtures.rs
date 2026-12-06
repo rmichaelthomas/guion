@@ -228,6 +228,9 @@ fn classes(path: &str) {
                             (a.parse::<u32>().unwrap(), b.parse::<u32>().unwrap()) > (16, 0)
                         });
                         if !new {
+                            if std::env::var_os("GUION_DUMP_DIFFS").is_some() {
+                                println!("DIFF\t{pattern}\t{c:X}\t{}", g.contains(c));
+                            }
                             changed.entry(*c).or_default().push(pattern.to_string());
                         } else {
                             new_chars.insert(*c);

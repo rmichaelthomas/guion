@@ -34,7 +34,7 @@ pub enum Look {
     WordEndHalfUnicode,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Node {
     Empty,
     Lit(char),
@@ -319,11 +319,16 @@ fn is_escapeable(c: char) -> bool {
     !matches!(c, '0'..='9' | 'A'..='Z' | 'a'..='z' | '<' | '>')
 }
 
+/// The characters verbose mode skips. Python skips ASCII white space only.
+fn is_verbose_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c')
+}
+
 fn is_capture_char(c: char, first: bool) -> bool {
     if first {
         c == '_' || c.is_alphabetic()
     } else {
-        c == '_' || c == '.' || c == '[' || c == ']' || c.is_alphanumeric()
+        c == '_' || c.is_alphanumeric()
     }
 }
 
@@ -437,6 +442,54 @@ fn max_len(node: &Node) -> Option<usize> {
     }
 }
 
+/// Whether the node holds nothing whose meaning depends on where it sits in the pattern.
+fn plain(node: &Node) -> bool {
+    match node {
+        Node::Empty | Node::Lit(_) | Node::Class(_) | Node::Look(_) => true,
+        Node::Cat(nodes) | Node::Alt(nodes) => nodes.iter().all(plain),
+        Node::Rep { node, .. } => plain(node),
+        _ => false,
+    }
+}
+
+/// `ab|ac` is `a(?:b|c)`: the regex crate's HIR lifts what every alternative starts with, which
+/// leaves a literal alternation after it that the literal strategies can search for. The order
+/// of the alternatives, and so which match is leftmost-first, is unchanged.
+fn lift_common_prefix(alts: Vec<Node>) -> Node {
+    fn split(node: &Node) -> (&Node, Vec<Node>) {
+        match node {
+            Node::Cat(nodes) => (&nodes[0], nodes[1..].to_vec()),
+            other => (other, Vec::new()),
+        }
+    }
+    let rejoin = |rest: Vec<Node>| match rest.len() {
+        0 => Node::Empty,
+        1 => rest.into_iter().next().unwrap(),
+        _ => Node::Cat(rest),
+    };
+    if alts.len() < 2 || alts.iter().any(|a| matches!(a, Node::Empty)) {
+        return Node::Alt(alts);
+    }
+    let (first, _) = split(&alts[0]);
+    if !plain(first)
+        || matches!(first, Node::Alt(_) | Node::Cat(_))
+        || !alts.iter().all(|a| split(a).0 == first)
+    {
+        return Node::Alt(alts);
+    }
+    let head = first.clone();
+    let rests: Vec<Node> = alts.iter().map(|a| rejoin(split(a).1)).collect();
+    let tail = lift_common_prefix(rests);
+    match tail {
+        Node::Empty => head,
+        Node::Cat(mut nodes) => {
+            nodes.insert(0, head);
+            Node::Cat(nodes)
+        }
+        other => Node::Cat(vec![head, other]),
+    }
+}
+
 /// The simplifications the `regex` crate's HIR makes: `x{0}` is nothing (groups inside included),
 /// `x{1}` is `x`, and repeating something that can only match nothing repeats it at most once.
 fn simplify(node: Node) -> Node {
@@ -456,7 +509,7 @@ fn simplify(node: Node) -> Node {
                 _ => Node::Cat(out),
             }
         }
-        Node::Alt(nodes) => Node::Alt(nodes.into_iter().map(simplify).collect()),
+        Node::Alt(nodes) => lift_common_prefix(nodes.into_iter().map(simplify).collect()),
         Node::Rep {
             node,
             mut min,
@@ -569,7 +622,7 @@ impl<'a> Parser<'a> {
         }
         while !self.eof() {
             let c = self.ch();
-            if c.is_whitespace() {
+            if is_verbose_space(c) {
                 self.bump();
             } else if c == '#' {
                 self.bump();
@@ -608,7 +661,7 @@ impl<'a> Parser<'a> {
         let mut start = self.off + self.width();
         let mut in_comment = false;
         for (i, c) in self.pattern[start..].char_indices() {
-            if c.is_whitespace() {
+            if is_verbose_space(c) {
                 continue;
             } else if !in_comment && c == '#' {
                 in_comment = true;
@@ -1055,7 +1108,12 @@ impl<'a> Parser<'a> {
         let reference = self.pattern[start..self.off].to_string();
         let ref_span = (start, self.off);
         self.bump();
-        let group = if let Ok(n) = reference.parse::<u32>() {
+        let group = if let Some(n) = reference
+            .chars()
+            .all(|c| c.is_ascii_digit())
+            .then(|| reference.parse::<u32>().ok())
+            .flatten()
+        {
             if n == 0 || n >= self.groups {
                 return Err(self.err(ref_span, format!("invalid group reference {n}")));
             }
@@ -1104,6 +1162,7 @@ impl<'a> Parser<'a> {
         let mut seen: Vec<(char, Span)> = Vec::new();
         let mut items = 0;
         let mut neg_span: Option<Span> = None;
+        let mut u_on = false;
         while !self.eof() && self.ch() != ':' && self.ch() != ')' {
             if self.ch() == '-' {
                 last_negation = Some(self.cspan());
@@ -1130,6 +1189,15 @@ impl<'a> Parser<'a> {
                 seen.push((c, self.cspan()));
                 items += 1;
                 let on = !negated;
+                if c == 'a' && !on {
+                    return Err(self.err(
+                        self.cspan(),
+                        "bad inline flags: cannot turn off flag 'a' (ASCII)",
+                    ));
+                }
+                if c == 'u' && on {
+                    u_on = true;
+                }
                 match c {
                     'i' => flags.i = on,
                     'm' => flags.m = on,
@@ -1150,6 +1218,12 @@ impl<'a> Parser<'a> {
         }
         if let Some(span) = last_negation {
             return Err(self.err(span, "dangling flag negation operator"));
+        }
+        if flags.ascii && u_on {
+            return Err(self.err(
+                self.cspan(),
+                "bad inline flags: flags 'a' (ASCII) and 'u' (Unicode) are incompatible",
+            ));
         }
         Ok(((flags, items), self.ch()))
     }
@@ -1427,6 +1501,12 @@ impl<'a> Parser<'a> {
                         digits.push(self.ch());
                         self.bump();
                         let value = u32::from_str_radix(&digits, 8).unwrap();
+                        if value > 0o377 {
+                            return Err(self.err(
+                                (start, self.off),
+                                "octal escape value outside of range 0-0o377",
+                            ));
+                        }
                         return Ok(Prim::Lit {
                             c: char::from_u32(value).unwrap(),
                             kind: LitKind::Other,

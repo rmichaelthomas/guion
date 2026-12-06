@@ -294,10 +294,6 @@ impl Prefilter {
             .map(|lit| lit.len())
     }
 
-    pub fn min_len(&self) -> usize {
-        self.lits.iter().map(|l| l.len()).min().unwrap_or(0)
-    }
-
     pub fn is_none(&self) -> bool {
         matches!(self.kind, Kind::None)
     }
@@ -338,6 +334,19 @@ impl Prefilter {
             Kind::Table(table) => tail.iter().position(|&b| table[b as usize]),
         };
         found.map(|i| at + i)
+    }
+
+    /// The first occurrence of one of the literals at or after `at`: where it starts and its
+    /// length. The filter's candidates are checked here, so the caller sees only real ones.
+    pub fn find_literal(&self, hay: &[u8], at: usize) -> Option<(usize, usize)> {
+        let mut from = at;
+        loop {
+            let p = self.find(hay, from)?;
+            if let Some(len) = self.literal_len_at(hay, p) {
+                return Some((p, len));
+            }
+            from = p + 1;
+        }
     }
 
     /// For an exact prefilter: the match that starts exactly at `at`.
