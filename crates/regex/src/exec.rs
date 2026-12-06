@@ -1,7 +1,7 @@
 //! The two engines that report capture groups: the Pike VM (linear time, any regular pattern) and
 //! the backtracker (bounded by a visited set for regular patterns, by a step budget for the rest).
 
-use crate::looks::holds;
+use crate::looks::{holds, holds_with, Sides};
 use crate::nfa::{Nfa, State, StateId};
 use crate::parse::Look;
 
@@ -70,6 +70,7 @@ pub struct PikeCache {
     next: Threads,
     stack: Vec<Frame>,
     slots: Vec<usize>,
+    sides: Sides,
 }
 
 impl PikeCache {
@@ -79,16 +80,19 @@ impl PikeCache {
             next: Threads::new(nfa),
             stack: Vec::new(),
             slots: vec![NONE; nfa.slots],
+            sides: Sides::new(),
         }
     }
 }
 
 /// Adds the closure of `state` at position `at` to `threads`, carrying `slots`.
+#[allow(clippy::too_many_arguments)]
 fn closure(
     nfa: &Nfa,
     threads: &mut Threads,
     stack: &mut Vec<Frame>,
     slots: &mut [usize],
+    sides: &mut Sides,
     hay: &[u8],
     at: usize,
     state: StateId,
@@ -121,7 +125,7 @@ fn closure(
                         sid = alts[0];
                     }
                     State::Look(look, next) => {
-                        if holds(*look, hay, at) {
+                        if holds_with(*look, hay, at, sides) {
                             sid = *next;
                         } else {
                             break;
@@ -165,9 +169,10 @@ pub fn pike_search(
                 current,
                 stack,
                 slots,
+                sides,
                 ..
             } = cache;
-            closure(nfa, current, stack, slots, hay, at, nfa.start);
+            closure(nfa, current, stack, slots, sides, hay, at, nfa.start);
         }
         cache.next.list.clear();
         cache.next.seen.clear();
@@ -199,9 +204,10 @@ pub fn pike_search(
                             next,
                             stack,
                             slots,
+                            sides,
                         } = cache;
                         slots.copy_from_slice(&current.table[base..base + n]);
-                        closure(nfa, next, stack, slots, hay, at + 1, target);
+                        closure(nfa, next, stack, slots, sides, hay, at + 1, target);
                     }
                 }
                 _ => {}
@@ -239,7 +245,9 @@ fn edge(edges: &[(u8, u8, StateId)], byte: u8) -> Option<StateId> {
 /// The buffers of a backtracker, kept between searches.
 #[derive(Default)]
 pub struct BtScratch {
+    /// All zero between searches: a search clears the words it touched (`touched`) when done.
     visited: Vec<u64>,
+    touched: Vec<u32>,
     slots: Vec<usize>,
     stack: Vec<Back>,
 }
@@ -250,6 +258,8 @@ pub struct Backtracker<'a> {
     slots: Vec<usize>,
     stack: Vec<Back>,
     visited: Option<Vec<u64>>,
+    /// The words of `visited` set so far, for a scratch that is cleared word by word.
+    touched: Option<Vec<u32>>,
     keep_visited: bool,
     origin: usize,
     width: usize,
@@ -278,6 +288,7 @@ impl<'a> Backtracker<'a> {
             slots: vec![NONE; nfa.slots],
             stack: Vec::new(),
             visited,
+            touched: None,
             keep_visited: false,
             origin: start,
             width,
@@ -299,8 +310,12 @@ impl<'a> Backtracker<'a> {
     ) -> Self {
         let width = end - start + 1;
         let mut visited = std::mem::take(&mut scratch.visited);
-        visited.clear();
-        visited.resize((nfa.states.len() * width).div_ceil(64), 0);
+        let words = (nfa.states.len() * width).div_ceil(64);
+        if visited.len() < words {
+            visited.resize(words, 0);
+        }
+        let mut touched = std::mem::take(&mut scratch.touched);
+        touched.clear();
         let mut slots = std::mem::take(&mut scratch.slots);
         slots.clear();
         slots.resize(nfa.slots, NONE);
@@ -312,6 +327,7 @@ impl<'a> Backtracker<'a> {
             slots,
             stack,
             visited: Some(visited),
+            touched: Some(touched),
             keep_visited: true,
             origin: start,
             width,
@@ -326,7 +342,13 @@ impl<'a> Backtracker<'a> {
         scratch.slots = self.slots;
         scratch.stack = self.stack;
         if self.keep_visited {
-            scratch.visited = self.visited.unwrap_or_default();
+            let mut visited = self.visited.unwrap_or_default();
+            let mut touched = self.touched.unwrap_or_default();
+            for word in touched.drain(..) {
+                visited[word as usize] = 0;
+            }
+            scratch.visited = visited;
+            scratch.touched = touched;
         }
     }
 
@@ -367,10 +389,16 @@ impl<'a> Backtracker<'a> {
         };
         let key = state as usize * self.width + (pos - self.origin);
         let (word, bit) = (key / 64, 1u64 << (key % 64));
-        if visited[word] & bit != 0 {
+        let old = visited[word];
+        if old & bit != 0 {
             return false;
         }
-        visited[word] |= bit;
+        if old == 0 {
+            if let Some(touched) = &mut self.touched {
+                touched.push(word as u32);
+            }
+        }
+        visited[word] = old | bit;
         true
     }
 

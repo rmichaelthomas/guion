@@ -186,6 +186,8 @@ pub struct Regex {
     names: Vec<Option<String>>,
     irregular: bool,
     limit: usize,
+    /// The fewest bytes any match takes: a shorter text is refused without a search.
+    min_len: usize,
     fwd: nfa::Nfa,
     /// The reverse automaton and its DFA, built when a search first needs them.
     revs: std::cell::OnceCell<Option<(nfa::Nfa, dfa::LazyDfa)>>,
@@ -274,6 +276,7 @@ impl Regex {
             names: parsed.names,
             irregular: parsed.irregular,
             limit,
+            min_len: strategy::byte_len(&node).0,
             fwd,
             revs: std::cell::OnceCell::new(),
             end_anchored,
@@ -444,7 +447,7 @@ impl Regex {
         no_empty_at: Option<usize>,
         captures: bool,
     ) -> Result<Option<Captures>, Error> {
-        if start > end {
+        if start > end || end - start < self.min_len {
             return Ok(None);
         }
         let mut out: Vec<usize> = Vec::new();

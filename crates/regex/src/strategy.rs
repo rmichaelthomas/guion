@@ -59,7 +59,7 @@ fn utf8_len(c: u32) -> usize {
 }
 
 /// The least and greatest number of bytes the node can match, `None` for no greatest.
-fn byte_len(node: &Node) -> (usize, Option<usize>) {
+pub fn byte_len(node: &Node) -> (usize, Option<usize>) {
     match node {
         Node::Empty | Node::Look(_) => (0, Some(0)),
         Node::Lit(c) => {

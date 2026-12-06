@@ -17,9 +17,39 @@ pub use finder::{byte_rank, find, find_iter, FindIter, Finder};
 /// registers, narrow enough that the position of a hit is found with one short scan.
 const BLOCK: usize = 64;
 
+#[inline(always)]
+fn splat(byte: u8) -> u64 {
+    u64::from(byte) * LOW_BIT
+}
+
+/// The first hit in a short slice, eight bytes to a step. `word` flags the bytes of a word that
+/// hit (see `zero_bytes`); `hit` tests one byte for the unaligned tail. `base` is added to the
+/// index found.
+#[inline(always)]
+fn short_first(
+    hay: &[u8],
+    base: usize,
+    word: impl Fn(u64) -> u64,
+    hit: impl Fn(u8) -> bool,
+) -> Option<usize> {
+    let (words, tail) = hay.as_chunks::<8>();
+    for (index, chunk) in words.iter().enumerate() {
+        let flagged = word(u64::from_le_bytes(*chunk));
+        if flagged != 0 {
+            return Some(base + index * 8 + (flagged.trailing_zeros() / 8) as usize);
+        }
+    }
+    tail.iter()
+        .position(|&byte| hit(byte))
+        .map(|offset| base + words.len() * 8 + offset)
+}
+
 macro_rules! forward_scan {
-    ($haystack:expr, $hit:expr) => {{
+    ($haystack:expr, $hit:expr, $word:expr) => {{
         let haystack: &[u8] = $haystack;
+        if haystack.len() < 64 {
+            return short_first(haystack, 0, $word, $hit);
+        }
         // Hits are often close (field separators), so the first 16 bytes get a cheap look of
         // their own before the long-range blocks.
         let (head, rest) = match haystack.split_first_chunk::<16>() {
@@ -58,10 +88,7 @@ macro_rules! forward_scan {
                 }
             }
         }
-        remainder
-            .iter()
-            .position(|&byte| $hit(byte))
-            .map(|offset| base + blocks.len() * BLOCK + offset)
+        short_first(remainder, base + blocks.len() * BLOCK, $word, $hit)
     }};
 }
 
@@ -87,19 +114,30 @@ macro_rules! reverse_scan {
 
 /// The index of the first `needle` byte in `haystack`.
 pub fn find_byte(needle: u8, haystack: &[u8]) -> Option<usize> {
-    forward_scan!(haystack, |byte| byte == needle)
+    let rep = splat(needle);
+    forward_scan!(haystack, |byte| byte == needle, |word| zero_bytes(
+        word ^ rep
+    ))
 }
 
 /// The index of the first byte equal to either of two bytes.
 pub fn find_byte2(first: u8, second: u8, haystack: &[u8]) -> Option<usize> {
-    forward_scan!(haystack, |byte| (byte == first) | (byte == second))
+    let (a, b) = (splat(first), splat(second));
+    forward_scan!(
+        haystack,
+        |byte| (byte == first) | (byte == second),
+        |word| zero_bytes(word ^ a) | zero_bytes(word ^ b)
+    )
 }
 
 /// The index of the first byte equal to any of three bytes.
 pub fn find_byte3(first: u8, second: u8, third: u8, haystack: &[u8]) -> Option<usize> {
-    forward_scan!(haystack, |byte| (byte == first)
-        | (byte == second)
-        | (byte == third))
+    let (a, b, c) = (splat(first), splat(second), splat(third));
+    forward_scan!(
+        haystack,
+        |byte| (byte == first) | (byte == second) | (byte == third),
+        |word| zero_bytes(word ^ a) | zero_bytes(word ^ b) | zero_bytes(word ^ c)
+    )
 }
 
 /// The index of the last `needle` byte in `haystack`.

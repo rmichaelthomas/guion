@@ -359,6 +359,11 @@ impl Prefilter {
 
     /// For an exact prefilter: the leftmost-first match at or after `at`.
     pub fn find_match(&self, hay: &[u8], at: usize) -> Option<(usize, usize)> {
+        if let Kind::Single(finder) = &self.kind {
+            // One literal, found whole: the position is the match.
+            let p = at + finder.find(&hay[at..])?;
+            return Some((p, p + finder.needle().len()));
+        }
         let mut from = at;
         loop {
             let p = self.find(hay, from)?;
