@@ -159,6 +159,7 @@ struct Caches {
     fwd: Option<dfa::DfaCache>,
     rev: Option<dfa::DfaCache>,
     inner: Option<dfa::DfaCache>,
+    bt: exec::BtScratch,
 }
 
 struct InnerPlan {
@@ -313,6 +314,7 @@ impl Regex {
                 fwd: None,
                 rev: None,
                 inner: None,
+                bt: exec::BtScratch::default(),
             }),
         })
     }
@@ -534,6 +536,7 @@ impl Regex {
             fwd: fslot,
             rev: rslot,
             inner: islot,
+            bt,
         } = &mut *guard;
         let fcache = fslot.get_or_insert_with(|| dfa::DfaCache::new(&self.fwd, fdfa));
         let mut from = start;
@@ -541,7 +544,7 @@ impl Regex {
             if let Some(found) = self.literal_search(hay, from, fcache, rslot, islot) {
                 return match found {
                     None => Some(None),
-                    Some((begin, end)) => self.finish(hay, begin, end, captures, out, pike),
+                    Some((begin, end)) => self.finish(hay, begin, end, captures, out, pike, bt),
                 };
             }
         }
@@ -586,7 +589,7 @@ impl Regex {
             }
             break (begin, end);
         };
-        self.finish(hay, begin, end, captures, out, pike)
+        self.finish(hay, begin, end, captures, out, pike, bt)
     }
 
     /// The leftmost-first match found by a literal further in and a reverse scan from it.
@@ -675,6 +678,7 @@ impl Regex {
         captures: bool,
         out: &mut Vec<usize>,
         pike: &mut Option<exec::PikeCache>,
+        bt: &mut exec::BtScratch,
     ) -> Option<Option<Captures>> {
         if !captures || self.groups == 1 {
             return Some(Some(Captures::whole(begin, end)));
@@ -682,8 +686,10 @@ impl Regex {
         let window = end - begin;
         if self.fwd.states.len() * (window + 1) <= BACKTRACK_BITS {
             let budget = u64::MAX;
-            let mut bt = exec::Backtracker::new(&self.fwd, hay, begin, end, true, budget);
-            if matches!(bt.anchored(begin, out), Ok(true)) {
+            let mut run = exec::Backtracker::with_scratch(bt, &self.fwd, hay, begin, end, budget);
+            let found = matches!(run.anchored(begin, out), Ok(true));
+            run.recycle(bt);
+            if found {
                 return Some(Some(Captures::from_slots(std::mem::take(out))));
             }
         }

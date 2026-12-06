@@ -423,6 +423,19 @@ mod finder_support {
                 return Some(locate_pair_in(h1, h2, a, b));
             }
             base = 32;
+            if let (Some(h1), Some(h2)) = (
+                first[32..].first_chunk::<32>(),
+                second[32..].first_chunk::<32>(),
+            ) {
+                let mut any = 0u8;
+                for j in 0..32 {
+                    any |= u8::from((h1[j] == a) & (h2[j] == b));
+                }
+                if any != 0 {
+                    return Some(32 + locate_pair_in(h1, h2, a, b));
+                }
+                base = 64;
+            }
         }
         let (c1, t1) = first[base..].as_chunks::<BLOCK_PAIR>();
         let (c2, t2) = second[base..].as_chunks::<BLOCK_PAIR>();

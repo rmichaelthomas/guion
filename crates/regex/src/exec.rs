@@ -193,9 +193,7 @@ pub fn pike_search(
                 }
                 State::Sparse(edges) => {
                     let Some(b) = byte else { continue };
-                    if let Some(&(_, _, target)) =
-                        edges.iter().find(|&&(lo, hi, _)| lo <= b && b <= hi)
-                    {
+                    if let Some(target) = edge(edges, b) {
                         let PikeCache {
                             current,
                             next,
@@ -225,12 +223,34 @@ enum Back {
     Restore(u32, usize),
 }
 
+/// The target of the edge that takes `byte` (the ranges are sorted and disjoint).
+#[inline]
+fn edge(edges: &[(u8, u8, StateId)], byte: u8) -> Option<StateId> {
+    if edges.len() <= 8 || byte < 0x80 {
+        return edges
+            .iter()
+            .find(|&&(lo, hi, _)| lo <= byte && byte <= hi)
+            .map(|e| e.2);
+    }
+    let at = edges.partition_point(|&(_, hi, _)| hi < byte);
+    edges.get(at).filter(|e| e.0 <= byte).map(|e| e.2)
+}
+
+/// The buffers of a backtracker, kept between searches.
+#[derive(Default)]
+pub struct BtScratch {
+    visited: Vec<u64>,
+    slots: Vec<usize>,
+    stack: Vec<Back>,
+}
+
 pub struct Backtracker<'a> {
     nfa: &'a Nfa,
     hay: &'a [u8],
     slots: Vec<usize>,
     stack: Vec<Back>,
     visited: Option<Vec<u64>>,
+    keep_visited: bool,
     origin: usize,
     width: usize,
     pub steps: u64,
@@ -258,12 +278,55 @@ impl<'a> Backtracker<'a> {
             slots: vec![NONE; nfa.slots],
             stack: Vec::new(),
             visited,
+            keep_visited: false,
             origin: start,
             width,
             steps: 0,
             budget,
             end,
             no_empty_at: None,
+        }
+    }
+
+    /// Like `new`, reusing the buffers of `scratch` (give them back with `recycle`).
+    pub fn with_scratch(
+        scratch: &mut BtScratch,
+        nfa: &'a Nfa,
+        hay: &'a [u8],
+        start: usize,
+        end: usize,
+        budget: u64,
+    ) -> Self {
+        let width = end - start + 1;
+        let mut visited = std::mem::take(&mut scratch.visited);
+        visited.clear();
+        visited.resize((nfa.states.len() * width).div_ceil(64), 0);
+        let mut slots = std::mem::take(&mut scratch.slots);
+        slots.clear();
+        slots.resize(nfa.slots, NONE);
+        let mut stack = std::mem::take(&mut scratch.stack);
+        stack.clear();
+        Backtracker {
+            nfa,
+            hay,
+            slots,
+            stack,
+            visited: Some(visited),
+            keep_visited: true,
+            origin: start,
+            width,
+            steps: 0,
+            budget,
+            end,
+            no_empty_at: None,
+        }
+    }
+
+    pub fn recycle(self, scratch: &mut BtScratch) {
+        scratch.slots = self.slots;
+        scratch.stack = self.stack;
+        if self.keep_visited {
+            scratch.visited = self.visited.unwrap_or_default();
         }
     }
 
@@ -365,8 +428,8 @@ impl<'a> Backtracker<'a> {
                             break;
                         }
                         let b = self.hay[at];
-                        match edges.iter().find(|&&(lo, hi, _)| lo <= b && b <= hi) {
-                            Some(&(_, _, next)) => {
+                        match edge(edges, b) {
+                            Some(next) => {
                                 sid = next;
                                 at += 1;
                             }
