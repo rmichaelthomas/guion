@@ -1,7 +1,7 @@
 //! The Thompson NFA over UTF-8 bytes, compiled from the parse tree, forward or reversed.
 
+use crate::hash::FxMap;
 use crate::parse::{Look, Node};
-use std::collections::HashMap;
 
 pub type StateId = u32;
 
@@ -93,7 +93,7 @@ struct Compiler {
     reverse: bool,
     irregular: bool,
     extra: u32,
-    cache: HashMap<Vec<(u8, u8, StateId)>, StateId>,
+    cache: FxMap<Vec<(u8, u8, StateId)>, StateId>,
     looks: u32,
     groups: usize,
 }
@@ -142,6 +142,48 @@ impl Compiler {
     }
 
     fn trie(&mut self, seqs: &[&[(u8, u8)]], next: StateId) -> Res<StateId> {
+        let mut sorted: Vec<&[(u8, u8)]> = seqs.to_vec();
+        sorted.sort_unstable();
+        self.trie_sorted(&sorted, 0, next)
+    }
+
+    /// `seqs` are sorted; each is read from `depth` on. The usual case is that the first byte
+    /// ranges are equal or disjoint, so the sequences with one range are a contiguous run.
+    fn trie_sorted(&mut self, seqs: &[&[(u8, u8)]], depth: usize, next: StateId) -> Res<StateId> {
+        let mut edges: Vec<(u8, u8, StateId)> = Vec::new();
+        let mut start = 0;
+        let mut previous_end: Option<u8> = None;
+        while start < seqs.len() {
+            let range = seqs[start][depth];
+            if previous_end.is_some_and(|end| range.0 <= end) {
+                return self.trie_general(seqs, depth, next);
+            }
+            let mut end = start + 1;
+            while end < seqs.len() && seqs[end][depth] == range {
+                end += 1;
+            }
+            let group = &seqs[start..end];
+            // A sequence that ends here beside longer ones with the same range is not regular.
+            let target = if group.iter().any(|seq| seq.len() == depth + 1) {
+                next
+            } else {
+                self.trie_sorted(group, depth + 1, next)?
+            };
+            match edges.last_mut() {
+                Some(last) if last.2 == target && last.1 as u16 + 1 == range.0 as u16 => {
+                    last.1 = range.1
+                }
+                _ => edges.push((range.0, range.1, target)),
+            }
+            previous_end = Some(range.1);
+            start = end;
+        }
+        self.sparse(edges)
+    }
+
+    fn trie_general(&mut self, seqs: &[&[(u8, u8)]], depth: usize, next: StateId) -> Res<StateId> {
+        let tails: Vec<&[(u8, u8)]> = seqs.iter().map(|s| &s[depth..]).collect();
+        let seqs = &tails[..];
         // Cut the first-level ranges at every boundary, so each piece has one set of tails.
         let mut cuts: Vec<u16> = Vec::new();
         for seq in seqs {
@@ -452,7 +494,7 @@ pub fn compile(
         reverse,
         irregular,
         extra: 0,
-        cache: HashMap::new(),
+        cache: FxMap::default(),
         looks: 0,
         groups,
     };

@@ -165,8 +165,12 @@ fn main() {
         let (pattern, subject) = (unesc(cols[0]), unesc(cols[1]));
         let expected = cols[2];
         total += 1;
+        let started = std::time::Instant::now();
         let got = std::panic::catch_unwind(|| record(&pattern, &subject))
             .unwrap_or_else(|_| "PANIC".to_string());
+        if started.elapsed().as_millis() > 300 {
+            println!("SLOW {} ms: {:?}", started.elapsed().as_millis(), pattern);
+        }
         if got != expected {
             let category = if expected.contains("backreferences are not supported") {
                 Some("backreference")
@@ -176,6 +180,8 @@ fn main() {
                 Some("size")
             } else if expected.contains("unrecognized flag") && pattern.contains("(?a") {
                 Some("ascii-flag")
+            } else if expected.contains("invalid escape sequence found in character class") {
+                Some("class-escape")
             } else {
                 None
             };

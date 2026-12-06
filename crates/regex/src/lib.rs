@@ -12,6 +12,7 @@
 mod classes;
 mod dfa;
 mod exec;
+mod hash;
 mod literal;
 mod looks;
 mod names;
@@ -164,8 +165,9 @@ struct Caches {
 
 struct InnerPlan {
     pre: literal::Prefilter,
-    rev: nfa::Nfa,
-    dfa: dfa::LazyDfa,
+    /// What precedes the literal; its reverse automaton is built when a search first needs it.
+    prefix: parse::Node,
+    built: std::cell::OnceCell<Option<(nfa::Nfa, dfa::LazyDfa)>>,
 }
 
 /// How a search with no prefix literal is sped up by a literal further in.
@@ -185,10 +187,10 @@ pub struct Regex {
     irregular: bool,
     limit: usize,
     fwd: nfa::Nfa,
-    rev: Option<nfa::Nfa>,
+    /// The reverse automaton and its DFA, built when a search first needs them.
+    revs: std::cell::OnceCell<Option<(nfa::Nfa, dfa::LazyDfa)>>,
     end_anchored: bool,
     fwd_dfa: Option<dfa::LazyDfa>,
-    rev_dfa: Option<dfa::LazyDfa>,
     prefilter: literal::Prefilter,
     reverse: Reverse,
     /// Whether the forward automaton skips ahead with the prefilter whenever it is at its start.
@@ -233,29 +235,8 @@ impl Regex {
         };
         let fwd = nfa::compile(&parsed.node, parsed.groups, parsed.irregular, false, limit)
             .map_err(|_| size_error())?;
-        let rev = if parsed.irregular {
-            None
-        } else {
-            nfa::compile(
-                &parsed.node,
-                parsed.groups,
-                false,
-                true,
-                limit.saturating_mul(4),
-            )
-            .ok()
-        };
         let usable = !parsed.irregular && dfa::supported(&fwd);
         let fwd_dfa = usable.then(|| dfa::LazyDfa::new(&fwd, false));
-        let rev_dfa = match &rev {
-            Some(rev) if usable && dfa::supported(rev) => Some(dfa::LazyDfa::new(rev, true)),
-            _ => None,
-        };
-        let (fwd_dfa, rev_dfa) = if rev_dfa.is_some() {
-            (fwd_dfa, rev_dfa)
-        } else {
-            (None, None)
-        };
         let prefilter = literal::Prefilter::new(&parsed.node, parsed.irregular || !literals);
         let accelerated = prefilter.is_fast() && !prefilter.is_exact();
         let mut fwd_dfa = fwd_dfa;
@@ -278,17 +259,11 @@ impl Regex {
                     reverse = Reverse::Suffix(guion_bytes_search::Finder::new(&literal));
                 }
                 Some(strategy::Plan::Inner { literals, prefix }) => {
-                    if let Ok(rev) = nfa::compile(&prefix, 1, false, true, limit.saturating_mul(4))
-                    {
-                        if dfa::supported(&rev) {
-                            let dfa = dfa::LazyDfa::new(&rev, true);
-                            reverse = Reverse::Inner(Box::new(InnerPlan {
-                                pre: literal::Prefilter::from_lits(literals, false),
-                                rev,
-                                dfa,
-                            }));
-                        }
-                    }
+                    reverse = Reverse::Inner(Box::new(InnerPlan {
+                        pre: literal::Prefilter::from_lits(literals, false),
+                        prefix,
+                        built: std::cell::OnceCell::new(),
+                    }));
                 }
                 None => {}
             }
@@ -300,10 +275,9 @@ impl Regex {
             irregular: parsed.irregular,
             limit,
             fwd,
-            rev,
+            revs: std::cell::OnceCell::new(),
             end_anchored,
             fwd_dfa,
-            rev_dfa,
             prefilter,
             reverse,
             accelerated,
@@ -427,6 +401,30 @@ impl Regex {
         )
     }
 
+    /// The reverse automaton of the whole pattern, with its DFA; `None` when there is none.
+    fn reverse_pair(&self) -> Option<(&nfa::Nfa, &dfa::LazyDfa)> {
+        self.revs
+            .get_or_init(|| {
+                if self.irregular || self.fwd_dfa.is_none() {
+                    return None;
+                }
+                let rev = nfa::compile(
+                    &self.node,
+                    self.groups,
+                    false,
+                    true,
+                    self.limit.saturating_mul(4),
+                )
+                .ok()?;
+                dfa::supported(&rev).then(|| {
+                    let dfa = dfa::LazyDfa::new(&rev, true);
+                    (rev, dfa)
+                })
+            })
+            .as_ref()
+            .map(|(a, b)| (a, b))
+    }
+
     fn limit_error() -> Error {
         Error {
             kind: ErrorKind::Limit,
@@ -528,8 +526,8 @@ impl Regex {
         captures: bool,
         out: &mut Vec<usize>,
     ) -> Option<Option<Captures>> {
-        let (fdfa, rdfa) = (self.fwd_dfa.as_ref()?, self.rev_dfa.as_ref()?);
-        let rev = self.rev.as_ref()?;
+        let fdfa = self.fwd_dfa.as_ref()?;
+        let (rev, rdfa) = self.reverse_pair()?;
         let mut guard = self.caches.borrow_mut();
         let Caches {
             pike,
@@ -606,7 +604,7 @@ impl Regex {
         match &self.reverse {
             Reverse::None => None,
             Reverse::Suffix(finder) => {
-                let (rev, rdfa) = (self.rev.as_ref()?, self.rev_dfa.as_ref()?);
+                let (rev, rdfa) = self.reverse_pair()?;
                 let rcache = rslot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
                 let len = finder.needle().len();
                 let mut span = from;
@@ -634,7 +632,25 @@ impl Regex {
                 }
             }
             Reverse::Inner(plan) => {
-                let (pre, rev, rdfa) = (&plan.pre, &plan.rev, &plan.dfa);
+                let pre = &plan.pre;
+                let (rev, rdfa) = plan
+                    .built
+                    .get_or_init(|| {
+                        let rev = nfa::compile(
+                            &plan.prefix,
+                            1,
+                            false,
+                            true,
+                            self.limit.saturating_mul(4),
+                        )
+                        .ok()?;
+                        dfa::supported(&rev).then(|| {
+                            let dfa = dfa::LazyDfa::new(&rev, true);
+                            (rev, dfa)
+                        })
+                    })
+                    .as_ref()
+                    .map(|(a, b)| (a, b))?;
                 let icache = islot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
                 let mut span = from;
                 let mut min_match_start = 0;
@@ -681,7 +697,7 @@ impl Regex {
         pike: &mut Option<exec::PikeCache>,
         bt: &mut exec::BtScratch,
     ) -> Option<Option<Captures>> {
-        if !captures || self.groups == 1 {
+        if !captures {
             return Some(Some(Captures::whole(begin, end)));
         }
         let window = end - begin;

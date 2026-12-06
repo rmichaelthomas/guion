@@ -1390,7 +1390,30 @@ impl<'a> Parser<'a> {
             }
             '1'..='9' => {
                 if in_class {
-                    return Err(self.err((start, self.off + 1), "backreferences are not supported"));
+                    // Python: an octal escape of up to three digits (\1 to \377).
+                    if !('1'..='7').contains(&c) {
+                        return Err(
+                            self.err((start, self.off + 1), "backreferences are not supported")
+                        );
+                    }
+                    let mut value = 0u32;
+                    let mut count = 0;
+                    while !self.eof() && count < 3 && ('0'..='7').contains(&self.ch()) {
+                        value = value * 8 + self.ch().to_digit(8).unwrap();
+                        self.bump();
+                        count += 1;
+                    }
+                    if value > 0o377 {
+                        return Err(self.err(
+                            (start, self.off),
+                            "octal escape value outside of range 0-0o377",
+                        ));
+                    }
+                    return Ok(Prim::Lit {
+                        c: char::from_u32(value).unwrap(),
+                        kind: LitKind::Other,
+                        span: (start, self.off),
+                    });
                 }
                 let mut digits = String::new();
                 digits.push(c);
@@ -1485,6 +1508,7 @@ impl<'a> Parser<'a> {
             'v' => special('\x0B'),
             'A' => Ok(Prim::Look(Look::Start, span)),
             'z' | 'Z' => Ok(Prim::Look(Look::End, span)),
+            'b' if in_class => special('\x08'),
             'b' => {
                 let ascii = !self.flags.unicode || self.flags.ascii;
                 let mut look = if ascii {
@@ -1993,7 +2017,9 @@ pub fn fixed_width(node: &Node) -> Option<usize> {
     match node {
         Node::Empty | Node::Look(_) | Node::LookAround { .. } => Some(0),
         Node::Lit(_) | Node::Class(_) => Some(1),
-        Node::Cat(nodes) => nodes.iter().map(fixed_width).sum(),
+        Node::Cat(nodes) => nodes
+            .iter()
+            .try_fold(0usize, |total, n| total.checked_add(fixed_width(n)?)),
         Node::Alt(nodes) => {
             let first = fixed_width(nodes.first()?)?;
             nodes
@@ -2003,7 +2029,7 @@ pub fn fixed_width(node: &Node) -> Option<usize> {
         }
         Node::Rep { node, min, max, .. } => {
             if Some(*min) == *max {
-                fixed_width(node).map(|w| w * *min as usize)
+                fixed_width(node).and_then(|w| w.checked_mul(*min as usize))
             } else {
                 None
             }
