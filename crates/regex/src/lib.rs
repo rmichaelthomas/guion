@@ -44,8 +44,7 @@ const SHORT_TEXT: usize = 48;
 /// How many searches skip the lazy DFA after it gave up.
 const GIVE_UP_SKIP: u32 = 32;
 
-/// Failed one-pass looks in a row after which the next `PROBE_SKIP` searches go without one.
-const PROBE_FAILS: u32 = 4;
+/// The searches that go without a one-pass look when they have not paid.
 const PROBE_SKIP: u32 = 64;
 
 /// The compiled-size limit in bytes, the same as the regex crate's default.
@@ -176,7 +175,8 @@ struct Caches {
     skip_dfa: u32,
     /// Where a search that wants only a span keeps its slots.
     spare: Vec<usize>,
-    /// Failed one-pass looks at the next bytes in a row, and the searches that go without one.
+    /// How well the one-pass looks at the next bytes have paid, and the searches that go without
+    /// one for now.
     probe_fails: u32,
     probe_skip: u32,
 }
@@ -315,7 +315,7 @@ impl Regex {
             caches: RefCell::new(Caches {
                 skip_dfa: 0,
                 spare: Vec::new(),
-                probe_fails: 0,
+                probe_fails: 8,
                 probe_skip: 0,
                 pike: None,
                 fwd: None,
@@ -658,14 +658,14 @@ impl Regex {
                     Ok(Some(end)) if dead < window.len() => Some(end),
                     _ => None,
                 };
+                // Worth its cost while about one search in nine ends in one.
                 if found.is_some() {
-                    *probe_fails = 0;
+                    *probe_fails = (*probe_fails + 8).min(32);
+                } else if *probe_fails <= 1 {
+                    *probe_fails = 2;
+                    *probe_skip = PROBE_SKIP;
                 } else {
-                    *probe_fails += 1;
-                    if *probe_fails >= PROBE_FAILS {
-                        *probe_fails = 0;
-                        *probe_skip = PROBE_SKIP;
-                    }
+                    *probe_fails -= 1;
                 }
                 found
             };

@@ -71,6 +71,8 @@ fn detect() -> Isa {
 /// The lookup tables for the three offsets chosen.
 #[derive(Debug)]
 struct Tables {
+    /// The literals (their indices) that each bucket stands for.
+    buckets: [Vec<u16>; 8],
     /// How many bytes of a literal are looked up (1 to 3), and at which offsets.
     m: usize,
     offs: [usize; 3],
@@ -170,8 +172,10 @@ impl Teddy {
         firsts.dedup();
         let mut lo = [[0u8; 16]; 3];
         let mut hi = [[0u8; 16]; 3];
-        for lit in lits {
+        let mut buckets: [Vec<u16>; 8] = Default::default();
+        for (index, lit) in lits.iter().enumerate() {
             let bucket = firsts.iter().position(|&b| b == lit[offs[0]]).unwrap_or(0) % 8;
+            buckets[bucket].push(index as u16);
             let bit = 1u8 << bucket;
             for j in 0..m {
                 let c = lit[offs[j]];
@@ -185,6 +189,7 @@ impl Teddy {
             hi[j] = [0xFF; 16];
         }
         Some(Tables {
+            buckets,
             m,
             offs,
             reach: offs[m - 1],
@@ -201,15 +206,40 @@ impl Teddy {
 
     fn starts_at(&self, hay: &[u8], p: usize) -> bool {
         let rest = &hay[p..];
-        self.lits
-            .iter()
-            .any(|l| rest.len() >= l.len() && crate::literal::same_bytes(&rest[..l.len()], l))
+        let fits =
+            |l: &Vec<u8>| rest.len() >= l.len() && crate::literal::same_bytes(&rest[..l.len()], l);
+        let Some(Some(t)) = self.tables.get() else {
+            return self.lits.iter().any(fits);
+        };
+        // Only the literals of the buckets that accept these bytes can start here.
+        let mut mask = 0xFFu8;
+        for j in 0..t.m {
+            let Some(&b) = rest.get(t.offs[j]) else {
+                return false;
+            };
+            mask &= t.lo[j][(b & 0x0F) as usize] & t.hi[j][(b >> 4) as usize];
+        }
+        while mask != 0 {
+            let bucket = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if t.buckets[bucket]
+                .iter()
+                .any(|&i| fits(&self.lits[i as usize]))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// The first position where one of the literals starts, by looking at every position.
     #[cfg(test)]
     pub fn find_scalar(&self, hay: &[u8]) -> Option<usize> {
-        (0..hay.len()).find(|&p| self.starts_at(hay, p))
+        (0..hay.len()).find(|&p| {
+            self.lits
+                .iter()
+                .any(|l| hay[p..].len() >= l.len() && hay[p..p + l.len()] == l[..])
+        })
     }
 
     /// The first position where one of the literals starts.
