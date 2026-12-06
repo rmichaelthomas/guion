@@ -547,12 +547,6 @@ impl Regex {
             }
         }
         let (begin, end) = loop {
-            if !self.prefilter.is_none() && !anchored {
-                match self.prefilter.find(hay, from) {
-                    Some(p) => from = p,
-                    None => return Some(None),
-                }
-            }
             if self.end_anchored && !anchored {
                 let rcache = rslot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
                 let begin = rdfa.find_reverse(rev, rcache, hay, from, hay.len()).ok()?;
@@ -563,6 +557,12 @@ impl Regex {
                     return Some(None);
                 }
                 break (begin, hay.len());
+            }
+            if !self.prefilter.is_none() && !anchored {
+                match self.prefilter.find(hay, from) {
+                    Some(p) => from = p,
+                    None => return Some(None),
+                }
             }
             let pre = (self.accelerated && !anchored).then_some(&self.prefilter);
             let end = fdfa

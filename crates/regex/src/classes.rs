@@ -562,5 +562,21 @@ pub fn is_word_char(c: char) -> bool {
     if c.is_ascii() {
         return c.is_ascii_alphanumeric() || c == '_';
     }
-    contains(&perl_word(), c as u32)
+    // A bitmap for the basic multilingual plane; the rest searches the ranges.
+    static BMP: std::sync::OnceLock<(Box<[u64; 1024]>, Arc<Ranges>)> = std::sync::OnceLock::new();
+    let (bmp, ranges) = BMP.get_or_init(|| {
+        let ranges = perl_word();
+        let mut bits = Box::new([0u64; 1024]);
+        for &(lo, hi) in ranges.iter() {
+            for code in lo..=hi.min(0xFFFF) {
+                bits[(code / 64) as usize] |= 1 << (code % 64);
+            }
+        }
+        (bits, ranges)
+    });
+    let code = c as u32;
+    if code <= 0xFFFF {
+        return bmp[(code / 64) as usize] >> (code % 64) & 1 != 0;
+    }
+    contains(ranges, code)
 }
