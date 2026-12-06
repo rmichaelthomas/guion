@@ -218,7 +218,8 @@ impl Teddy {
     /// text first searched for this search to beat the other ones.
     pub fn find(&self, hay: &[u8]) -> Option<Option<usize>> {
         if hay.len() < SAMPLE_MIN && self.tables.get().is_none() {
-            return Some((0..hay.len()).find(|&p| self.starts_at(hay, p)));
+            // Too little text to choose the offsets on: the caller's other search does it.
+            return None;
         }
         let t = self
             .tables
