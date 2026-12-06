@@ -67,6 +67,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libarchive-tools
 
+      - name: Fetch the large JSON corpus files (git-ignored) for the JSON baseline tests
+        if: github.event_name != 'pull_request'
+        run: sh evaluation/development/json/fetch-corpus.sh
+
       - name: Run workspace tests
         if: github.event_name != 'pull_request'
         run: cargo test --workspace --locked
