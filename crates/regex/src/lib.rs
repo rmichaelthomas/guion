@@ -41,6 +41,9 @@ use std::cell::RefCell;
 /// The longest text, in bytes, for which a search first tries a match at its start.
 const SHORT_TEXT: usize = 48;
 
+/// Texts up to this long are searched by the backtracker when the Pike VM would be used.
+const SHORT_BACKTRACK: usize = 64;
+
 /// How many searches skip the lazy DFA after it gave up.
 const GIVE_UP_SKIP: u32 = 32;
 
@@ -540,6 +543,38 @@ impl Regex {
         }
         let mut guard = self.caches.borrow_mut();
         let caches = &mut *guard;
+        // A short text: the backtracker with its visited set is quicker than the Pike VM.
+        if end - start <= SHORT_BACKTRACK && nfa.states.len() * (end - start + 1) <= BACKTRACK_BITS
+        {
+            let mut run =
+                exec::Backtracker::with_scratch(&mut caches.bt, nfa, hay, start, end, u64::MAX);
+            run.set_no_empty_at(no_empty_at);
+            let into = if captures {
+                &mut out
+            } else {
+                &mut caches.spare
+            };
+            let found = if anchored {
+                if nfa.utf8 && !exec::is_boundary(hay, start) {
+                    Ok(false)
+                } else {
+                    run.anchored(start, into)
+                }
+            } else {
+                run.search(start, into)
+            };
+            run.recycle(&mut caches.bt);
+            if matches!(found, Ok(true)) {
+                return Ok(Some(if captures {
+                    Captures::from_slots(out)
+                } else {
+                    Captures::whole(caches.spare[0], caches.spare[1])
+                }));
+            }
+            if matches!(found, Ok(false)) {
+                return Ok(None);
+            }
+        }
         let pike = caches.pike.get_or_insert_with(|| exec::PikeCache::new(nfa));
         if !captures {
             // Only the span is wanted: the slots are kept between searches, and nothing is
@@ -773,11 +808,15 @@ impl Regex {
                 let mut span = from;
                 let mut min_match_start = 0;
                 let mut min_pre_start = 0;
+                let mut scanned = 0usize;
                 loop {
                     let Some((at, lit_len)) = pre.find_literal(hay, span) else {
                         return Some(None);
                     };
-                    if at < min_pre_start {
+                    // A literal inside what a failed forward scan read: scanning for it again
+                    // costs what that scan did, so only while the total stays in proportion to
+                    // the text passed.
+                    if at < min_pre_start && scanned > 8 * (at - from + 1024) {
                         return None;
                     }
                     let lit_end = at + lit_len;
@@ -789,7 +828,10 @@ impl Regex {
                                 &self.fwd, fcache, hay, begin, true, false, &mut dead, None,
                             ) {
                                 Ok(Some(end)) => return Some(Some((begin, end))),
-                                Ok(None) => min_pre_start = dead,
+                                Ok(None) => {
+                                    min_pre_start = dead;
+                                    scanned += dead.saturating_sub(begin);
+                                }
                                 Err(_) => return None,
                             }
                         }
