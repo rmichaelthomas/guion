@@ -1,0 +1,14 @@
+# `label` and `labelled` stay ordinary names.
+record Tag:
+    label: Text
+    labelled: Bool
+
+fn label(labelled: Text) -> Text:
+    let label = labelled + "!"
+    return label
+
+fn main() -> Int:
+    var labelled = Tag(label("x"), true)
+    if labelled.labelled:
+        print(labelled.label)
+    return 0

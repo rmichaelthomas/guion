@@ -1,0 +1,12 @@
+import "participant.gu"
+
+fn shout(name: Text) -> Text:
+    eprint(name)
+    return name
+
+fn main() -> Int:
+    let people = [sample(), sample()]
+    let names = map_list(people, fn(p: Participant) -> Text: p.first_name)
+    let loud = map_list(names, shout)
+    print(len(loud))
+    return 0

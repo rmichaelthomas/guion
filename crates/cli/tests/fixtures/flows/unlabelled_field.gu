@@ -1,0 +1,7 @@
+import "participant.gu"
+
+fn main() -> Int:
+    let p = sample()
+    print(p.cohort)
+    print(p.id)
+    return 0

@@ -19,6 +19,7 @@ pub record Surface:
     subject: Json
     subject_kind: Text
     subject_name: Text
+    labels_tracked: Bool
     digest: Text
     flows: List[SurfaceFlow]
 
@@ -31,7 +32,7 @@ fn sf_problem(line: Int, problem: Text, fix: Text) -> TermsProblem:
 
 fn sf_empty(digest: Text) -> Surface:
     let flows: List[SurfaceFlow] = []
-    return Surface(json_object(), "", "", digest, flows)
+    return Surface(json_object(), "", "", false, digest, flows)
 
 pub fn surface_confidences() -> List[Text]:
     return ["proven", "possible", "declared"]
@@ -92,7 +93,7 @@ fn sf_flow(subject_kind: Text, number: Int, flow: Json, problems: List[TermsProb
                 Err(_):
                     set found = list_push(found, sf_problem(1, name + " has a path step that is not text.", "Write the path as a list of function or file names."))
     let span = tu_text(flow, "span", "")
-    return SurfaceLoad(Surface(json_object(), "", "", "", [SurfaceFlow(data, labelled, kind, target, computed, origin, confidence, path, span)]), found)
+    return SurfaceLoad(Surface(json_object(), "", "", false, "", [SurfaceFlow(data, labelled, kind, target, computed, origin, confidence, path, span)]), found)
 
 pub fn surface_load(source: Text) -> SurfaceLoad:
     var problems: List[TermsProblem] = []
@@ -117,12 +118,19 @@ pub fn surface_load(source: Text) -> SurfaceLoad:
     var subject = json_object()
     var subject_kind = ""
     var subject_name = ""
+    var labels_tracked = false
     if not tu_has(document, "subject") or tu_kind(json_get(document, "subject")) != "object":
         set problems = list_push(problems, sf_problem(1, "there is no subject.", "Write \"subject\": {\"kind\": \"guion\", \"name\": \"...\", \"digest\": \"sha256:...\"}."))
     else:
         set subject = json_get(document, "subject")
         set subject_kind = tu_text(subject, "kind", "")
         set subject_name = tu_text(subject, "name", "")
+        if tu_has(subject, "labels_tracked"):
+            match json_try_bool(json_get(subject, "labels_tracked")):
+                Ok(value):
+                    set labels_tracked = value
+                Err(_):
+                    set problems = list_push(problems, sf_problem(1, "the subject's labels_tracked is not true or false.", "Write \"labels_tracked\": true only when every flow that carries a label says so."))
         if not list_contains(surface_subject_kinds(), subject_kind):
             set problems = list_push(problems, sf_problem(1, "the subject kind `" + subject_kind + "` is not one of guion, cutter, declared.", "Write \"kind\": \"guion\", \"cutter\" or \"declared\"."))
         if not tu_is_text(subject, "name"):
@@ -137,7 +145,7 @@ pub fn surface_load(source: Text) -> SurfaceLoad:
             set problems = loaded.problems
             set flows = flows + loaded.surface.flows
             set number = number + 1
-    return SurfaceLoad(Surface(subject, subject_kind, subject_name, digest, flows), problems)
+    return SurfaceLoad(Surface(subject, subject_kind, subject_name, labels_tracked, digest, flows), problems)
 
 pub fn surface_flow_json(flow: SurfaceFlow) -> Json:
     var sink = json_object()

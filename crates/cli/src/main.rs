@@ -11,6 +11,7 @@ mod compiler_driver;
 #[cfg(feature = "python-interop")]
 mod dependencies;
 mod effects;
+mod flows;
 mod grants;
 mod lsp;
 mod manifest_edit;
@@ -63,7 +64,8 @@ build      compile to an artifact
 package    produce a distributable package; verify-package checks one
 add        add a dependency; sync and update resolve and refresh them
 inspect    print artifact and function metadata and the effects a program can have;
-           --grants compares what a program needs with what guion.toml grants
+           --grants compares what a program needs with what guion.toml grants;
+           --flows lists where labelled record fields can go
 doc        print function, record and external signatures; `doc std:NAME` prints a standard-library module, `doc --all --json` all of them
 terms      check what a program can do with data against terms its owner wrote
            (guion terms check|validate; see docs/terms.md)
@@ -90,6 +92,11 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
     }
     if args.first().is_some_and(|command| command == "terms") {
         return terms::run(&args[1..]);
+    }
+    if args.first().is_some_and(|command| command == "inspect")
+        && args.iter().any(|argument| argument == "--flows")
+    {
+        return flows::inspect(&args[1..]);
     }
     // `guion test --record DIR` / `--replay DIR`: one tape per test in DIR.
     let mut test_tape: Option<(bool, std::path::PathBuf)> = None;

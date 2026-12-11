@@ -1,0 +1,11 @@
+# Shared by the flow fixtures: a participant record whose name and school are youth records.
+label youth_record
+
+pub record Participant:
+    id: Text
+    first_name: Text labelled youth_record
+    school: Text labelled youth_record
+    cohort: Text
+
+pub fn sample() -> Participant:
+    return Participant("p-1", "Ada", "Northside", "2027")

@@ -1,0 +1,10 @@
+import "participant.gu"
+
+fn main() -> Int:
+    let p = sample()
+    let headers: Map[Text, Text] = {}
+    match http_request("POST", "https://api.example.com/participants", headers, p.first_name):
+        Ok(_):
+            return 0
+        Err(_):
+            return 1

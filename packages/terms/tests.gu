@@ -223,3 +223,9 @@ fn test_signed_parts_give_the_canonical_result() -> Unit:
     assert(json_as_text(json_get(parts, "payload")) == canonical(result))
     assert(json_as_text(json_get(parts, "public_key")) == "ab")
     assert(error_codes(signed_parts(result)) == ["E_RESULT_FORMAT"])
+
+fn test_a_tracked_surface_says_unlabelled_flows_carry_no_label() -> Unit:
+    let tracked = "{\"surface\": 1, \"subject\": {\"kind\": \"guion\", \"name\": \"a\", \"digest\": \"sha256:00\", \"labels_tracked\": true}, \"flows\": [" + flow("", "python.opaque", "", false, "proven") + "]}"
+    let finding = json_index(json_get(unwrap(json_parse(check_json(sample_terms(), tracked))), "findings"), 0)
+    assert(json_as_text(json_get(finding, "outcome")) == "permitted")
+    assert(first_outcome(sample_terms(), flow("", "python.opaque", "", false, "proven")) == "cannot_tell")

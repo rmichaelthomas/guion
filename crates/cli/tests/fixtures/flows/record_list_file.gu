@@ -1,0 +1,18 @@
+import "participant.gu"
+
+record Row:
+    name: Text
+    note: Text
+
+fn main() -> Int:
+    let p = sample()
+    var rows: List[Row] = []
+    set rows = list_push(rows, Row(p.school, "school"))
+    var lines: List[Text] = []
+    for row in rows:
+        set lines = list_push(lines, row.name + "," + row.note)
+    match write_text("out.csv", text_join_native(lines, "\n")):
+        Ok(_):
+            return 0
+        Err(_):
+            return 1

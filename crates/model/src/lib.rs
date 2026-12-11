@@ -133,6 +133,56 @@ mod tests {
     };
 
     #[test]
+    fn record_field_labels_require_format_106_and_round_trip() {
+        use super::{RecordDefinition, RecordField};
+        let artifact = Artifact {
+            format_version: Artifact::CURRENT_VERSION,
+            build_metadata: None,
+            compiled_source_sha256: None,
+            source_name: "labels.gu".into(),
+            sources: vec![],
+            entry: "main".into(),
+            functions: vec![],
+            externals: vec![],
+            records: vec![RecordDefinition {
+                name: "Participant".into(),
+                fields: vec![
+                    RecordField {
+                        name: "first_name".into(),
+                        ty: Type::Text,
+                        labels: vec!["youth_record".into(), "contact".into()],
+                    },
+                    RecordField {
+                        name: "cohort".into(),
+                        ty: Type::Text,
+                        labels: vec![],
+                    },
+                ],
+            }],
+        };
+        let encoded = artifact
+            .to_bytes()
+            .expect("labels round-trip at the current format");
+        assert_eq!(Artifact::from_bytes(&encoded).unwrap(), artifact);
+
+        // A format 105 artifact has no label counts, and reads back with no labels.
+        let mut format_105 = artifact.clone();
+        format_105.format_version = 105;
+        for field in &mut format_105.records[0].fields {
+            field.labels.clear();
+        }
+        let older = format_105.to_bytes().unwrap();
+        assert!(older.len() < encoded.len());
+        assert_eq!(Artifact::from_bytes(&older).unwrap(), format_105);
+
+        let mut format_105_with_labels = artifact.clone();
+        format_105_with_labels.format_version = 105;
+        let error = format_105_with_labels.to_bytes().unwrap_err();
+        assert_eq!(error.code, "E_ARTIFACT_VERSION");
+        assert!(error.message.contains("format 106"), "{}", error.message);
+    }
+
+    #[test]
     fn http_response_text_requires_format_45_and_round_trips() {
         let artifact = Artifact {
             format_version: 45,
@@ -6623,6 +6673,9 @@ pub struct ExternalFunction {
 pub struct RecordField {
     pub name: String,
     pub ty: Type,
+    /// Data labels the field carries (`first_name: Text labelled youth_record`), artifact format
+    /// 106. They have no effect when the program runs; the data-terms flow analysis reads them.
+    pub labels: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -6724,7 +6777,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 105;
+    pub const CURRENT_VERSION: u32 = 106;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -7122,6 +7175,17 @@ impl Artifact {
                 LIST_FUNCTIONS_REQUIRE_92,
             ));
         }
+        if self.format_version < 106
+            && self
+                .records
+                .iter()
+                .any(|record| record.fields.iter().any(|field| !field.labels.is_empty()))
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "data labels on record fields (`labelled`) require artifact format 106",
+            ));
+        }
         if self.format_version < 105 && artifact_uses_xml_or_charset(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -7332,6 +7396,12 @@ impl Artifact {
             for field in &record.fields {
                 w.string(&field.name)?;
                 w.ty(&field.ty)?;
+                if self.format_version >= 106 {
+                    w.count(field.labels.len())?;
+                    for label in &field.labels {
+                        w.string(label)?;
+                    }
+                }
             }
         }
         w.count(self.externals.len())?;
@@ -8065,10 +8135,17 @@ impl Artifact {
             let nf = r.count()?;
             let mut fields = Vec::with_capacity(nf);
             for _ in 0..nf {
-                fields.push(RecordField {
-                    name: r.string()?,
-                    ty: r.ty()?,
-                });
+                let name = r.string()?;
+                let ty = r.ty()?;
+                let mut labels = Vec::new();
+                if format_version >= 106 {
+                    let count = r.count()?;
+                    labels.reserve(count.min(64));
+                    for _ in 0..count {
+                        labels.push(r.string()?);
+                    }
+                }
+                fields.push(RecordField { name, ty, labels });
             }
             records.push(RecordDefinition {
                 name: name.into(),

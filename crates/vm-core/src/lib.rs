@@ -81,7 +81,7 @@ pub mod xml_host;
 pub mod yaml;
 pub mod zip;
 pub mod zstd;
-pub use verify::{verify, FlowState};
+pub use verify::{stack_shapes, verify, FlowState, StackShape};
 
 pub use register::{build_register_programs, RegisterProgram, RegisterPrograms};
 

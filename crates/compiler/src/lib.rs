@@ -709,6 +709,8 @@ struct Program {
     imports: Vec<ImportAst>,
     array_elements: Vec<(usize, String, Span)>,
     enums: Vec<EnumAst>,
+    /// `label NAME` declarations (artifact format 106), in source order.
+    labels: Vec<(String, Span)>,
 }
 /// `enum Name:` with variants that may carry fields. It lowers to a record named `Name` with an
 /// Int `tag` field and one `Variant_field` field per variant field, before type checking.
@@ -738,6 +740,8 @@ struct RecordAst {
     /// Fields written `priv name: Type`: read, assigned and constructed only in the module that
     /// declares the record.
     private_fields: Vec<String>,
+    /// The data labels of each field, parallel to `fields` (`name: Text labelled youth_record`).
+    field_labels: Vec<Vec<(String, Span)>>,
     span: Span,
     public: bool,
     module_id: usize,
@@ -1331,6 +1335,7 @@ impl Parser {
         let record = RecordAst {
             name: name.text.clone(),
             type_params: Vec::new(),
+            field_labels: vec![Vec::new(); fields.len()],
             fields,
             private_fields: Vec::new(),
             span: start,
@@ -1377,6 +1382,7 @@ impl Parser {
         }
         self.advance();
         let mut fields = Vec::new();
+        let mut field_labels = Vec::new();
         let mut private_fields = Vec::new();
         let mut names = std::collections::HashSet::new();
         while self.cur().kind != Kind::Dedent && self.cur().kind != Kind::Eof {
@@ -1395,7 +1401,39 @@ impl Parser {
             let field = self.name()?;
             self.expect(":")?;
             let ty = self.ty()?;
+            // `labelled NAME[, NAME]` after the type: contextual, so `labelled` stays an
+            // ordinary name everywhere else.
+            let mut labels = Vec::new();
+            if self.cur().text == "labelled"
+                && self
+                    .tokens
+                    .get(self.at + 1)
+                    .is_some_and(|next| next.kind == Kind::Name)
+            {
+                self.advance();
+                loop {
+                    let label = self.name()?;
+                    if labels
+                        .iter()
+                        .any(|(name, _): &(String, Span)| *name == label.text)
+                    {
+                        return Err(diagnostic(
+                            "E_LABEL_DUPLICATE",
+                            format!(
+                                "field `{}` is labelled `{}` more than once",
+                                field.text, label.text
+                            ),
+                            label.span,
+                        ));
+                    }
+                    labels.push((label.text, label.span));
+                    if self.eat(",").is_none() {
+                        break;
+                    }
+                }
+            }
             self.expect_newline()?;
+            field_labels.push(labels);
             if private {
                 private_fields.push(field.text.clone());
             }
@@ -1423,6 +1461,7 @@ impl Parser {
             name: name.text,
             type_params,
             fields,
+            field_labels,
             private_fields,
             span: start,
             public,
@@ -1435,6 +1474,7 @@ impl Parser {
         let mut records = Vec::new();
         let mut enums = Vec::new();
         let mut imports = Vec::new();
+        let mut labels: Vec<(String, Span)> = Vec::new();
         while self.cur().kind != Kind::Eof {
             while self.cur().kind == Kind::Newline {
                 self.advance();
@@ -1476,6 +1516,31 @@ impl Parser {
                     span: start,
                     reexport,
                 });
+                continue;
+            }
+            // `label NAME` on a line of its own declares a data label. `label` is contextual: a
+            // top-level line cannot otherwise start with a bare name.
+            if self.cur().text == "label"
+                && self
+                    .tokens
+                    .get(self.at + 1)
+                    .is_some_and(|next| next.kind == Kind::Name)
+                && self
+                    .tokens
+                    .get(self.at + 2)
+                    .is_some_and(|next| matches!(next.kind, Kind::Newline | Kind::Eof))
+            {
+                self.advance();
+                let label = self.name()?;
+                if labels.iter().any(|(name, _)| *name == label.text) {
+                    return Err(diagnostic(
+                        "E_LABEL_DUPLICATE",
+                        format!("label `{}` is declared more than once", label.text),
+                        label.span,
+                    ));
+                }
+                labels.push((label.text, label.span));
+                self.expect_newline()?;
                 continue;
             }
             let public = self.eat("pub").is_some();
@@ -1612,7 +1677,12 @@ impl Parser {
                 module_id: self.module_id,
             });
         }
-        if functions.is_empty() && externals.is_empty() && records.is_empty() && enums.is_empty() {
+        if functions.is_empty()
+            && externals.is_empty()
+            && records.is_empty()
+            && enums.is_empty()
+            && labels.is_empty()
+        {
             return Err(diagnostic(
                 "E_MODULE_EMPTY",
                 "module must define at least one function, external, or record",
@@ -1626,6 +1696,7 @@ impl Parser {
             imports,
             array_elements: std::mem::take(&mut self.array_elements),
             enums,
+            labels,
         })
     }
     fn parameters(&mut self) -> Result<Vec<(String, Type, Span)>, Diagnostic> {
@@ -7864,6 +7935,15 @@ pub fn compile(source_name: &str, source: &str) -> Result<Artifact, Diagnostic> 
         )
         .with_source_name(source_name));
     }
+    check_module_labels(
+        &program,
+        &program
+            .labels
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect(),
+    )
+    .map_err(|error| error.with_source_name(source_name))?;
     desugar_enums(&mut program).map_err(|error| error.with_source_name(source_name))?;
     let scope = module_scope(&program);
     let mut artifact = compile_program(
@@ -7875,6 +7955,69 @@ pub fn compile(source_name: &str, source: &str) -> Result<Artifact, Diagnostic> 
     .map_err(|error| error.with_source_name(source_name))?;
     artifact.compiled_source_sha256 = Some(digest_sources(vec![(source_name.to_owned(), source)]));
     Ok(artifact)
+}
+
+/// Every `labelled` name must be a label the module declares or imports. A module exports every
+/// label it declares, and those it re-exports with `pub import`.
+fn check_labels(nodes: &[ModuleNode], sources: &[String]) -> Result<(), Diagnostic> {
+    fn exported(
+        module_id: usize,
+        nodes: &[ModuleNode],
+        memo: &mut HashMap<usize, HashSet<String>>,
+    ) -> HashSet<String> {
+        if let Some(found) = memo.get(&module_id) {
+            return found.clone();
+        }
+        let node = &nodes[module_id];
+        let mut labels = node
+            .program
+            .labels
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<HashSet<_>>();
+        for (imported, _, reexport) in &node.imports {
+            if *reexport {
+                labels.extend(exported(*imported, nodes, memo));
+            }
+        }
+        memo.insert(module_id, labels.clone());
+        labels
+    }
+    let mut memo = HashMap::new();
+    for (module_id, node) in nodes.iter().enumerate() {
+        let mut visible = node
+            .program
+            .labels
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<HashSet<_>>();
+        for (imported, _, _) in &node.imports {
+            visible.extend(exported(*imported, nodes, &mut memo));
+        }
+        check_module_labels(&node.program, &visible)
+            .map_err(|error| error.with_source_name(sources[module_id].clone()))?;
+    }
+    Ok(())
+}
+
+fn check_module_labels(program: &Program, visible: &HashSet<String>) -> Result<(), Diagnostic> {
+    for record in &program.records {
+        for (index, labels) in record.field_labels.iter().enumerate() {
+            for (label, span) in labels {
+                if !visible.contains(label) {
+                    return Err(diagnostic(
+                        "E_LABEL_UNKNOWN",
+                        format!(
+                            "field `{}` of `{}` is labelled `{label}`, which is not a declared label; write `label {label}` at the top of this module, or import the module that declares it",
+                            record.fields[index].0, record.name
+                        ),
+                        *span,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -8481,7 +8624,9 @@ fn compile_project_with_roots_inner(
         imports: Vec::new(),
         array_elements: Vec::new(),
         enums: Vec::new(),
+        labels: Vec::new(),
     };
+    check_labels(&nodes, &sources)?;
     for node in &nodes {
         program.enums.extend(node.program.enums.clone());
         program.functions.extend(node.program.functions.clone());
@@ -9186,9 +9331,15 @@ fn compile_program_pass(
                 fields: record
                     .fields
                     .iter()
-                    .map(|(name, ty, _)| RecordField {
+                    .enumerate()
+                    .map(|(index, (name, ty, _))| RecordField {
                         name: name.clone(),
                         ty: ty.clone(),
+                        labels: record
+                            .field_labels
+                            .get(index)
+                            .map(|labels| labels.iter().map(|(label, _)| label.clone()).collect())
+                            .unwrap_or_default(),
                     })
                     .collect(),
             })

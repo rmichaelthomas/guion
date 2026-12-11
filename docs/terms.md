@@ -108,6 +108,61 @@ one flow, carrying no label, for each effect of each function the entry point ca
 literal targets `guion inspect --grants` finds and `computed: true` where a target is only known
 while running.
 
+## Labelling data
+
+A program says which of its data a rule is about by labelling record fields:
+
+```
+label youth_record
+
+record Participant:
+    id: Text
+    first_name: Text labelled youth_record
+    school: Text labelled youth_record, contact
+    cohort: Text
+```
+
+`label NAME` declares a label, on a top-level line of its own. A field written `labelled NAME`
+(or several names, separated by commas) carries those labels. A label must be declared in the
+module or come from an import: every label a module declares goes to the modules that import it,
+and `pub import` passes them on. `label` and `labelled` are not reserved, so they still work as
+names of variables, parameters, functions and fields. An undeclared name is `E_LABEL_UNKNOWN`;
+a label declared twice in one module, or repeated on one field, is `E_LABEL_DUPLICATE`. Labels
+change nothing when the program runs. A program that uses them is written as artifact format 106.
+
+When a program labels any field, `guion terms check` analyses where each label can go:
+
+```sh
+guion inspect --flows src/main.gu          # readable
+guion inspect --flows --json src/main.gu   # the surface terms check reads
+```
+
+```
+flows of src/main.gu (static; labels from record fields):
+  youth_record reaches network.http api.example.com
+    through main > send_report, at src/main.gu:41:9
+    read from Participant.first_name at src/main.gu:37:20
+```
+
+The analysis follows values through locals, calls, records, lists, maps and text built from
+them: a value made from a labelled field keeps its label, whatever the instruction. It joins both
+sides of every branch and runs every loop and recursive call until nothing changes, so it reports
+every place a label can reach, and may report a place it cannot. Every value an effect uses counts,
+the target included: a labelled school name used to build a URL is a flow of `youth_record` to
+`network.http`. A call through a function value (a closure passed to `map_list`, a function stored
+in a list) may run any function the program forms as a value, so what those functions reach is
+`possible` (shown as "may reach") rather than `proven`. Each flow names the function path from
+the entry point, the effect's position, and where the label was read (`origins`).
+
+A labelled program's surface says `"labels_tracked": true`. There, a flow with `data: null`
+carries no labelled data, so a rule about one label does not apply to it; without labels, such a
+flow is `cannot_tell` under a rule about one label, because nothing says what it carries. A program
+that declares no labels gets the surface described above, by construction the same bytes.
+
+Rules about data the program does not label cannot be checked: a terms file about
+`youth_record` says nothing to a program that never uses that label, and every unlabelled flow
+that a rule about that label could cover is `cannot_tell` until the program labels its data.
+
 ## Results
 
 A result carries `result: 1`, `guion_version`, `terms` (`owner`, `version` and `digest`, the

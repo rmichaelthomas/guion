@@ -2196,10 +2196,12 @@ mod typed_abi_tests {
                 RecordField {
                     name: "title".into(),
                     ty: Type::Text,
+                    labels: Vec::new(),
                 },
                 RecordField {
                     name: "count".into(),
                     ty: Type::Int,
+                    labels: Vec::new(),
                 },
             ],
         }]

@@ -7,7 +7,7 @@
 //! program, and signs.
 
 use crate::{effects, grants};
-use guion_model::{Artifact, Span, Value};
+use guion_model::{Artifact, ShareAcrossThreads, Span, Value};
 use guion_vm_core::{PortableHost, VmLimits};
 use sha2::{Digest, Sha256};
 use std::{
@@ -118,6 +118,8 @@ impl Checker {
                 diagnostic.code, diagnostic.message
             )
         })?;
+        // The checker lives for the whole process and any thread may call it.
+        artifact.share_across_threads();
         Ok(Checker {
             artifact: Arc::new(artifact),
         })
@@ -281,12 +283,12 @@ fn check_args(args: &[String]) -> Result<CheckArgs, String> {
 fn check(args: &[String]) -> Result<ExitCode, String> {
     let options = check_args(args)?;
     let terms = read_text(&options.terms, "terms file")?;
+    let checker = Checker::get()?;
     let surface = if let Some(file) = &options.surface {
         read_text(file, "surface")?
     } else {
         program_surface(options.program.as_deref().unwrap_or_default())?
     };
-    let checker = Checker::get()?;
     let answer = checker.call("check_json", &[&terms, &surface])?;
     let value = parse_json(&answer)?;
     if value["ok"] == false {
@@ -312,7 +314,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
     let text = text.trim();
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     (0..text.len())
@@ -348,7 +350,7 @@ fn signing_key() -> Result<ring::signature::Ed25519KeyPair, String> {
         let pair = Ed25519KeyPair::from_pkcs8(document.as_ref())
             .map_err(|_| "the new signing key does not load".to_owned())?;
         eprintln!(
-            "created a signing key at {}\\npublic key: {}",
+            "created a signing key at {}\npublic key: {}",
             path.display(),
             hex(pair.public_key().as_ref())
         );
@@ -422,7 +424,7 @@ fn verify(args: &[String]) -> Result<ExitCode, String> {
                 expected = Some(args.get(index).ok_or(USAGE)?.to_ascii_lowercase());
             }
             other if other.starts_with("--") => {
-                return Err(format!("unknown option `{other}`\\n{USAGE}"))
+                return Err(format!("unknown option `{other}`\n{USAGE}"))
             }
             other => {
                 if file.replace(other.to_owned()).is_some() {
@@ -670,14 +672,38 @@ pub(crate) fn unlabelled_surface(program: &Program) -> String {
     surface_json("guion", &program.name, &program.digest, flows)
 }
 
+/// The surface of a Guion program: its flows when it declares labels, and the unlabelled
+/// surface otherwise.
 fn program_surface(path: &str) -> Result<String, String> {
-    let program = load_program(path)?;
-    Ok(unlabelled_surface(&program))
+    crate::flows::surface(&load_program(path)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A check of 2,000 flows, each needing every rule, stays far inside the step budget.
+    #[test]
+    fn checking_two_thousand_flows_fits_the_step_budget() {
+        let terms = include_str!("../tests/fixtures/terms/youth_terms.toml");
+        let flows = (0..2000)
+            .map(|index| {
+                format!(
+                    r#"{{"data":"youth_record","sink":{{"kind":"network.http","target":"host{index}.example.org","computed":false}},"confidence":"proven","path":["main"],"span":"main.gu:{index}:1"}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let surface = format!(
+            r#"{{"surface":1,"subject":{{"kind":"guion","name":"big","digest":"sha256:00"}},"flows":[{flows}]}}"#
+        );
+        let steps = Checker::get()
+            .unwrap()
+            .steps_for("check_json", &[terms, &surface])
+            .unwrap();
+        eprintln!("2,000 flows: {steps} steps of {STEP_BUDGET}");
+        assert!(steps < STEP_BUDGET / 10, "{steps}");
+    }
 
     /// Invariant: the kinds the checker accepts are exactly the kinds the inspector reports.
     #[test]

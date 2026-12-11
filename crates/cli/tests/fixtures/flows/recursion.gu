@@ -1,0 +1,15 @@
+import "participant.gu"
+
+fn countdown(name: Text, n: Int) -> Int:
+    if n <= 0:
+        print(name)
+        return 0
+    return countdown(name + "!", n - 1) + ping(name, n)
+
+fn ping(name: Text, n: Int) -> Int:
+    if n % 2 == 0:
+        return countdown(name, n - 1)
+    return 0
+
+fn main() -> Int:
+    return countdown(sample().first_name, 3)

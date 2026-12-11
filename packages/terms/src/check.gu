@@ -24,7 +24,9 @@ fn ck_target_equal(rule: TermsRule, flow: SurfaceFlow) -> Bool:
     return true
 
 # "yes", "no", or "maybe" when what the flow does not say (its label, its computed target) decides.
-pub fn check_rule_matches(rule: TermsRule, flow: SurfaceFlow) -> Text:
+# A surface whose labels were tracked (Guion flow analysis of a program that declares labels)
+# says `data: null` only where no labelled data goes, so a rule about one label does not apply.
+pub fn check_rule_matches(rule: TermsRule, flow: SurfaceFlow, labels_tracked: Bool) -> Text:
     if rule.to_kind != flow.kind:
         return "no"
     var unsure = false
@@ -32,6 +34,8 @@ pub fn check_rule_matches(rule: TermsRule, flow: SurfaceFlow) -> Text:
         if flow.labelled:
             if rule.data != flow.data:
                 return "no"
+        else if labels_tracked:
+            return "no"
         else:
             set unsure = true
     if ck_has_target(rule):
@@ -54,14 +58,14 @@ fn ck_any_data_rule_names(terms: Terms, kind: Text) -> Bool:
             return true
     return false
 
-pub fn check_flow(terms: Terms, flow: SurfaceFlow) -> Finding:
+pub fn check_flow(terms: Terms, flow: SurfaceFlow, labels_tracked: Bool) -> Finding:
     let none: Option[TermsRule] = None
     var forbid_yes = none
     var forbid_maybe = none
     var permit_yes = none
     var permit_maybe = none
     for rule in terms.rules:
-        let state = check_rule_matches(rule, flow)
+        let state = check_rule_matches(rule, flow, labels_tracked)
         if state == "no":
             continue
         if rule.kind == "forbid":
@@ -135,7 +139,7 @@ pub fn check_outcomes() -> List[Text]:
 pub fn check_result(terms: Terms, surface: Surface, guion_version: Text) -> Json:
     var findings: List[Finding] = []
     for flow in surface.flows:
-        set findings = list_push(findings, check_flow(terms, flow))
+        set findings = list_push(findings, check_flow(terms, flow, surface.labels_tracked))
     set findings = check_sort(findings)
     var counts = json_object()
     for outcome in check_outcomes():

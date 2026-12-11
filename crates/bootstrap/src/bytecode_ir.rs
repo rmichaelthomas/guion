@@ -527,6 +527,7 @@ fn parse_records(value: Option<&Json>) -> Result<Vec<RecordDefinition>, String> 
                     Ok(RecordField {
                         name: required_str(field.get("name"), "record field.name")?.to_owned(),
                         ty: parse_type(required_str(field.get("type"), "record field.type")?)?,
+                        labels: Vec::new(),
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
