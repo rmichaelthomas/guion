@@ -15,6 +15,7 @@ python-interop = ["guion-runtime/python-interop"]
 [dependencies]
 guion-model.workspace = true
 guion-compiler.workspace = true
+guion-vm-core.workspace = true
 guion-runtime.workspace = true
 guion-toml.workspace = true
 sha2.workspace = true

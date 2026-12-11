@@ -1,0 +1,6 @@
+{"surface": 1,
+ "subject": {"kind": "declared", "name": "Example Survey Vendor", "digest": "sha256:none"},
+ "flows": [
+  {"data": "youth_record", "sink": {"kind": "network.http", "target": "survey.example.net", "computed": false},
+   "confidence": "declared", "path": ["survey upload"], "span": ""}
+ ]}

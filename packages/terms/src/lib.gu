@@ -1,0 +1,50 @@
+# terms: data terms written by the owner of some data, checked against what software can do
+# with that data. Every entry takes and returns Text, so the same compiled package runs under
+# `guion terms` and in the browser, with no capabilities in either.
+pub import "terms.gu"
+pub import "surface.gu"
+pub import "check.gu"
+pub import "render.gu"
+import "std:json"
+import "util.gu"
+
+fn main() -> Int:
+    return 0
+
+# The Guion release this checker ships with, written into every result. A Rust test keeps it
+# equal to the workspace version.
+pub fn terms_guion_version() -> Text:
+    return "0.13.0"
+
+pub fn effect_kinds() -> Text:
+    return json_stringify(tu_text_list(terms_effect_kinds()))
+
+pub fn validate(terms: Text) -> Text:
+    let loaded = terms_load(terms)
+    if len(loaded.problems) > 0:
+        return json_stringify(terms_problems_json(loaded.problems))
+    var ok = json_object()
+    set ok = json_set(ok, "ok", json_bool(true))
+    return json_stringify(ok)
+
+pub fn check_json(terms: Text, surface: Text) -> Text:
+    let loaded = terms_load(terms)
+    let read = surface_load(surface)
+    let problems = loaded.problems + read.problems
+    if len(problems) > 0:
+        return json_stringify(terms_problems_json(problems))
+    return json_stringify(check_result(loaded.terms, read.surface, terms_guion_version()))
+
+pub fn render_text(input: Text) -> Text:
+    match json_parse(input):
+        Err(error):
+            return "This is not a terms result: " + json_error_message(error) + "\n"
+        Ok(value):
+            if tu_has(value, "ok") and tu_has(value, "errors"):
+                return render_problems_text(value)
+            if tu_has(value, "signed") and tu_has(value, "result"):
+                let signature = json_get(value, "signature")
+                return render_result_text(json_get(value, "result"), "Signed with key " + tu_text(signature, "public_key", "") + "; check the signature with `guion terms verify`.")
+            if tu_has(value, "result"):
+                return render_result_text(value, render_unsigned_note())
+            return "This is not a terms result: it has no \"result\" field.\n"

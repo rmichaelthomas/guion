@@ -1,0 +1,14 @@
+[terms]
+format = 1
+owner = "Riverside Youth League"
+version = 1
+
+[[permit]]
+data = "youth_record"
+to = { kind = "network.http", host = "records.example.org" }
+because = "The system of record we chose."
+
+[[forbid]]
+data = "youth_record"
+to = { kind = "network.http", host = "Records.Example.org." }
+because = "Changed our minds."

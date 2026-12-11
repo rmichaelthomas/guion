@@ -1,0 +1,10 @@
+fn main() -> Int:
+    let given = args()
+    if len(given) == 0:
+        return 1
+    match http_get(given[0]):
+        Ok(body):
+            print(body)
+        Err(problem):
+            print(http_error_code(problem))
+    return 0

@@ -1,0 +1,158 @@
+# Surface format 1: everything the checker reads about a system, in one JSON shape.
+import "std:json"
+import "std:text"
+import "util.gu"
+import "terms.gu"
+
+pub record SurfaceFlow:
+    data: Text
+    labelled: Bool
+    kind: Text
+    target: Text
+    computed: Bool
+    origin_kind: Text
+    confidence: Text
+    path: List[Text]
+    span: Text
+
+pub record Surface:
+    subject: Json
+    subject_kind: Text
+    subject_name: Text
+    digest: Text
+    flows: List[SurfaceFlow]
+
+pub record SurfaceLoad:
+    surface: Surface
+    problems: List[TermsProblem]
+
+fn sf_problem(line: Int, problem: Text, fix: Text) -> TermsProblem:
+    return TermsProblem("E_SURFACE_FORMAT", line, "surface: " + problem + " " + fix, fix)
+
+fn sf_empty(digest: Text) -> Surface:
+    let flows: List[SurfaceFlow] = []
+    return Surface(json_object(), "", "", digest, flows)
+
+pub fn surface_confidences() -> List[Text]:
+    return ["proven", "possible", "declared"]
+
+pub fn surface_subject_kinds() -> List[Text]:
+    return ["guion", "cutter", "declared"]
+
+fn sf_flow(subject_kind: Text, number: Int, flow: Json, problems: List[TermsProblem]) -> SurfaceLoad:
+    var found = problems
+    let name = "flow " + int_to_text(number)
+    let none: List[SurfaceFlow] = []
+    if tu_kind(flow) != "object":
+        set found = list_push(found, sf_problem(1, name + " is not an object.", "Write each flow as {\"data\", \"sink\", \"confidence\", \"path\", \"span\"}."))
+        return SurfaceLoad(sf_empty(""), found)
+    var data = ""
+    var labelled = false
+    if not tu_has(flow, "data") or json_is_null(json_get(flow, "data")):
+        set labelled = false
+    else if tu_is_text(flow, "data"):
+        set data = tu_text(flow, "data", "")
+        set labelled = true
+    else:
+        set found = list_push(found, sf_problem(1, name + " has data that is neither a label nor null.", "Write \"data\": \"label_name\" or \"data\": null."))
+    var kind = ""
+    var target = ""
+    var computed = false
+    var origin = ""
+    if not tu_has(flow, "sink") or tu_kind(json_get(flow, "sink")) != "object":
+        set found = list_push(found, sf_problem(1, name + " has no sink.", "Write \"sink\": {\"kind\": \"network.http\", \"target\": \"example.org\", \"computed\": false}."))
+    else:
+        let sink = json_get(flow, "sink")
+        set kind = tu_text(sink, "kind", "")
+        set target = tu_text(sink, "target", "")
+        set origin = tu_text(sink, "origin_kind", "")
+        if tu_has(sink, "computed"):
+            match json_try_bool(json_get(sink, "computed")):
+                Ok(value):
+                    set computed = value
+                Err(_):
+                    set found = list_push(found, sf_problem(1, name + " has a sink whose computed is not true or false.", "Write \"computed\": true when the target is only known while running."))
+        else:
+            set found = list_push(found, sf_problem(1, name + " has a sink without computed.", "Write \"computed\": false for a literal target."))
+        if not tu_is_text(sink, "target"):
+            set found = list_push(found, sf_problem(1, name + " has a sink without a target.", "Write \"target\": \"\" when the effect has no target."))
+        let known = list_contains(terms_effect_kinds(), kind)
+        let unmapped = kind == "unmapped" and subject_kind != "guion"
+        if not known and not unmapped:
+            set found = list_push(found, sf_problem(1, name + " has the sink kind `" + kind + "`.", "Write one of: " + text_join(terms_effect_kinds(), ", ") + " (or \"unmapped\" with \"origin_kind\" in a cutter or declared surface)."))
+    let confidence = tu_text(flow, "confidence", "")
+    if not list_contains(surface_confidences(), confidence):
+        set found = list_push(found, sf_problem(1, name + " has the confidence `" + confidence + "`.", "Write \"proven\", \"possible\" or \"declared\"."))
+    var path: List[Text] = []
+    if tu_has(flow, "path"):
+        for step in tu_items(json_get(flow, "path")):
+            match json_try_text(step):
+                Ok(text):
+                    set path = list_push(path, text)
+                Err(_):
+                    set found = list_push(found, sf_problem(1, name + " has a path step that is not text.", "Write the path as a list of function or file names."))
+    let span = tu_text(flow, "span", "")
+    return SurfaceLoad(Surface(json_object(), "", "", "", [SurfaceFlow(data, labelled, kind, target, computed, origin, confidence, path, span)]), found)
+
+pub fn surface_load(source: Text) -> SurfaceLoad:
+    var problems: List[TermsProblem] = []
+    let digest = tu_digest(source)
+    var document = json_object()
+    match json_parse(source):
+        Err(error):
+            let line = json_error_line(error)
+            set problems = list_push(problems, sf_problem(line, "this is not valid JSON at line " + int_to_text(line) + " (" + json_error_message(error) + ").", "Fix the JSON there."))
+            return SurfaceLoad(sf_empty(digest), problems)
+        Ok(value):
+            set document = value
+    var version_ok = false
+    if tu_has(document, "surface"):
+        match json_try_int(json_get(document, "surface")):
+            Ok(number):
+                set version_ok = number == 1
+            Err(_):
+                pass
+    if not version_ok:
+        set problems = list_push(problems, sf_problem(1, "this is not surface format 1.", "Write \"surface\": 1 at the top level."))
+    var subject = json_object()
+    var subject_kind = ""
+    var subject_name = ""
+    if not tu_has(document, "subject") or tu_kind(json_get(document, "subject")) != "object":
+        set problems = list_push(problems, sf_problem(1, "there is no subject.", "Write \"subject\": {\"kind\": \"guion\", \"name\": \"...\", \"digest\": \"sha256:...\"}."))
+    else:
+        set subject = json_get(document, "subject")
+        set subject_kind = tu_text(subject, "kind", "")
+        set subject_name = tu_text(subject, "name", "")
+        if not list_contains(surface_subject_kinds(), subject_kind):
+            set problems = list_push(problems, sf_problem(1, "the subject kind `" + subject_kind + "` is not one of guion, cutter, declared.", "Write \"kind\": \"guion\", \"cutter\" or \"declared\"."))
+        if not tu_is_text(subject, "name"):
+            set problems = list_push(problems, sf_problem(1, "the subject has no name.", "Write \"name\": the program, repository or vendor the surface describes."))
+    var flows: List[SurfaceFlow] = []
+    if not tu_has(document, "flows") or tu_kind(json_get(document, "flows")) != "array":
+        set problems = list_push(problems, sf_problem(1, "there is no list of flows.", "Write \"flows\": [] even when there are none."))
+    else:
+        var number = 1
+        for item in tu_items(json_get(document, "flows")):
+            let loaded = sf_flow(subject_kind, number, item, problems)
+            set problems = loaded.problems
+            set flows = flows + loaded.surface.flows
+            set number = number + 1
+    return SurfaceLoad(Surface(subject, subject_kind, subject_name, digest, flows), problems)
+
+pub fn surface_flow_json(flow: SurfaceFlow) -> Json:
+    var sink = json_object()
+    set sink = json_set(sink, "kind", json_text(flow.kind))
+    set sink = json_set(sink, "target", json_text(flow.target))
+    set sink = json_set(sink, "computed", json_bool(flow.computed))
+    if flow.origin_kind != "":
+        set sink = json_set(sink, "origin_kind", json_text(flow.origin_kind))
+    var item = json_object()
+    if flow.labelled:
+        set item = json_set(item, "data", json_text(flow.data))
+    else:
+        set item = json_set(item, "data", json_null())
+    set item = json_set(item, "sink", sink)
+    set item = json_set(item, "confidence", json_text(flow.confidence))
+    set item = json_set(item, "path", tu_text_list(flow.path))
+    set item = json_set(item, "span", json_text(flow.span))
+    return item

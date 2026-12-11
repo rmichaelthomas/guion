@@ -1,0 +1,323 @@
+# terms.toml format 1: reading it, and every way it can be wrong.
+import "std:toml"
+import "std:json"
+import "std:text"
+import "std:types"
+import "util.gu"
+
+pub record TermsRule:
+    kind: Text
+    index: Int
+    data: Text
+    to_kind: Text
+    host: Text
+    path: Text
+    command: Text
+    because: Text
+    line: Int
+
+pub record TermsSystem:
+    name: Text
+    label: Text
+    files: List[Text]
+
+pub record Terms:
+    owner: Text
+    version: Int
+    summary: Text
+    digest: Text
+    rules: List[TermsRule]
+    systems: List[TermsSystem]
+
+pub record TermsProblem:
+    code: Text
+    line: Int
+    message: Text
+    fix: Text
+
+pub record TermsLoad:
+    terms: Terms
+    problems: List[TermsProblem]
+
+# Every effect string `guion inspect` reports. `to.kind` must be one of these, and every flow a
+# Guion surface carries uses one. A Rust test fails if the inspector reports a string missing here.
+pub fn terms_effect_kinds() -> List[Text]:
+    return ["clock.read", "clock.sleep", "concurrency.parallel", "filesystem.read", "filesystem.write", "host.call", "network.http", "network.socket", "output.stderr", "output.write", "process.arguments", "process.environment", "process.signals", "process.spawn", "process.stdin", "python.opaque"]
+
+pub fn terms_owner_note() -> Text:
+    return "Terms belong to the data owner; a program cannot change them."
+
+pub fn terms_problem(code: Text, line: Int, problem: Text, fix: Text) -> TermsProblem:
+    return TermsProblem(code, line, "line " + int_to_text(line) + ": " + problem + " " + fix + " " + terms_owner_note(), fix)
+
+fn tm_empty() -> Terms:
+    let rules: List[TermsRule] = []
+    let systems: List[TermsSystem] = []
+    return Terms("", 0, "", "", rules, systems)
+
+fn tm_trimmed(line: Text) -> Text:
+    return text_trim(line)
+
+# 1-based line of the `index`-th (0-based) line that is exactly `header`, or 0.
+fn tm_header_line(lines: List[Text], header: Text, index: Int) -> Int:
+    var seen = 0
+    var number = 0
+    for line in lines:
+        set number = number + 1
+        let trimmed = tm_trimmed(line)
+        if trimmed == header or text_starts_with(trimmed, header + " ") or text_starts_with(trimmed, header + "#"):
+            if seen == index:
+                return number
+            set seen = seen + 1
+    return 0
+
+# The line of `key = ...` inside the table whose header is on line `start`, or `start`.
+fn tm_key_line(lines: List[Text], start: Int, key: Text) -> Int:
+    if start <= 0:
+        return 1
+    var number = start + 1
+    while number <= len(lines):
+        let trimmed = tm_trimmed(lines[number - 1])
+        if text_starts_with(trimmed, "["):
+            return start
+        if text_starts_with(trimmed, key):
+            let rest = text_trim(text_slice(trimmed, len(key), len(trimmed)))
+            if text_starts_with(rest, "="):
+                return number
+        set number = number + 1
+    return start
+
+fn tm_label_ok(name: Text) -> Bool:
+    if name == "*":
+        return true
+    if len(name) == 0:
+        return false
+    var index = 0
+    while index < len(name):
+        let c = name[index]
+        let lower = text_contains("abcdefghijklmnopqrstuvwxyz_", c)
+        let digit = text_contains("0123456789", c)
+        if not lower and not (digit and index > 0):
+            return false
+        set index = index + 1
+    return true
+
+fn tm_target_key_kinds(key: Text) -> List[Text]:
+    if key == "host":
+        return ["network.http", "network.socket"]
+    if key == "path":
+        return ["filesystem.read", "filesystem.write"]
+    return ["process.spawn"]
+
+fn tm_rule(lines: List[Text], kind: Text, position: Int, table: Json, problems: List[TermsProblem]) -> TermsLoad:
+    var found = problems
+    let header = tm_header_line(lines, "[[" + kind + "]]", position)
+    var line = header
+    if line == 0:
+        set line = 1
+    let index = position + 1
+    let name = kind + " " + int_to_text(index)
+    let empty: List[TermsRule] = []
+    let none: List[TermsSystem] = []
+    if tu_kind(table) != "object":
+        set found = list_push(found, terms_problem("E_TERMS_FORMAT", line, name + " is not a table.", "Write each rule as a [[" + kind + "]] table with data, to and because."))
+        return TermsLoad(tm_empty(), found)
+    for key in tu_keys(table):
+        if key != "data" and key != "to" and key != "because":
+            set found = list_push(found, terms_problem("E_TERMS_FORMAT", tm_key_line(lines, header, key), name + " has an unknown key `" + key + "`.", "Write only data, to and because in a rule; conditions are not part of terms format 1."))
+    var data = ""
+    if not tu_is_text(table, "data"):
+        set found = list_push(found, terms_problem("E_TERMS_FORMAT", line, name + " has no data.", "Write data = \"label_name\" (or \"*\" for any data)."))
+    else:
+        set data = tu_text(table, "data", "")
+        if not tm_label_ok(data):
+            set found = list_push(found, terms_problem("E_TERMS_FORMAT", tm_key_line(lines, header, "data"), name + " names data `" + data + "`, which is not a label name.", "Write a label name of lowercase letters, digits and underscores, such as data = \"youth_record\", or \"*\"."))
+    var to_kind = ""
+    var host = ""
+    var path = ""
+    var command = ""
+    let to_line = tm_key_line(lines, header, "to")
+    if not tu_has(table, "to") or tu_kind(json_get(table, "to")) != "object":
+        set found = list_push(found, terms_problem("E_TERMS_FORMAT", to_line, name + " has no `to` table.", "Write to = { kind = \"network.http\", host = \"example.org\" }."))
+    else:
+        let to = json_get(table, "to")
+        if not tu_is_text(to, "kind"):
+            set found = list_push(found, terms_problem("E_TERMS_FORMAT", to_line, name + " says where data goes without a kind.", "Write to = { kind = \"network.http\" } with one of: " + text_join(terms_effect_kinds(), ", ") + "."))
+        else:
+            set to_kind = tu_text(to, "kind", "")
+            if not list_contains(terms_effect_kinds(), to_kind):
+                set found = list_push(found, terms_problem("E_TERMS_UNKNOWN_KIND", to_line, name + " names the kind `" + to_kind + "`, which Guion does not report.", "Write one of: " + text_join(terms_effect_kinds(), ", ") + "."))
+        for key in tu_keys(to):
+            if key == "kind":
+                continue
+            if key != "host" and key != "path" and key != "command":
+                set found = list_push(found, terms_problem("E_TERMS_FORMAT", to_line, name + " has an unknown key `" + key + "` in `to`.", "Write only kind, host, path or command in `to`."))
+                continue
+            if not tu_is_text(to, key) or len(text_trim(tu_text(to, key, ""))) == 0:
+                set found = list_push(found, terms_problem("E_TERMS_FORMAT", to_line, name + " gives `" + key + "` without text.", "Write " + key + " = \"...\" with the exact target, or leave it out to mean every target."))
+                continue
+            let value = text_trim(tu_text(to, key, ""))
+            if text_contains(value, "*"):
+                set found = list_push(found, terms_problem("E_TERMS_FORMAT", to_line, name + " uses a wildcard in `" + key + "`.", "Write the exact " + key + "; wildcard targets are not part of terms format 1. Leave " + key + " out to mean every target."))
+                continue
+            if to_kind != "" and not list_contains(tm_target_key_kinds(key), to_kind):
+                set found = list_push(found, terms_problem("E_TERMS_FORMAT", to_line, name + " gives a " + key + " for " + to_kind + ", which has none.", "Write " + key + " only with " + text_join(tm_target_key_kinds(key), " or ") + "."))
+                continue
+            if key == "host":
+                set host = tu_host(value)
+            else if key == "path":
+                set path = value
+            else:
+                set command = value
+    var because = ""
+    if tu_is_text(table, "because"):
+        set because = text_trim(tu_text(table, "because", ""))
+    if because == "":
+        set found = list_push(found, terms_problem("E_TERMS_MISSING_BECAUSE", line, name + " gives no reason.", "Write because = \"...\" saying why, in words the people the data is about would understand."))
+    let rule = TermsRule(kind, index, data, to_kind, host, path, command, because, line)
+    return TermsLoad(Terms("", 0, "", "", [rule], none), found)
+
+fn tm_rules(lines: List[Text], document: Json, kind: Text, problems: List[TermsProblem]) -> TermsLoad:
+    var found = problems
+    var rules: List[TermsRule] = []
+    let none: List[TermsSystem] = []
+    if not tu_has(document, kind):
+        return TermsLoad(Terms("", 0, "", "", rules, none), found)
+    let value = json_get(document, kind)
+    if tu_kind(value) != "array":
+        set found = list_push(found, terms_problem("E_TERMS_FORMAT", 1, "`" + kind + "` is not a list of rules.", "Write each rule as its own [[" + kind + "]] table."))
+        return TermsLoad(Terms("", 0, "", "", rules, none), found)
+    var position = 0
+    for table in tu_items(value):
+        let loaded = tm_rule(lines, kind, position, table, found)
+        set found = loaded.problems
+        set rules = rules + loaded.terms.rules
+        set position = position + 1
+    return TermsLoad(Terms("", 0, "", "", rules, none), found)
+
+fn tm_same_target(a: TermsRule, b: TermsRule) -> Bool:
+    return a.data == b.data and a.to_kind == b.to_kind and a.host == b.host and a.path == b.path and a.command == b.command
+
+fn tm_systems(lines: List[Text], document: Json, problems: List[TermsProblem]) -> TermsLoad:
+    var found = problems
+    var systems: List[TermsSystem] = []
+    let rules: List[TermsRule] = []
+    if not tu_has(document, "systems"):
+        return TermsLoad(Terms("", 0, "", "", rules, systems), found)
+    let table = json_get(document, "systems")
+    if tu_kind(table) != "object":
+        set found = list_push(found, terms_problem("E_TERMS_FORMAT", 1, "`systems` is not a table.", "Write [systems.NAME] tables, each listing files per label: youth_record = [\"src/routes/participants.ts\"]."))
+        return TermsLoad(Terms("", 0, "", "", rules, systems), found)
+    for name in tu_keys(table):
+        let system = json_get(table, name)
+        var line = tm_header_line(lines, "[systems." + name + "]", 0)
+        if line == 0:
+            set line = 1
+        if tu_kind(system) != "object":
+            set found = list_push(found, terms_problem("E_TERMS_FORMAT", line, "systems." + name + " is not a table.", "Write [systems." + name + "] with one key per label, each a list of files."))
+            continue
+        for label in tu_keys(system):
+            let files = json_get(system, label)
+            let key_line = tm_key_line(lines, line, label)
+            if not tm_label_ok(label) or label == "*":
+                set found = list_push(found, terms_problem("E_TERMS_FORMAT", key_line, "systems." + name + " names `" + label + "`, which is not a label name.", "Write a label name of lowercase letters, digits and underscores."))
+                continue
+            if tu_kind(files) != "array":
+                set found = list_push(found, terms_problem("E_TERMS_FORMAT", key_line, "systems." + name + "." + label + " is not a list of files.", "Write " + label + " = [\"path/in/the/repository.ts\"]."))
+                continue
+            var paths: List[Text] = []
+            var ok = true
+            for file in tu_items(files):
+                match json_try_text(file):
+                    Ok(path):
+                        set paths = list_push(paths, path)
+                    Err(_):
+                        set ok = false
+            if not ok:
+                set found = list_push(found, terms_problem("E_TERMS_FORMAT", key_line, "systems." + name + "." + label + " lists something that is not a file path.", "Write each file as quoted text, relative to the repository root."))
+                continue
+            set systems = list_push(systems, TermsSystem(name, label, paths))
+    return TermsLoad(Terms("", 0, "", "", rules, systems), found)
+
+pub fn terms_load(source: Text) -> TermsLoad:
+    var problems: List[TermsProblem] = []
+    let lines = tu_lines(source)
+    var document = json_object()
+    match toml_parse(source):
+        Err(error):
+            var line = error.line
+            if line <= 0:
+                set line = tu_number_after(error.message, "line ", 1)
+            set problems = list_push(problems, terms_problem("E_TERMS_PARSE", line, "this is not valid TOML (" + error.message + ").", "Fix the TOML on that line; terms.toml is ordinary TOML."))
+            return TermsLoad(tm_empty(), problems)
+        Ok(parsed):
+            match toml_to_json(parsed):
+                Ok(value):
+                    set document = value
+                Err(error):
+                    set problems = list_push(problems, terms_problem("E_TERMS_PARSE", 1, "this TOML holds values terms cannot use (" + error.message + ").", "Use only text, whole numbers, lists and tables."))
+                    return TermsLoad(tm_empty(), problems)
+    for key in tu_keys(document):
+        if key != "terms" and key != "permit" and key != "forbid" and key != "systems":
+            set problems = list_push(problems, terms_problem("E_TERMS_FORMAT", 1, "`" + key + "` is not part of terms format 1.", "Write only [terms], [[permit]], [[forbid]] and [systems.NAME]."))
+    let terms_line = tm_header_line(lines, "[terms]", 0)
+    var owner = ""
+    var version = 0
+    var summary = ""
+    if not tu_has(document, "terms") or tu_kind(json_get(document, "terms")) != "object":
+        set problems = list_push(problems, terms_problem("E_TERMS_FORMAT", 1, "there is no [terms] table.", "Start the file with [terms], format = 1, owner = \"...\" and version = 1."))
+    else:
+        let head = json_get(document, "terms")
+        var format_line = tm_key_line(lines, terms_line, "format")
+        var format_ok = false
+        if tu_has(head, "format"):
+            match json_try_int(json_get(head, "format")):
+                Ok(number):
+                    set format_ok = number == 1
+                Err(_):
+                    pass
+        if not format_ok:
+            set problems = list_push(problems, terms_problem("E_TERMS_FORMAT", format_line, "the terms format is not 1.", "Write format = 1 in [terms]; it is the only format this checker reads."))
+        if not tu_is_text(head, "owner") or text_trim(tu_text(head, "owner", "")) == "":
+            set problems = list_push(problems, terms_problem("E_TERMS_FORMAT", tm_key_line(lines, terms_line, "owner"), "the terms do not say who owns the data.", "Write owner = \"Your organization\" in [terms]."))
+        else:
+            set owner = text_trim(tu_text(head, "owner", ""))
+        var version_ok = false
+        if tu_has(head, "version"):
+            match json_try_int(json_get(head, "version")):
+                Ok(number):
+                    set version = number
+                    set version_ok = number >= 1
+                Err(_):
+                    pass
+        if not version_ok:
+            set problems = list_push(problems, terms_problem("E_TERMS_FORMAT", tm_key_line(lines, terms_line, "version"), "the terms have no version number.", "Write version = 1 in [terms], and raise it each time the terms change."))
+        set summary = text_trim(tu_text(head, "summary", ""))
+        for key in tu_keys(head):
+            if key != "format" and key != "owner" and key != "version" and key != "summary":
+                set problems = list_push(problems, terms_problem("E_TERMS_FORMAT", tm_key_line(lines, terms_line, key), "[terms] has an unknown key `" + key + "`.", "Write only format, owner, version and summary in [terms]."))
+    let permits = tm_rules(lines, document, "permit", problems)
+    let forbids = tm_rules(lines, document, "forbid", permits.problems)
+    set problems = forbids.problems
+    for forbid in forbids.terms.rules:
+        for permit in permits.terms.rules:
+            if forbid.data != "" and forbid.to_kind != "" and tm_same_target(forbid, permit):
+                set problems = list_push(problems, terms_problem("E_TERMS_CONFLICT", forbid.line, "forbid " + int_to_text(forbid.index) + " forbids exactly what permit " + int_to_text(permit.index) + " (line " + int_to_text(permit.line) + ") permits.", "Remove one of the two rules, or narrow the permit with a host, path or command."))
+    let systems = tm_systems(lines, document, problems)
+    set problems = systems.problems
+    let terms = Terms(owner, version, summary, tu_digest(source), permits.terms.rules + forbids.terms.rules, systems.terms.systems)
+    return TermsLoad(terms, problems)
+
+pub fn terms_problems_json(problems: List[TermsProblem]) -> Json:
+    var errors = json_array()
+    for problem in problems:
+        var item = json_object()
+        set item = json_set(item, "code", json_text(problem.code))
+        set item = json_set(item, "line", json_int(problem.line))
+        set item = json_set(item, "message", json_text(problem.message))
+        set item = json_set(item, "fix", json_text(problem.fix))
+        set errors = json_push(errors, item)
+    var result = json_object()
+    set result = json_set(result, "ok", json_bool(false))
+    set result = json_set(result, "errors", errors)
+    return result
