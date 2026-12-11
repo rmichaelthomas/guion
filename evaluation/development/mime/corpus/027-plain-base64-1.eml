@@ -1,0 +1,14 @@
+From: Edsger Dijkstra <edsger@example.com>
+To: Barbara Liskov <barbara@example.org>
+Subject: Base64 1
+Date: Mon, 12 Jan 2026 22:09:51 -0330
+Message-ID: <msg0027@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+QmFzZTY0IGJvZHkgMTogYmV0YSBnYW1tYSBkZWx0YSBlcHNpbG9uIHpldGEgZXRhIHRoZXRhIGlv
+dGEga2FwcGEgYWxwaGEgYmV0YSBnYW1tYSBkZWx0YWJldGEgZ2FtbWEgZGVsdGEgZXBzaWxvbiB6
+ZXRhIGV0YSB0aGV0YSBpb3RhIGthcHBhIGFscGhhIGJldGEgZ2FtbWEgZGVsdGFiZXRhIGdhbW1h
+IGRlbHRhIGVwc2lsb24gemV0YSBldGEgdGhldGEgaW90YSBrYXBwYSBhbHBoYSBiZXRhIGdhbW1h
+IGRlbHRhDQo=

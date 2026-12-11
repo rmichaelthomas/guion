@@ -1,0 +1,25 @@
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: Alternative 5
+Date: Thu, 8 Jan 2026 18:01:19 +0530
+Message-ID: <msg0103@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-5"
+
+This is a multi-part message in MIME format.
+--alt-5
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Plain version 5
+zeta eta theta iota kappa alpha beta gamma delta epsilon zeta eta theta iot=
+a kappa alpha beta
+
+--alt-5
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>HTML version 5</p><p>zeta eta theta iota kappa alpha beta gamma delta ep=
+silon zeta eta theta iota kappa alpha beta</p>
+
+--alt-5--

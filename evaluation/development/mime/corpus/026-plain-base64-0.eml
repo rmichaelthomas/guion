@@ -1,0 +1,13 @@
+From: Alan Turing <alan@example.net>
+To: Edsger Dijkstra <edsger@example.com>
+Subject: Base64 0
+Date: Sun, 11 Jan 2026 17:02:38 +0530
+Message-ID: <msg0026@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+QmFzZTY0IGJvZHkgMDogYWxwaGEgYmV0YSBnYW1tYSBkZWx0YSBlcHNpbG9uIHpldGEgZXRhIHRo
+ZXRhIGlvdGEga2FwcGEgYWxwaGEgYmV0YWFscGhhIGJldGEgZ2FtbWEgZGVsdGEgZXBzaWxvbiB6
+ZXRhIGV0YSB0aGV0YSBpb3RhIGthcHBhIGFscGhhIGJldGFhbHBoYSBiZXRhIGdhbW1hIGRlbHRh
+IGVwc2lsb24gemV0YSBldGEgdGhldGEgaW90YSBrYXBwYSBhbHBoYSBiZXRhDQo=

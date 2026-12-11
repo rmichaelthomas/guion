@@ -1,0 +1,15 @@
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: Base64 5
+Date: Fri, 16 Jan 2026 18:37:43 +0900
+Message-ID: <msg0031@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+QmFzZTY0IGJvZHkgNTogemV0YSBldGEgdGhldGEgaW90YSBrYXBwYSBhbHBoYSBiZXRhIGdhbW1h
+IGRlbHRhIGVwc2lsb24gemV0YSBldGEgdGhldGEgaW90YSBrYXBwYSBhbHBoYSBiZXRhemV0YSBl
+dGEgdGhldGEgaW90YSBrYXBwYSBhbHBoYSBiZXRhIGdhbW1hIGRlbHRhIGVwc2lsb24gemV0YSBl
+dGEgdGhldGEgaW90YSBrYXBwYSBhbHBoYSBiZXRhemV0YSBldGEgdGhldGEgaW90YSBrYXBwYSBh
+bHBoYSBiZXRhIGdhbW1hIGRlbHRhIGVwc2lsb24gemV0YSBldGEgdGhldGEgaW90YSBrYXBwYSBh
+bHBoYSBiZXRhDQo=

@@ -1,0 +1,23 @@
+From: Barbara Liskov <barbara@example.org>
+To: Ken Thompson <ken@example.net>
+Subject: Mixed 6
+Date: Fri, 9 Jan 2026 03:28:52 +0530
+Message-ID: <msg0124@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix-6"
+
+--mix-6
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+See attached 6.
+
+--mix-6
+Content-Type: image/png; name="photo.png"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="photo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAFUok9dAAAA
+AElFTkSuQmCC
+
+--mix-6--

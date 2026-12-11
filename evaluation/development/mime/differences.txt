@@ -1,0 +1,28 @@
+# std:mime and CPython's email package (policy.default) differ here on purpose.
+# file<TAB>fact<TAB>reason
+120-mixed-2.eml	PART	no charset parameter is us-ascii, which the WHATWG Encoding Standard reads as windows-1252 (8-bit bytes become characters); CPython decodes ASCII with U+FFFD for each 8-bit byte
+121-mixed-3.eml	PART	no charset parameter is us-ascii, read as windows-1252 by the Encoding Standard; CPython gives U+FFFD per 8-bit byte
+125-mixed-7.eml	PART	no charset parameter is us-ascii, read as windows-1252 by the Encoding Standard; CPython gives U+FFFD per 8-bit byte
+126-mixed-8.eml	PART	no charset parameter is us-ascii, read as windows-1252 by the Encoding Standard; CPython gives U+FFFD per 8-bit byte
+129-mixed-11.eml	PART	no charset parameter is us-ascii, read as windows-1252 by the Encoding Standard; CPython gives U+FFFD per 8-bit byte
+131-mixed-13.eml	PART	no charset parameter is us-ascii, read as windows-1252 by the Encoding Standard; CPython gives U+FFFD per 8-bit byte
+149-rfc822-0.eml	PART	a message/rfc822 part's body is the message it holds, as written, so it can be saved as .eml; CPython's decoded payload for it is None
+150-rfc822-1.eml	PART	a message/rfc822 part's body is the message it holds; CPython's decoded payload is None
+151-rfc822-2.eml	PART	a message/rfc822 part's body is the message it holds; CPython's decoded payload is None
+152-rfc822-3.eml	PART	a message/rfc822 part's body is the message it holds; CPython's decoded payload is None
+153-rfc822-4.eml	PART	a message/rfc822 part's body is the message it holds; CPython's decoded payload is None
+154-rfc822-5.eml	PART	a message/rfc822 part's body is the message it holds; CPython's decoded payload is None
+155-rfc822-6.eml	PART	a message/rfc822 part's body is the message it holds; CPython's decoded payload is None
+156-rfc822-7.eml	PART	a message/rfc822 part's body is the message it holds; CPython's decoded payload is None
+158-rfc822-deep.eml	PART	a message/rfc822 part's body is the message it holds; CPython's decoded payload is None
+180-date-5.eml	DATE	a three-digit year has 1900 added (RFC 5322 section 4.3: 126 is 2026); CPython reads year 126
+204-defect-8bit-header-latin1.eml	SUBJECT	raw 8-bit header bytes that are not UTF-8 are read as windows-1252 (defect 8bit_header); CPython shows U+FFFD
+209-defect-unknown-cte.eml	PART	an unknown transfer encoding (x-uuencode) leaves the body as it is, as the build prompt asks; CPython decodes uuencode
+209-defect-unknown-cte.eml	PLAIN	the same x-uuencode body, left as it is
+214-defect-unknown-charset.eml	PART	an unknown charset reads as windows-1252 (defect unknown_charset); CPython raises LookupError from get_content
+214-defect-unknown-charset.eml	PLAIN	the same unknown charset
+216-defect-utf7-charset.eml	PART	UTF-7 is not in the Encoding Standard (browsers refuse it for safety), so it reads as windows-1252 with defect unknown_charset; CPython decodes UTF-7
+216-defect-utf7-charset.eml	PLAIN	the same UTF-7 part
+220-odd-comment-in-type.eml	PART	comments in Content-Type are dropped as RFC 2045 says, giving text/plain; CPython keeps "(a comment)" in the type
+220-odd-comment-in-type.eml	PLAIN	CPython's type "text/plain (a comment)" is not text/plain, so it finds no plain body
+222-odd-header-space-before-colon.eml	*	`Subject : spaced` is a header in RFC 5322's obsolete syntax (space before the colon); CPython ends the header block there and reads the rest as body

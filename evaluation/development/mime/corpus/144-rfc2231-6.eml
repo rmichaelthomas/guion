@@ -1,0 +1,21 @@
+From: Ada Lovelace <ada@example.com>
+To: Grace Hopper <grace@example.org>
+Subject: Filename 6
+Date: Fri, 9 Jan 2026 07:48:12 -0800
+Message-ID: <msg0144@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="f-6"
+
+--f-6
+Content-Type: text/plain
+
+see file
+
+--f-6
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename*=shift_jis''%93%FA%96%7B.txt
+
+ZmlsZSA2
+
+--f-6--

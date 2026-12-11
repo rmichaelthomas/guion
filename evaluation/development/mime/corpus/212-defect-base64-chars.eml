@@ -1,0 +1,11 @@
+From: Barbara Liskov <barbara@example.org>
+To: Ken Thompson <ken@example.net>
+Subject: Bad characters
+Date: Sat, 17 Jan 2026 11:44:56 +0100
+Message-ID: <msg0212@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain
+Content-Transfer-Encoding: base64
+
+SGVs*bG8g!d29y
+bGQh

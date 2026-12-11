@@ -1,0 +1,21 @@
+From: Edsger Dijkstra <edsger@example.com>
+To: Barbara Liskov <barbara@example.org>
+Subject: Filename 9
+Date: Mon, 12 Jan 2026 22:09:51 +0000
+Message-ID: <msg0147@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="f-9"
+
+--f-9
+Content-Type: text/plain
+
+see file
+
+--f-9
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename==?utf-8?b?w6lsw6h2ZS5kb2M=?=
+
+ZmlsZSA5
+
+--f-9--

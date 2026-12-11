@@ -1,0 +1,24 @@
+From: Edsger Dijkstra <edsger@example.com>
+To: Barbara Liskov <barbara@example.org>
+Subject: Alternative 9
+Date: Mon, 12 Jan 2026 14:29:11 +0100
+Message-ID: <msg0107@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-9"
+
+This is a multi-part message in MIME format.
+--alt-9
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Plain version 9
+kappa alpha beta gamma delta epsilon zeta eta theta iota kappa alpha
+
+--alt-9
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>HTML version 9</p><p>kappa alpha beta gamma delta epsilon zeta eta theta=
+ iota kappa alpha</p>
+
+--alt-9--

@@ -1,0 +1,30 @@
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: Mixed 1
+Date: Sat, 24 Jan 2026 02:53:47 +0000
+Message-ID: <msg0119@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix-1"
+
+--mix-1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+See attached 1.
+
+--mix-1
+Content-Type: image/png; name="photo.png"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="photo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAFUok9dAAAA
+AElFTkSuQmCC
+
+--mix-1
+Content-Type: text/csv; name="data.csv"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="data.csv"
+
+YSxiDQoxLDINCg==
+
+--mix-1--

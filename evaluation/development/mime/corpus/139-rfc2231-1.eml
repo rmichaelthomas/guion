@@ -1,0 +1,21 @@
+From: Edsger Dijkstra <edsger@example.com>
+To: Barbara Liskov <barbara@example.org>
+Subject: Filename 1
+Date: Sat, 24 Jan 2026 06:13:07 -0330
+Message-ID: <msg0139@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="f-1"
+
+--f-1
+Content-Type: text/plain
+
+see file
+
+--f-1
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename*=iso-8859-1'fr'r%E9sum%E9.pdf
+
+ZmlsZSAx
+
+--f-1--

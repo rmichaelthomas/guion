@@ -1,0 +1,40 @@
+From: Alan Turing <alan@example.net>
+To: Edsger Dijkstra <edsger@example.com>
+Subject: Fwd: inner 5
+Date: Mon, 19 Jan 2026 09:58:22 +0000
+Message-ID: <msg0154@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fwd-5"
+
+--fwd-5
+Content-Type: text/plain
+
+Forwarding a message.
+
+--fwd-5
+Content-Type: message/rfc822
+
+From: Grace Hopper <grace@example.org>
+To: Alan Turing <alan@example.net>
+Subject: Inner multipart 5
+Date: Sat, 10 Jan 2026 20:35:05 +0100
+Message-ID: <msg0905@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fwd-in-5"
+
+--fwd-in-5
+Content-Type: text/plain
+
+inner plain
+
+--fwd-in-5
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="in.pdf"
+
+JVBERi0xLjQKMSAwIG9iaiA8PCAvVHlwZSAvQ2F0YWxvZyA+PiBlbmRvYmoKdHJhaWxlciA8PCAv
+Um9vdCAxIDAgUiA+PgolJUVPRgo=
+
+--fwd-in-5--
+
+--fwd-5--

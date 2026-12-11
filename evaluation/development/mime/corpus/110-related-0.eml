@@ -1,0 +1,24 @@
+From: Frances Allen <fran@example.com>
+To: John Backus <john@example.org>
+Subject: Related 0
+Date: Thu, 15 Jan 2026 05:50:50 +0530
+Message-ID: <msg0110@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="rel-0"
+
+--rel-0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<p>Logo: <img src="cid:logo0@example.com"></p>
+
+--rel-0
+Content-Type: image/png; name="logo.png"
+Content-Transfer-Encoding: base64
+Content-ID: <logo0@example.com>
+Content-Disposition: inline; filename="logo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAFUok9dAAAA
+AElFTkSuQmCC
+
+--rel-0--

@@ -1,0 +1,12 @@
+From: Barbara Liskov <barbara@example.org>
+To: Ken Thompson <ken@example.net>
+Subject: Re: thread 1
+Date: Tue, 13 Jan 2026 11:56:44 -0330
+Message-ID: <msg0188@example.com>
+MIME-Version: 1.0
+In-Reply-To: <thread1-1@example.com>
+References: <thread1-0@example.com> <thread1-1@example.com>
+Content-Type: text/plain
+Content-Transfer-Encoding: 7bit
+
+reply

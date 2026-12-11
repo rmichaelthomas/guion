@@ -1,0 +1,24 @@
+From: Frances Allen <fran@example.com>
+To: John Backus <john@example.org>
+Subject: Mixed 0
+Date: Fri, 23 Jan 2026 21:46:34 -0330
+Message-ID: <msg0118@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix-0"
+
+--mix-0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+See attached 0.
+
+--mix-0
+Content-Type: application/pdf; name="report.pdf"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="report.pdf"
+
+JVBERi0xLjQKMSAwIG9iaiA8PCAvVHlwZSAvQ2F0YWxvZyA+PiBlbmRvYmoKdHJhaWxlciA8PCAv
+Um9vdCAxIDAgUiA+PgolJUVPRgo=
+
+--mix-0--
+epilogue text

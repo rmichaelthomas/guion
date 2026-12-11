@@ -1,0 +1,96 @@
+import "std:mime"
+import "std:fs"
+import "std:text"
+import "std:encoding"
+import "std:crypto"
+import "std:types"
+import "std:time"
+
+# Prints what std:mime reads from every message in corpus/, one fact per line, for differential.py
+# to compare with CPython's email package. Text is hex (UTF-8), bodies are SHA-256 digests.
+#   FILE name
+#   ERROR code                         mime_parse refused the message
+#   SUBJECT hex | SUBJECT -            the decoded Subject
+#   ADDR header name-hex address-hex group-hex    one per address of From, To and Cc
+#   ADDRERR header                     mime_addresses refused the value
+#   DATE seconds | DATE ERR | DATE -
+#   PART index content-type bytes-sha256 text-sha256   (text "-" for a part that is not text/*)
+#   PLAIN sha256 | PLAIN -             mime_body_plain
+#   HTML sha256 | HTML -               mime_body_html
+#   ATTACH index filename-hex          mime_attachments
+#   DEFECTS code,code
+
+fn hex_text(text: Text) -> Text:
+    return hex_encode(encoding_utf8_encode(text))
+
+fn digest(data: Bytes) -> Text:
+    return hex_encode(crypto_sha256(data))
+
+fn dump(name: Text, data: Bytes, limits: MimeLimits) -> Unit:
+    print("FILE " + name)
+    match mime_parse(data, limits):
+        Ok(message):
+            let subject = mime_header(message.headers, "subject")
+            if is_some(subject):
+                print("SUBJECT " + hex_text(unwrap(subject)))
+            else:
+                print("SUBJECT -")
+            for header in ["from", "to", "cc"]:
+                let value = mime_header(message.headers, header)
+                if is_some(value):
+                    let raw = mime_header_all(message.headers, header)
+                    match mime_addresses(text_join(raw, ", ")):
+                        Ok(addresses):
+                            for address in addresses:
+                                print("ADDR " + header + " " + hex_text(address.name) + " " + hex_text(address.address) + " " + hex_text(address.group))
+                        Err(problem):
+                            print("ADDRERR " + header)
+            let date = mime_header(message.headers, "date")
+            if is_some(date):
+                match mime_date(unwrap(date)):
+                    Ok(instant):
+                        print("DATE " + int_to_text(instant.unix_microseconds // 1000000))
+                    Err(problem):
+                        print("DATE ERR")
+            else:
+                print("DATE -")
+            for part in message.parts:
+                var text = "-"
+                if text_starts_with(part.content_type, "text/"):
+                    match mime_part_text(part):
+                        Ok(decoded):
+                            set text = digest(encoding_utf8_encode(decoded))
+                        Err(problem):
+                            set text = "ERR"
+                print("PART " + int_to_text(part.index) + " " + part.content_type + " " + digest(part.body) + " " + text)
+            let plain = mime_body_plain(message)
+            if is_some(plain):
+                print("PLAIN " + digest(encoding_utf8_encode(unwrap(plain))))
+            else:
+                print("PLAIN -")
+            let html = mime_body_html(message)
+            if is_some(html):
+                print("HTML " + digest(encoding_utf8_encode(unwrap(html))))
+            else:
+                print("HTML -")
+            for part in mime_attachments(message):
+                print("ATTACH " + int_to_text(part.index) + " " + hex_text(part.filename))
+            print("DEFECTS " + text_join(message.defects, ","))
+        Err(problem):
+            print("ERROR " + problem.code)
+
+fn main() -> Int:
+    match fs_list_dir("corpus"):
+        Ok(names):
+            for name in sort(names):
+                if text_ends_with(name, ".eml"):
+                    match read_bytes("corpus/" + name):
+                        Ok(data):
+                            dump(name, data, mime_limits_default())
+                        Err(problem):
+                            print("FILE " + name)
+                            print("ERROR read")
+            return 0
+        Err(problem):
+            print("cannot list corpus/")
+            return 1

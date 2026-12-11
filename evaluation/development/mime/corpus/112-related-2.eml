@@ -1,0 +1,24 @@
+From: Ada Lovelace <ada@example.com>
+To: Grace Hopper <grace@example.org>
+Subject: Related 2
+Date: Sat, 17 Jan 2026 15:04:16 +0000
+Message-ID: <msg0112@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="rel-2"
+
+--rel-2
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<p>Logo: <img src="cid:logo2@example.com"></p>
+
+--rel-2
+Content-Type: image/png; name="logo.png"
+Content-Transfer-Encoding: base64
+Content-ID: <logo2@example.com>
+Content-Disposition: inline; filename="logo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAFUok9dAAAA
+AElFTkSuQmCC
+
+--rel-2--

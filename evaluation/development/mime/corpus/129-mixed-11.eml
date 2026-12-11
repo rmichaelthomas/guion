@@ -1,0 +1,37 @@
+From: Grace Hopper <grace@example.org>
+To: Alan Turing <alan@example.net>
+Subject: Mixed 11
+Date: Wed, 14 Jan 2026 04:03:57 +0900
+Message-ID: <msg0129@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix-11"
+
+--mix-11
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+See attached 11.
+
+--mix-11
+Content-Type: image/png; name="photo.png"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="photo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAFUok9dAAAA
+AElFTkSuQmCC
+
+--mix-11
+Content-Type: text/csv; name="data.csv"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="data.csv"
+
+YSxiDQoxLDINCg==
+
+--mix-11
+Content-Type: text/plain; name="notes.txt"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="notes.txt"
+
+Tm90aXplbiDDvGJlciDDhHJnZXINCg==
+
+--mix-11--

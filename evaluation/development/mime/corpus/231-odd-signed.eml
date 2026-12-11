@@ -1,0 +1,21 @@
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: Signed
+Date: Fri, 16 Jan 2026 10:57:03 +0000
+Message-ID: <msg0231@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/signed; boundary="sig"; protocol="application/pgp-signature"; micalg=pgp-sha256
+
+--sig
+Content-Type: text/plain
+
+signed text
+
+--sig
+Content-Type: application/pgp-signature; name="signature.asc"
+
+-----BEGIN PGP SIGNATURE-----
+AAAA
+-----END PGP SIGNATURE-----
+
+--sig--

@@ -1,0 +1,38 @@
+From: Edsger Dijkstra <edsger@example.com>
+To: Barbara Liskov <barbara@example.org>
+Subject: Mixed 5
+Date: Thu, 8 Jan 2026 22:21:39 -0800
+Message-ID: <msg0123@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix-5"
+
+--mix-5
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+See attached 5.
+
+--mix-5
+Content-Type: application/pdf; name="report.pdf"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="report.pdf"
+
+JVBERi0xLjQKMSAwIG9iaiA8PCAvVHlwZSAvQ2F0YWxvZyA+PiBlbmRvYmoKdHJhaWxlciA8PCAv
+Um9vdCAxIDAgUiA+PgolJUVPRgo=
+
+--mix-5
+Content-Type: image/png; name="photo.png"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="photo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAFUok9dAAAA
+AElFTkSuQmCC
+
+--mix-5
+Content-Type: text/csv; name="data.csv"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="data.csv"
+
+YSxiDQoxLDINCg==
+
+--mix-5--

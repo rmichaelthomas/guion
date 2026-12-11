@@ -1,0 +1,21 @@
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: Filename 5
+Date: Thu, 8 Jan 2026 02:41:59 +0900
+Message-ID: <msg0143@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="f-5"
+
+--f-5
+Content-Type: text/plain
+
+see file
+
+--f-5
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="plain.txt"; filename*=utf-8''pr%C3%A9f%C3%A9r%C3%A9.txt
+
+ZmlsZSA1
+
+--f-5--

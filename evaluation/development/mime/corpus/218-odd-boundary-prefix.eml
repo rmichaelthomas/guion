@@ -1,0 +1,13 @@
+From: Alan Turing <alan@example.net>
+To: Edsger Dijkstra <edsger@example.com>
+Subject: Boundary prefix in text
+Date: Fri, 23 Jan 2026 17:26:14 -0500
+Message-ID: <msg0218@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="bb"
+
+--bb
+Content-Type: text/plain
+
+--bbx is not a boundary
+--bb--

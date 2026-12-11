@@ -1,0 +1,9 @@
+From: Ken Thompson <ken@example.net>
+To: Frances Allen <fran@example.com>
+Subject: Invalid type
+Date: Tue, 6 Jan 2026 08:47:53 -0800
+Message-ID: <msg0221@example.com>
+MIME-Version: 1.0
+Content-Type: garbage
+
+x

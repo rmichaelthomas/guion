@@ -16,3 +16,6 @@ crates/vm-core/tests/fixtures/brotli/* binary
 evaluation/development/toml/toml-test/tests/** -text
 crates/unicode/src/generated/*.zst binary
 crates/unicode/src/generated/*.bin binary
+
+# The MIME corpus is read byte for byte (CRLF, bare LF and 8-bit bytes matter).
+evaluation/development/mime/corpus/** -text

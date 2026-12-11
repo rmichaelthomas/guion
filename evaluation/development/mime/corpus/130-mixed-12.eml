@@ -1,0 +1,23 @@
+From: Alan Turing <alan@example.net>
+To: Edsger Dijkstra <edsger@example.com>
+Subject: Mixed 12
+Date: Thu, 15 Jan 2026 09:10:10 -0800
+Message-ID: <msg0130@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix-12"
+
+--mix-12
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+See attached 12.
+
+--mix-12
+Content-Type: text/csv; name="data.csv"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="data.csv"
+
+YSxiDQoxLDINCg==
+
+--mix-12--
+epilogue text

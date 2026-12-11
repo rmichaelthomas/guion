@@ -1,0 +1,12 @@
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: Quoted printable 3
+Date: Thu, 8 Jan 2026 02:41:59 +0100
+Message-ID: <msg0023@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Caf=C3=A9 =3D 3; delta epsilon zeta eta theta iota kappa alpha beta gamma d=
+elta epsilon zeta eta theta with a long line that will need a soft line bre=
+ak because it runs on and on past seventy-six characters

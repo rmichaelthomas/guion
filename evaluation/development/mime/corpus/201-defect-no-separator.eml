@@ -1,0 +1,9 @@
+From: Grace Hopper <grace@example.org>
+To: Alan Turing <alan@example.net>
+Subject: No separator
+Date: Tue, 6 Jan 2026 04:27:33 +0530
+Message-ID: <msg0201@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain
+this line is body text without a blank line
+more

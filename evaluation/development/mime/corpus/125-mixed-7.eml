@@ -1,0 +1,29 @@
+From: Ken Thompson <ken@example.net>
+To: Frances Allen <fran@example.com>
+Subject: Mixed 7
+Date: Sat, 10 Jan 2026 08:35:05 -0330
+Message-ID: <msg0125@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix-7"
+
+--mix-7
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+See attached 7.
+
+--mix-7
+Content-Type: text/csv; name="data.csv"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="data.csv"
+
+YSxiDQoxLDINCg==
+
+--mix-7
+Content-Type: text/plain; name="notes.txt"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="notes.txt"
+
+Tm90aXplbiDDvGJlciDDhHJnZXINCg==
+
+--mix-7--

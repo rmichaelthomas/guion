@@ -1,0 +1,24 @@
+From: Ada Lovelace <ada@example.com>
+To: Grace Hopper <grace@example.org>
+Subject: Alternative 6
+Date: Fri, 9 Jan 2026 23:08:32 -0330
+Message-ID: <msg0104@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-6"
+
+--alt-6
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Plain version 6
+eta theta iota kappa alpha beta gamma delta epsilon zeta eta theta iota kap=
+pa alpha beta gamma delta
+
+--alt-6
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>HTML version 6</p><p>eta theta iota kappa alpha beta gamma delta epsilon=
+ zeta eta theta iota kappa alpha beta gamma delta</p>
+
+--alt-6--

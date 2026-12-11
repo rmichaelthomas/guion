@@ -1,0 +1,25 @@
+From: Ken Thompson <ken@example.net>
+To: Frances Allen <fran@example.com>
+Subject: Alternative 3
+Date: Tue, 6 Jan 2026 08:47:53 +0900
+Message-ID: <msg0101@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-3"
+
+This is a multi-part message in MIME format.
+--alt-3
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Plain version 3
+delta epsilon zeta eta theta iota kappa alpha beta gamma delta epsilon zeta=
+ eta theta
+
+--alt-3
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>HTML version 3</p><p>delta epsilon zeta eta theta iota kappa alpha beta =
+gamma delta epsilon zeta eta theta</p>
+
+--alt-3--

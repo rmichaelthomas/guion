@@ -1,0 +1,41 @@
+From: Ada Lovelace <ada@example.com>
+To: Grace Hopper <grace@example.org>
+Subject: Fwd: inner 3
+Date: Sat, 17 Jan 2026 23:44:56 +0530
+Message-ID: <msg0152@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fwd-3"
+
+--fwd-3
+Content-Type: text/plain
+
+Forwarding a message.
+
+--fwd-3
+Content-Type: message/rfc822
+Content-Disposition: inline
+
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: Inner multipart 3
+Date: Thu, 8 Jan 2026 10:21:39 +0000
+Message-ID: <msg0903@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fwd-in-3"
+
+--fwd-in-3
+Content-Type: text/plain
+
+inner plain
+
+--fwd-in-3
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="in.pdf"
+
+JVBERi0xLjQKMSAwIG9iaiA8PCAvVHlwZSAvQ2F0YWxvZyA+PiBlbmRvYmoKdHJhaWxlciA8PCAv
+Um9vdCAxIDAgUiA+PgolJUVPRgo=
+
+--fwd-in-3--
+
+--fwd-3--

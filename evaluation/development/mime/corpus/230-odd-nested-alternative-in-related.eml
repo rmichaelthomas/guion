@@ -1,0 +1,32 @@
+From: Frances Allen <fran@example.com>
+To: John Backus <john@example.org>
+Subject: Nested
+Date: Thu, 15 Jan 2026 05:50:50 -0330
+Message-ID: <msg0230@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="nr"
+
+--nr
+Content-Type: multipart/alternative; boundary="nr-alt"
+
+--nr-alt
+Content-Type: text/plain
+
+p
+
+--nr-alt
+Content-Type: text/html
+
+<p>h</p>
+
+--nr-alt--
+
+--nr
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-ID: <img@x>
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAFUok9dAAAA
+AElFTkSuQmCC
+
+--nr--

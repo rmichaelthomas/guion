@@ -1,0 +1,24 @@
+From: Edsger Dijkstra <edsger@example.com>
+To: Barbara Liskov <barbara@example.org>
+Subject: Alternative 1
+Date: Sat, 24 Jan 2026 22:33:27 -0500
+Message-ID: <msg0099@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-1"
+
+This is a multi-part message in MIME format.
+--alt-1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Plain version 1
+beta gamma delta epsilon zeta eta theta iota kappa alpha beta gamma delta
+
+--alt-1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>HTML version 1</p><p>beta gamma delta epsilon zeta eta theta iota kappa =
+alpha beta gamma delta</p>
+
+--alt-1--

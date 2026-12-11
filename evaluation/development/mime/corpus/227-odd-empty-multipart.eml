@@ -1,0 +1,9 @@
+From: Edsger Dijkstra <edsger@example.com>
+To: Barbara Liskov <barbara@example.org>
+Subject: Empty multipart
+Date: Mon, 12 Jan 2026 14:29:11 +0900
+Message-ID: <msg0227@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="e"
+
+--e--

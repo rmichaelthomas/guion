@@ -1,0 +1,82 @@
+import "std:mime"
+import "std:text"
+import "std:encoding"
+import "std:types"
+
+# Hostile inputs for std:mime, one per run: `guion run hostile.gu CASE`. Each prints what
+# mime_parse gave (`error CODE` or `parsed PARTS DEFECTS`); the caller times the run.
+#   nested     100,000 nested multiparts
+#   header     one 10 MB header line
+#   unclosed   a boundary that never closes, over 4 MB of parts
+#   words      a Subject made of nothing but encoded words, as long as max_header_bytes allows
+
+fn repeat(piece: Text, count: Int) -> Text:
+    var parts: List[Text] = []
+    var index = 0
+    while index < count:
+        set parts = list_push(parts, piece)
+        set index = index + 1
+    return text_join(parts, "")
+
+fn nested() -> Bytes:
+    var pieces: List[Text] = ["From: a@example.com\r\nSubject: nested\r\n"]
+    var level = 0
+    while level < 100000:
+        set pieces = list_push(pieces, "Content-Type: multipart/mixed; boundary=\"b" + int_to_text(level) + "\"\r\n\r\n--b" + int_to_text(level) + "\r\n")
+        set level = level + 1
+    set pieces = list_push(pieces, "Content-Type: text/plain\r\n\r\ninnermost\r\n")
+    set level = 99999
+    while level >= 0:
+        set pieces = list_push(pieces, "--b" + int_to_text(level) + "--\r\n")
+        set level = level - 1
+    return encoding_utf8_encode(text_join(pieces, ""))
+
+fn header() -> Bytes:
+    let kilobyte = repeat("x", 1024)
+    var pieces: List[Text] = ["From: a@example.com\r\nSubject: "]
+    var count = 0
+    while count < 10240:
+        set pieces = list_push(pieces, kilobyte)
+        set count = count + 1
+    set pieces = list_push(pieces, "\r\n\r\nbody\r\n")
+    return encoding_utf8_encode(text_join(pieces, ""))
+
+fn unclosed() -> Bytes:
+    let filler = repeat("y", 1000)
+    var pieces: List[Text] = ["From: a@example.com\r\nContent-Type: multipart/mixed; boundary=\"open\"\r\n\r\n"]
+    var count = 0
+    while count < 4000:
+        set pieces = list_push(pieces, "--open\r\nContent-Type: text/plain\r\n\r\n" + filler + "\r\n")
+        set count = count + 1
+    return encoding_utf8_encode(text_join(pieces, ""))
+
+fn words() -> Bytes:
+    var pieces: List[Text] = ["From: a@example.com\r\nSubject:"]
+    var size = 9
+    while size < mime_limits_default().max_header_bytes - 40:
+        set pieces = list_push(pieces, " =?utf-8?q?=C3=A9t=C3=A9?=")
+        set size = size + 26
+    set pieces = list_push(pieces, "\r\n\r\nbody\r\n")
+    return encoding_utf8_encode(text_join(pieces, ""))
+
+fn main() -> Int:
+    let which = args()[0]
+    var data = encoding_utf8_encode("")
+    if which == "nested":
+        set data = nested()
+    else if which == "header":
+        set data = header()
+    else if which == "unclosed":
+        set data = unclosed()
+    else:
+        set data = words()
+    match mime_parse(data, mime_limits_default()):
+        Ok(message):
+            var subject = 0
+            let value = mime_header(message.headers, "subject")
+            if is_some(value):
+                set subject = len(unwrap(value))
+            print("parsed " + int_to_text(len(message.parts)) + " " + text_join(message.defects, ",") + " subject " + int_to_text(subject))
+        Err(problem):
+            print("error " + problem.code + " " + problem.message)
+    return 0

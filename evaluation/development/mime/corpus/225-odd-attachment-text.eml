@@ -1,0 +1,21 @@
+From: Grace Hopper <grace@example.org>
+To: Alan Turing <alan@example.net>
+Subject: Text attachment
+Date: Sat, 10 Jan 2026 04:15:45 -0500
+Message-ID: <msg0225@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="ta"
+
+--ta
+Content-Type: text/plain
+
+body
+
+--ta
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: attachment; filename="a.txt"
+
+attached text
+
+--ta--

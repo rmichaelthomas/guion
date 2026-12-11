@@ -1,0 +1,26 @@
+import "std:mime"
+import "std:fs"
+import "std:text"
+import "std:types"
+
+# Reads corpus/ once, then parses every message `rounds` times (the first argument). speed.py runs
+# it with 0 and with N rounds and divides the difference, so reading and start-up are left out.
+
+fn main() -> Int:
+    let rounds = unwrap(text_parse_int(args()[0]))
+    var messages: List[Bytes] = []
+    for name in sort(unwrap(fs_list_dir("corpus"))):
+        if text_ends_with(name, ".eml"):
+            set messages = list_push(messages, unwrap(read_bytes("corpus/" + name)))
+    var parts = 0
+    var round = 0
+    while round < rounds:
+        for data in messages:
+            match mime_parse(data, mime_limits_default()):
+                Ok(message):
+                    set parts = parts + len(message.parts)
+                Err(problem):
+                    set parts = parts
+        set round = round + 1
+    print("messages " + int_to_text(len(messages)) + " parts " + int_to_text(parts))
+    return 0

@@ -1,0 +1,11 @@
+From: Ken Thompson <ken@example.net>
+To: Frances Allen <fran@example.com>
+Subject: Flowed
+Date: Thu, 22 Jan 2026 00:19:01 +0100
+Message-ID: <msg0037@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8; format=flowed; delsp=yes
+Content-Transfer-Encoding: 7bit
+
+A flowed 
+paragraph.

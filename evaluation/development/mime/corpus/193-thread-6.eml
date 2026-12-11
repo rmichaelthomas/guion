@@ -1,0 +1,13 @@
+From: Grace Hopper <grace@example.org>
+To: Alan Turing <alan@example.net>
+Subject: Re: thread 0
+Date: Sun, 18 Jan 2026 12:31:49 -0800
+Message-ID: <msg0193@example.com>
+MIME-Version: 1.0
+In-Reply-To: <thread0-2@example.com>
+References: <thread0-0@example.com> <thread0-1@example.com> <thread0-2@example.com>
+ <extra6@example.com>
+Content-Type: text/plain
+Content-Transfer-Encoding: 7bit
+
+reply

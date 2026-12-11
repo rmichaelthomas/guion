@@ -1,0 +1,23 @@
+From: Alan Turing <alan@example.net>
+To: Edsger Dijkstra <edsger@example.com>
+Subject: Alternative 0
+Date: Fri, 23 Jan 2026 17:26:14 +0000
+Message-ID: <msg0098@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-0"
+
+--alt-0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Plain version 0
+alpha beta gamma delta epsilon zeta eta theta iota kappa alpha beta
+
+--alt-0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>HTML version 0</p><p>alpha beta gamma delta epsilon zeta eta theta iota =
+kappa alpha beta</p>
+
+--alt-0--
