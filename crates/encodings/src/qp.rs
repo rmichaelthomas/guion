@@ -137,4 +137,36 @@ mod tests {
         assert_eq!(decode(&encoded), data);
         assert_eq!(encode(b"a b \r\nc\t"), b"a b=20\r\nc=09");
     }
+
+    #[test]
+    fn random_bytes_round_trip() {
+        // A fixed xorshift sequence: 2,000 inputs of 0 to 400 bytes, half drawn from a small
+        // alphabet heavy in CR, LF, space, tab and `=` so line breaks and padding meet often.
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let alphabet = b"\r\n \t=aZ.";
+        for round in 0..2000 {
+            let size = (next() % 401) as usize;
+            let data: Vec<u8> = (0..size)
+                .map(|_| {
+                    let value = next();
+                    if round % 2 == 0 {
+                        value as u8
+                    } else {
+                        alphabet[(value % alphabet.len() as u64) as usize]
+                    }
+                })
+                .collect();
+            let encoded = encode(&data);
+            for line in encoded.split(|b| *b == b'\n') {
+                assert!(line.len() <= 77, "round {round}: a line of {}", line.len());
+            }
+            assert_eq!(decode(&encoded), data, "round {round}");
+        }
+    }
 }
