@@ -978,11 +978,13 @@ dependencies = [
  "guion-bytes-search",
  "guion-compiler",
  "guion-crypto",
+ "guion-encodings",
  "guion-json",
  "guion-model",
  "guion-regex",
  "guion-toml",
  "guion-unicode",
+ "guion-xml",
  "hmac",
  "sha2",
 ]

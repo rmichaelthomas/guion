@@ -303,8 +303,28 @@ impl Decoder {
                 }
             }
         }
+        // Single-byte encodings and x-user-defined keep ASCII as it is and hold no state between
+        // bytes, so a run of ASCII is copied whole.
+        let stateless = matches!(
+            self.encoding,
+            Encoding::SingleByte(_) | Encoding::Iso8859_8I | Encoding::XUserDefined
+        );
         let mut position = 0usize;
         loop {
+            if stateless && self.pushback.is_empty() && position < input.len() {
+                let run = input[position..]
+                    .iter()
+                    .position(|byte| *byte >= 0x80)
+                    .unwrap_or(input.len() - position);
+                if run > 0 {
+                    // Safe to unwrap: every byte of the run is ASCII.
+                    out.push_str(std::str::from_utf8(&input[position..position + run]).unwrap());
+                    position += run;
+                    self.offset += run as u64;
+                    self.idle = true;
+                    continue;
+                }
+            }
             let (byte, at) = if !self.pushback.is_empty() {
                 let (byte, at) = self.pushback.remove(0);
                 (Some(byte), at)

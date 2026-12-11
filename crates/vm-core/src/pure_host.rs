@@ -24,6 +24,7 @@ use std::time::Instant;
 pub struct PureServices<'a> {
     pub artifact: &'a Artifact,
     pub toml: &'a mut TomlRegistry,
+    pub xml: &'a mut crate::xml_host::XmlRegistry,
     pub decompress_ceiling: u64,
     /// The most workers `zstd_compress_parallel` may ask for, which it runs on threads; `None`
     /// for a host with no threads (the browser), where any positive count is accepted and the
@@ -42,6 +43,7 @@ pub fn run_pure_instruction(
     let PureServices {
         artifact,
         toml,
+        xml,
         decompress_ceiling,
         max_workers,
     } = services;
@@ -66,6 +68,36 @@ pub fn run_pure_instruction(
         };
     }
     match instruction.op {
+        Op::Xml(function) => {
+            let mut operands = Vec::with_capacity(function.arity());
+            for _ in 0..function.arity() {
+                operands.push(pop!());
+            }
+            operands.reverse();
+            push_stack!(crate::xml_host::run_xml(
+                function,
+                operands,
+                xml,
+                limits,
+                decompress_ceiling,
+                budget.as_ref(),
+                instruction.span,
+            )?);
+        }
+        Op::Charset(function) => {
+            let mut operands = Vec::with_capacity(function.arity());
+            for _ in 0..function.arity() {
+                operands.push(pop!());
+            }
+            operands.reverse();
+            push_stack!(crate::xml_host::run_charset(
+                function,
+                operands,
+                limits,
+                budget.as_ref(),
+                instruction.span,
+            )?);
+        }
         Op::HttpResponseText => {
             let response = pop!();
             push_stack!(http_response_text_value(

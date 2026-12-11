@@ -899,6 +899,7 @@ impl Runtime {
             ),
             http: None,
             toml_documents: stdlib_services::TomlRegistry::new(policy.max_text_bytes),
+            xml_documents: guion_vm_core::xml_host::XmlRegistry::new(),
             policy,
             output: String::new(),
             program_stderr: String::new(),
@@ -1560,6 +1561,7 @@ pub struct Instance {
     sockets: net_ops::SocketTable,
     http: Option<Arc<HostHttpClient>>,
     toml_documents: stdlib_services::TomlRegistry,
+    xml_documents: guion_vm_core::xml_host::XmlRegistry,
     output: String,
     program_stderr: String,
     /// Bytes already written through to the process under `streaming_output`; they count
@@ -2757,6 +2759,7 @@ impl Instance {
             guion_vm_core::PureServices {
                 artifact: &self.artifact,
                 toml: &mut self.toml_documents,
+                xml: &mut self.xml_documents,
                 decompress_ceiling: self.policy.decompress_limit_bytes as u64,
                 max_workers: Some(self.policy.max_parallelism),
             },
@@ -5364,6 +5367,7 @@ impl Instance {
             + self.databases.open_count()
             + self.sockets.open_count()
             + self.toml_documents.open_count()
+            + self.xml_documents.open_count()
     }
 
     fn shared_http_client(&mut self, span: Span) -> Result<Arc<HostHttpClient>, RuntimeError> {
@@ -5459,6 +5463,7 @@ impl Instance {
         self.databases.close_all();
         self.sockets.close_all();
         self.toml_documents.close_all();
+        self.xml_documents.close_all();
         if args.len() != self.artifact.functions[index].parameters.len() {
             return Err(RuntimeError::new(
                 "R_CALL_ARITY",
@@ -5612,6 +5617,7 @@ impl Instance {
         self.databases.close_all();
         self.sockets.close_all();
         self.toml_documents.close_all();
+        self.xml_documents.close_all();
         result
     }
     pub fn take_output(&mut self) -> String {
@@ -5651,6 +5657,7 @@ impl Instance {
         self.databases.close_all();
         self.sockets.close_all();
         self.toml_documents.close_all();
+        self.xml_documents.close_all();
         self.http = None;
         self.output.clear();
         self.program_stderr.clear();
@@ -9331,6 +9338,7 @@ impl ParallelItems {
                 stdlib_services::SQLITE_BUSY_DEADLINE_MS,
             ),
             toml_documents: stdlib_services::TomlRegistry::new(self.policy.max_text_bytes),
+            xml_documents: guion_vm_core::xml_host::XmlRegistry::new(),
             output: String::new(),
             program_stderr: String::new(),
             streamed_bytes: 0,

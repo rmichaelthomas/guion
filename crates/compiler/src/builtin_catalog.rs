@@ -98,9 +98,8 @@ pub(crate) fn concrete_type(spec: &str) -> Option<Type> {
         "JsonError" => Some(Type::JsonError),
         "FileError" => Some(Type::FileError),
         "HttpError" => Some(Type::HttpError),
-        "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument" => {
-            Some(Type::NativeResource(spec.to_owned()))
-        }
+        "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument" | "XmlDocument"
+        | "XmlReader" | "XmlWriter" => Some(Type::NativeResource(spec.to_owned())),
         "Unit" => Some(Type::Unit),
         _ => None,
     };
@@ -399,6 +398,12 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         "Print" => Op::Print,
         "PrintErr" => Op::PrintErr,
         "ParallelMap" => return None,
+        other if guion_model::XmlFunction::from_op_name(other).is_some() => {
+            Op::Xml(guion_model::XmlFunction::from_op_name(other)?)
+        }
+        other if guion_model::CharsetFunction::from_op_name(other).is_some() => {
+            Op::Charset(guion_model::CharsetFunction::from_op_name(other)?)
+        }
         other => match MathFunction::from_op_name(other) {
             Some(function) => Op::Math(function),
             None => match CodecFunction::from_op_name(other) {

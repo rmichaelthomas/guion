@@ -32,6 +32,7 @@ const STDLIB_MODULE_NAMES: &[&str] = &[
     "jsonl",
     "log",
     "math",
+    "mime",
     "net",
     "parquet",
     "path",
@@ -49,6 +50,7 @@ const STDLIB_MODULE_NAMES: &[&str] = &[
     "unicode",
     "url",
     "websocket",
+    "xml",
     "yaml",
     "zip",
 ];

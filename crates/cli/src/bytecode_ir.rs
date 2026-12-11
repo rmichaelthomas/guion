@@ -677,9 +677,8 @@ fn parse_type(input: &str) -> Result<Type, String> {
         "JsonError" => Ok(Type::JsonError),
         "FileError" => Ok(Type::FileError),
         "HttpError" => Ok(Type::HttpError),
-        "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument" => {
-            Ok(Type::NativeResource(input.trim().to_owned()))
-        }
+        "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument" | "XmlDocument"
+        | "XmlReader" | "XmlWriter" => Ok(Type::NativeResource(input.trim().to_owned())),
         "TaskError" => Ok(Type::TaskError),
         "Unit" => Ok(Type::Unit),
         other if other.starts_with("fn(") => {

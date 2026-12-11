@@ -1,0 +1,265 @@
+import "std:types"
+pub import "std:http_types"
+import "std:text"
+
+# std:xml: read, edit and write XML (artifact format 105).
+#
+# What it reads. XML 1.0 (Fifth Edition) and Namespaces in XML 1.0, well-formedness only: there is
+# no validation. Sources are UTF-8, UTF-16 (with a byte order mark, or `<?xml` in UTF-16 and a
+# UTF-16 declaration), or any other encoding the declaration names that the WHATWG Encoding
+# Standard decodes (see `encoding_decode` in std:encoding); `iso-8859-1` and `us-ascii` are read as
+# that standard reads them, as windows-1252. An encoding it does not know, UCS-4 and EBCDIC are
+# E_XML_ENCODING. References are the five predefined entities (`&lt; &gt; &amp; &apos; &quot;`)
+# and character references.
+#
+# Refused, always. External entities, external DTD subsets and every entity declaration. A
+# `<!DOCTYPE>` with no internal subset is skipped (its external identifier is never read); one with
+# an internal subset (`[ ... ]`) is E_XML_DOCTYPE before any of it is read. No option turns this
+# off: the entity bomb and the external entity are refused because nothing is ever declared.
+#
+# Limits (XmlLimits; xml_limits_default gives the values in brackets). max_bytes is the whole input
+# [1 GiB], max_depth the element nesting [512], max_attributes the attributes on one element
+# [1,024], max_name_bytes one name [4,096], max_text_bytes one text or CDATA run, comment,
+# instruction or attribute value [16 MiB], max_nodes the nodes of a tree [10,000,000]. The stream
+# form opens a sheet of 1,000,000 rows, and the tree form a 50 MB part, under the defaults. Every
+# limit is capped by the runtime's own ceilings: max_bytes by `[runtime] decompress_limit_bytes`
+# (the allocation limit in the browser), max_text_bytes and max_name_bytes by
+# `[runtime] max_text_bytes`. Over a limit is E_XML_LIMIT, naming the limit, raised before the work
+# it bounds is done.
+#
+# The tree form. xml_parse reads a whole document into an XmlDocument; nodes are XmlNode ids into
+# it. An id stays valid until its node is removed; a removed or unknown id reads as nothing (an empty
+# kind, name, text or list) and an edit through it is E_XML_NODE. xml_kind is element, text, cdata,
+# comment or instruction. xml_text is all the text beneath a node, in document order (for a
+# comment or instruction, its content). Namespace declarations are attributes in the namespace
+# `http://www.w3.org/2000/xmlns/` (local name `xmlns` with an empty prefix for the default one); they
+# are read but not edited: xml_set_attribute and xml_remove_attribute refuse them (E_XML_EDIT).
+#
+# The round-trip rule. For a UTF-8 source, xml_render writes back byte for byte everything an edit
+# did not touch: attribute order, quote style, whitespace, comments, instructions, the declaration,
+# the DOCTYPE, namespace prefixes. An edited start tag keeps its other attributes as written and an
+# edited attribute keeps its place and quote. A source in another encoding (UTF-16 included) renders
+# as UTF-8 with its declaration's encoding rewritten to "UTF-8"; nothing else changes. New and edited
+# text escapes `&`, `<` and `>` (and a carriage return as `&#13;`); new attribute values escape `&`,
+# `<`, the quote, and tab, CR and LF as character references. An element or attribute added in a
+# namespace with no prefix in scope gets a declaration on that element (the prefix given, or ns0,
+# ns1, ... for an attribute that asks for none).
+#
+# The stream form. xml_reader reads Bytes held in memory; xml_reader_file reads a file as it goes, a
+# megabyte at a time (it needs the file-read grant, and nothing else). Memory is in proportion to the
+# nesting depth, not the input size. xml_next returns events in document order: start (with
+# attributes; `empty` says it was written `<a/>`, and an end event still follows), end, text, cdata,
+# comment, instruction (name.local is the target) and, at the end, eof. The declaration, the DOCTYPE
+# and whitespace outside the root element are not reported; comments and instructions there are.
+# xml_skip, after a start event, reads on to just past the matching end.
+#
+# The writer. xml_writer builds a document from start, text and end calls and returns its bytes from
+# xml_writer_finish; namespace declarations are added where a name needs one. Text outside the root
+# element may only be whitespace. Every writer error is E_XML_WRITE.
+#
+# Error codes: E_XML_PARSE (with line and column in StdError's own fields), E_XML_ENCODING,
+# E_XML_DOCTYPE, E_XML_NAMESPACE (an undeclared prefix, a reserved prefix or namespace misused, two
+# attributes with one expanded name), E_XML_LIMIT, E_XML_NODE (a node not in this document, or
+# removed), E_XML_EDIT (an edit the node kind does not allow, a name that is not an XML name, text with
+# a character XML cannot hold, removing the root), E_XML_WRITE.
+
+pub record XmlLimits:
+    max_bytes: Int
+    max_depth: Int
+    max_attributes: Int
+    max_name_bytes: Int
+    max_text_bytes: Int
+    max_nodes: Int
+
+pub record XmlName:
+    namespace: Text
+    local: Text
+    prefix: Text
+
+pub record XmlAttribute:
+    name: XmlName
+    value: Text
+
+pub record XmlNode:
+    id: Int
+
+pub record XmlEvent:
+    kind: Text
+    name: XmlName
+    attributes: List[XmlAttribute]
+    text: Text
+    empty: Bool
+
+pub fn xml_limits_default() -> XmlLimits:
+    return XmlLimits(1073741824, 512, 1024, 4096, 16777216, 10000000)
+
+fn xml_limit_list(limits: XmlLimits) -> List[Int]:
+    return [limits.max_bytes, limits.max_depth, limits.max_attributes, limits.max_name_bytes, limits.max_text_bytes, limits.max_nodes]
+
+fn xml_names(fields: List[Text]) -> XmlName:
+    return XmlName(fields[0], fields[1], fields[2])
+
+fn xml_attribute_list(fields: List[Text], start: Int) -> List[XmlAttribute]:
+    var attributes: List[XmlAttribute] = []
+    var at = start
+    while at + 4 <= len(fields):
+        set attributes = list_push(attributes, XmlAttribute(XmlName(fields[at], fields[at + 1], fields[at + 2]), fields[at + 3]))
+        set at = at + 4
+    return attributes
+
+fn xml_nodes(ids: List[Int]) -> List[XmlNode]:
+    var nodes: List[XmlNode] = []
+    var at = 0
+    while at < len(ids):
+        set nodes = list_push(nodes, XmlNode(ids[at]))
+        set at = at + 1
+    return nodes
+
+fn xml_nothing() -> Unit:
+    let nothing = 0
+
+# ---- Tree form ----------------------------------------------------------------------------------
+
+pub fn xml_parse(source: Bytes) -> Result[XmlDocument, StdError]:
+    return native_xml_parse(source, xml_limit_list(xml_limits_default()))
+
+pub fn xml_parse_limits(source: Bytes, limits: XmlLimits) -> Result[XmlDocument, StdError]:
+    return native_xml_parse(source, xml_limit_list(limits))
+
+# A document holding only its root element. A name that is not an XML name, or a prefix with no
+# namespace, is E_XML_EDIT.
+pub fn xml_new(root: XmlName) -> Result[XmlDocument, StdError]:
+    return native_xml_new(root.namespace, root.local, root.prefix)
+
+pub fn xml_root(document: XmlDocument) -> XmlNode:
+    return XmlNode(native_xml_root(document))
+
+pub fn xml_kind(document: XmlDocument, node: XmlNode) -> Text:
+    return native_xml_kind(document, node.id)
+
+pub fn xml_name(document: XmlDocument, node: XmlNode) -> XmlName:
+    return xml_names(native_xml_name(document, node.id))
+
+pub fn xml_attributes(document: XmlDocument, node: XmlNode) -> List[XmlAttribute]:
+    return xml_attribute_list(native_xml_attributes(document, node.id), 0)
+
+pub fn xml_attribute(document: XmlDocument, node: XmlNode, namespace: Text, local: Text) -> Option[Text]:
+    return native_xml_attribute(document, node.id, namespace, local)
+
+pub fn xml_children(document: XmlDocument, node: XmlNode) -> List[XmlNode]:
+    return xml_nodes(native_xml_children(document, node.id))
+
+pub fn xml_child_elements(document: XmlDocument, node: XmlNode, namespace: Text, local: Text) -> List[XmlNode]:
+    return xml_nodes(native_xml_child_elements(document, node.id, namespace, local))
+
+pub fn xml_parent(document: XmlDocument, node: XmlNode) -> Option[XmlNode]:
+    let parent = native_xml_parent(document, node.id)
+    if parent < 0:
+        return None
+    return Some(XmlNode(parent))
+
+pub fn xml_text(document: XmlDocument, node: XmlNode) -> Text:
+    return native_xml_text(document, node.id)
+
+pub fn xml_set_attribute(document: XmlDocument, node: XmlNode, name: XmlName, value: Text) -> Result[Unit, StdError]:
+    return native_xml_set_attribute(document, node.id, name.namespace, name.local, name.prefix, value)
+
+pub fn xml_remove_attribute(document: XmlDocument, node: XmlNode, namespace: Text, local: Text) -> Result[Bool, StdError]:
+    return native_xml_remove_attribute(document, node.id, namespace, local)
+
+pub fn xml_set_text(document: XmlDocument, node: XmlNode, text: Text) -> Result[Unit, StdError]:
+    return native_xml_set_text(document, node.id, text)
+
+pub fn xml_append_element(document: XmlDocument, parent: XmlNode, name: XmlName) -> Result[XmlNode, StdError]:
+    let id = native_xml_append_element(document, parent.id, name.namespace, name.local, name.prefix)?
+    return Ok(XmlNode(id))
+
+pub fn xml_insert_element_before(document: XmlDocument, sibling: XmlNode, name: XmlName) -> Result[XmlNode, StdError]:
+    let id = native_xml_insert_element_before(document, sibling.id, name.namespace, name.local, name.prefix)?
+    return Ok(XmlNode(id))
+
+pub fn xml_append_text(document: XmlDocument, parent: XmlNode, text: Text) -> Result[XmlNode, StdError]:
+    let id = native_xml_append_text(document, parent.id, text)?
+    return Ok(XmlNode(id))
+
+pub fn xml_remove(document: XmlDocument, node: XmlNode) -> Result[Unit, StdError]:
+    return native_xml_remove(document, node.id)
+
+pub fn xml_render(document: XmlDocument) -> Bytes:
+    return native_xml_render(document)
+
+# ---- Stream form --------------------------------------------------------------------------------
+
+pub fn xml_reader(source: Bytes, limits: XmlLimits) -> Result[XmlReader, StdError]:
+    return native_xml_reader(source, xml_limit_list(limits))
+
+# The size of one read from the file.
+fn xml_file_block() -> Int:
+    return 1048576
+
+pub fn xml_reader_file(path: Text, limits: XmlLimits) -> Result[XmlReader, StdError]:
+    let reader = native_xml_reader_file(path, xml_limit_list(limits))?
+    let fed = xml_feed_file(reader)?
+    return Ok(reader)
+
+# Reads the next block of a file reader's file and feeds it; a short block is the last.
+fn xml_feed_file(reader: XmlReader) -> Result[Unit, StdError]:
+    let source = native_xml_reader_source(reader)
+    let path = source[0]
+    match native_fs_read_range(path, source[1], int_to_text(xml_file_block())):
+        Ok(data):
+            return native_xml_feed(reader, data, len(data) < xml_file_block())
+        Err(problem):
+            return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
+
+fn xml_event(fields: List[Text]) -> XmlEvent:
+    return XmlEvent(fields[0], XmlName(fields[1], fields[2], fields[3]), xml_attribute_list(fields, 6), fields[4], fields[5] == "1")
+
+pub fn xml_next(reader: XmlReader) -> Result[XmlEvent, StdError]:
+    var fields = native_xml_next(reader)?
+    while fields[0] == "more":
+        let fed = xml_feed_file(reader)?
+        set fields = native_xml_next(reader)?
+    return Ok(xml_event(fields))
+
+pub fn xml_skip(reader: XmlReader) -> Result[Unit, StdError]:
+    var done = native_xml_skip(reader)?
+    while not done:
+        let fed = xml_feed_file(reader)?
+        set done = native_xml_skip(reader)?
+    return Ok(xml_nothing())
+
+# ---- Writer -------------------------------------------------------------------------------------
+
+pub fn xml_writer() -> XmlWriter:
+    return native_xml_writer()
+
+pub fn xml_write_declaration(writer: XmlWriter) -> Result[Unit, StdError]:
+    return native_xml_write_declaration(writer)
+
+pub fn xml_write_start(writer: XmlWriter, name: XmlName, attributes: List[XmlAttribute]) -> Result[Unit, StdError]:
+    var fields: List[Text] = []
+    var at = 0
+    while at < len(attributes):
+        let attribute = attributes[at]
+        set fields = list_push(fields, attribute.name.namespace)
+        set fields = list_push(fields, attribute.name.local)
+        set fields = list_push(fields, attribute.name.prefix)
+        set fields = list_push(fields, attribute.value)
+        set at = at + 1
+    return native_xml_write_start(writer, name.namespace, name.local, name.prefix, fields)
+
+pub fn xml_write_text(writer: XmlWriter, text: Text) -> Result[Unit, StdError]:
+    return native_xml_write_text(writer, text)
+
+pub fn xml_write_end(writer: XmlWriter) -> Result[Unit, StdError]:
+    return native_xml_write_end(writer)
+
+pub fn xml_writer_finish(writer: XmlWriter) -> Result[Bytes, StdError]:
+    return native_xml_writer_finish(writer)
+
+pub fn xml_escape_text(text: Text) -> Text:
+    return native_xml_escape_text(text)
+
+pub fn xml_escape_attribute(text: Text) -> Text:
+    return native_xml_escape_attribute(text)
