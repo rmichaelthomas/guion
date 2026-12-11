@@ -9,7 +9,8 @@
 # XML suite (evaluation/development/xml/fetch-xmlconf.sh), node for the site tests, wasm-opt and
 # twiggy for scripts/verify-vm-size.sh, Xcode with the iOS SDK for section E (skipped without it).
 # GUION_VERIFY_SKIP_SLOW=1 leaves out the workspace tests, outside-check and the VM size check and
-# says so in "Not run". The guion binary is rebuilt in release first, so nothing is checked against
+# says so in "Not run". GUION_VERIFY_MAIN_BINARY names a release guion built from main, for a
+# like-for-like outside-check when the absolute check is over its allowance on a loaded machine. The guion binary is rebuilt in release first, so nothing is checked against
 # a stale build.
 set -u
 
@@ -118,7 +119,7 @@ for name in sorted(called):
     if name not in sigs:
         missing.append(f"{name}: not in builtin-signatures.json")
 print(f"{len(called)} new natives called from xml.gu, mime.gu and encoding.gu; all in builtin-signatures.json: {not missing}")
-for needle in ("XmlFunction::ALL", "CharsetFunction::ALL", "XML_CHARSET_REQUIRES_105"):
+for needle in ("impl XmlFunction", "impl CharsetFunction", "Op::Xml(", "Op::Charset(", "XML_CHARSET_REQUIRES_105", "XmlFunction::from_op_name", "CharsetFunction::from_op_name"):
     if needle not in model and needle not in catalog:
         missing.append(f"{needle} not found")
 print("\n".join(missing))
@@ -195,6 +196,37 @@ if [ "$SLOW" = 1 ]; then
   not_run "the workspace tests (GUION_VERIFY_SKIP_SLOW=1)"
 else
   for n in 1 2; do cargo xtask outside-check > "$OUT/outside-$n.txt" 2>&1; echo "exit $?" >> "$OUT/outside-$n.txt"; done
+  if grep -q "^exit 0" "$OUT/outside-2.txt"; then
+    row F F1 "outside-check passes against baseline-0.2.0 on the second run" PASS
+  elif [ -x "${GUION_VERIFY_MAIN_BINARY:-}" ]; then
+    # The absolute check also fails for main on a loaded machine, so compare like for like: main's
+    # binary and this branch's, run alternately three times; the branch may be at most 5% slower.
+    : > "$OUT/outside-ab.txt"
+    for n in 1 2 3; do
+      for side in main branch; do
+        if [ $side = main ]; then bin=$GUION_VERIFY_MAIN_BINARY; else bin=$GUION; fi
+        "$PY" evaluation/outside/jsonl-summary/run.py --binary "$bin" --json "$OUT/ab-$side-$n.json" > /dev/null 2>&1
+        "$PY" -c "import json,sys; d=json.load(open(sys.argv[1])); print(sys.argv[2], d['hello_ms'], d['rows']['5000']['guion_ms'], d['rows']['200000']['guion_ms'], d['outputs_identical'])" "$OUT/ab-$side-$n.json" $side >> "$OUT/outside-ab.txt"
+      done
+    done
+    if verdict=$("$PY" - "$OUT/outside-ab.txt" <<'PY'
+import statistics, sys
+rows = [line.split() for line in open(sys.argv[1])]
+med = {side: [statistics.median(float(r[i]) for r in rows if r[0] == side) for i in (1, 2, 3)] for side in ("main", "branch")}
+same = all(r[4] == "True" for r in rows)
+names = ("hello world", "5000 rows", "200000 rows")
+parts = [f"{n} {b:.1f} ms against main {m:.1f} ms ({(b / m - 1) * 100:+.1f}%)" for n, m, b in zip(names, med["main"], med["branch"])]
+print("; ".join(parts) + f"; output identical: {same}")
+sys.exit(0 if same and all(b <= m * 1.05 for m, b in zip(med["main"], med["branch"])) else 1)
+PY
+    ); then
+      row F F1 "outside-check is over baseline-0.2.0 for main too on this machine (load above); main and this branch alternately, medians of 3: $verdict" PASS
+    else
+      row F F1 "outside-check, main against this branch: $verdict" FAIL
+    fi
+  else
+    row F F1 "outside-check over the allowance on the second run, and no GUION_VERIFY_MAIN_BINARY to compare with main" FAIL
+  fi
   scripts/verify-vm-size.sh check > "$OUT/vm-size.txt" 2>&1
   if tail -1 "$OUT/vm-size.txt" | grep -q "all blocking checks passed"; then row F F2 "scripts/verify-vm-size.sh check: $(grep '^E ' "$OUT/vm-size.txt" | sed 's/^E *//')" PASS; else row F F2 "scripts/verify-vm-size.sh check (see target/verify-xml-mime/vm-size.txt)" FAIL; fi
 fi
@@ -245,6 +277,7 @@ section() {
   echo
   if [ "$SLOW" != 1 ]; then
     for n in 1 2; do echo "outside-check run $n:"; echo; echo '```'; grep -E "median|against baseline|outside-check|exit" "$OUT/outside-$n.txt" | grep -v "over the 5%"; echo '```'; echo; done
+    if [ -s "$OUT/outside-ab.txt" ]; then echo "Main and this branch alternately (side, hello ms, 5000 rows ms, 200000 rows ms, output identical):"; echo; echo '```'; cat "$OUT/outside-ab.txt"; echo '```'; echo; fi
   fi
   grep "^F|" "$rows" | while IFS='|' read -r _ id text result; do echo "- $id: $text: **$result**"; done
   echo

@@ -329,8 +329,27 @@ fn root_identity(root: Option<&Path>) -> Result<guion_json::Value, ()> {
     if !canonical.is_dir() {
         return Err(());
     }
-    let digest = directory_digest(&canonical)?;
-    Ok(guion_json::json!({"present": true, "path": canonical, "sha256": digest}))
+    let listing = directory_listing(&canonical)?;
+    Ok(guion_json::json!({"present": true, "path": canonical, "listing_sha256": listing}))
+}
+
+/// The names and sizes of a root's source files, without their contents. A hit also needs the
+/// artifact's source-graph digest to match, and that digest hashes the contents of every file the
+/// compiler read, so the contents of files the program never imports need not be hashed on every
+/// run (the standard library is over 370 KB). Adding, removing or resizing any file still misses.
+fn directory_listing(root: &Path) -> Result<String, ()> {
+    let mut files = Vec::new();
+    collect_source_files(root, root, &mut files)?;
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut digest = Sha256::new();
+    digest.update((files.len() as u64).to_be_bytes());
+    for (name, path) in files {
+        let length = fs::metadata(path).map_err(|_| ())?.len();
+        digest.update((name.len() as u64).to_be_bytes());
+        digest.update(name.as_bytes());
+        digest.update(length.to_be_bytes());
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 fn directory_digest(root: &Path) -> Result<String, ()> {
