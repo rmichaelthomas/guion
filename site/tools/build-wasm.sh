@@ -1,7 +1,9 @@
 #!/bin/sh
-# Build the two playground modules from this repository and record their hashes.
+# Build the two playground modules and the data-terms checker from this repository and record
+# their hashes.
 #   guion_vm.wasm        guion-vm-wasm (browser ABI 1.1)
 #   guion_compiler.wasm  site/tools/wasm-compiler (single-file compile adapter)
+#   terms.gub            packages/terms, compiled by guion-cli, for the data terms page
 # Both modules are built with debug names stripped and then shrunk with `wasm-opt -Oz`; see
 # vm-size-verification.md for the measurements.
 # Needs Rust 1.97.1 with the wasm32-unknown-unknown target and wasm-opt from Binaryen
@@ -37,6 +39,11 @@ CARGO_PROFILE_RELEASE_STRIP=true cargo build --manifest-path "$SITE_DIR/tools/wa
 # shellcheck disable=SC2086
 wasm-opt $WASM_OPT_FEATURES -Oz "$TARGET_DIR/wasm32-unknown-unknown/release/guion_site_compiler_wasm.wasm" -o "$OUT_DIR/guion_compiler.wasm"
 
+# The data-terms checker (packages/terms) as an artifact for the terms page. The build is
+# deterministic: the same source gives the same bytes on any machine.
+cargo run --manifest-path "$REPO_DIR/Cargo.toml" --package guion-cli --release --locked --offline \
+  --target-dir "$TARGET_DIR" --quiet -- build "$REPO_DIR/packages/terms/src/lib.gu" -o "$OUT_DIR/terms.gub"
+
 node --input-type=module - "$OUT_DIR" "$SITE_DIR/tools/wasm-compiler/Cargo.lock" "$(rustc --version)" "$WASM_OPT_VERSION" <<'JS'
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -44,7 +51,7 @@ import path from 'node:path';
 const [outDir, lockPath, rustc, wasmOpt] = process.argv.slice(2);
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const files = {};
-for (const name of ['guion_compiler.wasm', 'guion_vm.wasm']) {
+for (const name of ['guion_compiler.wasm', 'guion_vm.wasm', 'terms.gub']) {
   const bytes = readFileSync(path.join(outDir, name));
   files[name] = { bytes: bytes.byteLength, sha256: sha(bytes) };
 }

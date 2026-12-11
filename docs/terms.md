@@ -232,6 +232,17 @@ SHA-256 of the exact terms bytes), `subject` (copied from the surface), `surface
 target, data and path. The text form groups them by outcome and ends "Unsigned. Signed results
 come from `guion terms check --sign`."
 
+## In the browser
+
+The site has a page, `terms/` (`site/src/terms/page.html`), that runs the same checker in the
+browser: pick a `terms.toml` and a surface, a Cutter catalog with its system name, or two results
+to compare. The page reads the files with `FileReader` and passes them as text to `terms.gub`, the
+compiled package, on the shared VM (browser ABI 1.0, `capabilities: []`). It requests only its own
+two files, the VM and the checker, when you first press Check; the files you pick are never sent.
+Given the same files, the page and `guion terms check --json` give byte-identical result JSON.
+Results from the page are unsigned: the browser has no key. A file over 1,000,000 bytes is more
+than one browser call takes; check it with `guion terms check`.
+
 ## Signed results
 
 ```sh

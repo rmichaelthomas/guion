@@ -396,4 +396,21 @@
   .start-steps .prints .smallcaps { color: var(--muted); }
   .start-steps .prints code { color: var(--ink); }
   @media (max-width: 52rem) { .start-steps { grid-template-columns: minmax(0, 1fr); } }
+
+  /* ---------- Data terms page ---------- */
+  .terms-form { display: grid; gap: 1.1rem; max-width: 52rem; padding: 1.3rem; border: 1px solid var(--line); border-radius: 18px; background: color-mix(in srgb, var(--paper, #fff) 70%, transparent); }
+  .terms-mode { display: grid; gap: .45rem; border: 0; padding: 0; margin: 0; }
+  .terms-mode label { display: flex; gap: .6rem; align-items: baseline; }
+  .terms-files { display: grid; gap: .8rem; }
+  .terms-files p { display: grid; gap: .3rem; margin: 0; }
+  .terms-files label { font-weight: 650; }
+  .terms-files input[type="text"] { max-width: 24rem; padding: .5rem .7rem; border: 1px solid var(--line); border-radius: 10px; font: inherit; }
+  .terms-form:not(:has([value="surface"]:checked)) .terms-for-surface { display: none; }
+  .terms-form:not(:has([value="cutter"]:checked)) .terms-for-cutter { display: none; }
+  .terms-form:not(:has([value="diff"]:checked)) .terms-for-diff { display: none; }
+  .terms-form:has([value="diff"]:checked) .terms-for-check { display: none; }
+  .terms-report { max-width: 60rem; min-height: 6rem; padding: 1.1rem 1.3rem; border-radius: 16px; background: #0d1715; color: #d4f5d9; white-space: pre-wrap; overflow-wrap: anywhere; font: 500 .9rem/1.6 var(--mono); }
+  .terms-report:empty::before { content: "The report appears here."; color: #7fa592; }
+  .terms-report[data-state="error"] { color: #ffb59d; }
+  .terms-notes { display: grid; gap: .6rem; max-width: 60ch; padding-left: 1.2rem; }
 }
