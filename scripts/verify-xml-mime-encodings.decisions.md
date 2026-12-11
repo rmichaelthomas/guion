@@ -45,3 +45,4 @@ The build prompt's choices marked [Claude's choice], then every point where the 
 | B31 | The depth check in mime_parse | Made when a multipart is about to be split, not only when a part is visited, so 100,000 nested multiparts stop after 65 splits. |
 | B32 | Conformance inventory | `xtask`'s enum reader now skips comment lines, so a documented `Op` variant is read by its name; `Xml` and `Charset` are in `language/conformance/manifest.json`. |
 | B33 | Agent reference cap | Raised from 196 to 208 KiB for the new modules, as for every earlier format. |
+| B34 | The source-run cache key | Each standard-library and package root is identified by its file names and sizes, not by hashing every file on every run; the contents of the files the program reads are still hashed (the source-graph digest). Found because the larger standard library made hello world slower than on main (F1). |
