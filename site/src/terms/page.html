@@ -17,7 +17,7 @@
 <a class="skip" href="#content">Skip to the page</a>
 <header class="navwrap"><div class="shell nav">
 <a class="wordmark" href="../"><span class="brandmark" aria-hidden="true">g</span><span class="wm">guion</span></a>
-<nav class="navlinks" aria-label="Page sections"><a href="#check">Check</a><a href="#how">How it works</a><a href="../">Guion</a></nav>
+<nav class="navlinks" aria-label="Page sections"><a href="#check">Check</a><a href="#write">Write terms</a><a href="#how">How it works</a><a href="../">Guion</a></nav>
 </div></header>
 <main id="content">
 <section class="section" id="check">
@@ -43,11 +43,42 @@
 </div>
 <p><button type="submit" class="btn btn-primary">Check <span aria-hidden="true">▸</span></button></p>
 </form>
-<p id="terms-privacy" class="fineprint">Your files are read by this page and passed to a checker running in WebAssembly, with no access to the network, files or clock. This page requests only its own two files (the virtual machine and the checker) and only when you press Check.</p>
+<p id="terms-privacy" class="fineprint">Your files are read by this page and passed to a checker running in WebAssembly, with no access to the network, files or clock. This page requests only its own two files (the virtual machine and the checker), the first time you press Check or Check these terms.</p>
 <p id="terms-status" role="status"></p>
+<div class="terms-result">
 <pre id="terms-report" class="terms-report" aria-live="polite" aria-label="Checker report"></pre>
+<div><p class="smallcaps">The terms, in words</p><pre id="terms-explain" class="terms-explain" aria-label="The terms in plain sentences"></pre></div>
+</div>
 <p><a id="terms-download" class="btn" href="#check" hidden>Download the result (JSON)</a></p>
 <noscript><p class="fineprint">JavaScript is off, so the checker cannot run here. The same checker runs on the command line: <code>guion terms check --terms terms.toml src/main.gu</code>.</p></noscript>
+</div>
+</section>
+<section class="section" id="write">
+<div class="shell">
+<div class="sectionhead">
+<div><p class="overline">Write terms</p><h2>Say where your data <span class="serif">may go.</span></h2></div>
+<p>If you own some data, write a rule for each place it may or may not go, and why. The page writes <code>terms.toml</code>, checks it here, reads it back to you in plain sentences, and offers it as a download. Nothing is sent anywhere.</p>
+</div>
+<form id="terms-writer" class="terms-form">
+<div class="tf-head">
+<p><label for="tf-owner">Who owns the data</label><input type="text" id="tf-owner" autocomplete="organization"></p>
+<p><label for="tf-version">Version of these terms</label><input type="text" id="tf-version" inputmode="numeric" value="1"></p>
+<p><label for="tf-summary">In one sentence, what these terms are about</label><input type="text" id="tf-summary"></p>
+</div>
+<div id="tf-rules" class="tf-rules"></div>
+<template id="tf-rule"><fieldset class="tf-row"><legend class="sr-only">A rule</legend>
+<label>Which data <input type="text" class="tf-data" placeholder="youth_record, or * for any" spellcheck="false"></label>
+<label>Allowed? <select class="tf-effect"><option value="permit">may</option><option value="forbid">may not</option></select></label>
+<label>Where to <select class="tf-kind">{{terms-kind-options}}</select></label>
+<label>Exactly where <input type="text" class="tf-target" spellcheck="false"></label>
+<label class="tf-why">Why <input type="text" class="tf-because"></label>
+<button type="button" class="tf-remove btn">Remove</button>
+</fieldset></template>
+<p><button type="button" id="tf-add" class="btn">Add a rule</button> <button type="submit" class="btn btn-primary">Check these terms <span aria-hidden="true">▸</span></button></p>
+</form>
+<p id="tf-status" role="status"></p>
+<pre id="tf-explain" class="terms-explain" aria-live="polite" aria-label="The terms you wrote, in plain sentences"></pre>
+<p><a id="tf-download" class="btn" href="#write" hidden>Download terms.toml</a></p>
 </div>
 </section>
 <section class="section" id="how">

@@ -8,6 +8,7 @@ pub import "render.gu"
 pub import "canonical.gu"
 pub import "diff.gu"
 pub import "cutter.gu"
+pub import "explain.gu"
 import "std:json"
 import "util.gu"
 
@@ -48,6 +49,25 @@ pub fn cutter_to_surface(catalog: Text, terms: Text, system: Text) -> Text:
     if len(built.problems) > 0:
         return json_stringify(terms_problems_json(built.problems))
     return built.surface
+
+# Every kind a rule can name, with its plain name and the `to` key for its target: what the
+# terms form on the site offers, built from the checker so the two cannot drift.
+pub fn form_kinds() -> Text:
+    var out = json_array()
+    for kind in terms_effect_kinds():
+        var item = json_object()
+        set item = json_set(item, "kind", json_text(kind))
+        set item = json_set(item, "place", json_text(explain_place(kind, "")))
+        set item = json_set(item, "target", json_text(terms_target_key(kind)))
+        set out = json_push(out, item)
+    return json_stringify(out)
+
+# The terms as plain sentences, one per rule; for invalid terms, the problems as text.
+pub fn explain(terms: Text) -> Text:
+    let loaded = terms_load(terms)
+    if len(loaded.problems) > 0:
+        return render_problems_text(terms_problems_json(loaded.problems))
+    return explain_text(loaded.terms)
 
 pub fn render_text(input: Text) -> Text:
     match json_parse(input):

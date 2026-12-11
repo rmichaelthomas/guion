@@ -519,3 +519,19 @@ fn cutter_needs_a_system_the_terms_name() {
     ]);
     assert_eq!(alone.status.code(), Some(2));
 }
+
+#[test]
+fn explain_writes_the_terms_as_sentences() {
+    let scratch = Scratch::new("explain");
+    let output = scratch.guion(&["terms", "explain", &fixture("youth_terms.toml")]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(
+        text.contains("Youth records may be sent over the web to records.example.org, because The system of record we chose."),
+        "{text}"
+    );
+    assert!(!text.contains("network.http"), "{text}");
+    let invalid = scratch.guion(&["terms", "explain", &fixture("conflict.toml")]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(stderr(&invalid).contains("E_TERMS_CONFLICT"));
+}

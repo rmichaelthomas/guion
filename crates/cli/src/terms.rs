@@ -60,6 +60,10 @@ const PACKAGE_FILES: &[(&str, &str)] = &[
         "src/cutter.gu",
         include_str!("../../../packages/terms/src/cutter.gu"),
     ),
+    (
+        "src/explain.gu",
+        include_str!("../../../packages/terms/src/explain.gu"),
+    ),
 ];
 
 /// Instructions one call into the checker may run. A 2,000-card Cutter catalog, the largest
@@ -70,6 +74,7 @@ const USAGE: &str = "\
 usage: guion terms check [--json] [--strict] [--sign] --terms FILE
                          (PATH | --surface FILE | --cutter CATALOG --system NAME)
        guion terms validate [--json] FILE
+       guion terms explain FILE
        guion terms diff [--json] OLD NEW
        guion terms verify [--public-key HEX] FILE
        guion terms key";
@@ -201,6 +206,7 @@ fn run_command(args: &[String]) -> Result<ExitCode, String> {
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
         Some("validate") => validate(&args[1..]),
+        Some("explain") => explain(&args[1..]),
         Some("diff") => diff(&args[1..]),
         Some("verify") => verify(&args[1..]),
         Some("key") => key(&args[1..]),
@@ -220,6 +226,25 @@ fn report_problems(answer: &str, json: bool) -> Result<ExitCode, String> {
         eprint!("{}", Checker::get()?.call("render_text", &[answer])?);
     }
     Ok(ExitCode::from(2))
+}
+
+/// `guion terms explain FILE`: the terms as plain sentences, one per rule.
+fn explain(args: &[String]) -> Result<ExitCode, String> {
+    let [file] = args else {
+        return Err(format!("give one terms file\n{USAGE}"));
+    };
+    let terms = read_text(file, "terms file")?;
+    let checker = Checker::get()?;
+    if checker
+        .call("validate", &[&terms])
+        .map(|answer| answer.contains("\"ok\":true"))?
+    {
+        print!("{}", checker.call("explain", &[&terms])?);
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprint!("{}", checker.call("explain", &[&terms])?);
+        Ok(ExitCode::from(2))
+    }
 }
 
 fn validate(args: &[String]) -> Result<ExitCode, String> {

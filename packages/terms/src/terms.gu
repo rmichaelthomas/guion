@@ -102,6 +102,14 @@ fn tm_label_ok(name: Text) -> Bool:
         set index = index + 1
     return true
 
+# The `to` key that names a target for this kind (`host`, `path` or `command`), or "" when the
+# kind has none.
+pub fn terms_target_key(kind: Text) -> Text:
+    for key in ["host", "path", "command"]:
+        if list_contains(tm_target_key_kinds(key), kind):
+            return key
+    return ""
+
 fn tm_target_key_kinds(key: Text) -> List[Text]:
     if key == "host":
         return ["network.http", "network.socket"]

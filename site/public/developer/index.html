@@ -644,6 +644,18 @@
   .terms-report:empty::before { content: "The report appears here."; color: #7fa592; }
   .terms-report[data-state="error"] { color: #ffb59d; }
   .terms-notes { display: grid; gap: .6rem; max-width: 60ch; padding-left: 1.2rem; }
+  .terms-result { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+  @media (max-width: 52rem) { .terms-result { grid-template-columns: minmax(0, 1fr); } }
+  .terms-explain { white-space: pre-wrap; overflow-wrap: anywhere; font: 500 .92rem/1.6 var(--sans); max-width: 60ch; }
+  .tf-head, .tf-rules { display: grid; gap: .8rem; }
+  .tf-head p { display: grid; gap: .3rem; margin: 0; }
+  .tf-head input, .tf-row input, .tf-row select { padding: .5rem .7rem; border: 1px solid var(--line); border-radius: 10px; font: inherit; max-width: 100%; }
+  .tf-row { display: flex; flex-wrap: wrap; gap: .7rem 1rem; align-items: end; border: 1px solid var(--line); border-radius: 14px; padding: .9rem 1rem; margin: 0; }
+  .tf-row label { display: grid; gap: .25rem; font-weight: 650; }
+  .tf-row .tf-why { flex: 1 1 18rem; }
+  .tf-row .tf-why input { width: 100%; }
+  .tf-row .btn, #terms-writer .btn { padding: .6rem 1rem; }
+  .tf-error { flex-basis: 100%; margin: .2rem 0 0; color: #a3341b; font-weight: 600; }
 }
 
 @layer print {

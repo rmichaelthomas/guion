@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { REPO_ROOT, SITE_ROOT } from '../tools/lib/paths.mjs';
 import { loadModules } from '../src/playground/loader.mjs';
-import { evaluate, call, UNSIGNED, TERMS_LIMITS } from '../src/playground/terms.mjs';
+import { evaluate, call, checkForm, termsToml, UNSIGNED, TERMS_LIMITS } from '../src/playground/terms.mjs';
 
 const PLAYGROUND = path.join(SITE_ROOT, 'public', 'playground');
 const FIXTURES = path.join(REPO_ROOT, 'crates', 'cli', 'tests', 'fixtures', 'terms');
@@ -69,6 +69,60 @@ test('a file over the browser limit is refused in plain words', () => {
   const outcome = call(modules, artifact, 'validate', ['x'.repeat(1_000_001)]);
   assert.equal(outcome.ok, false);
   assert.match(outcome.message, /guion terms check/);
+});
+
+// Round trip: form -> terms.toml -> validate ok -> explain gives back the sentences entered.
+const FORM = {
+  owner: 'Riverside Youth League',
+  version: '2',
+  summary: 'How participant records may be used.',
+  rules: [
+    { effect: 'permit', data: 'youth_record', kind: 'network.http', targetKey: 'host', target: 'records.example.org', because: 'The system of record we chose.' },
+    { effect: 'forbid', data: 'youth_record', kind: 'python.opaque', targetKey: '', target: '', because: 'No youth data goes to outside "AI" or analysis code' },
+    { effect: 'forbid', data: '*', kind: 'output.stderr', targetKey: '', target: '', because: 'Nothing we hold lands in error logs.' },
+  ],
+};
+
+test('the terms form writes terms.toml that validates and explains back what was entered', () => {
+  const checked = checkForm(modules, artifact, FORM);
+  assert.equal(checked.ok, true, JSON.stringify(checked));
+  assert.deepEqual(checked.problems, []);
+  assert.equal(call(modules, artifact, 'validate', [checked.toml]).text, '{"ok":true}');
+  const sentences = checked.explain.split('\n');
+  for (const expected of [
+    'Terms from Riverside Youth League, version 2: How participant records may be used.',
+    'Youth records may be sent over the web to records.example.org, because The system of record we chose.',
+    'Youth records may not go to Python or outside analysis code, because No youth data goes to outside "AI" or analysis code.',
+    'Any data may not go to error output or logs, because Nothing we hold lands in error logs.',
+  ]) assert.ok(sentences.includes(expected), `${expected}\n---\n${checked.explain}`);
+  assert.doesNotMatch(checked.explain, /network\.http|python\.opaque|output\.stderr/);
+});
+
+test('a problem in the form is shown beside the row that caused it', () => {
+  const form = structuredClone(FORM);
+  form.rules[1].because = '';
+  form.rules[2].data = 'Youth Records';
+  const checked = checkForm(modules, artifact, form);
+  assert.equal(checked.ok, true);
+  const byRow = checked.problems.map((problem) => [problem.row, problem.code]).sort();
+  assert.deepEqual(byRow, [[1, 'E_TERMS_MISSING_BECAUSE'], [2, 'E_TERMS_FORMAT']]);
+  for (const problem of checked.problems) assert.doesNotMatch(problem.message, /^line \d+/);
+  const header = checkForm(modules, artifact, { ...FORM, version: 'two' });
+  assert.deepEqual(header.problems.map((problem) => problem.row), [-1]);
+});
+
+test('the form offers exactly the kinds the checker knows, with plain names', async () => {
+  const page = await readFile(path.join(SITE_ROOT, 'public', 'terms', 'index.html'), 'utf8');
+  const options = [...page.matchAll(/<option value="([a-z.]+)" data-target="([a-z]*)">([^<]+)<\/option>/g)];
+  const kinds = JSON.parse(call(modules, artifact, 'effect_kinds', []).text);
+  assert.deepEqual(options.map((match) => match[1]), kinds);
+  for (const [, kind, , name] of options) assert.ok(!name.includes(kind), name);
+  assert.equal(termsToml({ owner: 'x', version: '1', rules: [] }).text, '[terms]\nformat = 1\nowner = "x"\nversion = 1\n');
+});
+
+test('a result is shown with the terms in plain sentences', async () => {
+  const outcome = evaluate(modules, artifact, { mode: 'surface', terms: await fixture('youth_terms.toml'), surface: await fixture('surface_declared.json') });
+  assert.match(outcome.explain, /Youth records may be sent over the web to records\.example\.org/);
 });
 
 test('checking issues no network request', () => {

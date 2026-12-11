@@ -88,6 +88,17 @@ export async function buildSite({ srcDir, vendorDir, outDir, repoRoot = REPO_ROO
     }
     return samples.get(id);
   }
+  let kinds = null;
+  async function termsKinds() {
+    if (!kinds) {
+      const loader = await import(pathToFileURL(loaderFile).href);
+      const modules = await loader.loadModules(null, await readFile(path.join(wasmDir, 'guion_vm.wasm')));
+      const answer = loader.run(modules, await readFile(path.join(wasmDir, 'terms.gub')), {}, { entry: 'form_kinds', arguments: [] });
+      if (!answer.ok) throw new Error(`terms.gub form_kinds: ${answer.code} ${answer.message}`);
+      kinds = JSON.parse(answer.value);
+    }
+    return kinds;
+  }
   const hex = (bytes) => [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join(' ');
   const ascii = (bytes) => [...bytes].map((byte) => (byte >= 0x20 && byte < 0x7f ? String.fromCharCode(byte) : '.')).join('');
   const readJson = async (name) => JSON.parse(await readFile(path.join(srcDir, 'content', name), 'utf8'));
@@ -112,6 +123,8 @@ export async function buildSite({ srcDir, vendorDir, outDir, repoRoot = REPO_ROO
     'hello-ascii': async (row) => ascii((await sampleFacts('hello')).compiled.artifact.slice(Number(row) * 8, Number(row) * 8 + 8)),
     'sample-steps': async (id) => String((await sampleFacts(id)).result.steps),
     'hello-size': async () => String((await sampleFacts('hello')).compiled.artifact.byteLength),
+    // The kinds a terms rule can name, from the checker itself, so the form and the checker cannot drift.
+    'terms-kind-options': async () => (await termsKinds()).map((entry) => `<option value="${escapeHtml(entry.kind)}" data-target="${escapeHtml(entry.target)}">${escapeHtml(entry.place)}</option>`).join(''),
   };
   const cache = new Map();
   const read = async (relative) => {

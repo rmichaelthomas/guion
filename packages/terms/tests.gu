@@ -286,3 +286,32 @@ fn test_cutter_refuses_an_unknown_system_and_a_missing_file() -> Unit:
     assert(list_contains(error_codes(cutter_to_surface(cutter_catalog(cards), systems_terms(), "app")), "E_TERMS_FORMAT"))
     assert(list_contains(error_codes(cutter_to_surface("{\"format\": 1, \"cards\": []}", systems_terms(), "app")), "E_SURFACE_FORMAT"))
     assert(list_contains(error_codes(cutter_to_surface("nope", systems_terms(), "app")), "E_SURFACE_FORMAT"))
+
+fn test_explain_writes_one_plain_sentence_per_rule() -> Unit:
+    let text = explain(sample_terms())
+    assert(text_contains(text, "Terms from Riverside Youth League, version 3: How participant records may be used."))
+    assert(text_contains(text, "Youth records may be sent over the web to records.example.org, because The system of record we chose."))
+    assert(text_contains(text, "Youth records may not go to Python or outside analysis code, because No youth data goes to outside AI or analysis code."))
+    assert(text_contains(text, "Any data may not go to error output or logs, because Nothing we hold lands in error logs."))
+    for kind in terms_effect_kinds():
+        assert( not text_contains(explain_place(kind, ""), "."))
+        assert(explain_place(kind, "") != "go to " + kind)
+
+fn test_explain_gives_the_problems_for_invalid_terms() -> Unit:
+    let text = explain("[terms]\nformat = 2\n")
+    assert(text_contains(text, "E_TERMS_FORMAT"))
+
+fn test_form_kinds_cover_every_kind_with_its_target_key() -> Unit:
+    let kinds = tu_items(unwrap(json_parse(form_kinds())))
+    assert(len(kinds) == len(terms_effect_kinds()))
+    for item in kinds:
+        let kind = json_as_text(json_get(item, "kind"))
+        let target = json_as_text(json_get(item, "target"))
+        if kind == "network.http" or kind == "network.socket":
+            assert(target == "host")
+        else if kind == "filesystem.read" or kind == "filesystem.write":
+            assert(target == "path")
+        else if kind == "process.spawn":
+            assert(target == "command")
+        else:
+            assert(target == "")

@@ -232,6 +232,24 @@ SHA-256 of the exact terms bytes), `subject` (copied from the surface), `surface
 target, data and path. The text form groups them by outcome and ends "Unsigned. Signed results
 come from `guion terms check --sign`."
 
+## Reading terms back
+
+`guion terms explain terms.toml` writes the terms as plain sentences, one per rule, naming places
+in words rather than effect kinds:
+
+```
+Terms from Riverside Youth League, version 3: How youth participant records may be used.
+
+Youth records may be sent over the web to records.example.org, because The system of record we chose.
+Youth records may not go to Python or outside analysis code, because No youth data goes to outside AI or analysis code.
+Any data may not go to error output or logs, because Nothing we hold lands in error logs.
+
+Labelled data may go only where a rule permits it. Data that carries no label may go anywhere no rule speaks about.
+```
+
+Invalid terms give their problems instead, and exit 2. The browser page shows the same sentences
+beside every result.
+
 ## In the browser
 
 The site has a page, `terms/` (`site/src/terms/page.html`), that runs the same checker in the
@@ -242,6 +260,13 @@ two files, the VM and the checker, when you first press Check; the files you pic
 Given the same files, the page and `guion terms check --json` give byte-identical result JSON.
 Results from the page are unsigned: the browser has no key. A file over 1,000,000 bytes is more
 than one browser call takes; check it with `guion terms check`.
+
+The same page has a form for writing terms: who owns the data, a version and a summary, then a
+row per rule (which data, allowed or not, where to, exactly where, and why). It writes
+`terms.toml`, checks it with the package's `validate`, shows each problem beside the row that
+caused it, reads valid terms back as sentences, and offers the file as a download. The list of
+places comes from the checker itself (`form_kinds`), so the form cannot offer a kind the checker
+does not know. No command writes or edits a terms file; the form only offers one to save.
 
 ## Signed results
 

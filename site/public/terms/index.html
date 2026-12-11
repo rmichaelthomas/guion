@@ -629,6 +629,18 @@
   .terms-report:empty::before { content: "The report appears here."; color: #7fa592; }
   .terms-report[data-state="error"] { color: #ffb59d; }
   .terms-notes { display: grid; gap: .6rem; max-width: 60ch; padding-left: 1.2rem; }
+  .terms-result { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+  @media (max-width: 52rem) { .terms-result { grid-template-columns: minmax(0, 1fr); } }
+  .terms-explain { white-space: pre-wrap; overflow-wrap: anywhere; font: 500 .92rem/1.6 var(--sans); max-width: 60ch; }
+  .tf-head, .tf-rules { display: grid; gap: .8rem; }
+  .tf-head p { display: grid; gap: .3rem; margin: 0; }
+  .tf-head input, .tf-row input, .tf-row select { padding: .5rem .7rem; border: 1px solid var(--line); border-radius: 10px; font: inherit; max-width: 100%; }
+  .tf-row { display: flex; flex-wrap: wrap; gap: .7rem 1rem; align-items: end; border: 1px solid var(--line); border-radius: 14px; padding: .9rem 1rem; margin: 0; }
+  .tf-row label { display: grid; gap: .25rem; font-weight: 650; }
+  .tf-row .tf-why { flex: 1 1 18rem; }
+  .tf-row .tf-why input { width: 100%; }
+  .tf-row .btn, #terms-writer .btn { padding: .6rem 1rem; }
+  .tf-error { flex-basis: 100%; margin: .2rem 0 0; color: #a3341b; font-weight: 600; }
 }
 
 @layer print {
@@ -720,7 +732,7 @@
 <a class="skip" href="#content">Skip to the page</a>
 <header class="navwrap"><div class="shell nav">
 <a class="wordmark" href="../"><span class="brandmark" aria-hidden="true">g</span><span class="wm">guion</span></a>
-<nav class="navlinks" aria-label="Page sections"><a href="#check">Check</a><a href="#how">How it works</a><a href="../">Guion</a></nav>
+<nav class="navlinks" aria-label="Page sections"><a href="#check">Check</a><a href="#write">Write terms</a><a href="#how">How it works</a><a href="../">Guion</a></nav>
 </div></header>
 <main id="content">
 <section class="section" id="check">
@@ -746,11 +758,42 @@
 </div>
 <p><button type="submit" class="btn btn-primary">Check <span aria-hidden="true">▸</span></button></p>
 </form>
-<p id="terms-privacy" class="fineprint">Your files are read by this page and passed to a checker running in WebAssembly, with no access to the network, files or clock. This page requests only its own two files (the virtual machine and the checker) and only when you press Check.</p>
+<p id="terms-privacy" class="fineprint">Your files are read by this page and passed to a checker running in WebAssembly, with no access to the network, files or clock. This page requests only its own two files (the virtual machine and the checker), the first time you press Check or Check these terms.</p>
 <p id="terms-status" role="status"></p>
+<div class="terms-result">
 <pre id="terms-report" class="terms-report" aria-live="polite" aria-label="Checker report"></pre>
+<div><p class="smallcaps">The terms, in words</p><pre id="terms-explain" class="terms-explain" aria-label="The terms in plain sentences"></pre></div>
+</div>
 <p><a id="terms-download" class="btn" href="#check" hidden>Download the result (JSON)</a></p>
 <noscript><p class="fineprint">JavaScript is off, so the checker cannot run here. The same checker runs on the command line: <code>guion terms check --terms terms.toml src/main.gu</code>.</p></noscript>
+</div>
+</section>
+<section class="section" id="write">
+<div class="shell">
+<div class="sectionhead">
+<div><p class="overline">Write terms</p><h2>Say where your data <span class="serif">may go.</span></h2></div>
+<p>If you own some data, write a rule for each place it may or may not go, and why. The page writes <code>terms.toml</code>, checks it here, reads it back to you in plain sentences, and offers it as a download. Nothing is sent anywhere.</p>
+</div>
+<form id="terms-writer" class="terms-form">
+<div class="tf-head">
+<p><label for="tf-owner">Who owns the data</label><input type="text" id="tf-owner" autocomplete="organization"></p>
+<p><label for="tf-version">Version of these terms</label><input type="text" id="tf-version" inputmode="numeric" value="1"></p>
+<p><label for="tf-summary">In one sentence, what these terms are about</label><input type="text" id="tf-summary"></p>
+</div>
+<div id="tf-rules" class="tf-rules"></div>
+<template id="tf-rule"><fieldset class="tf-row"><legend class="sr-only">A rule</legend>
+<label>Which data <input type="text" class="tf-data" placeholder="youth_record, or * for any" spellcheck="false"></label>
+<label>Allowed? <select class="tf-effect"><option value="permit">may</option><option value="forbid">may not</option></select></label>
+<label>Where to <select class="tf-kind"><option value="clock.read" data-target="">be used with the clock</option><option value="clock.sleep" data-target="">be used to wait</option><option value="concurrency.parallel" data-target="">be handled by work running in parallel</option><option value="filesystem.read" data-target="path">be used to read files</option><option value="filesystem.write" data-target="path">be written to files</option><option value="host.call" data-target="">be passed to the application running the program</option><option value="network.http" data-target="host">be sent over the web</option><option value="network.socket" data-target="host">be sent over a network connection</option><option value="output.stderr" data-target="">go to error output or logs</option><option value="output.write" data-target="">be printed</option><option value="process.arguments" data-target="">be used with the program's command-line arguments</option><option value="process.environment" data-target="">be used to read environment settings</option><option value="process.signals" data-target="">be used when the program is signalled to stop</option><option value="process.spawn" data-target="command">be passed to other programs</option><option value="process.stdin" data-target="">be used when the program reads typed input</option><option value="python.opaque" data-target="">go to Python or outside analysis code</option></select></label>
+<label>Exactly where <input type="text" class="tf-target" spellcheck="false"></label>
+<label class="tf-why">Why <input type="text" class="tf-because"></label>
+<button type="button" class="tf-remove btn">Remove</button>
+</fieldset></template>
+<p><button type="button" id="tf-add" class="btn">Add a rule</button> <button type="submit" class="btn btn-primary">Check these terms <span aria-hidden="true">▸</span></button></p>
+</form>
+<p id="tf-status" role="status"></p>
+<pre id="tf-explain" class="terms-explain" aria-live="polite" aria-label="The terms you wrote, in plain sentences"></pre>
+<p><a id="tf-download" class="btn" href="#write" hidden>Download terms.toml</a></p>
 </div>
 </section>
 <section class="section" id="how">
