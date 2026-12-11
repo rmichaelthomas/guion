@@ -1,0 +1,12 @@
+[package]
+name = "guion-xml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guion's own XML engine: XML 1.0 and Namespaces, well-formedness only, a byte-preserving tree editor, a streaming reader and a writer. Refuses every DTD declaration."
+
+[dependencies]
+guion-encodings.workspace = true
+
+[dev-dependencies]
+guion-json.workspace = true
