@@ -1,0 +1,50 @@
+import "std:zip"
+import "std:xml"
+import "std:text"
+import "std:types"
+
+# Opens orders.xlsx (a workbook LibreOffice wrote), streams its first sheet and adds up the Units
+# column (C). A spreadsheet is a zip archive of XML parts; a number is a cell's <v> text, and a cell
+# with t="s" holds an index into the shared strings instead, so the header row is skipped.
+
+fn units_total(path: Text) -> Result[Int, StdError]:
+    let sheet = zip_read_entry(path, "xl/worksheets/sheet1.xml", 10000000)?
+    let reader = xml_reader(sheet, xml_limits_default())?
+    var total = 0
+    var in_column = false
+    var in_value = false
+    var going = true
+    while going:
+        let event = xml_next(reader)?
+        if event.kind == "eof":
+            set going = false
+        else if event.kind == "start" and event.name.local == "c":
+            set in_column = false
+            var shared = false
+            for attribute in event.attributes:
+                if attribute.name.local == "r" and text_starts_with(attribute.value, "C"):
+                    set in_column = true
+                if attribute.name.local == "t" and attribute.value == "s":
+                    set shared = true
+            if shared:
+                set in_column = false
+        else if event.kind == "start" and event.name.local == "v":
+            set in_value = in_column
+        else if event.kind == "end" and event.name.local == "v":
+            set in_value = false
+        else if event.kind == "text" and in_value:
+            match text_parse_int(event.text):
+                Ok(units):
+                    set total = total + units
+                Err(problem):
+                    set total = total
+    return Ok(total)
+
+fn main() -> Int:
+    match units_total("orders.xlsx"):
+        Ok(total):
+            print("units: " + int_to_text(total))
+            return 0
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            return 1

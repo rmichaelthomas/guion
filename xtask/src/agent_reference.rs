@@ -254,10 +254,10 @@ pub fn render(root: &Path) -> Result<String, String> {
     let digest = Sha256::digest(output.as_bytes());
     output.push_str(&format!("<!-- Generated reference content digest: sha256:{digest:x}. Validated by `cargo xtask agent-reference --check`. -->\n"));
     let bytes = output.len();
-    // The cap was raised from 128 KiB when std:crypto gained the beacon primitives (signatures are embedded automatically), to 148 KiB for format 91, to 152 KiB for `parse_timestamp_with`, to 160 KiB for the file writer and the parallel limit rules, and to 164 KiB for the format 97 zstd functions (nine built-ins and nine wrappers), and to 176 KiB for the format 99 deflate levels, the checksums and the whole of `std:zip` (twenty built-ins and about forty wrappers), and to 184 KiB for the format 100 bzip2 and xz functions (twenty-three built-ins and as many wrappers), and to 192 KiB for the format 103 `std:unicode` (twelve built-ins and about forty wrappers), and to 196 KiB for the format 104 `std:regex` (eight built-ins and about thirty wrappers).
-    if bytes > 196 * 1024 {
+    // The cap was raised from 128 KiB when std:crypto gained the beacon primitives (signatures are embedded automatically), to 148 KiB for format 91, to 152 KiB for `parse_timestamp_with`, to 160 KiB for the file writer and the parallel limit rules, and to 164 KiB for the format 97 zstd functions (nine built-ins and nine wrappers), and to 176 KiB for the format 99 deflate levels, the checksums and the whole of `std:zip` (twenty built-ins and about forty wrappers), and to 184 KiB for the format 100 bzip2 and xz functions (twenty-three built-ins and as many wrappers), and to 192 KiB for the format 103 `std:unicode` (twelve built-ins and about forty wrappers), and to 196 KiB for the format 104 `std:regex` (eight built-ins and about thirty wrappers), and to 208 KiB for the format 105 `std:xml`, `std:mime` and text encodings (thirty-seven built-ins and about fifty wrappers).
+    if bytes > 208 * 1024 {
         return Err(format!(
-            "generated agent reference is {bytes} bytes; limit is 200704"
+            "generated agent reference is {bytes} bytes; limit is 212992"
         ));
     }
     Ok(output)

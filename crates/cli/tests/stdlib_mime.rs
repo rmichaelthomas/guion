@@ -287,3 +287,33 @@ fn main() -> Int:
         "E_MIME_PARSE\nE_MIME_PARSE\nE_MIME_PARSE\nok 1\nE_MIME_LIMIT\nE_MIME_LIMIT\nE_MIME_LIMIT\nE_MIME_PARSE\nE_MIME_PARSE\n"
     );
 }
+
+/// Both examples run, need only the effects their file reads need, and docs/reference.md shows
+/// each file and its output unchanged.
+#[test]
+fn the_examples_run_and_the_reference_shows_them() {
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../language/examples");
+    let reference = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference.md"),
+    )
+    .unwrap();
+    for (file, effects) in [
+        ("xml_office.gu", r#"["filesystem.read","output.write"]"#),
+        ("mime_message.gu", r#"["output.write"]"#),
+    ] {
+        let printed = ok(&guion(&examples, &["run", file]));
+        let source = std::fs::read_to_string(examples.join(file)).unwrap();
+        assert!(
+            reference.contains(&format!("```guion\n{}\n```", source.trim_end())),
+            "docs/reference.md must show language/examples/{file} unchanged"
+        );
+        assert!(
+            reference.contains(&format!("```text\n{printed}```")),
+            "docs/reference.md must show what {file} prints:\n{printed}"
+        );
+        let report = ok(&guion(&examples, &["inspect", "--json", file]));
+        let report: guion_json::Value = guion_json::from_str(&report).unwrap();
+        let required = guion_json::to_string(&report["required_effects"]).unwrap();
+        assert_eq!(required, effects, "{file}");
+    }
+}

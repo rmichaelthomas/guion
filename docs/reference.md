@@ -49,6 +49,152 @@ The complete `std:toml` (artifact format 102) reads and edits any TOML 1.1.0 doc
 
 The complete `std:regex` (artifact format 104) runs the patterns of the Rust `regex` crate and of Python's `re` on Guion's own engine, with no outside library. A pattern without backreferences, lookaround, atomic groups, possessive quantifiers or conditionals runs on automata and takes time proportional to the length of the text, whatever the pattern; one that uses them runs on a backtracking engine that stops with `E_REGEX_LIMIT` after 10,000,000 steps plus 64 per byte of text. `regex_compile(pattern, flags)` checks a pattern once (the flags are `regex_ignorecase()`, `regex_multiline()`, `regex_dotall()`, `regex_verbose()` and `regex_ascii()` added with `int_or`) and gives a `Regex` that the `regex_compiled_*` functions take in place of pattern text. `regex_match`, `regex_fullmatch`, `regex_search_from`, `regex_find_match` and `regex_find_all_matches` return `RegexMatch` records (`text`, `start`, `end`, `groups`, `named`) with positions counted in characters; `regex_sub` takes Python's `\1` and `\g<name>` in the replacement, `regex_replace_count` the `$1` and `${name}` of `regex_replace`, `regex_replace_with` a function of the match, `regex_split_limit` Python's `re.split` and `regex_group_names` the group names, and `regex_find_all_bytes` and `regex_find_all_bytes_spans` search a `Bytes` value that need not be UTF-8 (the pattern matches bytes: `(?-u)` makes classes, `.` and `\xHH` stand for single bytes; the spans are byte offsets). The functions added in format 104 return a `StdError` with the code `E_REGEX_SYNTAX`, `E_REGEX_SIZE`, `E_REGEX_LIMIT`, `E_REGEX_FLAGS` or `E_REGEX_TEMPLATE`; the original seven keep their `E_REGEX_INVALID`. Classes, `(?i)` and `\w`, `\d`, `\s` use Unicode 18.0.0.
 
+`std:xml` (artifact format 105) reads, edits and writes XML 1.0 (Fifth Edition) with Namespaces in XML 1.0, on Guion's own parser with no outside library. It checks well-formedness and does not validate. Sources may be UTF-8, UTF-16 (with a byte order mark, or `<?xml` in UTF-16 and a UTF-16 declaration), or any encoding a declaration names that the WHATWG Encoding Standard decodes (`iso-8859-1` and `us-ascii` are read as windows-1252, as that standard reads them); an unknown encoding, UCS-4 and EBCDIC are `E_XML_ENCODING`. External entities, external DTD subsets and every entity declaration are always refused, with no option to allow them. A `<!DOCTYPE>` with no internal subset is skipped without reading its external identifier, and one with an internal subset is `E_XML_DOCTYPE` before any of the subset is read, so an entity bomb or an external entity never expands. `XmlLimits` (`xml_limits_default()`) bounds the input (`max_bytes`, 1 GiB, capped by `[runtime] decompress_limit_bytes`), nesting (`max_depth`, 512), attributes on one element (`max_attributes`, 1,024), one name (`max_name_bytes`, 4,096), one text, CDATA, comment, instruction or attribute value (`max_text_bytes`, 16 MiB, capped by `[runtime] max_text_bytes`) and the nodes of a tree (`max_nodes`, 10,000,000). Going over a limit is `E_XML_LIMIT`, naming the limit, and is raised before the work it bounds is done.
+
+The tree form starts with `xml_parse(source)` or `xml_parse_limits(source, limits)`, which give an `XmlDocument`; `xml_new(root: XmlName)` starts an empty one. Nodes are `XmlNode` ids into the document. `xml_root`, `xml_kind` (`element`, `text`, `cdata`, `comment` or `instruction`), `xml_name`, `xml_attributes`, `xml_attribute(document, node, namespace, local) -> Option[Text]`, `xml_children`, `xml_child_elements(document, node, namespace, local)` (the child elements with that expanded name), `xml_parent` and `xml_text` (all the text beneath a node) read it. The editing functions are `xml_set_attribute`, `xml_remove_attribute`, `xml_set_text`, `xml_append_element`, `xml_insert_element_before`, `xml_append_text` and `xml_remove`, and `xml_render(document) -> Bytes` writes the document out. For a UTF-8 source, everything an edit did not touch comes back byte for byte: attribute order, quote style, whitespace, comments, instructions, the declaration, the DOCTYPE and namespace prefixes. An edited attribute keeps its place and its quote. A source in another encoding renders as UTF-8 with its declaration's encoding rewritten to `UTF-8`. A removed or unknown node id reads as nothing, and an edit through it is `E_XML_NODE`. An edit the node kind does not allow, a name that is not an XML name, text with a character XML cannot hold, or removing the root is `E_XML_EDIT`. Namespace declarations read as attributes in `http://www.w3.org/2000/xmlns/` and cannot be edited. An element or attribute added in a namespace with no prefix in scope gets a declaration.
+
+The stream form is `xml_reader(source: Bytes, limits)` for bytes in memory and `xml_reader_file(path, limits)`, which reads a file a megabyte at a time and needs the file-read grant only. Memory is proportional to the nesting depth, not the size of the input. `xml_next(reader) -> Result[XmlEvent, StdError]` returns `start` (with attributes; `empty` says the element was written `<a/>`, and an `end` event still follows), `end`, `text`, `cdata`, `comment`, `instruction` and, last, `eof`. The declaration, the DOCTYPE and whitespace outside the root are not reported. After a `start` event, `xml_skip(reader)` reads on to just past the matching end. The writer is `xml_writer()`, `xml_write_declaration`, `xml_write_start(writer, name, attributes)`, `xml_write_text`, `xml_write_end` and `xml_writer_finish(writer) -> Result[Bytes, StdError]`; every writer error is `E_XML_WRITE`. `xml_escape_text` and `xml_escape_attribute` escape a value. A namespace misuse is `E_XML_NAMESPACE` (an undeclared prefix, a reserved prefix or namespace used wrongly, or two attributes with one expanded name). A source that is not well-formed is `E_XML_PARSE`, with the line and column in `StdError`'s fields. Only `xml_reader_file` touches a host, so everything else runs in the browser VM to the same results as native (a test compares the two). This example, `language/examples/xml_office.gu`, opens a workbook with `std:zip`, streams one sheet and adds up a column:
+
+```guion
+import "std:zip"
+import "std:xml"
+import "std:text"
+import "std:types"
+
+# Opens orders.xlsx (a workbook LibreOffice wrote), streams its first sheet and adds up the Units
+# column (C). A spreadsheet is a zip archive of XML parts; a number is a cell's <v> text, and a cell
+# with t="s" holds an index into the shared strings instead, so the header row is skipped.
+
+fn units_total(path: Text) -> Result[Int, StdError]:
+    let sheet = zip_read_entry(path, "xl/worksheets/sheet1.xml", 10000000)?
+    let reader = xml_reader(sheet, xml_limits_default())?
+    var total = 0
+    var in_column = false
+    var in_value = false
+    var going = true
+    while going:
+        let event = xml_next(reader)?
+        if event.kind == "eof":
+            set going = false
+        else if event.kind == "start" and event.name.local == "c":
+            set in_column = false
+            var shared = false
+            for attribute in event.attributes:
+                if attribute.name.local == "r" and text_starts_with(attribute.value, "C"):
+                    set in_column = true
+                if attribute.name.local == "t" and attribute.value == "s":
+                    set shared = true
+            if shared:
+                set in_column = false
+        else if event.kind == "start" and event.name.local == "v":
+            set in_value = in_column
+        else if event.kind == "end" and event.name.local == "v":
+            set in_value = false
+        else if event.kind == "text" and in_value:
+            match text_parse_int(event.text):
+                Ok(units):
+                    set total = total + units
+                Err(problem):
+                    set total = total
+    return Ok(total)
+
+fn main() -> Int:
+    match units_total("orders.xlsx"):
+        Ok(total):
+            print("units: " + int_to_text(total))
+            return 0
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            return 1
+```
+
+Run from `language/examples`, it prints:
+
+```text
+units: 181
+```
+
+`std:encoding` (artifact format 105) decodes every encoding of the WHATWG Encoding Standard by that standard's own algorithms over its index files, which are vendored unchanged in `crates/encodings/data` under CC BY 4.0. That covers UTF-8, UTF-16LE and UTF-16BE, the single-byte encodings (windows-1250 to 1258, the ISO 8859 family, KOI8-R and KOI8-U, IBM866, macintosh, x-mac-cyrillic and windows-874), GBK and gb18030, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR and x-user-defined. `encoding_decode(data, label) -> Result[Text, StdError]` turns an undefined sequence into U+FFFD. `encoding_decode_strict(data, label)` makes it `E_ENCODING_INVALID`, with the byte offset of the sequence in the message. `encoding_name(label)` gives the standard's name (`"latin1"` is `"windows-1252"`). Labels are matched as the standard matches them: surrounding whitespace is ignored and case does not matter, and `latin1`, `iso-8859-1`, `ascii` and `us-ascii` all name windows-1252. A byte order mark for the named encoding is removed, and nothing else is sniffed. A label the standard does not define is `E_ENCODING_LABEL`. A label of the standard's `replacement` encoding (such as `iso-2022-kr` or `hz-gb-2312`) is `E_ENCODING_UNAVAILABLE`, because the standard never decodes text in it. `quoted_printable_decode(text: Bytes) -> Bytes` is lenient as RFC 2045 advises: `=XX` in either case, soft line breaks before CRLF or LF, and a malformed `=` kept as it is. `quoted_printable_encode(data: Bytes) -> Bytes` treats CRLF as a line break, writes `=XX` for every other byte outside printable ASCII, for `=`, and for a space or tab before a line break, and keeps lines to 76 characters. Only UTF-8 is written (`encoding_utf8_encode`). All of these need no grant and run in the browser VM.
+
+`std:mime` (artifact format 105) reads and writes mail. It is written in Guion over `std:encoding` and needs no grant. It reads RFC 5322 messages with MIME (RFC 2045, 2046 and 2049), RFC 2047 encoded words (B and Q, in any charset the Encoding Standard decodes), RFC 2231 parameters and UTF-8 headers (RFC 6532). `mime_parse(data, limits) -> Result[MimeMessage, StdError]` gives `headers` and `defects` and lists every part in `parts`, the top one first, in document order: a multipart's children follow it, and a `message/rfc822` part is followed by the message it holds. Each `MimePart` has `index`, `parent` (-1 for the top), `depth`, its `headers` as written (unfolded, not decoded), `content_type` in lower case (`text/plain` when it is absent or unreadable), `parameters` (`Map[Text, Text]`, names in lower case, RFC 2231 continuations joined and decoded), `disposition`, `filename` (reduced to a safe name as `std:http_body` reduces one), `content_id` without angle brackets, and `body` with the transfer encoding undone. A multipart's body is empty, and a `message/rfc822` part's body is the message it holds, as written. Line endings are kept as written. The parse is tolerant: it fails only on a limit (`E_MIME_LIMIT`, naming it) or on input whose first line is not a header (`E_MIME_PARSE`). Everything else is read as well as it can be, and each kind of fault is named once in `defects` by a stable code:
+
+| Defect | Meaning |
+|---|---|
+| `bare_lf` | lines end in LF without CR |
+| `no_header_separator` | a header block ends at a line that is not a header, with no blank line |
+| `continuation_without_header` | a header block starts with a folded line |
+| `8bit_header` | raw 8-bit bytes in a header (read as UTF-8, else windows-1252) |
+| `no_boundary_parameter` | a multipart with no boundary (read as one leaf) |
+| `repeated_boundary_parameter` | a boundary given twice (the first is used) |
+| `no_start_boundary` | a multipart whose body never has its boundary (read as one leaf) |
+| `no_closing_boundary` | the closing boundary is missing (the last part runs on) |
+| `unknown_transfer_encoding` | a transfer encoding other than 7bit, 8bit, binary, quoted-printable and base64 (the body is left as it is) |
+| `invalid_base64` | base64 with characters outside the alphabet or missing padding |
+| `unknown_charset` | a charset the Encoding Standard does not name (read as windows-1252) |
+
+`MimeLimits` (`mime_limits_default()`) bounds the message (`max_bytes`, 104,857,600), the headers in one block (`max_headers`, 1,000), one unfolded header (`max_header_bytes`, 262,144), the parts (`max_parts`, 10,000) and the nesting (`max_depth`, 64). The parser searches the bytes a bounded window at a time and never holds the message as one `Text`, so a message of any size within `max_bytes` is read under the runtime's text ceiling.
+
+The readers built on a parsed message are these. `mime_header(headers, name) -> Option[Text]` and `mime_header_all` compare names without case and decode encoded words. `mime_part_text(part)` decodes a body in its charset: none means us-ascii, and labels resolve as the Encoding Standard says. `mime_body_plain` and `mime_body_html` choose the body a mail reader shows, as Python's `EmailMessage.get_body` does. `mime_attachments` lists the other leaf parts, inline images included. `mime_addresses(value)` reads an address list: names are decoded, a group gives one entry for itself and then one for each member with `group` set, and an unclosed quote, comment or angle bracket is `E_MIME_PARSE`. `mime_date(value)` reads an RFC 5322 date, obsolete forms included. `mime_message_id(message)` and `mime_references(message)` (In-Reply-To first, then References, no repeats) read the ids.
+
+`mime_build(draft: MimeDraft) -> Result[Bytes, StdError]` writes a message. It uses CRLF and folds headers at 78 characters. Non-ASCII header text, and text that contains `=?`, is written as RFC 2047 B words in UTF-8. The date is written in UTC. Text bodies are UTF-8 quoted-printable, and attachments are base64 in 76-character lines with a filename (RFC 2231 `filename*` when the name is not plain ASCII). Parts nest only as the draft needs: multipart/alternative for a plain and an HTML body, multipart/related for an HTML body with inline attachments (`inline_id` becomes the Content-ID), and multipart/mixed for other attachments. Bcc is never written. The sender field is `from_address`, because `from` is a reserved word. `mime_build` refuses a draft with `E_MIME_DRAFT` for any of these: a CR or LF in header text (header injection), an address that is not `local@domain`, no recipient, a header name that is not a field name or that `mime_build` writes itself, a content type that is not `type/subtype`, or a message id that is not `<left@right>`. `mime_new_message_id(domain)` makes `<32 hex digits@domain>`. The corpus differential against Python's `email` package and the round-trip checks are in `evaluation/development/mime/`. This example, `language/examples/mime_message.gu`, builds a message with an attachment, parses it back and prints its parts:
+
+```guion
+import "std:mime"
+import "std:encoding"
+import "std:time"
+import "std:text"
+import "std:types"
+
+# Builds a message with a plain and an HTML body and one attachment, parses the bytes back and
+# prints every part: its index, depth, content type and, for a leaf, its filename and size.
+
+fn draft() -> MimeDraft:
+    let sender = MimeAddress("Ada Lovelace", "ada@example.com", "")
+    let to = [MimeAddress("Charles Babbage", "charles@example.org", "")]
+    let nobody: List[MimeAddress] = []
+    let report = MimeAttachment("notes.csv", "text/csv", encoding_utf8_encode("step,value\n1,0.5\n2,0.25\n"), "")
+    let refs: List[Text] = []
+    let extra: List[MimeHeader] = []
+    return MimeDraft(sender, to, nobody, nobody, "Notes on the Analytical Engine", Instant(1765411200000000), "<note-1@example.com>", "", refs, "The notes are attached.\n", "<p>The notes are <b>attached</b>.</p>\n", [report], extra)
+
+fn show() -> Result[Unit, StdError]:
+    let built = mime_build(draft())?
+    let message = mime_parse(built, mime_limits_default())?
+    print("subject: " + unwrap(mime_header(message.headers, "subject")))
+    for part in message.parts:
+        var line = int_to_text(part.index) + " depth " + int_to_text(part.depth) + " " + part.content_type
+        if part.filename != "":
+            set line = line + " " + part.filename
+        if len(part.body) > 0:
+            set line = line + " (" + int_to_text(len(part.body)) + " bytes)"
+        print(line)
+    print("plain: " + text_trim(unwrap(mime_body_plain(message))))
+    return Ok(nothing())
+
+fn nothing() -> Unit:
+    let n = 0
+
+fn main() -> Int:
+    match show():
+        Ok(done):
+            return 0
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            return 1
+```
+
+It prints:
+
+```text
+subject: Notes on the Analytical Engine
+0 depth 0 multipart/mixed
+1 depth 1 multipart/alternative
+2 depth 2 text/plain (25 bytes)
+3 depth 2 text/html (39 bytes)
+4 depth 1 text/csv notes.csv (24 bytes)
+plain: The notes are attached.
+```
+
 The complete `std:unicode` (artifact format 103) is Unicode 18.0.0 written in Guion's own engine, with no outside library. Case: `unicode_lower`, `unicode_upper` and `unicode_title` apply the full mappings of SpecialCasing (the final sigma, ß to SS), and `unicode_lower_in`, `unicode_upper_in` and `unicode_title_in(value, language)` the Turkish, Azeri and Lithuanian rules for the languages `tr`, `az` and `lt`, `unicode_casefold` is full case folding, `unicode_casefold_simple` simple folding and `unicode_casefold_turkic` the Turkic folding; `unicode_caseless_equal` and `unicode_compat_caseless_equal` are the canonical and compatibility caseless matches. Normalization: `unicode_normalize(value, form)` and `unicode_is_normalized(value, form)` take `NFC`, `NFD`, `NFKC` or `NFKD`. Boundaries: `unicode_segments(value, kind)` splits text at the grapheme, word, sentence or line boundaries of UAX 29 and UAX 14 (kinds `grapheme`, `word`, `sentence`, `line`), and `unicode_graphemes`, `unicode_words`, `unicode_sentences` and `unicode_line_pieces` are the same with the kind fixed. `unicode_grapheme_breaks`, `unicode_word_breaks`, `unicode_sentence_breaks` and `unicode_line_breaks` give the same boundaries as character positions, `unicode_mandatory_breaks` the places a line must break, and `unicode_wrap(value, columns)` wraps text into lines of at most that many terminal columns, breaking only where UAX 14 allows (trailing spaces are dropped, a piece wider than a line is split between characters). `unicode_width(value)` is the number of terminal columns (UAX 11 and emoji presentation). Characters (a code point is an `Int`): `unicode_property_value(code_point, name)` gives a property by name (general category, script, block, age, bidi class, combining class, numeric value, East Asian width, line, word, sentence and grapheme break classes, and the like), `unicode_category`, `unicode_script`, `unicode_numeric` and `unicode_east_asian_width` are the four most used, `unicode_property(code_point, name)` is a binary property (`alphabetic`, `white_space`, `emoji`, `math`, and the rest of the 65 the standard lists), `unicode_name(code_point)` the character's name and `unicode_lookup(name)` the character with a given name or alias. Collation: `unicode_compare(left, right, locale)` is -1, 0 or 1 and `unicode_sort_key(value, locale)` the bytes that sort the same way, by the Unicode Collation Algorithm with CLDR 49's root order and all of its tailorings; `locale` is a language tag with the usual `-u-` options (`-u-co-phonebk` for the type, `-u-ks-level1` to `-u-ks-identic` for the strength, `-u-kf-upper` or `-u-kf-lower`, `-u-kn-true` for numbers, `-u-ka-shifted` for punctuation, `-u-kb-true` for backwards accents, `-u-kc-true` for a case level); an empty locale or `root` is the root order, `ducet` or `und-u-co-ducet` is the order of the Default Unicode Collation Element Table of the UCA itself (without the CLDR changes; it takes the same options), a language with no tailoring of its own sorts by the root order, and a malformed tag or an unknown collation type is `E_UNICODE_LOCALE`. `unicode_version()` is `18.0.0`; `unicode_locales()` lists the languages with tailorings. An unknown name, form, kind or property is `E_UNICODE_MODE`, `E_NORMALIZATION_FORM`, `E_UNICODE_SEGMENT_KIND`, `E_UNICODE_PROPERTY` or `E_UNICODE_NAME`, and a value that is not a Unicode scalar value is `E_UNICODE_CODE_POINT`. `Text` `lower`, `upper`, `casefold`, `normalize` and the whitespace functions use the same engine.
 
 `fs_disk_usage(path)`, `fs_free_space(path)` and `fs_is_link(path)` (`std:fs`, artifact format 91) measure disk use and links. `fs_disk_usage` is the bytes the entry occupies on disk, `st_blocks * 512` as `du -k` counts (a sparse file counts only its allocated blocks); a directory adds everything beneath it. It never follows symlinks (a link, including one at `path`, counts its own blocks), skips other devices like `du -x` and counts a hard-linked file once per call. A missing path is `R_FILE_NOT_FOUND`; a directory beneath that cannot be read is `R_FILE_PERMISSION` naming its relative path; a child that vanishes during the walk is skipped. `fs_free_space` is the bytes free to an unprivileged user on the volume holding `path` (`statvfs`: `f_bavail * f_frsize`), following links; `fs_free_space(".")` is the file root. `fs_is_link` is `Ok(true)` for a symbolic link, dangling or not, and `Ok(false)` for anything else or a missing path; the link is not followed. All three need only the file-read grant (`filesystem.read`). `fs_disk_usage` and `fs_is_link` search every read root and, like `fs_walk`, refuse a path through a symlink in a leading component with `R_HOST_DENIED`. Windows gives `R_FILE_UNSUPPORTED` for `fs_disk_usage` and `fs_free_space` (`fs_is_link` works there) and the browser VM `R_HOST_UNSUPPORTED` for all three.

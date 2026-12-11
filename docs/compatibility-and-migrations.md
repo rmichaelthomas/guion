@@ -26,6 +26,12 @@ The rename is a pre-1.0 transition. The current CLI retains read compatibility f
 
 This compatibility is a migration aid, not a guarantee that old names will remain supported through 1.0. New projects and new outputs use Guion names. A Guion project may continue to contain a legacy-named manifest while it is being migrated; avoid creating both old and new manifest or lock files in the same project, because that makes project identity ambiguous.
 
+## Moving from 0.13.0 to the next release (unreleased)
+
+Nothing is removed or renamed, and no word is newly reserved. Programs written for 0.13.0 compile and run unchanged. The package names `xml` and `mime` are reserved in the registry for the new standard-library modules.
+
+- **Artifact format 105.** The runtime reads formats 14 through 105 and writes 105. A program that uses `std:xml` (any function), `std:mime` (any function) or the new functions of `std:encoding` (`encoding_decode`, `encoding_decode_strict`, `encoding_name`, `quoted_printable_decode`, `quoted_printable_encode`) is written as format 105 and needs this runtime; an older runtime refuses such an artifact with `E_ARTIFACT_VERSION`. A program that uses none of them is the same bytes as before apart from the format number in its header.
+
 ## Moving from 0.12.0 to 0.13.0
 
 Nothing is removed or renamed, and no word is newly reserved. Programs written for 0.12.0 compile and run unchanged.

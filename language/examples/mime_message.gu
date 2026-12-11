@@ -1,0 +1,42 @@
+import "std:mime"
+import "std:encoding"
+import "std:time"
+import "std:text"
+import "std:types"
+
+# Builds a message with a plain and an HTML body and one attachment, parses the bytes back and
+# prints every part: its index, depth, content type and, for a leaf, its filename and size.
+
+fn draft() -> MimeDraft:
+    let sender = MimeAddress("Ada Lovelace", "ada@example.com", "")
+    let to = [MimeAddress("Charles Babbage", "charles@example.org", "")]
+    let nobody: List[MimeAddress] = []
+    let report = MimeAttachment("notes.csv", "text/csv", encoding_utf8_encode("step,value\n1,0.5\n2,0.25\n"), "")
+    let refs: List[Text] = []
+    let extra: List[MimeHeader] = []
+    return MimeDraft(sender, to, nobody, nobody, "Notes on the Analytical Engine", Instant(1765411200000000), "<note-1@example.com>", "", refs, "The notes are attached.\n", "<p>The notes are <b>attached</b>.</p>\n", [report], extra)
+
+fn show() -> Result[Unit, StdError]:
+    let built = mime_build(draft())?
+    let message = mime_parse(built, mime_limits_default())?
+    print("subject: " + unwrap(mime_header(message.headers, "subject")))
+    for part in message.parts:
+        var line = int_to_text(part.index) + " depth " + int_to_text(part.depth) + " " + part.content_type
+        if part.filename != "":
+            set line = line + " " + part.filename
+        if len(part.body) > 0:
+            set line = line + " (" + int_to_text(len(part.body)) + " bytes)"
+        print(line)
+    print("plain: " + text_trim(unwrap(mime_body_plain(message))))
+    return Ok(nothing())
+
+fn nothing() -> Unit:
+    let n = 0
+
+fn main() -> Int:
+    match show():
+        Ok(done):
+            return 0
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            return 1
