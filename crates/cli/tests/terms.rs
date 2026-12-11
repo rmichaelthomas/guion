@@ -431,3 +431,91 @@ fn diff_reports_new_destinations_and_terms_changes() {
     assert!(text.contains("permitted -> not covered"), "{text}");
     assert_eq!(changed.status.code(), Some(0), "{text}");
 }
+
+#[test]
+fn a_cutter_catalog_is_checked_as_may_reach() {
+    let scratch = Scratch::new("cutter");
+    let output = scratch.guion(&[
+        "terms",
+        "check",
+        "--terms",
+        &fixture("youth_terms_systems.toml"),
+        "--cutter",
+        &fixture("cutter_catalog.json"),
+        "--system",
+        "records_app",
+    ]);
+    let report = stdout(&output);
+    // The importing card sends to a host no rule permits: labelled data is refused unless
+    // permitted, and its stderr output is forbidden for everything.
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert!(report.contains("may reach"), "{report}");
+    assert!(!report.contains(" flows "), "{report}");
+    assert!(report.contains("unmapped kind `d1`"), "{report}");
+
+    let json = scratch.guion(&[
+        "terms",
+        "check",
+        "--json",
+        "--terms",
+        &fixture("youth_terms_systems.toml"),
+        "--cutter",
+        &fixture("cutter_catalog.json"),
+        "--system",
+        "records_app",
+    ]);
+    let result: guion_json::Value = guion_json::from_str(&stdout(&json)).unwrap();
+    assert_eq!(result["subject"]["kind"], "cutter");
+    let mut outcomes = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            format!(
+                "{} {} {} {}",
+                finding["path"][0].as_str().unwrap_or("?"),
+                finding["data"].as_str().unwrap_or("-"),
+                finding["sink"]["kind"].as_str().unwrap(),
+                finding["outcome"].as_str().unwrap()
+            )
+        })
+        .collect::<Vec<_>>();
+    outcomes.sort();
+    assert_eq!(
+        outcomes,
+        [
+            "src/report.ts youth_record network.http not_covered",
+            "src/report.ts youth_record output.stderr forbidden",
+            "src/routes/participants.ts youth_record network.http permitted",
+            "src/store.ts - process.environment permitted",
+            "src/store.ts - unmapped cannot_tell",
+        ]
+    );
+}
+
+#[test]
+fn cutter_needs_a_system_the_terms_name() {
+    let scratch = Scratch::new("cutter-system");
+    let output = scratch.guion(&[
+        "terms",
+        "check",
+        "--terms",
+        &fixture("youth_terms_systems.toml"),
+        "--cutter",
+        &fixture("cutter_catalog.json"),
+        "--system",
+        "elsewhere",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert!(report.contains("[systems.elsewhere]"), "{report}");
+    let alone = scratch.guion(&[
+        "terms",
+        "check",
+        "--terms",
+        &fixture("youth_terms_systems.toml"),
+        "--cutter",
+        &fixture("cutter_catalog.json"),
+    ]);
+    assert_eq!(alone.status.code(), Some(2));
+}

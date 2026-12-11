@@ -7,6 +7,7 @@ pub import "check.gu"
 pub import "render.gu"
 pub import "canonical.gu"
 pub import "diff.gu"
+pub import "cutter.gu"
 import "std:json"
 import "util.gu"
 
@@ -36,6 +37,17 @@ pub fn check_json(terms: Text, surface: Text) -> Text:
     if len(problems) > 0:
         return json_stringify(terms_problems_json(problems))
     return json_stringify(check_result(loaded.terms, read.surface, terms_guion_version()))
+
+# A surface (format 1) from a Cutter catalog, for the files `[systems.NAME]` in the terms lists,
+# or the problems.
+pub fn cutter_to_surface(catalog: Text, terms: Text, system: Text) -> Text:
+    let loaded = terms_load(terms)
+    if len(loaded.problems) > 0:
+        return json_stringify(terms_problems_json(loaded.problems))
+    let built = cutter_surface(catalog, loaded.terms, system)
+    if len(built.problems) > 0:
+        return json_stringify(terms_problems_json(built.problems))
+    return built.surface
 
 pub fn render_text(input: Text) -> Text:
     match json_parse(input):

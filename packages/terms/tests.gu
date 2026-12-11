@@ -2,6 +2,7 @@
 import "std:json"
 import "std:text"
 import "src/lib.gu"
+import "src/util.gu"
 
 fn main() -> Int:
     return 0
@@ -229,3 +230,59 @@ fn test_a_tracked_surface_says_unlabelled_flows_carry_no_label() -> Unit:
     let finding = json_index(json_get(unwrap(json_parse(check_json(sample_terms(), tracked))), "findings"), 0)
     assert(json_as_text(json_get(finding, "outcome")) == "permitted")
     assert(first_outcome(sample_terms(), flow("", "python.opaque", "", false, "proven")) == "cannot_tell")
+
+fn cutter_catalog(cards: Text) -> Text:
+    return "{\"format\": 2, \"repo\": \"example/app\", \"head\": \"abc\", \"cards\": [" + cards + "]}"
+
+fn card(path: Text, imports: Text, reach: Text) -> Text:
+    return "{\"path\": \"" + path + "\", \"imports\": [" + imports + "], \"reach\": [" + reach + "]}"
+
+fn systems_terms() -> Text:
+    return sample_terms() + "\n[systems.app]\nyouth_record = [\"src/people.ts\"]\n"
+
+fn test_cutter_kinds_map_to_guion_effects() -> Unit:
+    assert(cutter_kind("fetch", "https://a.example/x", false).kind == "network.http")
+    assert(cutter_kind("ask", "https://a.example/x", false).kind == "network.http")
+    assert(cutter_kind("show", "stdout", false).kind == "output.write")
+    assert(cutter_kind("show", "stderr", false).kind == "output.stderr")
+    assert(cutter_kind("env", "process.env:API_KEY", false).target == "API_KEY")
+    assert(cutter_kind("env", "process.env", false).computed)
+    assert(cutter_kind("process", "git", false).kind == "process.spawn")
+    assert(cutter_kind("d1", "DB", false).kind == "unmapped")
+    assert(cutter_kind("random", "", false).kind == "unmapped")
+    for kind in cutter_mapped_kinds():
+        let mapped = cutter_kind(kind, "", false).kind
+        assert(list_contains(terms_effect_kinds(), mapped))
+
+fn test_cutter_relative_imports_resolve_like_typescript() -> Unit:
+    assert(list_contains(cutter_candidates("src/report.ts", "./people.js"), "src/people.ts"))
+    assert(list_contains(cutter_candidates("src/a/b.ts", "../people"), "src/people.ts"))
+    assert(list_contains(cutter_candidates("src/a.ts", "./lib"), "src/lib/index.ts"))
+    assert(len(cutter_candidates("src/a.ts", "hono")) == 0)
+    assert(len(cutter_candidates("a.ts", "../../x")) == 0)
+
+fn test_cutter_cards_carry_labels_through_paths_and_imports() -> Unit:
+    let cards = card("src/people.ts", "", "{\"kind\": \"fetch\", \"target\": \"https://records.example.org/\", \"computed\": false}") + ", " + card("src/report.ts", "\"./people.js\"", "{\"kind\": \"fetch\", \"target\": \"https://other.example.net/\", \"computed\": false}") + ", " + card("src/clock.ts", "", "{\"kind\": \"clock\", \"target\": \"system\", \"computed\": false}, {\"kind\": \"kv\", \"target\": \"CACHE\", \"computed\": false}")
+    let surface_text = cutter_to_surface(cutter_catalog(cards), systems_terms(), "app")
+    let value = unwrap(json_parse(surface_text))
+    assert(json_as_text(json_get(json_get(value, "subject"), "kind")) == "cutter")
+    let result = unwrap(json_parse(check_json(systems_terms(), surface_text)))
+    var outcomes: List[Text] = []
+    for finding in tu_items(json_get(result, "findings")):
+        assert(json_as_text(json_get(finding, "confidence")) == "possible")
+        let sink = json_get(finding, "sink")
+        set outcomes = list_push(outcomes, json_stringify(json_get(finding, "data")) + " " + json_as_text(json_get(sink, "kind")) + " " + json_as_text(json_get(finding, "outcome")))
+    assert(list_contains(outcomes, "\"youth_record\" network.http permitted"))
+    assert(list_contains(outcomes, "\"youth_record\" network.http not_covered"))
+    assert(list_contains(outcomes, "null clock.read permitted"))
+    assert(list_contains(outcomes, "null unmapped cannot_tell"))
+    let text = render_text(check_json(systems_terms(), surface_text))
+    assert(text_contains(text, "may reach"))
+    assert(text_contains(text, "unmapped kind `kv`"))
+
+fn test_cutter_refuses_an_unknown_system_and_a_missing_file() -> Unit:
+    let cards = card("src/other.ts", "", "")
+    assert(list_contains(error_codes(cutter_to_surface(cutter_catalog(cards), systems_terms(), "nope")), "E_TERMS_FORMAT"))
+    assert(list_contains(error_codes(cutter_to_surface(cutter_catalog(cards), systems_terms(), "app")), "E_TERMS_FORMAT"))
+    assert(list_contains(error_codes(cutter_to_surface("{\"format\": 1, \"cards\": []}", systems_terms(), "app")), "E_SURFACE_FORMAT"))
+    assert(list_contains(error_codes(cutter_to_surface("nope", systems_terms(), "app")), "E_SURFACE_FORMAT"))

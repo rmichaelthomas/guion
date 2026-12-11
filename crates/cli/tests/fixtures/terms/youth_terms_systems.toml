@@ -1,0 +1,18 @@
+[terms]
+format = 1
+owner = "Riverside Youth League"
+version = 3
+summary = "How youth participant records may be used."
+
+[[permit]]
+data = "youth_record"
+to = { kind = "network.http", host = "records.example.org" }
+because = "The system of record we chose."
+
+[[forbid]]
+data = "*"
+to = { kind = "output.stderr" }
+because = "Nothing we hold lands in error logs."
+
+[systems.records_app]
+youth_record = ["src/routes/participants.ts"]

@@ -56,6 +56,10 @@ const PACKAGE_FILES: &[(&str, &str)] = &[
         "src/diff.gu",
         include_str!("../../../packages/terms/src/diff.gu"),
     ),
+    (
+        "src/cutter.gu",
+        include_str!("../../../packages/terms/src/cutter.gu"),
+    ),
 ];
 
 /// Instructions one call into the checker may run. A 2,000-card Cutter catalog, the largest
@@ -63,7 +67,8 @@ const PACKAGE_FILES: &[(&str, &str)] = &[
 pub(crate) const STEP_BUDGET: u64 = 4_000_000_000;
 
 const USAGE: &str = "\
-usage: guion terms check [--json] [--strict] [--sign] --terms FILE (PATH | --surface FILE)
+usage: guion terms check [--json] [--strict] [--sign] --terms FILE
+                         (PATH | --surface FILE | --cutter CATALOG --system NAME)
        guion terms validate [--json] FILE
        guion terms diff [--json] OLD NEW
        guion terms verify [--public-key HEX] FILE
@@ -180,7 +185,19 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 /// `guion terms ...`.
+/// `guion terms`. Exit 1 means the check found something; every error (a usage mistake, a file
+/// that cannot be read, invalid terms) exits 2, so a script can tell the two apart.
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
+    match run_command(args) {
+        Ok(code) => Ok(code),
+        Err(message) => {
+            eprintln!("{message}");
+            Ok(ExitCode::from(2))
+        }
+    }
+}
+
+fn run_command(args: &[String]) -> Result<ExitCode, String> {
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
         Some("validate") => validate(&args[1..]),
@@ -234,6 +251,8 @@ struct CheckArgs {
     terms: String,
     surface: Option<String>,
     program: Option<String>,
+    cutter: Option<String>,
+    system: Option<String>,
 }
 
 fn check_args(args: &[String]) -> Result<CheckArgs, String> {
@@ -244,6 +263,8 @@ fn check_args(args: &[String]) -> Result<CheckArgs, String> {
         terms: String::new(),
         surface: None,
         program: None,
+        cutter: None,
+        system: None,
     };
     let mut terms = None;
     let mut index = 0;
@@ -261,6 +282,8 @@ fn check_args(args: &[String]) -> Result<CheckArgs, String> {
             "--sign" => parsed.sign = true,
             "--terms" => terms = Some(value()?),
             "--surface" => parsed.surface = Some(value()?),
+            "--cutter" => parsed.cutter = Some(value()?),
+            "--system" => parsed.system = Some(value()?),
             other if other.starts_with("--") => {
                 return Err(format!("unknown option `{other}`\n{USAGE}"))
             }
@@ -273,9 +296,18 @@ fn check_args(args: &[String]) -> Result<CheckArgs, String> {
         index += 1;
     }
     parsed.terms = terms.ok_or_else(|| format!("--terms FILE is required\n{USAGE}"))?;
-    let sources = usize::from(parsed.surface.is_some()) + usize::from(parsed.program.is_some());
+    let sources = usize::from(parsed.surface.is_some())
+        + usize::from(parsed.program.is_some())
+        + usize::from(parsed.cutter.is_some());
     if sources != 1 {
-        return Err(format!("give one of PATH or --surface FILE\n{USAGE}"));
+        return Err(format!(
+            "give one of PATH, --surface FILE or --cutter CATALOG\n{USAGE}"
+        ));
+    }
+    if parsed.cutter.is_some() != parsed.system.is_some() {
+        return Err(format!(
+            "--cutter CATALOG and --system NAME go together: the system names the [systems.NAME] table of the terms\n{USAGE}"
+        ));
     }
     Ok(parsed)
 }
@@ -286,6 +318,13 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     let checker = Checker::get()?;
     let surface = if let Some(file) = &options.surface {
         read_text(file, "surface")?
+    } else if let (Some(catalog), Some(system)) = (&options.cutter, &options.system) {
+        let catalog = read_text(catalog, "Cutter catalog")?;
+        let answer = checker.call("cutter_to_surface", &[&catalog, &terms, system])?;
+        if parse_json(&answer)?["ok"] == false {
+            return report_problems(&answer, options.json);
+        }
+        answer
     } else {
         program_surface(options.program.as_deref().unwrap_or_default())?
     };
@@ -681,6 +720,46 @@ fn program_surface(path: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 2,000-card Cutter catalog, each card with three reaches and three relative imports,
+    /// converts and checks far inside the step budget.
+    #[test]
+    fn a_two_thousand_card_catalog_fits_the_step_budget() {
+        let mut terms = include_str!("../tests/fixtures/terms/youth_terms_systems.toml").to_owned();
+        terms = terms.replace(
+            "youth_record = [\"src/routes/participants.ts\"]",
+            "youth_record = [\"src/m0.ts\", \"src/m1.ts\", \"src/m2.ts\"]",
+        );
+        let cards = (0..2000)
+            .map(|index| {
+                format!(
+                    r#"{{"path":"src/m{index}.ts","imports":["./m{a}.js","./m{b}.js","hono"],"reach":[{{"kind":"fetch","target":"https://h{index}.example.org/","computed":false}},{{"kind":"show","target":"stderr","computed":false}},{{"kind":"kv","target":"CACHE","computed":false}}]}}"#,
+                    a = (index + 1) % 2000,
+                    b = (index + 2) % 2000
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let catalog =
+            format!(r#"{{"format":2,"repo":"example/big","head":"abc","cards":[{cards}]}}"#);
+        let checker = Checker::get().unwrap();
+        let surface = checker
+            .call("cutter_to_surface", &[&catalog, &terms, "records_app"])
+            .unwrap();
+        assert!(
+            surface.starts_with(r#"{"flows":"#),
+            "{}",
+            &surface[..200.min(surface.len())]
+        );
+        let convert = checker
+            .steps_for("cutter_to_surface", &[&catalog, &terms, "records_app"])
+            .unwrap();
+        let check = checker
+            .steps_for("check_json", &[&terms, &surface])
+            .unwrap();
+        eprintln!("2,000 cards: {convert} steps to convert, {check} to check, of {STEP_BUDGET}");
+        assert!(convert + check < STEP_BUDGET / 10, "{convert} + {check}");
+    }
 
     /// A check of 2,000 flows, each needing every rule, stays far inside the step budget.
     #[test]

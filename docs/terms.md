@@ -72,11 +72,14 @@ what to write instead, and ends "Terms belong to the data owner; a program canno
 ```sh
 guion terms check --terms terms.toml src/main.gu        # a Guion program or project
 guion terms check --terms terms.toml --surface s.json   # a surface written elsewhere
+guion terms check --terms terms.toml --cutter .cutter/catalog.json --system records_app
 ```
 
 Add `--json` for the result as JSON, and `--strict` to fail on `cannot_tell` as well. The
 command exits 1 when anything is `forbidden` or `not_covered` (and, with `--strict`, when
-anything is `cannot_tell`), 2 when the terms or the surface are invalid, and 0 otherwise.
+anything is `cannot_tell`), 2 when the terms or the surface are invalid or the command cannot run
+(a usage mistake, a file it cannot read), and 0 otherwise. Every `guion terms` command exits 2 on
+an error, so a script can tell a refusal from a mistake.
 
 Each place data can go is a *flow*, and each flow gets exactly one outcome:
 
@@ -107,6 +110,63 @@ What the checker reads about a system is a *surface*, one JSON shape whatever pr
 one flow, carrying no label, for each effect of each function the entry point can reach, with the
 literal targets `guion inspect --grants` finds and `computed: true` where a target is only known
 while running.
+
+## Cutter catalogs
+
+For software that is not written in Guion, a [Cutter](https://github.com/rmichaelthomas/cloudflare-backward-channel)
+catalog (format 2, `.cutter/catalog.json`) lists what each file of a repository can reach. The
+terms say which files handle which data, in a `[systems.NAME]` table:
+
+```toml
+[systems.records_app]
+youth_record = ["src/routes/participants.ts", "src/store.ts"]
+```
+
+Paths are from the repository root, as the catalog writes them. A file is labelled when it is
+listed, or when one of its relative imports names a listed file (`./store.js` names `src/store.ts`,
+as TypeScript resolves it; `./lib` names `src/lib/index.ts`). Every place a labelled file can reach
+becomes a flow of that label; the other files give flows that carry no label. A listed file that
+is not in the catalog, or a `--system` the terms do not name, is an error (exit 2).
+
+Cutter reads files, not data, so every flow from a catalog is `possible` and the report says the
+data "may reach" a place, never that it goes there. Cutter's kinds become Guion's:
+
+| Cutter | Guion |
+|---|---|
+| `ask`, `fetch` | `network.http` (the URL's host is compared) |
+| `socket` | `network.socket` |
+| `read`, `write` | `filesystem.read`, `filesystem.write` |
+| `show` | `output.write`, or `output.stderr` for `stderr` |
+| `clock` | `clock.read` |
+| `env` | `process.environment` (`process.env:NAME` becomes `NAME`) |
+| `process` | `process.spawn` |
+
+Every other kind (`random`, the Cloudflare bindings such as `kv` and `d1`, tool and agent calls,
+`unknown`) has no Guion counterpart: its flows are `unmapped`, keep the original kind
+(`origin_kind`), and are always `cannot_tell`.
+
+## Declared surfaces
+
+When neither a Guion analysis nor a catalog is available, a system's maintainer can state what
+it does. A declared surface is checked like any other, but every flow is `cannot_tell` and is shown
+as "stated by NAME, not verified": the checker cannot confirm a statement. Start from this:
+
+```json
+{"surface": 1,
+ "subject": {"kind": "declared", "name": "the records team", "digest": "sha256:0"},
+ "flows": [
+   {"data": "youth_record",
+    "sink": {"kind": "network.http", "target": "records.example.org", "computed": false},
+    "confidence": "declared", "path": ["nightly export"], "span": "export runbook, step 3"},
+   {"data": null,
+    "sink": {"kind": "unmapped", "origin_kind": "email", "target": "", "computed": false},
+    "confidence": "declared", "path": ["failure alerts"], "span": "export runbook, step 5"}
+ ]}
+```
+
+Write one flow for each place the system sends data, with the label it carries (`null` when it
+carries none). A kind with no Guion counterpart is `unmapped` with the name you use in
+`origin_kind`.
 
 ## Labelling data
 

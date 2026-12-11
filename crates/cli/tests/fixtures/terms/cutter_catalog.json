@@ -1,0 +1,31 @@
+{
+  "format": 2,
+  "repo": "example/records-app",
+  "head": "0123456789abcdef0123456789abcdef01234567",
+  "generated_at": "2026-12-11T00:00:00Z",
+  "generator": "cutter@0.0.0-fixture",
+  "cards": [
+    {"path": "src/routes/participants.ts", "blob": "1111111111111111111111111111111111111111", "lang": "typescript", "bytes": 900,
+     "symbols": [], "imports": ["./store.js", "hono"],
+     "reach": [{"kind": "fetch", "boundary": "network", "target": "https://records.example.org/api", "computed": false}],
+     "commit": {"sha": "0123456789abcdef0123456789abcdef01234567", "date": "2026-12-01"},
+     "approximate": false, "unresolved_calls": [], "complete": true},
+    {"path": "src/report.ts", "blob": "2222222222222222222222222222222222222222", "lang": "typescript", "bytes": 700,
+     "symbols": [], "imports": ["./routes/participants.js"],
+     "reach": [{"kind": "fetch", "boundary": "network", "target": "https://analytics.example.net/collect", "computed": false},
+               {"kind": "show", "boundary": "console", "target": "stderr", "computed": false}],
+     "commit": {"sha": "0123456789abcdef0123456789abcdef01234567", "date": "2026-12-01"},
+     "approximate": false, "unresolved_calls": [], "complete": true},
+    {"path": "src/store.ts", "blob": "3333333333333333333333333333333333333333", "lang": "typescript", "bytes": 500,
+     "symbols": [], "imports": [],
+     "reach": [{"kind": "d1", "boundary": "storage", "target": "DB", "computed": false},
+               {"kind": "env", "boundary": "ambient", "target": "process.env:API_KEY", "computed": false}],
+     "commit": {"sha": "0123456789abcdef0123456789abcdef01234567", "date": "2026-12-01"},
+     "approximate": false, "unresolved_calls": [], "complete": true},
+    {"path": "README.md", "blob": "4444444444444444444444444444444444444444", "lang": "markdown", "bytes": 100,
+     "symbols": [], "imports": [], "reach": [],
+     "commit": {"sha": "0123456789abcdef0123456789abcdef01234567", "date": "2026-12-01"},
+     "approximate": false, "unresolved_calls": [], "complete": true}
+  ],
+  "facets": {"kind": {}, "reach": {}, "recency": {}, "coupling": {}}
+}
