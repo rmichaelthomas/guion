@@ -76,6 +76,10 @@ jobs:
         if: github.event_name != 'pull_request'
         run: sh evaluation/development/json/fetch-corpus.sh
 
+      - name: Fetch the W3C XML conformance suite (git-ignored) for the guion-xml conformance test
+        if: github.event_name != 'pull_request'
+        run: sh evaluation/development/xml/fetch-xmlconf.sh
+
       - name: Run workspace tests
         if: github.event_name != 'pull_request'
         run: cargo test --workspace --locked

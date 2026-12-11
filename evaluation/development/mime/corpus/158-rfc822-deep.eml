@@ -1,0 +1,63 @@
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: Level 2
+Date: Thu, 8 Jan 2026 02:41:59 +0900
+Message-ID: <msg0983@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="deep-2"
+
+--deep-2
+Content-Type: text/plain
+
+level
+
+--deep-2
+Content-Type: message/rfc822
+
+From: Frances Allen <fran@example.com>
+To: John Backus <john@example.org>
+Subject: Level 1
+Date: Wed, 7 Jan 2026 21:34:46 +0100
+Message-ID: <msg0982@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="deep-1"
+
+--deep-1
+Content-Type: text/plain
+
+level
+
+--deep-1
+Content-Type: message/rfc822
+
+From: Ken Thompson <ken@example.net>
+To: Frances Allen <fran@example.com>
+Subject: Level 0
+Date: Tue, 6 Jan 2026 16:27:33 -0500
+Message-ID: <msg0981@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="deep-0"
+
+--deep-0
+Content-Type: text/plain
+
+level
+
+--deep-0
+Content-Type: message/rfc822
+
+From: Barbara Liskov <barbara@example.org>
+To: Ken Thompson <ken@example.net>
+Subject: Deepest
+Date: Mon, 5 Jan 2026 11:20:20 +0000
+Message-ID: <msg0980@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain
+
+deep
+
+--deep-0--
+
+--deep-1--
+
+--deep-2--

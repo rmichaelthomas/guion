@@ -1,0 +1,11 @@
+From: Ada Lovelace <ada@example.com>
+To: Grace Hopper <grace@example.org>
+Subject: HTML only 4
+Date: Wed, 21 Jan 2026 07:12:48 +0530
+Message-ID: <msg0096@example.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><p>Hello <b>4</b></p><p>epsilon zeta eta theta iota kappa alpha=
+ beta gamma delta epsilon zeta eta theta iota kappa</p></body></html>

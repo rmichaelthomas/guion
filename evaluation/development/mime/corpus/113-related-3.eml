@@ -1,0 +1,25 @@
+From: Grace Hopper <grace@example.org>
+To: Alan Turing <alan@example.net>
+Subject: Related 3
+Date: Sun, 18 Jan 2026 20:11:29 -0500
+Message-ID: <msg0113@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="rel-3"; type="text/html"; start="<body3@example.com>"
+
+--rel-3
+Content-Type: image/png; name="logo.png"
+Content-Transfer-Encoding: base64
+Content-ID: <logo3@example.com>
+Content-Disposition: inline; filename="logo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAFUok9dAAAA
+AElFTkSuQmCC
+
+--rel-3
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-ID: <body3@example.com>
+
+<p>Logo: <img src="cid:logo3@example.com"></p>
+
+--rel-3--

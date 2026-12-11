@@ -1,0 +1,21 @@
+From: Barbara Liskov <barbara@example.org>
+To: Ken Thompson <ken@example.net>
+Subject: Filename 2
+Date: Mon, 5 Jan 2026 11:20:20 +0000
+Message-ID: <msg0140@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="f-2"
+
+--f-2
+Content-Type: text/plain
+
+see file
+
+--f-2
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename*0="a very long file name that "; filename*1="continues here.pdf"
+
+ZmlsZSAy
+
+--f-2--

@@ -1,0 +1,19 @@
+From: Ken Thompson <ken@example.net>
+To: Frances Allen <fran@example.com>
+Subject: HTML first
+Date: Wed, 14 Jan 2026 00:43:37 +0530
+Message-ID: <msg0229@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="hf"
+
+--hf
+Content-Type: text/html
+
+<i>html</i>
+
+--hf
+Content-Type: text/plain
+
+plain
+
+--hf--

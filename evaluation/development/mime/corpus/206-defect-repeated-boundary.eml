@@ -1,0 +1,13 @@
+From: Frances Allen <fran@example.com>
+To: John Backus <john@example.org>
+Subject: Two boundaries
+Date: Sun, 11 Jan 2026 05:02:38 +0900
+Message-ID: <msg0206@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="one"; boundary="two"
+
+--one
+Content-Type: text/plain
+
+first wins
+--one--

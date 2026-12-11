@@ -7,6 +7,17 @@ fn read(root: &Path, relative: &str) -> Result<String, String> {
     fs::read_to_string(root.join(relative)).map_err(|error| format!("read {relative}: {error}"))
 }
 
+/// An enum item with its comment lines (`//`, `///`) removed, so a documented variant reads as its
+/// name.
+fn without_comments(item: &str) -> String {
+    item.lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
 fn enum_variants(source: &str, enum_name: &str) -> Result<Vec<String>, String> {
     let marker = format!("pub enum {enum_name} {{");
     let start = source
@@ -37,7 +48,7 @@ fn enum_variants(source: &str, enum_name: &str) -> Result<Vec<String>, String> {
             '{' | '(' | '[' => nested_depth += 1,
             '}' | ')' | ']' => nested_depth = nested_depth.saturating_sub(1),
             ',' if nested_depth == 0 => {
-                let item = current.trim();
+                let item = without_comments(&current);
                 if let Some(name) = item.split(['(', '{']).next().map(str::trim) {
                     if !name.is_empty() {
                         variants.push(name.to_string());
@@ -50,7 +61,7 @@ fn enum_variants(source: &str, enum_name: &str) -> Result<Vec<String>, String> {
         }
         current.push(character);
     }
-    let item = current.trim();
+    let item = without_comments(&current);
     if let Some(name) = item.split(['(', '{']).next().map(str::trim) {
         if !name.is_empty() {
             variants.push(name.to_string());

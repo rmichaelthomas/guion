@@ -1,0 +1,13 @@
+From: Ken Thompson <ken@example.net>
+To: Frances Allen <fran@example.com>
+Subject: No boundary
+Date: Sat, 10 Jan 2026 00:55:25 +0100
+Message-ID: <msg0205@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed
+
+--x
+Content-Type: text/plain
+
+hidden
+--x--

@@ -1,0 +1,11 @@
+From: Ken Thompson <ken@example.net>
+To: Frances Allen <fran@example.com>
+Subject: HTML only 1
+Date: Sun, 18 Jan 2026 16:51:09 +0100
+Message-ID: <msg0093@example.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><p>Hello <b>1</b></p><p>beta gamma delta epsilon zeta eta theta=
+ iota kappa alpha beta gamma delta</p></body></html>

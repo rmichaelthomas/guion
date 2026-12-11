@@ -1,0 +1,20 @@
+From: Alan Turing <alan@example.net>
+To: Edsger Dijkstra <edsger@example.com>
+Subject: Inline parts
+Date: Sun, 11 Jan 2026 09:22:58 +0100
+Message-ID: <msg0226@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="il"
+
+--il
+Content-Type: text/plain
+
+first
+
+--il
+Content-Type: text/plain
+Content-Disposition: inline
+
+second
+
+--il--

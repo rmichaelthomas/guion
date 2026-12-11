@@ -1,0 +1,253 @@
+import "std:mime"
+import "std:text"
+import "std:encoding"
+import "std:crypto"
+import "std:types"
+import "std:time"
+import "std:fs"
+
+# Builds 1,000 drafts made from a fixed seed, checks that mime_parse(mime_build(draft)) gives back
+# every field, and writes each built message to out/NNNN.eml for check_built.py, which has CPython
+# parse each one and report any defect. Prints one line per mismatch and `drafts N mismatches M`.
+
+# A number below `n` drawn from the SHA-256 of `seed`: the same seed gives the same number.
+fn pick(seed: Text, n: Int) -> Int:
+    let bytes = bytes_to_ints(crypto_sha256(encoding_utf8_encode(seed)))
+    let value = bytes[0] * 16777216 + bytes[1] * 65536 + bytes[2] * 256 + bytes[3]
+    return value % n
+
+fn choose(seed: Text, items: List[Text]) -> Text:
+    return items[pick(seed, len(items))]
+
+fn blob(seed: Text, size: Int) -> Bytes:
+    var pieces: List[Bytes] = []
+    var have = 0
+    var round = 0
+    while have < size:
+        let block = crypto_sha256(encoding_utf8_encode(seed + "/" + int_to_text(round)))
+        set pieces = list_push(pieces, block)
+        set have = have + 32
+        set round = round + 1
+    let joined = bytes_join(pieces)
+    return bytes_slice(joined, 0, size)
+
+fn names() -> List[Text]:
+    return ["", "Ada Lovelace", "Hopper, Grace", "O'Brien", "Zoë Ñúñez", "山田 太郎", "Dr. Who", "quote \"inner\" name", "Ann  Two  Spaces", "back\\slash", "Ελένη", "a =?not?= word", "Team (lead)", "x"]
+
+fn locals() -> List[Text]:
+    return ["user", "first.last", "o'brien+tag", "\"quoted local\"", "a1", "x_y-z"]
+
+fn domains() -> List[Text]:
+    return ["example.com", "sub.example.org", "example.net", "[192.0.2.7]"]
+
+fn address(seed: Text) -> MimeAddress:
+    return MimeAddress(choose(seed + "n", names()), choose(seed + "l", locals()) + "@" + choose(seed + "d", domains()), "")
+
+fn addresses(seed: Text, most: Int) -> List[MimeAddress]:
+    var out: List[MimeAddress] = []
+    let count = pick(seed, most + 1)
+    var index = 0
+    while index < count:
+        set out = list_push(out, address(seed + int_to_text(index)))
+        set index = index + 1
+    return out
+
+fn subjects() -> List[Text]:
+    var long: List[Text] = []
+    var index = 0
+    while index < 40:
+        set long = list_push(long, "word" + int_to_text(index))
+        set index = index + 1
+    return ["", "Hello", "Re: the quarterly numbers", text_join(long, " "), "Grüße aus Köln", "日本語の件名です。とても長い件名を書いてみます。折り返しが必要になるはずです。", "a =?utf-8?q?literal?= in text", "spaces  inside   here", "trailing space ", "tab\there", "Ελληνικά και English mixed together in one fairly long subject line for folding"]
+
+fn lines() -> List[Text]:
+    return ["Hello,", "", "This is a line.", "Grüße — naïve café", "日本語の本文", "From the start of a line", ".", "trailing spaces   ", "tab\tinside", "equals = sign and =3D text", "a very long line that goes on and on past the seventy-six character limit of quoted-printable so that soft breaks are needed in the encoded form, more than once even", "-- ", "signature"]
+
+fn body(seed: Text) -> Text:
+    let count = pick(seed, 8)
+    var out: List[Text] = []
+    var index = 0
+    while index < count:
+        set out = list_push(out, choose(seed + int_to_text(index), lines()))
+        set index = index + 1
+    var text = text_join(out, "\n")
+    if pick(seed + "end", 2) == 0:
+        set text = text + "\n"
+    return text
+
+fn filenames() -> List[Text]:
+    return ["a.txt", "résumé.pdf", "日本.txt", "space name.bin", "quote\"d.txt", "data.csv", "UPPER.PNG", "x"]
+
+fn types() -> List[Text]:
+    return ["application/pdf", "image/png", "text/csv", "application/octet-stream", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]
+
+fn attachments(seed: Text, html: Bool) -> List[MimeAttachment]:
+    var out: List[MimeAttachment] = []
+    let count = pick(seed, 4)
+    var index = 0
+    while index < count:
+        let s = seed + int_to_text(index)
+        var inline_id = ""
+        if pick(s + "i", 3) == 0:
+            set inline_id = "img" + int_to_text(index) + "." + int_to_text(pick(s + "c", 100000)) + "@example.com"
+        set out = list_push(out, MimeAttachment(choose(s + "f", filenames()), choose(s + "t", types()), blob(s, pick(s + "s", 3000)), inline_id))
+        set index = index + 1
+    return out
+
+fn extra(seed: Text) -> List[MimeHeader]:
+    let all = [MimeHeader("X-Mailer", "Guion round trip"), MimeHeader("X-Note", "Notiz über Ärger"), MimeHeader("List-Id", "<list.example.com>"), MimeHeader("X-Long", "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen")]
+    var out: List[MimeHeader] = []
+    let count = pick(seed, 3)
+    var index = 0
+    while index < count:
+        set out = list_push(out, all[(pick(seed, 4) + index) % 4])
+        set index = index + 1
+    return out
+
+fn draft(number: Int) -> MimeDraft:
+    let seed = "draft" + int_to_text(number)
+    var message_id = ""
+    if pick(seed + "mid", 5) != 0:
+        set message_id = "<m" + int_to_text(number) + "." + int_to_text(pick(seed, 999999)) + "@example.com>"
+    var reply = ""
+    var references: List[Text] = []
+    if pick(seed + "reply", 2) == 0:
+        set reply = "<p" + int_to_text(number) + "@example.org>"
+        let count = pick(seed + "refs", 5)
+        var index = 0
+        while index < count:
+            set references = list_push(references, "<r" + int_to_text(number) + "-" + int_to_text(index) + "@example.org>")
+            set index = index + 1
+        set references = list_push(references, reply)
+    var html = ""
+    if pick(seed + "html", 2) == 0:
+        set html = "<p>" + choose(seed + "h", lines()) + "</p>\n<p>" + body(seed + "hb") + "</p>"
+    var plain = body(seed + "plain")
+    if html != "" and pick(seed + "noplain", 4) == 0:
+        set plain = ""
+    var to = addresses(seed + "to", 3)
+    let cc = addresses(seed + "cc", 2)
+    let bcc = addresses(seed + "bcc", 2)
+    if len(to) + len(cc) + len(bcc) == 0:
+        set to = [address(seed + "only")]
+    let date = Instant(pick(seed + "date", 2000000000) * 1000000)
+    return MimeDraft(address(seed + "from"), to, cc, bcc, choose(seed + "subject", subjects()), date, message_id, reply, references, plain, html, attachments(seed + "att", html != ""), extra(seed + "extra"))
+
+fn crlf(text: Text) -> Text:
+    return text_replace(text_replace(text_replace(text, "\r\n", "\n"), "\r", "\n"), "\n", "\r\n")
+
+fn same_addresses(found: Result[List[MimeAddress], StdError], wanted: List[MimeAddress]) -> Bool:
+    match found:
+        Ok(list):
+            if len(list) != len(wanted):
+                return false
+            var index = 0
+            while index < len(list):
+                if list[index].name != wanted[index].name or list[index].address != wanted[index].address or list[index].group != "":
+                    return false
+                set index = index + 1
+            return true
+        Err(problem):
+            return false
+
+fn header_addresses(message: MimeMessage, name: Text) -> Result[List[MimeAddress], StdError]:
+    let value = mime_header(message.headers, name)
+    if not is_some(value):
+        let empty: List[MimeAddress] = []
+        return Ok(empty)
+    return mime_addresses(unwrap(value))
+
+fn check(number: Int, draft: MimeDraft, built: Bytes) -> List[Text]:
+    var problems: List[Text] = []
+    let tag = "draft " + int_to_text(number) + ": "
+    match mime_parse(built, mime_limits_default()):
+        Ok(message):
+            if not same_addresses(header_addresses(message, "from"), [draft.from_address]):
+                set problems = list_push(problems, tag + "from")
+            if not same_addresses(header_addresses(message, "to"), draft.to):
+                set problems = list_push(problems, tag + "to")
+            if not same_addresses(header_addresses(message, "cc"), draft.cc):
+                set problems = list_push(problems, tag + "cc")
+            if is_some(mime_header(message.headers, "bcc")):
+                set problems = list_push(problems, tag + "bcc was written")
+            let subject = mime_header(message.headers, "subject")
+            if not is_some(subject) or unwrap(subject) != draft.subject:
+                set problems = list_push(problems, tag + "subject [" + draft.subject + "] read as [" + unwrap(subject) + "]")
+            match mime_date(unwrap(mime_header(message.headers, "date"))):
+                Ok(instant):
+                    if instant.unix_microseconds != draft.date.unix_microseconds:
+                        set problems = list_push(problems, tag + "date")
+                Err(problem):
+                    set problems = list_push(problems, tag + "date unreadable")
+            if mime_message_id(message) != draft.message_id:
+                set problems = list_push(problems, tag + "message id")
+            var wanted_refs: List[Text] = []
+            if draft.in_reply_to != "":
+                set wanted_refs = [draft.in_reply_to]
+            for id in draft.references:
+                if not list_contains(wanted_refs, id):
+                    set wanted_refs = list_push(wanted_refs, id)
+            if mime_references(message) != wanted_refs:
+                set problems = list_push(problems, tag + "references")
+            let plain = mime_body_plain(message)
+            if draft.plain == "" and draft.html != "":
+                if is_some(plain):
+                    set problems = list_push(problems, tag + "a plain body appeared")
+            else:
+                if not is_some(plain) or unwrap(plain) != crlf(draft.plain):
+                    set problems = list_push(problems, tag + "plain body")
+            let html = mime_body_html(message)
+            if draft.html == "":
+                if is_some(html):
+                    set problems = list_push(problems, tag + "an html body appeared")
+            else:
+                if not is_some(html) or unwrap(html) != crlf(draft.html):
+                    set problems = list_push(problems, tag + "html body")
+            var expected: List[MimeAttachment] = []
+            if draft.html != "":
+                for attachment in draft.attachments:
+                    if attachment.inline_id != "":
+                        set expected = list_push(expected, attachment)
+            for attachment in draft.attachments:
+                if attachment.inline_id == "" or draft.html == "":
+                    set expected = list_push(expected, attachment)
+            let found = mime_attachments(message)
+            if len(found) != len(expected):
+                set problems = list_push(problems, tag + "attachments " + int_to_text(len(found)) + " for " + int_to_text(len(expected)))
+            else:
+                var index = 0
+                while index < len(found):
+                    let a = found[index]
+                    let b = expected[index]
+                    if a.filename != b.filename or a.content_type != b.content_type or a.body != b.data or a.content_id != b.inline_id:
+                        set problems = list_push(problems, tag + "attachment " + int_to_text(index) + " [" + a.filename + "|" + a.content_type + "|" + a.content_id + "] for [" + b.filename + "|" + b.content_type + "|" + b.inline_id + "]")
+                    set index = index + 1
+            for header in draft.extra_headers:
+                let value = mime_header(message.headers, header.name)
+                if not is_some(value) or unwrap(value) != header.value:
+                    set problems = list_push(problems, tag + "header " + header.name)
+            if len(message.defects) > 0:
+                set problems = list_push(problems, tag + "defects " + text_join(message.defects, ","))
+        Err(problem):
+            set problems = list_push(problems, tag + "parse " + problem.code + " " + problem.message)
+    return problems
+
+fn main() -> Int:
+    var mismatches = 0
+    var number = 0
+    let made = fs_make_dir("out")
+    while number < 1000:
+        let d = draft(number)
+        match mime_build(d):
+            Ok(built):
+                let name = "0000" + int_to_text(number)
+                let written = write_bytes("out/" + text_slice(name, len(name) - 4, len(name)) + ".eml", built)
+                for problem in check(number, d, built):
+                    print(problem)
+                    set mismatches = mismatches + 1
+            Err(problem):
+                print("draft " + int_to_text(number) + ": build " + problem.code + " " + problem.message)
+                set mismatches = mismatches + 1
+        set number = number + 1
+    print("drafts " + int_to_text(number) + " mismatches " + int_to_text(mismatches))
+    return 0

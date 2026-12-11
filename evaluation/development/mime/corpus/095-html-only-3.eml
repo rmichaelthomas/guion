@@ -1,0 +1,10 @@
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: HTML only 3
+Date: Tue, 20 Jan 2026 02:05:35 -0800
+Message-ID: <msg0095@example.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><body><p>Hello <b>3</b></p><p>delta epsilon zeta eta theta iota kappa alpha beta gamma delta epsilon zeta eta theta</p></body></html>

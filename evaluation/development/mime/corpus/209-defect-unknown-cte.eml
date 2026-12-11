@@ -1,0 +1,12 @@
+From: Grace Hopper <grace@example.org>
+To: Alan Turing <alan@example.net>
+Subject: x-uuencode
+Date: Wed, 14 Jan 2026 20:23:17 -0330
+Message-ID: <msg0209@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain
+Content-Transfer-Encoding: x-uuencode
+
+begin 644 file
+`
+end

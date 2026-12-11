@@ -1,0 +1,12 @@
+From: Ada Lovelace <ada@example.com>
+To: Grace Hopper <grace@example.org>
+Subject: Re: thread 2
+Date: Sat, 17 Jan 2026 07:24:36 +0900
+Message-ID: <msg0192@example.com>
+MIME-Version: 1.0
+In-Reply-To: <thread2-1@example.com> (message from Ada)
+References: <thread2-0@example.com> <thread2-1@example.com>
+Content-Type: text/plain
+Content-Transfer-Encoding: 7bit
+
+reply

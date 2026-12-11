@@ -1,0 +1,24 @@
+From: Alan Turing <alan@example.net>
+To: Edsger Dijkstra <edsger@example.com>
+Subject: Alternative 8
+Date: Sun, 11 Jan 2026 09:22:58 -0500
+Message-ID: <msg0106@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-8"
+
+--alt-8
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Plain version 8
+iota kappa alpha beta gamma delta epsilon zeta eta theta iota kappa alpha b=
+eta gamma delta epsilon zeta eta theta
+
+--alt-8
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>HTML version 8</p><p>iota kappa alpha beta gamma delta epsilon zeta eta =
+theta iota kappa alpha beta gamma delta epsilon zeta eta theta</p>
+
+--alt-8--

@@ -1,0 +1,22 @@
+From: Alan Turing <alan@example.net>
+To: Edsger Dijkstra <edsger@example.com>
+Subject: Filename 8
+Date: Sun, 11 Jan 2026 17:02:38 -0330
+Message-ID: <msg0146@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="f-8"
+
+--f-8
+Content-Type: text/plain
+
+see file
+
+--f-8
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment;
+ filename*0*=utf-8''%C3%BC; filename*2="three"; filename*1="two"
+
+ZmlsZSA4
+
+--f-8--

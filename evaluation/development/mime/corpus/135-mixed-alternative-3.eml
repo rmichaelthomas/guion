@@ -1,0 +1,34 @@
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: Mixed alternative 3
+Date: Tue, 20 Jan 2026 10:45:15 +0100
+Message-ID: <msg0135@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="outer-3"
+
+--outer-3
+Content-Type: multipart/alternative; boundary="inner-3"
+
+--inner-3
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+plain
+
+--inner-3
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<b>html</b>
+
+--inner-3--
+
+--outer-3
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="dir/../evil\\name 3.pdf"
+
+JVBERi0xLjQKMSAwIG9iaiA8PCAvVHlwZSAvQ2F0YWxvZyA+PiBlbmRvYmoKdHJhaWxlciA8PCAv
+Um9vdCAxIDAgUiA+PgolJUVPRgo=
+
+--outer-3--

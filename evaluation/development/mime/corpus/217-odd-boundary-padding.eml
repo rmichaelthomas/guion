@@ -1,0 +1,13 @@
+From: Grace Hopper <grace@example.org>
+To: Alan Turing <alan@example.net>
+Subject: Padding after boundary
+Date: Thu, 22 Jan 2026 12:19:01 +0000
+Message-ID: <msg0217@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="pad"
+
+--pad   
+Content-Type: text/plain
+
+padded
+--pad--  

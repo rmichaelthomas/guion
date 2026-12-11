@@ -327,7 +327,14 @@ fn artifact_type_known(ty: &Type, record_names: &HashSet<guion_model::RecordName
         Type::Record(name) => record_names.contains(name.as_str()),
         Type::NativeResource(name) => matches!(
             name.as_str(),
-            "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument"
+            "FileReader"
+                | "FileWriter"
+                | "Db"
+                | "Transaction"
+                | "TomlDocument"
+                | "XmlDocument"
+                | "XmlReader"
+                | "XmlWriter"
         ),
         Type::List(item) | Type::Map(item) | Type::IntMap(item) | Type::Option(item) => {
             artifact_type_known(item, record_names)
@@ -1190,6 +1197,28 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                             .push(Type::Result(Box::new(texts.clone()), Box::new(texts)));
                     }
                 }
+            }
+            Op::Xml(function) => {
+                for want in function.operand_types().iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "{} has the wrong operand types at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                state.stack.push(function.result_type());
+            }
+            Op::Charset(function) => {
+                for want in function.operand_types().iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "{} has the wrong operand types at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                state.stack.push(function.result_type());
             }
             Op::Regex(function) => {
                 for want in function.operand_types().iter().rev() {

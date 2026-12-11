@@ -1,0 +1,23 @@
+From: Barbara Liskov <barbara@example.org>
+To: Ken Thompson <ken@example.net>
+Subject: Alternative 10
+Date: Tue, 13 Jan 2026 19:36:24 +0900
+Message-ID: <msg0108@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-10"
+
+--alt-10
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Plain version 10
+alpha beta gamma delta epsilon zeta eta theta iota kappa alpha beta gamma
+
+--alt-10
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>HTML version 10</p><p>alpha beta gamma delta epsilon zeta eta theta iota=
+ kappa alpha beta gamma</p>
+
+--alt-10--

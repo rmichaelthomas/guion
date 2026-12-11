@@ -1,0 +1,42 @@
+From: Ken Thompson <ken@example.net>
+To: Frances Allen <fran@example.com>
+Subject: A digest
+Date: Thu, 22 Jan 2026 00:19:01 +0900
+Message-ID: <msg0157@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/digest; boundary="dig"
+
+--dig
+From: Frances Allen <fran@example.com>
+To: John Backus <john@example.org>
+Subject: Digest item 0
+Date: Thu, 15 Jan 2026 05:50:50 +0530
+Message-ID: <msg0950@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain
+
+item
+
+--dig
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: Digest item 1
+Date: Fri, 16 Jan 2026 10:57:03 -0330
+Message-ID: <msg0951@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain
+
+item
+
+--dig
+From: Ada Lovelace <ada@example.com>
+To: Grace Hopper <grace@example.org>
+Subject: Digest item 2
+Date: Sat, 17 Jan 2026 15:04:16 +0000
+Message-ID: <msg0952@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain
+
+item
+
+--dig--

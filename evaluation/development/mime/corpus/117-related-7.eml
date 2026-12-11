@@ -1,0 +1,36 @@
+From: Ken Thompson <ken@example.net>
+To: Frances Allen <fran@example.com>
+Subject: Related 7
+Date: Thu, 22 Jan 2026 16:39:21 +0530
+Message-ID: <msg0117@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-rel-7"
+
+--alt-rel-7
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Logo attached inline.
+
+--alt-rel-7
+Content-Type: multipart/related; boundary="rel-7"; type="text/html"; start="<body7@example.com>"
+
+--rel-7
+Content-Type: image/png; name="logo.png"
+Content-Transfer-Encoding: base64
+Content-ID: <logo7@example.com>
+Content-Disposition: inline; filename="logo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAFUok9dAAAA
+AElFTkSuQmCC
+
+--rel-7
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-ID: <body7@example.com>
+
+<p>Logo: <img src="cid:logo7@example.com"></p>
+
+--rel-7--
+
+--alt-rel-7--

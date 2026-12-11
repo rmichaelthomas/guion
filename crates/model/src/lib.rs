@@ -125,10 +125,11 @@ mod tests {
     use super::Shared;
     use super::{
         ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
-        CodecFunction, CryptoFunction, DeflateFunction, ExternalFunction, ExternalKind,
-        FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue, ListFunction,
-        NetFunction, Op, PackageIdentity, ProcessFunction, RegexFunction, ResourceLimits,
-        SharedJson, Span, TlsFunction, Type, Value, XzFunction, ZstdFunction,
+        CharsetFunction, CodecFunction, CryptoFunction, DeflateFunction, ExternalFunction,
+        ExternalKind, FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue,
+        ListFunction, NetFunction, Op, PackageIdentity, ProcessFunction, RegexFunction,
+        ResourceLimits, SharedJson, Span, TlsFunction, Type, Value, XmlFunction, XzFunction,
+        ZstdFunction,
     };
 
     #[test]
@@ -1617,6 +1618,26 @@ mod tests {
         assert_gated(Op::JsonStringifyWith, 101);
         assert_gated(Op::JsonReformat, 101);
         assert_gated(Op::JsonKeysOrdered, 101);
+    }
+
+    #[test]
+    fn the_xml_and_charset_operations_are_gated_on_format_105() {
+        for code in 0..=u8::MAX {
+            if let Some(function) = XmlFunction::from_code(code) {
+                assert_eq!(
+                    XmlFunction::from_op_name(function.op_name()),
+                    Some(function)
+                );
+                assert_gated(Op::Xml(function), 105);
+            }
+            if let Some(function) = CharsetFunction::from_code(code) {
+                assert_eq!(
+                    CharsetFunction::from_op_name(function.op_name()),
+                    Some(function)
+                );
+                assert_gated(Op::Charset(function), 105);
+            }
+        }
     }
 
     #[test]
@@ -5709,6 +5730,322 @@ impl RegexFunction {
     }
 }
 
+/// XML operations behind `Op::Xml` (artifact format 105, written in group 6 of tag 254): the
+/// tree, stream reader and writer of `std:xml`, run by `guion-xml`. Handles are the native
+/// resources `XmlDocument`, `XmlReader` and `XmlWriter`; failures are `StdError` records.
+/// Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XmlFunction {
+    /// `(source: Bytes, limits: List[Int])` -> `Result[XmlDocument, StdError]`.
+    Parse,
+    /// `(namespace, local, prefix)` -> `Result[XmlDocument, StdError]`.
+    New,
+    /// `(document)` -> `Int`, the root element's node id.
+    Root,
+    /// `(document, node)` -> `Text`: element, text, cdata, comment, instruction ("" when gone).
+    Kind,
+    /// `(document, node)` -> `List[Text]`: namespace, local, prefix.
+    Name,
+    /// `(document, node)` -> `List[Text]`: namespace, local, prefix, value for each attribute.
+    Attributes,
+    /// `(document, node, namespace, local)` -> `Option[Text]`.
+    Attribute,
+    /// `(document, node)` -> `List[Int]`.
+    Children,
+    /// `(document, node, namespace, local)` -> `List[Int]`.
+    ChildElements,
+    /// `(document, node)` -> `Int`, -1 for none.
+    Parent,
+    /// `(document, node)` -> `Text`.
+    Text,
+    /// `(document, node, namespace, local, prefix, value)` -> `Result[Unit, StdError]`.
+    SetAttribute,
+    /// `(document, node, namespace, local)` -> `Result[Bool, StdError]`.
+    RemoveAttribute,
+    /// `(document, node, text)` -> `Result[Unit, StdError]`.
+    SetText,
+    /// `(document, parent, namespace, local, prefix)` -> `Result[Int, StdError]`.
+    AppendElement,
+    /// `(document, sibling, namespace, local, prefix)` -> `Result[Int, StdError]`.
+    InsertElementBefore,
+    /// `(document, parent, text)` -> `Result[Int, StdError]`.
+    AppendText,
+    /// `(document, node)` -> `Result[Unit, StdError]`.
+    Remove,
+    /// `(document)` -> `Bytes`.
+    Render,
+    /// `(source: Bytes, limits)` -> `Result[XmlReader, StdError]`.
+    Reader,
+    /// `(path, limits)` -> `Result[XmlReader, StdError]`: a reader the guest feeds with the file's
+    /// bytes (read through the file grant), piece by piece.
+    ReaderFile,
+    /// `(reader)` -> `Result[List[Text], StdError]`: kind, namespace, local, prefix, text, empty
+    /// ("1" or "0"), then namespace, local, prefix, value per attribute; `["more"]` when input is
+    /// needed.
+    Next,
+    /// `(reader, bytes, last)` -> `Result[Unit, StdError]`.
+    Feed,
+    /// `(reader)` -> `List[Text]`: the path a file reader reads, and how many bytes it has.
+    ReaderSource,
+    /// `(reader)` -> `Result[Bool, StdError]`: false when input is needed to go on.
+    Skip,
+    /// `()` -> `XmlWriter`.
+    Writer,
+    /// `(writer)` -> `Result[Unit, StdError]`.
+    WriteDeclaration,
+    /// `(writer, namespace, local, prefix, attributes: List[Text])` -> `Result[Unit, StdError]`.
+    WriteStart,
+    /// `(writer, text)` -> `Result[Unit, StdError]`.
+    WriteText,
+    /// `(writer)` -> `Result[Unit, StdError]`.
+    WriteEnd,
+    /// `(writer)` -> `Result[Bytes, StdError]`.
+    WriterFinish,
+    /// `(text)` -> `Text`.
+    EscapeText,
+    /// `(text)` -> `Text`.
+    EscapeAttribute,
+}
+
+impl XmlFunction {
+    const ALL: [XmlFunction; 33] = [
+        XmlFunction::Parse,
+        XmlFunction::New,
+        XmlFunction::Root,
+        XmlFunction::Kind,
+        XmlFunction::Name,
+        XmlFunction::Attributes,
+        XmlFunction::Attribute,
+        XmlFunction::Children,
+        XmlFunction::ChildElements,
+        XmlFunction::Parent,
+        XmlFunction::Text,
+        XmlFunction::SetAttribute,
+        XmlFunction::RemoveAttribute,
+        XmlFunction::SetText,
+        XmlFunction::AppendElement,
+        XmlFunction::InsertElementBefore,
+        XmlFunction::AppendText,
+        XmlFunction::Remove,
+        XmlFunction::Render,
+        XmlFunction::Reader,
+        XmlFunction::ReaderFile,
+        XmlFunction::Next,
+        XmlFunction::Feed,
+        XmlFunction::ReaderSource,
+        XmlFunction::Skip,
+        XmlFunction::Writer,
+        XmlFunction::WriteDeclaration,
+        XmlFunction::WriteStart,
+        XmlFunction::WriteText,
+        XmlFunction::WriteEnd,
+        XmlFunction::WriterFinish,
+        XmlFunction::EscapeText,
+        XmlFunction::EscapeAttribute,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every XML function has a code") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(code as usize).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            XmlFunction::Parse => "XmlParse",
+            XmlFunction::New => "XmlNew",
+            XmlFunction::Root => "XmlRoot",
+            XmlFunction::Kind => "XmlKind",
+            XmlFunction::Name => "XmlName",
+            XmlFunction::Attributes => "XmlAttributes",
+            XmlFunction::Attribute => "XmlAttribute",
+            XmlFunction::Children => "XmlChildren",
+            XmlFunction::ChildElements => "XmlChildElements",
+            XmlFunction::Parent => "XmlParent",
+            XmlFunction::Text => "XmlText",
+            XmlFunction::SetAttribute => "XmlSetAttribute",
+            XmlFunction::RemoveAttribute => "XmlRemoveAttribute",
+            XmlFunction::SetText => "XmlSetText",
+            XmlFunction::AppendElement => "XmlAppendElement",
+            XmlFunction::InsertElementBefore => "XmlInsertElementBefore",
+            XmlFunction::AppendText => "XmlAppendText",
+            XmlFunction::Remove => "XmlRemove",
+            XmlFunction::Render => "XmlRender",
+            XmlFunction::Reader => "XmlReader",
+            XmlFunction::ReaderFile => "XmlReaderFile",
+            XmlFunction::Next => "XmlNext",
+            XmlFunction::Feed => "XmlFeed",
+            XmlFunction::ReaderSource => "XmlReaderSource",
+            XmlFunction::Skip => "XmlSkip",
+            XmlFunction::Writer => "XmlWriter",
+            XmlFunction::WriteDeclaration => "XmlWriteDeclaration",
+            XmlFunction::WriteStart => "XmlWriteStart",
+            XmlFunction::WriteText => "XmlWriteText",
+            XmlFunction::WriteEnd => "XmlWriteEnd",
+            XmlFunction::WriterFinish => "XmlWriterFinish",
+            XmlFunction::EscapeText => "XmlEscapeText",
+            XmlFunction::EscapeAttribute => "XmlEscapeAttribute",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    /// The operand types, in push order.
+    pub fn operand_types(self) -> Vec<Type> {
+        use XmlFunction as X;
+        let document = Type::NativeResource("XmlDocument".into());
+        let reader = Type::NativeResource("XmlReader".into());
+        let writer = Type::NativeResource("XmlWriter".into());
+        let (t, i, b) = (Type::Text, Type::Int, Type::Bytes);
+        let ints = Type::List(Box::new(Type::Int));
+        let texts = Type::List(Box::new(Type::Text));
+        match self {
+            X::Parse | X::Reader => vec![b, ints],
+            X::New => vec![t.clone(), t.clone(), t],
+            X::Root | X::Render => vec![document],
+            X::Kind | X::Name | X::Attributes | X::Children | X::Parent | X::Text | X::Remove => {
+                vec![document, i]
+            }
+            X::Attribute | X::ChildElements | X::RemoveAttribute => {
+                vec![document, i, t.clone(), t]
+            }
+            X::SetAttribute => vec![document, i, t.clone(), t.clone(), t.clone(), t],
+            X::SetText | X::AppendText => vec![document, i, t],
+            X::AppendElement | X::InsertElementBefore => vec![document, i, t.clone(), t.clone(), t],
+            X::ReaderFile => vec![t, ints],
+            X::Next | X::ReaderSource | X::Skip => vec![reader],
+            X::Feed => vec![reader, b, Type::Bool],
+            X::Writer => vec![],
+            X::WriteDeclaration | X::WriteEnd | X::WriterFinish => vec![writer],
+            X::WriteStart => vec![writer, t.clone(), t.clone(), t, texts],
+            X::WriteText => vec![writer, t],
+            X::EscapeText | X::EscapeAttribute => vec![t],
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        self.operand_types().len()
+    }
+
+    /// The type the function pushes.
+    pub fn result_type(self) -> Type {
+        use XmlFunction as X;
+        let fallible =
+            |ok: Type| Type::Result(Box::new(ok), Box::new(Type::Record("StdError".into())));
+        let texts = Type::List(Box::new(Type::Text));
+        let ints = Type::List(Box::new(Type::Int));
+        match self {
+            X::Parse | X::New => fallible(Type::NativeResource("XmlDocument".into())),
+            X::Reader | X::ReaderFile => fallible(Type::NativeResource("XmlReader".into())),
+            X::Writer => Type::NativeResource("XmlWriter".into()),
+            X::Root | X::Parent => Type::Int,
+            X::Kind | X::Text | X::EscapeText | X::EscapeAttribute => Type::Text,
+            X::Name | X::Attributes | X::ReaderSource => texts,
+            X::Attribute => Type::Option(Box::new(Type::Text)),
+            X::Children | X::ChildElements => ints,
+            X::SetAttribute
+            | X::SetText
+            | X::Remove
+            | X::Feed
+            | X::WriteDeclaration
+            | X::WriteStart
+            | X::WriteText
+            | X::WriteEnd => fallible(Type::Unit),
+            X::RemoveAttribute | X::Skip => fallible(Type::Bool),
+            X::AppendElement | X::InsertElementBefore | X::AppendText => fallible(Type::Int),
+            X::Render => Type::Bytes,
+            X::Next => fallible(texts),
+            X::WriterFinish => fallible(Type::Bytes),
+        }
+    }
+}
+
+/// Text-encoding operations behind `Op::Charset` (artifact format 105, written in group 7 of tag
+/// 254): the WHATWG Encoding Standard decoders and quoted-printable of `guion-encodings`.
+/// Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharsetFunction {
+    /// `(data: Bytes, label: Text, strict: Bool)` -> `Result[Text, StdError]`.
+    Decode,
+    /// `(label)` -> `Result[Text, StdError]`: the standard's name for the label.
+    Name,
+    /// `(text: Bytes)` -> `Bytes`.
+    QuotedPrintableDecode,
+    /// `(data: Bytes)` -> `Bytes`.
+    QuotedPrintableEncode,
+}
+
+impl CharsetFunction {
+    const ALL: [CharsetFunction; 4] = [
+        CharsetFunction::Decode,
+        CharsetFunction::Name,
+        CharsetFunction::QuotedPrintableDecode,
+        CharsetFunction::QuotedPrintableEncode,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every charset function has a code") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(code as usize).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            CharsetFunction::Decode => "CharsetDecode",
+            CharsetFunction::Name => "CharsetName",
+            CharsetFunction::QuotedPrintableDecode => "QuotedPrintableDecode",
+            CharsetFunction::QuotedPrintableEncode => "QuotedPrintableEncode",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    pub fn operand_types(self) -> Vec<Type> {
+        match self {
+            CharsetFunction::Decode => vec![Type::Bytes, Type::Text, Type::Bool],
+            CharsetFunction::Name => vec![Type::Text],
+            CharsetFunction::QuotedPrintableDecode | CharsetFunction::QuotedPrintableEncode => {
+                vec![Type::Bytes]
+            }
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        self.operand_types().len()
+    }
+
+    pub fn result_type(self) -> Type {
+        let fallible =
+            |ok: Type| Type::Result(Box::new(ok), Box::new(Type::Record("StdError".into())));
+        match self {
+            CharsetFunction::Decode | CharsetFunction::Name => fallible(Type::Text),
+            CharsetFunction::QuotedPrintableDecode | CharsetFunction::QuotedPrintableEncode => {
+                Type::Bytes
+            }
+        }
+    }
+}
+
 /// Subprocess and signal operations behind `Op::Process`. `run` needs the host's command grant;
 /// codes are part of artifact format 56.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6066,6 +6403,10 @@ pub enum Op {
     Codec(CodecFunction),
     Fs(FsFunction),
     Regex(RegexFunction),
+    /// `std:xml` (format 105).
+    Xml(XmlFunction),
+    /// Legacy text decoding and quoted-printable (format 105).
+    Charset(CharsetFunction),
     Zstd(ZstdFunction),
     Brotli(BrotliFunction),
     Deflate(DeflateFunction),
@@ -6383,7 +6724,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 104;
+    pub const CURRENT_VERSION: u32 = 105;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -6779,6 +7120,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 LIST_FUNCTIONS_REQUIRE_92,
+            ));
+        }
+        if self.format_version < 105 && artifact_uses_xml_or_charset(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                XML_CHARSET_REQUIRES_105,
             ));
         }
         if self.format_version < 104 && artifact_uses_regex_complete(self) {
@@ -7230,6 +7577,16 @@ impl Artifact {
                     }
                     Op::Fs(function) => {
                         w.u8(183);
+                        w.u8(function.code());
+                    }
+                    Op::Xml(function) => {
+                        w.u8(254);
+                        w.u8(6);
+                        w.u8(function.code());
+                    }
+                    Op::Charset(function) => {
+                        w.u8(254);
+                        w.u8(7);
                         w.u8(function.code());
                     }
                     Op::Regex(function) if function.is_group5() => {
@@ -8425,6 +8782,32 @@ impl Artifact {
                                     REGEX_COMPLETE_REQUIRES_104,
                                 ));
                             }
+                            6 if format_version >= 105 => match XmlFunction::from_code(code) {
+                                Some(function) => Op::Xml(function),
+                                None => {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!("XML instruction has unknown function code {code}"),
+                                    ));
+                                }
+                            },
+                            7 if format_version >= 105 => match CharsetFunction::from_code(code) {
+                                Some(function) => Op::Charset(function),
+                                None => {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!(
+                                            "charset instruction has unknown function code {code}"
+                                        ),
+                                    ));
+                                }
+                            },
+                            6 | 7 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    XML_CHARSET_REQUIRES_105,
+                                ));
+                            }
                             _ => {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_ENCODING",
@@ -9548,6 +9931,17 @@ fn artifact_uses_toml_lists(artifact: &Artifact) -> bool {
             .code
             .iter()
             .any(|instruction| matches!(instruction.op, Op::TomlGetTextList | Op::TomlKeys))
+    })
+}
+
+const XML_CHARSET_REQUIRES_105: &str = "std:xml (xml_parse and the rest), encoding_decode, encoding_decode_strict, encoding_name, quoted_printable_decode and quoted_printable_encode require artifact format 105";
+
+fn artifact_uses_xml_or_charset(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function
+            .code
+            .iter()
+            .any(|instruction| matches!(instruction.op, Op::Xml(_) | Op::Charset(_)))
     })
 }
 

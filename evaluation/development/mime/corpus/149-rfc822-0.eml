@@ -1,0 +1,29 @@
+From: Ken Thompson <ken@example.net>
+To: Frances Allen <fran@example.com>
+Subject: Fwd: inner 0
+Date: Wed, 14 Jan 2026 08:23:17 +0100
+Message-ID: <msg0149@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fwd-0"
+
+--fwd-0
+Content-Type: text/plain
+
+Forwarding a message.
+
+--fwd-0
+Content-Type: message/rfc822
+Content-Disposition: inline
+
+From: Barbara Liskov <barbara@example.org>
+To: Ken Thompson <ken@example.net>
+Subject: Inner message 0
+Date: Mon, 5 Jan 2026 19:00:00 -0800
+Message-ID: <msg0900@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Forwarded text 0
+
+--fwd-0--

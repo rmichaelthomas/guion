@@ -1,0 +1,24 @@
+From: Barbara Liskov <barbara@example.org>
+To: Ken Thompson <ken@example.net>
+Subject: Alternative 2
+Date: Mon, 5 Jan 2026 03:40:40 +0100
+Message-ID: <msg0100@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-2"
+
+--alt-2
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Plain version 2
+gamma delta epsilon zeta eta theta iota kappa alpha beta gamma delta epsilo=
+n zeta
+
+--alt-2
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>HTML version 2</p><p>gamma delta epsilon zeta eta theta iota kappa alpha=
+ beta gamma delta epsilon zeta</p>
+
+--alt-2--

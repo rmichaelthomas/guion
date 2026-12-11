@@ -1,0 +1,14 @@
+From: Ken Thompson <ken@example.net>
+To: Frances Allen <fran@example.com>
+Subject: Base64 3
+Date: Wed, 14 Jan 2026 08:23:17 -0500
+Message-ID: <msg0029@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+QmFzZTY0IGJvZHkgMzogZGVsdGEgZXBzaWxvbiB6ZXRhIGV0YSB0aGV0YSBpb3RhIGthcHBhIGFs
+cGhhIGJldGEgZ2FtbWEgZGVsdGEgZXBzaWxvbiB6ZXRhIGV0YSB0aGV0YWRlbHRhIGVwc2lsb24g
+emV0YSBldGEgdGhldGEgaW90YSBrYXBwYSBhbHBoYSBiZXRhIGdhbW1hIGRlbHRhIGVwc2lsb24g
+emV0YSBldGEgdGhldGFkZWx0YSBlcHNpbG9uIHpldGEgZXRhIHRoZXRhIGlvdGEga2FwcGEgYWxw
+aGEgYmV0YSBnYW1tYSBkZWx0YSBlcHNpbG9uIHpldGEgZXRhIHRoZXRhDQo=

@@ -49,3 +49,43 @@ pub fn encoding_utf8_encode(text: Text) -> Bytes:
 # malformed CID or base64, is E_DAGCBOR_LINK.
 pub fn dagcbor_encode(value: Json) -> Result[Bytes, StdError]:
     return native_crypto_dagcbor_encode(value)
+
+# ---- Text encodings (artifact format 105) ------------------------------------------------------------
+#
+# Every encoding the WHATWG Encoding Standard defines is decoded, by that standard's own decoder
+# algorithms over its own index files (fetched 2026-12-11, vendored in crates/encodings/data): UTF-8,
+# UTF-16LE and UTF-16BE, the single-byte encodings (windows-1250 to windows-1258, the ISO 8859 family,
+# KOI8-R and KOI8-U, IBM866, macintosh, x-mac-cyrillic, windows-874), GBK and gb18030, Big5, EUC-JP,
+# ISO-2022-JP, Shift_JIS, EUC-KR and x-user-defined. Labels are matched as the standard says: leading and
+# trailing whitespace is ignored, case is not significant, and "latin1", "iso-8859-1", "ascii" and
+# "us-ascii" all name windows-1252. A byte order mark for the named encoding (UTF-8, UTF-16LE,
+# UTF-16BE) is removed; no other sniffing is done. Only UTF-8 is written (encoding_utf8_encode).
+#
+# Error codes: E_ENCODING_LABEL (a label the standard does not define), E_ENCODING_INVALID (strict
+# decoding only; the message gives the byte offset of the first sequence the encoding does not define),
+# E_ENCODING_UNAVAILABLE (a label of the standard's "replacement" encoding, such as iso-2022-kr or
+# hz-gb-2312, which the standard never decodes text in).
+
+# The text of `data` in the encoding a label names. A byte sequence the encoding does not define
+# becomes U+FFFD.
+pub fn encoding_decode(data: Bytes, label: Text) -> Result[Text, StdError]:
+    return native_charset_decode(data, label, false)
+
+# The same, but an undefined sequence is E_ENCODING_INVALID with the byte offset.
+pub fn encoding_decode_strict(data: Bytes, label: Text) -> Result[Text, StdError]:
+    return native_charset_decode(data, label, true)
+
+# The standard's name for a label ("latin1" is "windows-1252"), or E_ENCODING_LABEL.
+pub fn encoding_name(label: Text) -> Result[Text, StdError]:
+    return native_charset_name(label)
+
+# Quoted-printable (RFC 2045 section 6.7), decoded leniently as that section advises: `=XX` in either
+# case, a soft line break (`=` before CRLF or LF, with any spaces or tabs between), trailing spaces and
+# tabs on a line dropped, and a malformed `=` kept as it is.
+pub fn quoted_printable_decode(text: Bytes) -> Bytes:
+    return native_quoted_printable_decode(text)
+
+# Quoted-printable: CRLF in the data is a line break; every other byte outside printable ASCII, `=`, and
+# a space or tab before a line break is `=XX`; lines are at most 76 characters, broken with a soft `=`.
+pub fn quoted_printable_encode(data: Bytes) -> Bytes:
+    return native_quoted_printable_encode(data)

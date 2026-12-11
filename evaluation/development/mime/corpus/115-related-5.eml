@@ -1,0 +1,36 @@
+From: Edsger Dijkstra <edsger@example.com>
+To: Barbara Liskov <barbara@example.org>
+Subject: Related 5
+Date: Tue, 20 Jan 2026 06:25:55 +0900
+Message-ID: <msg0115@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-rel-5"
+
+--alt-rel-5
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Logo attached inline.
+
+--alt-rel-5
+Content-Type: multipart/related; boundary="rel-5"; type="text/html"; start="<body5@example.com>"
+
+--rel-5
+Content-Type: image/png; name="logo.png"
+Content-Transfer-Encoding: base64
+Content-ID: <logo5@example.com>
+Content-Disposition: inline; filename="logo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAFUok9dAAAA
+AElFTkSuQmCC
+
+--rel-5
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-ID: <body5@example.com>
+
+<p>Logo: <img src="cid:logo5@example.com"></p>
+
+--rel-5--
+
+--alt-rel-5--

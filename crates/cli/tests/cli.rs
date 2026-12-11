@@ -2030,6 +2030,44 @@ fn source_run_cache_invalidates_manifest_lock_and_standard_library_changes() {
     let changed_stdlib: guion_json::Value = guion_json::from_slice(&changed_stdlib.stdout).unwrap();
     assert_eq!(changed_stdlib["source_cache"], "miss");
     assert_eq!(changed_stdlib["program_stdout"], "two\n");
+
+    // A standard-library module the program never imports is not hashed on every run: an edit
+    // that keeps its size is still a hit, while adding a module (a new listing) misses.
+    let stdlib_run = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+            .args(["run", "--json", stdlib_project.to_str().unwrap()])
+            .env("GUION_STDLIB_ROOT", &standard)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        guion_json::from_slice::<guion_json::Value>(&output.stdout).unwrap()
+    };
+    fs::write(
+        standard.join("unused.gu"),
+        "pub fn unused() -> Int:\n    return 1\n",
+    )
+    .unwrap();
+    let added = stdlib_run();
+    assert_eq!(added["source_cache"], "miss");
+    assert_eq!(stdlib_run()["source_cache"], "hit");
+    fs::write(
+        standard.join("unused.gu"),
+        "pub fn unused() -> Int:\n    return 2\n",
+    )
+    .unwrap();
+    let same_size = stdlib_run();
+    assert_eq!(same_size["source_cache"], "hit");
+    assert_eq!(same_size["program_stdout"], "two\n");
+    fs::write(
+        standard.join("unused.gu"),
+        "pub fn unused() -> Int:\n    return 12\n",
+    )
+    .unwrap();
+    assert_eq!(stdlib_run()["source_cache"], "miss");
 }
 
 #[test]

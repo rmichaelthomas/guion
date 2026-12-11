@@ -1,0 +1,34 @@
+From: Frances Allen <fran@example.com>
+To: John Backus <john@example.org>
+Subject: Mixed alternative 2
+Date: Mon, 19 Jan 2026 05:38:02 -0500
+Message-ID: <msg0134@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="outer-2"
+
+--outer-2
+Content-Type: multipart/alternative; boundary="inner-2"
+
+--inner-2
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+plain
+
+--inner-2
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<b>html</b>
+
+--inner-2--
+
+--outer-2
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="dir/../evil\\name 2.pdf"
+
+JVBERi0xLjQKMSAwIG9iaiA8PCAvVHlwZSAvQ2F0YWxvZyA+PiBlbmRvYmoKdHJhaWxlciA8PCAv
+Um9vdCAxIDAgUiA+PgolJUVPRgo=
+
+--outer-2--

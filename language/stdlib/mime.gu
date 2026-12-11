@@ -1,0 +1,1709 @@
+import "std:types"
+pub import "std:http_types"
+import "std:text"
+import "std:encoding"
+import "std:crypto"
+import "std:url"
+import "std:regex"
+import "std:time"
+
+# std:mime: read and write mail messages (artifact format 105; written in Guion over std:encoding).
+#
+# What it reads. Messages as RFC 5322 defines them, with MIME (RFC 2045, 2046, 2049), encoded words
+# in headers (RFC 2047, both the B and Q forms, in any charset the WHATWG Encoding Standard decodes),
+# parameter continuations and charset-tagged parameters (RFC 2231) and UTF-8 in headers (RFC 6532).
+# mime_parse gives a MimeMessage whose `parts` lists every part, the top one first (index 0, parent
+# -1, depth 0), in document order: a multipart's children follow it, and a message/rfc822 part is
+# followed by the message it holds (whose own parts follow that). Each part keeps its headers as
+# written (unfolded, not decoded), its content type in lower case ("text/plain" when absent or not
+# readable, "message/rfc822" in a multipart/digest), its Content-Type parameters (names in lower
+# case, RFC 2231 continuations joined and decoded; the first of a repeated parameter wins), its
+# disposition (inline, attachment or ""), its filename (from the disposition's filename, else the
+# type's name: decoded, then reduced as std:http_body reduces one: the last path component, control
+# characters dropped, "unnamed" when nothing is left), its Content-ID without the angle brackets, and
+# its body with the transfer encoding undone. A multipart's body is empty unless its boundary could
+# not be found, when the multipart is read as one leaf; a message/rfc822 part's body is the message
+# it holds, as written. A mbox `From ` line before the first header is skipped. Line endings are
+# kept as written (mime_part_text returns CRLF where the message has CRLF).
+#
+# Real mail is malformed, so mime_parse is tolerant. It fails only on a limit (E_MIME_LIMIT) or on
+# input with no header block at all (E_MIME_PARSE: the first line is not a header). Everything else
+# is read as well as it can be and named, once, in MimeMessage.defects, by one of these stable codes:
+#   bare_lf                      lines end in LF without CR
+#   no_header_separator          a header block ends at a line that is not a header, with no blank line
+#   continuation_without_header  a header block starts with a folded (indented) line
+#   8bit_header                  raw 8-bit bytes in a header, read as UTF-8 or else as windows-1252
+#   no_boundary_parameter        a multipart with no boundary parameter (read as one leaf)
+#   repeated_boundary_parameter  a boundary parameter given twice (the first is used)
+#   no_start_boundary            a multipart whose body never has its boundary (read as one leaf)
+#   no_closing_boundary          a multipart whose closing boundary is missing (the last part runs on)
+#   unknown_transfer_encoding    a transfer encoding other than 7bit, 8bit, binary, quoted-printable
+#                                and base64 (the body is left as it is)
+#   invalid_base64               base64 with characters outside the alphabet or missing padding
+#                                (decoded as far as it goes; a length no padding can fix is left as is)
+#   unknown_charset              a charset the Encoding Standard does not name, in a text part or an
+#                                encoded word (read as windows-1252)
+#
+# Limits (MimeLimits; mime_limits_default gives the values in brackets): max_bytes the whole message
+# [104,857,600], max_headers the headers in one block [1,000], max_header_bytes one unfolded header
+# [262,144], max_parts [10,000], max_depth the nesting of multiparts and messages [64]. Over a limit
+# is E_MIME_LIMIT, naming it, before the work it bounds is done. The parser never holds the message
+# as one Text: it searches the bytes a bounded window at a time and decodes base64 in pieces, so a
+# message of any size within max_bytes is read under the runtime's own text ceiling; only
+# mime_part_text of a text part longer than `[runtime] max_text_bytes` meets that ceiling
+# (R_TEXT_LIMIT, as for any text).
+#
+# Text. mime_part_text decodes a part's body in its charset parameter (none is us-ascii; labels are
+# matched as the Encoding Standard says, so us-ascii and iso-8859-1 read as windows-1252, and an
+# unknown one reads as windows-1252); a byte sequence the charset does not define becomes U+FFFD.
+# mime_header and mime_header_all compare names without case and decode encoded words (adjacent ones
+# in one charset are joined before decoding, so a character split across two still reads).
+# mime_body_plain and mime_body_html choose the part a mail reader would show, as Python's
+# EmailMessage.get_body does: attachments are skipped, multipart/alternative and multipart/mixed are
+# searched in order, and multipart/related is searched through its start part (its `start`
+# parameter, else its first part). mime_attachments lists every leaf part that is not one of those two
+# bodies and not inside a message/rfc822 part (that part itself is listed), inline images included.
+#
+# Addresses and dates. mime_addresses reads an address list (RFC 5322 with the obsolete forms real
+# mail uses): display names are decoded, quoted strings unquoted, comments dropped. A group gives one
+# entry for itself (name the group's display name, address "", group the same name) and then its
+# members, each with `group` set. A value that cannot be read (an unclosed quote, comment or angle
+# bracket) is E_MIME_PARSE. mime_date reads an RFC 5322 date (with or without the weekday, two- and
+# three-digit years as RFC 5322 section 4.3 says, the obsolete zone names, no zone as UTC) or gives
+# E_MIME_PARSE.
+#
+# Writing. mime_build turns a MimeDraft into a message: CRLF line endings; headers folded at 78
+# characters at whitespace; header text with a non-ASCII character (or with `=?`) written as RFC 2047
+# B words in UTF-8; display names quoted when they need it; Date as RFC 5322 writes it, in UTC;
+# MIME-Version; text bodies as UTF-8 quoted-printable (their line endings written as CRLF); every
+# attachment as base64 in 76-character lines with a filename (RFC 2231 `filename*` when it is not
+# plain ASCII). Parts nest only as the draft needs: multipart/alternative for plain and HTML,
+# multipart/related for an HTML body with inline attachments (Content-ID set from inline_id), and
+# multipart/mixed for other attachments. The draft's bcc addresses are never written. It refuses,
+# with E_MIME_DRAFT: a CR or LF in any header text (header injection), an address that is not
+# local@domain, no recipient in to, cc or bcc, a header name that is not a field name or that names a
+# header mime_build writes itself, a content type that is not type/subtype, and a message id that is
+# not `<left@right>`. mime_new_message_id(domain) makes `<32 hex digits@domain>` from
+# crypto_random_hex, which needs no grant.
+#
+# Grants. None: std:mime reads no file, clock, network or environment (a draft's date is given by
+# the caller).
+#
+# Error codes: E_MIME_PARSE, E_MIME_LIMIT, E_MIME_DRAFT.
+
+pub record MimeLimits:
+    max_bytes: Int
+    max_headers: Int
+    max_header_bytes: Int
+    max_parts: Int
+    max_depth: Int
+
+pub record MimeHeader:
+    name: Text
+    value: Text
+
+pub record MimeAddress:
+    name: Text
+    address: Text
+    group: Text
+
+pub record MimePart:
+    index: Int
+    parent: Int
+    depth: Int
+    headers: List[MimeHeader]
+    content_type: Text
+    parameters: Map[Text, Text]
+    disposition: Text
+    filename: Text
+    content_id: Text
+    body: Bytes
+
+pub record MimeMessage:
+    headers: List[MimeHeader]
+    parts: List[MimePart]
+    defects: List[Text]
+
+pub record MimeAttachment:
+    filename: Text
+    content_type: Text
+    data: Bytes
+    inline_id: Text
+
+pub record MimeDraft:
+    from_address: MimeAddress
+    to: List[MimeAddress]
+    cc: List[MimeAddress]
+    bcc: List[MimeAddress]
+    subject: Text
+    date: Instant
+    message_id: Text
+    in_reply_to: Text
+    references: List[Text]
+    plain: Text
+    html: Text
+    attachments: List[MimeAttachment]
+    extra_headers: List[MimeHeader]
+
+pub fn mime_limits_default() -> MimeLimits:
+    return MimeLimits(104857600, 1000, 262144, 10000, 64)
+
+# ---- bytes --------------------------------------------------------------------------------------
+
+fn mm_error(code: Text, message: Text) -> StdError:
+    return StdError(code, message, "", 0, 0)
+
+fn mm_limit(name: Text, value: Int) -> StdError:
+    return mm_error("E_MIME_LIMIT", name + " (" + int_to_text(value) + ") exceeded")
+
+# The bytes data[start, end) as Text, one character per byte (the x-user-defined decoder keeps ASCII
+# and maps the other bytes to U+F780 to U+F7FF), so a character index is a byte offset.
+fn mm_view(data: Bytes, start: Int, end: Int) -> Text:
+    match encoding_decode(bytes_slice(data, start, end), "x-user-defined"):
+        Ok(text):
+            return text
+        Err(problem):
+            return ""
+
+# text_slice clamped to the text, so a range past the end is shorter instead of a fault.
+fn mm_slice(text: Text, start: Int, end: Int) -> Text:
+    let size = len(text)
+    var a = start
+    var b = end
+    if b > size:
+        set b = size
+    if a > b:
+        set a = b
+    return text_slice(text, a, b)
+
+fn mm_byte(data: Bytes, at: Int) -> Int:
+    return bytes_to_ints(bytes_slice(data, at, at + 1))[0]
+
+# The offset of the ASCII `needle` in data at or after `from` and wholly before `limit`, or -1. The
+# bytes are read through windows that start at 512 bytes and double to 1 MiB, so no search holds
+# more.
+fn mm_find(data: Bytes, needle: Text, from: Int, limit: Int) -> Int:
+    let size = len(needle)
+    var window = 512
+    var at = from
+    while at + size <= limit:
+        var stop = at + window
+        if stop > limit:
+            set stop = limit
+        let found = text_find(mm_view(data, at, stop), needle, 0)
+        if found >= 0:
+            return at + found
+        if stop == limit:
+            return -1
+        set at = stop - size + 1
+        if window < 1048576:
+            set window = window * 2
+    return -1
+
+fn mm_push_defect(defects: List[Text], code: Text) -> List[Text]:
+    if list_contains(defects, code):
+        return defects
+    return list_push(defects, code)
+
+# Text of header bytes: UTF-8, else windows-1252. `eight` says whether any byte was not ASCII.
+record MmHeaderText:
+    text: Text
+    eight: Bool
+
+fn mm_header_text(raw: Bytes) -> MmHeaderText:
+    match encoding_utf8_decode(raw):
+        Ok(text):
+            return MmHeaderText(text, len(text) != len(raw))
+        Err(problem):
+            return MmHeaderText(unwrap(encoding_decode(raw, "windows-1252")), true)
+
+fn mm_unfold(text: Text) -> Text:
+    return text_replace(text_replace(text, "\r\n", ""), "\n", "")
+
+fn mm_lstrip(text: Text) -> Text:
+    var at = 0
+    let size = len(text)
+    while at < size:
+        let c = text_slice(text, at, at + 1)
+        if c != " " and c != "\t":
+            break
+        set at = at + 1
+    return text_slice(text, at, size)
+
+# ---- header blocks ------------------------------------------------------------------------------
+
+record MmHead:
+    headers: List[MimeHeader]
+    body_start: Int
+    defects: List[Text]
+    found: Bool
+
+record MmLine:
+    content_end: Int
+    next: Int
+    bare: Bool
+
+# The line that starts at `pos`: where its content ends (before CR LF or LF) and where the next one
+# starts. A line longer than `longest` before `end` is E_MIME_LIMIT.
+fn mm_line(data: Bytes, pos: Int, end: Int, longest: Int) -> Result[MmLine, StdError]:
+    var limit = pos + longest + 2
+    if limit > end:
+        set limit = end
+    let newline = mm_find(data, "\n", pos, limit)
+    if newline < 0:
+        if limit < end:
+            return Err(mm_limit("max_header_bytes", longest))
+        return Ok(MmLine(end, end, false))
+    if newline > pos and mm_byte(data, newline - 1) == 13:
+        return Ok(MmLine(newline - 1, newline + 1, false))
+    return Ok(MmLine(newline, newline + 1, true))
+
+fn mm_field_name_ok(name: Text) -> Bool:
+    if len(name) == 0:
+        return false
+    let codes = bytes_to_ints(bytes_from_text(name))
+    for code in codes:
+        if code < 33 or code > 126 or code == 58:
+            return false
+    return true
+
+fn mm_add_header(headers: List[MimeHeader], data: Bytes, name: Text, value_start: Int, value_end: Int, defects: List[Text], limits: MimeLimits) -> Result[MmHead, StdError]:
+    if value_end - value_start > limits.max_header_bytes:
+        return Err(mm_limit("max_header_bytes", limits.max_header_bytes))
+    if len(headers) >= limits.max_headers:
+        return Err(mm_limit("max_headers", limits.max_headers))
+    let read = mm_header_text(bytes_slice(data, value_start, value_end))
+    var found = defects
+    if read.eight:
+        set found = mm_push_defect(found, "8bit_header")
+    return Ok(MmHead(list_push(headers, MimeHeader(name, mm_lstrip(mm_unfold(read.text)))), 0, found, true))
+
+# Reads the header block of the entity data[start, end). `top` skips a mbox `From ` line.
+fn mm_head(data: Bytes, start: Int, end: Int, top: Bool, limits: MimeLimits, defects: List[Text]) -> Result[MmHead, StdError]:
+    var found = defects
+    var headers: List[MimeHeader] = []
+    var pos = start
+    if top and end - pos >= 5 and mm_view(data, pos, pos + 5) == "From ":
+        let first = mm_line(data, pos, end, limits.max_header_bytes)?
+        set pos = first.next
+    var name = ""
+    var value_start = -1
+    var value_end = -1
+    var body_start = end
+    var any = false
+    while pos < end:
+        let line = mm_line(data, pos, end, limits.max_header_bytes)?
+        if line.bare:
+            set found = mm_push_defect(found, "bare_lf")
+        if line.content_end == pos:
+            set body_start = line.next
+            break
+        let first = mm_byte(data, pos)
+        if first == 32 or first == 9:
+            if value_start < 0:
+                set found = mm_push_defect(found, "continuation_without_header")
+            else:
+                set value_end = line.content_end
+                if value_end - value_start > limits.max_header_bytes:
+                    return Err(mm_limit("max_header_bytes", limits.max_header_bytes))
+            set pos = line.next
+            continue
+        let colon = mm_find(data, ":", pos, line.content_end)
+        var field = ""
+        if colon > pos:
+            set field = text_trim(mm_view(data, pos, colon))
+        if colon < 0 or not mm_field_name_ok(field):
+            if not any:
+                return Ok(MmHead(headers, pos, found, false))
+            set found = mm_push_defect(found, "no_header_separator")
+            set body_start = pos
+            break
+        if value_start >= 0:
+            let added = mm_add_header(headers, data, name, value_start, value_end, found, limits)?
+            set headers = added.headers
+            set found = added.defects
+        set any = true
+        set name = field
+        set value_start = colon + 1
+        set value_end = line.content_end
+        set pos = line.next
+    if pos >= end:
+        set body_start = end
+    if value_start >= 0:
+        let added = mm_add_header(headers, data, name, value_start, value_end, found, limits)?
+        set headers = added.headers
+        set found = added.defects
+    return Ok(MmHead(headers, body_start, found, any))
+
+# ---- header values ------------------------------------------------------------------------------
+
+fn mm_raw_header(headers: List[MimeHeader], name: Text) -> Option[Text]:
+    let wanted = text_lower(name)
+    for header in headers:
+        if text_lower(header.name) == wanted:
+            return Some(header.value)
+    return None
+
+# A charset label to the name to decode with, and whether it was known.
+record MmCharset:
+    name: Text
+    known: Bool
+
+fn mm_charset(label: Text) -> MmCharset:
+    var bare = label
+    let star = text_find(label, "*", 0)
+    if star >= 0:
+        set bare = text_slice(label, 0, star)
+    match encoding_name(bare):
+        Ok(name):
+            if name == "replacement":
+                return MmCharset("windows-1252", false)
+            return MmCharset(name, true)
+        Err(problem):
+            return MmCharset("windows-1252", false)
+
+fn mm_decode_text(data: Bytes, charset: Text) -> Text:
+    match encoding_decode(data, charset):
+        Ok(text):
+            return text
+        Err(problem):
+            return unwrap(encoding_decode(data, "windows-1252"))
+
+# Percent-encoded text (RFC 2231) to bytes, by way of the quoted-printable decoder.
+fn mm_percent_bytes(text: Text) -> Bytes:
+    let escaped = text_replace(text_replace(text_replace(text, "=", "=3D"), " ", "=20"), "\t", "=09")
+    return quoted_printable_decode(bytes_from_text(text_replace(escaped, "%", "=")))
+
+fn mm_q_bytes(text: Text) -> Bytes:
+    return quoted_printable_decode(bytes_from_text(text_replace(text_replace(text, " ", "=20"), "_", "=20")))
+
+record MmDecoded:
+    text: Text
+    unknown: Bool
+
+record MmWord:
+    ok: Bool
+    charset: Text
+    data: Bytes
+    end: Int
+
+fn mm_alpha_or_digit(code: Int) -> Bool:
+    return code >= 48 and code <= 57 or code >= 65 and code <= 90 or code >= 97 and code <= 122
+
+# The encoded word that starts at `at` (`=?`), if one does.
+fn mm_word(text: Text, at: Int) -> MmWord:
+    let nothing = MmWord(false, "", bytes_from_text(""), 0)
+    let first = text_find(text, "?", at + 2)
+    if first < 0 or first == at + 2:
+        return nothing
+    if mm_slice(text, first + 2, first + 3) != "?":
+        return nothing
+    let kind = text_lower(mm_slice(text, first + 1, first + 2))
+    if kind != "b" and kind != "q":
+        return nothing
+    let close = text_find(text, "?=", first + 3)
+    if close < 0:
+        return nothing
+    let charset = text_slice(text, at + 2, first)
+    let payload = text_slice(text, first + 3, close)
+    if text_find(payload, " ", 0) >= 0 or text_find(payload, "\t", 0) >= 0 or text_find(charset, " ", 0) >= 0:
+        return nothing
+    if kind == "b":
+        let decoded = mm_base64(bytes_from_text(payload))
+        return MmWord(true, text_lower(charset), decoded.data, close + 2)
+    return MmWord(true, text_lower(charset), mm_q_bytes(payload), close + 2)
+
+fn mm_all_space(text: Text) -> Bool:
+    return len(text_trim(text)) == 0
+
+# Decodes the RFC 2047 encoded words in `text`. Whitespace between two encoded words is dropped, and
+# adjacent words in one charset are joined before decoding.
+fn mm_decode_words(text: Text) -> MmDecoded:
+    if text_find(text, "=?", 0) < 0:
+        return MmDecoded(text, false)
+    var out: List[Text] = []
+    var pending: List[Bytes] = []
+    var pending_charset = ""
+    var unknown = false
+    var pos = 0
+    var after_word = false
+    let size = len(text)
+    while pos < size:
+        let at = text_find(text, "=?", pos)
+        if at < 0:
+            break
+        let word = mm_word(text, at)
+        if not word.ok:
+            if len(pending) > 0:
+                let charset = mm_charset(pending_charset)
+                if not charset.known:
+                    set unknown = true
+                set out = list_push(out, mm_decode_text(bytes_join(pending), charset.name))
+                set pending = []
+            set out = list_push(out, text_slice(text, pos, at + 2))
+            set pos = at + 2
+            set after_word = false
+            continue
+        let between = text_slice(text, pos, at)
+        if not (after_word and mm_all_space(between)):
+            if len(pending) > 0:
+                let charset = mm_charset(pending_charset)
+                if not charset.known:
+                    set unknown = true
+                set out = list_push(out, mm_decode_text(bytes_join(pending), charset.name))
+                set pending = []
+            set out = list_push(out, between)
+        if len(pending) > 0 and word.charset != pending_charset:
+            let charset = mm_charset(pending_charset)
+            if not charset.known:
+                set unknown = true
+            set out = list_push(out, mm_decode_text(bytes_join(pending), charset.name))
+            set pending = []
+        set pending_charset = word.charset
+        set pending = list_push(pending, word.data)
+        set pos = word.end
+        set after_word = true
+    if len(pending) > 0:
+        let charset = mm_charset(pending_charset)
+        if not charset.known:
+            set unknown = true
+        set out = list_push(out, mm_decode_text(bytes_join(pending), charset.name))
+    set out = list_push(out, text_slice(text, pos, size))
+    return MmDecoded(text_join(out, ""), unknown)
+
+pub fn mime_header(headers: List[MimeHeader], name: Text) -> Option[Text]:
+    let found = mm_raw_header(headers, name)
+    if not is_some(found):
+        return None
+    return Some(mm_decode_words(unwrap(found)).text)
+
+pub fn mime_header_all(headers: List[MimeHeader], name: Text) -> List[Text]:
+    let wanted = text_lower(name)
+    var values: List[Text] = []
+    for header in headers:
+        if text_lower(header.name) == wanted:
+            set values = list_push(values, mm_decode_words(header.value).text)
+    return values
+
+# ---- parameters (RFC 2045 and RFC 2231) ---------------------------------------------------------
+
+record MmToken:
+    kind: Text
+    text: Text
+    space: Bool
+
+record MmTokens:
+    tokens: List[MmToken]
+    ok: Bool
+
+# Splits a structured header value into tokens: `atom`, `quoted` (unquoted), `literal` ([...]),
+# `special` (one of the characters in `specials`) and, when `keep_comments`, `comment`. `space`
+# says whitespace came before it. An unclosed quote, comment or literal sets ok to false.
+fn mm_tokens(value: Text, specials: Text, keep_comments: Bool) -> MmTokens:
+    let chars = text_chars(value)
+    let size = len(chars)
+    var tokens: List[MmToken] = []
+    var at = 0
+    var space = false
+    var ok = true
+    while at < size:
+        let c = chars[at]
+        if c == " " or c == "\t" or c == "\r" or c == "\n":
+            set space = true
+            set at = at + 1
+            continue
+        if c == "(":
+            var depth = 1
+            var parts: List[Text] = []
+            set at = at + 1
+            while at < size and depth > 0:
+                let d = chars[at]
+                if d == "\\" and at + 1 < size:
+                    set parts = list_push(parts, chars[at + 1])
+                    set at = at + 2
+                    continue
+                if d == "(":
+                    set depth = depth + 1
+                else if d == ")":
+                    set depth = depth - 1
+                    if depth == 0:
+                        set at = at + 1
+                        break
+                set parts = list_push(parts, d)
+                set at = at + 1
+            if depth > 0:
+                set ok = false
+            if keep_comments:
+                set tokens = list_push(tokens, MmToken("comment", text_join(parts, ""), space))
+            set space = true
+            continue
+        if c == "\"":
+            var parts: List[Text] = []
+            var closed = false
+            set at = at + 1
+            while at < size:
+                let d = chars[at]
+                if d == "\\" and at + 1 < size:
+                    set parts = list_push(parts, chars[at + 1])
+                    set at = at + 2
+                    continue
+                if d == "\"":
+                    set closed = true
+                    set at = at + 1
+                    break
+                if d != "\r" and d != "\n":
+                    set parts = list_push(parts, d)
+                set at = at + 1
+            if not closed:
+                set ok = false
+            set tokens = list_push(tokens, MmToken("quoted", text_join(parts, ""), space))
+            set space = false
+            continue
+        if c == "[" and text_find(specials, "[", 0) >= 0:
+            var parts: List[Text] = ["["]
+            var closed = false
+            set at = at + 1
+            while at < size:
+                let d = chars[at]
+                set parts = list_push(parts, d)
+                set at = at + 1
+                if d == "]":
+                    set closed = true
+                    break
+            if not closed:
+                set ok = false
+            set tokens = list_push(tokens, MmToken("literal", text_join(parts, ""), space))
+            set space = false
+            continue
+        if text_find(specials, c, 0) >= 0:
+            set tokens = list_push(tokens, MmToken("special", c, space))
+            set space = false
+            set at = at + 1
+            continue
+        var parts: List[Text] = []
+        while at < size:
+            let d = chars[at]
+            if d == " " or d == "\t" or d == "\r" or d == "\n" or d == "(" or d == "\"" or text_find(specials, d, 0) >= 0:
+                break
+            set parts = list_push(parts, d)
+            set at = at + 1
+        set tokens = list_push(tokens, MmToken("atom", text_join(parts, ""), space))
+        set space = false
+    return MmTokens(tokens, ok)
+
+record MmType:
+    content_type: Text
+    parameters: Map[Text, Text]
+    boundaries: Int
+    readable: Bool
+    unknown_charset: Bool
+
+record MmRawParam:
+    name: Text
+    value: Text
+    extended: Bool
+
+# A Content-Type or Content-Disposition value: its first token(s) in lower case and its parameters.
+fn mm_parameters(value: Text, is_type: Bool) -> MmType:
+    let tokens = mm_tokens(value, "()<>@,;:\\\"/[]?=", false).tokens
+    let size = len(tokens)
+    var at = 0
+    var head = ""
+    var readable = false
+    if is_type:
+        if size >= 3 and tokens[0].kind == "atom" and tokens[1].text == "/" and tokens[2].kind == "atom":
+            set head = text_lower(tokens[0].text) + "/" + text_lower(tokens[2].text)
+            set readable = true
+            set at = 3
+    else:
+        if size >= 1 and tokens[0].kind == "atom":
+            set head = text_lower(tokens[0].text)
+            set readable = true
+            set at = 1
+    var raws: List[MmRawParam] = []
+    var boundaries = 0
+    while at < size:
+        if tokens[at].text != ";" or tokens[at].kind != "special":
+            set at = at + 1
+            continue
+        if at + 2 < size and tokens[at + 1].kind == "atom" and tokens[at + 2].text == "=":
+            let name = text_lower(tokens[at + 1].text)
+            var raw = ""
+            if at + 3 < size and (tokens[at + 3].kind == "atom" or tokens[at + 3].kind == "quoted"):
+                set raw = tokens[at + 3].text
+                # An unquoted value may run over tokens that are specials in RFC 2045 (`/`, `?`, `=`).
+                var more = at + 4
+                if tokens[at + 3].kind == "atom":
+                    while more < size and tokens[more].text != ";" and not tokens[more].space:
+                        set raw = raw + tokens[more].text
+                        set more = more + 1
+                set at = more
+            else:
+                set at = at + 3
+            if name == "boundary":
+                set boundaries = boundaries + 1
+            set raws = list_push(raws, MmRawParam(name, raw, text_ends_with(name, "*")))
+        else:
+            set at = at + 1
+    let joined = mm_join_parameters(raws)
+    return MmType(head, joined.parameters, boundaries, readable, joined.unknown_charset)
+
+record MmJoined:
+    parameters: Map[Text, Text]
+    unknown_charset: Bool
+
+# RFC 2231: `name*` values are charset'language'percent-encoded; `name*0`, `name*1*`, ... are joined
+# in order, the first section giving the charset. A plain value is RFC 2047-decoded, as real mail
+# needs. The first parameter of a name wins.
+fn mm_join_parameters(raws: List[MmRawParam]) -> MmJoined:
+    var out: Map[Text, Text] = {}
+    var unknown = false
+    var done: List[Text] = []
+    for raw in raws:
+        var base = raw.name
+        let star = text_find(raw.name, "*", 0)
+        if star >= 0:
+            set base = text_slice(raw.name, 0, star)
+        if list_contains(done, base):
+            continue
+        set done = list_push(done, base)
+        if star < 0:
+            if not map_has(out, base):
+                let decoded = mm_decode_words(raw.value)
+                if decoded.unknown:
+                    set unknown = true
+                set out = map_set(out, base, decoded.text)
+            continue
+        # Collect every section of this name, in order of section number.
+        var sections: List[Text] = []
+        var extended_flags: List[Bool] = []
+        var section = 0
+        var going = true
+        var single = false
+        for other in raws:
+            if other.name == base + "*":
+                set single = true
+        if single:
+            for other in raws:
+                if other.name == base + "*":
+                    set sections = [other.value]
+                    set extended_flags = [true]
+                    break
+        else:
+            while going:
+                var found = false
+                for other in raws:
+                    if other.name == base + "*" + int_to_text(section) or other.name == base + "*" + int_to_text(section) + "*":
+                        set sections = list_push(sections, other.value)
+                        set extended_flags = list_push(extended_flags, text_ends_with(other.name, "*"))
+                        set found = true
+                        break
+                if not found:
+                    set going = false
+                set section = section + 1
+        if len(sections) == 0:
+            continue
+        var charset = "us-ascii"
+        var pieces: List[Bytes] = []
+        var index = 0
+        while index < len(sections):
+            var text = sections[index]
+            if extended_flags[index]:
+                if index == 0:
+                    let first = text_find(text, "'", 0)
+                    if first >= 0:
+                        let second = text_find(text, "'", first + 1)
+                        if second >= 0:
+                            set charset = text_slice(text, 0, first)
+                            set text = text_slice(text, second + 1, len(text))
+                set pieces = list_push(pieces, mm_percent_bytes(text))
+            else:
+                set pieces = list_push(pieces, bytes_from_text(text))
+            set index = index + 1
+        var name = "utf-8"
+        if len(charset) > 0:
+            let resolved = mm_charset(charset)
+            if not resolved.known:
+                set unknown = true
+            set name = resolved.name
+        set out = map_set(out, base, mm_decode_text(bytes_join(pieces), name))
+    return MmJoined(out, unknown)
+
+# The last path component of a filename, control characters dropped, "unnamed" for nothing left.
+fn mm_sanitize_name(raw: Text) -> Text:
+    let codes = bytes_to_ints(bytes_from_text(raw))
+    var kept: List[Int] = []
+    for code in codes:
+        if code == 92:
+            set kept = list_push(kept, 47)
+        else if code >= 32 and code != 127:
+            set kept = list_push(kept, code)
+    let cleaned = encoding_utf8_decode_lossy(bytes_from_ints(kept))
+    let pieces = text_split(cleaned, "/")
+    var name = text_trim(pieces[len(pieces) - 1])
+    if len(name) == 0 or len(text_replace(name, ".", "")) == 0:
+        set name = "unnamed"
+    return name
+
+# ---- transfer encodings -------------------------------------------------------------------------
+
+record MmBase64:
+    data: Bytes
+    clean: Bool
+
+fn mm_base64_strict(text: Text) -> Option[Bytes]:
+    match base64_decode(text):
+        Ok(data):
+            return Some(data)
+        Err(problem):
+            return None
+
+# Base64 as Python's email package reads it: line breaks dropped; with only alphabet characters, the
+# padding is completed if it is missing; otherwise characters outside the alphabet are skipped and
+# the data ends at the padding; a length that no padding can complete is left as it is. Read in
+# pieces of 1 MiB, so the text of a large attachment is never held whole.
+fn mm_base64(raw: Bytes) -> MmBase64:
+    let total = len(raw)
+    let piece = 1048576
+    var out: List[Bytes] = []
+    var carry = ""
+    var at = 0
+    while true:
+        var stop = at + piece
+        if stop > total:
+            set stop = total
+        let text = carry + text_replace(text_replace(mm_view(raw, at, stop), "\r", ""), "\n", "")
+        if stop < total:
+            let whole = len(text) - len(text) % 4
+            let decoded = mm_base64_strict(text_slice(text, 0, whole))
+            if not is_some(decoded):
+                return mm_base64_lenient(raw)
+            set out = list_push(out, unwrap(decoded))
+            set carry = text_slice(text, whole, len(text))
+            set at = stop
+            continue
+        let rest = len(text) % 4
+        if rest == 1:
+            return mm_base64_lenient(raw)
+        var padded = text
+        if rest == 2:
+            set padded = text + "=="
+        else if rest == 3:
+            set padded = text + "="
+        let decoded = mm_base64_strict(padded)
+        if not is_some(decoded):
+            return mm_base64_lenient(raw)
+        set out = list_push(out, unwrap(decoded))
+        return MmBase64(bytes_join(out), rest == 0)
+    return MmBase64(bytes_join(out), true)
+
+fn mm_base64_lenient(raw: Bytes) -> MmBase64:
+    let total = len(raw)
+    let piece = 1048576
+    var kept: List[Text] = []
+    var at = 0
+    var ended = false
+    while at < total and not ended:
+        var stop = at + piece
+        if stop > total:
+            set stop = total
+        var text = unwrap(regex_replace("[^A-Za-z0-9+/=]", mm_view(raw, at, stop), ""))
+        let pad = text_find(text, "=", 0)
+        if pad >= 0:
+            set text = text_slice(text, 0, pad)
+            set ended = true
+        set kept = list_push(kept, text)
+        set at = stop
+    let text = text_join(kept, "")
+    let rest = len(text) % 4
+    if rest == 1:
+        return MmBase64(bytes_from_text(text_replace(text_replace(mm_view(raw, 0, total), "\r", ""), "\n", "")), false)
+    var padded = text
+    if rest == 2:
+        set padded = text + "=="
+    else if rest == 3:
+        set padded = text + "="
+    let decoded = mm_base64_strict(padded)
+    if is_some(decoded):
+        return MmBase64(unwrap(decoded), false)
+    return MmBase64(bytes_from_text(""), false)
+
+record MmBody:
+    data: Bytes
+    defects: List[Text]
+
+fn mm_transfer_decode(raw: Bytes, encoding: Text, defects: List[Text]) -> MmBody:
+    let name = text_lower(text_trim(encoding))
+    if name == "" or name == "7bit" or name == "8bit" or name == "binary":
+        return MmBody(raw, defects)
+    if name == "quoted-printable":
+        return MmBody(quoted_printable_decode(raw), defects)
+    if name == "base64":
+        let decoded = mm_base64(raw)
+        if decoded.clean:
+            return MmBody(decoded.data, defects)
+        return MmBody(decoded.data, mm_push_defect(defects, "invalid_base64"))
+    return MmBody(raw, mm_push_defect(defects, "unknown_transfer_encoding"))
+
+# ---- parsing ------------------------------------------------------------------------------------
+
+record MmTask:
+    start: Int
+    end: Int
+    parent: Int
+    depth: Int
+    default_type: Text
+    top: Bool
+
+record MmBounds:
+    starts: List[Int]
+    ends: List[Int]
+    found: Bool
+    closed: Bool
+
+# Whether data[at, end) holds only spaces and tabs before its line ending or the end of `end`.
+fn mm_padding_only(data: Bytes, at: Int, end: Int) -> Bool:
+    var pos = at
+    while pos < end:
+        let code = mm_byte(data, pos)
+        if code == 13 or code == 10:
+            return true
+        if code != 32 and code != 9:
+            return false
+        set pos = pos + 1
+    return true
+
+fn mm_line_after(data: Bytes, at: Int, end: Int) -> Int:
+    let newline = mm_find(data, "\n", at, end)
+    if newline < 0:
+        return end
+    return newline + 1
+
+# The line ending just before `at` (a delimiter's start) begins where? CR LF and LF both belong to
+# the delimiter.
+fn mm_before_delimiter(data: Bytes, at: Int, floor: Int) -> Int:
+    var cut = at
+    if cut > floor and mm_byte(data, cut - 1) == 10:
+        set cut = cut - 1
+        if cut > floor and mm_byte(data, cut - 1) == 13:
+            set cut = cut - 1
+    return cut
+
+# A window of the bytes held as Text, kept between searches so that a search that steps past a
+# near miss (`--b1` inside `--b12`) reads on in the same window instead of reading it again.
+record MmWindow:
+    start: Int
+    end: Int
+    text: Text
+    size: Int
+
+record MmHit:
+    at: Int
+    window: MmWindow
+
+fn mm_find_in(data: Bytes, needle: Text, from: Int, limit: Int, window: MmWindow) -> MmHit:
+    let size = len(needle)
+    var current = window
+    var at = from
+    while at + size <= limit:
+        if at >= current.start and at + size <= current.end:
+            let found = text_find(current.text, needle, at - current.start)
+            if found >= 0:
+                return MmHit(current.start + found, current)
+            if current.end >= limit:
+                return MmHit(-1, current)
+            set at = current.end - size + 1
+            if at < from:
+                set at = from
+        var grow = current.size * 2
+        if grow > 1048576:
+            set grow = 1048576
+        var stop = at + grow
+        if stop > limit:
+            set stop = limit
+        set current = MmWindow(at, stop, mm_view(data, at, stop), grow)
+    return MmHit(-1, current)
+
+# data[at, at + count) as Text, read from the window when it holds them.
+fn mm_peek(data: Bytes, window: MmWindow, at: Int, count: Int) -> Text:
+    if at >= window.start and at + count <= window.end:
+        return text_slice(window.text, at - window.start, at - window.start + count)
+    return mm_view(data, at, at + count)
+
+# The parts of a multipart body data[start, end) with this boundary: where each part's bytes start
+# and end. A boundary line is `--boundary` at the start of a line, then optional spaces and tabs; the
+# closing one has `--` after the boundary.
+fn mm_split(data: Bytes, start: Int, end: Int, boundary: Text) -> MmBounds:
+    let delimiter = "--" + boundary
+    let size = len(delimiter)
+    var starts: List[Int] = []
+    var ends: List[Int] = []
+    var found = false
+    var closed = false
+    var open_start = -1
+    var pos = start
+    var window = MmWindow(start, start, "", 2048)
+    while pos < end:
+        var at = -1
+        if pos == start and end - start >= size and mm_view(data, start, start + size) == delimiter:
+            set at = start
+        else:
+            let hit = mm_find_in(data, "\n" + delimiter, pos, end, window)
+            set window = hit.window
+            if hit.at < 0:
+                break
+            set at = hit.at + 1
+        let after = at + size
+        let dashes = after + 2 <= end and mm_peek(data, window, after, 2) == "--"
+        var tail = after
+        if dashes:
+            set tail = after + 2
+        if tail < end and text_find(" \t\r\n", mm_peek(data, window, tail, 1), 0) < 0:
+            set pos = at + 1
+            continue
+        if not mm_padding_only(data, tail, end):
+            set pos = at + 1
+            continue
+        if open_start >= 0:
+            set starts = list_push(starts, open_start)
+            set ends = list_push(ends, mm_before_delimiter(data, at, open_start))
+        set found = true
+        if dashes:
+            set closed = true
+            set open_start = -1
+            break
+        set open_start = mm_line_after(data, tail, end)
+        set pos = open_start
+        if pos >= end:
+            break
+    if open_start >= 0:
+        # No closing boundary: the last line ending would have been the delimiter's, as Python's
+        # email package also reads it.
+        set starts = list_push(starts, open_start)
+        set ends = list_push(ends, mm_before_delimiter(data, end, open_start))
+    return MmBounds(starts, ends, found, closed)
+
+pub fn mime_parse(data: Bytes, limits: MimeLimits) -> Result[MimeMessage, StdError]:
+    let total = len(data)
+    if total > limits.max_bytes:
+        return Err(mm_limit("max_bytes", limits.max_bytes))
+    var defects: List[Text] = []
+    var parts: List[MimePart] = []
+    var tasks: List[MmTask] = [MmTask(0, total, -1, 0, "text/plain", true)]
+    var top_headers: List[MimeHeader] = []
+    while len(tasks) > 0:
+        let task = tasks[len(tasks) - 1]
+        set tasks = list_slice(tasks, 0, len(tasks) - 1)
+        if task.depth > limits.max_depth:
+            return Err(mm_limit("max_depth", limits.max_depth))
+        if len(parts) >= limits.max_parts:
+            return Err(mm_limit("max_parts", limits.max_parts))
+        let head = mm_head(data, task.start, task.end, task.top, limits, defects)?
+        set defects = head.defects
+        if task.top and not head.found:
+            return Err(mm_error("E_MIME_PARSE", "the message has no header block"))
+        let headers = head.headers
+        if task.top:
+            set top_headers = headers
+        let index = len(parts)
+        var content_type = task.default_type
+        var parameters: Map[Text, Text] = {}
+        var boundaries = 0
+        let type_value = mm_raw_header(headers, "content-type")
+        if is_some(type_value):
+            let parsed = mm_parameters(unwrap(type_value), true)
+            if parsed.readable:
+                set content_type = parsed.content_type
+            set parameters = parsed.parameters
+            set boundaries = parsed.boundaries
+        var disposition = ""
+        var filename = ""
+        let disposition_value = mm_raw_header(headers, "content-disposition")
+        if is_some(disposition_value):
+            let parsed = mm_parameters(unwrap(disposition_value), false)
+            set disposition = parsed.content_type
+            let name = map_get(parsed.parameters, "filename")
+            if is_some(name) and len(unwrap(name)) > 0:
+                set filename = mm_sanitize_name(unwrap(name))
+        if filename == "":
+            let name = map_get(parameters, "name")
+            if is_some(name) and len(unwrap(name)) > 0:
+                set filename = mm_sanitize_name(unwrap(name))
+        var content_id = ""
+        let id_value = mm_raw_header(headers, "content-id")
+        if is_some(id_value):
+            set content_id = text_trim(unwrap(id_value))
+            if text_starts_with(content_id, "<") and text_ends_with(content_id, ">"):
+                set content_id = text_slice(content_id, 1, len(content_id) - 1)
+        var encoding = ""
+        let encoding_value = mm_raw_header(headers, "content-transfer-encoding")
+        if is_some(encoding_value):
+            set encoding = unwrap(encoding_value)
+        let body_start = head.body_start
+        var body = bytes_from_text("")
+        var children: List[MmTask] = []
+        if text_starts_with(content_type, "multipart/"):
+            let boundary = map_get(parameters, "boundary")
+            if boundaries > 1:
+                set defects = mm_push_defect(defects, "repeated_boundary_parameter")
+            if not is_some(boundary) or len(unwrap(boundary)) == 0:
+                set defects = mm_push_defect(defects, "no_boundary_parameter")
+                set body = bytes_slice(data, body_start, task.end)
+            else:
+                if task.depth + 1 > limits.max_depth:
+                    return Err(mm_limit("max_depth", limits.max_depth))
+                let bounds = mm_split(data, body_start, task.end, unwrap(boundary))
+                if not bounds.found:
+                    set defects = mm_push_defect(defects, "no_start_boundary")
+                    set body = bytes_slice(data, body_start, task.end)
+                else:
+                    if not bounds.closed:
+                        set defects = mm_push_defect(defects, "no_closing_boundary")
+                    var child_type = "text/plain"
+                    if content_type == "multipart/digest":
+                        set child_type = "message/rfc822"
+                    var at = len(bounds.starts) - 1
+                    while at >= 0:
+                        set children = list_push(children, MmTask(bounds.starts[at], bounds.ends[at], index, task.depth + 1, child_type, false))
+                        set at = at - 1
+        else:
+            let raw = bytes_slice(data, body_start, task.end)
+            let decoded = mm_transfer_decode(raw, encoding, defects)
+            set defects = decoded.defects
+            set body = decoded.data
+            let identity = text_lower(text_trim(encoding))
+            if content_type == "message/rfc822" and (identity == "" or identity == "7bit" or identity == "8bit" or identity == "binary"):
+                set children = [MmTask(body_start, task.end, index, task.depth + 1, "text/plain", false)]
+            if text_starts_with(content_type, "text/"):
+                let charset = map_get(parameters, "charset")
+                if is_some(charset) and not mm_charset(unwrap(charset)).known:
+                    set defects = mm_push_defect(defects, "unknown_charset")
+        for header in headers:
+            if text_find(header.value, "=?", 0) >= 0 and mm_decode_words(header.value).unknown:
+                set defects = mm_push_defect(defects, "unknown_charset")
+        set parts = list_push(parts, MimePart(index, task.parent, task.depth, headers, content_type, parameters, disposition, filename, content_id, body))
+        set tasks = list_concat(tasks, children)
+    return Ok(MimeMessage(top_headers, parts, defects))
+
+# ---- reading values -----------------------------------------------------------------------------
+
+# The `<...>` items of a value, in order; the whitespace-separated words when it has none.
+fn mm_ids(value: Text) -> List[Text]:
+    var ids: List[Text] = []
+    var pos = 0
+    while true:
+        let open = text_find(value, "<", pos)
+        if open < 0:
+            break
+        let close = text_find(value, ">", open)
+        if close < 0:
+            break
+        set ids = list_push(ids, text_replace(text_replace(text_slice(value, open, close + 1), " ", ""), "\t", ""))
+        set pos = close + 1
+    if len(ids) == 0:
+        for word in text_split(text_collapse_whitespace(text_trim(value)), " "):
+            if len(word) > 0:
+                set ids = list_push(ids, word)
+    return ids
+
+pub fn mime_message_id(message: MimeMessage) -> Text:
+    let value = mm_raw_header(message.headers, "message-id")
+    if not is_some(value):
+        return ""
+    let ids = mm_ids(unwrap(value))
+    if len(ids) == 0:
+        return ""
+    return ids[0]
+
+pub fn mime_references(message: MimeMessage) -> List[Text]:
+    var out: List[Text] = []
+    for name in ["in-reply-to", "references"]:
+        for header in message.headers:
+            if text_lower(header.name) == name:
+                for id in mm_ids(header.value):
+                    if not list_contains(out, id):
+                        set out = list_push(out, id)
+    return out
+
+pub fn mime_part_text(part: MimePart) -> Result[Text, StdError]:
+    if text_starts_with(part.content_type, "multipart/"):
+        return Err(mm_error("E_MIME_PARSE", "a multipart has no text of its own"))
+    var label = "us-ascii"
+    let charset = map_get(part.parameters, "charset")
+    if is_some(charset) and len(text_trim(unwrap(charset))) > 0:
+        set label = text_trim(unwrap(charset))
+    return Ok(mm_decode_text(part.body, mm_charset(label).name))
+
+fn mm_is_attachment(part: MimePart) -> Bool:
+    return part.disposition == "attachment"
+
+fn mm_children(message: MimeMessage, index: Int) -> List[Int]:
+    var out: List[Int] = []
+    for part in message.parts:
+        if part.parent == index:
+            set out = list_push(out, part.index)
+    return out
+
+# The candidates EmailMessage._find_body yields for one subtype, in order: the first wins.
+fn mm_find_body(message: MimeMessage, index: Int, subtype: Text) -> Int:
+    let part = message.parts[index]
+    if mm_is_attachment(part):
+        return -1
+    if part.content_type == "text/" + subtype:
+        return index
+    if text_starts_with(part.content_type, "text/") or not text_starts_with(part.content_type, "multipart/"):
+        return -1
+    let children = mm_children(message, index)
+    if len(children) == 0:
+        return -1
+    if part.content_type != "multipart/related":
+        for child in children:
+            let found = mm_find_body(message, child, subtype)
+            if found >= 0:
+                return found
+        return -1
+    var candidate = children[0]
+    let start = map_get(part.parameters, "start")
+    if is_some(start) and len(unwrap(start)) > 0:
+        var wanted = text_trim(unwrap(start))
+        if text_starts_with(wanted, "<") and text_ends_with(wanted, ">"):
+            set wanted = text_slice(wanted, 1, len(wanted) - 1)
+        for child in children:
+            if message.parts[child].content_id == wanted:
+                set candidate = child
+                break
+    return mm_find_body(message, candidate, subtype)
+
+fn mm_body(message: MimeMessage, subtype: Text) -> Option[Text]:
+    if len(message.parts) == 0:
+        return None
+    let found = mm_find_body(message, 0, subtype)
+    if found < 0:
+        return None
+    match mime_part_text(message.parts[found]):
+        Ok(text):
+            return Some(text)
+        Err(problem):
+            return None
+
+pub fn mime_body_plain(message: MimeMessage) -> Option[Text]:
+    return mm_body(message, "plain")
+
+pub fn mime_body_html(message: MimeMessage) -> Option[Text]:
+    return mm_body(message, "html")
+
+pub fn mime_attachments(message: MimeMessage) -> List[MimePart]:
+    var out: List[MimePart] = []
+    if len(message.parts) == 0:
+        return out
+    let plain = mm_find_body(message, 0, "plain")
+    let html = mm_find_body(message, 0, "html")
+    for part in message.parts:
+        if part.index == 0 or part.index == plain or part.index == html:
+            continue
+        if text_starts_with(part.content_type, "multipart/") and len(part.body) == 0:
+            continue
+        # Skip what sits inside a message/rfc822 part: that part stands for it.
+        var inside = false
+        var up = part.parent
+        while up >= 0:
+            if message.parts[up].content_type == "message/rfc822":
+                set inside = true
+                break
+            set up = message.parts[up].parent
+        if inside:
+            continue
+        set out = list_push(out, part)
+    return out
+
+# ---- addresses ----------------------------------------------------------------------------------
+
+# A display name: its words with one space where whitespace stood between them, quoted text kept as
+# written, comments dropped, encoded words decoded.
+fn mm_phrase(tokens: List[MmToken]) -> Text:
+    var words: List[Text] = []
+    for token in tokens:
+        if token.kind == "comment":
+            continue
+        if len(words) > 0 and token.space:
+            set words = list_push(words, " ")
+        set words = list_push(words, token.text)
+    return mm_decode_words(text_join(words, "")).text
+
+fn mm_atext_only(text: Text) -> Bool:
+    if len(text) == 0:
+        return false
+    for c in text_chars(text):
+        if text_find("()<>[]:;@\\,.\" \t", c, 0) >= 0:
+            return false
+    return true
+
+fn mm_spec(tokens: List[MmToken]) -> Text:
+    var parts: List[Text] = []
+    for token in tokens:
+        if token.kind == "comment":
+            continue
+        if token.kind == "quoted":
+            if mm_atext_only(token.text):
+                set parts = list_push(parts, token.text)
+            else:
+                set parts = list_push(parts, "\"" + text_replace(text_replace(token.text, "\\", "\\\\"), "\"", "\\\"") + "\"")
+        else:
+            set parts = list_push(parts, token.text)
+    return text_join(parts, "")
+
+pub fn mime_addresses(value: Text) -> Result[List[MimeAddress], StdError]:
+    let read = mm_tokens(value, "()<>[]:;@\\,.", true)
+    if not read.ok:
+        return Err(mm_error("E_MIME_PARSE", "an address list has an unclosed quote, comment or literal"))
+    let tokens = read.tokens
+    let size = len(tokens)
+    var out: List[MimeAddress] = []
+    var group = ""
+    var pending: List[MmToken] = []
+    var at = 0
+    while at <= size:
+        var token = MmToken("end", "", false)
+        if at < size:
+            set token = tokens[at]
+        if token.kind == "special" and token.text == "<":
+            var close = at + 1
+            while close < size and not (tokens[close].kind == "special" and tokens[close].text == ">"):
+                set close = close + 1
+            if close >= size:
+                return Err(mm_error("E_MIME_PARSE", "an address has an unclosed angle bracket"))
+            var inner = list_slice(tokens, at + 1, close)
+            # An obsolete route (`<@a,@b:x@y>`) is dropped.
+            var colon = -1
+            var index = 0
+            for item in inner:
+                if item.kind == "special" and item.text == ":":
+                    set colon = index
+                set index = index + 1
+            if colon >= 0:
+                set inner = list_slice(inner, colon + 1, len(inner))
+            set out = list_push(out, MimeAddress(mm_phrase(pending), mm_spec(inner), group))
+            set pending = []
+            set at = close + 1
+            # Skip to the next separator.
+            while at < size and not (tokens[at].kind == "special" and (tokens[at].text == "," or tokens[at].text == ";")):
+                set at = at + 1
+            continue
+        if token.kind == "special" and token.text == ":" and group == "":
+            set group = mm_phrase(pending)
+            set out = list_push(out, MimeAddress(group, "", group))
+            set pending = []
+            set at = at + 1
+            continue
+        if token.kind == "end" or token.kind == "special" and (token.text == "," or token.text == ";"):
+            var meaningful: List[MmToken] = []
+            for item in pending:
+                if item.kind != "comment":
+                    set meaningful = list_push(meaningful, item)
+            if len(meaningful) > 0:
+                set out = list_push(out, MimeAddress("", mm_spec(meaningful), group))
+            set pending = []
+            if token.kind == "special" and token.text == ";":
+                set group = ""
+            set at = at + 1
+            continue
+        set pending = list_push(pending, token)
+        set at = at + 1
+    return Ok(out)
+
+# ---- dates --------------------------------------------------------------------------------------
+
+fn mm_days_from_civil(year: Int, month: Int, day: Int) -> Int:
+    var y = year
+    if month <= 2:
+        set y = y - 1
+    let era = y // 400
+    let year_of_era = y - era * 400
+    var shifted = month - 3
+    if month <= 2:
+        set shifted = month + 9
+    let day_of_year = (153 * shifted + 2) // 5 + day - 1
+    let day_of_era = year_of_era * 365 + year_of_era // 4 - year_of_era // 100 + day_of_year
+    return era * 146097 + day_of_era - 719468
+
+fn mm_int(text: Text) -> Int:
+    if len(text) == 0:
+        return -1
+    for c in text_chars(text):
+        if text_find("0123456789", c, 0) < 0:
+            return -1
+    match text_parse_int(text):
+        Ok(value):
+            return value
+        Err(problem):
+            return -1
+
+fn mm_month(name: Text) -> Int:
+    let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    let short = text_lower(mm_slice(name, 0, 3))
+    var index = 0
+    while index < 12:
+        if months[index] == short:
+            return index + 1
+        set index = index + 1
+    return 0
+
+fn mm_month_days(year: Int, month: Int) -> Int:
+    if month == 2:
+        if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0):
+            return 29
+        return 28
+    if month == 4 or month == 6 or month == 9 or month == 11:
+        return 30
+    return 31
+
+# A zone to its offset east of UTC in minutes, or -100000 when it is not a zone.
+fn mm_zone(zone: Text) -> Int:
+    let upper = text_upper(zone)
+    if upper == "UT" or upper == "GMT" or upper == "Z" or upper == "UTC":
+        return 0
+    let names = ["EST", "EDT", "CST", "CDT", "MST", "MDT", "PST", "PDT"]
+    let offsets = [-300, -240, -360, -300, -420, -360, -480, -420]
+    var index = 0
+    while index < 8:
+        if names[index] == upper:
+            return offsets[index]
+        set index = index + 1
+    if len(zone) == 5 and (text_starts_with(zone, "+") or text_starts_with(zone, "-")):
+        let digits = mm_int(text_slice(zone, 1, 5))
+        if digits < 0:
+            return -100000
+        let minutes = digits // 100 * 60 + digits % 100
+        if text_starts_with(zone, "-"):
+            return 0 - minutes
+        return minutes
+    if len(zone) == 1:
+        return 0
+    return -100000
+
+pub fn mime_date(value: Text) -> Result[Instant, StdError]:
+    let bad = mm_error("E_MIME_PARSE", "not an RFC 5322 date: " + value)
+    var clean = value
+    let comment = text_find(clean, "(", 0)
+    if comment >= 0:
+        set clean = text_slice(clean, 0, comment)
+    let words = text_split(text_collapse_whitespace(text_trim(text_replace(clean, ",", " "))), " ")
+    var at = 0
+    if len(words) > 0 and mm_month(words[0]) == 0 and mm_int(words[0]) < 0:
+        set at = 1
+    if len(words) < at + 4:
+        return Err(bad)
+    var day = mm_int(words[at])
+    var month = mm_month(words[at + 1])
+    if day < 0 and mm_month(words[at]) > 0:
+        set month = mm_month(words[at])
+        set day = mm_int(words[at + 1])
+    var year = mm_int(words[at + 2])
+    if day < 1 or month == 0 or year < 0:
+        return Err(bad)
+    if len(words[at + 2]) <= 2:
+        if year < 50:
+            set year = year + 2000
+        else:
+            set year = year + 1900
+    else if len(words[at + 2]) == 3:
+        set year = year + 1900
+    if day > mm_month_days(year, month):
+        return Err(bad)
+    let clock = text_split(words[at + 3], ":")
+    if len(clock) < 2 or len(clock) > 3:
+        return Err(bad)
+    let hour = mm_int(clock[0])
+    let minute = mm_int(clock[1])
+    var second = 0
+    if len(clock) == 3:
+        set second = mm_int(clock[2])
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59:
+        return Err(bad)
+    var offset = 0
+    if len(words) > at + 4:
+        set offset = mm_zone(words[at + 4])
+        if offset == -100000:
+            return Err(bad)
+    let seconds = mm_days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset * 60
+    return Ok(Instant(seconds * 1000000))
+
+# ---- writing ------------------------------------------------------------------------------------
+
+fn mm_draft_error(message: Text) -> StdError:
+    return mm_error("E_MIME_DRAFT", message)
+
+fn mm_has_break(text: Text) -> Bool:
+    return text_find(text, "\r", 0) >= 0 or text_find(text, "\n", 0) >= 0
+
+fn mm_check_line(text: Text, what: Text) -> Result[Bool, StdError]:
+    if mm_has_break(text):
+        return Err(mm_draft_error("header injection: " + what + " holds a line break"))
+    return Ok(true)
+
+fn mm_is_ascii(text: Text) -> Bool:
+    return len(bytes_from_text(text)) == len(text)
+
+fn mm_dot_atom_ok(text: Text) -> Bool:
+    if len(text) == 0 or text_starts_with(text, ".") or text_ends_with(text, ".") or text_find(text, "..", 0) >= 0:
+        return false
+    for c in text_chars(text):
+        if text_find("()<>[]:;@\\,\" \t\r\n", c, 0) >= 0:
+            return false
+        let code = bytes_to_ints(bytes_from_text(c))[0]
+        if code < 32 or code == 127:
+            return false
+    return true
+
+fn mm_address_ok(address: Text) -> Bool:
+    var at = -1
+    var pos = 0
+    while true:
+        let found = text_find(address, "@", pos)
+        if found < 0:
+            break
+        set at = found
+        set pos = found + 1
+    if at <= 0 or at == len(address) - 1:
+        return false
+    let local = text_slice(address, 0, at)
+    let domain = text_slice(address, at + 1, len(address))
+    var local_ok = mm_dot_atom_ok(local)
+    if not local_ok and len(local) >= 2 and text_starts_with(local, "\"") and text_ends_with(local, "\""):
+        set local_ok = not mm_has_break(local)
+    var domain_ok = mm_dot_atom_ok(domain)
+    if not domain_ok and text_starts_with(domain, "[") and text_ends_with(domain, "]"):
+        set domain_ok = not mm_has_break(domain) and text_find(text_slice(domain, 1, len(domain) - 1), "[", 0) < 0 and text_find(text_slice(domain, 1, len(domain) - 1), "]", 0) < 0
+    return local_ok and domain_ok
+
+# RFC 2047 B words in UTF-8, each at most 75 characters, joined by folding whitespace.
+fn mm_encode_words(text: Text) -> List[Text]:
+    var words: List[Text] = []
+    var chunk: List[Text] = []
+    var size = 0
+    for c in text_chars(text):
+        let width = len(bytes_from_text(c))
+        if size + width > 45 and size > 0:
+            set words = list_push(words, "=?utf-8?b?" + base64_encode(bytes_from_text(text_join(chunk, ""))) + "?=")
+            set chunk = []
+            set size = 0
+        set chunk = list_push(chunk, c)
+        set size = size + width
+    if size > 0:
+        set words = list_push(words, "=?utf-8?b?" + base64_encode(bytes_from_text(text_join(chunk, ""))) + "?=")
+    return words
+
+fn mm_needs_words(text: Text) -> Bool:
+    if not mm_is_ascii(text) or text_find(text, "=?", 0) >= 0:
+        return true
+    for word in text_split(text, " "):
+        if len(word) > 900:
+            return true
+    return false
+
+# Folds `Name: value` at whitespace so lines stay within 78 characters where a space allows.
+fn mm_fold(name: Text, value: Text) -> Text:
+    let first = name + ": " + value
+    if len(first) <= 78:
+        return first + "\r\n"
+    var out: List[Text] = [name + ":"]
+    var width = len(name) + 1
+    for word in text_split(value, " "):
+        let piece = " " + word
+        if width + len(piece) > 78 and width > len(name) + 1:
+            set out = list_push(out, "\r\n")
+            set width = 0
+        set out = list_push(out, piece)
+        set width = width + len(piece)
+    return text_join(out, "") + "\r\n"
+
+fn mm_unstructured(name: Text, value: Text) -> Text:
+    if mm_needs_words(value):
+        return mm_fold(name, text_join(mm_encode_words(value), " "))
+    return mm_fold(name, value)
+
+fn mm_display(name: Text) -> Text:
+    if len(name) == 0:
+        return ""
+    if mm_needs_words(name):
+        return text_join(mm_encode_words(name), " ")
+    let words = text_split(name, " ")
+    var plain = text_collapse_whitespace(text_trim(name)) == name
+    for word in words:
+        if not mm_atext_only(word):
+            set plain = false
+    if plain:
+        return name
+    return "\"" + text_replace(text_replace(name, "\\", "\\\\"), "\"", "\\\"") + "\""
+
+fn mm_mailbox(address: MimeAddress) -> Text:
+    if len(address.name) == 0:
+        return address.address
+    return mm_display(address.name) + " <" + address.address + ">"
+
+fn mm_check_address(address: MimeAddress, what: Text) -> Result[Bool, StdError]:
+    let named = mm_check_line(address.name, what + " name")?
+    let line = mm_check_line(address.address, what + " address")?
+    if not mm_address_ok(address.address):
+        return Err(mm_draft_error(what + " address `" + address.address + "` is not local@domain"))
+    return Ok(true)
+
+fn mm_id_ok(id: Text) -> Bool:
+    if not (text_starts_with(id, "<") and text_ends_with(id, ">")) or mm_has_break(id):
+        return false
+    let inner = text_slice(id, 1, len(id) - 1)
+    return text_find(inner, "@", 0) > 0 and text_find(inner, "<", 0) < 0 and text_find(inner, ">", 0) < 0 and text_find(inner, " ", 0) < 0
+
+fn mm_two_digits(value: Int) -> Text:
+    if value < 10:
+        return "0" + int_to_text(value)
+    return int_to_text(value)
+
+fn mm_format_date(instant: Instant) -> Text:
+    let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let civil = utc_datetime(instant)
+    return days[utc_weekday(instant) - 1] + ", " + int_to_text(civil.day) + " " + months[civil.month - 1] + " " + int_to_text(civil.year) + " " + mm_two_digits(civil.hour) + ":" + mm_two_digits(civil.minute) + ":" + mm_two_digits(civil.second) + " +0000"
+
+fn mm_crlf(text: Text) -> Text:
+    return text_replace(text_replace(text_replace(text, "\r\n", "\n"), "\r", "\n"), "\n", "\r\n")
+
+fn mm_text_entity(subtype: Text, text: Text) -> Bytes:
+    let head = "Content-Type: text/" + subtype + "; charset=\"utf-8\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
+    return bytes_join([bytes_from_text(head), quoted_printable_encode(bytes_from_text(mm_crlf(text)))])
+
+fn mm_base64_lines(data: Bytes) -> Bytes:
+    let encoded = base64_encode(data)
+    var lines: List[Text] = []
+    var at = 0
+    let size = len(encoded)
+    while at < size:
+        var stop = at + 76
+        if stop > size:
+            set stop = size
+        set lines = list_push(lines, text_slice(encoded, at, stop))
+        set at = stop
+    return bytes_from_text(text_join(lines, "\r\n"))
+
+fn mm_type_ok(content_type: Text) -> Bool:
+    let slash = text_find(content_type, "/", 0)
+    if slash <= 0 or slash == len(content_type) - 1:
+        return false
+    for piece in [text_slice(content_type, 0, slash), text_slice(content_type, slash + 1, len(content_type))]:
+        for c in text_chars(piece):
+            let code = bytes_to_ints(bytes_from_text(c))[0]
+            if code <= 32 or code >= 127 or text_find("()<>@,;:\\\"/[]?=", c, 0) >= 0:
+                return false
+    return true
+
+fn mm_filename_parameter(name: Text, value: Text) -> Text:
+    if mm_is_ascii(value) and text_find(value, "\"", 0) < 0 and text_find(value, "\\", 0) < 0 and text_find(value, "=?", 0) < 0:
+        return name + "=\"" + value + "\""
+    return name + "*=utf-8''" + url_encode_component(value)
+
+fn mm_attachment_entity(attachment: MimeAttachment) -> Result[Bytes, StdError]:
+    let named = mm_check_line(attachment.filename, "an attachment filename")?
+    let typed = mm_check_line(attachment.content_type, "an attachment content type")?
+    let identified = mm_check_line(attachment.inline_id, "an attachment inline_id")?
+    if not mm_type_ok(attachment.content_type):
+        return Err(mm_draft_error("content type `" + attachment.content_type + "` is not type/subtype"))
+    var head: List[Text] = []
+    var type_line = attachment.content_type
+    if len(attachment.filename) > 0:
+        set type_line = type_line + "; " + mm_filename_parameter("name", attachment.filename)
+    set head = list_push(head, mm_fold("Content-Type", type_line))
+    var disposition = "attachment"
+    if len(attachment.inline_id) > 0:
+        set disposition = "inline"
+        if text_find(attachment.inline_id, "<", 0) >= 0 or text_find(attachment.inline_id, ">", 0) >= 0 or text_find(attachment.inline_id, " ", 0) >= 0:
+            return Err(mm_draft_error("inline_id `" + attachment.inline_id + "` must be a Content-ID without angle brackets or spaces"))
+        set head = list_push(head, "Content-ID: <" + attachment.inline_id + ">\r\n")
+    if len(attachment.filename) > 0:
+        set disposition = disposition + "; " + mm_filename_parameter("filename", attachment.filename)
+    set head = list_push(head, mm_fold("Content-Disposition", disposition))
+    set head = list_push(head, "Content-Transfer-Encoding: base64\r\n\r\n")
+    return Ok(bytes_join([bytes_from_text(text_join(head, "")), mm_base64_lines(attachment.data)]))
+
+fn mm_multipart(subtype: Text, boundary: Text, children: List[Bytes]) -> Bytes:
+    var pieces: List[Bytes] = [bytes_from_text("Content-Type: multipart/" + subtype + "; boundary=\"" + boundary + "\"\r\n\r\n")]
+    for child in children:
+        set pieces = list_push(pieces, bytes_from_text("--" + boundary + "\r\n"))
+        set pieces = list_push(pieces, child)
+        set pieces = list_push(pieces, bytes_from_text("\r\n"))
+    set pieces = list_push(pieces, bytes_from_text("--" + boundary + "--\r\n"))
+    return bytes_join(pieces)
+
+fn mm_reserved_header(name: Text) -> Bool:
+    let lower = text_lower(name)
+    return list_contains(["from", "to", "cc", "bcc", "subject", "date", "message-id", "in-reply-to", "references", "mime-version"], lower) or text_starts_with(lower, "content-")
+
+pub fn mime_new_message_id(domain: Text) -> Result[Text, StdError]:
+    if not mm_dot_atom_ok(domain):
+        return Err(mm_draft_error("`" + domain + "` is not a domain"))
+    let random = crypto_random_hex(16)?
+    return Ok("<" + random + "@" + domain + ">")
+
+pub fn mime_build(draft: MimeDraft) -> Result[Bytes, StdError]:
+    let checked_from = mm_check_address(draft.from_address, "from")?
+    if len(draft.to) + len(draft.cc) + len(draft.bcc) == 0:
+        return Err(mm_draft_error("the draft has no recipient in to, cc or bcc"))
+    for address in draft.to:
+        let checked = mm_check_address(address, "a to")?
+    for address in draft.cc:
+        let checked = mm_check_address(address, "a cc")?
+    for address in draft.bcc:
+        let checked = mm_check_address(address, "a bcc")?
+    let subject_ok = mm_check_line(draft.subject, "the subject")?
+    if len(draft.message_id) > 0 and not mm_id_ok(draft.message_id):
+        return Err(mm_draft_error("message_id `" + draft.message_id + "` is not <left@right>"))
+    if len(draft.in_reply_to) > 0 and not mm_id_ok(draft.in_reply_to):
+        return Err(mm_draft_error("in_reply_to `" + draft.in_reply_to + "` is not <left@right>"))
+    for id in draft.references:
+        if not mm_id_ok(id):
+            return Err(mm_draft_error("a reference `" + id + "` is not <left@right>"))
+    for header in draft.extra_headers:
+        let line = mm_check_line(header.name, "a header name")?
+        let value = mm_check_line(header.value, "the value of " + header.name)?
+        if not mm_field_name_ok(header.name):
+            return Err(mm_draft_error("`" + header.name + "` is not a header field name"))
+        if mm_reserved_header(header.name):
+            return Err(mm_draft_error("mime_build writes " + header.name + " itself"))
+    var head: List[Text] = []
+    set head = list_push(head, "Date: " + mm_format_date(draft.date) + "\r\n")
+    set head = list_push(head, mm_fold("From", mm_mailbox(draft.from_address)))
+    if len(draft.to) > 0:
+        set head = list_push(head, mm_fold("To", text_join(map_list(draft.to, mm_mailbox), ", ")))
+    if len(draft.cc) > 0:
+        set head = list_push(head, mm_fold("Cc", text_join(map_list(draft.cc, mm_mailbox), ", ")))
+    set head = list_push(head, mm_unstructured("Subject", draft.subject))
+    if len(draft.message_id) > 0:
+        set head = list_push(head, "Message-ID: " + draft.message_id + "\r\n")
+    if len(draft.in_reply_to) > 0:
+        set head = list_push(head, mm_fold("In-Reply-To", draft.in_reply_to))
+    if len(draft.references) > 0:
+        set head = list_push(head, mm_fold("References", text_join(draft.references, " ")))
+    for header in draft.extra_headers:
+        set head = list_push(head, mm_unstructured(header.name, header.value))
+    set head = list_push(head, "MIME-Version: 1.0\r\n")
+    var inline: List[Bytes] = []
+    var regular: List[Bytes] = []
+    for attachment in draft.attachments:
+        let entity = mm_attachment_entity(attachment)?
+        if len(attachment.inline_id) > 0 and len(draft.html) > 0:
+            set inline = list_push(inline, entity)
+        else:
+            set regular = list_push(regular, entity)
+    var html = bytes_from_text("")
+    if len(draft.html) > 0:
+        set html = mm_text_entity("html", draft.html)
+        if len(inline) > 0:
+            set html = mm_multipart("related", "=_guion_related", list_concat([html], inline))
+    var body = mm_text_entity("plain", draft.plain)
+    if len(draft.html) > 0:
+        if len(draft.plain) > 0:
+            set body = mm_multipart("alternative", "=_guion_alternative", [body, html])
+        else:
+            set body = html
+    if len(regular) > 0:
+        set body = mm_multipart("mixed", "=_guion_mixed", list_concat([body], regular))
+    return Ok(bytes_join([bytes_from_text(text_join(head, "")), body]))

@@ -1,0 +1,40 @@
+From: Barbara Liskov <barbara@example.org>
+To: Ken Thompson <ken@example.net>
+Subject: Fwd: inner 7
+Date: Wed, 21 Jan 2026 19:12:48 +0100
+Message-ID: <msg0156@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fwd-7"
+
+--fwd-7
+Content-Type: text/plain
+
+Forwarding a message.
+
+--fwd-7
+Content-Type: message/rfc822
+
+From: Edsger Dijkstra <edsger@example.com>
+To: Barbara Liskov <barbara@example.org>
+Subject: Inner multipart 7
+Date: Mon, 12 Jan 2026 06:49:31 -0800
+Message-ID: <msg0907@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fwd-in-7"
+
+--fwd-in-7
+Content-Type: text/plain
+
+inner plain
+
+--fwd-in-7
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="in.pdf"
+
+JVBERi0xLjQKMSAwIG9iaiA8PCAvVHlwZSAvQ2F0YWxvZyA+PiBlbmRvYmoKdHJhaWxlciA8PCAv
+Um9vdCAxIDAgUiA+PgolJUVPRgo=
+
+--fwd-in-7--
+
+--fwd-7--

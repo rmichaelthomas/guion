@@ -1,0 +1,4 @@
+- The GitHub Actions workflows were not run from here (the CI run on the pull request is the first). The speed gate was not run on a GitHub runner.
+- A physical iOS device: none was attached. The simulator run in E1 was done by hand and is not repeated by the script.
+- The Python acceptance tests (`evaluation/tests`) run under `python-interop`; their result is recorded in the pull request, not by this script.
+- Miri and the release-target matrices were not run.

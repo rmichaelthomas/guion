@@ -1,0 +1,12 @@
+From: Grace Hopper <grace@example.org>
+To: Alan Turing <alan@example.net>
+Subject: Quoted printable 5
+Date: Sat, 10 Jan 2026 12:55:25 -0800
+Message-ID: <msg0025@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Caf=C3=A9 =3D 5; zeta eta theta iota kappa alpha beta gamma delta epsilon z=
+eta eta theta iota kappa alpha beta with a long line that will need a soft =
+line break because it runs on and on past seventy-six characters

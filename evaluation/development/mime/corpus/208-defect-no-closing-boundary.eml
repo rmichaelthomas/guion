@@ -1,0 +1,16 @@
+From: Ada Lovelace <ada@example.com>
+To: Grace Hopper <grace@example.org>
+Subject: Never closes
+Date: Tue, 13 Jan 2026 15:16:04 +0530
+Message-ID: <msg0208@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="open"
+
+--open
+Content-Type: text/plain
+
+first
+--open
+Content-Type: text/plain
+
+last part runs to the end

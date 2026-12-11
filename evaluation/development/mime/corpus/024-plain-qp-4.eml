@@ -1,0 +1,12 @@
+From: Ada Lovelace <ada@example.com>
+To: Grace Hopper <grace@example.org>
+Subject: Quoted printable 4
+Date: Fri, 9 Jan 2026 07:48:12 +0900
+Message-ID: <msg0024@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Caf=C3=A9 =3D 4; epsilon zeta eta theta iota kappa alpha beta gamma delta e=
+psilon zeta eta theta iota kappa with a long line that will need a soft lin=
+e break because it runs on and on past seventy-six characters

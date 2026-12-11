@@ -1,0 +1,8 @@
+From: "Sender, The" <sender@example.com>
+To: "quoted \"inner\" name" <q@example.com>
+Cc: <bare@example.com>
+Subject: Addresses 5
+Date: Fri, 9 Jan 2026 11:08:32 +0900
+Message-ID: <addr5@example.com>
+
+body

@@ -1,0 +1,21 @@
+From: Ada Lovelace <ada@example.com>
+To: Grace Hopper <grace@example.org>
+Subject: Invite
+Date: Sat, 17 Jan 2026 15:04:16 -0500
+Message-ID: <msg0232@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="cal"
+
+--cal
+Content-Type: text/plain
+
+invite
+
+--cal
+Content-Type: text/calendar; method=REQUEST; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+BEGIN:VCALENDAR
+END:VCALENDAR
+
+--cal--

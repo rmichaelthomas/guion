@@ -1,0 +1,35 @@
+From: Alan Turing <alan@example.net>
+To: Edsger Dijkstra <edsger@example.com>
+Subject: Related 4
+Date: Mon, 19 Jan 2026 01:18:42 +0100
+Message-ID: <msg0114@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-rel-4"
+
+--alt-rel-4
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Logo attached inline.
+
+--alt-rel-4
+Content-Type: multipart/related; boundary="rel-4"
+
+--rel-4
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<p>Logo: <img src="cid:logo4@example.com"></p>
+
+--rel-4
+Content-Type: image/png; name="logo.png"
+Content-Transfer-Encoding: base64
+Content-ID: <logo4@example.com>
+Content-Disposition: inline; filename="logo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAFUok9dAAAA
+AElFTkSuQmCC
+
+--rel-4--
+
+--alt-rel-4--

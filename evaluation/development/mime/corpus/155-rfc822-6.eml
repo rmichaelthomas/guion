@@ -1,0 +1,29 @@
+From: Edsger Dijkstra <edsger@example.com>
+To: Barbara Liskov <barbara@example.org>
+Subject: Fwd: inner 6
+Date: Tue, 20 Jan 2026 14:05:35 -0500
+Message-ID: <msg0155@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fwd-6"
+
+--fwd-6
+Content-Type: text/plain
+
+Forwarding a message.
+
+--fwd-6
+Content-Type: message/rfc822
+Content-Disposition: inline
+
+From: Alan Turing <alan@example.net>
+To: Edsger Dijkstra <edsger@example.com>
+Subject: Inner message 6
+Date: Sun, 11 Jan 2026 01:42:18 +0900
+Message-ID: <msg0906@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Forwarded text 6
+
+--fwd-6--

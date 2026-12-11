@@ -4982,6 +4982,347 @@
       ],
       "result": "Result[Int, List[Text]]",
       "operation": "TlsAcceptVerified"
+    },
+    {
+      "name": "native_xml_parse",
+      "parameters": [
+        "Bytes",
+        "List[Int]"
+      ],
+      "result": "Result[XmlDocument, Record[StdError]]",
+      "operation": "XmlParse"
+    },
+    {
+      "name": "native_xml_new",
+      "parameters": [
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[XmlDocument, Record[StdError]]",
+      "operation": "XmlNew"
+    },
+    {
+      "name": "native_xml_root",
+      "parameters": [
+        "XmlDocument"
+      ],
+      "result": "Int",
+      "operation": "XmlRoot"
+    },
+    {
+      "name": "native_xml_kind",
+      "parameters": [
+        "XmlDocument",
+        "Int"
+      ],
+      "result": "Text",
+      "operation": "XmlKind"
+    },
+    {
+      "name": "native_xml_name",
+      "parameters": [
+        "XmlDocument",
+        "Int"
+      ],
+      "result": "List[Text]",
+      "operation": "XmlName"
+    },
+    {
+      "name": "native_xml_attributes",
+      "parameters": [
+        "XmlDocument",
+        "Int"
+      ],
+      "result": "List[Text]",
+      "operation": "XmlAttributes"
+    },
+    {
+      "name": "native_xml_attribute",
+      "parameters": [
+        "XmlDocument",
+        "Int",
+        "Text",
+        "Text"
+      ],
+      "result": "Option[Text]",
+      "operation": "XmlAttribute"
+    },
+    {
+      "name": "native_xml_children",
+      "parameters": [
+        "XmlDocument",
+        "Int"
+      ],
+      "result": "List[Int]",
+      "operation": "XmlChildren"
+    },
+    {
+      "name": "native_xml_child_elements",
+      "parameters": [
+        "XmlDocument",
+        "Int",
+        "Text",
+        "Text"
+      ],
+      "result": "List[Int]",
+      "operation": "XmlChildElements"
+    },
+    {
+      "name": "native_xml_parent",
+      "parameters": [
+        "XmlDocument",
+        "Int"
+      ],
+      "result": "Int",
+      "operation": "XmlParent"
+    },
+    {
+      "name": "native_xml_text",
+      "parameters": [
+        "XmlDocument",
+        "Int"
+      ],
+      "result": "Text",
+      "operation": "XmlText"
+    },
+    {
+      "name": "native_xml_set_attribute",
+      "parameters": [
+        "XmlDocument",
+        "Int",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Unit, Record[StdError]]",
+      "operation": "XmlSetAttribute"
+    },
+    {
+      "name": "native_xml_remove_attribute",
+      "parameters": [
+        "XmlDocument",
+        "Int",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Bool, Record[StdError]]",
+      "operation": "XmlRemoveAttribute"
+    },
+    {
+      "name": "native_xml_set_text",
+      "parameters": [
+        "XmlDocument",
+        "Int",
+        "Text"
+      ],
+      "result": "Result[Unit, Record[StdError]]",
+      "operation": "XmlSetText"
+    },
+    {
+      "name": "native_xml_append_element",
+      "parameters": [
+        "XmlDocument",
+        "Int",
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, Record[StdError]]",
+      "operation": "XmlAppendElement"
+    },
+    {
+      "name": "native_xml_insert_element_before",
+      "parameters": [
+        "XmlDocument",
+        "Int",
+        "Text",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Int, Record[StdError]]",
+      "operation": "XmlInsertElementBefore"
+    },
+    {
+      "name": "native_xml_append_text",
+      "parameters": [
+        "XmlDocument",
+        "Int",
+        "Text"
+      ],
+      "result": "Result[Int, Record[StdError]]",
+      "operation": "XmlAppendText"
+    },
+    {
+      "name": "native_xml_remove",
+      "parameters": [
+        "XmlDocument",
+        "Int"
+      ],
+      "result": "Result[Unit, Record[StdError]]",
+      "operation": "XmlRemove"
+    },
+    {
+      "name": "native_xml_render",
+      "parameters": [
+        "XmlDocument"
+      ],
+      "result": "Bytes",
+      "operation": "XmlRender"
+    },
+    {
+      "name": "native_xml_reader",
+      "parameters": [
+        "Bytes",
+        "List[Int]"
+      ],
+      "result": "Result[XmlReader, Record[StdError]]",
+      "operation": "XmlReader"
+    },
+    {
+      "name": "native_xml_reader_file",
+      "parameters": [
+        "Text",
+        "List[Int]"
+      ],
+      "result": "Result[XmlReader, Record[StdError]]",
+      "operation": "XmlReaderFile"
+    },
+    {
+      "name": "native_xml_next",
+      "parameters": [
+        "XmlReader"
+      ],
+      "result": "Result[List[Text], Record[StdError]]",
+      "operation": "XmlNext"
+    },
+    {
+      "name": "native_xml_feed",
+      "parameters": [
+        "XmlReader",
+        "Bytes",
+        "Bool"
+      ],
+      "result": "Result[Unit, Record[StdError]]",
+      "operation": "XmlFeed"
+    },
+    {
+      "name": "native_xml_reader_source",
+      "parameters": [
+        "XmlReader"
+      ],
+      "result": "List[Text]",
+      "operation": "XmlReaderSource"
+    },
+    {
+      "name": "native_xml_skip",
+      "parameters": [
+        "XmlReader"
+      ],
+      "result": "Result[Bool, Record[StdError]]",
+      "operation": "XmlSkip"
+    },
+    {
+      "name": "native_xml_writer",
+      "parameters": [],
+      "result": "XmlWriter",
+      "operation": "XmlWriter"
+    },
+    {
+      "name": "native_xml_write_declaration",
+      "parameters": [
+        "XmlWriter"
+      ],
+      "result": "Result[Unit, Record[StdError]]",
+      "operation": "XmlWriteDeclaration"
+    },
+    {
+      "name": "native_xml_write_start",
+      "parameters": [
+        "XmlWriter",
+        "Text",
+        "Text",
+        "Text",
+        "List[Text]"
+      ],
+      "result": "Result[Unit, Record[StdError]]",
+      "operation": "XmlWriteStart"
+    },
+    {
+      "name": "native_xml_write_text",
+      "parameters": [
+        "XmlWriter",
+        "Text"
+      ],
+      "result": "Result[Unit, Record[StdError]]",
+      "operation": "XmlWriteText"
+    },
+    {
+      "name": "native_xml_write_end",
+      "parameters": [
+        "XmlWriter"
+      ],
+      "result": "Result[Unit, Record[StdError]]",
+      "operation": "XmlWriteEnd"
+    },
+    {
+      "name": "native_xml_writer_finish",
+      "parameters": [
+        "XmlWriter"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "XmlWriterFinish"
+    },
+    {
+      "name": "native_xml_escape_text",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Text",
+      "operation": "XmlEscapeText"
+    },
+    {
+      "name": "native_xml_escape_attribute",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Text",
+      "operation": "XmlEscapeAttribute"
+    },
+    {
+      "name": "native_charset_decode",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "Bool"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "CharsetDecode"
+    },
+    {
+      "name": "native_charset_name",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "CharsetName"
+    },
+    {
+      "name": "native_quoted_printable_decode",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Bytes",
+      "operation": "QuotedPrintableDecode"
+    },
+    {
+      "name": "native_quoted_printable_encode",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Bytes",
+      "operation": "QuotedPrintableEncode"
     }
   ]
 }

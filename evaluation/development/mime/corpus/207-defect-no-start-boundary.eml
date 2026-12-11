@@ -1,0 +1,9 @@
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: Never starts
+Date: Mon, 12 Jan 2026 10:09:51 -0800
+Message-ID: <msg0207@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="zzz"
+
+no boundary line at all

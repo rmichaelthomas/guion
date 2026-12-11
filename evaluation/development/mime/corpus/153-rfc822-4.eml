@@ -1,0 +1,28 @@
+From: Grace Hopper <grace@example.org>
+To: Alan Turing <alan@example.net>
+Subject: Fwd: inner 4
+Date: Sun, 18 Jan 2026 04:51:09 -0330
+Message-ID: <msg0153@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fwd-4"
+
+--fwd-4
+Content-Type: text/plain
+
+Forwarding a message.
+
+--fwd-4
+Content-Type: message/rfc822
+
+From: Ada Lovelace <ada@example.com>
+To: Grace Hopper <grace@example.org>
+Subject: Inner message 4
+Date: Fri, 9 Jan 2026 15:28:52 -0500
+Message-ID: <msg0904@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Forwarded text 4
+
+--fwd-4--

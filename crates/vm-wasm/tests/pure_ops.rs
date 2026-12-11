@@ -1335,3 +1335,86 @@ fn main() -> Int:
         ],
     );
 }
+
+#[test]
+fn browser_xml_text_encodings_and_mime_match_native() {
+    agree(
+        "xml-charset-mime",
+        r##"import "std:xml"
+import "std:encoding"
+import "std:mime"
+import "std:types"
+
+fn code(result: Result[XmlDocument, StdError]) -> Text:
+    match result:
+        Ok(document):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn decoded(result: Result[Text, StdError]) -> Text:
+    match result:
+        Ok(text):
+            return text
+        Err(problem):
+            return problem.code
+
+fn tree() -> Result[Text, StdError]:
+    let document = xml_parse(encoding_utf8_encode("<a x='1'>\n  <b>t&amp;</b>\n</a>"))?
+    let root = xml_root(document)
+    let b = xml_child_elements(document, root, "", "b")[0]
+    let set = xml_set_attribute(document, b, XmlName("", "y", ""), "2<")?
+    let c = xml_append_element(document, root, XmlName("", "c", ""))?
+    let text = xml_text(document, b)
+    return Ok(text + "|" + text_from_bytes_lossy(xml_render(document)))
+
+fn stream() -> Result[Text, StdError]:
+    let reader = xml_reader(encoding_utf8_encode("<r><i n='1'/><skip><deep/></skip><i n='2'>v</i></r>"), xml_limits_default())?
+    var out = ""
+    var going = true
+    while going:
+        let event = xml_next(reader)?
+        if event.kind == "eof":
+            set going = false
+        else if event.kind == "start" and event.name.local == "skip":
+            let skipped = xml_skip(reader)?
+        else:
+            set out = out + event.kind + ":" + event.name.local + " "
+    return Ok(out)
+
+fn written() -> Result[Text, StdError]:
+    let writer = xml_writer()
+    let start = xml_write_start(writer, XmlName("", "w", ""), [XmlAttribute(XmlName("", "q", ""), "\"&")])
+    let body = xml_write_text(writer, "<ok>")
+    let end = xml_write_end(writer)?
+    return Ok(text_from_bytes_lossy(xml_writer_finish(writer)?))
+
+fn mail() -> Result[Text, StdError]:
+    let message = mime_parse(encoding_utf8_encode("Subject: =?utf-8?q?caf=C3=A9?=\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nna=EFve\r\n--b\r\nContent-Type: text/html\r\n\r\n<p>x</p>\r\n--b--\r\n"), mime_limits_default())?
+    return Ok(unwrap(mime_header(message.headers, "subject")) + "|" + unwrap(mime_body_plain(message)) + "|" + int_to_text(len(message.parts)))
+
+fn show(result: Result[Text, StdError]) -> Text:
+    match result:
+        Ok(text):
+            return text
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let sjis = bytes_from_ints([130, 160, 130, 162])
+    return show(tree()) + "#" + show(stream()) + "#" + show(written()) + "#" + code(xml_parse(encoding_utf8_encode("<a></b>"))) + "|" + code(xml_parse(encoding_utf8_encode("<!DOCTYPE a [<!ENTITY e 'x'>]><a/>"))) + "#" + decoded(encoding_decode(sjis, "shift_jis")) + "|" + decoded(encoding_decode_strict(bytes_from_ints([255, 255]), "utf-8")) + "|" + decoded(encoding_name("latin1")) + "|" + decoded(encoding_name("nope")) + "|" + text_from_bytes_lossy(quoted_printable_encode(encoding_utf8_encode("é=\n"))) + "|" + text_from_bytes_lossy(quoted_printable_decode(encoding_utf8_encode("a=3Db=\r\nc"))) + "#" + show(mail())
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "t&|<a x='1'>\n  <b y=\"2&lt;\">t&amp;</b>\n<c/></a>#",
+            "start:r start:i end:i start:i text: end:i end:r #",
+            "<w q=\"&quot;&amp;\">&lt;ok&gt;</w>#",
+            "E_XML_PARSE|E_XML_DOCTYPE#",
+            "あい|E_ENCODING_INVALID|windows-1252|E_ENCODING_LABEL|",
+            "|E_ENCODING_LABEL|=C3=A9=3D=0A|a=bc#café|naïve|3",
+        ],
+    );
+}

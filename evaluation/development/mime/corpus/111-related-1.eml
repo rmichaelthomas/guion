@@ -1,0 +1,25 @@
+From: John Backus <john@example.org>
+To: Ada Lovelace <ada@example.com>
+Subject: Related 1
+Date: Fri, 16 Jan 2026 10:57:03 -0330
+Message-ID: <msg0111@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="rel-1"; type="text/html"; start="<body1@example.com>"
+
+--rel-1
+Content-Type: image/png; name="logo.png"
+Content-Transfer-Encoding: base64
+Content-ID: <logo1@example.com>
+Content-Disposition: inline; filename="logo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAFUok9dAAAA
+AElFTkSuQmCC
+
+--rel-1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-ID: <body1@example.com>
+
+<p>Logo: <img src="cid:logo1@example.com"></p>
+
+--rel-1--

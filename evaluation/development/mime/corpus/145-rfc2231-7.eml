@@ -1,0 +1,21 @@
+From: Grace Hopper <grace@example.org>
+To: Alan Turing <alan@example.net>
+Subject: Filename 7
+Date: Sat, 10 Jan 2026 12:55:25 +0530
+Message-ID: <msg0145@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="f-7"
+
+--f-7
+Content-Type: text/plain
+
+see file
+
+--f-7
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename*=UTF-8''%E2%82%AC%20rates.xlsx
+
+ZmlsZSA3
+
+--f-7--

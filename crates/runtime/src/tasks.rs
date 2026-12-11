@@ -157,6 +157,7 @@ impl TaskParts {
                 stdlib_services::SQLITE_BUSY_DEADLINE_MS,
             ),
             toml_documents: stdlib_services::TomlRegistry::new(policy.max_text_bytes),
+            xml_documents: guion_vm_core::xml_host::XmlRegistry::new(),
             http: self.http,
             policy,
             output: String::new(),

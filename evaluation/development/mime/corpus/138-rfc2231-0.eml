@@ -1,0 +1,21 @@
+From: Alan Turing <alan@example.net>
+To: Edsger Dijkstra <edsger@example.com>
+Subject: Filename 0
+Date: Fri, 23 Jan 2026 01:06:54 +0530
+Message-ID: <msg0138@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="f-0"
+
+--f-0
+Content-Type: text/plain
+
+see file
+
+--f-0
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename*=utf-8''r%C3%A9sum%C3%A9.pdf
+
+ZmlsZSAw
+
+--f-0--

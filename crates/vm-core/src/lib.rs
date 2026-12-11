@@ -77,6 +77,7 @@ mod register;
 pub mod services;
 pub mod toml_json;
 mod verify;
+pub mod xml_host;
 pub mod yaml;
 pub mod zip;
 pub mod zstd;
@@ -5514,6 +5515,8 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Crypto(function) => function.op_name(),
         Op::Fs(function) => function.op_name(),
         Op::Regex(function) => function.op_name(),
+        Op::Xml(function) => function.op_name(),
+        Op::Charset(function) => function.op_name(),
         Op::Zstd(function) => function.op_name(),
         Op::Brotli(function) => function.op_name(),
         Op::Deflate(function) => function.op_name(),
@@ -7071,6 +7074,7 @@ pub struct PortableHost {
     steps_used: u64,
     verified: Option<Result<(), RuntimeError>>,
     toml: services::TomlRegistry,
+    xml: xml_host::XmlRegistry,
     /// The `namespace:function` names the embedder has granted; a host call to any other
     /// name is refused. Empty by default.
     host_grants: std::collections::BTreeSet<String>,
@@ -7101,6 +7105,7 @@ impl PortableHost {
             steps_used: 0,
             verified: None,
             toml: services::TomlRegistry::new(limits.max_text_bytes),
+            xml: xml_host::XmlRegistry::new(),
             host_grants: std::collections::BTreeSet::new(),
             run_max_steps: 0,
             #[cfg(test)]
@@ -7368,6 +7373,7 @@ impl VmHost for PortableHost {
             PureServices {
                 artifact: &self.artifact,
                 toml: &mut self.toml,
+                xml: &mut self.xml,
                 decompress_ceiling: limits.allocation_limit_bytes as u64,
                 max_workers: None,
             },

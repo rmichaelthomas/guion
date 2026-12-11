@@ -1,0 +1,34 @@
+From: Barbara Liskov <barbara@example.org>
+To: Ken Thompson <ken@example.net>
+Subject: Mixed alternative 0
+Date: Sat, 17 Jan 2026 19:24:36 -0330
+Message-ID: <msg0132@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="outer-0"
+
+--outer-0
+Content-Type: multipart/alternative; boundary="inner-0"
+
+--inner-0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+plain
+
+--inner-0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<b>html</b>
+
+--inner-0--
+
+--outer-0
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="dir/../evil\\name 0.pdf"
+
+JVBERi0xLjQKMSAwIG9iaiA8PCAvVHlwZSAvQ2F0YWxvZyA+PiBlbmRvYmoKdHJhaWxlciA8PCAv
+Um9vdCAxIDAgUiA+PgolJUVPRgo=
+
+--outer-0--

@@ -1146,9 +1146,8 @@ impl Parser {
             "JsonError" => Ok(Type::JsonError),
             "FileError" => Ok(Type::FileError),
             "HttpError" => Ok(Type::HttpError),
-            "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument" => {
-                Ok(Type::NativeResource(t.text))
-            }
+            "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument" | "XmlDocument"
+            | "XmlReader" | "XmlWriter" => Ok(Type::NativeResource(t.text)),
             "Json" => Ok(Type::Json),
             "fn" => {
                 self.expect("(")?;
@@ -9229,7 +9228,14 @@ fn type_is_known(ty: &Type, records: &std::collections::HashSet<String>) -> bool
         Type::Record(name) => records.contains(name),
         Type::NativeResource(name) => matches!(
             name.as_str(),
-            "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument"
+            "FileReader"
+                | "FileWriter"
+                | "Db"
+                | "Transaction"
+                | "TomlDocument"
+                | "XmlDocument"
+                | "XmlReader"
+                | "XmlWriter"
         ),
         Type::List(item) | Type::Map(item) | Type::IntMap(item) | Type::Option(item) => {
             type_is_known(item, records)
@@ -9250,7 +9256,14 @@ fn type_is_visible(ty: &Type, records: &HashSet<String>) -> bool {
         Type::Record(name) => records.contains(name) || name.contains('<'),
         Type::NativeResource(name) => matches!(
             name.as_str(),
-            "FileReader" | "FileWriter" | "Db" | "Transaction" | "TomlDocument"
+            "FileReader"
+                | "FileWriter"
+                | "Db"
+                | "Transaction"
+                | "TomlDocument"
+                | "XmlDocument"
+                | "XmlReader"
+                | "XmlWriter"
         ),
         Type::List(item) | Type::Map(item) | Type::IntMap(item) | Type::Option(item) => {
             type_is_visible(item, records)
