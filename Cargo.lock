@@ -915,6 +915,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "guion-encodings"
+version = "0.13.0"
+
+[[package]]
 name = "guion-json"
 version = "0.13.0"
 
@@ -993,6 +997,14 @@ dependencies = [
  "guion-model",
  "guion-runtime",
  "guion-vm-core",
+]
+
+[[package]]
+name = "guion-xml"
+version = "0.13.0"
+dependencies = [
+ "guion-encodings",
+ "guion-json",
 ]
 
 [[package]]
