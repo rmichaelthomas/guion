@@ -142,3 +142,49 @@ pub fn render_problems_text(value: Json) -> Text:
     for problem in tu_items(json_get(value, "errors")):
         set lines = list_push(lines, tu_text(problem, "code", "") + " " + tu_text(problem, "message", ""))
     return text_join(lines, "\n") + "\n"
+
+fn rd_side(label: Text, side: Json) -> Text:
+    let terms = json_get(side, "terms")
+    let subject = json_get(side, "subject")
+    var signed = "unsigned"
+    if json_as_bool(json_get(side, "signed")):
+        set signed = "signed"
+    return label + ": " + tu_text(terms, "owner", "") + " terms version " + int_to_text(json_as_int(json_get(terms, "version"))) + " (" + tu_text(terms, "digest", "") + "), " + tu_text(subject, "kind", "") + " " + tu_text(subject, "name", "") + ", " + signed
+
+pub fn render_diff_text(diff: Json) -> Text:
+    var lines: List[Text] = []
+    set lines = list_push(lines, rd_side("Old", json_get(diff, "old")))
+    set lines = list_push(lines, rd_side("New", json_get(diff, "new")))
+    if json_as_bool(json_get(diff, "terms_changed")):
+        set lines = list_push(lines, "The terms changed between these results: outcome changes are reported, and only new flows and targets count as widening.")
+    let name = tu_text(json_get(json_get(diff, "new"), "subject"), "name", "")
+    let old_name = tu_text(json_get(json_get(diff, "old"), "subject"), "name", "")
+    for section in [["new_flows", "New flows"], ["removed_flows", "Removed flows"], ["outcome_changes", "Outcome changes"]]:
+        let items = tu_items(json_get(diff, section[0]))
+        if len(items) == 0:
+            continue
+        set lines = list_push(lines, "")
+        set lines = list_push(lines, section[1] + " (" + int_to_text(len(items)) + ")")
+        for finding in items:
+            var subject = name
+            if section[0] == "removed_flows":
+                set subject = old_name
+            var outcome = text_lower(render_outcome_title(tu_text(finding, "outcome", "")))
+            if tu_has(finding, "from"):
+                set outcome = text_lower(render_outcome_title(tu_text(finding, "from", ""))) + " -> " + outcome
+            set lines = list_push(lines, "  " + render_flow(finding, subject) + ": " + outcome)
+    let targets = tu_items(json_get(diff, "new_targets"))
+    if len(targets) > 0:
+        set lines = list_push(lines, "")
+        set lines = list_push(lines, "New targets (" + int_to_text(len(targets)) + ")")
+        for target in targets:
+            set lines = list_push(lines, "  " + tu_text(target, "kind", "") + " " + tu_text(target, "target", ""))
+    set lines = list_push(lines, "")
+    if json_as_bool(json_get(diff, "widening")):
+        var reasons: List[Text] = []
+        for reason in tu_items(json_get(diff, "widening_reasons")):
+            set reasons = list_push(reasons, json_as_text(reason))
+        set lines = list_push(lines, "Widening: " + text_join(reasons, "; ") + ".")
+    else:
+        set lines = list_push(lines, "No widening.")
+    return text_join(lines, "\n") + "\n"

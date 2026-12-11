@@ -1,0 +1,126 @@
+# Comparing two results, signed or not: what is new, what changed, and whether anything widened.
+import "std:json"
+import "std:text"
+import "util.gu"
+import "terms.gu"
+
+pub record DiffSide:
+    ok: Bool
+    signed: Bool
+    result: Json
+    problems: List[TermsProblem]
+
+fn df_problem(which: Text, problem: Text) -> TermsProblem:
+    return TermsProblem("E_RESULT_FORMAT", 1, which + " result: " + problem + " Give a result written by `guion terms check --json` or `--sign`.", "Give a result written by `guion terms check --json` or `--sign`.")
+
+pub fn diff_side(which: Text, source: Text) -> DiffSide:
+    let none: List[TermsProblem] = []
+    match json_parse(source):
+        Err(error):
+            return DiffSide(false, false, json_null(), [df_problem(which, "this is not valid JSON (" + json_error_message(error) + ").")])
+        Ok(value):
+            var result = value
+            var signed = false
+            if tu_has(value, "signed") and tu_has(value, "result"):
+                set result = json_get(value, "result")
+                set signed = true
+            if not tu_has(result, "result") or not tu_has(result, "findings") or not tu_has(result, "terms"):
+                return DiffSide(false, signed, json_null(), [df_problem(which, "this is not a terms result.")])
+            return DiffSide(true, signed, result, none)
+
+# A flow is the same flow when its data, sink and path are; its line may move.
+fn df_flow_key(finding: Json) -> Text:
+    var data = ""
+    if not json_is_null(json_get(finding, "data")):
+        set data = "\u{1}" + tu_text(finding, "data", "")
+    let sink = json_get(finding, "sink")
+    var parts: List[Text] = []
+    for step in tu_items(json_get(finding, "path")):
+        set parts = list_push(parts, json_as_text(step))
+    return data + "\u{0}" + json_stringify(sink) + "\u{0}" + text_join(parts, "\u{1}")
+
+fn df_target_key(finding: Json) -> Text:
+    let sink = json_get(finding, "sink")
+    return tu_text(sink, "kind", "") + " " + tu_text(sink, "target", "")
+
+fn df_rank(outcome: Text) -> Int:
+    if outcome == "forbidden":
+        return 0
+    if outcome == "permitted":
+        return 2
+    return 1
+
+fn df_index(findings: List[Json]) -> Map[Text, Json]:
+    var map: Map[Text, Json] = {}
+    for finding in findings:
+        set map = map_set(map, df_flow_key(finding), finding)
+    return map
+
+fn df_targets(findings: List[Json]) -> Map[Text, Json]:
+    var map: Map[Text, Json] = {}
+    for finding in findings:
+        let sink = json_get(finding, "sink")
+        if tu_text(sink, "target", "") == "":
+            continue
+        var target = json_object()
+        set target = json_set(target, "kind", json_get(sink, "kind"))
+        set target = json_set(target, "target", json_get(sink, "target"))
+        set map = map_set(map, df_target_key(finding), target)
+    return map
+
+fn df_summary(side: DiffSide) -> Json:
+    var item = json_object()
+    set item = json_set(item, "signed", json_bool(side.signed))
+    set item = json_set(item, "terms", json_get(side.result, "terms"))
+    set item = json_set(item, "subject", json_get(side.result, "subject"))
+    set item = json_set(item, "surface_digest", json_get(side.result, "surface_digest"))
+    return item
+
+pub fn diff_results(old: DiffSide, new: DiffSide) -> Json:
+    let old_findings = tu_items(json_get(old.result, "findings"))
+    let new_findings = tu_items(json_get(new.result, "findings"))
+    let old_index = df_index(old_findings)
+    let new_index = df_index(new_findings)
+    let old_targets = df_targets(old_findings)
+    let new_targets = df_targets(new_findings)
+    let terms_changed = tu_text(json_get(old.result, "terms"), "digest", "") != tu_text(json_get(new.result, "terms"), "digest", "")
+    var added = json_array()
+    var removed = json_array()
+    var changes = json_array()
+    var targets = json_array()
+    var reasons: List[Text] = []
+    for key in new_index:
+        let finding = map_get(new_index, key)
+        if not map_has(old_index, key):
+            set added = json_push(added, unwrap(finding))
+            continue
+        let before = tu_text(unwrap(map_get(old_index, key)), "outcome", "")
+        let after = tu_text(unwrap(finding), "outcome", "")
+        if before != after:
+            var change = unwrap(finding)
+            set change = json_set(change, "from", json_text(before))
+            set changes = json_push(changes, change)
+            if not terms_changed and df_rank(after) > df_rank(before):
+                set reasons = list_push(reasons, "an outcome moved from " + before + " to " + after + " while the terms stayed the same")
+    for key in old_index:
+        if not map_has(new_index, key):
+            set removed = json_push(removed, unwrap(map_get(old_index, key)))
+    for key in new_targets:
+        if not map_has(old_targets, key):
+            set targets = json_push(targets, unwrap(map_get(new_targets, key)))
+    if json_len(added) > 0:
+        set reasons = list_push(reasons, "new flows")
+    if json_len(targets) > 0:
+        set reasons = list_push(reasons, "new targets")
+    var diff = json_object()
+    set diff = json_set(diff, "diff", json_int(1))
+    set diff = json_set(diff, "old", df_summary(old))
+    set diff = json_set(diff, "new", df_summary(new))
+    set diff = json_set(diff, "terms_changed", json_bool(terms_changed))
+    set diff = json_set(diff, "new_flows", added)
+    set diff = json_set(diff, "removed_flows", removed)
+    set diff = json_set(diff, "new_targets", targets)
+    set diff = json_set(diff, "outcome_changes", changes)
+    set diff = json_set(diff, "widening", json_bool(len(reasons) > 0))
+    set diff = json_set(diff, "widening_reasons", tu_text_list(reasons))
+    return diff

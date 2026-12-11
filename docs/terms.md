@@ -65,6 +65,7 @@ what to write instead, and ends "Terms belong to the data owner; a program canno
 | `E_TERMS_MISSING_BECAUSE` | a rule gives no reason |
 | `E_TERMS_CONFLICT` | a `permit` and a `forbid` name the same data and target |
 | `E_SURFACE_FORMAT` | a surface file is not surface format 1 |
+| `E_RESULT_FORMAT` | a file given to `diff` or `verify` is not a result (or not a signed one) |
 
 ## Checking
 
@@ -115,3 +116,41 @@ SHA-256 of the exact terms bytes), `subject` (copied from the surface), `surface
 `because`, and a `reason` for `cannot_tell`) and `counts`. Findings are sorted by sink kind,
 target, data and path. The text form groups them by outcome and ends "Unsigned. Signed results
 come from `guion terms check --sign`."
+
+## Signed results
+
+```sh
+guion terms check --sign --terms terms.toml src/main.gu > result.json
+guion terms verify result.json
+guion terms verify --public-key 3b6a27bc…e6e9 result.json
+guion terms key
+```
+
+`--sign` writes the signed result to standard output and the plain-language report to standard
+error. The signed form is `{"signed": 1, "result": {...}, "signature": {"alg": "ed25519",
+"public_key": "<hex>", "value": "<hex>"}}`, and what is signed is the canonical bytes of
+`result`: keys sorted, no insignificant whitespace, UTF-8, as the package's `canonical` entry
+writes them. Reformatting the file does not break the signature; changing any value does.
+
+The key is an Ed25519 key in a PKCS#8 file named by `GUION_TERMS_KEY`, or
+`~/.config/guion/terms-key.pk8`. The first `--sign` (or `guion terms key`) creates it, readable
+only by its owner (mode 0600; see [known-issues.md](known-issues.md) for Windows), and prints its
+path and public key. The private key is never printed. `guion terms key` prints the public key.
+
+`guion terms verify FILE` exits 0 only when the signature verifies, and, with `--public-key HEX`,
+only when it was made with that key. Publish your public key wherever people who read your
+results will find it; a signature says who checked, not that the check was right.
+
+## Comparing results
+
+```sh
+guion terms diff last-month.json this-month.json
+```
+
+`diff` takes two results, signed or not, and reports new flows, removed flows, new targets and
+outcomes that changed. A flow is the same flow when its data, sink and path are, so a moved line
+is not a change. It exits 1 on widening: a new flow, a new target, or, while the terms are
+unchanged, an outcome that moved toward `permitted` (from `forbidden`, or from `not_covered` or
+`cannot_tell` to `permitted`). When the terms differ between the two results, it says so, and
+outcome changes are reported without counting as widening. `--json` gives the diff as JSON.
+`E_RESULT_FORMAT` marks an input that is not a result.

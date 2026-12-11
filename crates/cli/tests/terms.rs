@@ -267,3 +267,167 @@ fn the_checker_package_has_no_capabilities_and_no_effects() {
         );
     }
 }
+
+/// A scratch key file the test owns, so no test touches the real `~/.config/guion`.
+fn signing(scratch: &Scratch, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_guion"))
+        .current_dir(&scratch.dir)
+        .env("GUION_TERMS_KEY", scratch.dir.join("keys/terms-key.pk8"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn signed_result(scratch: &Scratch) -> (String, String) {
+    let output = signing(
+        scratch,
+        &[
+            "terms",
+            "check",
+            "--sign",
+            "--terms",
+            &fixture("permit_records.toml"),
+            &fixture("fetch_literal.gu"),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let report = stderr(&output);
+    assert!(report.contains("created a signing key at "), "{report}");
+    assert!(report.contains("Signed with key "), "{report}");
+    let key = signing(scratch, &["terms", "key"]);
+    assert!(key.status.success());
+    (stdout(&output), stdout(&key).trim().to_owned())
+}
+
+#[test]
+fn a_signed_result_verifies_and_a_tampered_one_does_not() {
+    let scratch = Scratch::new("sign");
+    let (signed, public_key) = signed_result(&scratch);
+    assert_eq!(public_key.len(), 64);
+    let value: guion_json::Value = guion_json::from_str(&signed).unwrap();
+    assert_eq!(value["signed"], 1);
+    assert_eq!(value["signature"]["alg"], "ed25519");
+    assert_eq!(value["signature"]["public_key"], public_key.as_str());
+    assert_eq!(value["result"]["findings"][0]["outcome"], "permitted");
+    let file = scratch.dir.join("result.json");
+    std::fs::write(&file, &signed).unwrap();
+    let file = file.to_string_lossy().into_owned();
+
+    let verified = signing(&scratch, &["terms", "verify", &file]);
+    assert_eq!(
+        verified.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&verified),
+        stderr(&verified)
+    );
+    let with_key = signing(
+        &scratch,
+        &["terms", "verify", "--public-key", &public_key, &file],
+    );
+    assert_eq!(with_key.status.code(), Some(0));
+    // Whitespace and key order are not part of what was signed.
+    let pretty = scratch.dir.join("pretty.json");
+    std::fs::write(&pretty, signed.replace(",\"", ", \"")).unwrap();
+    assert_eq!(
+        signing(&scratch, &["terms", "verify", &pretty.to_string_lossy()])
+            .status
+            .code(),
+        Some(0)
+    );
+
+    let wrong_key = "11".repeat(32);
+    let other = signing(
+        &scratch,
+        &["terms", "verify", "--public-key", &wrong_key, &file],
+    );
+    assert_eq!(other.status.code(), Some(1));
+    assert!(stdout(&other).contains("not the expected key"));
+
+    let tampered = scratch.dir.join("tampered.json");
+    std::fs::write(
+        &tampered,
+        signed.replace("\"outcome\":\"permitted\"", "\"outcome\":\"forbidden\""),
+    )
+    .unwrap();
+    assert_ne!(std::fs::read_to_string(&tampered).unwrap(), signed);
+    let refused = signing(&scratch, &["terms", "verify", &tampered.to_string_lossy()]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(stdout(&refused).contains("does not verify"));
+
+    let bare = signing(
+        &scratch,
+        &["terms", "verify", &fixture("surface_declared.json")],
+    );
+    assert_eq!(bare.status.code(), Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_signing_key_is_private_and_never_printed() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("key");
+    let (signed, _) = signed_result(&scratch);
+    let path = scratch.dir.join("keys/terms-key.pk8");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let key = std::fs::read(&path).unwrap();
+    // An Ed25519 PKCS#8 v2 document holds the 32-byte private seed after a fixed 16-byte header.
+    let seed = &key[16..48];
+    let seed_hex = seed
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let mut everything = signed.clone();
+    for args in [
+        vec!["terms", "key"],
+        vec!["terms", "verify", "missing.json"],
+    ] {
+        let output = signing(&scratch, &args);
+        everything.push_str(&stdout(&output));
+        everything.push_str(&stderr(&output));
+    }
+    assert!(!everything.contains(&seed_hex));
+    assert!(!everything
+        .to_ascii_uppercase()
+        .contains(&seed_hex.to_ascii_uppercase()));
+}
+
+#[test]
+fn diff_reports_new_destinations_and_terms_changes() {
+    let scratch = Scratch::new("diff");
+    let result = |terms: &str, program: &str| {
+        let output = scratch.guion(&[
+            "terms",
+            "check",
+            "--json",
+            "--terms",
+            &fixture(terms),
+            &fixture(program),
+        ]);
+        let file = scratch.dir.join(format!("{terms}-{program}.json"));
+        std::fs::write(&file, stdout(&output)).unwrap();
+        file.to_string_lossy().into_owned()
+    };
+    let logs = result("permit_records.toml", "logs_error.gu");
+    let fetches = result("permit_records.toml", "fetch_literal.gu");
+    let same = scratch.guion(&["terms", "diff", &fetches, &fetches]);
+    assert_eq!(same.status.code(), Some(0));
+    assert!(stdout(&same).contains("No widening."));
+
+    let widened = scratch.guion(&["terms", "diff", "--json", &logs, &fetches]);
+    assert_eq!(widened.status.code(), Some(1));
+    let diff = json(&widened);
+    assert_eq!(diff["widening"], true);
+    assert_eq!(diff["new_targets"][0]["target"], "records.example.org");
+
+    let other_terms = result("permit_other.toml", "fetch_literal.gu");
+    let changed = scratch.guion(&["terms", "diff", &fetches, &other_terms]);
+    let text = stdout(&changed);
+    assert!(
+        text.contains("The terms changed between these results"),
+        "{text}"
+    );
+    assert!(text.contains("permitted -> not covered"), "{text}");
+    assert_eq!(changed.status.code(), Some(0), "{text}");
+}

@@ -5,6 +5,8 @@ pub import "terms.gu"
 pub import "surface.gu"
 pub import "check.gu"
 pub import "render.gu"
+pub import "canonical.gu"
+pub import "diff.gu"
 import "std:json"
 import "util.gu"
 
@@ -42,9 +44,32 @@ pub fn render_text(input: Text) -> Text:
         Ok(value):
             if tu_has(value, "ok") and tu_has(value, "errors"):
                 return render_problems_text(value)
+            if tu_has(value, "diff"):
+                return render_diff_text(value)
             if tu_has(value, "signed") and tu_has(value, "result"):
                 let signature = json_get(value, "signature")
                 return render_result_text(json_get(value, "result"), "Signed with key " + tu_text(signature, "public_key", "") + "; check the signature with `guion terms verify`.")
             if tu_has(value, "result"):
                 return render_result_text(value, render_unsigned_note())
             return "This is not a terms result: it has no \"result\" field.\n"
+
+# The canonical bytes of a JSON document (keys sorted, no insignificant whitespace), or the
+# problems when it is not JSON. What `guion terms check --sign` signs and `verify` checks.
+pub fn canonical(json: Text) -> Text:
+    let form = canonical_of(json)
+    if form.ok:
+        return form.text
+    return json_stringify(terms_problems_json(form.problems))
+
+pub fn diff_json(old: Text, new: Text) -> Text:
+    let before = diff_side("old", old)
+    let after = diff_side("new", new)
+    let problems = before.problems + after.problems
+    if len(problems) > 0:
+        return json_stringify(terms_problems_json(problems))
+    return json_stringify(diff_results(before, after))
+
+# What `guion terms verify` checks: the canonical bytes of a signed result's `result`, with its
+# algorithm, public key and signature.
+pub fn signed_parts(signed: Text) -> Text:
+    return json_stringify(canonical_signed_parts(signed))

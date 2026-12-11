@@ -48,6 +48,14 @@ const PACKAGE_FILES: &[(&str, &str)] = &[
         "src/render.gu",
         include_str!("../../../packages/terms/src/render.gu"),
     ),
+    (
+        "src/canonical.gu",
+        include_str!("../../../packages/terms/src/canonical.gu"),
+    ),
+    (
+        "src/diff.gu",
+        include_str!("../../../packages/terms/src/diff.gu"),
+    ),
 ];
 
 /// Instructions one call into the checker may run. A 2,000-card Cutter catalog, the largest
@@ -55,8 +63,11 @@ const PACKAGE_FILES: &[(&str, &str)] = &[
 pub(crate) const STEP_BUDGET: u64 = 4_000_000_000;
 
 const USAGE: &str = "\
-usage: guion terms check [--json] [--strict] --terms FILE (PATH | --surface FILE)
-       guion terms validate [--json] FILE";
+usage: guion terms check [--json] [--strict] [--sign] --terms FILE (PATH | --surface FILE)
+       guion terms validate [--json] FILE
+       guion terms diff [--json] OLD NEW
+       guion terms verify [--public-key HEX] FILE
+       guion terms key";
 
 /// The compiled checker, built once per process.
 pub(crate) struct Checker {
@@ -171,6 +182,9 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
         Some("validate") => validate(&args[1..]),
+        Some("diff") => diff(&args[1..]),
+        Some("verify") => verify(&args[1..]),
+        Some("key") => key(&args[1..]),
         Some("--help" | "-h" | "help") | None => {
             println!("{USAGE}");
             Ok(ExitCode::SUCCESS)
@@ -214,6 +228,7 @@ fn validate(args: &[String]) -> Result<ExitCode, String> {
 struct CheckArgs {
     json: bool,
     strict: bool,
+    sign: bool,
     terms: String,
     surface: Option<String>,
     program: Option<String>,
@@ -223,6 +238,7 @@ fn check_args(args: &[String]) -> Result<CheckArgs, String> {
     let mut parsed = CheckArgs {
         json: false,
         strict: false,
+        sign: false,
         terms: String::new(),
         surface: None,
         program: None,
@@ -240,6 +256,7 @@ fn check_args(args: &[String]) -> Result<CheckArgs, String> {
         match argument {
             "--json" => parsed.json = true,
             "--strict" => parsed.strict = true,
+            "--sign" => parsed.sign = true,
             "--terms" => terms = Some(value()?),
             "--surface" => parsed.surface = Some(value()?),
             other if other.starts_with("--") => {
@@ -275,12 +292,209 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     if value["ok"] == false {
         return report_problems(&answer, options.json);
     }
-    if options.json {
+    if options.sign {
+        // The signed result is the document to keep, so it goes to stdout; the report goes
+        // to stderr.
+        let signed = sign_result(checker, &answer)?;
+        println!("{signed}");
+        eprint!("{}", checker.call("render_text", &[&signed])?);
+    } else if options.json {
         println!("{answer}");
     } else {
         print!("{}", checker.call("render_text", &[&answer])?);
     }
     Ok(exit_status(&value, options.strict))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
+        .collect()
+}
+
+/// Where the signing key lives: `GUION_TERMS_KEY`, else `~/.config/guion/terms-key.pk8`.
+fn key_path() -> Result<std::path::PathBuf, String> {
+    if let Some(path) = std::env::var_os("GUION_TERMS_KEY") {
+        return Ok(path.into());
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .ok_or("set GUION_TERMS_KEY to the signing key's path (no home directory was found)")?;
+    Ok(Path::new(&home).join(".config/guion/terms-key.pk8"))
+}
+
+/// The signing key, created (PKCS#8, readable only by its owner) on first use. The private key
+/// is never printed.
+fn signing_key() -> Result<ring::signature::Ed25519KeyPair, String> {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let path = key_path()?;
+    if !path.exists() {
+        let document = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .map_err(|_| "cannot generate a signing key".to_owned())?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+        write_private(&path, document.as_ref())?;
+        let pair = Ed25519KeyPair::from_pkcs8(document.as_ref())
+            .map_err(|_| "the new signing key does not load".to_owned())?;
+        eprintln!(
+            "created a signing key at {}\\npublic key: {}",
+            path.display(),
+            hex(pair.public_key().as_ref())
+        );
+        return Ok(pair);
+    }
+    let bytes = fs::read(&path)
+        .map_err(|error| format!("cannot read the signing key {}: {error}", path.display()))?;
+    Ed25519KeyPair::from_pkcs8(&bytes)
+        .map_err(|_| format!("{} is not an Ed25519 PKCS#8 key", path.display()))
+}
+
+#[cfg(unix)]
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|error| format!("cannot create the signing key {}: {error}", path.display()))?;
+    file.write_all(bytes)
+        .map_err(|error| format!("cannot write the signing key {}: {error}", path.display()))
+}
+
+/// Windows has no 0600 mode; the key is written to the user's own profile (docs/known-issues.md).
+#[cfg(not(unix))]
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| format!("cannot create the signing key {}: {error}", path.display()))?;
+    file.write_all(bytes)
+        .map_err(|error| format!("cannot write the signing key {}: {error}", path.display()))
+}
+
+/// The signed form of a result: the package's canonical bytes of the result, signed with
+/// Ed25519, wrapped and itself made canonical by the package.
+fn sign_result(checker: &Checker, result: &str) -> Result<String, String> {
+    use ring::signature::KeyPair;
+    let payload = checker.call("canonical", &[result])?;
+    let pair = signing_key()?;
+    let signature = pair.sign(payload.as_bytes());
+    let envelope = format!(
+        "{{\"signed\":1,\"result\":{payload},\"signature\":{{\"alg\":\"ed25519\",\"public_key\":\"{}\",\"value\":\"{}\"}}}}",
+        hex(pair.public_key().as_ref()),
+        hex(signature.as_ref())
+    );
+    checker.call("canonical", &[&envelope])
+}
+
+fn key(args: &[String]) -> Result<ExitCode, String> {
+    use ring::signature::KeyPair;
+    if !args.is_empty() {
+        return Err(USAGE.to_owned());
+    }
+    println!("{}", hex(signing_key()?.public_key().as_ref()));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn verify(args: &[String]) -> Result<ExitCode, String> {
+    let mut expected = None;
+    let mut file = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--public-key" => {
+                index += 1;
+                expected = Some(args.get(index).ok_or(USAGE)?.to_ascii_lowercase());
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("unknown option `{other}`\\n{USAGE}"))
+            }
+            other => {
+                if file.replace(other.to_owned()).is_some() {
+                    return Err(USAGE.to_owned());
+                }
+            }
+        }
+        index += 1;
+    }
+    let file = file.ok_or(USAGE)?;
+    let text = read_text(&file, "signed result")?;
+    let checker = Checker::get()?;
+    let answer = checker.call("signed_parts", &[&text])?;
+    let parts = parse_json(&answer)?;
+    if parts["ok"] != true {
+        return report_problems(&answer, false);
+    }
+    let field = |name: &str| parts[name].as_str().unwrap_or_default().to_owned();
+    let public_key = field("public_key").to_ascii_lowercase();
+    if field("alg") != "ed25519" {
+        println!(
+            "{file}: does not verify: the signature algorithm is {}, not ed25519",
+            field("alg")
+        );
+        return Ok(ExitCode::from(1));
+    }
+    let (Some(key_bytes), Some(signature)) = (unhex(&public_key), unhex(&field("value"))) else {
+        println!("{file}: does not verify: the public key or signature is not hexadecimal");
+        return Ok(ExitCode::from(1));
+    };
+    let key = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key_bytes);
+    if key.verify(field("payload").as_bytes(), &signature).is_err() {
+        println!("{file}: does not verify: the result is not what key {public_key} signed");
+        return Ok(ExitCode::from(1));
+    }
+    if let Some(expected) = expected {
+        if expected != public_key {
+            println!("{file}: signed by key {public_key}, not the expected key {expected}");
+            return Ok(ExitCode::from(1));
+        }
+    }
+    println!("{file}: verified, signed by key {public_key}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn diff(args: &[String]) -> Result<ExitCode, String> {
+    let json = args.iter().any(|argument| argument == "--json");
+    let files = args
+        .iter()
+        .filter(|argument| !argument.starts_with("--"))
+        .collect::<Vec<_>>();
+    let [old, new] = files.as_slice() else {
+        return Err(USAGE.to_owned());
+    };
+    let old = read_text(old, "result")?;
+    let new = read_text(new, "result")?;
+    let checker = Checker::get()?;
+    let answer = checker.call("diff_json", &[&old, &new])?;
+    let value = parse_json(&answer)?;
+    if value["ok"] == false {
+        return report_problems(&answer, json);
+    }
+    if json {
+        println!("{answer}");
+    } else {
+        print!("{}", checker.call("render_text", &[&answer])?);
+    }
+    Ok(if value["widening"] == true {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 /// 1 when anything is forbidden or not covered, and with `--strict` when anything cannot be told.
