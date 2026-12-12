@@ -2,6 +2,9 @@
 //! machine code: every lane's `main`, closure and loop, has machine code, except the
 //! `parallel_map` closure lane, whose `main` calls `parallel_map` (see `native_sorts.rs`).
 
+// Machine code only: these tests check what the `jit` feature compiles.
+#![cfg(feature = "jit")]
+
 use guion_compiler::compile;
 use guion_runtime::{HostPolicy, Runtime};
 use std::path::Path;

@@ -4,6 +4,8 @@
 //! output, error, message and trace, and stops at the same step and allocation limit, with
 //! machine code on and off.
 
+// Some imports serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(unused_imports))]
 #![allow(dead_code)]
 
 mod sort_support;
@@ -47,6 +49,7 @@ fn assert_not_compiled(names: &[String], unexpected: &[&str]) {
 
 const MAKE: &str = "fn make(n: Int) -> List[Int]:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i * 3)\n        set i = i + 1\n    return xs\n\nfn make_floats(n: Int) -> List[Float64]:\n    var xs: List[Float64] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, int_to_float(i) * 0.5)\n        set i = i + 1\n    return xs\n\nfn make_flags(n: Int) -> List[Bool]:\n    var xs: List[Bool] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i % 3 == 0)\n        set i = i + 1\n    return xs\n\nfn make_words(n: Int) -> List[Text]:\n    var xs: List[Text] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, \"w\")\n        set i = i + 1\n    return xs\n\n";
 
+#[cfg(feature = "jit")]
 #[test]
 fn functions_that_return_int_float_bool_and_text_lists_have_machine_code() {
     let source = format!(
@@ -60,6 +63,7 @@ fn functions_that_return_int_float_bool_and_text_lists_have_machine_code() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn the_interpreter_gets_the_lists_native_functions_return() {
     // `main` prints lists, so it runs in the interpreter and receives each list from machine
@@ -72,6 +76,7 @@ fn the_interpreter_gets_the_lists_native_functions_return() {
     assert_not_compiled(&names, &["main"]);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn the_caller_updates_a_returned_list_in_place_with_the_interpreters_charges() {
     let source = format!(
@@ -114,6 +119,7 @@ fn a_function_that_returns_its_parameter_or_an_alias_stays_in_the_interpreter() 
     assert_not_compiled(&names, &["pass", "alias", "pick"]);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_function_that_returns_a_copy_or_a_literal_hands_over_a_list_it_holds_alone() {
     let source = "fn copy(n: Int) -> List[Int]:\n    return map_list(list_range(0, n), fn(x: Int) -> Int: x + 1)\n\nfn kept(n: Int) -> List[Int]:\n    return filter_list(list_range(0, n), fn(x: Int) -> Bool: x > 1)\n\nfn literal(k: Int) -> List[Int]:\n    let t = [k, k + 1, k + 2]\n    return t\n\nfn sorted(n: Int) -> List[Int]:\n    return sort_by(list_range(0, n), fn(x: Int, y: Int) -> Int: y - x)\n\nfn main() -> Unit:\n    var a = copy(5)\n    set a = list_push(a, 4)\n    set a = list_set(a, 0, 9)\n    var b = kept(6)\n    set b = list_push(b, 5)\n    var c = literal(10)\n    set c = list_push(c, 13)\n    var d = sorted(5)\n    set d = list_push(d, 0)\n    var i = 0\n    var total = 0\n    while i < 3:\n        set total = total + a[i] + b[i] + c[i] + d[i]\n        set i = i + 1\n    print(total)\n    print(len(a) + len(b) + len(c) + len(d))\n";
@@ -132,6 +138,7 @@ fn a_function_that_returns_a_copy_or_a_literal_hands_over_a_list_it_holds_alone(
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_copy_of_a_list_parameter_is_returned_from_machine_code_and_the_original_is_left_alone() {
     // The caller's own list is a parameter of the callee, so the interpreter runs the caller; the
@@ -142,6 +149,7 @@ fn a_copy_of_a_list_parameter_is_returned_from_machine_code_and_the_original_is_
     assert_compiled(&names, &["copy"]);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_list_passed_through_functions_that_return_lists_keeps_its_owners_apart() {
     let source = format!(

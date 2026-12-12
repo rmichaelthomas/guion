@@ -2,6 +2,9 @@
 //! passed, stored and called; no closures; effects and serialization boundaries decided at the
 //! forming site; the higher-order builtins that take function values.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 /// The format that introduced function values, and the one before it.
 const FORMAT_FUNCTION_VALUES: u32 = 66;
 const FORMAT_BEFORE_FUNCTION_VALUES: u32 = 65;
@@ -880,6 +883,7 @@ fn main() -> Unit:
     print(all_list([5, 6], big))
 "#;
 
+#[cfg(feature = "jit")]
 #[test]
 fn programs_with_function_values_give_identical_output_with_machine_code_on_and_off() {
     let artifact = compile("function-values-native.gu", NATIVE_SOURCE).unwrap();
@@ -984,6 +988,7 @@ fn same(source: &str) -> String {
 
 const BATCH_PREAMBLE: &str = "fn sq(x: Int) -> Int:\n    return x * x\n\nfn odd(x: Int) -> Bool:\n    return x % 2 == 1\n\nfn add(a: Int, b: Int) -> Int:\n    return a + b\n\nfn big(x: Int) -> Bool:\n    return x > 3\n\nfn build(n: Int) -> List[Int]:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    return xs\n\n";
 
+#[cfg(feature = "jit")]
 #[test]
 fn batched_map_filter_fold_any_all_match_the_vm_for_named_functions_and_literals() {
     let source = format!(
@@ -1105,6 +1110,7 @@ fn a_function_that_prints_and_then_overflows_replays_without_repeating_output() 
     assert!(out.starts_with("2\n3037000500\n3\n["), "{out}");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn the_output_limit_is_checked_against_output_a_vm_fallback_printed_mid_batch() {
     // Element two overflows 64 bits, so the VM finishes it and prints 3037000500 itself. The
@@ -1158,6 +1164,7 @@ fn assert_compiled(names: &[String], expected: &[&str]) {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_local_function_value_called_in_a_loop_is_machine_code_with_and_without_captures() {
     let source = "fn main() -> Unit:\n    let k = 5\n    let f = fn(x: Int) -> Int: x * 3 + k\n    let g = fn(x: Int) -> Int: x + 1\n    var total = 0\n    var i = 0\n    while i < 3000:\n        set total = (total + f(i) + g(i)) % 1000003\n        set i = i + 1\n    print(total)\n";
@@ -1172,6 +1179,7 @@ fn a_local_function_value_called_in_a_loop_is_machine_code_with_and_without_capt
     });
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_function_value_passed_as_a_parameter_and_called_is_machine_code() {
     let source = "fn apply(f: fn(Int) -> Int, x: Int) -> Int:\n    return f(f(x))\n\nfn run(n: Int, k: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        set total = total + apply(fn(x: Int) -> Int: x * 2 + k, i)\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(run(10, 3))\n";
@@ -1189,6 +1197,7 @@ fn a_function_value_passed_as_a_parameter_and_called_is_machine_code() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_returned_function_value_round_trips_through_the_bridge() {
     let source = "fn make(k: Int, flag: Bool, scale: Float64) -> fn(Int) -> Int:\n    if flag:\n        return fn(x: Int) -> Int: x + k\n    return fn(x: Int) -> Int: x * k\n\nfn main() -> Unit:\n    let a = make(4, true, 1.5)\n    let b = make(4, false, 1.5)\n    print(a(10))\n    print(b(10))\n";
@@ -1197,6 +1206,7 @@ fn a_returned_function_value_round_trips_through_the_bridge() {
     assert_eq!(out, "14\n40\n");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn captured_ints_floats_and_bools_reach_the_callee() {
     let source = "fn main() -> Unit:\n    let n = 7\n    let s = 0.5\n    let up = true\n    let f = fn(x: Float64) -> Float64: x * s + 1.0\n    let g = fn(i: Int) -> Bool: up and i > n\n    var acc = 0.0\n    var j = 0\n    while j < 20:\n        set acc = acc + f(1.0)\n        if g(j):\n            set j = j + 2\n        else:\n            set j = j + 1\n    print(acc)\n    print(j)\n";
@@ -1204,6 +1214,7 @@ fn captured_ints_floats_and_bools_reach_the_callee() {
     assert_compiled(&names, &["main"]);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn an_overflow_in_the_callee_gives_the_exact_result_through_a_function_value() {
     let source = "fn main() -> Unit:\n    let f = fn(x: Int) -> Int: x * x\n    var total = 0\n    var x = 3037000490\n    var i = 0\n    while i < 30:\n        set total = total + f(x)\n        set x = x + 1\n        set i = i + 1\n    print(total)\n";
@@ -1222,6 +1233,7 @@ fn an_error_through_a_function_value_keeps_its_code_message_and_trace() {
     assert!(trace.len() >= 2);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_deopt_in_the_middle_of_a_function_value_loop_finishes_in_the_vm() {
     // The product leaves 64 bits halfway through the loop; the rest runs in the interpreter.
@@ -1294,6 +1306,7 @@ fn higher_order_operations_in_a_function_with_function_values_match_the_vm() {
 
 // ---- Higher-order operations inside machine code ----
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_function_with_map_and_fold_is_machine_code() {
     let source = "fn f(xs: List[Int], k: Int) -> Int:\n    let ys = map_list(xs, fn(x: Int) -> Int: x * x + k)\n    return fold_list(ys, 0, fn(a: Int, b: Int) -> Int: a + b)\n\nfn main() -> Unit:\n    var total = 0\n    var i = 0\n    while i < 50:\n        set total = total + f([1, 2, 3, i], i)\n        set i = i + 1\n    print(total)\n";
@@ -1308,6 +1321,7 @@ fn a_function_with_map_and_fold_is_machine_code() {
 
 const NATIVE_HO_PREAMBLE: &str = "fn sq(x: Int) -> Int:\n    return x * x\n\nfn odd(x: Int) -> Bool:\n    return x % 2 == 1\n\nfn add(a: Int, b: Int) -> Int:\n    return a + b\n\nfn big(x: Int) -> Bool:\n    return x > 3\n\n";
 
+#[cfg(feature = "jit")]
 #[test]
 fn every_kind_inside_a_native_function_matches_the_vm() {
     let source = format!(
@@ -1320,6 +1334,7 @@ fn every_kind_inside_a_native_function_matches_the_vm() {
     assert_compiled(&names, &["work"]);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn each_kind_alone_is_machine_code_with_named_captured_and_plain_functions() {
     let kinds = [
@@ -1363,6 +1378,7 @@ fn the_helper_runs_the_elements_without_giving_the_function_back() {
     assert_eq!(native_deopts(source), 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn float_and_bool_lists_run_in_machine_code() {
     let source = "fn fl(xs: List[Float64], s: Float64) -> Float64:\n    let ys = map_list(xs, fn(x: Float64) -> Float64: x * s + 1.0)\n    let zs = filter_list(ys, fn(x: Float64) -> Bool: x > s)\n    return fold_list(zs, 0.5, fn(a: Float64, b: Float64) -> Float64: a + b)\n\nfn bl(xs: List[Bool], flip: Bool) -> Int:\n    let ys = map_list(xs, fn(b: Bool) -> Bool: b != flip)\n    var n = 0\n    if any_list(ys, fn(b: Bool) -> Bool: b):\n        set n = n + 1\n    if all_list(ys, fn(b: Bool) -> Bool: b):\n        set n = n + 2\n    return n + len(filter_list(xs, fn(b: Bool) -> Bool: b == flip))\n\nfn bf(xs: List[Bool]) -> Bool:\n    return fold_list(xs, false, fn(a: Bool, b: Bool) -> Bool: a or b)\n\nfn main() -> Unit:\n    print(fl([1.0, 2.5, 4.0], 0.5))\n    print(fl([], 0.5))\n    print(bl([true, false, true], true))\n    print(bl([], false))\n    print(bf([false, true]))\n    var acc = 0.0\n    var i = 0\n    while i < 20:\n        set acc = acc + fl([1.5, 2.0, 0.25 + 1.0], 1.5)\n        set i = i + 1\n    print(acc)\n";
@@ -1371,6 +1387,7 @@ fn float_and_bool_lists_run_in_machine_code() {
     assert_eq!(native_deopts(source), 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn an_empty_list_in_a_native_function_matches_the_vm() {
     let source = format!(
@@ -1381,6 +1398,7 @@ fn an_empty_list_in_a_native_function_matches_the_vm() {
     assert_compiled(&names, &["work"]);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn an_overflow_in_the_middle_of_the_list_gives_the_exact_result_in_a_native_function() {
     let source = format!(
@@ -1392,6 +1410,7 @@ fn an_overflow_in_the_middle_of_the_list_gives_the_exact_result_in_a_native_func
     assert_compiled(&names, &["work", "total"]);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn an_error_inside_a_native_higher_order_operation_keeps_its_trace_through_native_callers() {
     let source = "fn recip(x: Int) -> Int:\n    return 100 / x\n\nfn inner(xs: List[Int], k: Int) -> Int:\n    return fold_list(map_list(xs, fn(x: Int) -> Int: recip(x) + k), 0, fn(a: Int, b: Int) -> Int: a + b)\n\nfn middle(xs: List[Int]) -> Int:\n    return inner(xs, 1) + 1\n\nfn main() -> Unit:\n    print(middle([5, 0, 2]))\n";
@@ -1521,6 +1540,7 @@ fn a_cancelled_native_higher_order_operation_stops_like_the_vm() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_function_value_parameter_is_the_target_of_a_native_higher_order_operation() {
     let source = format!(
@@ -1531,6 +1551,7 @@ fn a_function_value_parameter_is_the_target_of_a_native_higher_order_operation()
     assert_eq!(native_deopts(&source), 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_fold_inside_a_loop_is_machine_code_and_an_abandoned_run_gives_back_its_charges() {
     let source = format!(
@@ -1584,6 +1605,7 @@ fn step_limits_through_an_unresolved_function_value_call_match_the_vm() {
 
 // ---- Function values that capture nothing are words ----
 
+#[cfg(feature = "jit")]
 #[test]
 fn making_a_named_function_value_in_a_loop_is_machine_code() {
     let source = format!(
@@ -1617,6 +1639,7 @@ fn making_a_named_function_value_in_a_loop_is_machine_code() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_plain_function_value_crosses_between_the_interpreter_and_machine_code_unchanged() {
     let source = format!(
@@ -1666,6 +1689,7 @@ fn a_decline_that_will_recur_is_remembered_and_the_function_runs_in_the_interpre
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_factorial_fold_past_64_bits_resumes_the_interpreter_with_the_result() {
     let source = format!(
@@ -1705,6 +1729,7 @@ fn a_factorial_fold_past_64_bits_resumes_the_interpreter_with_the_result() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_native_fold_past_64_bits_beside_a_task_that_allocates_matches_the_vm() {
     // The task charges the shared allocation pool while the parent folds. What the fold's
@@ -1746,6 +1771,7 @@ fn a_native_fold_past_64_bits_beside_a_task_that_allocates_matches_the_vm() {
 
 const RAW_PROGRAM: &str = "fn build(n: Int) -> List[Int]:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i * 7 % 13)\n        set i = i + 1\n    return xs\n\nfn main() -> Unit:\n    let xs = build(300)\n    let k = 5\n    let fs = map_list(xs, fn(x: Int) -> Float64: 0.5 * 3.0)\n    let bs = map_list(xs, fn(x: Int) -> Bool: x > k)\n    let ys = map_list(xs, fn(x: Int) -> Int: x * x + k)\n    let zs = filter_list(ys, fn(y: Int) -> Bool: y % 3 == 0)\n    print(len(fs) + len(bs) + len(zs))\n    print(fold_list(ys, 0, fn(a: Int, b: Int) -> Int: a + b))\n    print(fold_list(fs, 0.0, fn(a: Float64, b: Float64) -> Float64: a + b))\n    print(any_list(bs, fn(b: Bool) -> Bool: b))\n    print(all_list(zs, fn(y: Int) -> Bool: y > 0))\n    print(fold_list(xs, 1, fn(a: Int, b: Int) -> Int: a * (b + 3000000000) % 4000000007))\n";
 
+#[cfg(feature = "jit")]
 #[test]
 fn raw_higher_order_operations_match_the_vm_at_every_step_and_allocation_limit() {
     let baseline = both(RAW_PROGRAM);

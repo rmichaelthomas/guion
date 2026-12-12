@@ -1,3 +1,6 @@
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 use guion_compiler::{compile, compile_project_with_roots};
 use guion_model::{Artifact, BigInt, Float64, Op, SharedJson, Value};
 use guion_runtime::{
@@ -5,6 +8,7 @@ use guion_runtime::{
 };
 use std::time::Duration;
 
+#[cfg(feature = "jit")]
 #[test]
 fn text_append_to_a_local_grows_in_place_without_changing_shared_copies() {
     let source = r#"fn build(count: Int) -> Text:
@@ -92,6 +96,7 @@ fn chained_text_append_to_a_local_stays_linear_under_the_allocation_budget() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn random_draws_and_unit_functions_compile_natively_and_match_the_vm() {
     let source = r#"import "std:random"
@@ -337,6 +342,7 @@ fn main() -> Int:
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn callers_of_list_taking_functions_stay_native_when_the_result_is_not_a_collection() {
     // Only a function that hands a list, map or text back through a call is moved to the VM.
@@ -415,6 +421,7 @@ fn main() -> Int:
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn nested_records_run_natively_and_kept_records_are_not_overwritten() {
     // `previous` keeps last iteration's record. Native code once pointed it at the call's output
@@ -504,6 +511,7 @@ fn main() -> Int:
     assert_eq!(native.native_deoptimizations(), 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn loops_that_build_handle_values_through_the_bridge_run_in_machine_code() {
     // Each `Labelled(...)` and each concatenation leaves a new arena handle; the loop's
@@ -558,6 +566,7 @@ fn text_length_and_index_use_unicode_scalar_positions() {
     assert_eq!(instance.take_output(), "3\n🙂\n");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn text_print_compiles_natively_and_matches_the_vm() {
     let source = "fn main() -> Int:\n    var total = 0\n    var index = 0\n    while index < 1000:\n        set total = total + index % 3\n        set index = index + 1\n    print(\"a🙂é\")\n    print(\"\")\n    print(\"total \" + json_stringify(json_int(total)))\n    return 0\n";
@@ -816,6 +825,7 @@ fn map_order_is_sorted_by_key_however_it_was_built() {
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{rendered}");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_failure_keeps_output_printed_before_it() {
     for (source, expected) in [
@@ -850,6 +860,7 @@ fn native_failure_keeps_output_printed_before_it() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn text_slice_uses_unicode_scalar_half_open_bounds() {
     let source = "fn slice_text() -> Text:\n    return text_slice(\"a🙂é\", 1, 3)\n\nfn empty_slice() -> Text:\n    return text_slice(\"a🙂é\", 2, 2)\n\nfn main() -> Int:\n    if slice_text() == \"🙂é\" and empty_slice() == \"\":\n        return 0\n    return 1\n";
@@ -902,6 +913,7 @@ fn native_text_search_matches_scalar_semantics() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_text_operations_match_the_vm() {
     let source = "fn text_split(value: Text, delimiter: Text) -> List[Text]:\n    return text_split_native(value, delimiter)\n\nfn text_trim(value: Text) -> Text:\n    return text_trim_native(value)\n\nfn text_replace(value: Text, needle: Text, replacement: Text) -> Text:\n    return text_replace_native(value, needle, replacement)\n\nfn text_join(values: List[Text], delimiter: Text) -> Text:\n    return text_join_native(values, delimiter)\n\nfn fields(row: Text) -> Int:\n    let parts = text_split(row, \",\")\n    return len(text_trim(parts[0])) + len(parts) * 100\n\nfn fill(template: Text) -> Text:\n    return text_replace(text_replace(template, \"{{name}}\", \"Ada\"), \"{{x}}\", \"é\")\n\nfn rejoin(row: Text) -> Text:\n    return text_join(text_split(row, \",\"), \"|\")\n\nfn count(text: Text, needle: Text) -> Int:\n    var found = 0\n    var position = text_find(text, needle, 0)\n    while position >= 0:\n        set found = found + 1\n        set position = text_find(text, needle, position + 1)\n    return found\n\nfn find_past_end(text: Text) -> Int:\n    return text_find(text, \"a\", len(text) + 1)\n\nfn main() -> Int:\n    return 0\n";
@@ -1015,6 +1027,7 @@ fn text_find_seeks_scalar_indices_in_long_unicode_text() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn vm_callers_keep_copy_dominated_native_entries_in_the_vm() {
     // `main` stays in the VM (it holds the list in a second local, so it cannot be proven the
@@ -1082,6 +1095,7 @@ fn list_push_and_in_place_set_keep_item_limits() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn text_slice_rejects_invalid_scalar_ranges() {
     let source = "fn invalid_slice() -> Text:\n    return text_slice(\"abc\", 2, 1)\n\nfn main() -> Int:\n    return 0\n";
@@ -1109,6 +1123,7 @@ fn text_slice_rejects_invalid_scalar_ranges() {
     assert_eq!(site["line"], 2);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_text_slice_preserves_allocation_charges_and_full_slice_reuse() {
     let source = "fn full_slice() -> Text:\n    return text_slice(\"a🙂é\", 0, 3)\n\nfn partial_slice() -> Text:\n    return text_slice(\"a🙂é\", 1, 3)\n\nfn main() -> Int:\n    return 0\n";
@@ -2154,6 +2169,7 @@ fn bytes_from_ints_rejects_values_outside_byte_range() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn host_cancellation_interrupts_native_execution() {
     let source = "fn spin(value: Int) -> Int:\n    var i = 0\n    while i < value:\n        set i = i + 1\n    return i\n\nfn main() -> Int:\n    return spin(1)\n";
@@ -2391,6 +2407,7 @@ fn list_set_assignment_keeps_old_aliases_unchanged() {
     assert_eq!(instance.take_output(), "1\n9\n");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_list_set_uses_element_typed_helpers_without_changing_copy_semantics() {
     let source = "fn main() -> Int:\n    let original_ints = [1, 2, 3]\n    let updated_ints = list_set(original_ints, 1, 9)\n    let original_bools = [true, false, true]\n    let updated_bools = list_set(original_bools, 1, true)\n    let original_floats = [1.0, 2.0, 3.0]\n    let updated_floats = list_set(original_floats, 1, 9.0)\n    var local_ints = [1, 2, 3]\n    set local_ints = list_set(local_ints, 1, 8)\n    var local_bools = [true, false, true]\n    set local_bools = list_set(local_bools, 1, true)\n    var local_floats = [1.0, 2.0, 3.0]\n    set local_floats = list_set(local_floats, 1, 8.0)\n    print(updated_ints[1])\n    print(updated_bools[1])\n    print(updated_floats[1])\n    print(original_ints[1])\n    print(original_bools[1])\n    print(original_floats[1])\n    print(local_ints[1])\n    print(local_bools[1])\n    print(local_floats[1])\n    return 0\n";
@@ -2567,6 +2584,7 @@ fn nested_map_record_updates_preserve_shared_aliases() {
     assert!(profile["estimated_map_copy_bytes"].as_u64().unwrap() > 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_map_set_accepts_native_layout_record_values() {
     let source = "record Summary:\n    count: Int\n    oldest: Int\n    newest: Int\n\nfn main() -> Int:\n    let service = text_slice(\"worker-service\", 0, 6)\n    var by_date: Map[Text, Summary] = {}\n    set by_date = map_set(by_date, service, Summary(2, 10, 20))\n    return 0\n";
@@ -2817,6 +2835,7 @@ fn mutable_json_array_push_is_linear_and_preserves_aliases() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn float64_square_root_runs_in_native_code_and_checks_domain() {
     let source = "fn hypotenuse(x: Float64, y: Float64) -> Float64:\n    return sqrt(x * x + y * y)\n\nfn invalid_root() -> Float64:\n    return sqrt(-1.0)\n\nfn main() -> Int:\n    return 0\n";
@@ -2930,6 +2949,7 @@ fn args_from_rejects_negative_and_past_end_indices() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_args_returns_the_configured_text_values() {
     let source = "fn read_arg() -> Text:\n    return args()[1]\n\nfn main() -> Int:\n    return len(args())\n";
@@ -2964,6 +2984,7 @@ fn native_args_returns_the_configured_text_values() {
     assert_eq!(native.native_deoptimizations(), 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_args_preserves_vm_limit_errors() {
     let source =
@@ -3012,6 +3033,7 @@ fn native_args_preserves_vm_limit_errors() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_text_equality_works_with_argument_list_values() {
     let source = "fn main() -> Int:\n    if args()[0] == \"yes\":\n        return 1\n    if args()[0] != \"no\":\n        return 2\n    return 0\n";
@@ -3102,6 +3124,7 @@ fn native_constant_division_by_two_uses_compact_code_and_preserves_floor_semanti
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_positive_power_of_two_divisors_use_compact_code_and_preserve_floor_semantics() {
     let source = "fn floor_by_one(value: Int) -> Int:\n    return value // 1\n\nfn remainder_by_one(value: Int) -> Int:\n    return value % 1\n\nfn floor_by_four(value: Int) -> Int:\n    return value // 4\n\nfn remainder_by_eight(value: Int) -> Int:\n    return value % 8\n\nfn floor_by_large(value: Int) -> Int:\n    return value // 4611686018427387904\n\nfn remainder_by_large(value: Int) -> Int:\n    return value % 4611686018427387904\n\nfn floor_by_dynamic(value: Int, divisor: Int) -> Int:\n    return value // divisor\n\nfn remainder_by_dynamic(value: Int, divisor: Int) -> Int:\n    return value % divisor\n\nfn main() -> Int:\n    return 0\n";
@@ -3221,6 +3244,7 @@ fn native_positive_power_of_two_divisors_use_compact_code_and_preserve_floor_sem
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_positive_power_of_two_integer_division_truncates_toward_zero() {
     let source = "fn trunc_by_one(value: Int) -> Int:\n    return value / 1\n\nfn trunc_by_two(value: Int) -> Int:\n    return value / 2\n\nfn trunc_by_four(value: Int) -> Int:\n    return value / 4\n\nfn trunc_by_large(value: Int) -> Int:\n    return value / 4611686018427387904\n\nfn trunc_by_dynamic(value: Int, divisor: Int) -> Int:\n    return value / divisor\n\nfn main() -> Int:\n    return 0\n";
@@ -3313,6 +3337,7 @@ fn native_positive_power_of_two_integer_division_truncates_toward_zero() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_negative_power_of_two_divisors_preserve_signed_integer_semantics() {
     let source = "fn floor_by_negative_four(value: Int) -> Int:\n    return value // -4\n\nfn floor_by_negative_large(value: Int) -> Int:\n    return value // -4611686018427387904\n\nfn remainder_by_negative_eight(value: Int) -> Int:\n    return value % -8\n\nfn remainder_by_negative_large(value: Int) -> Int:\n    return value % -4611686018427387904\n\nfn trunc_by_negative_four(value: Int) -> Int:\n    return value / -4\n\nfn trunc_by_negative_large(value: Int) -> Int:\n    return value / -4611686018427387904\n\nfn floor_by_negative_one(value: Int) -> Int:\n    return value // -1\n\nfn floor_by_dynamic(value: Int, divisor: Int) -> Int:\n    return value // divisor\n\nfn remainder_by_dynamic(value: Int, divisor: Int) -> Int:\n    return value % divisor\n\nfn trunc_by_dynamic(value: Int, divisor: Int) -> Int:\n    return value / divisor\n\nfn main() -> Int:\n    return 0\n";
@@ -3469,6 +3494,7 @@ fn native_negative_power_of_two_divisors_preserve_signed_integer_semantics() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_integer_division_overflow_deoptimizes_to_arbitrary_precision_vm() {
     let source = "fn quotient(left: Int, right: Int) -> Int:\n    return left // right\n\nfn main() -> Int:\n    return quotient(-9223372036854775808, -1)\n";
@@ -3502,6 +3528,7 @@ fn native_integer_division_overflow_deoptimizes_to_arbitrary_precision_vm() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_side_exit_resumes_exact_vm_locals_stack_and_fuel() {
     let source = "fn carry_state(value: Int) -> Int:\n    let saved = value + 1\n    return saved + value\n\nfn main() -> Int:\n    return 0\n";
@@ -3564,6 +3591,7 @@ fn native_side_exit_resumes_exact_vm_locals_stack_and_fuel() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_side_exit_resumes_callers_and_commits_pending_output_once() {
     let source = "fn carry_state(value: Int) -> Int:\n    let saved = value + 1\n    return saved + value\n\nfn wrapper(value: Int) -> Int:\n    print(value)\n    return carry_state(value) + 5\n\nfn main() -> Int:\n    return 0\n";
@@ -3612,6 +3640,7 @@ fn integer_division_operators_report_division_by_zero() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_executes_pure_integer_loops_and_falls_back_for_bigints() {
     let source = "fn sum_to(n: Int) -> Int:\n    var total = 0\n    var i = n\n    while i > 0:\n        set total = total + i\n        set i = i - 1\n    return total\n\nfn main() -> Int:\n    return sum_to(5)\n\nfn big() -> Int:\n    return 9223372036854775808\n\nfn increment(value: Int) -> Int:\n    return value + 1\n\nfn quotient(left: Int, right: Int) -> Int:\n    return left / right\n\nfn remainder(left: Int, right: Int) -> Int:\n    return left % right\n";
@@ -3672,6 +3701,7 @@ fn native_backend_executes_pure_integer_loops_and_falls_back_for_bigints() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn json_columns_feed_native_integer_aggregation_with_stable_category_codes() {
     let source = r#"record Analysis:
@@ -3911,6 +3941,7 @@ fn json_projection_enforces_limits_inside_ignored_data() {
     instance.invoke("main", vec![]).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_executes_float64_loop_and_preserves_float_faults() {
     let source = "fn escape_steps(cx: Float64, cy: Float64, limit: Int) -> Int:\n    var x = 0.0\n    var y = 0.0\n    var steps = 0\n    while steps < limit and x * x + y * y <= 4.0:\n        let next_x = x * x - y * y + cx\n        set y = 2.0 * x * y + cy\n        set x = next_x\n        set steps = steps + 1\n    return steps\n\nfn quotient(left: Float64, right: Float64) -> Float64:\n    return left / right\n\nfn overflow() -> Float64:\n    return 1.0e308 * 1.0e308\n\nfn main() -> Int:\n    return 0\n";
@@ -3954,6 +3985,7 @@ fn native_backend_executes_float64_loop_and_preserves_float_faults() {
     assert!(instance.native_calls() >= 3);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_reads_float64_lists_with_vm_parity() {
     let source = "fn sum(values: List[Float64]) -> Float64:\n    var total = 0.0\n    var i = 0\n    while i < len(values):\n        set total = total + values[i]\n        set i = i + 1\n    return total\n\nfn main() -> Int:\n    assert(sum([1.25, 2.5, 3.75]) == 7.5)\n    return 0\n";
@@ -3978,6 +4010,7 @@ fn native_backend_reads_float64_lists_with_vm_parity() {
     assert!(native.native_calls() > 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_reads_integer_lists_and_preserves_big_integer_fallback() {
     let source = "fn sum(values: List[Int]) -> Int:\n    var total = 0\n    var i = 0\n    while i < len(values):\n        set total = total + values[i]\n        set i = i + 1\n    return total\n\nfn main() -> Int:\n    assert(sum([1, 2, 3]) == 6)\n    assert(sum([9223372036854775808, 2]) == 9223372036854775810)\n    return 0\n";
@@ -4000,6 +4033,7 @@ fn native_backend_reads_integer_lists_and_preserves_big_integer_fallback() {
     assert!(native.native_calls() > 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_keeps_integer_record_list_updates_in_a_repeated_loop() {
     let source = "record Queue:\n    values: List[Int]\n\nfn run_steps(queue: Queue, steps: Int) -> Queue:\n    var values = queue.values\n    var index = 0\n    while index < steps:\n        let slot = index % len(values)\n        set values = list_set(values, slot, values[slot] + 1)\n        set index = index + 1\n    return Queue(values)\n\nfn main() -> Int:\n    let original = Queue([0, 0, 0])\n    let changed = run_steps(original, 3000)\n    assert(original.values[0] == 0)\n    assert(changed.values[0] == 1000)\n    assert(changed.values[1] == 1000)\n    assert(changed.values[2] == 1000)\n    return 0\n";
@@ -4021,6 +4055,7 @@ fn native_backend_keeps_integer_record_list_updates_in_a_repeated_loop() {
         .any(|name| name == "run_steps"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_index_bounds_use_one_unsigned_check_and_preserve_faults() {
     let source = "fn at(index: Int) -> Int:\n    let values = [7, 8]\n    return values[index]\n\nfn main() -> Int:\n    return 0\n";
@@ -4057,6 +4092,7 @@ fn native_index_bounds_use_one_unsigned_check_and_preserve_faults() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_integer_list_bounds_fault_deopts_to_the_vm() {
     let source = "record Queue:\n    values: List[Int]\n\nfn update(queue: Queue) -> Queue:\n    var values = queue.values\n    set values = list_set(values, 4, 9)\n    return Queue(values)\n\nfn main() -> Int:\n    let queue = Queue([1, 2])\n    let changed = update(queue)\n    return 0\n";
@@ -4080,6 +4116,7 @@ fn native_integer_list_bounds_fault_deopts_to_the_vm() {
     assert!(native.native_deoptimizations() > 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_integer_negation_overflow_resumes_at_the_faulting_instruction() {
     let source =
@@ -4107,6 +4144,7 @@ fn native_integer_negation_overflow_resumes_at_the_faulting_instruction() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_updates_boolean_lists_in_record_results() {
     let source = "record Flags:\n    active: Bool\n    pending: List[Bool]\n\nfn update(flags: Flags) -> Flags:\n    let active = not flags.active\n    var pending = flags.pending\n    set pending = list_set(pending, 1, not pending[1])\n    return Flags(active, pending)\n\nfn main() -> Int:\n    let original = Flags(true, [true, false, true])\n    let changed = update(original)\n    assert(original.active == true)\n    assert(original.pending[1] == false)\n    assert(changed.active == false)\n    assert(changed.pending[1] == true)\n    return 0\n";
@@ -4128,6 +4166,7 @@ fn native_backend_updates_boolean_lists_in_record_results() {
         .any(|name| name == "update"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_constructs_typed_lists_and_updates_them_in_a_loop() {
     let source = "fn main() -> Int:\n    var values = [1, 2, 3]\n    var index = 0\n    while index < 300:\n        let slot = index % len(values)\n        set values = list_set(values, slot, values[slot] + 1)\n        set index = index + 1\n    return values[0] + values[1] + values[2]\n";
@@ -4148,6 +4187,7 @@ fn native_backend_constructs_typed_lists_and_updates_them_in_a_loop() {
         .any(|name| name == "main"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_preserves_aliases_for_functional_list_updates() {
     let source = "record Frame:\n    values: List[Int]\n\nfn replace(frame: Frame) -> Frame:\n    let changed = list_set(frame.values, 1, 99)\n    return Frame(changed)\n\nfn main() -> Int:\n    let original = Frame([1, 2, 3])\n    let changed = replace(original)\n    assert(original.values[1] == 2)\n    assert(changed.values[1] == 99)\n    return 0\n";
@@ -4169,6 +4209,7 @@ fn native_backend_preserves_aliases_for_functional_list_updates() {
         .any(|name| name == "replace"));
 }
 #[cfg(not(feature = "native-value-bridge"))]
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_result_functions_compile_without_enabling_the_general_bridge() {
     let source = "fn accepts_text(value: Json) -> Bool:\n    return is_ok(json_try_text(value))\n\nfn main() -> Int:\n    let parsed = json_parse(\"\\\"guion\\\"\")\n    if is_ok(parsed):\n        if accepts_text(unwrap(parsed)):\n            return 0\n    return 1\n";
@@ -4208,6 +4249,7 @@ fn native_json_result_functions_compile_without_enabling_the_general_bridge() {
         .any(|function| { function["name"].as_str() == Some("accepts_text") }));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_keeps_result_and_option_chains_in_one_tier_by_default() {
     let source = "fn make_result(value: Int, message: Text) -> Result[Int, Text]:\n    if value < 0:\n        return Err(message)\n    return Ok(value)\n\nfn make_option(value: Int) -> Option[Int]:\n    if value < 0:\n        return None\n    return Some(value)\n\nfn run_result(value: Int, message: Text) -> Int:\n    let result = make_result(value, message)\n    if is_ok(result):\n        return unwrap(result)\n    return -1\n\nfn run_option(value: Int) -> Int:\n    let option = make_option(value)\n    if is_some(option):\n        return unwrap(option)\n    return -1\n\nfn main() -> Int:\n    return run_option(22) + run_option(-1)\n";
@@ -4268,6 +4310,7 @@ fn native_backend_keeps_result_and_option_chains_in_one_tier_by_default() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn vm_parent_keeps_host_callback_call_chain_in_the_vm_tier() {
     let source = "fn parse_ok(source: Text) -> Bool:\n    return is_ok(json_parse(source))\n\nfn main() -> Int:\n    print(\"vm parent\")\n    if parse_ok(\"{\\\"value\\\":1}\"):\n        return 0\n    return 1\n";
@@ -4302,6 +4345,7 @@ fn vm_parent_keeps_host_callback_call_chain_in_the_vm_tier() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_root_entry_can_execute_a_json_host_callback() {
     let source = "fn main() -> Int:\n    let parsed = json_parse(\"{\\\"value\\\":1}\")\n    if is_ok(parsed):\n        return 0\n    return 1\n";
@@ -4329,6 +4373,7 @@ fn native_root_entry_can_execute_a_json_host_callback() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_keeps_result_error_text_literals_in_the_native_tier() {
     let source = "fn checked_result(value: Int) -> Result[Int, Text]:\n    if value % 7 == 0:\n        return Err(\"rejected\")\n    return Ok(value)\n\nfn main() -> Int:\n    let failure = checked_result(7)\n    let success = checked_result(8)\n    var index = 1\n    var checksum = 0\n    while index <= 600:\n        let current = checked_result(index)\n        if is_ok(current):\n            set checksum = checksum + unwrap(current)\n        set index = index + 1\n    if not is_ok(failure) and is_ok(success):\n        return checksum\n    return -1\n";
@@ -4361,6 +4406,7 @@ fn native_backend_keeps_result_error_text_literals_in_the_native_tier() {
     assert!(compiled.iter().any(|name| name == "main"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_keeps_json_result_tag_checks_in_the_native_tier_by_default() {
     let source = "fn accepts_text(value: Json) -> Bool:\n    return is_ok(json_try_text(value))\n\nfn has_text_field(value: Json) -> Bool:\n    let field = json_try_get(value, \"name\")\n    if is_ok(field):\n        return is_ok(json_try_text(unwrap(field)))\n    return false\n\nfn accepts_integer(value: Json) -> Bool:\n    return is_ok(json_try_int(value))\n\nfn get_text_field(value: Json) -> Result[Text, JsonError]:\n    let field = json_try_get(value, \"name\")\n    if is_ok(field):\n        return json_try_text(unwrap(field))\n    return Err(error(field))\n\nfn parse_integer(value: Json) -> Result[Int, JsonError]:\n    return json_try_int(value)\n\nfn main() -> Int:\n    return 0\n";
@@ -4461,6 +4507,7 @@ fn native_backend_keeps_json_result_tag_checks_in_the_native_tier_by_default() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_reads_json_fields_from_mixed_records_by_default() {
     let source = "record Document:\n    body: Json\n\nfn has_name(document: Document) -> Bool:\n    return is_ok(json_try_get(document.body, \"name\"))\n\nfn main() -> Int:\n    return 0\n";
@@ -4498,6 +4545,7 @@ fn native_backend_reads_json_fields_from_mixed_records_by_default() {
         .any(|name| name == "has_name"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_result_helpers_deopt_without_changing_policy_errors() {
     let source = "fn accepts_text(value: Json) -> Bool:\n    return is_ok(json_try_text(value))\n\nfn get_long_key(value: Json) -> Result[Json, JsonError]:\n    return json_try_get(value, \"long\")\n\nfn parse_integer(value: Json) -> Result[Int, JsonError]:\n    return json_try_int(value)\n\nfn parse_text(source: Text) -> Result[Json, JsonError]:\n    return json_parse(source)\n\nfn parse_long_literal() -> Result[Json, JsonError]:\n    return json_parse(\"{\\\"k\\\":1}\")\n\nfn main() -> Int:\n    let parsed = json_parse(\"123\")\n    let value = unwrap(parsed)\n    let converted = parse_integer(value)\n    return 0\n";
@@ -4796,6 +4844,7 @@ fn native_backend_bridges_json_values_through_a_checked_host_call() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_executes_jsonl_next_by_default() {
     let root = std::env::temp_dir().join(format!(
@@ -4864,6 +4913,7 @@ fn native_backend_executes_jsonl_next_by_default() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_composes_record_valued_calls_with_list_fields() {
     let source = "record Frame:\n    values: List[Int]\n    total: Int\n\nfn replace(frame: Frame) -> Frame:\n    let changed = list_set(frame.values, 1, 99)\n    return Frame(changed, frame.total + 1)\n\nfn inspect(frame: Frame) -> Int:\n    return frame.values[1] + frame.total\n\nfn main() -> Int:\n    let original = Frame([1, 2, 3], 4)\n    let changed = replace(original)\n    return inspect(changed)\n";
@@ -4886,6 +4936,7 @@ fn native_backend_composes_record_valued_calls_with_list_fields() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_list_local_update_keeps_later_record_reads_aliased_correctly() {
     let source = "record Frame:\n    values: List[Int]\n\nfn update(frame: Frame) -> Int:\n    var values = frame.values\n    set values = list_set(values, 1, 99)\n    return frame.values[1] + values[1]\n\nfn main() -> Int:\n    return update(Frame([1, 2, 3]))\n";
@@ -4906,6 +4957,7 @@ fn native_list_local_update_keeps_later_record_reads_aliased_correctly() {
         .any(|name| name == "update"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_print_preserves_output_effects_and_falls_back_without_partial_output() {
     let source = "fn main() -> Int:\n    print(42)\n    print(true)\n    return 0\n";
@@ -4943,6 +4995,7 @@ fn native_print_preserves_output_effects_and_falls_back_without_partial_output()
     assert_eq!(native.take_output(), "");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_functional_list_updates_match_vm_allocation_limit_outcomes() {
     let source = "record Frame:\n    values: List[Int]\n\nfn replace(frame: Frame) -> Frame:\n    let changed = list_set(frame.values, 1, 99)\n    return Frame(changed)\n\nfn main() -> Int:\n    let original = Frame([1, 2, 3])\n    let changed = replace(original)\n    return changed.values[1]\n";
@@ -4975,6 +5028,7 @@ fn native_functional_list_updates_match_vm_allocation_limit_outcomes() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_reads_float64_lists_from_record_fields() {
     let source = "record Frame:\n    values: List[Float64]\n\nfn sum(frame: Frame) -> Float64:\n    let values = frame.values\n    var total = 0.0\n    var i = 0\n    while i < len(values):\n        set total = total + values[i]\n        set i = i + 1\n    return total\n\nfn main() -> Int:\n    assert(sum(Frame([1.25, 2.5, 3.75])) == 7.5)\n    return 0\n";
@@ -4996,6 +5050,7 @@ fn native_backend_reads_float64_lists_from_record_fields() {
         .any(|name| name == "sum"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_updates_copied_record_lists_and_returns_records() {
     let source = "record Frame:\n    values: List[Float64]\n\nfn update(frame: Frame) -> Frame:\n    var values = frame.values\n    set values = list_set(values, 0, values[0] + 1.0)\n    return Frame(values)\n\nfn main() -> Int:\n    let original = Frame([1.0, 2.0])\n    let updated = update(original)\n    assert(original.values[0] == 1.0)\n    assert(updated.values[0] == 2.0)\n    return 0\n";
@@ -5018,6 +5073,7 @@ fn native_backend_updates_copied_record_lists_and_returns_records() {
     assert!(native.native_calls() > 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_keeps_record_list_updates_inside_a_repeated_native_loop() {
     let source = "record Frame:\n    values: List[Float64]\n\nfn run_steps(frame: Frame, steps: Int, delta: Float64) -> Frame:\n    var values = frame.values\n    var index = 0\n    while index < steps:\n        set values = list_set(values, 0, values[0] + delta)\n        set index = index + 1\n    return Frame(values)\n\nfn main() -> Int:\n    let original = Frame([1.0, 2.0])\n    let changed = run_steps(original, 3, 0.5)\n    assert(original.values[0] == 1.0)\n    assert(changed.values[0] == 2.5)\n    return 0\n";
@@ -5038,6 +5094,7 @@ fn native_backend_keeps_record_list_updates_inside_a_repeated_native_loop() {
     assert!(native.native_calls() > 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_record_list_updates_match_vm_allocation_limit_outcomes() {
     let source = "record Frame:\n    values: List[Float64]\n\nfn update(frame: Frame) -> Frame:\n    var values = frame.values\n    set values = list_set(values, 0, values[0] + 1.0)\n    return Frame(values)\n\nfn main() -> Int:\n    let original = Frame([1.0, 2.0, 3.0, 4.0])\n    let updated = update(original)\n    assert(original.values[0] == 1.0)\n    assert(updated.values[0] == 2.0)\n    return 0\n";
@@ -5070,6 +5127,7 @@ fn native_record_list_updates_match_vm_allocation_limit_outcomes() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_record_list_update_bounds_fault_deopts_to_the_vm() {
     let source = "record Frame:\n    values: List[Float64]\n\nfn update(frame: Frame) -> Frame:\n    var values = frame.values\n    set values = list_set(values, 3, 9.0)\n    return Frame(values)\n\nfn main() -> Int:\n    let frame = Frame([1.0])\n    let updated = update(frame)\n    return 0\n";
@@ -5103,6 +5161,7 @@ fn float64_lists_keep_immutable_updates_and_aliases() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_float_list_bounds_faults_deopt_to_the_vm_trace() {
     let source = "fn at(values: List[Float64], index: Int) -> Float64:\n    return values[index]\n\nfn main() -> Int:\n    let value = at([1.0], 2)\n    return 0\n";
@@ -5154,6 +5213,7 @@ fn native_backend_charges_each_guest_instruction_exactly() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_fuel_metering_adds_control_flow_per_bytecode_block() {
     let mut source = String::from("fn main() -> Int:\n    let value_0 = 0\n");
@@ -5299,6 +5359,7 @@ fn clock_access_requires_an_explicit_grant_and_can_be_pinned() {
         .any(|effect| effect.kind == EffectKind::ClockRead));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_nested_failure_keeps_every_call_site_in_the_runtime_trace() {
     let source = "fn leaf(value: Int) -> Int:\n    return value + 1\n\nfn middle(value: Int) -> Int:\n    return leaf(value)\n\nfn main() -> Int:\n    return middle(1)\n";
@@ -5331,6 +5392,7 @@ fn native_nested_failure_keeps_every_call_site_in_the_runtime_trace() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_backend_calls_native_functions_and_obeys_call_depth_limit() {
     let source = "fn increment(value: Int) -> Int:\n    return value + 1\n\nfn outer(value: Int) -> Int:\n    return increment(value)\n\nfn sum_calls(count: Int) -> Int:\n    var index = 0\n    var total = 0\n    while index < count:\n        set total = total + increment(index)\n        set index = index + 1\n    return total\n\nfn main() -> Int:\n    return 0\n";
@@ -5433,6 +5495,7 @@ fn vm_guest_recursion_uses_heap_frames_and_enforces_one_beyond_depth() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn nested_calls_keep_exact_instruction_budget_parity_across_vm_jit_and_fallback() {
     let source = "fn leaf(value: Int) -> Int:\n    return value + 1\n\nfn descend(remaining: Int) -> Int:\n    if remaining <= 0:\n        return 0\n    return descend(remaining - 1) + 1\n\nfn twice(value: Int) -> Int:\n    return leaf(value) * 2\n\nfn combined(depth: Int) -> Int:\n    return twice(descend(depth))\n\nfn main() -> Int:\n    return combined(3)\n";
@@ -6245,6 +6308,7 @@ fn allocation_limit_accounts_for_guest_collection_construction() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_and_vm_modes_have_the_same_result_at_the_same_allocation_limit() {
     let source = "fn sum_to(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        set total = total + i\n        set i = i + 1\n    return total\n\nfn main() -> Int:\n    return sum_to(1000)\n";
@@ -6704,6 +6768,7 @@ fn native_vm_matches_shared_portable_core() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_print_err_preserves_stream_order_and_output_limit_fallback() {
     let source =
@@ -6775,6 +6840,7 @@ fn native_print_err_preserves_stream_order_and_output_limit_fallback() {
     assert_eq!(native.effect_report(), vm.effect_report());
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_print_err_replays_allocation_limit_errors_through_the_vm() {
     let artifact = compile(
@@ -6804,6 +6870,7 @@ fn native_print_err_replays_allocation_limit_errors_through_the_vm() {
         .any(|name| name == "main"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_rejection_profile_names_the_first_unsupported_instruction() {
     let artifact = compile(
@@ -6836,6 +6903,7 @@ fn native_rejection_profile_names_the_first_unsupported_instruction() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 #[cfg(not(feature = "native-value-bridge"))]
 fn native_loops_reaching_value_callbacks_run_in_machine_code() {
@@ -6863,6 +6931,7 @@ fn native_loops_reaching_value_callbacks_run_in_machine_code() {
         .any(|name| name == "main"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 #[cfg(not(feature = "native-value-bridge"))]
 fn native_json_value_creation_loops_run_in_machine_code() {
@@ -6885,6 +6954,7 @@ fn native_json_value_creation_loops_run_in_machine_code() {
         .any(|name| name == "main"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_typed_map_initialization_preserves_allocation_limits() {
     let artifact = compile(
@@ -6920,6 +6990,7 @@ fn native_typed_map_initialization_preserves_allocation_limits() {
     assert_eq!(native_error.code, "R_ALLOCATION_LIMIT");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_array_initialization_preserves_allocation_limits() {
     let artifact = compile(
@@ -6955,6 +7026,7 @@ fn native_json_array_initialization_preserves_allocation_limits() {
     assert_eq!(native_error.code, "R_ALLOCATION_LIMIT");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_map_keys_produces_text_list_with_vm_quota_parity() {
     let artifact = compile(
@@ -7002,6 +7074,7 @@ fn native_map_keys_produces_text_list_with_vm_quota_parity() {
     assert_eq!(native_error.code, "R_ALLOCATION_LIMIT");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_index_preserves_result_and_vm_errors() {
     let artifact = compile(
@@ -7040,6 +7113,7 @@ fn native_json_index_preserves_result_and_vm_errors() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_get_preserves_values_and_vm_errors() {
     let artifact = compile(
@@ -7085,6 +7159,7 @@ fn native_json_get_preserves_values_and_vm_errors() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_stringify_preserves_text_and_vm_limits() {
     let artifact = compile(
@@ -7141,6 +7216,7 @@ fn native_json_stringify_preserves_text_and_vm_limits() {
     assert_eq!(native_error.code, "R_ALLOCATION_LIMIT");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_object_initialization_preserves_allocation_limits() {
     let artifact = compile(
@@ -7176,6 +7252,7 @@ fn native_json_object_initialization_preserves_allocation_limits() {
     assert_eq!(native_error.code, "R_ALLOCATION_LIMIT");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_int_preserves_integer_and_allocation_limits() {
     let artifact = compile(
@@ -7224,6 +7301,7 @@ fn native_json_int_preserves_integer_and_allocation_limits() {
     assert_eq!(native_error.code, "R_ALLOCATION_LIMIT");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_text_preserves_unicode_and_vm_limits() {
     let artifact = compile(
@@ -7272,6 +7350,7 @@ fn native_json_text_preserves_unicode_and_vm_limits() {
     assert_eq!(native_error.code, "R_ALLOCATION_LIMIT");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_time_parse_timestamp_preserves_results_and_limits() {
     let root = std::env::temp_dir().join(format!(
@@ -7333,6 +7412,7 @@ fn native_time_parse_timestamp_preserves_results_and_limits() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_time_format_utc_preserves_record_inputs_and_limits() {
     let source = "import \"std:time\"\nimport \"std:types\"\n\nfn format_value(value: Instant) -> Text:\n    return format_utc(value)\n\nfn parse_and_format(value: Text) -> Text:\n    return format_utc(unwrap(parse_timestamp(value)))\n\nfn parse_format_and_read(value: Text) -> Int:\n    let instant = unwrap(parse_timestamp(value))\n    let formatted = format_utc(instant)\n    if formatted == value:\n        return instant.unix_microseconds\n    return -1\n\nfn main() -> Int:\n    return 0\n";
@@ -7422,6 +7502,7 @@ fn native_time_format_utc_preserves_record_inputs_and_limits() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_record_from_map_bridge_preserves_primitive_list_fields() {
     let source = "record Frame:\n    values: List[Int]\n\nfn inspect(frames: Map[Text, Frame]) -> Int:\n    let frame = frames[\"current\"]\n    let values = frame.values\n    return values[1] + len(values)\n\nfn main() -> Int:\n    return 0\n";
@@ -7461,6 +7542,7 @@ fn native_record_from_map_bridge_preserves_primitive_list_fields() {
     assert_eq!(native.native_deoptimizations(), 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_write_text_atomic_side_exits_after_compiling_prefix() {
     let root = std::env::temp_dir().join(format!(
@@ -7515,6 +7597,7 @@ fn native_write_text_atomic_side_exits_after_compiling_prefix() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_file_open_and_close_preserve_capability_effects() {
     let root = std::env::temp_dir().join(format!(
@@ -7585,6 +7668,7 @@ fn native_file_open_and_close_preserve_capability_effects() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_set_local_resumes_with_copy_on_write_aliases() {
     let artifact = compile(
@@ -7612,6 +7696,7 @@ fn native_json_set_local_resumes_with_copy_on_write_aliases() {
         .any(|name| name == "update"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_set_local_updates_unique_values_without_deoptimizing() {
     let artifact = compile(
@@ -7640,6 +7725,7 @@ fn native_json_set_local_updates_unique_values_without_deoptimizing() {
         .any(|name| name == "update"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_push_local_resumes_with_copy_on_write_aliases() {
     let artifact = compile(
@@ -7667,6 +7753,7 @@ fn native_json_push_local_resumes_with_copy_on_write_aliases() {
         .any(|name| name == "append"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_json_push_local_updates_unique_values_without_deoptimizing() {
     let artifact = compile(
@@ -7692,6 +7779,7 @@ fn native_json_push_local_updates_unique_values_without_deoptimizing() {
         .any(|name| name == "append"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_text_add_preserves_unicode_and_vm_limits() {
     let artifact = compile(
@@ -7729,6 +7817,7 @@ fn native_text_add_preserves_unicode_and_vm_limits() {
     assert_eq!(native_error.code, "R_TEXT_LIMIT");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_unicode_collapse_preserves_text_limits_and_no_change_path() {
     let root = std::env::temp_dir().join(format!(
@@ -7794,6 +7883,7 @@ fn native_unicode_collapse_preserves_text_limits_and_no_change_path() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_map_index_preserves_values_and_vm_errors() {
     let artifact = compile(
@@ -7828,6 +7918,7 @@ fn native_map_index_preserves_values_and_vm_errors() {
     assert_eq!(native_error.code, "R_MAP_KEY_MISSING");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_map_has_preserves_membership_results() {
     let artifact = compile(
@@ -7858,6 +7949,7 @@ fn native_map_has_preserves_membership_results() {
         .any(|name| name == "contains"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_map_set_preserves_copy_on_write_and_vm_limits() {
     let artifact = compile(
@@ -7921,6 +8013,7 @@ fn native_map_set_preserves_copy_on_write_and_vm_limits() {
     assert_eq!(native_error.code, "R_COLLECTION_LIMIT");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_text_chars_preserves_unicode_and_vm_limits() {
     let artifact = compile(
@@ -7975,6 +8068,7 @@ fn native_text_chars_preserves_unicode_and_vm_limits() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_text_chars_index_charges_the_cloned_scalar() {
     let artifact = compile(
@@ -8140,6 +8234,7 @@ fn step_limit_message_names_ceiling_and_key() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_recursion_runs_natively_and_matches_the_expected_values() {
     let source = "fn fib(n: Int) -> Int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nfn is_even(n: Int) -> Bool:\n    if n == 0:\n        return true\n    return is_odd(n - 1)\n\nfn is_odd(n: Int) -> Bool:\n    if n == 0:\n        return false\n    return is_even(n - 1)\n\nfn main() -> Int:\n    if is_even(40) and is_odd(41) and not is_even(7):\n        return fib(20)\n    return -1\n";
@@ -8155,6 +8250,7 @@ fn native_recursion_runs_natively_and_matches_the_expected_values() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn native_runaway_recursion_stops_at_the_call_depth_limit() {
     let source = "fn forever(n: Int) -> Int:\n    return forever(n + 1) + 1\n\nfn main() -> Int:\n    return forever(0)\n";
@@ -8219,6 +8315,7 @@ fn native_recursion_needs_exactly_the_instruction_budget_the_vm_needs() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_function_that_prints_still_runs_natively_under_streaming_output() {
     // `guion run` streams output; native code buffers its prints and writes them when the

@@ -3,6 +3,9 @@
 //! columns must also succeed under the same smallest instruction and allocation limits, and
 //! fail the same way one below them.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 use guion_compiler::compile_project_with_roots;
 use guion_model::Artifact;
 use guion_runtime::{HostPolicy, Runtime};
@@ -150,6 +153,7 @@ fn frames_tests_that_map_and_apply_match_on_every_limit() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn the_cell_text_and_json_cell_functions_run_as_machine_code() {
     let artifact = artifact();

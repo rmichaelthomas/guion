@@ -1,6 +1,9 @@
 //! Under a `max_integer_digits` below what a 64-bit word holds, machine code must give the
 //! results the interpreter gives: the limit is enforced on every integer a program makes.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 use guion_compiler::compile;
 use guion_model::{BigInt, Value};
 use guion_runtime::{HostPolicy, Runtime};
@@ -85,6 +88,7 @@ fn a_digit_limit_below_a_word_gives_the_same_results_in_machine_code_as_in_the_i
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn the_default_limit_still_gets_machine_code() {
     let (result, compiled) = run(Runtime::new(), 4096, "sq", vec![int(41)]);

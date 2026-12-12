@@ -4,6 +4,9 @@
 //! message, trace, the smallest instruction and allocation limits a run succeeds under, and the
 //! run one below each, which must fail the same way. A sweep of allocation limits runs too.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 mod sort_support;
 
 use sort_support::{run_tier, same_tiers, smallest, with_allocation, with_steps};
@@ -56,6 +59,7 @@ fn check(label: &str, source: &str) -> String {
     out
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn every_operation_over_a_list_of_records_matches_the_interpreter() {
     let sum = "fold_list(ys, 0, fn(a: Int, v: Int) -> Int: a * 3 + v)";
@@ -120,6 +124,7 @@ fn every_operation_over_a_list_of_records_matches_the_interpreter() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn records_with_float_and_bool_fields_match() {
     let source = format!(
@@ -128,6 +133,7 @@ fn records_with_float_and_bool_fields_match() {
     check("float and bool", &source);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn closures_capturing_values_match() {
     // A closure that machine code makes captures Int, Float64 and Bool values.
@@ -138,6 +144,7 @@ fn closures_capturing_values_match() {
     assert_eq!(out.lines().count(), 3, "{out}");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn empty_and_single_lists_match() {
     let source = format!(
@@ -149,6 +156,7 @@ fn empty_and_single_lists_match() {
     sweep("empty", &source);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn stable_sorts_keep_equal_keys_in_order() {
     // Keys repeat, and the records that share a key differ in `x`, so a sort that moved equal
@@ -167,6 +175,7 @@ fn stable_sorts_keep_equal_keys_in_order() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn errors_partway_match() {
     let cases = [
@@ -232,6 +241,7 @@ fn errors_partway_match() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_failing_try_map_item_becomes_an_error_in_both_tiers() {
     // A division by zero and an index fault inside the function each become that item's `Err`;
@@ -245,6 +255,7 @@ fn a_failing_try_map_item_becomes_an_error_in_both_tiers() {
     sweep("try_map failures", &source);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_loop_over_record_operations_charges_as_the_interpreter() {
     let source = format!(
@@ -255,6 +266,7 @@ fn a_loop_over_record_operations_charges_as_the_interpreter() {
     sweep("loop", &source);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn results_are_handed_back_and_extended_after_the_operation() {
     // Lists a filter, sort or map returned are pushed to and indexed by the caller, which stays on

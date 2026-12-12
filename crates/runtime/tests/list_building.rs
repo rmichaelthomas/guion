@@ -3,6 +3,8 @@
 //! error, message and trace with machine code on and off, and the same allocation and step
 //! charges (a limit sweep stops both at the same place).
 
+// Some imports serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(unused_imports))]
 #![allow(dead_code)]
 
 mod sort_support;
@@ -106,6 +108,7 @@ fn a_bridged_list_operation_beside_a_task_that_allocates_matches_the_vm() {
 
 const BUILDERS: &str = "fn ints(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, (i * 7919) % 1000)\n        set i = i + 1\n    var total = 0\n    var j = 0\n    while j < len(xs):\n        set total = total + xs[j]\n        set j = j + 1\n    return total + len(xs)\n\nfn floats(n: Int) -> Float64:\n    var xs: List[Float64] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, int_to_float(i) * 0.5)\n        set i = i + 1\n    var total = 0.0\n    var j = 0\n    while j < len(xs):\n        set total = total + xs[j]\n        set j = j + 1\n    return total\n\nfn bools(n: Int) -> Int:\n    var xs: List[Bool] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i % 3 == 0)\n        set i = i + 1\n    var count = 0\n    var j = 0\n    while j < len(xs):\n        if xs[j]:\n            set count = count + 1\n        set j = j + 1\n    return count\n\nfn words(n: Int) -> Int:\n    var xs: List[Text] = []\n    var i = 0\n    while i < n:\n        if i % 3 == 0:\n            set xs = list_push(xs, \"ab\")\n        else:\n            set xs = list_push(xs, \"cde\")\n        set i = i + 1\n    var total = 0\n    var j = 0\n    while j < len(xs):\n        set total = total + len(xs[j])\n        set j = j + 1\n    return total\n\n";
 
+#[cfg(feature = "jit")]
 #[test]
 fn push_built_int_float_bool_and_text_lists_are_machine_code() {
     let source = format!(
@@ -116,6 +119,7 @@ fn push_built_int_float_bool_and_text_lists_are_machine_code() {
     assert!(out.starts_with("0\n"), "{out}");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn push_building_charges_like_the_interpreter_at_every_limit() {
     let source = format!(
@@ -152,6 +156,7 @@ fn an_alias_keeps_the_function_in_the_interpreter_and_both_observe_the_update() 
     sweep_limits(source, 100..2_000, 37, &[100_000, 5_000, 2_500, 1_200, 700]);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_built_list_passed_to_a_reader_stays_in_machine_code() {
     let source = "fn total(xs: List[Int]) -> Int:\n    var sum = 0\n    var i = 0\n    while i < len(xs):\n        set sum = sum + xs[i]\n        set i = i + 1\n    return sum\n\nfn count_over(xs: List[Int], limit: Int) -> Int:\n    return len(filter_list(xs, fn(x: Int) -> Bool: x > limit))\n\nfn run(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i * 3 % 17)\n        set i = i + 1\n    let first = total(xs)\n    set xs = list_push(xs, 1000)\n    return first * 10000 + total(xs) + count_over(xs, 8)\n\nfn main() -> Unit:\n    print(run(0))\n    print(run(40))\n    print(run(400))\n";
@@ -190,6 +195,7 @@ fn a_list_stored_or_captured_is_not_owned() {
 
 // ---- list_set on a built list, argsort, cancellation ----
 
+#[cfg(feature = "jit")]
 #[test]
 fn list_set_on_a_push_built_list_updates_in_place_with_the_interpreters_charges() {
     let source = "fn sieve(n: Int) -> Int:\n    var marks: List[Bool] = []\n    var i = 0\n    while i < n:\n        set marks = list_push(marks, true)\n        set i = i + 1\n    var step = 2\n    while step * step < n:\n        if marks[step]:\n            var j = step * step\n            while j < n:\n                set marks = list_set(marks, j, false)\n                set j = j + step\n        set step = step + 1\n    var count = 0\n    var k = 2\n    while k < n:\n        if marks[k]:\n            set count = count + 1\n        set k = k + 1\n    return count\n\nfn scaled(n: Int) -> Float64:\n    var xs: List[Float64] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, int_to_float(i))\n        set i = i + 1\n    var j = 0\n    while j < n:\n        set xs = list_set(xs, j, xs[j] * 1.5)\n        set j = j + 1\n    return list_sum(xs)\n\nfn main() -> Unit:\n    print(sieve(10))\n    print(sieve(2000))\n    print(scaled(0))\n    print(scaled(100))\n";
@@ -204,6 +210,7 @@ fn list_set_on_a_push_built_list_updates_in_place_with_the_interpreters_charges(
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn argsort_orders_stably_and_charges_one_step_per_comparison() {
     let source = "fn order(xs: List[Int]) -> Int:\n    let o = list_argsort(xs)\n    var code = 0\n    var i = 0\n    while i < len(o):\n        set code = (code * 31 + o[i]) % 1000003\n        set i = i + 1\n    return code\n\nfn order_f(xs: List[Float64]) -> Int:\n    let o = list_argsort(xs)\n    return o[0] * 1000 + o[len(o) - 1]\n\nfn make(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, (i * 7919) % 41)\n        set i = i + 1\n    return order(xs)\n\nfn main() -> Unit:\n    print(order([]))\n    print(order([5, 5, 1, 9, 9, 0]))\n    print(order_f([2.5, -1.0, 2.5, 0.0]))\n    print(make(20))\n    print(make(33))\n    print(make(300))\n";
@@ -267,6 +274,7 @@ fn a_cancelled_building_loop_stops_with_the_same_error() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn for_loops_over_built_and_passed_lists_are_machine_code() {
     // `for x in xs` copies the list into a hidden local; with no update of any list after the
@@ -287,6 +295,7 @@ fn for_loops_over_built_and_passed_lists_are_machine_code() {
     );
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn lists_made_each_round_are_reclaimed_while_other_values_stay_live() {
     // The loop makes a new list and a closure every round while a list, a function value and a

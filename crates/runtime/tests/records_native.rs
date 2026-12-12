@@ -2,6 +2,9 @@
 //! code and message, trace, the smallest instruction limit and the smallest allocation limit a
 //! run succeeds under, and the run one below each limit, which must fail the same way in both.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 mod sort_support;
 
 use guion_runtime::HostPolicy;
@@ -24,6 +27,7 @@ const POINT: &str = "record P:\n    x: Int\n    y: Int\n\n";
 
 // Stage 0 audit -----------------------------------------------------------------------------
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_record_local_copied_before_the_constructor_runs_again_keeps_its_value() {
     let source = format!(
@@ -48,6 +52,7 @@ fn expected_walk(n: i64) -> String {
     format!("{}\n", total + py)
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_native_layout_record_in_an_option_or_result_matches_the_interpreter() {
     let source = format!(
@@ -56,6 +61,7 @@ fn a_native_layout_record_in_an_option_or_result_matches_the_interpreter() {
     same("option-result", &source, true).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_record_held_in_an_option_survives_later_constructors() {
     // The same constructor site runs again while the first Some(..) is still live.
@@ -65,6 +71,7 @@ fn a_record_held_in_an_option_survives_later_constructors() {
     same("option-survives", &source, true).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_list_of_records_made_in_machine_code_keeps_its_items() {
     // The same constructor sites run again while the list made by the previous pass is live; a
@@ -145,6 +152,7 @@ fn a_record_with_a_list_field_in_a_list_or_wrapper_matches_the_interpreter() {
 
 const MIXED: &str = "record Inner:\n    n: Int\n    ok: Bool\n\nrecord Mixed:\n    a: Int\n    f: Float64\n    flag: Bool\n    inner: Inner\n    z: Int\n\n";
 
+#[cfg(feature = "jit")]
 #[test]
 fn records_cross_from_the_interpreter_into_machine_code_and_back() {
     let source = format!(
@@ -174,6 +182,7 @@ fn a_fault_in_a_function_taking_a_record_matches_the_interpreter() {
     assert!(error.contains("R_DIV_ZERO"), "{error}");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn utc_datetime_matches_the_interpreter_from_both_kinds_of_caller() {
     let instants = "[-62135596800000000, -1, 0, 1, 951782400000000, 1700000000123456, 253402300799999999, 253402300800000000, 99999999999999999]";
@@ -188,6 +197,7 @@ fn utc_datetime_matches_the_interpreter_from_both_kinds_of_caller() {
     same("utc-native-caller", &from_native, true).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn several_record_arguments_each_keep_their_own_words() {
     let source = format!(
@@ -198,6 +208,7 @@ fn several_record_arguments_each_keep_their_own_words() {
 
 // Stage 2: equality -----------------------------------------------------------------------------
 
+#[cfg(feature = "jit")]
 #[test]
 fn record_equality_in_machine_code_matches_the_interpreter() {
     let source = format!(
@@ -207,6 +218,7 @@ fn record_equality_in_machine_code_matches_the_interpreter() {
     assert!(!output.is_empty());
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn float_fields_compare_as_ieee_numbers() {
     let source = "record F:\n    x: Float64\n    n: Int\n\nfn test(a: Float64, b: Float64) -> Int:\n    var r = 0\n    if F(a, 1) == F(b, 1):\n        set r = r + 1\n    if F(a, 1) != F(b, 1):\n        set r = r + 10\n    if F(a, 1) == F(b, 2):\n        set r = r + 100\n    return r\n\nfn main() -> Unit:\n    print(test(0.0, -0.0))\n    print(test(1.5, 1.5))\n    print(test(1.5, 2.5))\n    print(test(-0.0, 0.0))\n";
@@ -227,6 +239,7 @@ fn equality_on_records_with_a_list_or_text_field_stays_on_the_interpreter() {
 
 // Stage 3: records inside Option and Result ------------------------------------------------------
 
+#[cfg(feature = "jit")]
 #[test]
 fn records_in_option_and_result_made_in_machine_code_match_the_interpreter() {
     let source = format!(
@@ -235,6 +248,7 @@ fn records_in_option_and_result_made_in_machine_code_match_the_interpreter() {
     same("option-result-records", &source, true).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_record_option_returned_to_and_taken_from_the_interpreter_matches() {
     let source = format!(
@@ -243,6 +257,7 @@ fn a_record_option_returned_to_and_taken_from_the_interpreter_matches() {
     same("option-record-boundary", &source, true).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_record_in_an_option_stays_unchanged_while_the_constructor_runs_again() {
     let source = format!(
@@ -259,6 +274,7 @@ fn a_record_with_an_int_beyond_64_bits_in_an_option_never_wraps() {
     same("option-beyond64", &source, false).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_long_loop_that_makes_records_in_options_matches_the_interpreter() {
     // Enough iterations to reach the arena's reclaim points while records in wrappers are live.
@@ -280,6 +296,7 @@ fn a_long_loop_that_makes_records_in_options_matches_the_interpreter() {
 
 // List literals and pushes of records of scalars ----------------------------------------------------
 
+#[cfg(feature = "jit")]
 #[test]
 fn list_literals_of_records_hold_copies_while_the_constructor_runs_again() {
     // The reproducer: the constructor runs again while the list it fed is live, the items come
@@ -291,6 +308,7 @@ fn list_literals_of_records_hold_copies_while_the_constructor_runs_again() {
     assert!(output.contains("Mixed"), "{output}");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn records_pushed_to_a_list_in_machine_code_match_the_interpreter() {
     let source = format!(
@@ -299,6 +317,7 @@ fn records_pushed_to_a_list_in_machine_code_match_the_interpreter() {
     same("push-records", &source, true).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_list_of_records_survives_a_long_allocating_loop() {
     // Enough iterations to reach reclaim points while lists of records are live.

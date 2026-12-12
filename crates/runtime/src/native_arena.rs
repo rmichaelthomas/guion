@@ -174,6 +174,7 @@ pub fn native_safepoint_reclamations() -> u64 {
 }
 
 /// The bytes a frame sets aside for its mark.
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
 pub(crate) const ARENA_MARK_BYTES: u32 = size_of::<ArenaMark>() as u32;
 
 /// The lengths of an arena's backing stores, to put back what a staged list added.

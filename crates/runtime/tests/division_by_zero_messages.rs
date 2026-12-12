@@ -1,6 +1,9 @@
 //! A division by zero in machine code carries the message the interpreter gives for that
 //! operand type: "division by zero" for Float64, "integer division by zero" for Int.
 
+// Machine code only: these tests check what the `jit` feature compiles.
+#![cfg(feature = "jit")]
+
 mod sort_support;
 
 use sort_support::{both_with, policy};

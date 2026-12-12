@@ -4,6 +4,9 @@
 //! Every program is compared with machine code off: output, error code and message, trace, and
 //! the smallest instruction limit and allocation limit a run succeeds under.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 mod sort_support;
 
 use guion_runtime::{HostPolicy, Runtime};
@@ -120,6 +123,7 @@ fn limits_match(source: &str, label: &str, mismatches: &mut Vec<String>) {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn every_operation_over_every_row_kind_matches_the_interpreter() {
     let mut mismatches = Vec::new();

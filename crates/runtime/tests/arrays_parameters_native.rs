@@ -1,10 +1,14 @@
 //! Functions that take an `Array[...]` parameter have machine code: the array is read through its
 //! view, and the results, errors, charges and limits are the interpreter's.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 mod sort_support;
 
 use sort_support::same_tiers as same;
 
+#[cfg(feature = "jit")]
 #[test]
 fn an_array_parameter_is_read_in_machine_code_from_both_kinds_of_caller() {
     let source = "fn weigh(a: Array[f64], n: Int) -> Float64:\n    var s = 0.0\n    var i = 0\n    while i < n:\n        set s = s + array_get(a, i) * 2.0 - 1.0\n        set i = i + 1\n    return s\n\nfn tally(a: Array[i64]) -> Int:\n    var t = 0\n    var i = 0\n    while i < array_size(a):\n        set t = (t * 31 + array_get(a, i)) % 1000003\n        set i = i + 1\n    return t + array_sum(a) + array_argmax(a)\n\nfn spread(a: Array[f64]) -> Float64:\n    return array_mean(a) + array_var(a) + array_max(a) - array_min(a)\n\nfn through(a: Array[f64], k: Int) -> Float64:\n    if k == 0:\n        return weigh(a, array_size(a))\n    return through(a, k - 1) + spread(a)\n\nfn native_caller(n: Int) -> Float64:\n    let a = array_f64_linspace(0.5, 9.5, n)\n    let b = array_i64_range(3, 3 + n, 2)\n    return through(a, 3) + int_to_float(tally(b))\n\nfn main() -> Unit:\n    let sink = [1, 2]\n    let a = array_f64_linspace(1.0, 4.0, 7)\n    let b = array_i64_range(0, 40, 3)\n    var i = 0\n    while i < 3:\n        print(weigh(a, 7))\n        print(tally(b))\n        print(through(a, i))\n        list_push(sink, i)\n        set i = i + 1\n    print(native_caller(12))\n    print(a)\n    print(b)\n";
@@ -22,6 +26,7 @@ fn an_array_parameter_fault_matches_the_interpreter() {
     assert!(error.contains("R_ARRAY_EMPTY"), "{error}");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn an_array_passed_to_machine_code_is_still_the_callers_afterwards() {
     // The caller keeps and changes its array around calls that read it.
@@ -31,6 +36,7 @@ fn an_array_passed_to_machine_code_is_still_the_callers_afterwards() {
 
 const COLUMN: &str = "record Col:\n    name: Text\n    kind: Text\n    ints: Array[i64]\n    floats: Array[f64]\n    flags: Array[bool]\n    names: List[Text]\n\nfn col(n: Int) -> Col:\n    return Col(\"c\", \"f64\", array_i64_range(0, n, 1), array_f64_linspace(0.0, 1.0, n), array_bool_zeros([n]), [\"a\", \"b\"])\n\n";
 
+#[cfg(feature = "jit")]
 #[test]
 fn array_fields_of_a_record_the_arena_holds_are_read_in_machine_code() {
     let source = format!(
@@ -42,6 +48,7 @@ fn array_fields_of_a_record_the_arena_holds_are_read_in_machine_code() {
     same("array-fields-ok", &ok, true).unwrap();
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn arrays_returned_from_machine_code_are_the_same_values_and_charges() {
     let source = format!(
