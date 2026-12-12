@@ -942,6 +942,9 @@ fn ten_thousand_random_documents_match_the_recorded_results() {
     compare("baseline-random.tsv", lines);
 }
 
+/// The commit whose repository files the recorded mutation fixtures were made from.
+const RECORDED_AT: &str = "54ae01b4";
+
 /// The mutation bases are recorded fixtures, so a repo file that later changes
 /// (a schema with new hashes, say) must keep the bytes it had when recorded.
 /// Read it from the commit that recorded the fixtures; fall back to the
@@ -949,7 +952,7 @@ fn ten_thousand_random_documents_match_the_recorded_results() {
 fn pinned_repo_case(case: Case) -> Case {
     let path = case.id.trim_start_matches("repo/").to_string();
     let output = std::process::Command::new("git")
-        .args(["show", &format!("54ae01b4:{path}")])
+        .args(["show", &format!("{RECORDED_AT}:{path}")])
         .current_dir(repo_root())
         .output();
     match output {
@@ -971,14 +974,57 @@ fn mutation_bases() -> Vec<Case> {
             .into_iter()
             .filter(|case| case.bytes.len() <= 2_000),
     );
-    bases.extend(
-        repo_cases()
+    bases.extend(pinned_repo_bases());
+    bases
+}
+
+/// The 150 repository JSON files the mutations were recorded from: the first 150 (by path) of
+/// at most 4,000 bytes in the commit that recorded the fixtures, with the bytes they had there.
+/// Choosing them from that commit keeps a JSON file added later (a test fixture, say) from
+/// shifting the selection. Without that history (a shallow clone), the working tree is used.
+fn pinned_repo_bases() -> Vec<Case> {
+    let listed = std::process::Command::new("git")
+        .args(["ls-tree", "-r", "-l", "-z", RECORDED_AT])
+        .current_dir(repo_root())
+        .output();
+    let Some(listed) = listed.ok().filter(|out| out.status.success()) else {
+        return repo_cases()
             .into_iter()
             .filter(|case| case.bytes.len() <= 4_000 && case.id.ends_with(".json"))
             .take(150)
-            .map(pinned_repo_case),
-    );
-    bases
+            .collect();
+    };
+    let mut paths = Vec::new();
+    for entry in listed.stdout.split(|byte| *byte == 0) {
+        // "<mode> blob <object> <size>\t<path>"
+        let Ok(entry) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let size = meta
+            .split_whitespace()
+            .nth(3)
+            .and_then(|size| size.parse::<usize>().ok());
+        if path.ends_with(".json")
+            && !path.starts_with("evaluation/development/json/")
+            && size.is_some_and(|size| size <= 4_000)
+        {
+            paths.push(path.to_string());
+        }
+    }
+    paths.sort_by_key(|path| format!("repo/{path}"));
+    paths
+        .into_iter()
+        .take(150)
+        .map(|path| {
+            pinned_repo_case(Case {
+                id: format!("repo/{path}"),
+                bytes: Vec::new(),
+            })
+        })
+        .collect()
 }
 
 #[test]

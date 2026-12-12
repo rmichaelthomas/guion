@@ -472,6 +472,8 @@ Records declare an ordered set of typed fields. Construction supplies values in 
 
 A field can be declared `priv name: Type`: only functions in the module that declares the record can read it, assign it or construct the record, and anything else is `E_FIELD_PRIVATE`. Export functions for the record instead. (The checked templates of the `web` package rely on this for `Rendered`.)
 
+A field can carry data labels (artifact format 106): declare a label with `label youth_record` on a top-level line, then write `first_name: Text labelled youth_record` (several names are separated by commas). A label must be declared in the module or come from an import (`pub import` passes labels on); an unknown name is `E_LABEL_UNKNOWN`, and a label declared twice or repeated on one field is `E_LABEL_DUPLICATE`. `label` and `labelled` remain ordinary names elsewhere. Labels do nothing at run time; `guion inspect --flows` and `guion terms check` read them (see [terms.md](terms.md#labelling-data)).
+
 A record held in a `var` can have a field assigned: `set b.count = b.count + 1`, and for a record inside a record `set o.inner.n = 10`. The new value must have the field's type, assigning a field of a `let` record is `E_ASSIGN_IMMUTABLE`, and a name that is not a field is `E_FIELD_UNKNOWN`. It is a change to the variable, not to the value: a copy taken earlier (`let before = b`) keeps the old field values. `set b.items = list_push(b.items, x)` and `set b = Bag(list_push(b.items, x), ...)` append in place, so building a list inside a record costs the same as building it in a plain variable.
 
 ```guion

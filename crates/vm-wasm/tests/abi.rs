@@ -529,3 +529,28 @@ fn v1_an_unknown_limits_field_is_still_a_request_error() {
     );
     assert_eq!(response["code"], "E_ABI_REQUEST");
 }
+
+/// Data labels (artifact format 106) change nothing at run time: the same program runs through
+/// the browser adapter written at format 105 (no labels) and at 106 (with a labelled field).
+#[test]
+fn format_105_and_labelled_format_106_artifacts_both_run() {
+    let source = "label secret\n\nrecord P:\n    name: Text labelled secret\n\nfn greet(name: Text) -> Text:\n    let p = P(name)\n    return \"Hello, \" + p.name\n\nfn main() -> Int:\n    return 0\n";
+    let current = compile("labels.gu", source).expect("labelled source compiles");
+    assert_eq!(
+        current.format_version,
+        guion_model::Artifact::CURRENT_VERSION
+    );
+    assert_eq!(current.records[0].fields[0].labels, ["secret"]);
+    let mut older = current.clone();
+    older.format_version = 105;
+    older.records[0].fields[0].labels.clear();
+    for bytes in [current.to_bytes().unwrap(), older.to_bytes().unwrap()] {
+        let response = execute_artifact_request(
+            &bytes,
+            br#"{"abi":{"major":1,"minor":0},"entry":"greet","arguments":[{"type":"Text","value":"Ada"}],"capabilities":[],"limits":{"steps":1000,"outputBytes":1024}}"#,
+        );
+        let response: guion_json::Value = guion_json::from_slice(&response).unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(response["value"]["value"], "Hello, Ada");
+    }
+}

@@ -250,6 +250,7 @@ fn format_90_artifact_using_make_link_is_rejected() {
     );
     assert!(build.status.success(), "{}", stderr(&build));
     let mut bytes = std::fs::read(&artifact).unwrap();
+    bytes = before_labels(&bytes);
     bytes[4..8].copy_from_slice(&90u32.to_le_bytes());
     std::fs::write(&artifact, bytes).unwrap();
     let output = guion(&scratch.0, &["run", artifact.to_str().unwrap()]);
@@ -298,4 +299,15 @@ fn a_recording_replays_without_touching_the_files() {
     assert!(replayed.status.success(), "{}", stderr(&replayed));
     assert_eq!(stdout(&replayed), stdout(&recorded));
     assert!(std::fs::symlink_metadata(scratch.root().join("l")).is_err());
+}
+
+/// Format 106 added a label count to every record field. A test that patches an older format
+/// number into a current artifact's header first re-encodes the body at format 105, the layout
+/// the older formats share, so only the instruction gate it tests can refuse it.
+fn before_labels(bytes: &[u8]) -> Vec<u8> {
+    let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    artifact.format_version = 105;
+    artifact
+        .to_bytes()
+        .expect("no labels and nothing newer than format 105")
 }

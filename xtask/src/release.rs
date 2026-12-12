@@ -49,6 +49,7 @@ const RELEASE_DOCS: &[&str] = &[
     "agents/guion-reference.md",
     "concurrency.md",
     "registry-protocol.md",
+    "terms.md",
     "agents/examples/cpu_pool_scaling.gu",
     "agents/examples/concurrent_server.gu",
     "agents/examples/concurrent_task.gu",
