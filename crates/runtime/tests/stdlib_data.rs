@@ -1671,3 +1671,13 @@ fn main() -> Unit:
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `time_zone_data_version()` reports the release the zone engine was generated from.
+#[test]
+fn the_reported_zone_data_version_is_the_engines() {
+    assert_eq!(
+        guion_runtime::stdlib_services::IANA_TZDB_VERSION,
+        guion_tz::TZDB_VERSION
+    );
+    assert_eq!(guion_tz::TZDB_VERSION, "2026c");
+}
