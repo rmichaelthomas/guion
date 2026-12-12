@@ -75,15 +75,17 @@ check B B4 "std:calendar and std:time through the runtime and the command line (
   sh -c "cargo test --release --locked -p guion-runtime --test stdlib_services --test stdlib_data && cargo test --release --locked -p guion-cli --test stdlib_data"
 
 # ---- C. libical removed ----------------------------------------------------------------------
-# Excluded: the capture this build is checked against, the two tests that read it, the CHANGELOG,
-# earlier verification records, and recorded evaluation outputs (history, like the iOS record).
+# Excluded: the capture this build is checked against, the two tests that read it, the CHANGELOG
+# and the status pages (which record the removal), earlier verification records, and recorded
+# evaluation outputs (history, like the iOS record).
 git grep -Iil libical -- . \
-  ':!CHANGELOG.md' ':!*-verification.md' ':!scripts/verify-xml-mime-encodings.ios.md' \
+  ':!CHANGELOG.md' ':!docs/status.md' ':!site/public/evidence/status.md' ':!evaluation/results/**' \
+  ':!*-verification.md' ':!scripts/verify-xml-mime-encodings.ios.md' \
   ':!crates/runtime/tests/fixtures/libical-golden' ':!crates/runtime/tests/libical_golden.rs' \
   ':!crates/runtime/tests/calendar_fuzz.rs' ':!evaluation/**/results/**' ':!scripts/verify-own-time-zones-and-optional-jit*' \
   > "$OUT/libical-grep.txt" 2>&1
 if [ ! -s "$OUT/libical-grep.txt" ]; then
-  row C C1 "git grep -Iil libical finds nothing outside the capture, its two tests, the CHANGELOG, verification records and recorded evaluation outputs" PASS
+  row C C1 "git grep -Iil libical finds nothing outside the capture, its two tests, the CHANGELOG and status pages, verification records and recorded evaluation outputs" PASS
 else
   row C C1 "libical is still named in: $(tr '\n' ' ' < "$OUT/libical-grep.txt")" FAIL
 fi
@@ -92,8 +94,8 @@ if [ ! -e crates/runtime/build.rs ] && [ ! -e native ] && ! grep -q '^build\|bui
 else
   row C C2 "a libical build file or build-dependency remains" FAIL
 fi
-if git grep -Iil cmake -- . ':!*-verification.md' ':!scripts/verify-xml-mime-encodings.ios.md' ':!evaluation/**/results/**' ':!scripts/verify-own-time-zones-and-optional-jit*' > "$OUT/cmake-grep.txt" 2>&1 || [ ! -s "$OUT/cmake-grep.txt" ]; then
-  if [ -s "$OUT/cmake-grep.txt" ]; then row C C3 "CMake still named in: $(tr '\n' ' ' < "$OUT/cmake-grep.txt")" FAIL; else row C C3 "no CMake anywhere (CI and the Linux release preview no longer install it)" PASS; fi
+if git grep -Iil cmake -- . ':!CHANGELOG.md' ':!docs/status.md' ':!site/public/evidence/status.md' ':!evaluation/results/**' ':!*-verification.md' ':!scripts/verify-xml-mime-encodings.ios.md' ':!evaluation/**/results/**' ':!scripts/verify-own-time-zones-and-optional-jit*' > "$OUT/cmake-grep.txt" 2>&1 || [ ! -s "$OUT/cmake-grep.txt" ]; then
+  if [ -s "$OUT/cmake-grep.txt" ]; then row C C3 "CMake still named in: $(tr '\n' ' ' < "$OUT/cmake-grep.txt")" FAIL; else row C C3 "no CMake outside the CHANGELOG, status pages and records (CI, the Linux release preview and the Debian evaluation runners no longer install it)" PASS; fi
 fi
 if python3 -I -c "
 import json, sys

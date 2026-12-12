@@ -80,7 +80,7 @@ fn component_kind(name: Option<&[u8]>) -> ComponentKind {
     ComponentKind::Other
 }
 
-/// The type a value is read as (RFC 5545 section 3.3), as far as it matters for reading.
+/// The type a value is read as (RFC 5545 section 3.3), as reading needs it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ValueKind {
     Binary,
