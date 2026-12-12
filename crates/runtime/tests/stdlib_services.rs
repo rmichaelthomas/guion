@@ -356,8 +356,9 @@ fn calendar_parses_utc_event_and_rejects_floating_times() {
 }
 
 #[test]
-fn calendar_parses_an_upstream_libical_sample() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libical-2.ics");
+fn calendar_parses_an_rfc_5545_meeting_sample() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rfc5545-meeting-sample.ics");
     let source = fs::read_to_string(path).unwrap();
     let events = calendar_parse(&source).unwrap();
     assert_eq!(events.len(), 1);
@@ -477,9 +478,8 @@ fn calendar_handles_iana_offsets_folding_escapes_and_invalid_event_data() {
     assert!(reversed.message.contains("one"));
 }
 
-/// libical keeps its time zone tables in process-wide state that it fills in on first use and does
-/// not protect, and tests, parallel workers and servers all call `calendar_parse` side by side.
-/// Parsing events in many zones from many threads at once must give what one thread gives.
+/// Tests, parallel workers and servers all call `calendar_parse` side by side. Parsing events in
+/// many zones from many threads at once must give what one thread gives.
 #[test]
 fn calendar_parse_gives_the_same_answer_from_many_threads_at_once() {
     const ZONES: [&str; 8] = [

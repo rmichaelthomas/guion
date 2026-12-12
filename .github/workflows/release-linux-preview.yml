@@ -36,7 +36,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            binutils build-essential ca-certificates cmake curl git pkg-config python3 tar
+            binutils build-essential ca-certificates curl git pkg-config python3 tar
 
       - name: Check out source
         uses: actions/checkout@v7.0.1

@@ -949,7 +949,6 @@ dependencies = [
 name = "guion-runtime"
 version = "0.13.0"
 dependencies = [
- "cc",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",

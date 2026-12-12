@@ -64,15 +64,6 @@
       "cargo_checksum": "b98f29af82d02b163fe50161388350e743bb3107cc8e8c2f7314cb505faddfcf",
       "license": "Unicode-3.0",
       "bundled_license_source": "Cargo registry package icu_properties_data-2.4.0"
-    },
-    {
-      "name": "libical",
-      "version": "4.0.5",
-      "source": "https://github.com/libical/libical/releases/download/v4.0.5/libical-4.0.5.tar.gz",
-      "sha256": "cc09a3ac41d60e6144e644bd3fcf97d47106d659c4a0b8965102581401e67c9c",
-      "license": "LGPL-2.1-or-later",
-      "license_file": "distribution/licenses/libical-LGPL-2.1.txt",
-      "build": "static; builtin timezone data enabled; no runtime download"
     }
   ],
   "data": {
@@ -97,10 +88,12 @@
         "icu_properties_data"
       ]
     },
-    "libical_timezone_data": {
+    "time_zone_data": {
       "version": "tzdata2026c",
-      "source": "libical 4.0.5 upstream zoneinfo",
-      "license": "public-domain-tzdata with generated libical zone components under libical upstream licensing"
+      "source": "https://data.iana.org/time-zones/releases/tzdata2026c.tar.gz",
+      "sha256": "e4a178a4477f3d0ea77cc31828ff72aa38feff8d61aa13e7e99e142e9d902be4",
+      "license": "public-domain",
+      "build": "compiled into crates/tz by cargo xtask tz-data; no zone file read at run time"
     }
   },
   "runtime": {

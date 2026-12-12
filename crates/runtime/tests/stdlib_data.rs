@@ -26,8 +26,8 @@ fn temp_file(contents: &[u8]) -> std::path::PathBuf {
     path
 }
 
-/// libical fills its zone tables, which are process-wide, the first time a zone is named. Threads
-/// that resolve local times at once must get the answers one thread gets alone.
+/// The zone tables are shared by every thread. Threads that resolve local times at once must get
+/// the answers one thread gets alone.
 #[test]
 fn local_times_resolved_on_many_threads_at_once_match_one_thread() {
     let zones = [

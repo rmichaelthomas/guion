@@ -4,7 +4,6 @@ pub mod browser_docs;
 pub mod builders;
 pub mod completion;
 pub mod inventory;
-pub mod libical_golden;
 pub mod outside_check;
 pub mod performance;
 pub mod release;

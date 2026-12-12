@@ -3,7 +3,6 @@ name = "guion-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-build = "build.rs"
 
 [features]
 default = []
@@ -36,10 +35,6 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 guion-compiler.workspace = true
-
-[build-dependencies]
-cc = "=1.8.0"
-sha2.workspace = true
 
 [[test]]
 name = "python_bridge"

@@ -971,9 +971,6 @@ pub fn run(root: &Path, args: &[String]) -> i32 {
     if command == "tz-data" {
         return crate::tz_data::run(root, &args[1..]);
     }
-    if command == "libical-golden" {
-        return crate::libical_golden::run(root, &args[1..]);
-    }
     if command == "unicode-data" {
         return crate::unicode_data::run(root, &args[1..]);
     }

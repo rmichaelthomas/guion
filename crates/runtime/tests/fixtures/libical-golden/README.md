@@ -3,7 +3,8 @@
 These files record what Guion's `resolve_local` and `calendar_parse` answered while they were backed
 by libical 4.0.5 (built-in zone tables, tzdata2026c), at commit `0e22870` plus the capture program.
 They were written by `cargo xtask libical-golden` (`crates/runtime/examples/libical_golden.rs`
-and `native/libical_golden.c`), which could run only while libical was in the tree. Guion's own
+and `native/libical_golden.c`), which could run only while libical was in the tree; the program
+is in commit `833e8f8b` and was removed with libical. Guion's own
 time-zone engine (`crates/tz`) and iCalendar reader (`crates/ical`) are held to them by
 `crates/runtime/tests/libical_golden.rs`. Do not edit or regenerate them.
 
