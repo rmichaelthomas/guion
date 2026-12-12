@@ -1237,7 +1237,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         }
                         let expected_field = record.fields.get(*field_index)?;
                         let field = fields.get(*field_index)?;
-                        value_matches(field, &expected_field.ty, &artifact.records)
+                        value_matches_shallow(field, &expected_field.ty, &artifact.records)
                             .then_some(LoadFastPath::RecordField(field))
                     }
                     (Op::Const(Value::Int(index)), Value::List(items)) => {
@@ -1720,7 +1720,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     }
                 }
                 let map = Value::Map(Shared::new(values));
-                if let Some(error) = value_limit_error(&map, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&map, limits, instruction.span) {
                     return Err(error);
                 }
                 push_stack!(map);
@@ -1796,7 +1796,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         instruction.span,
                     )
                 })?;
-                if !value_matches(&value, &expected_field.ty, &host.artifact().records) {
+                if !value_matches_shallow(&value, &expected_field.ty, &host.artifact().records) {
                     return Err(RuntimeError::new(
                         "R_TYPE_INVALID",
                         "record field value has the wrong type",
@@ -1910,7 +1910,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         instruction.span,
                     )
                 })?;
-                if !value_matches(&value, &field.ty, &artifact.records) {
+                if !value_matches_shallow(&value, &field.ty, &artifact.records) {
                     return Err(RuntimeError::new(
                         "R_TYPE_INVALID",
                         "map_record_get field value does not match its declared type",
@@ -1979,7 +1979,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         instruction.span,
                     )
                 })?;
-                if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                     return Err(error);
                 }
                 let entry = match (values.get(key.as_ref()), nested_key.as_deref()) {
@@ -2006,7 +2006,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         instruction.span,
                     ));
                 }
-                if !value_matches(&value, &field.ty, &artifact.records) {
+                if !value_matches_shallow(&value, &field.ty, &artifact.records) {
                     return Err(RuntimeError::new(
                         "R_TYPE_INVALID",
                         "map_record_set value does not match the record field type",
@@ -2164,7 +2164,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 };
                 Shared::make_mut(fields)[*field_index] = value;
                 let map = Value::Map(Shared::new(updated));
-                if let Some(error) = value_limit_error(&map, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&map, limits, instruction.span) {
                     return Err(error);
                 }
                 if PROFILED {
@@ -2251,7 +2251,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         size_of::<(String, Value)>().saturating_add(key.len())
                     };
                     charge_allocation(budget.as_ref(), allocation, instruction.span)?;
-                    if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                    if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                         return Err(error);
                     }
 
@@ -2332,7 +2332,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         size_of::<(String, Value)>().saturating_add(key.len())
                     };
                     charge_allocation(budget.as_ref(), allocation, instruction.span)?;
-                    if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                    if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                         return Err(error);
                     }
 
@@ -2406,7 +2406,8 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         if let Some(existing) =
                             Shared::get_mut(items).and_then(|entries| entries.get_mut(key.as_ref()))
                         {
-                            if let Some(error) = value_limit_error(&value, limits, instruction.span)
+                            if let Some(error) =
+                                stored_limit_error(&value, limits, instruction.span)
                             {
                                 return Err(error);
                             }
@@ -2444,7 +2445,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         size_of::<(String, Value)>().saturating_add(key.len())
                     };
                     charge_allocation(budget.as_ref(), allocation, instruction.span)?;
-                    if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                    if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                         return Err(error);
                     }
                     replace_map_value(Shared::make_mut(items), &key, value);
@@ -2480,7 +2481,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         size_of::<(String, Value)>().saturating_add(key.len())
                     };
                     charge_allocation(budget.as_ref(), allocation, instruction.span)?;
-                    if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                    if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                         return Err(error);
                     }
                     replace_map_value(Shared::make_mut(&mut values), &key, value);
@@ -2503,7 +2504,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     }
                 }
                 let map = Value::Map(Shared::new(updated));
-                if let Some(error) = value_limit_error(&map, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&map, limits, instruction.span) {
                     return Err(error);
                 }
                 push_stack!(map);
@@ -3587,7 +3588,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         && Shared::strong_count(shared) == 1
                     {
                         charge_allocation(budget.as_ref(), size_of::<Value>(), instruction.span)?;
-                        if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                        if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                             return Err(error);
                         }
                         Shared::make_mut(shared).push(value);
@@ -3654,7 +3655,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     }
                     _ => unreachable!("list type checked above"),
                 };
-                if let Some(error) = value_limit_error(&list, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&list, limits, instruction.span) {
                     return Err(error);
                 }
                 push_stack!(list);
@@ -3663,7 +3664,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 let value = pop!();
                 // Items already in the list passed this check when they were created, so
                 // checking the pushed value keeps each push constant-time.
-                if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                     return Err(error);
                 }
                 let local = locals.get_mut(*slot).ok_or_else(|| {
@@ -3807,7 +3808,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 // they were created, so only the new value is.
                 match &mut list_value {
                     Value::List(shared) if Shared::strong_count(shared) == 1 => {
-                        if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                        if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                             return Err(error);
                         }
                         Shared::make_mut(shared)[index] = value;
@@ -3855,7 +3856,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     _ => unreachable!("list type checked above"),
                 };
                 budget.record_list_set_copy(len, copy_bytes);
-                if let Some(error) = value_limit_error(&list, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&list, limits, instruction.span) {
                     return Err(error);
                 }
                 push_stack!(list);
@@ -3880,7 +3881,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 };
                 // The other items passed this check when they were created, so checking the
                 // stored value keeps each in-place update constant-time.
-                if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                     return Err(error);
                 }
                 let local = locals.get_mut(*slot).ok_or_else(|| {
@@ -4348,7 +4349,8 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 // cost as much as the collection is large. The items were checked when they went
                 // in (the verifier types every operation, and each collection update and host
                 // result is limit-checked), so a collection is checked here by its own kind and
-                // size only.
+                // size only. A record is checked the same way: its name and field count, its
+                // scalar fields' limits and its collections' sizes, not what they hold.
                 let shallow = matches!(
                     (&result, &f.result),
                     (Value::List(_), Type::List(_))
@@ -4356,6 +4358,18 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 );
                 if shallow {
                     if let Some(error) = collection_size_error(&result, limits, instruction.span) {
+                        return Err(error);
+                    }
+                } else if holds_record(&result) {
+                    if !value_matches_shallow(&result, &f.result, &host.artifact().records) {
+                        return Err(RuntimeError::new(
+                            "R_RETURN_INVALID",
+                            "function returned a value with an invalid type",
+                            instruction.span,
+                        ));
+                    }
+                    if let Some(error) = stored_value_limit_error(&result, limits, instruction.span)
+                    {
                         return Err(error);
                     }
                 } else {
@@ -6817,6 +6831,52 @@ pub fn shared_json_set_local_allocation(value: &Shared<SharedJson>, key: &str) -
 }
 
 #[inline]
+/// What [`value_matches`] answers, from the value's own shape: a list or a map by its kind, a
+/// record by its name and field count, an option or a result by its variant and its payload's
+/// shape, anything else as `value_matches` does (those checks do not walk). Inside a verified
+/// program every value already has its static type: the verifier types each operation, and a
+/// value from outside (an argument to `invoke`, a host function's result) is checked in full where
+/// it comes in. So a field read, a record-field update and a record return check the shape only;
+/// walking the value made each of them cost as much as the value is large.
+pub fn value_matches_shallow(
+    value: &Value,
+    ty: &Type,
+    records: &[guion_model::RecordDefinition],
+) -> bool {
+    match (value, ty) {
+        (Value::List(_), Type::List(_)) => true,
+        (Value::Map(_), Type::Map(_) | Type::IntMap(_)) => true,
+        (Value::OptionSome(inner), Type::Option(item)) => {
+            value_matches_shallow(inner, item, records)
+        }
+        (Value::ResultOk(inner), Type::Result(ok, _)) => value_matches_shallow(inner, ok, records),
+        (Value::ResultErr(inner), Type::Result(_, err)) => {
+            value_matches_shallow(inner, err, records)
+        }
+        (Value::Record(name, fields), Type::Record(expected))
+            if name.as_str() == expected.as_str() =>
+        {
+            records
+                .iter()
+                .find(|record| record.name.as_str() == name.as_str())
+                .is_some_and(|record| fields.len() == record.fields.len())
+        }
+        (Value::Record(..), _) => false,
+        _ => value_matches(value, ty, records),
+    }
+}
+
+/// A record, or an option or result around one.
+fn holds_record(value: &Value) -> bool {
+    match value {
+        Value::Record(..) => true,
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+            holds_record(inner)
+        }
+        _ => false,
+    }
+}
+
 pub fn value_matches(value: &Value, ty: &Type, records: &[guion_model::RecordDefinition]) -> bool {
     match (value, ty) {
         (Value::Int(_), Type::Int)
@@ -6889,6 +6949,39 @@ pub fn value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option
                 .all(|field| scalar_within_limits(field, limits)) =>
         {
             None
+        }
+        _ => value_limit_error_with_json(value, limits, span, false),
+    }
+}
+
+/// The limit check for a value being stored into a list or map, or returned: what
+/// [`value_limit_error`] answers for a value made inside the program. Every such value was checked
+/// where it was made (an operation's result, a host function's result at the call, an `invoke`
+/// argument at the boundary), so a list or map inside it is checked by its size here rather than
+/// walked again; walking made each update of a collection that holds collections cost as much as
+/// everything inside it.
+#[inline(always)]
+pub fn stored_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option<RuntimeError> {
+    match value {
+        Value::Json(_) | Value::Bool(_) | Value::Float64(_) | Value::Unit | Value::OptionNone => {
+            None
+        }
+        Value::Int(i) if !i.exceeds_digits(limits.max_integer_digits) => None,
+        Value::Text(s) if s.len() <= limits.max_text_bytes => None,
+        _ => stored_value_limit_error(value, limits, span),
+    }
+}
+
+/// [`stored_limit_error`]'s walk: lists and maps by size, records, options and results through to
+/// their fields and payloads.
+fn stored_value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option<RuntimeError> {
+    match value {
+        Value::List(_) | Value::Map(_) => collection_size_error(value, limits, span),
+        Value::Record(_, fields) => fields
+            .iter()
+            .find_map(|field| stored_value_limit_error(field, limits, span)),
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+            stored_value_limit_error(inner, limits, span)
         }
         _ => value_limit_error_with_json(value, limits, span, false),
     }
@@ -8706,6 +8799,15 @@ fn crypto_signature(function: CryptoFunction) -> (Vec<Type>, Type) {
         ),
         CryptoFunction::TlockRound => (vec![Type::Text], crypto_result_type(Type::Int)),
         CryptoFunction::DagCborEncode => (vec![Type::Json], crypto_result_type(Type::Bytes)),
+        CryptoFunction::Seal => (
+            vec![Type::Bytes, Type::Bytes, Type::Bytes, Type::Bytes],
+            crypto_result_type(Type::Bytes),
+        ),
+        CryptoFunction::Open => (
+            vec![Type::Bytes, Type::Bytes, Type::Bytes],
+            crypto_result_type(Type::Bytes),
+        ),
+        CryptoFunction::DagCborDecode => (vec![Type::Bytes], crypto_result_type(Type::Json)),
         CryptoFunction::TlockChainHash => (vec![Type::Text], crypto_result_type(Type::Bytes)),
         CryptoFunction::X509VerifyIssuedBy => (
             vec![Type::Bytes, Type::Bytes],
@@ -8890,6 +8992,43 @@ fn apply_crypto(
             Ok(crypto_result(
                 guion_crypto::dagcbor_encode(&json.to_value())
                     .map(|bytes| Value::Bytes(Shared::new(bytes))),
+            ))
+        }
+        CryptoFunction::Seal => {
+            // Popped in reverse: associated data, plaintext, nonce, key.
+            let mut parts: Vec<Shared<Vec<u8>>> = Vec::with_capacity(4);
+            for _ in 0..4 {
+                let Value::Bytes(data) = operands.pop().ok_or(TYPE)? else {
+                    return Err(TYPE);
+                };
+                parts.push(data);
+            }
+            Ok(crypto_result(
+                guion_crypto::seal(&parts[3], &parts[2], &parts[1], &parts[0])
+                    .map(|sealed| Value::Bytes(Shared::new(sealed))),
+            ))
+        }
+        CryptoFunction::Open => {
+            // Popped in reverse: associated data, sealed value, key.
+            let mut parts: Vec<Shared<Vec<u8>>> = Vec::with_capacity(3);
+            for _ in 0..3 {
+                let Value::Bytes(data) = operands.pop().ok_or(TYPE)? else {
+                    return Err(TYPE);
+                };
+                parts.push(data);
+            }
+            Ok(crypto_result(
+                guion_crypto::seal_open(&parts[2], &parts[1], &parts[0])
+                    .map(|plain| Value::Bytes(Shared::new(plain))),
+            ))
+        }
+        CryptoFunction::DagCborDecode => {
+            let Value::Bytes(data) = operands.pop().ok_or(TYPE)? else {
+                return Err(TYPE);
+            };
+            Ok(crypto_result(
+                guion_crypto::dagcbor_decode(&data)
+                    .map(|value| Value::Json(SharedJson::from_value(value))),
             ))
         }
         CryptoFunction::TlockChainHash => {

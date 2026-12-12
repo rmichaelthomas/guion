@@ -244,6 +244,10 @@ pub(crate) struct NativeListArena {
     pub(crate) tagged_chunk_starts: std::collections::BTreeMap<usize, usize>,
     pub(crate) native_vm_continuations: Vec<NativeVmContinuationFrame>,
     pub(crate) runtime_context: ContextSlot,
+    /// Each record's index and whether it has a native layout, by name, for the artifact last
+    /// attached: built once per artifact instead of searching every definition by name for each
+    /// record value that crosses into machine code.
+    record_lookup: Option<Arc<NativeRecordLookup>>,
     pub(crate) host_error: Option<RuntimeError>,
     /// Set with `host_error` when the error was raised by a helper that ran guest code (a
     /// higher-order operation): the error already holds the trace up to that instruction, and the
@@ -380,6 +384,30 @@ impl Drop for ContextSlot {
     }
 }
 
+/// Record definitions by name: index and whether the record has a native layout. Holds the
+/// artifact it describes, so the table is never used for another artifact at the same address.
+pub(crate) struct NativeRecordLookup {
+    artifact: Arc<Artifact>,
+    by_name: HashMap<String, (usize, bool)>,
+}
+
+impl NativeRecordLookup {
+    fn new(artifact: Arc<Artifact>) -> Self {
+        let records = &artifact.records;
+        let mut by_name = HashMap::with_capacity(records.len());
+        for (index, record) in records.iter().enumerate() {
+            by_name
+                .entry(record.name.to_string())
+                .or_insert((index, native_record_has_native_layout(record, records)));
+        }
+        Self { artifact, by_name }
+    }
+
+    fn get(&self, name: &str) -> Option<(usize, bool)> {
+        self.by_name.get(name).copied()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct NativeRuntimeContext {
     pub(crate) instance: *mut Instance,
@@ -460,6 +488,7 @@ impl NativeListArena {
             tagged_chunk_starts: std::collections::BTreeMap::new(),
             native_vm_continuations: Vec::new(),
             runtime_context: ContextSlot::empty(),
+            record_lookup: None,
             host_error: None,
             host_error_adds_native_trace: false,
             decline_persists: false,
@@ -518,6 +547,8 @@ impl NativeListArena {
             tagged_chunk_starts,
             native_vm_continuations,
             runtime_context,
+            // Kept: it is checked against the artifact each time a context is attached.
+            record_lookup: _,
             host_error,
             host_error_adds_native_trace,
             decline_persists,
@@ -1691,15 +1722,9 @@ impl NativeListArena {
             }
             Value::OptionNone => self.store_tagged_value(NATIVE_TAGGED_OPTION_NONE, None),
             Value::Record(name, fields) => {
-                let record_index = self
-                    .runtime_context
-                    .as_ref()?
-                    .artifact
-                    .records
-                    .iter()
-                    .position(|record| record.name == name)?;
-                let records = &self.runtime_context.as_ref()?.artifact.records;
-                if native_record_has_native_layout(records.get(record_index)?, records) {
+                let (record_index, native_layout) =
+                    self.record_lookup.as_ref()?.get(name.as_str())?;
+                if native_layout {
                     self.store_native_record_value(record_index, name.into(), fields)
                 } else {
                     self.store_value(Value::Record(name, fields))
@@ -2778,6 +2803,13 @@ impl NativeListArena {
         limits: VmLimits,
     ) {
         self.constant_values = constants;
+        if !self
+            .record_lookup
+            .as_ref()
+            .is_some_and(|lookup| Arc::ptr_eq(&lookup.artifact, &artifact))
+        {
+            self.record_lookup = Some(Arc::new(NativeRecordLookup::new(Arc::clone(&artifact))));
+        }
         self.runtime_context.set(NativeRuntimeContext {
             instance,
             artifact,

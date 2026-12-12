@@ -403,7 +403,10 @@ fn a_labelled_program_builds_to_format_106_and_its_artifact_has_the_same_flows()
         text(&built.stderr)
     );
     let bytes = std::fs::read(&artifact).unwrap();
-    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 106);
+    assert_eq!(
+        u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+        guion_model::Artifact::CURRENT_VERSION
+    );
     let from_artifact = guion(&["inspect", "--flows", "--json", &artifact.to_string_lossy()]);
     assert!(
         from_artifact.status.success(),

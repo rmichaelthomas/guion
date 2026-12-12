@@ -12,16 +12,20 @@
 mod age;
 pub mod bls;
 mod dagcbor;
+mod dagcbor_decode;
 mod ed25519;
 mod hash;
+mod seal;
 mod signature;
 mod tlock;
 mod tsa;
 
 pub use bls::bls12381_verify_g1;
 pub use dagcbor::dagcbor_encode;
+pub use dagcbor_decode::dagcbor_decode;
 pub use ed25519::{ed25519_public_key, ed25519_sign, ed25519_verify};
 pub use hash::{sha3_512, sha512};
+pub use seal::{open as seal_open, seal, SEAL_VERSION};
 pub use signature::{
     ecdsa_p256_verify, rsa_verify, x509_dns_names, x509_rsa_public_key, x509_validity,
     x509_verify_issued_by, RsaScheme,

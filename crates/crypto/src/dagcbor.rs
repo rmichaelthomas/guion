@@ -13,7 +13,7 @@ use crate::CryptoError;
 use guion_json::Value;
 
 /// Nesting deeper than this is refused rather than risking the stack.
-const MAX_DEPTH: usize = 128;
+pub(crate) const MAX_DEPTH: usize = 128;
 
 fn value_error(message: impl Into<String>) -> CryptoError {
     CryptoError::new("E_DAGCBOR_VALUE", message)
@@ -177,6 +177,14 @@ fn decode_cid(text: &str) -> Result<Vec<u8>, CryptoError> {
         .ok_or_else(|| link_error("a CID link must be multibase base32 lower (prefix \"b\")"))?;
     let bytes = base32_lower_decode(body)
         .ok_or_else(|| link_error("a CID link is not valid unpadded lower-case base32"))?;
+    check_cid_bytes(&bytes)?;
+    Ok(bytes)
+}
+
+/// Checks that binary CID bytes are `<version 1><codec><multihash code><digest length><digest>`,
+/// the shape [`dagcbor_encode`] accepts inside a link. The decoder uses the same check, so the two
+/// accept exactly the same CIDs.
+pub(crate) fn check_cid_bytes(bytes: &[u8]) -> Result<(), CryptoError> {
     let shape = || link_error("a CID link must be a well-formed CIDv1");
     let mut at = 0;
     for field in 0..4 {
@@ -188,7 +196,7 @@ fn decode_cid(text: &str) -> Result<Vec<u8>, CryptoError> {
             _ => {}
         }
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn base32_lower_decode(text: &str) -> Option<Vec<u8>> {

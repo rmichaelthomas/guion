@@ -22,6 +22,7 @@
     "jsonl",
     "log",
     "math",
+    "merge",
     "mime",
     "net",
     "parquet",

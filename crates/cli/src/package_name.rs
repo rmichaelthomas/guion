@@ -32,6 +32,7 @@ const STDLIB_MODULE_NAMES: &[&str] = &[
     "jsonl",
     "log",
     "math",
+    "merge",
     "mime",
     "net",
     "parquet",

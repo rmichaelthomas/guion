@@ -1418,3 +1418,78 @@ fn main() -> Int:
         ],
     );
 }
+
+#[test]
+fn browser_multiformats_and_merge_match_native() {
+    agree(
+        "multiformats-merge",
+        r##"import "std:encoding"
+import "std:merge"
+import "std:json"
+import "std:types"
+
+fn show(result: Result[Text, StdError]) -> Text:
+    match result:
+        Ok(text):
+            return text
+        Err(problem):
+            return problem.code
+
+fn hex_of(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return hex_encode(data)
+        Err(problem):
+            return problem.code
+
+fn text_of(seq: Fugue) -> Text:
+    var out = ""
+    for slice in fugue_slices(seq):
+        set out = out + slice.content
+    return out
+
+fn merged() -> Result[Text, StdError]:
+    let base = fugue_insert_at(fugue_new(), 0, ElementId("a", 0), 3, "abc")?
+    let left = fugue_insert_at(base.seq, 1, ElementId("b", 0), 2, "xy")?
+    let right = fugue_insert_at(base.seq, 1, ElementId("c", 0), 2, "pq")?
+    let gone = fugue_remove_at(right.seq, 0, 1)?
+    var one = left.seq
+    for op in right.inserts:
+        set one = fugue_apply_insert(one, op)?
+    for op in gone.removes:
+        set one = fugue_apply_remove(one, op)?
+    var two = base.seq
+    for op in gone.removes:
+        set two = fugue_apply_remove(two, op)?
+    for op in right.inserts:
+        set two = fugue_apply_insert(two, op)?
+    for op in left.inserts:
+        set two = fugue_apply_insert(two, op)?
+    return Ok(text_of(one) + "=" + text_of(two) + "|" + int_to_text(fugue_length(two)) + "|" + int_to_text(fugue_pending(two)))
+
+fn clocks() -> Result[Text, StdError]:
+    let sent = hlc_send(hlc_zero("n1"), 1000)?
+    let got = hlc_receive(hlc_zero("n2"), sent, 1000, 10)?
+    let early = hlc_from_text(hlc_to_text(got))?
+    let kept = lww_merge(LwwValue(json_int(1), sent), LwwValue(json_int(2), got))
+    return Ok(hlc_to_text(got) + "|" + int_to_text(hlc_compare(early, got)) + "|" + json_stringify(kept.value))
+
+fn transcript() -> Text:
+    let hello = bytes_from_text("Hello World!")
+    let key = unwrap(hex_decode("2e6fcce36701dc791488e0d0b1745cc1e33a4c1c9fcc41c63bd343dbbe0970e6"))
+    let varint = varint_decode(varint_encode(300), 0)
+    var pair = ""
+    match varint:
+        Ok(parts):
+            set pair = int_to_text(parts[0]) + "," + int_to_text(parts[1])
+        Err(problem):
+            set pair = problem.code
+    return base58btc_encode(hello) + "|" + hex_of(base58btc_decode("0OIl")) + "|" + show(multibase_encode("base32", hello)) + "|" + hex_of(multibase_decode("f00")) + "|" + pair + "|" + show(did_key_from_ed25519(key)) + "#" + show(merged()) + "#" + show(clocks())
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["2NEpo7TZRRrLZSi2U|E_BASE58|bjbswy3dpeblw64tmmqqq|E_MULTIBASE|300,2|did:key:z6Mk"],
+    );
+}

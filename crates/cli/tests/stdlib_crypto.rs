@@ -1095,10 +1095,113 @@ fn timestamp_example_replays_offline() {
 /// Format 106 added a label count to every record field. A test that patches an older format
 /// number into a current artifact's header first re-encodes the body at format 105, the layout
 /// the older formats share, so only the instruction gate it tests can refuse it.
+///
+/// Every program that imports `std:crypto` also holds its sealing and decoding functions, whose
+/// codes arrived in format 107. They are swapped for code 0 (format 78) here: the bytes are only
+/// read back to check the reader's gate for an older code, never run.
 fn before_labels(bytes: &[u8]) -> Vec<u8> {
+    use guion_model::{CryptoFunction, Op};
     let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    for function in &mut artifact.functions {
+        for instruction in &mut function.code {
+            if let Op::Crypto(code) = &mut instruction.op {
+                if code.first_format() > 105 {
+                    *code = CryptoFunction::Sha512;
+                }
+            }
+        }
+    }
     artifact.format_version = 105;
     artifact
         .to_bytes()
         .expect("no labels and nothing newer than format 105")
+}
+
+/// The first artifact format with sealing and DAG-CBOR decoding.
+const SEAL_FIRST_FORMAT: u32 = 107;
+
+const SEAL_PROGRAM: &str = r#"import "std:crypto"
+import "std:encoding"
+import "std:types"
+import "std:text"
+
+fn key() -> Bytes:
+    return unwrap(hex_decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+
+fn code(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(value):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn main() -> Int:
+    let plaintext = bytes_from_text("the same input every time")
+    let aad = crypto_sha256(plaintext)
+    var seen: Map[Text, Bool] = {}
+    var index = 0
+    while index < 10000:
+        let sealed = unwrap(crypto_seal(key(), plaintext, aad))
+        assert(len(sealed) == len(plaintext) + 41)
+        set seen = map_set(seen, hex_encode(sealed), true)
+        assert(unwrap(crypto_open(key(), sealed, aad)) == plaintext)
+        set index = index + 1
+    assert(len(seen) == 10000)
+    let empty = unwrap(crypto_seal(key(), bytes_from_text(""), bytes_from_text("")))
+    assert(len(empty) == 41)
+    assert(len(unwrap(crypto_open(key(), empty, bytes_from_text("")))) == 0)
+    let sealed = unwrap(crypto_seal(key(), plaintext, aad))
+    assert(code(crypto_open(key(), sealed, bytes_from_text(""))) == "E_SEAL_OPEN")
+    assert(code(crypto_open(key(), sealed, crypto_sha256(bytes_from_text("other")))) == "E_SEAL_OPEN")
+    assert(code(crypto_open(crypto_sha256(key()), sealed, aad)) == "E_SEAL_OPEN")
+    assert(code(crypto_open(key(), bytes_slice(sealed, 0, 40), aad)) == "E_SEAL_FORMAT")
+    assert(code(crypto_seal(bytes_slice(key(), 0, 16), plaintext, aad)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_seal_with_nonce(key(), bytes_slice(key(), 0, 12), plaintext, aad)) == "E_CRYPTO_INPUT")
+    let fixed = unwrap(crypto_seal_with_nonce(key(), bytes_slice(crypto_sha512(key()), 0, 24), plaintext, aad))
+    assert(fixed == unwrap(crypto_seal_with_nonce(key(), bytes_slice(crypto_sha512(key()), 0, 24), plaintext, aad)))
+    let value = unwrap(json_parse("{\"b\":[1,2.0,-0.0,\"x\"],\"a\":{\"/\":{\"bytes\":\"AQID\"}}}"))
+    let encoded = unwrap(dagcbor_encode(value))
+    assert(unwrap(dagcbor_encode(unwrap(dagcbor_decode(encoded)))) == encoded)
+    match dagcbor_decode(unwrap(hex_decode("1817"))):
+        Ok(wrong):
+            return 1
+        Err(problem):
+            assert(problem.code == "E_DAGCBOR_DECODE")
+            assert(text_contains(problem.message, "byte 0"))
+    return 0
+"#;
+
+#[test]
+fn seal_open_and_dagcbor_decode_run_from_a_program() {
+    let scratch = Scratch::new("seal-wrapper");
+    let output = run_with_root(&scratch, SEAL_PROGRAM);
+    assert_success(&output);
+}
+
+#[test]
+fn old_format_rejects_seal_ops() {
+    use guion_model::Artifact;
+    let scratch = Scratch::new("seal-old-format");
+    std::fs::write(scratch.0.join("main.gu"), SEAL_PROGRAM).unwrap();
+    let built = scratch.0.join("main.gub");
+    let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["build", "main.gu", "--output", built.to_str().unwrap()])
+        .current_dir(&scratch.0)
+        .output()
+        .expect("guion starts");
+    assert_success(&output);
+    let current = std::fs::read(&built).unwrap();
+    let mut artifact = Artifact::from_bytes(&current).unwrap();
+    let previous = SEAL_FIRST_FORMAT - 1;
+    artifact.format_version = previous;
+    let error = artifact.to_bytes().unwrap_err();
+    assert_eq!(error.code, "E_ARTIFACT_VERSION");
+    assert!(error.message.contains("format 107"), "{}", error.message);
+    // Format 107 changed no layout, so the header alone says 106.
+    let mut old = current;
+    old[4..8].copy_from_slice(&previous.to_le_bytes());
+    assert_eq!(
+        Artifact::from_bytes(&old).unwrap_err().code,
+        "E_ARTIFACT_VERSION"
+    );
 }

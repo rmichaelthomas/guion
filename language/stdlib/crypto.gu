@@ -4,7 +4,7 @@ import "std:text"
 import "std:json"
 pub import "std:http_types"
 
-# std:crypto: HMAC-SHA-256, SHA-256, SHA-512, SHA3-512 and SHA-1 digests, and byte XOR.
+# std:crypto: HMAC-SHA-256, SHA-256, SHA-512, SHA3-512 and SHA-1 digests, sealing, and byte XOR.
 #
 # crypto_sha256 and crypto_sha256_text digest a value held in memory and return the 32-byte
 # digest. crypto_sha256_file reads the file in fixed-size blocks, so memory stays constant for
@@ -99,6 +99,20 @@ pub import "std:http_types"
 # when it signed, valid at that moment; today's date and revocation are not examined. crypto_tsa_certificates
 # lists the DER certificates a token carries, in order, so a program can pin them on first use.
 #
+# crypto_seal(key, plaintext, aad), crypto_seal_with_nonce(key, nonce, plaintext, aad) and
+# crypto_open(key, sealed, aad) (artifact format 107) are authenticated encryption with
+# XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03), pure and available in the browser VM. The key is 32
+# bytes you keep secret. A sealed value is 0x01, the 24-byte nonce, the ciphertext and a 16-byte tag,
+# so it is 41 bytes longer than the plaintext; the first byte names the construction and every other
+# value is reserved. crypto_seal draws the nonce with crypto_random_bytes(24), so sealing the same
+# plaintext twice gives two different values. crypto_seal_with_nonce takes the nonce from you and is
+# deterministic: it is for tests and known-answer vectors only, because reusing a nonce under one key
+# gives the plaintexts away. `aad` (associated data) is authenticated but not encrypted or stored: to
+# bind a sealed piece to its content hash, pass that hash (or a structure holding it) as `aad`, and a
+# piece opened under any other `aad` fails. A key that is not 32 bytes or a nonce that is not 24 is
+# E_CRYPTO_INPUT; a sealed value shorter than 41 bytes or with an unknown first byte is E_SEAL_FORMAT;
+# a wrong key, a wrong `aad` or any changed byte is E_SEAL_OPEN, which never says which it was.
+#
 # crypto_random_bytes, crypto_random_hex and crypto_random_base64url draw unpredictable bytes
 # from the operating system's cryptographic generator (getentropy on macOS, getrandom on Linux).
 # `count` is the number of random BYTES, so crypto_random_hex(32) is 64 hex digits and
@@ -154,6 +168,16 @@ pub fn crypto_tlock_round(armored: Text) -> Result[Int, StdError]:
 
 pub fn crypto_tlock_chain_hash(armored: Text) -> Result[Bytes, StdError]:
     return native_crypto_tlock_chain_hash(armored)
+
+pub fn crypto_seal(key: Bytes, plaintext: Bytes, aad: Bytes) -> Result[Bytes, StdError]:
+    let nonce = native_crypto_random_bytes(24)?
+    return native_crypto_seal(key, nonce, plaintext, aad)
+
+pub fn crypto_seal_with_nonce(key: Bytes, nonce: Bytes, plaintext: Bytes, aad: Bytes) -> Result[Bytes, StdError]:
+    return native_crypto_seal(key, nonce, plaintext, aad)
+
+pub fn crypto_open(key: Bytes, sealed: Bytes, aad: Bytes) -> Result[Bytes, StdError]:
+    return native_crypto_open(key, sealed, aad)
 
 pub fn crypto_x509_verify_issued_by(certificate_der: Bytes, issuer_der: Bytes) -> Result[Bool, StdError]:
     return native_crypto_x509_verify_issued_by(certificate_der, issuer_der)

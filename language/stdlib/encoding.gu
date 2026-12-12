@@ -50,6 +50,21 @@ pub fn encoding_utf8_encode(text: Text) -> Bytes:
 pub fn dagcbor_encode(value: Json) -> Result[Bytes, StdError]:
     return native_crypto_dagcbor_encode(value)
 
+# dagcbor_decode reads canonical DAG-CBOR back into Json (artifact format 107). It is strict: for every
+# input it either fails or gives a value that dagcbor_encode turns back into exactly the same bytes, so
+# no value has two accepted encodings. Integers become numbers spelled as integers, 64-bit floats become
+# numbers with a point or exponent (2.0, -0.0, 5e-324), byte strings become {"/": {"bytes":
+# "<padded base64>"}} and tag 42 becomes {"/": "b<base32 CID>"}. Refused with E_DAGCBOR_DECODE, whose
+# message names the offset of the first offending byte: an integer, length or tag not in its shortest
+# form; indefinite lengths and the break byte; map keys that are not text, out of order (encoded length,
+# then bytes) or repeated; any tag but 42, and tag 42 around anything but 0x00 and a well-formed CIDv1;
+# half and single floats, NaN and the infinities; simple values other than false, true and null; text
+# that is not UTF-8; trailing bytes, empty or truncated input; nesting deeper than 128 levels. One
+# limitation: a map with a "/" key is refused too, because in Json that key marks a link or a byte
+# string and such a map would come back encoded differently.
+pub fn dagcbor_decode(data: Bytes) -> Result[Json, StdError]:
+    return native_crypto_dagcbor_decode(data)
+
 # ---- Text encodings (artifact format 105) ------------------------------------------------------------
 #
 # Every encoding the WHATWG Encoding Standard defines is decoded, by that standard's own decoder
@@ -89,3 +104,235 @@ pub fn quoted_printable_decode(text: Bytes) -> Bytes:
 # a space or tab before a line break is `=XX`; lines are at most 76 characters, broken with a soft `=`.
 pub fn quoted_printable_encode(data: Bytes) -> Bytes:
     return native_quoted_printable_encode(data)
+
+# ---- Multiformats: base32, varints, base58btc, multibase and did:key ---------------------------------
+#
+# base32_lower_encode / base32_lower_decode use RFC 4648's alphabet in lower case with no "=" padding
+# (multibase "b"). Decoding refuses upper case, characters outside the alphabet, a length no byte string
+# can have (1, 3 or 6 mod 8) and non-zero leftover bits in the last character, so each byte string has
+# exactly one spelling. Failures are E_BASE32.
+#
+# varint_encode writes a non-negative Int as an unsigned LEB128 varint (multiformats unsigned-varint).
+# varint_decode(data, at) reads one back from byte `at` and gives [value, next], where `next` is the index
+# of the byte after it. It is strict: the shortest spelling only (no trailing zero group), at most 9 bytes,
+# ending inside the data. Failures are E_VARINT.
+#
+# base58btc_encode / base58btc_decode use the Bitcoin alphabet
+# (123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz), as draft-msporny-base58-03 describes:
+# each leading zero byte is one leading "1", and the rest is the big-endian number in base 58. Decoding
+# refuses any character outside the alphabet (E_BASE58), and no byte string has two spellings.
+#
+# multibase_encode(base, data) gives "z" + base58btc for base "base58btc" and "b" + base32 lower for
+# "base32"; multibase_decode accepts only those two prefixes. Anything else, or a body that does not
+# decode, is E_MULTIBASE.
+#
+# did_key_from_ed25519(public_key) gives the did:key for a 32-byte Ed25519 public key: "did:key:z" +
+# base58btc(0xed 0x01 || key), where 0xed 0x01 is the multicodec varint for an Ed25519 public key; every
+# such identifier starts "did:key:z6Mk". A key that is not 32 bytes is E_CRYPTO_INPUT.
+# did_key_ed25519_public_key(did) reads the key back; it accepts only "did:key:z..." whose decoded bytes
+# are exactly 0xed 0x01 followed by 32 bytes, so another multicodec, another length, a fragment ("#...")
+# or another multibase is E_DID_KEY. It does not check that the bytes are a point on the curve:
+# crypto_ed25519_verify refuses a key that is not.
+
+fn base32_alphabet() -> Text:
+    return "abcdefghijklmnopqrstuvwxyz234567"
+
+pub fn base32_lower_encode(data: Bytes) -> Text:
+    let octets = bytes_to_ints(data)
+    let table = base32_alphabet()
+    var out = ""
+    var acc = 0
+    var bits = 0
+    var index = 0
+    while index < len(octets):
+        set acc = int_or(int_shift_left(acc, 8), octets[index])
+        set bits = bits + 8
+        set index = index + 1
+        while bits >= 5:
+            set bits = bits - 5
+            set out = out + table[int_and(int_shift_right(acc, bits), 31)]
+        set acc = int_and(acc, int_shift_left(1, bits) - 1)
+    if bits > 0:
+        set out = out + table[int_and(int_shift_left(acc, 5 - bits), 31)]
+    return out
+
+fn base32_error(message: Text) -> StdError:
+    return std_error("E_BASE32", message)
+
+pub fn base32_lower_decode(text: Text) -> Result[Bytes, StdError]:
+    let table = base32_alphabet()
+    let size = len(text)
+    let leftover = size % 8
+    if leftover == 1 or leftover == 3 or leftover == 6:
+        return Err(base32_error("base32 text has a length no byte string encodes to"))
+    var octets: List[Int] = []
+    var acc = 0
+    var bits = 0
+    var index = 0
+    while index < size:
+        let value = text_find(table, text[index], 0)
+        if value < 0:
+            return Err(base32_error(f"base32 text has a character outside a-z2-7 at position {index}"))
+        set acc = int_or(int_shift_left(acc, 5), value)
+        set bits = bits + 5
+        set index = index + 1
+        if bits >= 8:
+            set bits = bits - 8
+            set octets = list_push(octets, int_and(int_shift_right(acc, bits), 255))
+            set acc = int_and(acc, int_shift_left(1, bits) - 1)
+    if acc != 0:
+        return Err(base32_error("base32 text has non-zero bits after its last byte"))
+    return Ok(bytes_from_ints(octets))
+
+pub fn varint_encode(value: Int) -> Bytes:
+    var octets: List[Int] = []
+    var rest = value
+    while rest >= 128:
+        set octets = list_push(octets, int_or(int_and(rest, 127), 128))
+        set rest = int_shift_right(rest, 7)
+    set octets = list_push(octets, rest)
+    return bytes_from_ints(octets)
+
+fn varint_error(message: Text) -> StdError:
+    return std_error("E_VARINT", message)
+
+pub fn varint_decode(data: Bytes, at: Int) -> Result[List[Int], StdError]:
+    if at < 0 or at >= len(data):
+        return Err(varint_error(f"a varint cannot start at byte {at} of {len(data)}"))
+    var value = 0
+    var shift = 0
+    var index = at
+    while index < len(data) and index < at + 9:
+        let octet = data[index]
+        set value = int_or(value, int_shift_left(int_and(octet, 127), shift))
+        set index = index + 1
+        if octet < 128:
+            if octet == 0 and index - at > 1:
+                return Err(varint_error(f"the varint at byte {at} is not in its shortest form"))
+            return Ok([value, index])
+        set shift = shift + 7
+    if index == at + 9:
+        return Err(varint_error(f"the varint at byte {at} is longer than 9 bytes"))
+    return Err(varint_error(f"the varint at byte {at} does not end before the data does"))
+
+fn base58_alphabet() -> Text:
+    return "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+pub fn base58btc_encode(data: Bytes) -> Text:
+    let table = base58_alphabet()
+    let size = len(data)
+    var zeros = 0
+    while zeros < size and data[zeros] == 0:
+        set zeros = zeros + 1
+    # The number in base 58, least significant digit first.
+    var digits: List[Int] = []
+    var index = zeros
+    while index < size:
+        var carry = data[index]
+        var place = 0
+        while place < len(digits):
+            let value = digits[place] * 256 + carry
+            set digits = list_set(digits, place, value % 58)
+            set carry = value / 58
+            set place = place + 1
+        while carry > 0:
+            set digits = list_push(digits, carry % 58)
+            set carry = carry / 58
+        set index = index + 1
+    var out = ""
+    var count = 0
+    while count < zeros:
+        set out = out + "1"
+        set count = count + 1
+    var place = len(digits) - 1
+    while place >= 0:
+        set out = out + table[digits[place]]
+        set place = place - 1
+    return out
+
+pub fn base58btc_decode(text: Text) -> Result[Bytes, StdError]:
+    let table = base58_alphabet()
+    let size = len(text)
+    var zeros = 0
+    while zeros < size and text[zeros] == "1":
+        set zeros = zeros + 1
+    # The number in base 256, least significant byte first.
+    var octets: List[Int] = []
+    var index = zeros
+    while index < size:
+        let digit = text_find(table, text[index], 0)
+        if digit < 0:
+            return Err(std_error("E_BASE58", f"base58btc text has a character outside the alphabet at position {index}"))
+        var carry = digit
+        var place = 0
+        while place < len(octets):
+            let value = octets[place] * 58 + carry
+            set octets = list_set(octets, place, int_and(value, 255))
+            set carry = int_shift_right(value, 8)
+            set place = place + 1
+        while carry > 0:
+            set octets = list_push(octets, int_and(carry, 255))
+            set carry = int_shift_right(carry, 8)
+        set index = index + 1
+    var out: List[Int] = []
+    var count = 0
+    while count < zeros:
+        set out = list_push(out, 0)
+        set count = count + 1
+    var place = len(octets) - 1
+    while place >= 0:
+        set out = list_push(out, octets[place])
+        set place = place - 1
+    return Ok(bytes_from_ints(out))
+
+fn multibase_error(message: Text) -> StdError:
+    return std_error("E_MULTIBASE", message)
+
+pub fn multibase_encode(base: Text, data: Bytes) -> Result[Text, StdError]:
+    if base == "base58btc":
+        return Ok("z" + base58btc_encode(data))
+    if base == "base32":
+        return Ok("b" + base32_lower_encode(data))
+    return Err(multibase_error(f"multibase {base} is not supported (base58btc or base32)"))
+
+pub fn multibase_decode(text: Text) -> Result[Bytes, StdError]:
+    if len(text) == 0:
+        return Err(multibase_error("multibase text is empty"))
+    let body = text_slice(text, 1, len(text))
+    if text[0] == "z":
+        match base58btc_decode(body):
+            Ok(data):
+                return Ok(data)
+            Err(problem):
+                return Err(multibase_error(problem.message))
+    if text[0] == "b":
+        match base32_lower_decode(body):
+            Ok(data):
+                return Ok(data)
+            Err(problem):
+                return Err(multibase_error(problem.message))
+    return Err(multibase_error(f"multibase prefix {text[0]} is not supported (z or b)"))
+
+pub fn did_key_from_ed25519(public_key: Bytes) -> Result[Text, StdError]:
+    if len(public_key) != 32:
+        return Err(std_error("E_CRYPTO_INPUT", f"an Ed25519 public key is 32 bytes, this one is {len(public_key)}"))
+    return Ok("did:key:z" + base58btc_encode(bytes_join([bytes_from_ints([237, 1]), public_key])))
+
+fn did_key_error(message: Text) -> StdError:
+    return std_error("E_DID_KEY", message)
+
+pub fn did_key_ed25519_public_key(did: Text) -> Result[Bytes, StdError]:
+    let prefix = "did:key:z"
+    if len(did) <= len(prefix) or text_slice(did, 0, len(prefix)) != prefix:
+        return Err(did_key_error("a did:key for Ed25519 starts with did:key:z"))
+    if text_find(did, "#", 0) >= 0:
+        return Err(did_key_error("a did:key identifier has no fragment"))
+    var decoded = bytes_from_ints([])
+    match base58btc_decode(text_slice(did, len(prefix), len(did))):
+        Ok(data):
+            set decoded = data
+        Err(problem):
+            return Err(did_key_error(problem.message))
+    if len(decoded) != 34 or decoded[0] != 237 or decoded[1] != 1:
+        return Err(did_key_error("the did:key is not an Ed25519 public key (multicodec 0xed01 and 32 bytes)"))
+    return Ok(bytes_slice(decoded, 2, 34))

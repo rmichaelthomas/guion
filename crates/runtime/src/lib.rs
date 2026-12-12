@@ -889,6 +889,7 @@ impl Runtime {
             native_entry_copy_dominated: Vec::new(),
             entry_plans: Vec::new(),
             native_declined: Vec::new(),
+            recent_results: Vec::new(),
             readers: stdlib_data::FileReaderRegistry::new(usize::MAX, policy.max_file_bytes),
             sockets: net_ops::SocketTable::default(),
             databases: stdlib_services::DatabaseRegistry::with_roots(
@@ -1555,6 +1556,13 @@ pub struct Instance {
     /// them (or in what they call) will decline on every call; running them in the interpreter
     /// gives the same results without paying for the entry and the exit each time.
     native_declined: Vec<bool>,
+    /// The last few values `invoke` returned, with the type each was returned as. An argument
+    /// that is one of them (the same shared value, passed back as the same type) was checked
+    /// when this instance made it, and the instance's reference keeps it from being changed in
+    /// place, so `invoke` does not walk it again. An embedder that keeps state in the program
+    /// (an editor's document, a game's world) and passes it back each call would otherwise pay
+    /// for walking the whole state on every call.
+    recent_results: Vec<(Value, Type)>,
     policy: HostPolicy,
     readers: stdlib_data::FileReaderRegistry,
     databases: stdlib_services::DatabaseRegistry,
@@ -5590,6 +5598,18 @@ impl Instance {
             }
         }
         for (value, ty) in args.iter().zip(&self.artifact.functions[index].parameters) {
+            if let Some(at) = self
+                .recent_results
+                .iter()
+                .position(|(returned, returned_ty)| {
+                    returned_ty == ty && same_shared(returned, value)
+                })
+            {
+                // Kept as the most recent, so state passed back on every call stays known.
+                let entry = self.recent_results.remove(at);
+                self.recent_results.push(entry);
+                continue;
+            }
             if !value_matches(value, ty, &self.artifact.records) {
                 return Err(RuntimeError::new(
                     "R_CALL_TYPE",
@@ -5609,6 +5629,15 @@ impl Instance {
         }
         let result = self.invoke_inner(index, args, 0, Arc::clone(&budget));
         self.steps_used = budget.steps_used();
+        if let Ok(value) = &result {
+            if matches!(value, Value::Record(..) | Value::List(_) | Value::Map(_)) {
+                if self.recent_results.len() == RECENT_RESULTS_KEPT {
+                    self.recent_results.remove(0);
+                }
+                self.recent_results
+                    .push((value.clone(), self.artifact.functions[index].result.clone()));
+            }
+        }
         // A replay that stopped early (an error before it printed everything native code had
         // written) must not swallow output written afterwards.
         self.replay_skip_stdout.clear();
@@ -9326,6 +9355,7 @@ impl ParallelItems {
             native_entry_copy_dominated: Vec::new(),
             entry_plans: Vec::new(),
             native_declined: Vec::new(),
+            recent_results: Vec::new(),
             native_compilations: self.native_compilations.clone(),
             policy: item_policy,
             http: self.http.clone(),
@@ -12135,6 +12165,21 @@ fn native_runtime_error(
         }
     }
     error
+}
+
+/// How many of `invoke`'s latest results an instance keeps, to pass back without a walk.
+const RECENT_RESULTS_KEPT: usize = 4;
+
+/// Whether two values are the same shared record, list or map (not merely equal).
+fn same_shared(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Record(left_name, left), Value::Record(right_name, right)) => {
+            left_name == right_name && Shared::ptr_eq(left, right)
+        }
+        (Value::List(left), Value::List(right)) => Shared::ptr_eq(left, right),
+        (Value::Map(left), Value::Map(right)) => Shared::ptr_eq(left, right),
+        _ => false,
+    }
 }
 
 fn input_value_allocation(value: &Value) -> usize {
