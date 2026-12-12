@@ -1539,7 +1539,7 @@ pub(super) fn run_registers<H: VmHost>(
                 };
                 let Some(existing) = existing else { leave!() };
                 let within_limits = match read_operand(program, locals, stack, instruction.c) {
-                    Some(value) => value_limit_error(value, limits, Span::default()).is_none(),
+                    Some(value) => stored_limit_error(value, limits, Span::default()).is_none(),
                     None => false,
                 };
                 if !within_limits {
@@ -1671,7 +1671,7 @@ pub(super) fn run_registers<H: VmHost>(
             }
             Kind::ListPush { slot } => {
                 let value = read!(instruction.a);
-                if value_limit_error(value, limits, Span::default()).is_some() {
+                if stored_limit_error(value, limits, Span::default()).is_some() {
                     exit!();
                 }
                 let Value::List(items) = &locals[slot as usize] else {

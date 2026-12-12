@@ -515,6 +515,24 @@ fn native_scalar(ty: &Type) -> bool {
     matches!(ty, Type::Int | Type::Float64 | Type::Bool)
 }
 
+/// The first `GetField` that reads a field holding a list of records or results.
+fn record_list_field_read(
+    function: &Function,
+    records: &[guion_model::RecordDefinition],
+) -> Option<usize> {
+    function.code.iter().position(|instruction| {
+        let Op::GetField(record_index, field_index) = &instruction.op else {
+            return false;
+        };
+        records
+            .get(*record_index)
+            .and_then(|record| record.fields.get(*field_index))
+            .is_some_and(|field| {
+                matches!(&field.ty, Type::List(item) if matches!(**item, Type::Record(_) | Type::Result(_, _)))
+            })
+    })
+}
+
 fn native_record_words_at(
     record: &guion_model::RecordDefinition,
     records: &[guion_model::RecordDefinition],
@@ -8875,6 +8893,20 @@ fn native_eligibility_report(
                     blocking_instruction: Some(format!(
                         "bytecode instruction {append_ip}: Add"
                     )),
+                    blocking_callee: None,
+                });
+            }
+            // Machine code holds a list as a block of words, so reading a list of records or
+            // results out of a record field rebuilds the list, item by item, on every read: the
+            // read costs as much as the list is long, where the interpreter shares the list. A
+            // function that reads such a field is left to the interpreter. Lists of records the
+            // function builds and works on itself stay in machine code.
+            if let Some(field_read_ip) = record_list_field_read(function, &artifact.records) {
+                return Some(NativeFunctionRejectionProfile {
+                    name: function.name.clone(),
+                    reason_code: "record_list_field_read".into(),
+                    reason: "machine code would rebuild a list of records or results each time it reads it from a record field; the interpreter shares it".into(),
+                    blocking_instruction: Some(format!("bytecode instruction {field_read_ip}: GetField")),
                     blocking_callee: None,
                 });
             }

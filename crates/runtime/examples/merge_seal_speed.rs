@@ -183,9 +183,11 @@ fn main() {
         ("interpreter only", Runtime::vm_only()),
     ] {
         // Building the 100,000-position sequence is one long call; the budgets are raised for it.
-        let mut policy = HostPolicy::default();
-        policy.instruction_limit = 50_000_000_000;
-        policy.allocation_limit_bytes = 64 << 30;
+        let policy = HostPolicy {
+            instruction_limit: 50_000_000_000,
+            allocation_limit_bytes: 64 << 30,
+            ..HostPolicy::default()
+        };
         let mut instance = runtime
             .load(artifact.clone(), policy)
             .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));

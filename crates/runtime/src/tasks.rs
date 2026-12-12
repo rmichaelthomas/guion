@@ -147,6 +147,7 @@ impl TaskParts {
             native_entry_copy_dominated: Vec::new(),
             entry_plans: Vec::new(),
             native_declined: Vec::new(),
+            recent_results: Vec::new(),
             native_compilations: self.native_compilations,
             readers: stdlib_data::FileReaderRegistry::new(usize::MAX, policy.max_file_bytes),
             sockets: self.sockets,

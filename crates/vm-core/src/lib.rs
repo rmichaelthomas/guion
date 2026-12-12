@@ -1720,7 +1720,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     }
                 }
                 let map = Value::Map(Shared::new(values));
-                if let Some(error) = value_limit_error(&map, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&map, limits, instruction.span) {
                     return Err(error);
                 }
                 push_stack!(map);
@@ -1979,7 +1979,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         instruction.span,
                     )
                 })?;
-                if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                     return Err(error);
                 }
                 let entry = match (values.get(key.as_ref()), nested_key.as_deref()) {
@@ -2164,7 +2164,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 };
                 Shared::make_mut(fields)[*field_index] = value;
                 let map = Value::Map(Shared::new(updated));
-                if let Some(error) = value_limit_error(&map, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&map, limits, instruction.span) {
                     return Err(error);
                 }
                 if PROFILED {
@@ -2251,7 +2251,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         size_of::<(String, Value)>().saturating_add(key.len())
                     };
                     charge_allocation(budget.as_ref(), allocation, instruction.span)?;
-                    if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                    if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                         return Err(error);
                     }
 
@@ -2332,7 +2332,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         size_of::<(String, Value)>().saturating_add(key.len())
                     };
                     charge_allocation(budget.as_ref(), allocation, instruction.span)?;
-                    if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                    if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                         return Err(error);
                     }
 
@@ -2406,7 +2406,8 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         if let Some(existing) =
                             Shared::get_mut(items).and_then(|entries| entries.get_mut(key.as_ref()))
                         {
-                            if let Some(error) = value_limit_error(&value, limits, instruction.span)
+                            if let Some(error) =
+                                stored_limit_error(&value, limits, instruction.span)
                             {
                                 return Err(error);
                             }
@@ -2444,7 +2445,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         size_of::<(String, Value)>().saturating_add(key.len())
                     };
                     charge_allocation(budget.as_ref(), allocation, instruction.span)?;
-                    if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                    if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                         return Err(error);
                     }
                     replace_map_value(Shared::make_mut(items), &key, value);
@@ -2480,7 +2481,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         size_of::<(String, Value)>().saturating_add(key.len())
                     };
                     charge_allocation(budget.as_ref(), allocation, instruction.span)?;
-                    if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                    if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                         return Err(error);
                     }
                     replace_map_value(Shared::make_mut(&mut values), &key, value);
@@ -2503,7 +2504,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     }
                 }
                 let map = Value::Map(Shared::new(updated));
-                if let Some(error) = value_limit_error(&map, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&map, limits, instruction.span) {
                     return Err(error);
                 }
                 push_stack!(map);
@@ -3587,7 +3588,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         && Shared::strong_count(shared) == 1
                     {
                         charge_allocation(budget.as_ref(), size_of::<Value>(), instruction.span)?;
-                        if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                        if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                             return Err(error);
                         }
                         Shared::make_mut(shared).push(value);
@@ -3654,7 +3655,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     }
                     _ => unreachable!("list type checked above"),
                 };
-                if let Some(error) = value_limit_error(&list, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&list, limits, instruction.span) {
                     return Err(error);
                 }
                 push_stack!(list);
@@ -3663,7 +3664,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 let value = pop!();
                 // Items already in the list passed this check when they were created, so
                 // checking the pushed value keeps each push constant-time.
-                if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                     return Err(error);
                 }
                 let local = locals.get_mut(*slot).ok_or_else(|| {
@@ -3807,7 +3808,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 // they were created, so only the new value is.
                 match &mut list_value {
                     Value::List(shared) if Shared::strong_count(shared) == 1 => {
-                        if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                        if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                             return Err(error);
                         }
                         Shared::make_mut(shared)[index] = value;
@@ -3855,7 +3856,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     _ => unreachable!("list type checked above"),
                 };
                 budget.record_list_set_copy(len, copy_bytes);
-                if let Some(error) = value_limit_error(&list, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&list, limits, instruction.span) {
                     return Err(error);
                 }
                 push_stack!(list);
@@ -3880,7 +3881,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 };
                 // The other items passed this check when they were created, so checking the
                 // stored value keeps each in-place update constant-time.
-                if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                     return Err(error);
                 }
                 let local = locals.get_mut(*slot).ok_or_else(|| {
@@ -6935,7 +6936,7 @@ pub fn value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option
             Value::Int(i) if !i.exceeds_digits(limits.max_integer_digits) => None,
             Value::Text(s) if s.len() <= limits.max_text_bytes => None,
             Value::Json(_) | Value::Bool(_) | Value::Float64(_) => None,
-            _ => stored_value_limit_error(value, limits, span),
+            _ => value_limit_error_with_json(value, limits, span, false),
         },
         Value::Int(i) if !i.exceeds_digits(limits.max_integer_digits) => None,
         Value::Text(s) if s.len() <= limits.max_text_bytes => None,
@@ -6949,16 +6950,30 @@ pub fn value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option
         {
             None
         }
+        _ => value_limit_error_with_json(value, limits, span, false),
+    }
+}
+
+/// The limit check for a value being stored into a list or map, or returned: what
+/// [`value_limit_error`] answers for a value made inside the program. Every such value was checked
+/// where it was made (an operation's result, a host function's result at the call, an `invoke`
+/// argument at the boundary), so a list or map inside it is checked by its size here rather than
+/// walked again; walking made each update of a collection that holds collections cost as much as
+/// everything inside it.
+#[inline(always)]
+pub fn stored_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option<RuntimeError> {
+    match value {
+        Value::Json(_) | Value::Bool(_) | Value::Float64(_) | Value::Unit | Value::OptionNone => {
+            None
+        }
+        Value::Int(i) if !i.exceeds_digits(limits.max_integer_digits) => None,
+        Value::Text(s) if s.len() <= limits.max_text_bytes => None,
         _ => stored_value_limit_error(value, limits, span),
     }
 }
 
-/// The limit check inside the VM, where every value was checked when it was made: a list or a
-/// map put into another value, returned or stored is checked by its size, not by walking what it
-/// holds (each item was checked when it went in; a host result or an `invoke` argument is checked
-/// in full at the boundary). Records, options and results are looked through to their fields and
-/// payloads. Walking made each update of a collection that holds collections cost as much as
-/// everything inside it.
+/// [`stored_limit_error`]'s walk: lists and maps by size, records, options and results through to
+/// their fields and payloads.
 fn stored_value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option<RuntimeError> {
     match value {
         Value::List(_) | Value::Map(_) => collection_size_error(value, limits, span),
