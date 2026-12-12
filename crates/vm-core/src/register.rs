@@ -1740,7 +1740,7 @@ pub(super) fn run_registers<H: VmHost>(
                     exit!()
                 };
                 if name.as_str() != definition.name.as_str()
-                    || !value_matches(item, &expected.ty, &artifact.records)
+                    || !value_matches_shallow(item, &expected.ty, &artifact.records)
                 {
                     exit!();
                 }
@@ -1887,7 +1887,7 @@ pub(super) fn run_registers<H: VmHost>(
                     exit!()
                 };
                 if name.as_str() != definition.name.as_str()
-                    || !value_matches(item, &expected.ty, &artifact.records)
+                    || !value_matches_shallow(item, &expected.ty, &artifact.records)
                 {
                     exit!();
                 }

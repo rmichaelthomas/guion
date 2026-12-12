@@ -1237,7 +1237,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         }
                         let expected_field = record.fields.get(*field_index)?;
                         let field = fields.get(*field_index)?;
-                        value_matches(field, &expected_field.ty, &artifact.records)
+                        value_matches_shallow(field, &expected_field.ty, &artifact.records)
                             .then_some(LoadFastPath::RecordField(field))
                     }
                     (Op::Const(Value::Int(index)), Value::List(items)) => {
@@ -1796,7 +1796,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         instruction.span,
                     )
                 })?;
-                if !value_matches(&value, &expected_field.ty, &host.artifact().records) {
+                if !value_matches_shallow(&value, &expected_field.ty, &host.artifact().records) {
                     return Err(RuntimeError::new(
                         "R_TYPE_INVALID",
                         "record field value has the wrong type",
@@ -1910,7 +1910,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         instruction.span,
                     )
                 })?;
-                if !value_matches(&value, &field.ty, &artifact.records) {
+                if !value_matches_shallow(&value, &field.ty, &artifact.records) {
                     return Err(RuntimeError::new(
                         "R_TYPE_INVALID",
                         "map_record_get field value does not match its declared type",
@@ -2006,7 +2006,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         instruction.span,
                     ));
                 }
-                if !value_matches(&value, &field.ty, &artifact.records) {
+                if !value_matches_shallow(&value, &field.ty, &artifact.records) {
                     return Err(RuntimeError::new(
                         "R_TYPE_INVALID",
                         "map_record_set value does not match the record field type",
@@ -4348,7 +4348,8 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 // cost as much as the collection is large. The items were checked when they went
                 // in (the verifier types every operation, and each collection update and host
                 // result is limit-checked), so a collection is checked here by its own kind and
-                // size only.
+                // size only. A record is checked the same way: its name and field count, its
+                // scalar fields' limits and its collections' sizes, not what they hold.
                 let shallow = matches!(
                     (&result, &f.result),
                     (Value::List(_), Type::List(_))
@@ -4356,6 +4357,18 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 );
                 if shallow {
                     if let Some(error) = collection_size_error(&result, limits, instruction.span) {
+                        return Err(error);
+                    }
+                } else if holds_record(&result) {
+                    if !value_matches_shallow(&result, &f.result, &host.artifact().records) {
+                        return Err(RuntimeError::new(
+                            "R_RETURN_INVALID",
+                            "function returned a value with an invalid type",
+                            instruction.span,
+                        ));
+                    }
+                    if let Some(error) = stored_value_limit_error(&result, limits, instruction.span)
+                    {
                         return Err(error);
                     }
                 } else {
@@ -6817,6 +6830,52 @@ pub fn shared_json_set_local_allocation(value: &Shared<SharedJson>, key: &str) -
 }
 
 #[inline]
+/// What [`value_matches`] answers, from the value's own shape: a list or a map by its kind, a
+/// record by its name and field count, an option or a result by its variant and its payload's
+/// shape, anything else as `value_matches` does (those checks do not walk). Inside a verified
+/// program every value already has its static type: the verifier types each operation, and a
+/// value from outside (an argument to `invoke`, a host function's result) is checked in full where
+/// it comes in. So a field read, a record-field update and a record return check the shape only;
+/// walking the value made each of them cost as much as the value is large.
+pub fn value_matches_shallow(
+    value: &Value,
+    ty: &Type,
+    records: &[guion_model::RecordDefinition],
+) -> bool {
+    match (value, ty) {
+        (Value::List(_), Type::List(_)) => true,
+        (Value::Map(_), Type::Map(_) | Type::IntMap(_)) => true,
+        (Value::OptionSome(inner), Type::Option(item)) => {
+            value_matches_shallow(inner, item, records)
+        }
+        (Value::ResultOk(inner), Type::Result(ok, _)) => value_matches_shallow(inner, ok, records),
+        (Value::ResultErr(inner), Type::Result(_, err)) => {
+            value_matches_shallow(inner, err, records)
+        }
+        (Value::Record(name, fields), Type::Record(expected))
+            if name.as_str() == expected.as_str() =>
+        {
+            records
+                .iter()
+                .find(|record| record.name.as_str() == name.as_str())
+                .is_some_and(|record| fields.len() == record.fields.len())
+        }
+        (Value::Record(..), _) => false,
+        _ => value_matches(value, ty, records),
+    }
+}
+
+/// A record, or an option or result around one.
+fn holds_record(value: &Value) -> bool {
+    match value {
+        Value::Record(..) => true,
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+            holds_record(inner)
+        }
+        _ => false,
+    }
+}
+
 pub fn value_matches(value: &Value, ty: &Type, records: &[guion_model::RecordDefinition]) -> bool {
     match (value, ty) {
         (Value::Int(_), Type::Int)
@@ -6876,7 +6935,7 @@ pub fn value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option
             Value::Int(i) if !i.exceeds_digits(limits.max_integer_digits) => None,
             Value::Text(s) if s.len() <= limits.max_text_bytes => None,
             Value::Json(_) | Value::Bool(_) | Value::Float64(_) => None,
-            _ => value_limit_error_with_json(value, limits, span, false),
+            _ => stored_value_limit_error(value, limits, span),
         },
         Value::Int(i) if !i.exceeds_digits(limits.max_integer_digits) => None,
         Value::Text(s) if s.len() <= limits.max_text_bytes => None,
@@ -6889,6 +6948,25 @@ pub fn value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option
                 .all(|field| scalar_within_limits(field, limits)) =>
         {
             None
+        }
+        _ => stored_value_limit_error(value, limits, span),
+    }
+}
+
+/// The limit check inside the VM, where every value was checked when it was made: a list or a
+/// map put into another value, returned or stored is checked by its size, not by walking what it
+/// holds (each item was checked when it went in; a host result or an `invoke` argument is checked
+/// in full at the boundary). Records, options and results are looked through to their fields and
+/// payloads. Walking made each update of a collection that holds collections cost as much as
+/// everything inside it.
+fn stored_value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option<RuntimeError> {
+    match value {
+        Value::List(_) | Value::Map(_) => collection_size_error(value, limits, span),
+        Value::Record(_, fields) => fields
+            .iter()
+            .find_map(|field| stored_value_limit_error(field, limits, span)),
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+            stored_value_limit_error(inner, limits, span)
         }
         _ => value_limit_error_with_json(value, limits, span, false),
     }
