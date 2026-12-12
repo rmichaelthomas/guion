@@ -1,0 +1,173 @@
+import "std:merge"
+import "std:types"
+import "std:random"
+
+# Seeded random editing scripts for three writers. Every event is printed so that the test can replay
+# it on an independent implementation of the paper's Algorithm 1:
+#   S <script>                                  a script starts
+#   I <op> <origin> <counter> <parent origin|-> <parent counter|-1> <side> <length> <content>
+#   X <op> <origin> <counter> <length>          a remove op
+#   LI <writer> <index> <op>                    writer inserted locally at a visible index
+#   LR <writer> <index> <count> <op,op,...>     writer removed locally
+#   D <writer> <op>                             op delivered to writer
+#   F <writer> <origin>:<counter>:<length>:<content>|...   final visible slices
+
+record Op:
+    kind: Text
+    insert: FugueInsert
+    remove: FugueRemove
+
+record Draw:
+    value: Int
+    rng: Rng
+
+fn draw(rng: Rng, low: Int, high: Int) -> Draw:
+    let next = random_next_range(rng, low, high)
+    return Draw(next.value, next.rng)
+
+fn letters() -> Text:
+    return "abcdefghijklmnopqrstuvwxyz"
+
+fn parent_text(parent: Option[ElementId]) -> Text:
+    match parent:
+        None:
+            return "- -1"
+        Some(id):
+            return f"{id.origin} {id.counter}"
+
+fn slices_text(seq: Fugue) -> Text:
+    var out = ""
+    for slice in fugue_slices(seq):
+        set out = out + f"{slice.id.origin}:{slice.id.counter}:{slice.length}:{slice.content}|"
+    return out
+
+fn deliver(seq: Fugue, op: Op) -> Fugue:
+    if op.kind == "I":
+        return unwrap(fugue_apply_insert(seq, op.insert))
+    return unwrap(fugue_apply_remove(seq, op.remove))
+
+fn none_remove() -> FugueRemove:
+    return FugueRemove(ElementId("", 0), 1)
+
+fn none_insert() -> FugueInsert:
+    return FugueInsert(ElementId("", 0), None, "R", 1, "x")
+
+fn run_script(number: Int, seed: Int, steps_low: Int, steps_high: Int) -> Unit:
+    print(f"S {number}")
+    var rng = random_new(seed)
+    var seqs = [fugue_new(), fugue_new(), fugue_new()]
+    var counters = [0, 0, 0]
+    var ops: List[Op] = []
+    var seen: List[List[Bool]] = [[], [], []]
+    let steps_draw = draw(rng, steps_low, steps_high)
+    set rng = steps_draw.rng
+    var step = 0
+    while step < steps_draw.value:
+        let action = draw(rng, 0, 10)
+        set rng = action.rng
+        let writer_draw = draw(rng, 0, 3)
+        set rng = writer_draw.rng
+        let w = writer_draw.value
+        let origin = f"w{w}"
+        let size = fugue_length(seqs[w])
+        if action.value < 5:
+            let length_draw = draw(rng, 1, 4)
+            set rng = length_draw.rng
+            let index_draw = draw(rng, 0, size + 1)
+            set rng = index_draw.rng
+            var content = ""
+            var k = 0
+            while k < length_draw.value:
+                let letter = draw(rng, 0, 26)
+                set rng = letter.rng
+                set content = content + letters()[letter.value]
+                set k = k + 1
+            let result = unwrap(fugue_insert_at(seqs[w], index_draw.value, ElementId(origin, counters[w]), length_draw.value, content))
+            set seqs = list_set(seqs, w, result.seq)
+            set counters = list_set(counters, w, counters[w] + length_draw.value)
+            let op = result.inserts[0]
+            let at = len(ops)
+            set ops = list_push(ops, Op("I", op, none_remove()))
+            var marks = 0
+            while marks < 3:
+                set seen = list_set(seen, marks, list_push(seen[marks], marks == w))
+                set marks = marks + 1
+            print(f"I {at} {op.id.origin} {op.id.counter} {parent_text(op.parent)} {op.side} {op.length} {op.content}")
+            print(f"LI {w} {index_draw.value} {at}")
+        else:
+            if action.value < 7:
+                if size > 0:
+                    let index_draw = draw(rng, 0, size)
+                    set rng = index_draw.rng
+                    var most = size - index_draw.value
+                    if most > 3:
+                        set most = 3
+                    let count_draw = draw(rng, 1, most + 1)
+                    set rng = count_draw.rng
+                    let result = unwrap(fugue_remove_at(seqs[w], index_draw.value, count_draw.value))
+                    set seqs = list_set(seqs, w, result.seq)
+                    var numbers = ""
+                    for op in result.removes:
+                        let at = len(ops)
+                        set ops = list_push(ops, Op("X", none_insert(), op))
+                        var marks = 0
+                        while marks < 3:
+                            set seen = list_set(seen, marks, list_push(seen[marks], marks == w))
+                            set marks = marks + 1
+                        print(f"X {at} {op.start.origin} {op.start.counter} {op.length}")
+                        if numbers != "":
+                            set numbers = numbers + ","
+                        set numbers = numbers + int_to_text(at)
+                    print(f"LR {w} {index_draw.value} {count_draw.value} {numbers}")
+            else:
+                var waiting: List[Int] = []
+                var index = 0
+                while index < len(ops):
+                    if not seen[w][index]:
+                        set waiting = list_push(waiting, index)
+                    set index = index + 1
+                if len(waiting) > 0:
+                    let pick = draw(rng, 0, len(waiting))
+                    set rng = pick.rng
+                    let at = waiting[pick.value]
+                    set seqs = list_set(seqs, w, deliver(seqs[w], ops[at]))
+                    set seen = list_set(seen, w, list_set(seen[w], at, true))
+                    print(f"D {w} {at}")
+        set step = step + 1
+    # Every writer receives everything it has not seen, in its own random order.
+    var w = 0
+    while w < 3:
+        var waiting: List[Int] = []
+        var index = 0
+        while index < len(ops):
+            if not seen[w][index]:
+                set waiting = list_push(waiting, index)
+            set index = index + 1
+        while len(waiting) > 0:
+            let pick = draw(rng, 0, len(waiting))
+            set rng = pick.rng
+            let at = waiting[pick.value]
+            set waiting = list_concat(list_slice(waiting, 0, pick.value), list_slice(waiting, pick.value + 1, len(waiting)))
+            set seqs = list_set(seqs, w, deliver(seqs[w], ops[at]))
+            print(f"D {w} {at}")
+        assert(fugue_pending(seqs[w]) == 0)
+        set w = w + 1
+    set w = 0
+    while w < 3:
+        print(f"F {w} {slices_text(seqs[w])}")
+        set w = w + 1
+    assert(slices_text(seqs[0]) == slices_text(seqs[1]))
+    assert(slices_text(seqs[1]) == slices_text(seqs[2]))
+
+fn main() -> Int:
+    let given = args()
+    var first = 0
+    var count = 500
+    if len(given) >= 2:
+        set first = unwrap(text_parse_int(given[0]))
+        set count = unwrap(text_parse_int(given[1]))
+    var number = first
+    while number < first + count:
+        run_script(number, 7919 * number + 17, 5, 40)
+        set number = number + 1
+    return 0

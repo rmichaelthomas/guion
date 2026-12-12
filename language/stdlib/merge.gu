@@ -1,0 +1,967 @@
+import "std:types"
+import "std:encoding"
+import "std:json"
+
+# std:merge: values that several writers change apart and merge later, the same on every copy.
+#
+# ---- Hybrid logical clock ------------------------------------------------------------------------
+#
+# Kulkarni, Demirbas, Madappa, Avva and Leone, "Logical Physical Clocks and Consistent Snapshots in
+# Globally Distributed Databases" (2014), section 3, the HLC algorithm. An Hlc is a wall-clock time in
+# milliseconds (the greatest the writer has seen), a counter that orders events within one millisecond,
+# and the writer's node id, which the caller chooses, keeps stable and makes unique per writer.
+# hlc_compare orders by wall_ms, then counter, then node by UTF-8 bytes, so two clocks are equal only
+# when they are the same event of the same writer.
+#
+# hlc_send(local, now_ms) is the clock for a local event or a message being sent; hlc_receive(local,
+# remote, now_ms, max_drift_ms) is the clock after receiving `remote`. Both are always greater than
+# `local` (the clock never goes backwards), and hlc_receive's result is greater than `remote` too. A
+# remote clock more than max_drift_ms ahead of now_ms is refused with E_HLC_DRIFT; the module sets no
+# default drift, the caller decides. A counter that would reach 2^32 is E_HLC_COUNTER. A now_ms or a
+# wall_ms outside 0 to 999,999,999,999,999 (the year 33658), a negative drift, or a counter outside 0 to
+# 2^32 - 1 is E_HLC.
+#
+# hlc_to_text writes the 15-digit wall_ms, "-", the 10-digit counter, "-" and the node, so the texts of
+# two clocks sort in hlc_compare order; hlc_from_text is its strict inverse (E_HLC).
+#
+# ---- Last write wins -------------------------------------------------------------------------------
+#
+# lww_merge(a, b) keeps the value with the greater clock. Two different values with equal clocks are
+# ordered by their dagcbor_encode bytes (a value DAG-CBOR cannot encode sorts after every value it can,
+# then by json_stringify), so every copy keeps the same one. It is commutative, associative and
+# idempotent.
+#
+# ---- Fugue: text and ordered lists ---------------------------------------------------------------
+#
+# Weidner and Kleppmann, "The Art of the Fugue: Minimizing Interleaving in Collaborative Text Editing"
+# (arXiv 2305.00583v3), section IV and Algorithm 1: Fugue, not FugueMax. Every element is a node of a
+# tree with a parent and a side, "L" or "R"; the root is the parent written None. Same-side siblings are
+# ordered by id, and the list is the in-order traversal: a node's left children (ascending by id), the
+# node, its right children (ascending by id). A local insert at index i follows Algorithm 1 lines 21 to
+# 29: leftOrigin is the element at i - 1 (the root when i is 0); if leftOrigin has no right child,
+# tombstones counted, the new element is its right child, otherwise it is the left child of rightOrigin,
+# the element right after leftOrigin with tombstones counted. Removal leaves a tombstone, which still
+# orders later inserts (Algorithm 1 lines 39 to 44). The paper proves Fugue forward non-interleaving
+# (section V-D); FugueMax, which this is not, adds maximal non-interleaving.
+#
+# Ids are ElementId(origin, counter): a caller-chosen writer id and a per-writer counter that only
+# grows. One FugueInsert carries a run of `length` elements, ids counter to counter + length - 1, where
+# each element after the first is the right child of the one before it, so typing a word is one op.
+# Its `content` is opaque here (characters, content hashes, record ids): its length in Unicode scalars
+# must equal `length` (E_MERGE_RUN otherwise), and fugue_slices cuts it by scalar offset. Ids order by
+# origin (as text), then counter.
+#
+# Ops arrive in any order. An insert whose parent, or a remove whose range, is not known yet is held
+# and applied as soon as what it needs arrives (fugue_pending counts them). Applying an op twice changes
+# nothing. An insert that reuses an id with a different parent, side, length or content, or whose ids
+# overlap another run's, is E_MERGE_ID, as is a negative counter or an origin containing U+0000. A
+# length below 1, a side other than "L" or "R", an "L" child of the root or content of the wrong length
+# is E_MERGE_RUN; an index or range outside the visible list is E_MERGE_INDEX.
+#
+# Structure: the traversal order is kept as a list of blocks of at most 128 pieces, a piece being a
+# stretch of one run with one visibility; every block knows how many visible elements it holds. Finding
+# an index scans the block totals and then one block, and finding an element looks up the block of its
+# piece (64-way sharded maps) and scans the same way, so an edit or a lookup costs about sqrt(n) steps
+# and copies a block and the block list, never the whole sequence: an op on a 100,000-element list
+# touches a few hundred values instead of 100,000. The tree is kept as each run's parent and side plus
+# each element's explicit children; a run's own chain is implicit, and each run lists the offsets that
+# have explicit children so walks along a run skip straight to them.
+
+pub record Hlc:
+    wall_ms: Int
+    counter: Int
+    node: Text
+
+fn hlc_error(message: Text) -> StdError:
+    return std_error("E_HLC", message)
+
+fn hlc_counter_limit() -> Int:
+    return 4294967296
+
+fn hlc_wall_limit() -> Int:
+    return 1000000000000000
+
+fn hlc_check_wall(value: Int, what: Text) -> Result[Int, StdError]:
+    if value < 0 or value >= hlc_wall_limit():
+        return Err(hlc_error(f"{what} must be from 0 to 999999999999999, not {value}"))
+    return Ok(value)
+
+fn hlc_check(clock: Hlc, what: Text) -> Result[Hlc, StdError]:
+    let wall = hlc_check_wall(clock.wall_ms, what + " wall_ms")?
+    if clock.counter < 0 or clock.counter >= hlc_counter_limit():
+        return Err(hlc_error(f"{what} counter must be from 0 to 4294967295, not {clock.counter}"))
+    return Ok(clock)
+
+fn hlc_next_counter(value: Int) -> Result[Int, StdError]:
+    if value + 1 >= hlc_counter_limit():
+        return Err(std_error("E_HLC_COUNTER", "the clock counter would reach 2^32"))
+    return Ok(value + 1)
+
+pub fn hlc_zero(node: Text) -> Hlc:
+    return Hlc(0, 0, node)
+
+pub fn hlc_send(local: Hlc, now_ms: Int) -> Result[Hlc, StdError]:
+    let checked = hlc_check(local, "the local clock")?
+    let now = hlc_check_wall(now_ms, "now_ms")?
+    if now > local.wall_ms:
+        return Ok(Hlc(now, 0, local.node))
+    let counter = hlc_next_counter(local.counter)?
+    return Ok(Hlc(local.wall_ms, counter, local.node))
+
+pub fn hlc_receive(local: Hlc, remote: Hlc, now_ms: Int, max_drift_ms: Int) -> Result[Hlc, StdError]:
+    let checked_local = hlc_check(local, "the local clock")?
+    let checked_remote = hlc_check(remote, "the remote clock")?
+    let now = hlc_check_wall(now_ms, "now_ms")?
+    if max_drift_ms < 0:
+        return Err(hlc_error("max_drift_ms must not be negative"))
+    if remote.wall_ms - now > max_drift_ms:
+        return Err(std_error("E_HLC_DRIFT", f"the remote clock is {remote.wall_ms - now} ms ahead of now, more than {max_drift_ms}"))
+    var wall = local.wall_ms
+    if remote.wall_ms > wall:
+        set wall = remote.wall_ms
+    if now > wall:
+        set wall = now
+    if wall == local.wall_ms and wall == remote.wall_ms:
+        var highest = local.counter
+        if remote.counter > highest:
+            set highest = remote.counter
+        let counter = hlc_next_counter(highest)?
+        return Ok(Hlc(wall, counter, local.node))
+    if wall == local.wall_ms:
+        let counter = hlc_next_counter(local.counter)?
+        return Ok(Hlc(wall, counter, local.node))
+    if wall == remote.wall_ms:
+        let counter = hlc_next_counter(remote.counter)?
+        return Ok(Hlc(wall, counter, local.node))
+    return Ok(Hlc(wall, 0, local.node))
+
+pub fn hlc_compare(a: Hlc, b: Hlc) -> Int:
+    if a.wall_ms < b.wall_ms:
+        return -1
+    if a.wall_ms > b.wall_ms:
+        return 1
+    if a.counter < b.counter:
+        return -1
+    if a.counter > b.counter:
+        return 1
+    if a.node < b.node:
+        return -1
+    if b.node < a.node:
+        return 1
+    return 0
+
+fn pad_digits(value: Int, width: Int) -> Text:
+    var text = int_to_text(value)
+    while len(text) < width:
+        set text = "0" + text
+    return text
+
+pub fn hlc_to_text(h: Hlc) -> Text:
+    return pad_digits(h.wall_ms, 15) + "-" + pad_digits(h.counter, 10) + "-" + h.node
+
+fn digits_value(text: Text, start: Int, end: Int) -> Result[Int, StdError]:
+    var value = 0
+    var index = start
+    while index < end:
+        let digit = text_find("0123456789", text[index], 0)
+        if digit < 0:
+            return Err(hlc_error(f"clock text has a non-digit at position {index}"))
+        set value = value * 10 + digit
+        set index = index + 1
+    return Ok(value)
+
+pub fn hlc_from_text(text: Text) -> Result[Hlc, StdError]:
+    if len(text) < 27 or text[15] != "-" or text[26] != "-":
+        return Err(hlc_error("clock text is 15 digits, -, 10 digits, - and the node"))
+    let wall = digits_value(text, 0, 15)?
+    let counter = digits_value(text, 16, 26)?
+    if counter >= hlc_counter_limit():
+        return Err(hlc_error("clock text has a counter of 2^32 or more"))
+    return Ok(Hlc(wall, counter, text_slice(text, 27, len(text))))
+
+pub record LwwValue:
+    value: Json
+    at: Hlc
+
+fn lww_key(value: Json) -> Text:
+    match dagcbor_encode(value):
+        Ok(encoded):
+            return "0" + hex_encode(encoded)
+        Err(problem):
+            return "1"
+
+pub fn lww_merge(a: LwwValue, b: LwwValue) -> LwwValue:
+    let order = hlc_compare(a.at, b.at)
+    if order > 0:
+        return a
+    if order < 0:
+        return b
+    let key_a = lww_key(a.value)
+    let key_b = lww_key(b.value)
+    if key_b < key_a:
+        return a
+    if key_a < key_b:
+        return b
+    if json_stringify(a.value) < json_stringify(b.value):
+        return b
+    return a
+
+# ---- Fugue ---------------------------------------------------------------------------------------
+
+pub record ElementId:
+    origin: Text
+    counter: Int
+
+pub record FugueInsert:
+    id: ElementId
+    parent: Option[ElementId]
+    side: Text
+    length: Int
+    content: Text
+
+pub record FugueRemove:
+    start: ElementId
+    length: Int
+
+pub record FugueSlice:
+    id: ElementId
+    length: Int
+    content: Text
+
+# A stretch of one run with one visibility, in traversal order. `run` is the run's first counter.
+record FuguePiece:
+    origin: Text
+    run: Int
+    start: Int
+    length: Int
+    visible: Bool
+    content: Text
+
+record FugueBlock:
+    uid: Int
+    visible: Int
+    pieces: List[FuguePiece]
+
+# A run as it arrived, and the offsets in it that have explicit children (ascending).
+record FugueRun:
+    op: FugueInsert
+    branches: List[Int]
+
+# The piece starts of one origin, ascending, in chunks of at most 128.
+record FugueStarts:
+    firsts: List[Int]
+    chunks: List[List[Int]]
+
+pub record Fugue:
+    blocks: List[FugueBlock]
+    next_block: Int
+    visible: Int
+    runs: List[Map[Text, FugueRun]]
+    starts: Map[Text, FugueStarts]
+    places: List[Map[Text, Int]]
+    children: List[Map[Text, List[ElementId]]]
+    held_inserts: List[FugueInsert]
+    held_removes: List[FugueRemove]
+
+pub record FugueResult:
+    seq: Fugue
+    inserts: List[FugueInsert]
+    removes: List[FugueRemove]
+
+# Where an element is: block position, piece position in the block, offset in the piece.
+record FugueSpot:
+    block: Int
+    piece: Int
+    offset: Int
+
+fn shards() -> Int:
+    return 64
+
+fn block_limit() -> Int:
+    return 128
+
+fn merge_error(code: Text, message: Text) -> StdError:
+    return std_error(code, message)
+
+fn element_key(origin: Text, counter: Int) -> Text:
+    return origin + "\u{0}" + int_to_text(counter)
+
+fn shard_of(counter: Int) -> Int:
+    return counter % shards()
+
+fn id_compare(a: ElementId, b: ElementId) -> Int:
+    if a.origin < b.origin:
+        return -1
+    if b.origin < a.origin:
+        return 1
+    if a.counter < b.counter:
+        return -1
+    if a.counter > b.counter:
+        return 1
+    return 0
+
+fn id_text(id: ElementId) -> Text:
+    return f"({id.origin}, {id.counter})"
+
+pub fn fugue_new() -> Fugue:
+    var runs: List[Map[Text, FugueRun]] = []
+    var places: List[Map[Text, Int]] = []
+    var children: List[Map[Text, List[ElementId]]] = []
+    var index = 0
+    while index < shards():
+        let no_runs: Map[Text, FugueRun] = {}
+        let no_places: Map[Text, Int] = {}
+        let no_children: Map[Text, List[ElementId]] = {}
+        set runs = list_push(runs, no_runs)
+        set places = list_push(places, no_places)
+        set children = list_push(children, no_children)
+        set index = index + 1
+    let starts: Map[Text, FugueStarts] = {}
+    return Fugue([], 0, 0, runs, starts, places, children, [], [])
+
+# ---- sorted piece starts ----
+
+fn starts_of(seq: Fugue, origin: Text) -> Option[FugueStarts]:
+    return map_get(seq.starts, origin)
+
+# The greatest value at or below `value`, or -1.
+fn starts_floor(found: FugueStarts, value: Int) -> Int:
+    var low = 0
+    var high = len(found.firsts) - 1
+    var chunk = -1
+    while low <= high:
+        let middle = (low + high) / 2
+        if found.firsts[middle] <= value:
+            set chunk = middle
+            set low = middle + 1
+        else:
+            set high = middle - 1
+    if chunk < 0:
+        return -1
+    let items = found.chunks[chunk]
+    set low = 0
+    set high = len(items) - 1
+    var best = -1
+    while low <= high:
+        let middle = (low + high) / 2
+        if items[middle] <= value:
+            set best = items[middle]
+            set low = middle + 1
+        else:
+            set high = middle - 1
+    return best
+
+fn insert_sorted(items: List[Int], value: Int) -> List[Int]:
+    var low = 0
+    var high = len(items)
+    while low < high:
+        let middle = (low + high) / 2
+        if items[middle] < value:
+            set low = middle + 1
+        else:
+            set high = middle
+    return list_concat(list_push(list_slice(items, 0, low), value), list_slice(items, low, len(items)))
+
+fn starts_add(seq: Fugue, origin: Text, value: Int) -> Fugue:
+    var found = FugueStarts([], [])
+    match starts_of(seq, origin):
+        Some(existing):
+            set found = existing
+        None:
+            pass
+    var updated = FugueStarts([value], [[value]])
+    if len(found.firsts) > 0:
+        var chunk = 0
+        var index = 1
+        while index < len(found.firsts) and found.firsts[index] <= value:
+            set chunk = index
+            set index = index + 1
+        let items = insert_sorted(found.chunks[chunk], value)
+        if len(items) > block_limit():
+            let half = len(items) / 2
+            let left = list_slice(items, 0, half)
+            let right = list_slice(items, half, len(items))
+            let firsts = list_concat(list_push(list_set(list_slice(found.firsts, 0, chunk + 1), chunk, left[0]), right[0]), list_slice(found.firsts, chunk + 1, len(found.firsts)))
+            let chunks = list_concat(list_push(list_set(list_slice(found.chunks, 0, chunk + 1), chunk, left), right), list_slice(found.chunks, chunk + 1, len(found.chunks)))
+            set updated = FugueStarts(firsts, chunks)
+        else:
+            set updated = FugueStarts(list_set(found.firsts, chunk, items[0]), list_set(found.chunks, chunk, items))
+    return Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, map_set(seq.starts, origin, updated), seq.places, seq.children, seq.held_inserts, seq.held_removes)
+
+fn place_set(seq: Fugue, origin: Text, start: Int, uid: Int) -> Fugue:
+    let shard = shard_of(start)
+    let places = list_set(seq.places, shard, map_set(seq.places[shard], element_key(origin, start), uid))
+    return Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, seq.starts, places, seq.children, seq.held_inserts, seq.held_removes)
+
+# ---- finding elements ----
+
+fn block_position(seq: Fugue, uid: Int) -> Int:
+    var index = 0
+    while index < len(seq.blocks):
+        if seq.blocks[index].uid == uid:
+            return index
+        set index = index + 1
+    return -1
+
+fn locate(seq: Fugue, origin: Text, counter: Int) -> Option[FugueSpot]:
+    match starts_of(seq, origin):
+        None:
+            return None
+        Some(found):
+            let start = starts_floor(found, counter)
+            if start < 0:
+                return None
+            match map_get(seq.places[shard_of(start)], element_key(origin, start)):
+                None:
+                    return None
+                Some(uid):
+                    let block = block_position(seq, uid)
+                    let pieces = seq.blocks[block].pieces
+                    var index = 0
+                    while index < len(pieces):
+                        let piece = pieces[index]
+                        if piece.start == start and piece.origin == origin:
+                            if counter >= start + piece.length:
+                                return None
+                            return Some(FugueSpot(block, index, counter - start))
+                        set index = index + 1
+                    return None
+
+fn known(seq: Fugue, id: ElementId) -> Bool:
+    return is_some(locate(seq, id.origin, id.counter))
+
+fn piece_at(seq: Fugue, spot: FugueSpot) -> FuguePiece:
+    return seq.blocks[spot.block].pieces[spot.piece]
+
+fn id_at_spot(seq: Fugue, spot: FugueSpot) -> ElementId:
+    let piece = piece_at(seq, spot)
+    return ElementId(piece.origin, piece.start + spot.offset)
+
+# The visible element at `index` (0 <= index < seq.visible).
+fn find_visible(seq: Fugue, index: Int) -> FugueSpot:
+    var rest = index
+    var block = 0
+    while rest >= seq.blocks[block].visible:
+        set rest = rest - seq.blocks[block].visible
+        set block = block + 1
+    let pieces = seq.blocks[block].pieces
+    var position = 0
+    while true:
+        let piece = pieces[position]
+        if piece.visible:
+            if rest < piece.length:
+                return FugueSpot(block, position, rest)
+            set rest = rest - piece.length
+        set position = position + 1
+    return FugueSpot(block, position, rest)
+
+# The element right after `spot` in the traversal, tombstones counted.
+fn next_spot(seq: Fugue, spot: FugueSpot) -> Option[FugueSpot]:
+    let piece = piece_at(seq, spot)
+    if spot.offset + 1 < piece.length:
+        return Some(FugueSpot(spot.block, spot.piece, spot.offset + 1))
+    if spot.piece + 1 < len(seq.blocks[spot.block].pieces):
+        return Some(FugueSpot(spot.block, spot.piece + 1, 0))
+    if spot.block + 1 < len(seq.blocks):
+        return Some(FugueSpot(spot.block + 1, 0, 0))
+    return None
+
+fn run_get(seq: Fugue, origin: Text, start: Int) -> Option[FugueRun]:
+    return map_get(seq.runs[shard_of(start)], element_key(origin, start))
+
+fn run_put(seq: Fugue, run: FugueRun) -> Fugue:
+    let shard = shard_of(run.op.id.counter)
+    let runs = list_set(seq.runs, shard, map_set(seq.runs[shard], element_key(run.op.id.origin, run.op.id.counter), run))
+    return Fugue(seq.blocks, seq.next_block, seq.visible, runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes)
+
+# The run an element belongs to (the element must be known).
+fn run_of(seq: Fugue, id: ElementId) -> FugueRun:
+    let piece = piece_at(seq, unwrap(locate(seq, id.origin, id.counter)))
+    return unwrap(run_get(seq, id.origin, piece.run))
+
+fn child_key(parent: Option[ElementId], side: Text) -> Text:
+    match parent:
+        None:
+            return "\u{1}" + side
+        Some(id):
+            return element_key(id.origin, id.counter) + "\u{0}" + side
+
+fn child_shard(parent: Option[ElementId]) -> Int:
+    match parent:
+        None:
+            return 0
+        Some(id):
+            return shard_of(id.counter)
+
+fn children_of(seq: Fugue, parent: Option[ElementId], side: Text) -> List[ElementId]:
+    match map_get(seq.children[child_shard(parent)], child_key(parent, side)):
+        Some(found):
+            return found
+        None:
+            return []
+
+fn children_add(seq: Fugue, parent: Option[ElementId], side: Text, child: ElementId) -> Fugue:
+    let existing = children_of(seq, parent, side)
+    var at = 0
+    while at < len(existing) and id_compare(existing[at], child) < 0:
+        set at = at + 1
+    let updated = list_concat(list_push(list_slice(existing, 0, at), child), list_slice(existing, at, len(existing)))
+    let shard = child_shard(parent)
+    let children = list_set(seq.children, shard, map_set(seq.children[shard], child_key(parent, side), updated))
+    var next = Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, seq.starts, seq.places, children, seq.held_inserts, seq.held_removes)
+    match parent:
+        None:
+            return next
+        Some(id):
+            let run = run_of(next, id)
+            let offset = id.counter - run.op.id.counter
+            var branches = run.branches
+            var index = 0
+            while index < len(branches) and branches[index] < offset:
+                set index = index + 1
+            if index < len(branches) and branches[index] == offset:
+                return next
+            set branches = list_concat(list_push(list_slice(branches, 0, index), offset), list_slice(branches, index, len(branches)))
+            return run_put(next, FugueRun(run.op, branches))
+
+# The right children of an element, implicit run child included, and the greatest of them.
+fn last_right_child(seq: Fugue, id: ElementId, run: FugueRun) -> Option[ElementId]:
+    let explicit = children_of(seq, Some(id), "R")
+    var best: Option[ElementId] = None
+    if len(explicit) > 0:
+        set best = Some(explicit[len(explicit) - 1])
+    if id.counter - run.op.id.counter + 1 < run.op.length:
+        let implicit = ElementId(id.origin, id.counter + 1)
+        match best:
+            None:
+                return Some(implicit)
+            Some(found):
+                if id_compare(implicit, found) > 0:
+                    return Some(implicit)
+    return best
+
+fn has_right_child(seq: Fugue, parent: Option[ElementId]) -> Bool:
+    match parent:
+        None:
+            return len(children_of(seq, None, "R")) > 0
+        Some(id):
+            return is_some(last_right_child(seq, id, run_of(seq, id)))
+
+# The last element of the subtree under `id`: follow the greatest right child down. Along a run the
+# walk jumps to the next offset with explicit children.
+fn subtree_end(seq: Fugue, id: ElementId) -> ElementId:
+    var at = id
+    while true:
+        let run = run_of(seq, at)
+        let offset = at.counter - run.op.id.counter
+        match last_right_child(seq, at, run):
+            None:
+                return at
+            Some(child):
+                if child.origin == at.origin and child.counter == at.counter + 1 and offset + 1 < run.op.length:
+                    # The implicit child: run on to the next offset with explicit children, or the end.
+                    var target = run.op.length - 1
+                    for branch in run.branches:
+                        if branch > offset:
+                            if branch < target:
+                                set target = branch
+                            break
+                    set at = ElementId(at.origin, run.op.id.counter + target)
+                else:
+                    set at = child
+    return at
+
+# The first element of the subtree under `id`: follow the smallest left child down.
+fn subtree_start(seq: Fugue, id: ElementId) -> ElementId:
+    var at = id
+    while true:
+        let lefts = children_of(seq, Some(at), "L")
+        if len(lefts) == 0:
+            return at
+        set at = lefts[0]
+    return at
+
+# ---- changing the block list ----
+
+# Puts `piece` at `position` in block `block` (an index up to the block's length), splitting the
+# block when it grows past the limit, and records where the piece is.
+fn put_piece(seq: Fugue, block: Int, position: Int, piece: FuguePiece) -> Fugue:
+    var blocks = seq.blocks
+    var next_block = seq.next_block
+    var added = 0
+    if piece.visible:
+        set added = piece.length
+    if len(blocks) == 0:
+        set blocks = [FugueBlock(next_block, added, [piece])]
+        set next_block = next_block + 1
+        var fresh = Fugue(blocks, next_block, seq.visible + added, seq.runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes)
+        set fresh = starts_add(fresh, piece.origin, piece.start)
+        return place_set(fresh, piece.origin, piece.start, blocks[0].uid)
+    let target = blocks[block]
+    let pieces = list_concat(list_push(list_slice(target.pieces, 0, position), piece), list_slice(target.pieces, position, len(target.pieces)))
+    var moved: List[FuguePiece] = []
+    var moved_uid = 0
+    var holder = target.uid
+    if len(pieces) > block_limit():
+        let half = len(pieces) / 2
+        let left = list_slice(pieces, 0, half)
+        let right = list_slice(pieces, half, len(pieces))
+        var left_visible = 0
+        for item in left:
+            if item.visible:
+                set left_visible = left_visible + item.length
+        let right_block = FugueBlock(next_block, target.visible + added - left_visible, right)
+        set blocks = list_concat(list_push(list_set(list_slice(blocks, 0, block + 1), block, FugueBlock(target.uid, left_visible, left)), right_block), list_slice(blocks, block + 1, len(blocks)))
+        set moved = right
+        set moved_uid = next_block
+        if position >= half:
+            set holder = next_block
+        set next_block = next_block + 1
+    else:
+        set blocks = list_set(blocks, block, FugueBlock(target.uid, target.visible + added, pieces))
+    var next = Fugue(blocks, next_block, seq.visible + added, seq.runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes)
+    set next = starts_add(next, piece.origin, piece.start)
+    set next = place_set(next, piece.origin, piece.start, holder)
+    for item in moved:
+        set next = place_set(next, item.origin, item.start, moved_uid)
+    return next
+
+# Splits the piece at `spot` so that its element at `spot.offset` starts a piece. Returns the spot of
+# that element afterwards.
+fn split_at(seq: Fugue, spot: FugueSpot) -> Fugue:
+    if spot.offset == 0:
+        return seq
+    let piece = piece_at(seq, spot)
+    let head = FuguePiece(piece.origin, piece.run, piece.start, spot.offset, piece.visible, text_slice(piece.content, 0, spot.offset))
+    let tail = FuguePiece(piece.origin, piece.run, piece.start + spot.offset, piece.length - spot.offset, piece.visible, text_slice(piece.content, spot.offset, piece.length))
+    let target = seq.blocks[spot.block]
+    let shortened = FugueBlock(target.uid, target.visible, list_set(target.pieces, spot.piece, head))
+    var tail_visible = 0
+    if tail.visible:
+        set tail_visible = tail.length
+    let trimmed = FugueBlock(shortened.uid, shortened.visible - tail_visible, shortened.pieces)
+    let blocks = list_set(seq.blocks, spot.block, trimmed)
+    let next = Fugue(blocks, seq.next_block, seq.visible - tail_visible, seq.runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes)
+    return put_piece(next, spot.block, spot.piece + 1, tail)
+
+fn insert_before(seq: Fugue, id: ElementId, piece: FuguePiece) -> Fugue:
+    let split = split_at(seq, unwrap(locate(seq, id.origin, id.counter)))
+    let spot = unwrap(locate(split, id.origin, id.counter))
+    return put_piece(split, spot.block, spot.piece, piece)
+
+fn insert_after(seq: Fugue, id: ElementId, piece: FuguePiece) -> Fugue:
+    let spot = unwrap(locate(seq, id.origin, id.counter))
+    match next_spot(seq, spot):
+        None:
+            let last = len(seq.blocks) - 1
+            return put_piece(seq, last, len(seq.blocks[last].pieces), piece)
+        Some(after):
+            if after.block == spot.block and after.piece == spot.piece:
+                return insert_before(seq, id_at_spot(seq, after), piece)
+            return put_piece(seq, spot.block, spot.piece + 1, piece)
+
+# ---- applying ops ----
+
+fn same_parent(a: Option[ElementId], b: Option[ElementId]) -> Bool:
+    match a:
+        None:
+            return not is_some(b)
+        Some(left):
+            match b:
+                None:
+                    return false
+                Some(right):
+                    return id_compare(left, right) == 0
+
+fn same_insert(a: FugueInsert, b: FugueInsert) -> Bool:
+    return id_compare(a.id, b.id) == 0 and same_parent(a.parent, b.parent) and a.side == b.side and a.length == b.length and a.content == b.content
+
+fn check_id(id: ElementId) -> Result[ElementId, StdError]:
+    if id.counter < 0:
+        return Err(merge_error("E_MERGE_ID", f"element counter {id.counter} is negative"))
+    if text_find(id.origin, "\u{0}", 0) >= 0:
+        return Err(merge_error("E_MERGE_ID", "an origin cannot contain U+0000"))
+    return Ok(id)
+
+fn check_insert(op: FugueInsert) -> Result[FugueInsert, StdError]:
+    let id = check_id(op.id)?
+    if op.length < 1:
+        return Err(merge_error("E_MERGE_RUN", f"a run has at least one element, not {op.length}"))
+    if len(op.content) != op.length:
+        return Err(merge_error("E_MERGE_RUN", f"the run {id_text(op.id)} has length {op.length} but its content has {len(op.content)} characters"))
+    if op.side != "L" and op.side != "R":
+        return Err(merge_error("E_MERGE_RUN", f"side must be \"L\" or \"R\", not \"{op.side}\""))
+    match op.parent:
+        None:
+            if op.side != "R":
+                return Err(merge_error("E_MERGE_RUN", "children of the root are on side \"R\""))
+        Some(parent):
+            let checked = check_id(parent)?
+    return Ok(op)
+
+# Ok(true) when the op is already here unchanged, Ok(false) when it is new, E_MERGE_ID on a clash.
+fn insert_seen(seq: Fugue, op: FugueInsert) -> Result[Bool, StdError]:
+    let clash = merge_error("E_MERGE_ID", f"the id {id_text(op.id)} is already used by a different insert")
+    match run_get(seq, op.id.origin, op.id.counter):
+        Some(run):
+            if same_insert(run.op, op):
+                return Ok(true)
+            return Err(clash)
+        None:
+            pass
+    match starts_of(seq, op.id.origin):
+        Some(found):
+            let start = starts_floor(found, op.id.counter + op.length - 1)
+            if start >= 0:
+                let spot = unwrap(locate(seq, op.id.origin, start))
+                let piece = piece_at(seq, spot)
+                if piece.start + piece.length > op.id.counter:
+                    return Err(clash)
+        None:
+            pass
+    for held in seq.held_inserts:
+        if held.id.origin == op.id.origin:
+            if held.id.counter == op.id.counter and same_insert(held, op):
+                return Ok(true)
+            if held.id.counter < op.id.counter + op.length and op.id.counter < held.id.counter + held.length:
+                return Err(clash)
+    return Ok(false)
+
+fn parent_known(seq: Fugue, op: FugueInsert) -> Bool:
+    match op.parent:
+        None:
+            return true
+        Some(parent):
+            return known(seq, parent)
+
+# Puts a new run into the traversal where the tree says it goes (its parent is known).
+fn integrate(seq: Fugue, op: FugueInsert) -> Fugue:
+    let piece = FuguePiece(op.id.origin, op.id.counter, op.id.counter, op.length, true, op.content)
+    var next = seq
+    # The first sibling on the same side with a greater id, implicit run child included.
+    var after: Option[ElementId] = None
+    for sibling in children_of(seq, op.parent, op.side):
+        if id_compare(sibling, op.id) > 0:
+            set after = Some(sibling)
+            break
+    match op.parent:
+        Some(parent):
+            if op.side == "R":
+                let run = run_of(seq, parent)
+                if parent.counter - run.op.id.counter + 1 < run.op.length:
+                    let implicit = ElementId(parent.origin, parent.counter + 1)
+                    if id_compare(implicit, op.id) > 0:
+                        match after:
+                            None:
+                                set after = Some(implicit)
+                            Some(found):
+                                if id_compare(implicit, found) < 0:
+                                    set after = Some(implicit)
+        None:
+            pass
+    match after:
+        Some(sibling):
+            set next = insert_before(seq, subtree_start(seq, sibling), piece)
+        None:
+            match op.parent:
+                None:
+                    if len(seq.blocks) == 0:
+                        set next = put_piece(seq, 0, 0, piece)
+                    else:
+                        let last = len(seq.blocks) - 1
+                        set next = put_piece(seq, last, len(seq.blocks[last].pieces), piece)
+                Some(parent):
+                    if op.side == "L":
+                        set next = insert_before(seq, parent, piece)
+                    else:
+                        set next = insert_after(seq, subtree_end(seq, parent), piece)
+    set next = run_put(next, FugueRun(op, []))
+    return children_add(next, op.parent, op.side, op.id)
+
+fn remove_known(seq: Fugue, op: FugueRemove) -> Bool:
+    var counter = op.start.counter
+    while counter < op.start.counter + op.length:
+        match locate(seq, op.start.origin, counter):
+            None:
+                return false
+            Some(spot):
+                let piece = piece_at(seq, spot)
+                set counter = piece.start + piece.length
+    return true
+
+fn tombstone(seq: Fugue, op: FugueRemove) -> Fugue:
+    var next = seq
+    var counter = op.start.counter
+    let end = op.start.counter + op.length
+    while counter < end:
+        set next = split_at(next, unwrap(locate(next, op.start.origin, counter)))
+        let spot = unwrap(locate(next, op.start.origin, counter))
+        let piece = piece_at(next, spot)
+        var stop = piece.start + piece.length
+        if stop > end:
+            set next = split_at(next, FugueSpot(spot.block, spot.piece, end - piece.start))
+            set stop = end
+        if piece.visible:
+            let current = unwrap(locate(next, op.start.origin, counter))
+            let whole = piece_at(next, current)
+            let target = next.blocks[current.block]
+            let hidden = FuguePiece(whole.origin, whole.run, whole.start, whole.length, false, whole.content)
+            let block = FugueBlock(target.uid, target.visible - whole.length, list_set(target.pieces, current.piece, hidden))
+            set next = Fugue(list_set(next.blocks, current.block, block), next.next_block, next.visible - whole.length, next.runs, next.starts, next.places, next.children, next.held_inserts, next.held_removes)
+        set counter = stop
+    return next
+
+fn with_held(seq: Fugue, inserts: List[FugueInsert], removes: List[FugueRemove]) -> Fugue:
+    return Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, seq.starts, seq.places, seq.children, inserts, removes)
+
+# Applies every held op that has become ready, until none is.
+fn drain(seq: Fugue) -> Result[Fugue, StdError]:
+    var next = seq
+    var progress = true
+    while progress and len(next.held_inserts) + len(next.held_removes) > 0:
+        set progress = false
+        var waiting: List[FugueInsert] = []
+        let inserts = next.held_inserts
+        set next = with_held(next, [], next.held_removes)
+        for op in inserts:
+            if parent_known(next, op):
+                let seen = insert_seen(next, op)?
+                if not seen:
+                    set next = integrate(next, op)
+                set progress = true
+            else:
+                set waiting = list_push(waiting, op)
+        set next = with_held(next, list_concat(waiting, next.held_inserts), next.held_removes)
+        var still: List[FugueRemove] = []
+        for op in next.held_removes:
+            if remove_known(next, op):
+                set next = tombstone(next, op)
+                set progress = true
+            else:
+                set still = list_push(still, op)
+        set next = with_held(next, next.held_inserts, still)
+    return Ok(next)
+
+pub fn fugue_apply_insert(seq: Fugue, op: FugueInsert) -> Result[Fugue, StdError]:
+    let checked = check_insert(op)?
+    let seen = insert_seen(seq, op)?
+    if seen:
+        return Ok(seq)
+    if not parent_known(seq, op):
+        return Ok(with_held(seq, list_push(seq.held_inserts, op), seq.held_removes))
+    return drain(integrate(seq, op))
+
+pub fn fugue_apply_remove(seq: Fugue, op: FugueRemove) -> Result[Fugue, StdError]:
+    let checked = check_id(op.start)?
+    if op.length < 1:
+        return Err(merge_error("E_MERGE_RUN", f"a remove covers at least one element, not {op.length}"))
+    if not remove_known(seq, op):
+        return Ok(with_held(seq, seq.held_inserts, list_push(seq.held_removes, op)))
+    return Ok(tombstone(seq, op))
+
+fn index_error(message: Text) -> StdError:
+    return merge_error("E_MERGE_INDEX", message)
+
+pub fn fugue_insert_at(seq: Fugue, index: Int, id: ElementId, length: Int, content: Text) -> Result[FugueResult, StdError]:
+    if index < 0 or index > seq.visible:
+        return Err(index_error(f"insert index {index} is outside 0 to {seq.visible}"))
+    var parent: Option[ElementId] = None
+    var side = "R"
+    if index == 0:
+        if has_right_child(seq, None):
+            # Algorithm 1: rightOrigin is the first element, tombstones counted.
+            set parent = Some(id_at_spot(seq, FugueSpot(0, 0, 0)))
+            set side = "L"
+    else:
+        let left_spot = find_visible(seq, index - 1)
+        let left = id_at_spot(seq, left_spot)
+        if has_right_child(seq, Some(left)):
+            set parent = Some(id_at_spot(seq, unwrap(next_spot(seq, left_spot))))
+            set side = "L"
+        else:
+            set parent = Some(left)
+    let op = FugueInsert(id, parent, side, length, content)
+    let checked = check_insert(op)?
+    let seen = insert_seen(seq, op)?
+    if seen or is_some(run_get(seq, id.origin, id.counter)):
+        return Err(merge_error("E_MERGE_ID", f"the id {id_text(id)} is already used"))
+    let next = drain(integrate(seq, op))?
+    return Ok(FugueResult(next, [op], []))
+
+pub fn fugue_remove_at(seq: Fugue, index: Int, length: Int) -> Result[FugueResult, StdError]:
+    if length < 1 or index < 0 or index + length > seq.visible:
+        return Err(index_error(f"remove range {index} to {index + length} is outside 0 to {seq.visible} or empty"))
+    var ops: List[FugueRemove] = []
+    var spot = find_visible(seq, index)
+    var left = length
+    while left > 0:
+        let piece = piece_at(seq, spot)
+        if piece.visible:
+            var take = piece.length - spot.offset
+            if take > left:
+                set take = left
+            let start = ElementId(piece.origin, piece.start + spot.offset)
+            var merged = false
+            if len(ops) > 0:
+                let last = ops[len(ops) - 1]
+                if last.start.origin == start.origin and last.start.counter + last.length == start.counter:
+                    set ops = list_set(ops, len(ops) - 1, FugueRemove(last.start, last.length + take))
+                    set merged = true
+            if not merged:
+                set ops = list_push(ops, FugueRemove(start, take))
+            set left = left - take
+        if left > 0:
+            let last_spot = FugueSpot(spot.block, spot.piece, piece.length - 1)
+            set spot = unwrap(next_spot(seq, last_spot))
+    var next = seq
+    for op in ops:
+        set next = tombstone(next, op)
+    return Ok(FugueResult(next, [], ops))
+
+pub fn fugue_length(seq: Fugue) -> Int:
+    return seq.visible
+
+pub fn fugue_pending(seq: Fugue) -> Int:
+    return len(seq.held_inserts) + len(seq.held_removes)
+
+pub fn fugue_id_at(seq: Fugue, index: Int) -> Result[ElementId, StdError]:
+    if index < 0 or index >= seq.visible:
+        return Err(index_error(f"index {index} is outside 0 to {seq.visible - 1}"))
+    return Ok(id_at_spot(seq, find_visible(seq, index)))
+
+pub fn fugue_index_of(seq: Fugue, id: ElementId) -> Option[Int]:
+    match locate(seq, id.origin, id.counter):
+        None:
+            return None
+        Some(spot):
+            let pieces = seq.blocks[spot.block].pieces
+            if not pieces[spot.piece].visible:
+                return None
+            var index = spot.offset
+            var block = 0
+            while block < spot.block:
+                set index = index + seq.blocks[block].visible
+                set block = block + 1
+            var position = 0
+            while position < spot.piece:
+                if pieces[position].visible:
+                    set index = index + pieces[position].length
+                set position = position + 1
+            return Some(index)
+
+# The visible elements in order, as maximal stretches of one origin with consecutive counters, so the
+# result depends only on what is visible, not on how it was split.
+pub fn fugue_slices(seq: Fugue) -> List[FugueSlice]:
+    var out: List[FugueSlice] = []
+    for block in seq.blocks:
+        for piece in block.pieces:
+            if piece.visible:
+                var merged = false
+                if len(out) > 0:
+                    let last = out[len(out) - 1]
+                    if last.id.origin == piece.origin and last.id.counter + last.length == piece.start:
+                        set out = list_set(out, len(out) - 1, FugueSlice(last.id, last.length + piece.length, last.content + piece.content))
+                        set merged = true
+                if not merged:
+                    set out = list_push(out, FugueSlice(ElementId(piece.origin, piece.start), piece.length, piece.content))
+    return out
