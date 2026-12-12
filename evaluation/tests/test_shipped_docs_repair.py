@@ -184,7 +184,6 @@ class ShippedFiles(InstalledArchive):
             "native-components.lock.json",
             "licenses/RUST-DEPENDENCIES.md",
             "licenses/native/UPSTREAM-NOTICES.md",
-            "licenses/native/libical-LGPL-2.1.txt",
         ):
             self.assertTrue((SHARE / name).is_file(), f"shipped file missing: share/guion/{name}")
         licenses = SHARE / "licenses/rust"

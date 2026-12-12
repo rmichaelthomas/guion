@@ -114,7 +114,7 @@ For source checkout development, follow [Getting started](getting-started.md). F
 
 To update, install a newer version from its extracted archive using the same prefix. Each version gets its own directory under `share/guion/`; the managed launcher points to the newest installation, and previous versions remain available. The installer refuses to overwrite the same version directory. To remove Guion, use the prefix chosen at install time, remove only the Guion-managed `bin/guion` launcher and the specific version directory under `share/guion/`, and leave unrelated files in that prefix alone. If another program replaced the launcher, do not remove it as Guion's launcher.
 
-This installer supports the packaged host only. The archives and their exact SHA-256 values and sizes are recorded by [`release.json`](../evaluation/completion/results/guion-final/release.json) and the per-target release records. Third-party license texts, including the retained libical LGPL text, are included in the distribution and indexed by [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md).
+This installer supports the packaged host only. The archives and their exact SHA-256 values and sizes are recorded by [`release.json`](../evaluation/completion/results/guion-final/release.json) and the per-target release records. Third-party license texts are included in the distribution and indexed by [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md).
 
 ## Identity and retained records
 

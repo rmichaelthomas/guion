@@ -920,6 +920,13 @@ name = "guion-encodings"
 version = "0.13.0"
 
 [[package]]
+name = "guion-ical"
+version = "0.13.0"
+dependencies = [
+ "guion-tz",
+]
+
+[[package]]
 name = "guion-json"
 version = "0.13.0"
 
@@ -942,7 +949,6 @@ dependencies = [
 name = "guion-runtime"
 version = "0.13.0"
 dependencies = [
- "cc",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",
@@ -950,8 +956,10 @@ dependencies = [
  "cranelift-native",
  "guion-bytes-search",
  "guion-compiler",
+ "guion-ical",
  "guion-json",
  "guion-model",
+ "guion-tz",
  "guion-unicode",
  "guion-vm-core",
  "libc",
@@ -967,6 +975,13 @@ dependencies = [
 [[package]]
 name = "guion-toml"
 version = "0.13.0"
+
+[[package]]
+name = "guion-tz"
+version = "0.13.0"
+dependencies = [
+ "guion-vm-core",
+]
 
 [[package]]
 name = "guion-unicode"

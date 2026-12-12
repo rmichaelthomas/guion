@@ -6,6 +6,9 @@
 //! instruction limit and allocation limit a run succeeds under, with the run one below failing
 //! the same way.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 mod sort_support;
 
 use guion_runtime::{HostPolicy, Runtime};
@@ -91,6 +94,7 @@ fn same_everywhere(label: &str, source: &str) -> String {
 
 const CALLEES: &str = "fn keep(xs: List[Int]) -> List[Int]:\n    return xs\n\nfn fresh(xs: List[Int]) -> List[Int]:\n    return map_list(xs, fn(x: Int) -> Int: x + 100)\n\n";
 
+#[cfg(feature = "jit")]
 #[test]
 fn the_list_a_function_value_returns_binds_to_a_local_in_machine_code() {
     let source = format!("{CALLEES}fn via(f: fn(List[Int]) -> List[Int], xs: List[Int]) -> Int:\n    let ys = f(xs)\n    return len(ys) * 1000 + ys[0] + ys[len(ys) - 1]\n\nfn main() -> Unit:\n    let cap = [7, 8, 9]\n    print(via(keep, [1, 2, 3]))\n    print(via(fresh, [1, 2]))\n    print(via(fn(a: List[Int]) -> List[Int]: cap, [4]))\n    print(via(fn(a: List[Int]) -> List[Int]: a, [5, 6]))\n");
@@ -109,6 +113,7 @@ fn a_caller_that_pushes_to_the_returned_list_leaves_the_argument_and_the_capture
     assert!(!compiled(&source).iter().any(|n| n == "via"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_loop_of_calls_that_each_read_the_returned_list_matches() {
     let source = format!("{CALLEES}fn drive(f: fn(List[Int]) -> List[Int], base: List[Int], n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let ys = f(base)\n        set total = total + len(ys) + ys[i % len(ys)]\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    let base = [3, 1, 4, 1, 5]\n    print(drive(keep, base, 30))\n    print(drive(fresh, base, 30))\n    print(base)\n");

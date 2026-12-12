@@ -2,6 +2,9 @@
 //! stated reason, the functions around them may still compile to machine code, and the output
 //! is the VM's either way.
 
+// Machine code only: these tests check what the `jit` feature compiles.
+#![cfg(feature = "jit")]
+
 use guion_compiler::compile;
 use guion_runtime::{HostPolicy, Runtime};
 

@@ -1442,7 +1442,9 @@ HMAC operations consume exact `Bytes` without text conversion. `crypto_hmac_sha2
 
 TOML parsing preserves the original source bytes for an unedited document. Typed `toml_get_*` and `toml_put_*` operations reject missing paths, invalid keys, and mismatched scalar types. Edits are reparsed and checked before publication; targeted scalar replacements preserve surrounding source formatting. Unknown TOML values remain intact. `toml_render` returns the original bytes for a no-op and the validated edited document otherwise.
 
-`calendar_parse` returns each `VEVENT` with UID, summary, status, recurrence rule, and either explicit all-day dates or timed `TemporalResolution` values. Timed endpoints preserve their original local values and timezone, and classify gaps and folds without selecting an instant. Embedded `VTIMEZONE` rules take precedence over a same-named IANA zone; floating times and unknown zones are errors. Event RRULE text is retained without expanding events. Exact dependency versions, source hashes, and licenses are recorded in `distribution/native-components.lock.json`.
+`calendar_parse` returns each `VEVENT` with UID, summary, status, recurrence rule, and either explicit all-day dates or timed `TemporalResolution` values. Timed endpoints preserve their original local values and timezone, and classify gaps and folds without selecting an instant. Embedded `VTIMEZONE` rules take precedence over a same-named IANA zone; floating times and unknown zones are errors. Event RRULE text is retained without expanding events, in a canonical order (FREQ, then INTERVAL and WKST when not the default, the BY parts, then UNTIL or COUNT).
+
+Both `calendar_parse` and `resolve_local` run on Guion's own code, with nothing read from the system at run time. `resolve_local` uses `guion-tz` (`crates/tz`): the IANA time zone database 2026c (`time_zone_data_version()`), compiled into the runtime, exact for the years 1 to 2582. It accepts every zone and link name of the database's default build (the main data with `backward` and `factory`, as `zic` builds it; `backzone` is not included). That includes 106 names the previous library listed but could not load (`E_TIMEZONE_DATA`), such as `Etc/GMT`, `Canada/Eastern` and `EST5EDT`. `calendar_parse` uses `guion-ical` (`crates/ical`), an RFC 5545 reader. It reads content lines, `VCALENDAR`, `VEVENT` and `VTIMEZONE` with `STANDARD` and `DAYLIGHT` observances (`DTSTART`, `TZOFFSETFROM`, `TZOFFSETTO`, `RDATE`, and `RRULE` with `FREQ=YEARLY` or `MONTHLY`, `BYMONTH`, `BYDAY` with ordinals, `BYMONTHDAY`, `BYYEARDAY`, `BYSETPOS`, `UNTIL` and `COUNT`). A `TZID` is looked up in the calendar's own `VTIMEZONE`s first, then among the IANA names, then with the prefixes `/freeassociation.sourceforge.net/` (and `.../Tzfile/`) and `/citadel.org/<version>/` removed. An all-day `DATE` must name a day its month has (RFC 5545 section 3.3.4). The limits are 16 MiB of input and 100,000 events, and a calendar's own zones may be expanded over at most 2,000,000 years and months in all. Past any of them, the error is `E_ICAL_LIMIT`.
 
 ## Stable compiler and runtime error codes
 
@@ -1593,13 +1595,13 @@ E_HTTP_STREAM_FILE
 E_HTTP_STREAM_RANGE
 E_HTTP_STREAM_READ
 E_HTTP_UNSUPPORTED
+E_ICAL_
 E_ICAL_DATE
 E_ICAL_EVENT
 E_ICAL_FLOATING
 E_ICAL_LIMIT
 E_ICAL_PARSE
 E_ICAL_RANGE
-E_ICAL_TIMEZONE
 E_ICAL_TZID
 E_ICAL_UID
 E_ICAL_UTF8
@@ -2244,4 +2246,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:b3f6eb02a37af1b8c9f4a78e4ed22afde91eed834c2769be90de60db0212192c. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:deab034eb573d9c6dc3bc5a49373cbdbbf8fd75d107f7aa37ea8400103d97695. Validated by `cargo xtask agent-reference --check`. -->

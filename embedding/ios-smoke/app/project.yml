@@ -1,0 +1,30 @@
+# XcodeGen spec for the smoke-test app; `embedding/ios-smoke/build.sh` generates the project from it.
+name: GuionSmoke
+options:
+  bundleIdPrefix: dev.guion
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    DEVELOPMENT_TEAM: X68J5GV4RD
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "Apple Development"
+    SWIFT_VERSION: "5.0"
+    ENABLE_BITCODE: NO
+targets:
+  GuionSmoke:
+    type: application
+    platform: iOS
+    sources:
+      - path: Smoke
+      - path: ../build/bundle/smoke.gub
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.guion.smoke
+        INFOPLIST_FILE: Smoke/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: Smoke/GuionSmoke.h
+        LIBRARY_SEARCH_PATHS: "$(SRCROOT)/../build/lib/$(PLATFORM_NAME)"
+        OTHER_LDFLAGS: "-lguion_ios_smoke"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO

@@ -5,6 +5,9 @@
 //! program is compared with machine code off: output, error code and message, trace, and the
 //! smallest instruction limit and allocation limit a run succeeds under.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 mod sort_support;
 
 use guion_runtime::{HostPolicy, Runtime};
@@ -62,6 +65,7 @@ fn same_everywhere(label: &str, source: &str) -> (String, usize) {
     (out, calls)
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn list_parameters_of_every_kind_pass_through_a_function_value() {
     let source = "fn total(xs: List[Int]) -> Int:\n    var s = 0\n    for x in xs:\n        set s = s + x\n    return s\n\nfn weight(xs: List[Float64]) -> Float64:\n    return xs[0] * 2.0 + xs[len(xs) - 1]\n\nfn count_true(xs: List[Bool]) -> Int:\n    return len(filter_list(xs, fn(b: Bool) -> Bool: b))\n\nfn joined(xs: List[Text]) -> Int:\n    return len(xs[0]) + len(xs[len(xs) - 1]) * 10\n\nfn on_ints(f: fn(List[Int]) -> Int, xs: List[Int]) -> Int:\n    return f(xs) + f(xs) * 2\n\nfn on_floats(f: fn(List[Float64]) -> Float64, xs: List[Float64]) -> Float64:\n    return f(xs) + 0.5\n\nfn on_bools(f: fn(List[Bool]) -> Int, xs: List[Bool]) -> Int:\n    return f(xs)\n\nfn on_texts(f: fn(List[Text]) -> Int, xs: List[Text]) -> Int:\n    return f(xs)\n\nfn main() -> Unit:\n    print(on_ints(total, [1, 2, 3, 4]))\n    print(on_floats(weight, [1.5, 2.5, 3.5]))\n    print(on_bools(count_true, [true, false, true, true]))\n    print(on_texts(joined, [\"ab\", \"cde\", \"fghi\"]))\n    let extra = 5\n    print(on_ints(fn(xs: List[Int]) -> Int: total(xs) + extra, [10, 20]))\n";
@@ -70,6 +74,7 @@ fn list_parameters_of_every_kind_pass_through_a_function_value() {
     assert!(out.starts_with("30\n"), "{out}");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn list_results_of_every_kind_come_back_through_a_function_value() {
     let source = "fn doubled(xs: List[Int]) -> List[Int]:\n    return map_list(xs, fn(x: Int) -> Int: x * 2)\n\nfn halves(xs: List[Float64]) -> List[Float64]:\n    return map_list(xs, fn(x: Float64) -> Float64: x * 0.5)\n\nfn flipped(xs: List[Bool]) -> List[Bool]:\n    return map_list(xs, fn(b: Bool) -> Bool: not b)\n\nfn grow(xs: List[Int]) -> List[Int]:\n    return filter_list(xs, fn(x: Int) -> Bool: x > 1)\n\nfn texts(xs: List[Int]) -> List[Text]:\n    return map_list(xs, fn(x: Int) -> Text: int_to_text(x) + \"!\")\n\nfn via_ints(f: fn(List[Int]) -> List[Int], xs: List[Int]) -> Int:\n    let ys = f(xs)\n    return len(ys) * 100 + ys[0] + ys[len(ys) - 1]\n\nfn via_floats(f: fn(List[Float64]) -> List[Float64], xs: List[Float64]) -> Float64:\n    return f(xs)[1]\n\nfn via_bools(f: fn(List[Bool]) -> List[Bool], xs: List[Bool]) -> Int:\n    return len(filter_list(f(xs), fn(b: Bool) -> Bool: b))\n\nfn via_texts(f: fn(List[Int]) -> List[Text], xs: List[Int]) -> Int:\n    let ts = f(xs)\n    return len(ts[0]) + len(ts)\n\nfn pushed(f: fn(List[Int]) -> List[Int], xs: List[Int]) -> Int:\n    let ys = list_push(f(xs), 99)\n    return len(ys) * 1000 + ys[len(ys) - 1]\n\nfn main() -> Unit:\n    print(via_ints(doubled, [1, 2, 3]))\n    print(via_ints(grow, [1, 2, 3, 4]))\n    print(via_floats(halves, [1.0, 3.0, 5.0]))\n    print(via_bools(flipped, [true, false, false]))\n    print(via_texts(texts, [10, 20, 30]))\n    print(pushed(doubled, [4, 5]))\n    let k = 3\n    print(via_ints(fn(xs: List[Int]) -> List[Int]: map_list(xs, fn(x: Int) -> Int: x + k), [1, 2]))\n";
@@ -110,6 +115,7 @@ fn errors_through_a_function_value_with_list_arguments_match() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_loop_of_calls_through_a_function_value_with_lists_charges_as_the_interpreter() {
     let source = "fn tail(xs: List[Int]) -> List[Int]:\n    return filter_list(xs, fn(x: Int) -> Bool: x > 2)\n\nfn sum_of(xs: List[Int]) -> Int:\n    return fold_list(xs, 0, fn(a: Int, x: Int) -> Int: a + x)\n\nfn drive(f: fn(List[Int]) -> List[Int], g: fn(List[Int]) -> Int, n: Int) -> Int:\n    let base = [1, 2, 3, 4, 5, 6]\n    var total = 0\n    var i = 0\n    while i < n:\n        set total = total + g(f(base)) + i\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(drive(tail, sum_of, 40))\n";

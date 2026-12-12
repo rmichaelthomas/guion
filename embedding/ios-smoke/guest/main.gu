@@ -1,0 +1,139 @@
+# The guest program of the iOS smoke test. Built on the Mac with
+# `guion build embedding/ios-smoke/guest -o smoke.gub` and copied into the app bundle; the
+# app's Rust library loads it once and calls these functions through `Instance::invoke`.
+import "std:sqlite"
+import "std:crypto"
+import "std:encoding"
+import "std:json"
+import "std:time"
+import "std:calendar"
+import "std:merge"
+import "std:types"
+
+# 1. A call with nothing to do: the cost of `invoke` itself.
+fn ping(n: Int) -> Int:
+    return n + 1
+
+# 2. SQLite in the work directory: a table, 1,000 rows in one transaction, a sum read back.
+fn sqlite_check(path: Text) -> Int:
+    let db = unwrap(sqlite_open(path))
+    let tx = unwrap(sqlite_begin(db))
+    unwrap(sqlite_execute(tx, "DROP TABLE IF EXISTS smoke", []))
+    unwrap(sqlite_execute(tx, "CREATE TABLE smoke (n INTEGER, label TEXT)", []))
+    var n = 1
+    while n <= 1000:
+        unwrap(sqlite_execute(tx, "INSERT INTO smoke (n, label) VALUES (?, ?)", [sql_integer(n), sql_text(int_to_text(n))]))
+        set n = n + 1
+    unwrap(sqlite_commit(tx))
+    let reading = unwrap(sqlite_begin_read(db))
+    let rows = unwrap(sqlite_query(reading, "SELECT SUM(n) AS total FROM smoke", []))
+    unwrap(sqlite_commit(reading))
+    unwrap(sqlite_close(db))
+    return rows[0].values[0].integer
+
+# 3. Ed25519 (RFC 8032 section 7.1, test 1) and did:key. Returns the did:key.
+fn identity_check() -> Text:
+    let seed = unwrap(hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
+    let public_key = unwrap(crypto_ed25519_public_key(seed))
+    if hex_encode(public_key) != "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a":
+        return "wrong public key"
+    let signature = unwrap(crypto_ed25519_sign(seed, bytes_from_text("")))
+    if hex_encode(signature) != "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b":
+        return "wrong signature"
+    if not unwrap(crypto_ed25519_verify(public_key, bytes_from_text(""), signature)):
+        return "signature does not verify"
+    let did = unwrap(did_key_from_ed25519(public_key))
+    if unwrap(did_key_ed25519_public_key(did)) != public_key:
+        return "did:key does not round-trip"
+    return did
+
+fn megabyte() -> Bytes:
+    var block = bytes_from_text("abcdefghij")
+    var parts: List[Bytes] = []
+    var count = 0
+    while count < 104858:
+        set parts = list_push(parts, block)
+        set count = count + 1
+    return bytes_slice(bytes_join(parts), 0, 1048576)
+
+# 4. Seal and open 1 MiB. Returns the opened length, or -1 when it differs.
+fn seal_check() -> Int:
+    let key = crypto_sha256(bytes_from_text("key"))
+    let data = megabyte()
+    let sealed = unwrap(crypto_seal(key, data, bytes_from_text("aad")))
+    let opened = unwrap(crypto_open(key, sealed, bytes_from_text("aad")))
+    if opened != data or len(sealed) != len(data) + 41:
+        return -1
+    return len(opened)
+
+# 5. DAG-CBOR: encode a value, decode it, encode again; both encodings must be the same bytes.
+fn dagcbor_check() -> Text:
+    let value = unwrap(json_parse("{\"name\":\"smoke\",\"n\":[1,2,3,-4],\"ok\":true,\"none\":null,\"nested\":{\"b\":\"x\",\"a\":1.5}}"))
+    let first = unwrap(dagcbor_encode(value))
+    let second = unwrap(dagcbor_encode(unwrap(dagcbor_decode(first))))
+    if first != second:
+        return "re-encoding differs"
+    return hex_encode(first)
+
+fn resolution(local: LocalDateTime) -> Text:
+    let found = unwrap(resolve_local(local, "America/Los_Angeles"))
+    var out = found.kind
+    for instant in found.instants:
+        set out = out + " " + int_to_text(instant.unix_microseconds / 1000000)
+    return out
+
+# 6. Los Angeles in 2026: exact, gap and fold, and the zone data version.
+fn zone_check() -> Text:
+    let exact = resolution(LocalDateTime(2026, 7, 4, 12, 0, 0, 0))
+    let gap = resolution(LocalDateTime(2026, 3, 8, 2, 30, 0, 0))
+    let fold = resolution(LocalDateTime(2026, 11, 1, 1, 30, 0, 0))
+    return exact + "; " + gap + "; " + fold + "; " + time_zone_data_version()
+
+fn first_start(source: Text) -> Text:
+    let events = unwrap(calendar_parse(source))
+    let start = unwrap(events[0].start_resolution)
+    return start.kind + " " + start.timezone + " " + int_to_text(start.instants[0].unix_microseconds / 1000000)
+
+# 7. calendar_parse with the calendar's own VTIMEZONE and with a named zone.
+fn calendar_check() -> Text:
+    let own = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Office\r\nBEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nDTSTART:19700308T020000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:own\r\nDTSTART;TZID=Office:20260704T120000\r\nSUMMARY:Own zone\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    let named = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:named\r\nDTSTART;TZID=Europe/Berlin:20260115T120000\r\nSUMMARY:Named zone\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    return first_start(own) + "; " + first_start(named)
+
+fn word(length: Int) -> Text:
+    var out = ""
+    while len(out) < length:
+        set out = out + "abcdefghij"
+    return text_slice(out, 0, length)
+
+# 8. std:merge, as in crates/runtime/examples/merge_seal_speed.rs: 100,000 visible positions, then
+# single-character inserts and lookups timed one call each by the host.
+fn build() -> Fugue:
+    var seq = fugue_new()
+    var run = 0
+    while run < 1000:
+        set seq = unwrap(fugue_insert_at(seq, fugue_length(seq), ElementId("base", run * 90), 90, word(90))).seq
+        set run = run + 1
+    var state = 12345
+    var single = 0
+    while single < 10000:
+        set state = (state * 1103515245 + 12345) % 2147483648
+        let at = state % (fugue_length(seq) + 1)
+        set seq = unwrap(fugue_insert_at(seq, at, ElementId("scatter", single), 1, "s")).seq
+        set single = single + 1
+    return seq
+
+fn insert_one(seq: Fugue, at: Int, counter: Int) -> Fugue:
+    return unwrap(fugue_insert_at(seq, at, ElementId("typist", counter), 1, "k")).seq
+
+fn id_at(seq: Fugue, index: Int) -> ElementId:
+    return unwrap(fugue_id_at(seq, index))
+
+fn index_of(seq: Fugue, id: ElementId) -> Int:
+    return unwrap(fugue_index_of(seq, id))
+
+fn length(seq: Fugue) -> Int:
+    return fugue_length(seq)
+
+fn main() -> Int:
+    return 0

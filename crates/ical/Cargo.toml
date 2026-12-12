@@ -1,0 +1,9 @@
+[package]
+name = "guion-ical"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guion's own iCalendar reader (RFC 5545): content lines, VCALENDAR, VEVENT and VTIMEZONE, with time zones from guion-tz. No other dependencies."
+
+[dependencies]
+guion-tz.workspace = true

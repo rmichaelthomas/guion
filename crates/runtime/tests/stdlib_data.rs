@@ -26,8 +26,8 @@ fn temp_file(contents: &[u8]) -> std::path::PathBuf {
     path
 }
 
-/// libical fills its zone tables, which are process-wide, the first time a zone is named. Threads
-/// that resolve local times at once must get the answers one thread gets alone.
+/// The zone tables are shared by every thread. Threads that resolve local times at once must get
+/// the answers one thread gets alone.
 #[test]
 fn local_times_resolved_on_many_threads_at_once_match_one_thread() {
     let zones = [
@@ -1670,4 +1670,14 @@ fn main() -> Unit:
         "no limit refused the result's own charge"
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `time_zone_data_version()` reports the release the zone engine was generated from.
+#[test]
+fn the_reported_zone_data_version_is_the_engines() {
+    assert_eq!(
+        guion_runtime::stdlib_services::IANA_TZDB_VERSION,
+        guion_tz::TZDB_VERSION
+    );
+    assert_eq!(guion_tz::TZDB_VERSION, "2026c");
 }

@@ -9,6 +9,6 @@ These unmodified license notices are bundled with Python-assisted application pa
 
 The Tcl and Tk license files are separate because the copyright notices differ. The files are preserved verbatim. Their inclusion does not determine license compatibility or legal compliance.
 
-- libical 4.0.5: `native/vendor/libical-4.0.5.tar.gz`, `libical-4.0.5/LICENSES/LGPL-2.1-only.txt`
-  - SHA-256: `fa6f36630bb1e0c571d34b2bbdf188d08495c9dbf58f28cac112f303fc1f58fb`
-  - The full upstream license text is preserved verbatim at `distribution/licenses/libical-LGPL-2.1.txt` and included with core release packages.
+The core runtime carries one set of upstream data that is not Rust code:
+
+- The IANA time zone database, tzdata 2026c (`https://data.iana.org/time-zones/releases/tzdata2026c.tar.gz`), is in the public domain. Guion's zone tables in `crates/tz/` are generated from it by `cargo xtask tz-data`; no license text applies, and none is shipped.

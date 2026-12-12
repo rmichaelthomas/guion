@@ -2,12 +2,16 @@
 //! words when it has some. Every program gives the same output, error, message and trace with
 //! machine code on and off.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 mod sort_support;
 
 use guion_compiler::compile;
 use guion_runtime::{CancellationToken, HostPolicy, Runtime};
 use sort_support::{both_with, policy, same, BUILD};
 
+#[cfg(feature = "jit")]
 #[test]
 fn key_sorts_with_int_float_and_text_keys_match_and_use_machine_code() {
     let source = format!(

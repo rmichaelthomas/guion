@@ -1,14 +1,13 @@
 FROM rust:1.97-bookworm
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates cmake curl python3 \
+    && apt-get install -y --no-install-recommends ca-certificates curl python3 \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl -LsSf https://astral.sh/uv/0.13.4/install.sh | sh \
     && install -m 0755 /root/.local/bin/uv /usr/local/bin/uv \
     && uv --version \
-    && python3 --version \
-    && cmake --version
+    && python3 --version
 
 RUN mkdir -p /opt/guion-managed-warmed/cache \
     && UV_CACHE_DIR=/tmp/uv-bootstrap-cache uv python install 3.14.8 --install-dir /tmp/veritas-linux-python \

@@ -46,3 +46,6 @@ __pycache__/
 /crates/unicode/inputs/
 /evaluation/development/regex/harness/target/
 /evaluation/development/regex/rebar-data/
+/crates/tz/inputs/
+/embedding/ios-smoke/build/
+/embedding/ios-smoke/app/GuionSmoke.xcodeproj/

@@ -21,7 +21,7 @@ if [[ "${GUION_FEED_DIGEST_CONTAINER:-}" != "1" ]]; then
       ;;
   esac
   SCRATCH_ROOT="$REPO_ROOT/target/perf-session/guion-feed-digest-debian-$TARGET_ARCH"
-  BUILDER_IMAGE="guion-feed-digest-debian-$TARGET_ARCH:rust-1.97-cmake"
+  BUILDER_IMAGE="guion-feed-digest-debian-$TARGET_ARCH:rust-1.97"
   IMAGE_CONTEXT="$SCRATCH_ROOT/image-context"
   BUILDX_CONFIG="$SCRATCH_ROOT/buildx-config"
   CARGO_CACHE_ROOT="${CARGO_HOME:-${HOME}/.cargo}"
@@ -103,7 +103,6 @@ if [[ "${GUION_FEED_DIGEST_CONTAINER:-}" != "1" ]]; then
       test "$ID" = debian
       test "$VERSION_ID" = 12
       case "$(rustc --version)" in "rustc 1.97."*) ;; *) exit 2 ;; esac
-      cmake --version
       echo "${GUION_FEED_DIGEST_EXPECTED_UNAME} preflight: Debian $VERSION_ID; $(rustc --version)"
     ' \
     2>&1 | tee "$LOG_PATH"
@@ -146,7 +145,7 @@ case "$TARGET_ARCH" in
     ;;
 esac
 SCRATCH_ROOT="$REPO_ROOT/target/perf-session/guion-feed-digest-debian-$TARGET_ARCH"
-BUILDER_IMAGE="${GUION_FEED_DIGEST_BUILDER_IMAGE:-guion-feed-digest-debian-$TARGET_ARCH:rust-1.97-cmake}"
+BUILDER_IMAGE="${GUION_FEED_DIGEST_BUILDER_IMAGE:-guion-feed-digest-debian-$TARGET_ARCH:rust-1.97}"
 WARMED="$SCRATCH_ROOT/managed"
 CARGO_HOME_DIR="$SCRATCH_ROOT/cargo-home"
 CARGO_TARGET_DIR="$SCRATCH_ROOT/cargo-target"
@@ -185,7 +184,6 @@ if [[ "$RUST_VERSION" != 1.97.* ]]; then
   echo "Expected Rust 1.97.x, found $RUST_VERSION" >&2
   exit 2
 fi
-CMAKE_VERSION="$(cmake --version | awk 'NR == 1 {print $3}')"
 
 mkdir -p \
   "$WARMED/toolchain" "$WARMED/python" \
@@ -265,7 +263,6 @@ PYTHON="$($UV python find 3.14.8 --managed-python)"
   --colima-vm-used \
   "${ROSETTA_ARGS[@]}" \
   --builder-image "$BUILDER_IMAGE" \
-  --builder-rust-version "$RUST_VERSION" \
-  --builder-cmake-version "$CMAKE_VERSION"
+  --builder-rust-version "$RUST_VERSION"
 
 echo "Kept the pinned $EXPECTED_UNAME managed Python cache at $WARMED for the next Linux package check."

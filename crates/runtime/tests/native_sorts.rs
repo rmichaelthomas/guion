@@ -4,6 +4,8 @@
 //! limit, with machine code on and off.
 
 #![allow(dead_code)]
+// Some imports serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(unused_imports))]
 
 mod sort_support;
 
@@ -44,6 +46,7 @@ fn assert_compiled(names: &[String], expected: &[&str]) {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn every_sort_form_over_ints_floats_and_bools_is_machine_code_and_agrees_with_the_vm() {
     let source = format!(
@@ -55,6 +58,7 @@ fn every_sort_form_over_ints_floats_and_bools_is_machine_code_and_agrees_with_th
     assert_compiled(&names, &["main"]);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_main_that_builds_sorts_and_reads_is_machine_code_with_sorts_in_a_loop() {
     // The same sort at call sites visited many times: the decline memory and the pooled entries.
@@ -182,6 +186,7 @@ fn parallel_map_with_captures_gives_the_same_results_with_machine_code_on_and_of
     assert!(out.contains("R_DIV_ZERO"), "{out}");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_function_with_sorts_runs_to_the_end_in_machine_code_without_leaving_it() {
     let source = format!(

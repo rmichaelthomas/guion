@@ -309,10 +309,6 @@ fn collect_licenses(root: &Path, target: &str, stage: &Path) -> Result<usize, St
         &root.join("distribution/licenses/UPSTREAM-NOTICES.md"),
         &native.join("UPSTREAM-NOTICES.md"),
     )?;
-    copy_tree(
-        &root.join("distribution/licenses/libical-LGPL-2.1.txt"),
-        &native.join("libical-LGPL-2.1.txt"),
-    )?;
     Ok(dependencies.len())
 }
 
@@ -863,7 +859,7 @@ fn stage_package(
         "stdlib_sha256": format!("{:x}", stdlib_hash.finalize()), "files": hashes,
         "native_components": "native-components.lock.json",
         "sqlite": "statically linked bundled SQLite; loadable extensions disabled",
-        "libical": "statically linked; built-in timezone data enabled",
+        "time_zone_data": "IANA tz database 2026c compiled into the binary (public domain); no files read at run time",
         "release_dependencies": license_count
     });
     fs::write(
@@ -1596,7 +1592,7 @@ mod tests {
     use std::{fs, path::Path};
 
     #[test]
-    fn release_license_inventory_uses_retained_libical_license_after_cleanup() {
+    fn release_license_inventory_packages_the_native_notices() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let stage = std::env::temp_dir().join(format!(
             "guion-release-license-{}-{}",
@@ -1609,8 +1605,9 @@ mod tests {
         fs::create_dir_all(&stage).unwrap();
 
         let result = collect_licenses(root, MAC_TARGET, &stage);
-        let license = stage.join("share/guion/licenses/native/libical-LGPL-2.1.txt");
-        let license_contents = fs::read_to_string(&license).ok();
+        let notices =
+            fs::read_to_string(stage.join("share/guion/licenses/native/UPSTREAM-NOTICES.md")).ok();
+        let lock = fs::read_to_string(stage.join("share/guion/native-components.lock.json")).ok();
         let _ = fs::remove_dir_all(&stage);
 
         assert!(
@@ -1618,10 +1615,16 @@ mod tests {
             "release license collection failed: {result:?}"
         );
         assert!(
-            license_contents
+            notices
                 .as_deref()
-                .is_some_and(|text| text.starts_with("GNU LESSER GENERAL PUBLIC LICENSE\n")),
-            "complete native libical license was not packaged"
+                .is_some_and(|text| text.contains("IANA time zone database")),
+            "the upstream notices were not packaged"
+        );
+        assert!(
+            lock.as_deref().is_some_and(
+                |text| text.contains("\"tzdata2026c\"") && text.contains("public-domain")
+            ),
+            "the native components lock does not record the time zone data"
         );
     }
 
@@ -1900,7 +1903,6 @@ mod tests {
             "share/guion/language/host-api.md",
             "share/guion/native-components.lock.json",
             "share/guion/licenses/RUST-DEPENDENCIES.md",
-            "share/guion/licenses/native/libical-LGPL-2.1.txt",
             "share/guion/licenses/native/UPSTREAM-NOTICES.md",
             "share/guion/stdlib/calendar.gu",
         ] {

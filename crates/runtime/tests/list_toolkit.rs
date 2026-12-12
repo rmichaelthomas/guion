@@ -4,6 +4,9 @@
 //! Every program runs on the VM and with machine code, and the two must agree on the output and on
 //! each error's code and message.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 use guion_compiler::compile;
 use guion_model::{Artifact, Value};
 use guion_runtime::{HostPolicy, Runtime};
@@ -259,6 +262,7 @@ fn results_are_charged_to_the_allocation_budget() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn machine_code_runs_functions_that_use_the_toolkit() {
     let source = r#"
@@ -316,6 +320,7 @@ fn main() -> Unit:
     assert_eq!(native.native_deoptimizations(), 0);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn argsort_is_machine_code_and_charges_its_comparisons() {
     let source = "fn order(xs: List[Int]) -> Int:\n    let o = list_argsort(xs)\n    return o[0] * 100 + o[len(o) - 1]\n\nfn main() -> Unit:\n    print(order([3, 1, 2]))\n    print(order([5, 5, 1, 9, 9, 0]))\n";

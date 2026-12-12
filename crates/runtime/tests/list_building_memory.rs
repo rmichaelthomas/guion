@@ -3,6 +3,9 @@
 //! limit bounds the memory in use rather than the total ever allocated, and it is its own test
 //! binary so the probe does not change what other tests measure.
 
+// Machine code only: these tests check what the `jit` feature compiles.
+#![cfg(feature = "jit")]
+
 use guion_compiler::compile;
 use guion_runtime::{HostPolicy, Runtime};
 use std::alloc::{GlobalAlloc, Layout, System};

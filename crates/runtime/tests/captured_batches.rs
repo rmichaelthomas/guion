@@ -5,6 +5,9 @@
 //! and message, trace, and the smallest instruction limit and allocation limit a run succeeds
 //! under.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 mod sort_support;
 
 use guion_runtime::{HostPolicy, Runtime};
@@ -73,6 +76,7 @@ fn same_everywhere(label: &str, body: &str) -> String {
     vm.unwrap_or_else(|(code, message, _)| panic!("{label}: {code}: {message}"))
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn closures_capturing_lists_of_every_kind_match_the_interpreter() {
     let body = "    let ints = [10, 20, 30, 40]\n    let floats = [0.5, 1.5, 2.5, 3.5]\n    let bools = [true, false, true, false]\n    let names = [\"a\", \"bb\", \"ccc\", \"dddd\"]\n    print(map_list(xs, fn(x: Int) -> Int: ints[x % 4] + len(names[x % 4])))\n    print(map_list(xs, fn(x: Int) -> Float64: floats[x % 4] * int_to_float(x)))\n    print(map_list(xs, fn(x: Int) -> Bool: bools[x % 4]))\n    print(filter_list(xs, fn(x: Int) -> Bool: bools[x % 4] and ints[x % 4] > 10))\n    print(fold_list(xs, 0, fn(a: Int, x: Int) -> Int: a + ints[x % 4] * len(names[x % 4])))\n    print(fold_list(floats, 0.0, fn(a: Float64, f: Float64) -> Float64: a + f * int_to_float(ints[0])))\n    print(any_list(xs, fn(x: Int) -> Bool: floats[x % 4] > 3.0))\n    print(all_list(xs, fn(x: Int) -> Bool: ints[x % 4] >= 10))\n    print(sort_by_int_key(xs, fn(x: Int) -> Int: ints[x % 4] - x))\n    print(sort_by(xs, fn(x: Int) -> Int: len(names[x % 4]) * 100 - x))\n";
@@ -80,6 +84,7 @@ fn closures_capturing_lists_of_every_kind_match_the_interpreter() {
     assert!(out.contains("11, 22, 33"), "{out}");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn closures_capturing_arrays_and_function_values_match_the_interpreter() {
     let body = "    let table = array_i64([5, 6, 7, 8])\n    let weights = array_f64([0.5, 1.0, 1.5, 2.0])\n    let triple = fn(x: Int) -> Int: x * 3\n    let k = 4\n    let add_k = fn(x: Int) -> Int: x + k\n    fn named(x: Int) -> Int:\n        return x + 100\n    let f = named\n    print(map_list(xs, fn(x: Int) -> Int: array_get(table, x % 4) + x))\n    print(map_list(xs, fn(x: Int) -> Float64: array_get(weights, x % 4) * int_to_float(x)))\n    print(map_list(xs, fn(x: Int) -> Int: triple(add_k(x))))\n    print(map_list(xs, fn(x: Int) -> Int: f(x) + triple(x)))\n    print(filter_list(xs, fn(x: Int) -> Bool: triple(x) % 2 == 0 and array_get(table, x % 4) > 5))\n    print(fold_list(xs, 1, fn(a: Int, x: Int) -> Int: (a * 7 + f(x)) % 1000003))\n    print(any_list(xs, fn(x: Int) -> Bool: add_k(x) == 41))\n";
@@ -87,12 +92,14 @@ fn closures_capturing_arrays_and_function_values_match_the_interpreter() {
     assert!(out.starts_with("[5"), "{out}");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_captured_list_longer_than_a_small_list_and_a_long_run_match() {
     let body = "    var table: List[Int] = []\n    var i = 0\n    while i < 300:\n        set table = list_push(table, (i * 37) % 101)\n        set i = i + 1\n    let long = list_range(0, 600)\n    print(fold_list(long, 0, fn(a: Int, x: Int) -> Int: a + table[x % 300]))\n    print(len(filter_list(long, fn(x: Int) -> Bool: table[x % 300] > 50)))\n";
     same_everywhere("long captured list", body);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_target_that_loops_and_allocates_while_holding_captured_lists_matches() {
     // The target builds enough lists for the arena to retire handles at a loop safepoint; the
@@ -143,6 +150,7 @@ fn a_target_that_prints_and_one_that_appends_to_its_capture_match() {
     vm.expect("runs");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn row_elements_and_captured_lists_together_match() {
     let source = "fn build() -> List[List[Float64]]:\n    var rows: List[List[Float64]] = []\n    var i = 0\n    while i < 30:\n        var row: List[Float64] = []\n        set row = list_push(row, int_to_float(i))\n        set row = list_push(row, int_to_float(i * 2))\n        set rows = list_push(rows, row)\n        set i = i + 1\n    return rows\n\nfn main() -> Unit:\n    let rows = build()\n    let weights = [0.5, 2.0]\n    let labels = [\"a\", \"b\"]\n    print(map_list(rows, fn(row: List[Float64]) -> Float64: row[0] * weights[0] + row[1] * weights[1]))\n    print(fold_list(rows, 0, fn(a: Int, row: List[Float64]) -> Int: a + len(row) + len(labels[0])))\n    print(any_list(rows, fn(row: List[Float64]) -> Bool: row[1] > weights[1] * 20.0))\n";
@@ -155,6 +163,7 @@ fn row_elements_and_captured_lists_together_match() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_closure_that_only_captures_an_array_runs_in_machine_code_and_matches() {
     // `main` stays in the interpreter, so a machine-code call can only be the closure's.
@@ -177,6 +186,7 @@ fn a_closure_that_only_captures_an_array_runs_in_machine_code_and_matches() {
     assert!(vm.unwrap_err().0.contains("R_ARRAY_INDEX"));
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_target_that_allocates_while_holding_a_captured_array_matches() {
     // The target builds enough lists for the arena to retire handles; the array must still be

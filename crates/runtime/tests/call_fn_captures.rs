@@ -4,6 +4,9 @@
 //! trace, the smallest instruction and allocation limit a run succeeds under, the run one below
 //! failing identically, and a sweep of allocation limits.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 mod sort_support;
 
 use sort_support::{run_tier, same_tiers, smallest, with_allocation, with_steps};
@@ -30,6 +33,7 @@ fn sweep(label: &str, source: &str) {
 /// How many times the callers below run the closure.
 const LOOP: &str = "fn call_int(f: fn(Int) -> Int, n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        set total = total + f(i)\n        set i = i + 1\n    return total\n\n";
 
+#[cfg(feature = "jit")]
 #[test]
 fn closures_that_capture_lists_of_every_kind_run_through_a_function_value() {
     let source = format!("{LOOP}fn call_float(f: fn(Int) -> Float64, n: Int) -> Float64:\n    var total = 0.0\n    var i = 0\n    while i < n:\n        set total = total + f(i)\n        set i = i + 1\n    return total\n\nfn call_bool(f: fn(Int) -> Bool, n: Int) -> Int:\n    var count = 0\n    var i = 0\n    while i < n:\n        if f(i):\n            set count = count + 1\n        set i = i + 1\n    return count\n\nfn main() -> Unit:\n    let ints = [10, 20, 30, 40]\n    let floats = [0.5, 1.5, 2.5]\n    let flags = [true, false, true]\n    let names = [\"ab\", \"cde\", \"f\"]\n    let word = \"hello\"\n    let k = 3\n    print(call_int(fn(i: Int) -> Int: ints[i % len(ints)] + k, 9))\n    print(call_float(fn(i: Int) -> Float64: floats[i % len(floats)], 7))\n    print(call_bool(fn(i: Int) -> Bool: flags[i % len(flags)], 10))\n    print(call_int(fn(i: Int) -> Int: len(names[i % len(names)]) + len(word), 6))\n    print(call_int(fn(i: Int) -> Int: len(word) * i + ints[0] + len(names), 5))\n");
@@ -46,6 +50,7 @@ fn closures_that_capture_lists_of_every_kind_run_through_a_function_value() {
     sweep("captures", &source);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_closure_that_appends_to_its_captured_list_leaves_it_as_it_was() {
     let source = format!("{LOOP}fn main() -> Unit:\n    let table = [1, 2, 3]\n    print(call_int(fn(i: Int) -> Int: len(list_push(table, i)) + table[0], 6))\n    print(table)\n    let again = call_int(fn(i: Int) -> Int: len(list_push(list_push(table, i), i)), 4)\n    print(again)\n    print(table)\n");
@@ -79,6 +84,7 @@ fn errors_inside_a_closure_with_captured_lists_match() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn more_closures_than_the_arena_remembers_survive_a_reclamation_of_handles() {
     // Twenty closures, each over its own list, called in turn for long enough that the arena

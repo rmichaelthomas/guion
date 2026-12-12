@@ -5,6 +5,9 @@
 //! smallest instruction and allocation limit a run succeeds under, the run one below failing
 //! identically, and a sweep of allocation limits.
 
+// Some helpers serve only the tests that need the `jit` feature.
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
 mod sort_support;
 
 use sort_support::{run_tier, same_tiers, smallest, with_allocation, with_steps};
@@ -93,6 +96,7 @@ fn program(kind: &Kind, rows: usize, width: usize, operation: &str) -> String {
     )
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn every_operation_over_every_row_kind_matches_the_interpreter() {
     for kind in &KINDS {
@@ -132,6 +136,7 @@ fn an_empty_list_of_rows_and_a_capturing_function_match() {
     sweep("capturing", source);
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn errors_from_the_function_a_row_is_given_to_match() {
     let index = "fn work(rows: List[List[Int]]) -> Int:\n    return fold_list(map_list(rows, fn(row: List[Int]) -> Int: row[0]), 0, fn(a: Int, x: Int) -> Int: a + x)\n\nfn main() -> Unit:\n    let empty: List[Int] = []\n    print(work([[1, 2], [3], empty, [4]]))\n";
@@ -156,6 +161,7 @@ fn errors_from_the_function_a_row_is_given_to_match() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn a_loop_of_row_maps_charges_as_the_interpreter() {
     let source = "fn weigh(rows: List[List[Int]]) -> Int:\n    return fold_list(map_list(rows, fn(row: List[Int]) -> Int: len(row) + row[0]), 0, fn(a: Int, x: Int) -> Int: a + x)\n\nfn drive(rows: List[List[Int]], n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        set total = total + weigh(rows)\n        if any_list(rows, fn(row: List[Int]) -> Bool: row[0] > i):\n            set total = total + 1\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(drive([[1, 2], [3, 4, 5], [6], [7, 8]], 60))\n";
@@ -170,6 +176,7 @@ fn a_loop_of_row_maps_charges_as_the_interpreter() {
 /// Rows made in machine code (a literal of rows, in a loop) are mapped, filtered and folded
 /// without the interpreter having built them: the host makes the interpreter's values from the
 /// row descriptors at the call.
+#[cfg(feature = "jit")]
 #[test]
 fn rows_built_in_machine_code_are_mapped_in_a_loop() {
     for (name, literal, test, weight) in [

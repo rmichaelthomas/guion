@@ -763,11 +763,13 @@ impl Default for Runtime {
     }
 }
 impl Runtime {
+    /// A runtime that compiles eligible functions to machine code. Built without the `jit`
+    /// feature, it is the same as [`Runtime::vm_only`].
     pub fn new() -> Self {
         Self {
             tape: None,
             tape_redact: Vec::new(),
-            native_enabled: true,
+            native_enabled: cfg!(feature = "jit"),
             native_whole_program_entry: false,
             runtime_profile_enabled: false,
             runtime_profile_sampled: false,
