@@ -2,10 +2,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -45,31 +42,11 @@ pub struct TemporalResolution {
     pub unix_microseconds: Vec<i64>,
 }
 
-unsafe extern "C" {
-    fn guion_time_resolve_local(
-        year: i32,
-        month: i32,
-        day: i32,
-        hour: i32,
-        minute: i32,
-        second: i32,
-        microsecond: i32,
-        tzid: *const std::ffi::c_char,
-        candidate_count: *mut i32,
-        candidate0: *mut i64,
-        candidate1: *mut i64,
-        error_code: *mut std::ffi::c_char,
-        error_code_capacity: usize,
-        error: *mut std::ffi::c_char,
-        error_capacity: usize,
-    ) -> i32;
-}
-
 pub fn resolve_local_time(
     local: LocalDateTime,
     timezone: &str,
 ) -> Result<TemporalResolution, ServiceError> {
-    let as_c_int = |value: i64, code: &str, field: &str| {
+    let as_int = |value: i64, code: &str, field: &str| {
         i32::try_from(value).map_err(|_| {
             ServiceError::new(
                 code,
@@ -77,73 +54,29 @@ pub fn resolve_local_time(
             )
         })
     };
-    let year = as_c_int(local.year, "E_DATE", "year")?;
-    let month = as_c_int(local.month, "E_DATE", "month")?;
-    let day = as_c_int(local.day, "E_DATE", "day")?;
-    let hour = as_c_int(local.hour, "E_TIME", "hour")?;
-    let minute = as_c_int(local.minute, "E_TIME", "minute")?;
-    let second = as_c_int(local.second, "E_TIME", "second")?;
-    let microsecond = as_c_int(local.microsecond, "E_TIME", "microsecond")?;
-    let timezone_c = std::ffi::CString::new(timezone).map_err(|_| {
-        ServiceError::new(
+    let year = as_int(local.year, "E_DATE", "year")?;
+    let month = as_int(local.month, "E_DATE", "month")?;
+    let day = as_int(local.day, "E_DATE", "day")?;
+    let hour = as_int(local.hour, "E_TIME", "hour")?;
+    let minute = as_int(local.minute, "E_TIME", "minute")?;
+    let second = as_int(local.second, "E_TIME", "second")?;
+    let microsecond = as_int(local.microsecond, "E_TIME", "microsecond")?;
+    if timezone.contains('\0') {
+        return Err(ServiceError::new(
             "E_TIMEZONE_UNKNOWN",
             "time zone identifier contains a NUL byte",
-        )
-    })?;
-    let mut candidate_count = 0;
-    let mut candidate_seconds = [0i64; 2];
-    let mut error_code = [0 as std::ffi::c_char; 64];
-    let mut error = [0 as std::ffi::c_char; 256];
-    // The resolver reads the same process-wide libical zone tables as `calendar_parse`.
-    let _one_at_a_time = ICAL_ACCESS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let result = unsafe {
-        guion_time_resolve_local(
-            year,
-            month,
-            day,
-            hour,
-            minute,
-            second,
-            microsecond,
-            timezone_c.as_ptr(),
-            &mut candidate_count,
-            &mut candidate_seconds[0],
-            &mut candidate_seconds[1],
-            error_code.as_mut_ptr(),
-            error_code.len(),
-            error.as_mut_ptr(),
-            error.len(),
-        )
-    };
-    if result != 0 {
-        let code = unsafe { std::ffi::CStr::from_ptr(error_code.as_ptr()) }
-            .to_string_lossy()
-            .into_owned();
-        let message = unsafe { std::ffi::CStr::from_ptr(error.as_ptr()) }
-            .to_string_lossy()
-            .into_owned();
-        return Err(ServiceError::new(
-            if code.is_empty() {
-                "E_TIMEZONE_DATA"
-            } else {
-                &code
-            },
-            message,
         ));
     }
-    let count = usize::try_from(candidate_count)
-        .ok()
-        .filter(|count| *count <= 2)
-        .ok_or_else(|| {
-            ServiceError::new(
-                "E_TIMEZONE_DATA",
-                "native timezone resolver returned an invalid candidate count",
-            )
-        })?;
+    let zone = guion_tz::zone_for_tzid(timezone).ok_or_else(|| {
+        ServiceError::new(
+            "E_TIMEZONE_UNKNOWN",
+            "time zone identifier is not present in Guion's packaged data",
+        )
+    })?;
+    let resolution = resolve_in_zone(zone, [year, month, day, hour, minute, second, microsecond])?;
+    let count = resolution.len();
     let mut unix_microseconds = Vec::with_capacity(count);
-    for seconds in candidate_seconds.into_iter().take(count) {
+    for seconds in resolution {
         let micros = seconds
             .checked_mul(1_000_000)
             .and_then(|value| value.checked_add(local.microsecond))
@@ -155,18 +88,70 @@ pub fn resolve_local_time(
             })?;
         unix_microseconds.push(micros);
     }
-    let kind = match count {
-        0 => "gap",
-        1 => "exact",
-        2 => "fold",
-        _ => unreachable!(),
-    };
     Ok(TemporalResolution {
-        kind,
+        kind: resolution_kind(count),
         local,
         timezone: timezone.to_owned(),
         unix_microseconds,
     })
+}
+
+fn resolution_kind(count: usize) -> &'static str {
+    match count {
+        0 => "gap",
+        1 => "exact",
+        _ => "fold",
+    }
+}
+
+fn is_leap_year(year: i32) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+/// Checks a local date and clock reading (years 1 through 2582) and returns every instant, in Unix
+/// seconds and ascending, at which the zone's clock reads it.
+fn resolve_in_zone(zone: guion_tz::Zone, fields: [i32; 7]) -> Result<Vec<i64>, ServiceError> {
+    let [year, month, day, hour, minute, second, microsecond] = fields;
+    if !(1..=2582).contains(&year) || !(1..=12).contains(&month) {
+        return Err(ServiceError::new(
+            "E_DATE",
+            "date is outside the supported Gregorian range (years 1 through 2582)",
+        ));
+    }
+    const MONTH_LENGTHS: [i32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let max_day = MONTH_LENGTHS[(month - 1) as usize] + i32::from(month == 2 && is_leap_year(year));
+    if day < 1 || day > max_day {
+        return Err(ServiceError::new(
+            "E_DATE",
+            "day is not valid for the supplied Gregorian month and year",
+        ));
+    }
+    if !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+        || !(0..=999_999).contains(&microsecond)
+    {
+        return Err(ServiceError::new(
+            "E_TIME",
+            "clock fields are outside their supported ranges",
+        ));
+    }
+    match zone.resolve_local(
+        i64::from(year),
+        month as u8,
+        day as u8,
+        hour as u8,
+        minute as u8,
+        second as u8,
+    ) {
+        guion_tz::Resolution::Exact(t) => Ok(vec![t]),
+        guion_tz::Resolution::Gap => Ok(Vec::new()),
+        guion_tz::Resolution::Fold(first, second) => Ok(vec![first, second]),
+        guion_tz::Resolution::Complex => Err(ServiceError::new(
+            "E_TIMEZONE_COMPLEX",
+            "local time has more than two valid timezone interpretations",
+        )),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -885,227 +870,63 @@ pub struct CalendarEvent {
     pub recurrence_rule: Option<String>,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct IcalCalendarTime {
-    is_date: i32,
-    year: i32,
-    month: i32,
-    day: i32,
-    hour: i32,
-    minute: i32,
-    second: i32,
-    microsecond: i32,
-    timezone: *const std::ffi::c_char,
-    candidate_count: i32,
-    candidate0: i64,
-    candidate1: i64,
-}
-
-unsafe extern "C" {
-    fn guion_ical_parse(
-        source: *const std::ffi::c_char,
-        error: *mut std::ffi::c_char,
-        error_capacity: usize,
-        error_code: *mut i32,
-    ) -> *mut std::ffi::c_void;
-    fn guion_ical_event_count(calendar: *mut std::ffi::c_void) -> usize;
-    fn guion_ical_event(
-        calendar: *mut std::ffi::c_void,
-        index: usize,
-        uid: *mut *const std::ffi::c_char,
-        summary: *mut *const std::ffi::c_char,
-        status: *mut *const std::ffi::c_char,
-        rrule: *mut *mut std::ffi::c_char,
-        all_day: *mut i32,
-        start: *mut IcalCalendarTime,
-        end: *mut IcalCalendarTime,
-        error: *mut std::ffi::c_char,
-        error_capacity: usize,
-    ) -> i32;
-    fn guion_ical_free_text(text: *mut std::ffi::c_char);
-    fn guion_ical_free(calendar: *mut std::ffi::c_void);
-}
-
-struct IcalCalendar(std::ptr::NonNull<std::ffi::c_void>);
-impl Drop for IcalCalendar {
-    fn drop(&mut self) {
-        unsafe { guion_ical_free(self.0.as_ptr()) };
-    }
-}
-
-struct IcalText(*mut std::ffi::c_char);
-impl Drop for IcalText {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { guion_ical_free_text(self.0) };
-        }
-    }
-}
-
-/// libical fills its time zone tables, which are process-wide, the first time a zone is named, and
-/// it does not protect them. Calls into it are taken one at a time.
-static ICAL_ACCESS: Mutex<()> = Mutex::new(());
-
+/// Reads a calendar with Guion's own iCalendar reader (`guion-ical`).
 pub fn calendar_parse(source: &str) -> Result<Vec<CalendarEvent>, ServiceError> {
-    let _one_at_a_time = ICAL_ACCESS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if source.len() > 16 * 1024 * 1024 {
-        return Err(ServiceError::new(
-            "E_ICAL_LIMIT",
-            "calendar exceeds the configured input limit",
-        ));
-    }
-    let input = std::ffi::CString::new(source)
-        .map_err(|_| ServiceError::new("E_ICAL_PARSE", "calendar contains a NUL byte"))?;
-    let mut error = [0 as std::ffi::c_char; 256];
-    let mut error_code = 0;
-    let calendar = unsafe {
-        guion_ical_parse(
-            input.as_ptr(),
-            error.as_mut_ptr(),
-            error.len(),
-            &mut error_code,
-        )
-    };
-    let calendar = std::ptr::NonNull::new(calendar).ok_or_else(|| {
-        let message = unsafe { std::ffi::CStr::from_ptr(error.as_ptr()) }.to_string_lossy();
-        let code = match error_code {
-            2 => "E_ICAL_LIMIT",
-            _ => "E_ICAL_PARSE",
-        };
-        ServiceError::new(code, message.into_owned())
-    })?;
-    let calendar = IcalCalendar(calendar);
-    let count = unsafe { guion_ical_event_count(calendar.0.as_ptr()) };
-    let mut events = Vec::with_capacity(count);
-    for index in 0..count {
-        let mut uid = std::ptr::null();
-        let mut summary = std::ptr::null();
-        let mut status = std::ptr::null();
-        let mut recurrence = std::ptr::null_mut();
-        let mut all_day = 0;
-        let mut start = IcalCalendarTime::default();
-        let mut end = IcalCalendarTime::default();
-        error.fill(0);
-        let result = unsafe {
-            guion_ical_event(
-                calendar.0.as_ptr(),
-                index,
-                &mut uid,
-                &mut summary,
-                &mut status,
-                &mut recurrence,
-                &mut all_day,
-                &mut start,
-                &mut end,
-                error.as_mut_ptr(),
-                error.len(),
-            )
-        };
-        let recurrence_guard = IcalText(recurrence);
-        if result != 0 {
-            let message = unsafe { std::ffi::CStr::from_ptr(error.as_ptr()) }
-                .to_string_lossy()
-                .into_owned();
-            let code = if message.contains("requires a non-empty UID") {
-                "E_ICAL_UID"
-            } else if message.contains("floating") {
-                "E_ICAL_FLOATING"
-            } else if message.contains("unknown time zone") {
-                "E_ICAL_TZID"
-            } else if message.contains("precedes") {
-                "E_ICAL_RANGE"
-            } else if message.contains("time") || message.contains("date") {
-                "E_ICAL_DATE"
-            } else {
-                "E_ICAL_EVENT"
-            };
-            return Err(ServiceError::new(code, message));
-        }
-        let text = |value: *const std::ffi::c_char, field: &str| -> Result<String, ServiceError> {
-            if value.is_null() {
-                return Err(ServiceError::new(
-                    "E_ICAL_EVENT",
-                    format!("VEVENT {field} is unavailable"),
-                ));
-            }
-            unsafe { std::ffi::CStr::from_ptr(value) }
-                .to_str()
-                .map(str::to_owned)
-                .map_err(|_| {
-                    ServiceError::new("E_ICAL_UTF8", format!("VEVENT {field} is not valid UTF-8"))
-                })
-        };
-        let recurrence_rule = if recurrence_guard.0.is_null() {
-            None
-        } else {
-            Some(
-                unsafe { std::ffi::CStr::from_ptr(recurrence_guard.0) }
-                    .to_str()
-                    .map(str::to_owned)
-                    .map_err(|_| {
-                        ServiceError::new("E_ICAL_UTF8", "VEVENT RRULE is not valid UTF-8")
-                    })?,
-            )
-        };
-        let is_all_day = all_day != 0;
-        let (start_resolution, end_resolution, start_date, end_date) = if is_all_day {
+    let events =
+        guion_ical::parse(source).map_err(|error| ServiceError::new(error.code, error.message))?;
+    let mut out = Vec::with_capacity(events.len());
+    for event in events {
+        let (start_resolution, end_resolution, start_date, end_date) = if event.all_day {
             (
                 None,
                 None,
-                Some((start.year, start.month as u8, start.day as u8)),
-                Some((end.year, end.month as u8, end.day as u8)),
+                calendar_date(&event.start),
+                calendar_date(&event.end),
             )
         } else {
             (
-                Some(ical_calendar_resolution(start)?),
-                Some(ical_calendar_resolution(end)?),
+                Some(calendar_resolution(&event.start)?),
+                Some(calendar_resolution(&event.end)?),
                 None,
                 None,
             )
         };
-        events.push(CalendarEvent {
-            uid: text(uid, "UID")?,
-            summary: text(summary, "SUMMARY")?,
+        out.push(CalendarEvent {
+            uid: event.uid,
+            summary: event.summary,
             start_resolution,
             end_resolution,
             start_date,
             end_date,
-            status: text(status, "STATUS")?,
-            all_day: is_all_day,
-            recurrence_rule,
+            status: event.status.to_owned(),
+            all_day: event.all_day,
+            recurrence_rule: event.recurrence_rule,
         });
     }
-    Ok(events)
+    Ok(out)
 }
 
-fn ical_calendar_resolution(time: IcalCalendarTime) -> Result<TemporalResolution, ServiceError> {
-    let kind = match time.candidate_count {
+fn calendar_date(when: &guion_ical::When) -> Option<(i32, u8, u8)> {
+    match when {
+        guion_ical::When::Date { year, month, day } => Some((*year, *month, *day)),
+        guion_ical::When::Time(_) => None,
+    }
+}
+
+fn calendar_resolution(when: &guion_ical::When) -> Result<TemporalResolution, ServiceError> {
+    let guion_ical::When::Time(time) = when else {
+        return Err(ServiceError::new(
+            "E_ICAL_DATE",
+            "a timed calendar value is a date",
+        ));
+    };
+    let kind = match time.instants.len() {
         0 => "gap",
         1 => "exact",
-        2 => "fold",
-        _ => {
-            return Err(ServiceError::new(
-                "E_ICAL_TIMEZONE",
-                "native calendar parser returned an invalid candidate count",
-            ));
-        }
+        _ => "fold",
     };
-    if time.timezone.is_null() {
-        return Err(ServiceError::new(
-            "E_ICAL_TIMEZONE",
-            "timed calendar value has no timezone identifier",
-        ));
-    }
-    let timezone = unsafe { std::ffi::CStr::from_ptr(time.timezone) }
-        .to_str()
-        .map(str::to_owned)
-        .map_err(|_| ServiceError::new("E_ICAL_UTF8", "calendar timezone is not valid UTF-8"))?;
-    let seconds = [time.candidate0, time.candidate1];
-    let mut unix_microseconds = Vec::with_capacity(time.candidate_count as usize);
-    for second in seconds.into_iter().take(time.candidate_count as usize) {
+    let mut unix_microseconds = Vec::with_capacity(time.instants.len());
+    for second in &time.instants {
         unix_microseconds.push(second.checked_mul(1_000_000).ok_or_else(|| {
             ServiceError::new(
                 "E_TIME_RANGE",
@@ -1113,18 +934,19 @@ fn ical_calendar_resolution(time: IcalCalendarTime) -> Result<TemporalResolution
             )
         })?);
     }
+    let [year, month, day, hour, minute, second] = time.local;
     Ok(TemporalResolution {
         kind,
         local: LocalDateTime {
-            year: i64::from(time.year),
-            month: i64::from(time.month),
-            day: i64::from(time.day),
-            hour: i64::from(time.hour),
-            minute: i64::from(time.minute),
-            second: i64::from(time.second),
-            microsecond: i64::from(time.microsecond),
+            year: i64::from(year),
+            month: i64::from(month),
+            day: i64::from(day),
+            hour: i64::from(hour),
+            minute: i64::from(minute),
+            second: i64::from(second),
+            microsecond: 0,
         },
-        timezone,
+        timezone: time.timezone.clone(),
         unix_microseconds,
     })
 }
