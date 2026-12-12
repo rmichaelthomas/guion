@@ -10,9 +10,8 @@ grants the hosts and the clock in its own `guion.toml`.
 
 ## multiformats (`src/multiformats.gu`)
 
-- `base32_lower_encode(data: Bytes) -> Text`, `base32_lower_decode(text: Text) -> Result[Bytes, StdError]`:
-  lower-case RFC 4648 base32, no padding. Decoding is strict (one spelling per byte string); `E_BASE32`.
-- `varint_encode(value: Int) -> Bytes`: unsigned LEB128.
+- Passes on `std:encoding` (`pub import`), which now holds `base32_lower_encode`, `base32_lower_decode`
+  (`E_BASE32`), `varint_encode` and `varint_decode` (`E_VARINT`), as well as base58btc, multibase and did:key.
 - `cid_v1(codec: Int, multihash_code: Int, digest: Bytes) -> Text`: CIDv1 text (multibase `b`).
 - `cid_parse(text: Text) -> Result[CidParts, StdError]`, `record CidParts: version, codec, hash_code, digest`; `E_CID`.
 

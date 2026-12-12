@@ -57,6 +57,7 @@ Everyday forms: see `docs/reference.md`.
 - Regular expressions (artifact format 55): `std:regex` provides `regex_is_match`, `regex_find` (the first match as a list of capture groups, group 0 first, unmatched groups as `""`), `regex_find_all`, `regex_replace`, `regex_replace_first` (replacement text expands `$1`, `${name}`; `$$` is a literal `$`), `regex_split` and `regex_escape`. Patterns use the Rust `regex` crate syntax: Unicode-aware, RE2-style, matching time linear in the subject, with no backreferences and no lookaround. An invalid or unsupported pattern, a pattern over 4,096 bytes, or one that compiles to more than 1 MiB of program returns `Err` with code `E_REGEX_INVALID`; no grant is required. Compiled patterns are cached per thread.
 - The complete `std:regex` (format 104) adds Python's `re` features on Guion's own engine: backreferences, lookahead and lookbehind, atomic groups, possessive quantifiers and conditionals (these run on a backtracking engine that stops with `E_REGEX_LIMIT` after a step budget; every other pattern runs on automata in time linear in the subject), compiled patterns (`regex_compile`), match records with scalar positions, `regex_sub`, `regex_split_limit`, `regex_replace_count` and `regex_replace_with`, and the error codes `E_REGEX_SYNTAX`, `E_REGEX_SIZE`, `E_REGEX_LIMIT`, `E_REGEX_FLAGS` and `E_REGEX_TEMPLATE`. Unicode classes and case folding are Unicode 18.0.0. See `docs/reference.md`.
 - XML, text encodings and mail (artifact format 105): `std:xml` reads, edits and writes XML 1.0 with namespaces (`xml_parse`, `xml_parse_limits`, `xml_new`, the node readers `xml_root`, `xml_kind`, `xml_name`, `xml_attributes`, `xml_attribute`, `xml_children`, `xml_child_elements`, `xml_parent`, `xml_text`, the editors `xml_set_attribute`, `xml_remove_attribute`, `xml_set_text`, `xml_append_element`, `xml_insert_element_before`, `xml_append_text`, `xml_remove`, `xml_render`, the stream `xml_reader`, `xml_reader_file`, `xml_next`, `xml_skip`, the writer `xml_writer`, `xml_write_declaration`, `xml_write_start`, `xml_write_text`, `xml_write_end`, `xml_writer_finish`, and `xml_escape_text`, `xml_escape_attribute`); a DOCTYPE with an internal subset and every entity declaration are refused, and an unedited UTF-8 document renders back byte for byte. The errors are `E_XML_PARSE`, `E_XML_ENCODING`, `E_XML_DOCTYPE`, `E_XML_NAMESPACE`, `E_XML_LIMIT`, `E_XML_NODE`, `E_XML_EDIT` and `E_XML_WRITE`. `std:encoding` decodes every WHATWG Encoding Standard encoding (`encoding_decode`, `encoding_decode_strict`, `encoding_name`; `E_ENCODING_LABEL`, `E_ENCODING_INVALID`, `E_ENCODING_UNAVAILABLE`) and has `quoted_printable_decode` and `quoted_printable_encode`. `std:mime` parses mail tolerantly (`mime_parse`, with defects named by stable codes), reads headers, addresses, dates, ids, bodies and attachments, and builds messages (`mime_build`); the errors are `E_MIME_PARSE`, `E_MIME_LIMIT` and `E_MIME_DRAFT`. See `docs/reference.md`.
+- Sealing, strict DAG-CBOR decoding, multiformats and merging (artifact format 107): `std:crypto` seals with XChaCha20-Poly1305 (`crypto_seal`, `crypto_seal_with_nonce`, `crypto_open`; `E_SEAL_FORMAT`, `E_SEAL_OPEN`, `E_CRYPTO_INPUT`). `std:encoding` decodes canonical DAG-CBOR strictly (`dagcbor_decode`; `E_DAGCBOR_DECODE`) and has base32 lower (`E_BASE32`), varints (`varint_encode`, `varint_decode`; `E_VARINT`), base58btc (`E_BASE58`), multibase (`E_MULTIBASE`) and Ed25519 `did:key` (`did_key_from_ed25519`, `did_key_ed25519_public_key`; `E_DID_KEY`). `std:merge` has hybrid logical clocks (`hlc_zero`, `hlc_send`, `hlc_receive`, `hlc_compare`, `hlc_to_text`, `hlc_from_text`; `E_HLC`, `E_HLC_DRIFT`, `E_HLC_COUNTER`), last-write-wins values (`lww_merge`) and Fugue sequences (`fugue_new`, `fugue_insert_at`, `fugue_remove_at`, `fugue_apply_insert`, `fugue_apply_remove`, `fugue_length`, `fugue_pending`, `fugue_id_at`, `fugue_index_of`, `fugue_slices`; `E_MERGE_ID`, `E_MERGE_RUN`, `E_MERGE_INDEX`). Only the sealing and decoding functions need format 107; the rest are written in Guion. See `docs/reference.md`.
 - Processes and signals (artifact format 56): `std:process` provides `process_run(command, arguments, stdin)` returning `Result[ProcessResult, StdError]` with `exit_code`, `stdout` and `stderr` (a child killed by signal N reports `128 + N`; output is decoded as lossy UTF-8), `process_pid()`, `core_count()` (artifact format 76; the number of processor cores, for sizing `parallel_map` on computing work) and `process_signal_poll()` and `process_stop_requested() -> Bool` (artifact format 90: true once an `INT`, `TERM` or `HUP` has arrived in a program that polls for signals; it stays true, does not clear the pending signal, is the same on every thread and is always false in the browser VM; no grant, effect `process.signals`). Starting a program is denied by default: the command name must be listed exactly in `guion.toml` `[process].commands` or passed with `guion run --allow-command NAME`; a grant for one command never covers another. The command starts without a shell from an argument list, with a cleared environment holding only `PATH` and the variables granted in `[environment]`, the project file root as working directory, and its own process group. `[process].timeout_ms` (default 30,000) and `[process].max_output_bytes` (default 16 MiB per stream) bound each call; exceeding either kills the whole group and returns `E_PROCESS_TIMEOUT` or `E_PROCESS_OUTPUT_LIMIT`. Other error codes are `E_PROCESS_DENIED`, `E_PROCESS_ARGUMENT` and `E_PROCESS_SPAWN`. `process_signal_poll()` installs `INT`, `TERM` and `HUP` handlers on first use, so those signals no longer end the program by themselves; it returns and clears the pending signal name, or `""`. Calls are synchronous: there is no way to leave a child running after the call returns. Static inspection reports `process.spawn` and `process.signals`, with a `process_grant` section.
 - Background work (artifact format 76): `together:` is a block statement; inside it `start(function, argument)` runs `function(argument)` on its own thread and returns a task, `wait(task)` and `wait_within(task, ms)` return `Result[T, TaskError]` (`R_DEADLINE` and the task is stopped when `ms` passes), and when the block ends every task not waited for is stopped. `start` outside a block is `E_START_OUTSIDE_TOGETHER`; `return`, `break`, `continue` and `?` cannot leave a block (`E_TOGETHER_EXIT`); a task or channel cannot be returned, printed or kept in a variable declared outside its block (`E_SCOPE_ESCAPE`). Tasks have exactly the parent's grants and share its budgets. Channels: `let c: Channel[Int] = channel(8)` inside a block, `send(c, value)` (waits while full; `Result[Unit, TaskError]`), `receive(c)` (`Option[T]`; `None` once closed and empty), `close(c)`; a started function can take a `Channel[T]` parameter; `first_ready(tasks)` and `first_value(channels)` (they need `import "std:process"`) return `Ready(index, value)`: the position of the first ready item and its result, taken in the same step. For a task the value is what `wait` gives; for a channel it is what `receive` gives (`None` once the channel is closed and empty). The `_within` forms return `Option[Ready[T]]`. Background commands (`std:process`): `start_process(command, arguments)` returns `Result[Process, StdError]` (the same grant as `process_run`), `process_line(p)` gives `Option[Text]` (the next line of its output), `process_write(p, text)` and `process_close_input(p)` feed its input, and `process_wait(p)` gives `Result[ProcessResult, StdError]`; each command runs in its own process group and is stopped with everything it started when its `together:` block ends, when the program ends, or when `guion` is interrupted; a `Process` cannot be returned from its block (`E_SCOPE_ESCAPE`). `try_parallel_map(list, f, Workers(at_once=50, each_ms=5000, all_ms=30000))` (`Workers` from `std:process`) runs `f` over a list with per-item results and deadlines (`R_DEADLINE`). The `parallel_map` worker limit defaults to 64 and `[runtime] max_parallelism` raises it to 1024.
 - Sockets (artifact format 57): `std:net` provides blocking TCP and UDP over integer-handle records `TcpConn`, `TcpListener`, `UdpSock`: `tcp_connect`, `tcp_listen`, `tcp_listener_port`, `tcp_accept`, `tcp_send`, `tcp_send_text`, `tcp_recv`, `tcp_close`, `tcp_listener_close`, `udp_bind`, `udp_port`, `udp_send_to`, `udp_recv_from` (a `Datagram` with `data`, `host`, `port`) and `udp_close`. `tcp_peer(conn: TcpConn) -> Result[PeerAddress, StdError]` (artifact format 90, `Net` function code 10) returns the other end of a connection as a `PeerAddress` with `host` and `port`: the client on an accepted connection, the server on one from `tcp_connect`, and for a TLS connection the same. An IPv6 host has no brackets and an IPv4-mapped IPv6 address (a dual-stack listener) is reported as the IPv4 address; a handle that is not a connected TCP or TLS socket is `E_NET_HANDLE`. It needs no grant beyond holding the connection, reports `network.socket`, is recorded on tapes like the sibling socket operations and is `R_HOST_UNSUPPORTED` in the browser VM. Everything else here is denied by default. Connecting and sending datagrams need an exact `host:port` (or `host:*`) entry in `guion.toml` `[sockets].connect` or `guion run --allow-connect`; listening and binding need one in `[sockets].bind` or `--allow-bind` (`127.0.0.1:0` allows an ephemeral port on loopback). The host name is matched as written, before resolution, so grant IP literals when the name could resolve elsewhere. Every connect, accept, receive and datagram receive takes a timeout of 1 ms up to `[sockets].timeout_ms` (default 30,000); reads are capped at `[sockets].max_read_bytes` (default 1 MiB) and at most 64 sockets may be open. A zero-length receive on TCP means the peer closed. Error codes: `E_NET_DENIED`, `E_NET_ARGUMENT`, `E_NET_RESOLVE`, `E_NET_REFUSED`, `E_NET_TIMEOUT`, `E_NET_IO`, `E_NET_HANDLE`, `E_NET_LIMIT`. Handles are shared between `parallel_map` workers: a handle opened by the program or by one worker can be used by another, several workers can wait in `tcp_accept` on one listener, and calls on the same socket from two workers take turns; sockets still open when the program ends are closed by it, not by a worker's end. Calls block the calling task until they finish or time out; a cancelled sibling task is noticed at the next call boundary, so cancellation latency is bounded by the timeout. Static inspection reports `network.socket` with a `socket_grant` section. TLS is not part of this module.
@@ -388,14 +389,17 @@ native_calendar_parse(Text) -> Result[List[Record[CalendarEvent]], Record[StdErr
 native_charset_decode(Bytes, Text, Bool) -> Result[Text, Record[StdError]]
 native_charset_name(Text) -> Result[Text, Record[StdError]]
 native_crypto_bls12381_verify_g1(Bytes, Bytes, Bytes, Bytes) -> Result[Bool, Record[StdError]]
+native_crypto_dagcbor_decode(Bytes) -> Result[Json, Record[StdError]]
 native_crypto_dagcbor_encode(Json) -> Result[Bytes, Record[StdError]]
 native_crypto_ecdsa_p256_verify(Bytes, Bytes, Bytes) -> Result[Bool, Record[StdError]]
 native_crypto_ed25519_public_key(Bytes) -> Result[Bytes, Record[StdError]]
 native_crypto_ed25519_sign(Bytes, Bytes) -> Result[Bytes, Record[StdError]]
 native_crypto_ed25519_verify(Bytes, Bytes, Bytes) -> Result[Bool, Record[StdError]]
 native_crypto_hmac_sha256(Bytes, Bytes) -> Bytes
+native_crypto_open(Bytes, Bytes, Bytes) -> Result[Bytes, Record[StdError]]
 native_crypto_random_bytes(Int) -> Result[Bytes, Record[StdError]]
 native_crypto_rsa_verify(Bytes, Bytes, Bytes, Bytes, Text) -> Result[Bool, Record[StdError]]
+native_crypto_seal(Bytes, Bytes, Bytes, Bytes) -> Result[Bytes, Record[StdError]]
 native_crypto_sha256(Bytes) -> Bytes
 native_crypto_sha3_512(Bytes) -> Bytes
 native_crypto_sha512(Bytes) -> Bytes
@@ -802,6 +806,9 @@ std:crypto — pub fn crypto_tlock_encrypt(round: Int, chain_hash: Bytes, public
 std:crypto — pub fn crypto_tlock_decrypt(armored: Text, round_signature: Bytes) -> Result[Bytes, StdError]
 std:crypto — pub fn crypto_tlock_round(armored: Text) -> Result[Int, StdError]
 std:crypto — pub fn crypto_tlock_chain_hash(armored: Text) -> Result[Bytes, StdError]
+std:crypto — pub fn crypto_seal(key: Bytes, plaintext: Bytes, aad: Bytes) -> Result[Bytes, StdError]
+std:crypto — pub fn crypto_seal_with_nonce(key: Bytes, nonce: Bytes, plaintext: Bytes, aad: Bytes) -> Result[Bytes, StdError]
+std:crypto — pub fn crypto_open(key: Bytes, sealed: Bytes, aad: Bytes) -> Result[Bytes, StdError]
 std:crypto — pub fn crypto_x509_verify_issued_by(certificate_der: Bytes, issuer_der: Bytes) -> Result[Bool, StdError]
 std:crypto — pub fn crypto_x509_dns_names(der: Bytes) -> Result[List[Text], StdError]
 std:crypto — pub fn crypto_x509_validity(der: Bytes) -> Result[List[Int], StdError]
@@ -834,11 +841,22 @@ std:encoding — pub fn encoding_utf8_decode(data: Bytes) -> Result[Text, StdErr
 std:encoding — pub fn encoding_utf8_decode_lossy(data: Bytes) -> Text
 std:encoding — pub fn encoding_utf8_encode(text: Text) -> Bytes
 std:encoding — pub fn dagcbor_encode(value: Json) -> Result[Bytes, StdError]
+std:encoding — pub fn dagcbor_decode(data: Bytes) -> Result[Json, StdError]
 std:encoding — pub fn encoding_decode(data: Bytes, label: Text) -> Result[Text, StdError]
 std:encoding — pub fn encoding_decode_strict(data: Bytes, label: Text) -> Result[Text, StdError]
 std:encoding — pub fn encoding_name(label: Text) -> Result[Text, StdError]
 std:encoding — pub fn quoted_printable_decode(text: Bytes) -> Bytes
 std:encoding — pub fn quoted_printable_encode(data: Bytes) -> Bytes
+std:encoding — pub fn base32_lower_encode(data: Bytes) -> Text
+std:encoding — pub fn base32_lower_decode(text: Text) -> Result[Bytes, StdError]
+std:encoding — pub fn varint_encode(value: Int) -> Bytes
+std:encoding — pub fn varint_decode(data: Bytes, at: Int) -> Result[List[Int], StdError]
+std:encoding — pub fn base58btc_encode(data: Bytes) -> Text
+std:encoding — pub fn base58btc_decode(text: Text) -> Result[Bytes, StdError]
+std:encoding — pub fn multibase_encode(base: Text, data: Bytes) -> Result[Text, StdError]
+std:encoding — pub fn multibase_decode(text: Text) -> Result[Bytes, StdError]
+std:encoding — pub fn did_key_from_ed25519(public_key: Bytes) -> Result[Text, StdError]
+std:encoding — pub fn did_key_ed25519_public_key(did: Text) -> Result[Bytes, StdError]
 std:fs — pub fn fs_read_text(path: Text) -> Result[Text, StdError]
 std:fs — pub fn fs_open_lines(path: Text) -> Result[FileReader, FileError]
 std:fs — pub fn fs_next_line(reader: FileReader) -> Result[Option[SourceLine], FileError]
@@ -970,6 +988,23 @@ std:math — pub fn math_ceil_int(value: Float64) -> Int
 std:math — pub fn math_round_int(value: Float64) -> Int
 std:math — pub fn math_radians(degrees: Float64) -> Float64
 std:math — pub fn math_degrees(radians: Float64) -> Float64
+std:merge — pub fn hlc_zero(node: Text) -> Hlc
+std:merge — pub fn hlc_send(local: Hlc, now_ms: Int) -> Result[Hlc, StdError]
+std:merge — pub fn hlc_receive(local: Hlc, remote: Hlc, now_ms: Int, max_drift_ms: Int) -> Result[Hlc, StdError]
+std:merge — pub fn hlc_compare(a: Hlc, b: Hlc) -> Int
+std:merge — pub fn hlc_to_text(h: Hlc) -> Text
+std:merge — pub fn hlc_from_text(text: Text) -> Result[Hlc, StdError]
+std:merge — pub fn lww_merge(a: LwwValue, b: LwwValue) -> LwwValue
+std:merge — pub fn fugue_new() -> Fugue
+std:merge — pub fn fugue_apply_insert(seq: Fugue, op: FugueInsert) -> Result[Fugue, StdError]
+std:merge — pub fn fugue_apply_remove(seq: Fugue, op: FugueRemove) -> Result[Fugue, StdError]
+std:merge — pub fn fugue_insert_at(seq: Fugue, index: Int, id: ElementId, length: Int, content: Text) -> Result[FugueResult, StdError]
+std:merge — pub fn fugue_remove_at(seq: Fugue, index: Int, length: Int) -> Result[FugueResult, StdError]
+std:merge — pub fn fugue_length(seq: Fugue) -> Int
+std:merge — pub fn fugue_pending(seq: Fugue) -> Int
+std:merge — pub fn fugue_id_at(seq: Fugue, index: Int) -> Result[ElementId, StdError]
+std:merge — pub fn fugue_index_of(seq: Fugue, id: ElementId) -> Option[Int]
+std:merge — pub fn fugue_slices(seq: Fugue) -> List[FugueSlice]
 std:mime — pub fn mime_limits_default() -> MimeLimits
 std:mime — pub fn mime_header(headers: List[MimeHeader], name: Text) -> Option[Text]
 std:mime — pub fn mime_header_all(headers: List[MimeHeader], name: Text) -> List[Text]
@@ -1452,6 +1487,8 @@ E_ASSIGN_IMMUTABLE
 E_AUTH_INVALID
 E_AUTH_REQUIRED
 E_B
+E_BASE32
+E_BASE58
 E_BASE64_INVALID
 E_BLOCK_EMPTY
 E_BLOCK_UNCLOSED
@@ -1489,6 +1526,7 @@ E_COOKIE_SAMESITE_NONE_NEEDS_SECURE
 E_CRYPTO_INPUT
 E_CRYPTO_SCHEME
 E_CSV_VALUE
+E_DAGCBOR_DECODE
 E_DAGCBOR_LINK
 E_DAGCBOR_VALUE
 E_DATE
@@ -1496,6 +1534,7 @@ E_DATE_FORMAT
 E_DATE_RANGE
 E_DEPENDENCY_INSTALL_FAILED
 E_DEPENDENCY_RESOLUTION_FAILED
+E_DID_KEY
 E_ENCODING_INVALID
 E_ENCODING_LABEL
 E_ENCODING_UNAVAILABLE
@@ -1541,6 +1580,9 @@ E_GENERIC_PARAMETER
 E_HASH_MISMATCH
 E_HASH_MISSING
 E_HEX_INVALID
+E_HLC
+E_HLC_COUNTER
+E_HLC_DRIFT
 E_HTTP_BODY_TOO_LARGE
 E_HTTP_CLOSED
 E_HTTP_HEADER_INVALID
@@ -1594,6 +1636,9 @@ E_MATCH_PATTERN
 E_MATCH_TYPE
 E_MATCH_UNCLOSED
 E_MATCH_VARIANT
+E_MERGE_ID
+E_MERGE_INDEX
+E_MERGE_RUN
 E_META_INVALID
 E_META_TOO_LARGE
 E_MIME_DRAFT
@@ -1604,6 +1649,7 @@ E_MODULE_CYCLE
 E_MODULE_DEPTH
 E_MODULE_EMPTY
 E_MODULE_SIZE
+E_MULTIBASE
 E_NAME_AMBIGUOUS
 E_NAME_DUPLICATE
 E_NAME_INVALID
@@ -1699,6 +1745,8 @@ E_RESULT_TRY_FUNCTION
 E_RESULT_TRY_TYPE
 E_RETURN_MISSING
 E_SCOPE_ESCAPE
+E_SEAL_FORMAT
+E_SEAL_OPEN
 E_SEMVER_BUILD
 E_SEMVER_CORE
 E_SEMVER_IDENTIFIER
@@ -1808,6 +1856,7 @@ E_UTF8_INVALID
 E_UV_NOT_FOUND
 E_UV_UNAVAILABLE
 E_UV_VERSION_MISMATCH
+E_VARINT
 E_VERSION_EXISTS
 E_VERSION_INVALID
 E_WS_CLOSED
@@ -2195,4 +2244,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:7899230865ef7f3debc3e99e6723a5d09e366e70f55ec74388ced15fefae2671. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:b3f6eb02a37af1b8c9f4a78e4ed22afde91eed834c2769be90de60db0212192c. Validated by `cargo xtask agent-reference --check`. -->
