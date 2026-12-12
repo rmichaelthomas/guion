@@ -8706,6 +8706,15 @@ fn crypto_signature(function: CryptoFunction) -> (Vec<Type>, Type) {
         ),
         CryptoFunction::TlockRound => (vec![Type::Text], crypto_result_type(Type::Int)),
         CryptoFunction::DagCborEncode => (vec![Type::Json], crypto_result_type(Type::Bytes)),
+        CryptoFunction::Seal => (
+            vec![Type::Bytes, Type::Bytes, Type::Bytes, Type::Bytes],
+            crypto_result_type(Type::Bytes),
+        ),
+        CryptoFunction::Open => (
+            vec![Type::Bytes, Type::Bytes, Type::Bytes],
+            crypto_result_type(Type::Bytes),
+        ),
+        CryptoFunction::DagCborDecode => (vec![Type::Bytes], crypto_result_type(Type::Json)),
         CryptoFunction::TlockChainHash => (vec![Type::Text], crypto_result_type(Type::Bytes)),
         CryptoFunction::X509VerifyIssuedBy => (
             vec![Type::Bytes, Type::Bytes],
@@ -8890,6 +8899,43 @@ fn apply_crypto(
             Ok(crypto_result(
                 guion_crypto::dagcbor_encode(&json.to_value())
                     .map(|bytes| Value::Bytes(Shared::new(bytes))),
+            ))
+        }
+        CryptoFunction::Seal => {
+            // Popped in reverse: associated data, plaintext, nonce, key.
+            let mut parts: Vec<Shared<Vec<u8>>> = Vec::with_capacity(4);
+            for _ in 0..4 {
+                let Value::Bytes(data) = operands.pop().ok_or(TYPE)? else {
+                    return Err(TYPE);
+                };
+                parts.push(data);
+            }
+            Ok(crypto_result(
+                guion_crypto::seal(&parts[3], &parts[2], &parts[1], &parts[0])
+                    .map(|sealed| Value::Bytes(Shared::new(sealed))),
+            ))
+        }
+        CryptoFunction::Open => {
+            // Popped in reverse: associated data, sealed value, key.
+            let mut parts: Vec<Shared<Vec<u8>>> = Vec::with_capacity(3);
+            for _ in 0..3 {
+                let Value::Bytes(data) = operands.pop().ok_or(TYPE)? else {
+                    return Err(TYPE);
+                };
+                parts.push(data);
+            }
+            Ok(crypto_result(
+                guion_crypto::seal_open(&parts[2], &parts[1], &parts[0])
+                    .map(|plain| Value::Bytes(Shared::new(plain))),
+            ))
+        }
+        CryptoFunction::DagCborDecode => {
+            let Value::Bytes(data) = operands.pop().ok_or(TYPE)? else {
+                return Err(TYPE);
+            };
+            Ok(crypto_result(
+                guion_crypto::dagcbor_decode(&data)
+                    .map(|value| Value::Json(SharedJson::from_value(value))),
             ))
         }
         CryptoFunction::TlockChainHash => {

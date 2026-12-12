@@ -50,6 +50,21 @@ pub fn encoding_utf8_encode(text: Text) -> Bytes:
 pub fn dagcbor_encode(value: Json) -> Result[Bytes, StdError]:
     return native_crypto_dagcbor_encode(value)
 
+# dagcbor_decode reads canonical DAG-CBOR back into Json (artifact format 107). It is strict: for every
+# input it either fails or gives a value that dagcbor_encode turns back into exactly the same bytes, so
+# no value has two accepted encodings. Integers become numbers spelled as integers, 64-bit floats become
+# numbers with a point or exponent (2.0, -0.0, 5e-324), byte strings become {"/": {"bytes":
+# "<padded base64>"}} and tag 42 becomes {"/": "b<base32 CID>"}. Refused with E_DAGCBOR_DECODE, whose
+# message names the offset of the first offending byte: an integer, length or tag not in its shortest
+# form; indefinite lengths and the break byte; map keys that are not text, out of order (encoded length,
+# then bytes) or repeated; any tag but 42, and tag 42 around anything but 0x00 and a well-formed CIDv1;
+# half and single floats, NaN and the infinities; simple values other than false, true and null; text
+# that is not UTF-8; trailing bytes, empty or truncated input; nesting deeper than 128 levels. One
+# limitation: a map with a "/" key is refused too, because in Json that key marks a link or a byte
+# string and such a map would come back encoded differently.
+pub fn dagcbor_decode(data: Bytes) -> Result[Json, StdError]:
+    return native_crypto_dagcbor_decode(data)
+
 # ---- Text encodings (artifact format 105) ------------------------------------------------------------
 #
 # Every encoding the WHATWG Encoding Standard defines is decoded, by that standard's own decoder

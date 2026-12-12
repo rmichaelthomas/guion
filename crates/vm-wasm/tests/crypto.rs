@@ -1,4 +1,4 @@
-//! The beacon cryptography in the browser VM. Every `Crypto` code (0 to 11) and the bit-operation
+//! The beacon cryptography in the browser VM. Every `Crypto` code (0 to 23) and the bit-operation
 //! `Codec` codes (15 to 19) run through the wasm ABI on the same recorded vectors as the native
 //! runtime, and the two must answer identically, including the error codes.
 
@@ -255,6 +255,19 @@ fn browser_crypto_vectors_match_native() {
         "tsa verify garbage=E_TSA_FORMAT",
         "tsa verify bad certificate=E_X509",
         "tsa response garbage=E_TSA_FORMAT",
+        // codes 21 and 22: draft-irtf-cfrg-xchacha-03 A.3.1
+        "seal draft vector=01404142434445464748494a4b4c4d4e4f5051525354555657bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff921f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780acf49",
+        "open draft vector=Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.",
+        "open other aad=E_SEAL_OPEN",
+        "open short=E_SEAL_FORMAT",
+        "seal short key=E_CRYPTO_INPUT",
+        "seal empty=01404142434445464748494a4b4c4d4e4f50515253545556571dac8f73146d1e9da796cb7f7221a5df",
+        // code 23
+        "dagcbor decode={\"a\":[true,null,-1.5],\"aa\":\"x\",\"b\":1}",
+        "dagcbor decode link={\"/\":\"bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+        "dagcbor decode bytes={\"/\":{\"bytes\":\"AQID\"}}",
+        "dagcbor decode non-canonical=E_DAGCBOR_DECODE",
+        "dagcbor decode unsorted=E_DAGCBOR_DECODE",
         // codec 15 to 19
         "and=8",
         "or=14",

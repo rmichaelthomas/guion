@@ -1606,6 +1606,21 @@ mod tests {
     }
 
     #[test]
+    fn old_format_rejects_seal_and_decode_crypto_ops() {
+        for (function, code) in [
+            (CryptoFunction::Seal, 21),
+            (CryptoFunction::Open, 22),
+            (CryptoFunction::DagCborDecode, 23),
+        ] {
+            assert_gated(Op::Crypto(function), 107);
+            assert_eq!(function.code(), code);
+        }
+        // Codes 0 to 20 keep their first formats.
+        assert_gated(Op::Crypto(CryptoFunction::TsaVerify), TSA_FIRST_FORMAT);
+        assert_gated(Op::Crypto(CryptoFunction::DagCborEncode), 82);
+    }
+
+    #[test]
     fn old_format_rejects_tsa_crypto_ops() {
         for (function, code) in [
             (CryptoFunction::TsaRequest, 17),
@@ -4717,7 +4732,7 @@ impl CodecFunction {
 }
 
 /// Pure cryptographic functions behind `Op::Crypto`, implemented in the `guion-crypto` crate.
-/// Codes are part of artifact formats 78 to 87 (see `first_format`) and append-only: a later release adds codes after the
+/// Codes are part of artifact formats 78 to 107 (see `first_format`) and append-only: a later release adds codes after the
 /// last one and never renumbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CryptoFunction {
@@ -4768,10 +4783,17 @@ pub enum CryptoFunction {
     TsaVerify,
     /// The certificates embedded in an RFC 3161 token (code 20, format 87).
     TsaCertificates,
+    /// XChaCha20-Poly1305 sealing over key, nonce, plaintext and associated data, the nonce an
+    /// operand so the instruction stays pure (code 21, format 107).
+    Seal,
+    /// Opening of a sealed value under key and associated data (code 22, format 107).
+    Open,
+    /// Strict DAG-CBOR decoding into a `Json` value (code 23, format 107).
+    DagCborDecode,
 }
 
 impl CryptoFunction {
-    const ALL: [CryptoFunction; 21] = [
+    const ALL: [CryptoFunction; 24] = [
         CryptoFunction::Sha512,
         CryptoFunction::Sha3_512,
         CryptoFunction::RsaVerify,
@@ -4793,6 +4815,9 @@ impl CryptoFunction {
         CryptoFunction::TsaResponseToken,
         CryptoFunction::TsaVerify,
         CryptoFunction::TsaCertificates,
+        CryptoFunction::Seal,
+        CryptoFunction::Open,
+        CryptoFunction::DagCborDecode,
     ];
 
     /// The first artifact format that may carry this function; older formats reject it.
@@ -4816,6 +4841,7 @@ impl CryptoFunction {
             | CryptoFunction::TsaResponseToken
             | CryptoFunction::TsaVerify
             | CryptoFunction::TsaCertificates => 87,
+            CryptoFunction::Seal | CryptoFunction::Open | CryptoFunction::DagCborDecode => 107,
         }
     }
 
@@ -4854,6 +4880,9 @@ impl CryptoFunction {
             CryptoFunction::TsaResponseToken => "CryptoTsaResponseToken",
             CryptoFunction::TsaVerify => "CryptoTsaVerify",
             CryptoFunction::TsaCertificates => "CryptoTsaCertificates",
+            CryptoFunction::Seal => "CryptoSeal",
+            CryptoFunction::Open => "CryptoOpen",
+            CryptoFunction::DagCborDecode => "CryptoDagCborDecode",
         }
     }
 
@@ -4886,6 +4915,9 @@ impl CryptoFunction {
             CryptoFunction::TsaRequest => 2,
             CryptoFunction::TsaResponseToken | CryptoFunction::TsaCertificates => 1,
             CryptoFunction::TsaVerify => 4,
+            CryptoFunction::Seal => 4,
+            CryptoFunction::Open => 3,
+            CryptoFunction::DagCborDecode => 1,
         }
     }
 }
@@ -6777,7 +6809,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 106;
+    pub const CURRENT_VERSION: u32 = 107;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -7298,6 +7330,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "the sleep instruction requires artifact format 88",
+            ));
+        }
+        if self.format_version < 107 && artifact_uses_crypto_from(self, 107) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "sealing (crypto_seal, crypto_open) and dagcbor_decode require artifact format 107",
             ));
         }
         if self.format_version < 87 && artifact_uses_tsa_crypto(self) {
@@ -10143,6 +10181,14 @@ fn artifact_uses_sleep(artifact: &Artifact) -> bool {
             .code
             .iter()
             .any(|instruction| matches!(instruction.op, Op::Sleep))
+    })
+}
+
+fn artifact_uses_crypto_from(artifact: &Artifact, format: u32) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Crypto(crypto) if crypto.first_format() == format)
+        })
     })
 }
 

@@ -3985,6 +3985,35 @@
       "operation": "CryptoTsaCertificates"
     },
     {
+      "name": "native_crypto_seal",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Bytes",
+        "Bytes"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "CryptoSeal"
+    },
+    {
+      "name": "native_crypto_open",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Bytes"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "CryptoOpen"
+    },
+    {
+      "name": "native_crypto_dagcbor_decode",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Json, Record[StdError]]",
+      "operation": "CryptoDagCborDecode"
+    },
+    {
       "name": "native_crypto_x509_rsa_public_key",
       "parameters": [
         "Bytes"
