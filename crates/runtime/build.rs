@@ -5,6 +5,7 @@ const LIBICAL_SHA256: &str = "cc09a3ac41d60e6144e644bd3fcf97d47106d659c4a0b89651
 fn main() {
     println!("cargo:rerun-if-changed=../../native/vendor/libical-4.0.5.tar.gz");
     println!("cargo:rerun-if-changed=../../native/libical_bridge.c");
+    println!("cargo:rerun-if-changed=../../native/libical_golden.c");
     let manifest = PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR").expect("Cargo provides manifest directory"),
     );
@@ -85,6 +86,7 @@ fn main() {
     }
     cc::Build::new()
         .file(manifest.join("../../native/libical_bridge.c"))
+        .file(manifest.join("../../native/libical_golden.c"))
         .include(&include)
         // Static linking: without this the Windows headers declare the functions dllimport.
         .define("LIBICAL_ICAL_STATIC_DEFINE", None)

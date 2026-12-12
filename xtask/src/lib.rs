@@ -10,4 +10,6 @@ pub mod release;
 pub mod runner;
 pub mod snapshot;
 pub mod surface_diff;
+pub mod libical_golden;
+pub mod tz_data;
 pub mod unicode_data;

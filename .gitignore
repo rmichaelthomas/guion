@@ -46,3 +46,4 @@ __pycache__/
 /crates/unicode/inputs/
 /evaluation/development/regex/harness/target/
 /evaluation/development/regex/rebar-data/
+/crates/tz/inputs/
