@@ -1095,8 +1095,22 @@ fn timestamp_example_replays_offline() {
 /// Format 106 added a label count to every record field. A test that patches an older format
 /// number into a current artifact's header first re-encodes the body at format 105, the layout
 /// the older formats share, so only the instruction gate it tests can refuse it.
+///
+/// Every program that imports `std:crypto` also holds its sealing and decoding functions, whose
+/// codes arrived in format 107. They are swapped for code 0 (format 78) here: the bytes are only
+/// read back to check the reader's gate for an older code, never run.
 fn before_labels(bytes: &[u8]) -> Vec<u8> {
+    use guion_model::{CryptoFunction, Op};
     let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    for function in &mut artifact.functions {
+        for instruction in &mut function.code {
+            if let Op::Crypto(code) = &mut instruction.op {
+                if code.first_format() > 105 {
+                    *code = CryptoFunction::Sha512;
+                }
+            }
+        }
+    }
     artifact.format_version = 105;
     artifact
         .to_bytes()

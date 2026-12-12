@@ -383,14 +383,23 @@ fn random_value(rng: &mut Rng, depth: u32) -> Value {
     }
 }
 
+/// With `GUION_DAGCBOR_DUMP` set to a path, also writes each encoding and its decoded value, one
+/// `hex<TAB>json` line each, for the verification script to decode with an independent
+/// implementation and compare.
 #[test]
 fn seeded_random_round_trip() {
     let mut rng = Rng(0x5eed_da90_cb0e);
+    let mut dump = String::new();
     for _ in 0..10_000 {
         let value = random_value(&mut rng, 0);
         let bytes = dagcbor_encode(&value).unwrap();
         let decoded = dagcbor_decode(&bytes).unwrap();
         assert_eq!(dagcbor_encode(&decoded).unwrap(), bytes, "{value:?}");
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        dump.push_str(&format!("{hex}\t{decoded}\n"));
+    }
+    if let Ok(path) = std::env::var("GUION_DAGCBOR_DUMP") {
+        std::fs::write(path, dump).unwrap();
     }
 }
 

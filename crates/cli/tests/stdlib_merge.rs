@@ -160,10 +160,7 @@ impl Replica {
             return;
         }
         self.apply_now(&op);
-        loop {
-            let Some(at) = self.held.iter().position(|op| self.ready(op)) else {
-                break;
-            };
+        while let Some(at) = self.held.iter().position(|op| self.ready(op)) {
             let op = self.held.remove(at);
             self.apply_now(&op);
         }
