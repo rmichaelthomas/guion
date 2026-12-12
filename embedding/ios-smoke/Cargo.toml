@@ -1,0 +1,24 @@
+# The full Guion runtime inside an iOS app: a static library the Swift app in `app/` links.
+# Outside the workspace, built for the iOS targets only by `embedding/ios-smoke/build.sh`.
+[package]
+name = "guion-ios-smoke"
+version = "0.13.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+# No `jit`: iOS gives an app no memory it may write and then execute.
+guion-runtime = { path = "../../crates/runtime", default-features = false }
+guion-model = { path = "../../crates/model" }
+
+[profile.release]
+debug = false
+strip = false
+lto = "thin"
+codegen-units = 1
+
+[workspace]

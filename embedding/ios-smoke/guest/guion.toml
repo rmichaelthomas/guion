@@ -1,0 +1,14 @@
+[project]
+name = "ios-smoke"
+version = "0.1.0"
+entry = "main.gu"
+
+[runtime]
+# Row 8 builds a 100,000-position sequence in one call, as
+# crates/runtime/examples/merge_seal_speed.rs does; the allocation budget is a
+# cumulative estimate of what the program makes, not memory held at once.
+instruction_limit = 50000000000
+allocation_limit_bytes = 68719476736
+
+[capabilities]
+files = ["read", "write"]

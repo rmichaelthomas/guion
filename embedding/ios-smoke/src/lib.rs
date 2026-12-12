@@ -1,0 +1,348 @@
+//! The iOS smoke test: Guion's full runtime, without machine code, inside an app.
+//!
+//! The app calls `guion_smoke_run(bundle_dir, work_dir)` once. It loads `smoke.gub` from the
+//! bundle, runs the eight checks below through `Instance::invoke`, and returns a JSON object that
+//! the caller frees with `guion_smoke_free`:
+//!
+//! ```json
+//! {"native_functions": 0, "tzdb": "2026c", "rows": [{"id": 1, "name": "...", "pass": true, "detail": "...", "ms": 1.2}]}
+//! ```
+//!
+//! 1. 1,000 calls of a function that does nothing.
+//! 2. SQLite: a database in `work_dir`, 1,000 rows, a sum read back.
+//! 3. Ed25519 (RFC 8032 test 1) and did:key.
+//! 4. Seal and open 1 MiB.
+//! 5. DAG-CBOR encode, decode, encode.
+//! 6. `resolve_local` in America/Los_Angeles for 2026: exact, gap, fold; zone data 2026c.
+//! 7. `calendar_parse` with the calendar's own VTIMEZONE and with a named zone.
+//! 8. std:merge: p99 of 1,000 single-character inserts and 1,000 lookups on 100,000 positions.
+//!    The p99 bound (2 ms) is checked on a device; in the simulator the row reports only.
+
+use guion_model::{Artifact, BigInt, Value};
+use guion_runtime::{HostPolicy, Instance, Runtime};
+use std::ffi::{c_char, CStr, CString};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// The p99 a call may take in row 8, on a device.
+pub const MERGE_P99_LIMIT_MS: f64 = 2.0;
+
+/// The checks' rows, and how many functions ran as machine code (always 0 without `jit`).
+pub struct Report {
+    pub rows: Vec<Row>,
+    pub native_functions: usize,
+}
+
+pub struct Row {
+    pub id: u32,
+    pub name: &'static str,
+    pub pass: bool,
+    pub detail: String,
+    pub ms: f64,
+}
+
+fn int(value: i64) -> Value {
+    Value::Int(BigInt::from_i64(value))
+}
+
+fn as_int(value: &Value) -> Option<i64> {
+    match value {
+        Value::Int(number) => number.to_i64(),
+        _ => None,
+    }
+}
+
+fn as_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Text(text) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
+fn call(instance: &mut Instance, name: &str, args: Vec<Value>) -> Result<Value, String> {
+    instance
+        .invoke(name, args)
+        .map_err(|error| format!("{name}: {}: {}", error.code, error.message))
+}
+
+fn millis(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1e3
+}
+
+fn percentile(times: &mut [Duration], q: f64) -> Duration {
+    times.sort();
+    times[((times.len() as f64 - 1.0) * q).round() as usize]
+}
+
+/// Runs `check`, timing it, and turns its outcome into a row.
+fn row(
+    rows: &mut Vec<Row>,
+    id: u32,
+    name: &'static str,
+    check: impl FnOnce() -> Result<(bool, String), String>,
+) {
+    let started = Instant::now();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check));
+    let ms = millis(started.elapsed());
+    let (pass, detail) = match outcome {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => (false, error),
+        Err(_) => (false, "panicked".to_owned()),
+    };
+    rows.push(Row {
+        id,
+        name,
+        pass,
+        detail,
+        ms,
+    });
+}
+
+/// Loads the guest program and runs the eight checks.
+pub fn run(bundle_dir: &Path, work_dir: &Path) -> Report {
+    let mut rows = Vec::new();
+    let artifact = match std::fs::read(bundle_dir.join("smoke.gub"))
+        .map_err(|error| format!("read smoke.gub: {error}"))
+        .and_then(|bytes| Artifact::from_bytes(&bytes).map_err(|error| format!("{error:?}")))
+    {
+        Ok(artifact) => artifact,
+        Err(error) => {
+            rows.push(Row {
+                id: 0,
+                name: "load the guest program",
+                pass: false,
+                detail: error,
+                ms: 0.0,
+            });
+            return Report {
+                rows,
+                native_functions: 0,
+            };
+        }
+    };
+    let policy = HostPolicy {
+        instruction_limit: 50_000_000_000,
+        // As in `crates/runtime/examples/merge_seal_speed.rs`: building 100,000 positions is one long
+        // call, and the allocation budget is a cumulative estimate, not memory held.
+        allocation_limit_bytes: 64 << 30,
+        file_root: Some(work_dir.to_path_buf()),
+        allow_file_read: true,
+        allow_file_write: true,
+        ..HostPolicy::default()
+    };
+    let mut instance = match Runtime::new().load(artifact, policy) {
+        Ok(instance) => instance,
+        Err(error) => {
+            rows.push(Row {
+                id: 0,
+                name: "load the guest program",
+                pass: false,
+                detail: format!("{}: {}", error.code, error.message),
+                ms: 0.0,
+            });
+            return Report {
+                rows,
+                native_functions: 0,
+            };
+        }
+    };
+    let instance_ref = &mut instance;
+    let instance = &mut *instance_ref;
+
+    row(&mut rows, 1, "invoke 1,000 times", || {
+        let mut times = Vec::with_capacity(1000);
+        for n in 0..1000 {
+            let started = Instant::now();
+            let value = call(instance, "ping", vec![int(n)])?;
+            times.push(started.elapsed());
+            if as_int(&value) != Some(n + 1) {
+                return Ok((false, format!("ping({n}) gave {value}")));
+            }
+        }
+        let median = percentile(&mut times, 0.5);
+        let p99 = percentile(&mut times, 0.99);
+        Ok((
+            true,
+            format!(
+                "median {:.4} ms, p99 {:.4} ms per call",
+                millis(median),
+                millis(p99)
+            ),
+        ))
+    });
+
+    row(&mut rows, 2, "SQLite", || {
+        let value = call(
+            instance,
+            "sqlite_check",
+            vec![Value::Text("smoke.db".into())],
+        )?;
+        let sum = as_int(&value);
+        Ok((
+            sum == Some(500_500),
+            format!("sum of 1..1000 read back: {value}"),
+        ))
+    });
+
+    row(&mut rows, 3, "Ed25519 and did:key", || {
+        let value = as_text(&call(instance, "identity_check", vec![])?).unwrap_or_default();
+        // The did:key of RFC 8032's test 1 public key.
+        let expected = "did:key:z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN4Zq7oMMsw";
+        Ok((value == expected, value))
+    });
+
+    row(&mut rows, 4, "seal and open 1 MiB", || {
+        let value = call(instance, "seal_check", vec![])?;
+        Ok((
+            as_int(&value) == Some(1 << 20),
+            format!("opened {value} bytes"),
+        ))
+    });
+
+    row(&mut rows, 5, "DAG-CBOR", || {
+        let value = as_text(&call(instance, "dagcbor_check", vec![])?).unwrap_or_default();
+        // dag-cbor's canonical form: map keys by length, then bytewise.
+        let expected = "a5616e8401020323626f6bf5646e616d6565736d6f6b65646e6f6e65f6666e6573746564a26161fb3ff800000000000061626178";
+        Ok((value == expected, value))
+    });
+
+    row(&mut rows, 6, "resolve_local, Los Angeles 2026", || {
+        let value = as_text(&call(instance, "zone_check", vec![])?).unwrap_or_default();
+        let expected = "exact 1783191600; gap; fold 1793521800 1793525400; 2026c";
+        Ok((value == expected, value))
+    });
+
+    row(&mut rows, 7, "calendar_parse, own and named zones", || {
+        let value = as_text(&call(instance, "calendar_check", vec![])?).unwrap_or_default();
+        let expected = "exact Office 1783180800; exact Europe/Berlin 1768474800";
+        Ok((value == expected, value))
+    });
+
+    row(&mut rows, 8, "std:merge speed", || {
+        let built = Instant::now();
+        let mut seq = call(instance, "build", vec![])?;
+        let built = millis(built.elapsed());
+        if as_int(&call(instance, "length", vec![seq.clone()])?) != Some(100_000) {
+            return Ok((false, "the sequence is not 100,000 long".to_owned()));
+        }
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |limit: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % limit
+        };
+        let mut inserts = Vec::with_capacity(1000);
+        for counter in 0..1000 {
+            let at = next(100_000 + counter as u64 + 1) as i64;
+            let started = Instant::now();
+            seq = call(instance, "insert_one", vec![seq, int(at), int(counter)])?;
+            inserts.push(started.elapsed());
+        }
+        let mut lookups = Vec::with_capacity(1000);
+        for _ in 0..1000 {
+            let index = next(101_000) as i64;
+            let id = call(instance, "id_at", vec![seq.clone(), int(index)])?;
+            let started = Instant::now();
+            let found = call(instance, "index_of", vec![seq.clone(), id])?;
+            lookups.push(started.elapsed());
+            if as_int(&found) != Some(index) {
+                return Ok((false, format!("index_of gave {found}, expected {index}")));
+            }
+        }
+        let insert = millis(percentile(&mut inserts, 0.99));
+        let lookup = millis(percentile(&mut lookups, 0.99));
+        Ok((
+            true,
+            format!(
+                "p99 insert {insert:.3} ms, p99 fugue_index_of {lookup:.3} ms (build {built:.0} ms); \
+                 P99_MS {insert:.3} {lookup:.3}"
+            ),
+        ))
+    });
+    let native_functions = instance_ref.native_function_count();
+    Report {
+        rows,
+        native_functions,
+    }
+}
+
+fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+pub fn report(report: &Report) -> String {
+    let rows: Vec<String> = report
+        .rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{{\"id\":{},\"name\":{},\"pass\":{},\"detail\":{},\"ms\":{:.3}}}",
+                row.id,
+                json_string(row.name),
+                row.pass,
+                json_string(&row.detail),
+                row.ms
+            )
+        })
+        .collect();
+    format!(
+        "{{\"native_functions\":{},\"tzdb\":{},\"rows\":[{}]}}",
+        report.native_functions,
+        json_string(guion_runtime::stdlib_services::IANA_TZDB_VERSION),
+        rows.join(",")
+    )
+}
+
+fn path_from(pointer: *const c_char) -> Option<PathBuf> {
+    if pointer.is_null() {
+        return None;
+    }
+    // SAFETY: the caller passes a NUL-terminated string that outlives this call.
+    let text = unsafe { CStr::from_ptr(pointer) };
+    Some(PathBuf::from(text.to_str().ok()?))
+}
+
+/// Runs the smoke test. `bundle_dir` holds `smoke.gub`; `work_dir` is writable. Returns a JSON
+/// report owned by the caller, to be released with `guion_smoke_free`.
+///
+/// # Safety
+///
+/// Both arguments are NUL-terminated UTF-8 paths, valid for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn guion_smoke_run(
+    bundle_dir: *const c_char,
+    work_dir: *const c_char,
+) -> *mut c_char {
+    let json = match (path_from(bundle_dir), path_from(work_dir)) {
+        (Some(bundle), Some(work)) => report(&run(&bundle, &work)),
+        _ => "{\"error\":\"bundle_dir and work_dir must be UTF-8 paths\"}".to_owned(),
+    };
+    CString::new(json).map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
+/// Releases a report returned by `guion_smoke_run`.
+///
+/// # Safety
+///
+/// `report` is null or a pointer `guion_smoke_run` returned, not yet freed.
+#[no_mangle]
+pub unsafe extern "C" fn guion_smoke_free(report: *mut c_char) {
+    if !report.is_null() {
+        // SAFETY: it came from `CString::into_raw` in `guion_smoke_run`.
+        drop(unsafe { CString::from_raw(report) });
+    }
+}
