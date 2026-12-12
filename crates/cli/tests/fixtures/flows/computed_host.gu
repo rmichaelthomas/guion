@@ -1,0 +1,12 @@
+import "participant.gu"
+
+fn main() -> Int:
+    let given = args()
+    if len(given) == 0:
+        return 1
+    let headers: Map[Text, Text] = {}
+    match http_request("POST", given[0], headers, sample().school):
+        Ok(_):
+            return 0
+        Err(_):
+            return 1

@@ -278,6 +278,7 @@ fn old_format_rejects_crypto_ops() {
     artifact.format_version = previous;
     assert_eq!(artifact.to_bytes().unwrap_err().code, "E_ARTIFACT_VERSION");
     let mut old = current;
+    old = before_labels(&old);
     old[4..8].copy_from_slice(&previous.to_le_bytes());
     assert_eq!(
         Artifact::from_bytes(&old).unwrap_err().code,
@@ -468,6 +469,7 @@ fn old_format_rejects_signature_codes_but_keeps_hashes() {
     artifact.format_version = previous;
     assert_eq!(artifact.to_bytes().unwrap_err().code, "E_ARTIFACT_VERSION");
     let mut old = current;
+    old = before_labels(&old);
     old[4..8].copy_from_slice(&previous.to_le_bytes());
     assert_eq!(
         Artifact::from_bytes(&old).unwrap_err().code,
@@ -527,6 +529,7 @@ fn old_format_rejects_bls_ops() {
     artifact.format_version = previous;
     assert_eq!(artifact.to_bytes().unwrap_err().code, "E_ARTIFACT_VERSION");
     let mut old = current;
+    old = before_labels(&old);
     old[4..8].copy_from_slice(&previous.to_le_bytes());
     assert_eq!(
         Artifact::from_bytes(&old).unwrap_err().code,
@@ -613,6 +616,7 @@ fn old_format_rejects_tlock_ops() {
     artifact.format_version = previous;
     assert_eq!(artifact.to_bytes().unwrap_err().code, "E_ARTIFACT_VERSION");
     let mut old = current;
+    old = before_labels(&old);
     old[4..8].copy_from_slice(&previous.to_le_bytes());
     assert_eq!(
         Artifact::from_bytes(&old).unwrap_err().code,
@@ -676,6 +680,7 @@ fn old_format_rejects_dagcbor_op() {
     artifact.format_version = previous;
     assert_eq!(artifact.to_bytes().unwrap_err().code, "E_ARTIFACT_VERSION");
     let mut old = current;
+    old = before_labels(&old);
     old[4..8].copy_from_slice(&previous.to_le_bytes());
     assert_eq!(
         Artifact::from_bytes(&old).unwrap_err().code,
@@ -790,6 +795,7 @@ fn old_format_rejects_chain_hash_and_issuer_ops() {
     artifact.format_version = previous;
     assert_eq!(artifact.to_bytes().unwrap_err().code, "E_ARTIFACT_VERSION");
     let mut old = current;
+    old = before_labels(&old);
     old[4..8].copy_from_slice(&previous.to_le_bytes());
     assert_eq!(
         Artifact::from_bytes(&old).unwrap_err().code,
@@ -820,6 +826,7 @@ fn old_format_rejects_x509_name_and_validity_ops() {
     artifact.format_version = previous;
     assert_eq!(artifact.to_bytes().unwrap_err().code, "E_ARTIFACT_VERSION");
     let mut old = current;
+    old = before_labels(&old);
     old[4..8].copy_from_slice(&previous.to_le_bytes());
     assert_eq!(
         Artifact::from_bytes(&old).unwrap_err().code,
@@ -909,6 +916,7 @@ fn old_format_rejects_ed25519_codes() {
     artifact.format_version = previous;
     assert_eq!(artifact.to_bytes().unwrap_err().code, "E_ARTIFACT_VERSION");
     let mut old = current;
+    old = before_labels(&old);
     old[4..8].copy_from_slice(&previous.to_le_bytes());
     assert_eq!(
         Artifact::from_bytes(&old).unwrap_err().code,
@@ -1045,6 +1053,7 @@ fn old_format_rejects_tsa_codes() {
     artifact.format_version = previous;
     assert_eq!(artifact.to_bytes().unwrap_err().code, "E_ARTIFACT_VERSION");
     let mut old = current;
+    old = before_labels(&old);
     old[4..8].copy_from_slice(&previous.to_le_bytes());
     assert_eq!(
         Artifact::from_bytes(&old).unwrap_err().code,
@@ -1081,4 +1090,15 @@ fn timestamp_example_replays_offline() {
         .expect("guion starts");
     assert_success(&checked);
     assert!(!String::from_utf8_lossy(&checked.stderr).contains("warning"));
+}
+
+/// Format 106 added a label count to every record field. A test that patches an older format
+/// number into a current artifact's header first re-encodes the body at format 105, the layout
+/// the older formats share, so only the instruction gate it tests can refuse it.
+fn before_labels(bytes: &[u8]) -> Vec<u8> {
+    let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    artifact.format_version = 105;
+    artifact
+        .to_bytes()
+        .expect("no labels and nothing newer than format 105")
 }

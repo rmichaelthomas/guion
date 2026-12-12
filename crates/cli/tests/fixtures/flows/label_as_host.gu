@@ -1,0 +1,8 @@
+import "participant.gu"
+
+fn main() -> Int:
+    match http_get("https://" + sample().school + ".example.org/"):
+        Ok(_):
+            return 0
+        Err(_):
+            return 1

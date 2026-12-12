@@ -200,3 +200,48 @@ fn the_step_budget_covers_work_done_inside_higher_order_builtins() {
         .expect_err("budget runs out inside the callee");
     assert_eq!(error.code, "R_STEP_LIMIT");
 }
+
+/// What the data-terms checker needs in the browser: `json_parse` and `toml_parse` (from
+/// `std:json` and `std:toml`) run under `PortableHost::invoke` with no capabilities, by the same
+/// parsers the native runtime uses.
+#[test]
+fn json_and_toml_parsing_run_in_the_portable_host() {
+    use std::{collections::HashMap, fs, path::Path};
+
+    let root = std::env::temp_dir().join(format!(
+        "guion-vm-json-toml-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let entry = root.join("main.gu");
+    fs::write(
+        &entry,
+        "import \"std:json\"\nimport \"std:toml\"\n\nfn main() -> Int:\n    return 0\n\npub fn both(json: Text, toml: Text) -> Text:\n    let value = unwrap(json_parse(json))\n    match toml_parse(toml):\n        Ok(document):\n            match toml_get_text(document, [\"owner\"]):\n                Ok(owner):\n                    return json_stringify(json_get(value, \"a\")) + \" \" + owner\n                Err(error):\n                    return \"toml get: \" + error.message\n        Err(error):\n            return \"toml: \" + error.message\n",
+    )
+    .unwrap();
+    let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../language/stdlib");
+    let compiled =
+        guion_compiler::compile_project_with_roots(&entry, &root, Some(&stdlib), &HashMap::new())
+            .expect("fixture compiles");
+    let _ = fs::remove_dir_all(&root);
+    let artifact = Arc::new(Artifact::from_bytes(&compiled.to_bytes().unwrap()).unwrap());
+    let mut host = PortableHost::new(artifact, VmLimits::default());
+    let run = host
+        .invoke(
+            "both",
+            vec![
+                Value::Text("{\"a\": [1, {\"b\": true}]}".into()),
+                Value::Text("owner = \"Riverside Youth League\"\n".into()),
+            ],
+            1_000_000,
+        )
+        .expect("json_parse and toml_parse run without a host");
+    assert_eq!(
+        run.return_value,
+        Value::Text("[1,{\"b\":true}] Riverside Youth League".into())
+    );
+}

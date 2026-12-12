@@ -1,0 +1,6 @@
+fn report(problem: Text) -> Unit:
+    eprint("failed: " + problem)
+
+fn main() -> Int:
+    report("nothing")
+    return 0

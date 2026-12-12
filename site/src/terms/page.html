@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#e9ede3">
+<meta name="description" content="Check software against data terms in your browser: rules the owner of some data writes about where it may go. Nothing you pick leaves the page.">
+<link rel="icon" type="image/svg+xml" href="../brand/mark.svg">
+<link rel="apple-touch-icon" href="../brand/mark-180.png">
+<title>Data terms — check where data may go, in your browser</title>
+<style>
+{{css}}
+</style>
+</head>
+<body>
+<a class="skip" href="#content">Skip to the page</a>
+<header class="navwrap"><div class="shell nav">
+<a class="wordmark" href="../"><span class="brandmark" aria-hidden="true">g</span><span class="wm">guion</span></a>
+<nav class="navlinks" aria-label="Page sections"><a href="#check">Check</a><a href="#write">Write terms</a><a href="#how">How it works</a><a href="../">Guion</a></nav>
+</div></header>
+<main id="content">
+<section class="section" id="check">
+<div class="shell">
+<div class="sectionhead">
+<div><p class="overline">Data terms</p><h2>Where may this data go?<br><span class="serif">Ask the owner’s rules.</span></h2></div>
+<p>Data terms are rules written by whoever owns some data, saying where it may and may not go. Pick the terms and what a system can do with data, and this page checks one against the other. The checker runs in your browser. The files you pick are never sent anywhere.</p>
+</div>
+<form id="terms-check" class="terms-form" aria-describedby="terms-privacy">
+<fieldset class="terms-mode">
+<legend class="smallcaps">What to check</legend>
+<label><input type="radio" name="terms-mode" value="surface" checked> A surface: what a program can do (<code>guion inspect --flows --json</code>)</label>
+<label><input type="radio" name="terms-mode" value="cutter"> A Cutter catalog (<code>.cutter/catalog.json</code>)</label>
+<label><input type="radio" name="terms-mode" value="diff"> Two results, to see what changed</label>
+</fieldset>
+<div class="terms-files">
+<p class="terms-for-check"><label for="terms-file">Terms (<code>terms.toml</code>)</label><input type="file" id="terms-file" accept=".toml,text/plain"></p>
+<p class="terms-for-surface"><label for="terms-surface">Surface (JSON)</label><input type="file" id="terms-surface" accept=".json,application/json"></p>
+<p class="terms-for-cutter"><label for="terms-catalog">Cutter catalog (JSON)</label><input type="file" id="terms-catalog" accept=".json,application/json"></p>
+<p class="terms-for-cutter"><label for="terms-system">System name, as in <code>[systems.NAME]</code></label><input type="text" id="terms-system" autocomplete="off" spellcheck="false"></p>
+<p class="terms-for-diff"><label for="terms-old">Earlier result (JSON)</label><input type="file" id="terms-old" accept=".json,application/json"></p>
+<p class="terms-for-diff"><label for="terms-new">Later result (JSON)</label><input type="file" id="terms-new" accept=".json,application/json"></p>
+</div>
+<p><button type="submit" class="btn btn-primary">Check <span aria-hidden="true">▸</span></button></p>
+</form>
+<p id="terms-privacy" class="fineprint">Your files are read by this page and passed to a checker running in WebAssembly, with no access to the network, files or clock. This page requests only its own two files (the virtual machine and the checker), the first time you press Check or Check these terms.</p>
+<p id="terms-status" role="status"></p>
+<div class="terms-result">
+<pre id="terms-report" class="terms-report" aria-live="polite" aria-label="Checker report"></pre>
+<div><p class="smallcaps">The terms, in words</p><pre id="terms-explain" class="terms-explain" aria-label="The terms in plain sentences"></pre></div>
+</div>
+<p><a id="terms-download" class="btn" href="#check" hidden>Download the result (JSON)</a></p>
+<noscript><p class="fineprint">JavaScript is off, so the checker cannot run here. The same checker runs on the command line: <code>guion terms check --terms terms.toml src/main.gu</code>.</p></noscript>
+</div>
+</section>
+<section class="section" id="write">
+<div class="shell">
+<div class="sectionhead">
+<div><p class="overline">Write terms</p><h2>Say where your data <span class="serif">may go.</span></h2></div>
+<p>If you own some data, write a rule for each place it may or may not go, and why. The page writes <code>terms.toml</code>, checks it here, reads it back to you in plain sentences, and offers it as a download. Nothing is sent anywhere.</p>
+</div>
+<form id="terms-writer" class="terms-form">
+<div class="tf-head">
+<p><label for="tf-owner">Who owns the data</label><input type="text" id="tf-owner" autocomplete="organization"></p>
+<p><label for="tf-version">Version of these terms</label><input type="text" id="tf-version" inputmode="numeric" value="1"></p>
+<p><label for="tf-summary">In one sentence, what these terms are about</label><input type="text" id="tf-summary"></p>
+</div>
+<div id="tf-rules" class="tf-rules"></div>
+<template id="tf-rule"><fieldset class="tf-row"><legend class="sr-only">A rule</legend>
+<label>Which data <input type="text" class="tf-data" placeholder="youth_record, or * for any" spellcheck="false"></label>
+<label>Allowed? <select class="tf-effect"><option value="permit">may</option><option value="forbid">may not</option></select></label>
+<label>Where to <select class="tf-kind">{{terms-kind-options}}</select></label>
+<label>Exactly where <input type="text" class="tf-target" spellcheck="false"></label>
+<label class="tf-why">Why <input type="text" class="tf-because"></label>
+<button type="button" class="tf-remove btn">Remove</button>
+</fieldset></template>
+<p><button type="button" id="tf-add" class="btn">Add a rule</button> <button type="submit" class="btn btn-primary">Check these terms <span aria-hidden="true">▸</span></button></p>
+</form>
+<p id="tf-status" role="status"></p>
+<pre id="tf-explain" class="terms-explain" aria-live="polite" aria-label="The terms you wrote, in plain sentences"></pre>
+<p><a id="tf-download" class="btn" href="#write" hidden>Download terms.toml</a></p>
+</div>
+</section>
+<section class="section" id="how">
+<div class="shell">
+<div class="sectionhead">
+<div><p class="overline">How it works</p><h2>One checker, <span class="serif">two places.</span></h2></div>
+</div>
+<ul class="terms-notes">
+<li>Each place data can go gets one outcome: <strong>forbidden</strong>, <strong>permitted</strong>, <strong>not covered</strong> (labelled data no rule permits) or <strong>cannot tell</strong> (what decides it is not known, and the report says what).</li>
+<li>A flow from a Cutter catalog <em>may reach</em> a place: Cutter reads files, not data. A declared surface is <em>stated, not verified</em>.</li>
+<li>This page runs the same checker as <code>guion terms check</code>: a Guion package with no capabilities, compiled once. Given the same files, both give the same result.</li>
+<li>Results here are unsigned. Signed results come from <code>guion terms check --sign</code>, and <code>guion terms verify</code> checks them.</li>
+</ul>
+</div>
+</section>
+</main>
+<script type="module" src="../playground/terms.mjs"></script>
+</body>
+</html>

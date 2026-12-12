@@ -384,10 +384,58 @@ pub struct FlowState {
     pub locals: Vec<Option<Type>>,
 }
 
+thread_local! {
+    /// Values popped by the instruction being verified, and whether one was a function: how
+    /// [`stack_shapes`] learns each instruction's stack effect from the checks below.
+    static POPPED: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) };
+}
+
 fn pop_type(stack: &mut Vec<Type>, pc: usize) -> Result<Type, String> {
-    stack
+    let ty = stack
         .pop()
-        .ok_or_else(|| format!("stack underflow at instruction {pc}"))
+        .ok_or_else(|| format!("stack underflow at instruction {pc}"))?;
+    POPPED.with(|popped| {
+        let (count, function) = popped.get();
+        popped.set((count + 1, function || matches!(ty, Type::Fn(..))));
+    });
+    Ok(ty)
+}
+
+/// What one instruction does to the operand stack, as the verifier simulates it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StackShape {
+    pub pops: usize,
+    pub pushes: usize,
+    /// One of the popped values is a function value.
+    pub pops_function: bool,
+}
+
+/// The stack effect of every reachable instruction of every function (`None` for an instruction
+/// the verifier never reaches), from the same simulation that verifies the artifact.
+pub fn stack_shapes(artifact: &Artifact) -> Result<Vec<Vec<Option<StackShape>>>, RuntimeError> {
+    let erased;
+    let artifact = if artifact.uses_int_map() {
+        erased = artifact.without_int_maps();
+        &erased
+    } else {
+        artifact
+    };
+    verify_erased(artifact)?;
+    artifact
+        .functions
+        .iter()
+        .map(|function| {
+            let mut shapes = vec![None; function.code.len()];
+            verify_stack_recording(function, artifact, Some(&mut shapes)).map_err(|message| {
+                RuntimeError::new(
+                    "R_ARTIFACT_INVALID",
+                    format!("function `{}`: {message}", function.name),
+                    Span::default(),
+                )
+            })?;
+            Ok(shapes)
+        })
+        .collect()
 }
 
 fn value_type(value: &Value) -> Option<Type> {
@@ -444,6 +492,14 @@ fn value_type(value: &Value) -> Option<Type> {
 }
 
 fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result<(), String> {
+    verify_stack_recording(function, artifact, None)
+}
+
+fn verify_stack_recording(
+    function: &guion_model::Function,
+    artifact: &Artifact,
+    mut shapes: Option<&mut Vec<Option<StackShape>>>,
+) -> Result<(), String> {
     if function.code.is_empty() {
         return Err("function has no instructions".into());
     }
@@ -463,6 +519,8 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
         let instruction = &function.code[pc];
         let mut state = states[pc].clone().unwrap();
         let mut successors = Vec::new();
+        let height = state.stack.len();
+        POPPED.with(|popped| popped.set((0, false)));
         match &instruction.op {
             Op::Const(value) => {
                 let ty = value_type(value).ok_or_else(|| {
@@ -3351,6 +3409,14 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
                 }
                 has_return = true;
             }
+        }
+        if let Some(shapes) = shapes.as_deref_mut() {
+            let (pops, pops_function) = POPPED.with(std::cell::Cell::get);
+            shapes[pc] = Some(StackShape {
+                pops,
+                pushes: (state.stack.len() + pops).saturating_sub(height),
+                pops_function,
+            });
         }
         if !matches!(
             instruction.op,

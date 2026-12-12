@@ -1,0 +1,8 @@
+import "participant.gu"
+
+fn announce(name: Text) -> Unit:
+    print("hello " + name)
+
+fn main() -> Int:
+    announce(sample().first_name)
+    return 0

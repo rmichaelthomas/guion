@@ -1,5 +1,5 @@
 {
-  "version": "guion 0.13.0 (artifact format 105, timezone data 2026c)",
+  "version": "guion 0.13.0 (artifact format 106, timezone data 2026c)",
   "artifactFormat": 61,
   "commands": [
     {
@@ -88,9 +88,9 @@
     },
     {
       "name": "inspect",
-      "args": "FILE.gu|FILE.gub [--json]",
+      "args": "FILE.gu|FILE.gub [--json|--flows]",
       "plain": "Show what a program is able to do, before it runs.",
-      "dev": "Prints artifact and function metadata plus statically reachable runtime effects.",
+      "dev": "Prints artifact and function metadata plus statically reachable runtime effects; --flows lists where labelled record fields can go.",
       "report": "guion_inspection_report v1"
     },
     {
@@ -99,6 +99,13 @@
       "plain": "Print what the program offers: its functions and records, and their types.",
       "dev": "Prints signatures; --json emits guion_api_report with parameter names, checked types and reachable effects.",
       "report": "guion_api_report v2"
+    },
+    {
+      "name": "terms",
+      "args": "check|validate|diff|verify|explain|key",
+      "plain": "Check a program against rules its data's owner wrote: where labelled data may go.",
+      "dev": "Reads terms.toml and a program, a declared surface or a Cutter catalog; prints each flow as permitted, forbidden, not covered or cannot tell; --sign and verify use Ed25519.",
+      "report": null
     },
     {
       "name": "doctor",

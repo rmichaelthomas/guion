@@ -1,0 +1,10 @@
+[terms]
+format = 1
+owner = "Riverside Youth League"
+version = 1
+summary = "Where anything the league holds may go."
+
+[[permit]]
+data = "*"
+to = { kind = "network.http", host = "records.example.org" }
+because = "The system of record we chose."

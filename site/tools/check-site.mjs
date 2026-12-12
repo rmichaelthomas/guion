@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { withoutProjectLinks } from './lib/project-links.mjs';
 
 const MAX_PAGE_BYTES = 400 * 1024;
-const ALLOWED_SCRIPT = /^<script type="module" src="(?:\.\.\/)?playground\/loader\.mjs"><\/script>$/;
+const ALLOWED_SCRIPT = /^<script type="module" src="(?:\.\.\/)?playground\/(?:loader|terms)\.mjs"><\/script>$/;
 const REMOTE = /^(?:\/|https?:|\/\/)/i;
 // A canonical link names the page's own public address; it is metadata, not a request.
 const CANONICAL = /<link rel="canonical" href="https:\/\/rmichaelthomas\.github\.io\/guion\/">/g;
@@ -29,7 +29,7 @@ const isInternalPath = (value) => value !== '' && !value.startsWith('#') && !/^(
 /**
  * Check the deployed directory against the site's rules.
  * R1 every file is linked (or a declared asset) · R2 anchors resolve · R3 no absolute or remote URLs but the canonical link and links to the project's own GitHub ·
- * R4 the only scripts are the playground loader and structured data · R5 evidence hashes match · R6 page weight · R7 .nojekyll
+ * R4 the only scripts are the playground loader, the data terms page's module and structured data · R5 evidence hashes match · R6 page weight · R7 .nojekyll
  */
 export async function checkSite(publicDir) {
   const errors = [];

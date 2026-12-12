@@ -627,6 +627,35 @@
   .start-steps .prints .smallcaps { color: var(--muted); }
   .start-steps .prints code { color: var(--ink); }
   @media (max-width: 52rem) { .start-steps { grid-template-columns: minmax(0, 1fr); } }
+
+  /* ---------- Data terms page ---------- */
+  .terms-form { display: grid; gap: 1.1rem; max-width: 52rem; padding: 1.3rem; border: 1px solid var(--line); border-radius: 18px; background: color-mix(in srgb, var(--paper, #fff) 70%, transparent); }
+  .terms-mode { display: grid; gap: .45rem; border: 0; padding: 0; margin: 0; }
+  .terms-mode label { display: flex; gap: .6rem; align-items: baseline; }
+  .terms-files { display: grid; gap: .8rem; }
+  .terms-files p { display: grid; gap: .3rem; margin: 0; }
+  .terms-files label { font-weight: 650; }
+  .terms-files input[type="text"] { max-width: 24rem; padding: .5rem .7rem; border: 1px solid var(--line); border-radius: 10px; font: inherit; }
+  .terms-form:not(:has([value="surface"]:checked)) .terms-for-surface { display: none; }
+  .terms-form:not(:has([value="cutter"]:checked)) .terms-for-cutter { display: none; }
+  .terms-form:not(:has([value="diff"]:checked)) .terms-for-diff { display: none; }
+  .terms-form:has([value="diff"]:checked) .terms-for-check { display: none; }
+  .terms-report { max-width: 60rem; min-height: 6rem; padding: 1.1rem 1.3rem; border-radius: 16px; background: #0d1715; color: #d4f5d9; white-space: pre-wrap; overflow-wrap: anywhere; font: 500 .9rem/1.6 var(--mono); }
+  .terms-report:empty::before { content: "The report appears here."; color: #7fa592; }
+  .terms-report[data-state="error"] { color: #ffb59d; }
+  .terms-notes { display: grid; gap: .6rem; max-width: 60ch; padding-left: 1.2rem; }
+  .terms-result { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+  @media (max-width: 52rem) { .terms-result { grid-template-columns: minmax(0, 1fr); } }
+  .terms-explain { white-space: pre-wrap; overflow-wrap: anywhere; font: 500 .92rem/1.6 var(--sans); max-width: 60ch; }
+  .tf-head, .tf-rules { display: grid; gap: .8rem; }
+  .tf-head p { display: grid; gap: .3rem; margin: 0; }
+  .tf-head input, .tf-row input, .tf-row select { padding: .5rem .7rem; border: 1px solid var(--line); border-radius: 10px; font: inherit; max-width: 100%; }
+  .tf-row { display: flex; flex-wrap: wrap; gap: .7rem 1rem; align-items: end; border: 1px solid var(--line); border-radius: 14px; padding: .9rem 1rem; margin: 0; }
+  .tf-row label { display: grid; gap: .25rem; font-weight: 650; }
+  .tf-row .tf-why { flex: 1 1 18rem; }
+  .tf-row .tf-why input { width: 100%; }
+  .tf-row .btn, #terms-writer .btn { padding: .6rem 1rem; }
+  .tf-error { flex-basis: 100%; margin: .2rem 0 0; color: #a3341b; font-weight: 600; }
 }
 
 @layer print {
@@ -733,12 +762,12 @@
 <div class="ahi"><section id="slot-hero-headline" class="instrument family-typography-reading renderer-kinetic-headline interaction-progressive-css" data-ahi="ahi.typography-reading.kinetic-headline" data-ahi-renderer="kinetic-headline" data-ahi-element="section" data-ahi-version="1"><section class="instrument-semantic instrument-semantic-section" data-ahi-semantic="section"><header class="kinetic-headline"><h2>A language for the work ahead.</h2><p class="headline-deck">Programming, re-examined</p><p>A general-purpose programming language and toolchain built around one challenge: make useful software easier to write, understand, run, and deliver.</p></header></section></section></div>
 <div class="v-dev hero-specs">
 <dl class="specs">
-<div><dt>Version</dt><dd><code>guion 0.13.0 (artifact format 105, timezone data 2026c)</code></dd></div>
+<div><dt>Version</dt><dd><code>guion 0.13.0 (artifact format 106, timezone data 2026c)</code></dd></div>
 <div><dt>Files</dt><dd><code>.gu</code> source · <code>.gub</code> artifact · <code>guion.toml</code> · <code>guion.lock</code> · <code>.guion/</code></dd></div>
 <div><dt>Compiler</dt><dd>Rust, in process. Guion has compiled itself: a compiler written in Guion is kept as a historical proof</dd></div>
 <div><dt>Runtime</dt><dd>Rust, with explicit host permissions</dd></div>
 <div><dt>Browser</dt><dd>WebAssembly ABI 1.0, which runs the playground below</dd></div>
-<div><dt>Tooling</dt><dd>22 subcommands in one binary, most with <code>--json</code></dd></div>
+<div><dt>Tooling</dt><dd>23 subcommands in one binary, most with <code>--json</code></dd></div>
 </dl>
 </div>
 <div class="cta-row">
@@ -769,7 +798,7 @@
 <rect x="336" y="268" width="288" height="230" rx="18" fill="#10261e" stroke="#11251d" stroke-width="2.5"/>
 <text x="396" y="302" font-family="ui-monospace,Menlo,monospace" font-size="14" fill="#d9f987">hello.gub · 342 bytes</text>
 <g font-family="ui-monospace,Menlo,monospace" font-size="12" fill="#e7efe5" style="white-space:pre">
-<text x="372" y="346" xml:space="preserve">56 52 54 41 69 00 00 00  <tspan fill="#7fa592">VRTAi...</tspan></text>
+<text x="372" y="346" xml:space="preserve">56 52 54 41 6a 00 00 00  <tspan fill="#7fa592">VRTAj...</tspan></text>
 <text x="372" y="374" xml:space="preserve">0d 00 00 00 70 6c 61 79  <tspan fill="#7fa592">....play</tspan></text>
 <text x="372" y="402" xml:space="preserve">67 72 6f 75 6e 64 2e 67  <tspan fill="#7fa592">ground.g</tspan></text>
 <text x="372" y="430" xml:space="preserve" fill="#7fa592">…</text>
@@ -908,7 +937,7 @@ guion --version</code></pre>
 <div class="reason-main">
 <h3>More than a language.</h3>
 <p class="v-plain">One command makes a project, checks it, tidies it, tests it, runs it, packs it up, and tells you what it can do. A person, or an assistant, can ask for a report instead of text.</p>
-<p class="v-dev">22 subcommands in one binary. <code>--json</code> on check, lint, test, run, build, package, verify-package, inspect, doc, doctor and sync returns a versioned report with stable fields and codes.</p>
+<p class="v-dev">23 subcommands in one binary. <code>--json</code> on check, lint, test, run, build, package, verify-package, inspect, doc, doctor and sync returns a versioned report with stable fields and codes.</p>
 </div>
 <aside class="marginalia v-dev"><span class="smallcaps">Margin note</span><p>Report kinds and schemas are indexed in <code>docs/agents/index.json</code>; the table in section 03 lists each one.</p></aside>
 </li>
@@ -928,7 +957,7 @@ guion --version</code></pre>
 <div class="sectionhead">
 <div><p class="overline">03 / The apparatus</p><h2>One command.<br><span class="serif">The whole job.</span></h2></div>
 <p class="v-plain">Most languages leave you to put the tools together yourself. Guion ships one program that walks the whole path, from an empty folder to something you can hand to someone else.</p>
-<p class="v-dev">22 subcommands behind one binary. Core commands never discover or launch Python or uv.</p>
+<p class="v-dev">23 subcommands behind one binary. Core commands never discover or launch Python or uv.</p>
 </div>
 <div class="v-plain" data-ahi="ahi.relationships-diagrams.flow-map">
 <ol class="route">
@@ -958,8 +987,9 @@ guion --version</code></pre>
 <tr><th scope="row"><code>guion add</code></th><td><code>NAME [--version RANGE] | NAME --path DIR | NAME --url HTTPS_URL --version V --sha256 H</code></td><td>Adds a registry library (after checking the index, the hash log and the bytes agree), a local native package, or a content-verified archive. A registry range is recorded so update can follow it.</td><td>—</td></tr>
 <tr><th scope="row"><code>guion sync</code></th><td><code>PROJECT [--locked --offline] [--json]</code></td><td>In a core build, --locked --offline validates native packages against the lock.</td><td><code>guion_sync_report v1</code></td></tr>
 <tr><th scope="row"><code>guion update</code></th><td><code>—</code></td><td>Explicitly resolves native package sources, moves registry libraries to the newest release their recorded range allows, and transactionally updates the lock; a capability widening needs --approve-capabilities.</td><td>—</td></tr>
-<tr><th scope="row"><code>guion inspect</code></th><td><code>FILE.gu|FILE.gub [--json]</code></td><td>Prints artifact and function metadata plus statically reachable runtime effects.</td><td><code>guion_inspection_report v1</code></td></tr>
+<tr><th scope="row"><code>guion inspect</code></th><td><code>FILE.gu|FILE.gub [--json|--flows]</code></td><td>Prints artifact and function metadata plus statically reachable runtime effects; --flows lists where labelled record fields can go.</td><td><code>guion_inspection_report v1</code></td></tr>
 <tr><th scope="row"><code>guion doc</code></th><td><code>FILE.gu [--json]</code></td><td>Prints signatures; --json emits guion_api_report with parameter names, checked types and reachable effects.</td><td><code>guion_api_report v2</code></td></tr>
+<tr><th scope="row"><code>guion terms</code></th><td><code>check|validate|diff|verify|explain|key</code></td><td>Reads terms.toml and a program, a declared surface or a Cutter catalog; prints each flow as permitted, forbidden, not covered or cannot tell; --sign and verify use Ed25519.</td><td>—</td></tr>
 <tr><th scope="row"><code>guion doctor</code></th><td><code>[--json]</code></td><td>Reports the current host and enabled profile; a core build reports Python interoperability disabled.</td><td><code>guion_doctor_report v1</code></td></tr>
 <tr><th scope="row"><code>guion install</code></th><td><code>PACKAGE_DIRECTORY [--prefix DIR]</code></td><td>Verifies the package, installs into share/guion/apps/NAME/VERSION and creates its launcher.</td><td>—</td></tr>
 <tr><th scope="row"><code>guion publish</code></th><td><code>[DIRECTORY]</code></td><td>Checks the library (including its declared capabilities), packs it and uploads it with the publisher token in GUION_REGISTRY_TOKEN; a published version never changes.</td><td>—</td></tr>
@@ -1054,7 +1084,7 @@ guion --version</code></pre>
 </code></p></div>
 <div class="panel-note">
 <p class="v-plain">A record is a named bundle of typed fields. This one moves a point two across and one down, then checks the result against what it should be.</p>
-<p class="v-dev"><code>record Point</code> has two <code>Int</code> fields; <code>translate</code> returns a new <code>Point</code>; <code>assert(finish == Point(5, 3))</code> compares the result to the expected record. <span class="facts">1601 artifact bytes · 35 steps</span></p>
+<p class="v-dev"><code>record Point</code> has two <code>Int</code> fields; <code>translate</code> returns a new <code>Point</code>; <code>assert(finish == Point(5, 3))</code> compares the result to the expected record. <span class="facts">1609 artifact bytes · 35 steps</span></p>
 <button type="button" class="btn btn-lily" data-pg-load="records">Open in the playground <span aria-hidden="true">↑</span></button>
 </div>
 </article>
@@ -1084,7 +1114,7 @@ guion --version</code></pre>
 </code></p></div>
 <div class="panel-note">
 <p class="v-plain">A value can be one of several named shapes, each carrying its own data. When you pick the shape apart with <code>match</code>, Guion makes you cover every one. Leave one out and it refuses to build, naming the missing case.</p>
-<p class="v-dev"><code>enum Shape</code> has three variants; <code>match shape:</code> must name each (<code>E_MATCH_MISSING_VARIANT</code> otherwise); a variant is built like a call, <code>Circle(2)</code>. Variants with no data, such as <code>Dot</code>, are written bare. The <em>Forget a variant</em> example shows the refusal. <span class="facts">2708 artifact bytes · 78 steps</span></p>
+<p class="v-dev"><code>enum Shape</code> has three variants; <code>match shape:</code> must name each (<code>E_MATCH_MISSING_VARIANT</code> otherwise); a variant is built like a call, <code>Circle(2)</code>. Variants with no data, such as <code>Dot</code>, are written bare. The <em>Forget a variant</em> example shows the refusal. <span class="facts">2724 artifact bytes · 78 steps</span></p>
 <button type="button" class="btn btn-lily" data-pg-load="enums">Open in the playground <span aria-hidden="true">↑</span></button>
 </div>
 </article>
@@ -1194,9 +1224,9 @@ entry = &quot;main.gu&quot;
 [network]
 hosts = [&quot;api.example.test&quot;]
 </code></pre></div>
-<div><p class="mono muted">report (schema_version 1, captured with guion 0.13.0 (artifact format 105, timezone data 2026c))</p><pre class="code light"><code>{
+<div><p class="mono muted">report (schema_version 1, captured with guion 0.13.0 (artifact format 106, timezone data 2026c))</p><pre class="code light"><code>{
   <span class="k">&quot;analysis_scope&quot;</span>: &quot;reachable direct calls and parallel_map worker functions; host effects are categorized from bytecode operations&quot;,
-  <span class="k">&quot;artifact_format&quot;</span>: 105,
+  <span class="k">&quot;artifact_format&quot;</span>: 106,
   <span class="k">&quot;capability_claim&quot;</span>: &quot;static_bytecode_reachability_not_sandbox&quot;,
   <span class="k">&quot;clock_grant&quot;</span>: {
     <span class="k">&quot;grant_model&quot;</span>: &quot;wall-clock reads are denied unless explicitly enabled&quot;,
@@ -1669,6 +1699,7 @@ hosts = [&quot;api.example.test&quot;]
 <nav class="footer-links" aria-label="Files and views">
 <p class="smallcaps">On this site</p>
 <a href="../evidence/">The evidence files</a>
+<a href="../terms/">Check data terms</a>
 <a href="../llms.txt">llms.txt</a>
 <a href="../agents.json">agents.json</a>
 <a href="../developer/">Open directly in Developer view</a>

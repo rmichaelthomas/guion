@@ -1,0 +1,107 @@
+# terms: data terms written by the owner of some data, checked against what software can do
+# with that data. Every entry takes and returns Text, so the same compiled package runs under
+# `guion terms` and in the browser, with no capabilities in either.
+pub import "terms.gu"
+pub import "surface.gu"
+pub import "check.gu"
+pub import "render.gu"
+pub import "canonical.gu"
+pub import "diff.gu"
+pub import "cutter.gu"
+pub import "explain.gu"
+import "std:json"
+import "util.gu"
+
+fn main() -> Int:
+    return 0
+
+# The Guion release this checker ships with, written into every result. A Rust test keeps it
+# equal to the workspace version.
+pub fn terms_guion_version() -> Text:
+    return "0.13.0"
+
+pub fn effect_kinds() -> Text:
+    return json_stringify(tu_text_list(terms_effect_kinds()))
+
+pub fn validate(terms: Text) -> Text:
+    let loaded = terms_load(terms)
+    if len(loaded.problems) > 0:
+        return json_stringify(terms_problems_json(loaded.problems))
+    var ok = json_object()
+    set ok = json_set(ok, "ok", json_bool(true))
+    return json_stringify(ok)
+
+pub fn check_json(terms: Text, surface: Text) -> Text:
+    let loaded = terms_load(terms)
+    let read = surface_load(surface)
+    let problems = loaded.problems + read.problems
+    if len(problems) > 0:
+        return json_stringify(terms_problems_json(problems))
+    return json_stringify(check_result(loaded.terms, read.surface, terms_guion_version()))
+
+# A surface (format 1) from a Cutter catalog, for the files `[systems.NAME]` in the terms lists,
+# or the problems.
+pub fn cutter_to_surface(catalog: Text, terms: Text, system: Text) -> Text:
+    let loaded = terms_load(terms)
+    if len(loaded.problems) > 0:
+        return json_stringify(terms_problems_json(loaded.problems))
+    let built = cutter_surface(catalog, loaded.terms, system)
+    if len(built.problems) > 0:
+        return json_stringify(terms_problems_json(built.problems))
+    return built.surface
+
+# Every kind a rule can name, with its plain name and the `to` key for its target: what the
+# terms form on the site offers, built from the checker so the two cannot drift.
+pub fn form_kinds() -> Text:
+    var out = json_array()
+    for kind in terms_effect_kinds():
+        var item = json_object()
+        set item = json_set(item, "kind", json_text(kind))
+        set item = json_set(item, "place", json_text(explain_place(kind, "")))
+        set item = json_set(item, "target", json_text(terms_target_key(kind)))
+        set out = json_push(out, item)
+    return json_stringify(out)
+
+# The terms as plain sentences, one per rule; for invalid terms, the problems as text.
+pub fn explain(terms: Text) -> Text:
+    let loaded = terms_load(terms)
+    if len(loaded.problems) > 0:
+        return render_problems_text(terms_problems_json(loaded.problems))
+    return explain_text(loaded.terms)
+
+pub fn render_text(input: Text) -> Text:
+    match json_parse(input):
+        Err(error):
+            return "This is not a terms result: " + json_error_message(error) + "\n"
+        Ok(value):
+            if tu_has(value, "ok") and tu_has(value, "errors"):
+                return render_problems_text(value)
+            if tu_has(value, "diff"):
+                return render_diff_text(value)
+            if tu_has(value, "signed") and tu_has(value, "result"):
+                let signature = json_get(value, "signature")
+                return render_result_text(json_get(value, "result"), "Signed with key " + tu_text(signature, "public_key", "") + "; check the signature with `guion terms verify`.")
+            if tu_has(value, "result"):
+                return render_result_text(value, render_unsigned_note())
+            return "This is not a terms result: it has no \"result\" field.\n"
+
+# The canonical bytes of a JSON document (keys sorted, no insignificant whitespace), or the
+# problems when it is not JSON. What `guion terms check --sign` signs and `verify` checks.
+pub fn canonical(json: Text) -> Text:
+    let form = canonical_of(json)
+    if form.ok:
+        return form.text
+    return json_stringify(terms_problems_json(form.problems))
+
+pub fn diff_json(old: Text, new: Text) -> Text:
+    let before = diff_side("old", old)
+    let after = diff_side("new", new)
+    let problems = before.problems + after.problems
+    if len(problems) > 0:
+        return json_stringify(terms_problems_json(problems))
+    return json_stringify(diff_results(before, after))
+
+# What `guion terms verify` checks: the canonical bytes of a signed result's `result`, with its
+# algorithm, public key and signature.
+pub fn signed_parts(signed: Text) -> Text:
+    return json_stringify(canonical_signed_parts(signed))

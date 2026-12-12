@@ -1,0 +1,102 @@
+# Terms in plain sentences: one per rule, with plain names for where data goes, never the effect
+# strings. What the browser page shows beside every result, and `guion terms explain`.
+import "std:text"
+import "util.gu"
+import "terms.gu"
+
+# "youth_record" is "Youth records"; "*" is "Any data".
+pub fn explain_data(label: Text) -> Text:
+    if label == "*":
+        return "Any data"
+    var words = text_replace(label, "_", " ")
+    if not text_ends_with(words, "s"):
+        set words = words + "s"
+    return text_upper(text_slice(words, 0, 1)) + text_slice(words, 1, len(words))
+
+# Where data goes, as words; `target` is the host, path or command the rule names, or "".
+pub fn explain_place(kind: Text, target: Text) -> Text:
+    var to = ""
+    if target != "":
+        set to = " " + target
+    if kind == "network.http":
+        if target == "":
+            return "be sent over the web"
+        return "be sent over the web to" + to
+    if kind == "network.socket":
+        if target == "":
+            return "be sent over a network connection"
+        return "be sent over a network connection to" + to
+    if kind == "filesystem.read":
+        if target == "":
+            return "be used to read files"
+        return "be used to read the file" + to
+    if kind == "filesystem.write":
+        if target == "":
+            return "be written to files"
+        return "be written to the file" + to
+    if kind == "output.write":
+        return "be printed"
+    if kind == "output.stderr":
+        return "go to error output or logs"
+    if kind == "process.spawn":
+        if target == "":
+            return "be passed to other programs"
+        return "be passed to the program" + to
+    if kind == "process.environment":
+        if target == "":
+            return "be used to read environment settings"
+        return "be used to read the environment setting" + to
+    if kind == "process.arguments":
+        return "be used with the program's command-line arguments"
+    if kind == "process.signals":
+        return "be used when the program is signalled to stop"
+    if kind == "process.stdin":
+        return "be used when the program reads typed input"
+    if kind == "clock.read":
+        return "be used with the clock"
+    if kind == "clock.sleep":
+        return "be used to wait"
+    if kind == "concurrency.parallel":
+        return "be handled by work running in parallel"
+    if kind == "host.call":
+        if target == "":
+            return "be passed to the application running the program"
+        return "be passed to the application running the program, as" + to
+    if kind == "python.opaque":
+        return "go to Python or outside analysis code"
+    return "go to " + kind
+
+fn ex_target(rule: TermsRule) -> Text:
+    if rule.host != "":
+        return rule.host
+    if rule.path != "":
+        return rule.path
+    return rule.command
+
+pub fn explain_rule(rule: TermsRule) -> Text:
+    var may = "may"
+    if rule.kind == "forbid":
+        set may = "may not"
+    var because = text_trim(rule.because)
+    while text_ends_with(because, "."):
+        set because = text_slice(because, 0, len(because) - 1)
+    return explain_data(rule.data) + " " + may + " " + explain_place(rule.to_kind, ex_target(rule)) + ", because " + because + "."
+
+pub fn explain_lines(terms: Terms) -> List[Text]:
+    var lines: List[Text] = []
+    for rule in terms.rules:
+        set lines = list_push(lines, explain_rule(rule))
+    return lines
+
+pub fn explain_text(terms: Terms) -> Text:
+    var out = "Terms from " + terms.owner + ", version " + int_to_text(terms.version)
+    if terms.summary != "":
+        set out = out + ": " + terms.summary
+    set out = out + "\n\n"
+    let lines = explain_lines(terms)
+    if len(lines) == 0:
+        set out = out + "These terms have no rules yet.\n"
+    for line in lines:
+        set out = out + line + "\n"
+    set out = out + "\nLabelled data may go only where a rule permits it. Data that carries no label may go anywhere no rule speaks about.\n"
+    return out

@@ -5,6 +5,8 @@
 /evaluation/results/independent-v2/run-evidence/
 .superpowers/sdd/*
 *.gub
+# The data terms page ships the compiled checker (site/tools/build-wasm.sh writes it).
+!site/public/playground/terms.gub
 !language/self_host/compiler.gub
 __pycache__/
 *.py[cod]

@@ -876,6 +876,7 @@ dependencies = [
  "guion-model",
  "guion-runtime",
  "guion-toml",
+ "guion-vm-core",
  "libc",
  "reqwest",
  "ring",

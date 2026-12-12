@@ -278,6 +278,7 @@ fn old_format_rejects_stdin_ops() {
     artifact.format_version = previous;
     assert_eq!(artifact.to_bytes().unwrap_err().code, "E_ARTIFACT_VERSION");
     let mut old = current;
+    old = before_labels(&old);
     old[4..8].copy_from_slice(&previous.to_le_bytes());
     assert_eq!(
         Artifact::from_bytes(&old).unwrap_err().code,
@@ -297,4 +298,15 @@ fn old_format_rejects_stdin_ops() {
         "{}",
         stderr(&run)
     );
+}
+
+/// Format 106 added a label count to every record field. A test that patches an older format
+/// number into a current artifact's header first re-encodes the body at format 105, the layout
+/// the older formats share, so only the instruction gate it tests can refuse it.
+fn before_labels(bytes: &[u8]) -> Vec<u8> {
+    let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    artifact.format_version = 105;
+    artifact
+        .to_bytes()
+        .expect("no labels and nothing newer than format 105")
 }

@@ -1,0 +1,225 @@
+# Surfaces from Cutter catalogs (format 2, written by `cutter` in the cloudflare-backward-channel
+# repository). A catalog has one card per file of a repository, and each card lists what the
+# file can reach (`reach`: kind, target, computed). The terms say which files handle which data,
+# in a `[systems.NAME]` table; a card is labelled when its own path is listed or one of its
+# relative imports resolves to a listed path. Every flow is `possible`: Cutter reads files, not
+# data, so a labelled file may reach a place without the labelled data going there.
+import "std:json"
+import "std:text"
+import "util.gu"
+import "terms.gu"
+import "surface.gu"
+
+pub record CutterKind:
+    kind: Text
+    target: Text
+    computed: Bool
+
+# Cutter's reach kinds (undertow's EFFECT_KINDS) that have a Guion effect, and what they become.
+# Every other kind (random, the Cloudflare bindings, tool and agent calls, unknown) is
+# `unmapped`, with the original kind kept, and is always `cannot_tell`.
+pub fn cutter_mapped_kinds() -> List[Text]:
+    return ["ask", "fetch", "socket", "read", "write", "show", "clock", "env", "process"]
+
+fn cu_strip_prefix(text: Text, prefixes: List[Text]) -> Text:
+    for prefix in prefixes:
+        if text_starts_with(text, prefix):
+            return text_slice(text, len(prefix), len(text))
+    return text
+
+pub fn cutter_kind(kind: Text, target: Text, computed: Bool) -> CutterKind:
+    if kind == "ask" or kind == "fetch":
+        return CutterKind("network.http", target, computed)
+    if kind == "socket":
+        return CutterKind("network.socket", target, computed)
+    if kind == "read":
+        return CutterKind("filesystem.read", target, computed)
+    if kind == "write":
+        return CutterKind("filesystem.write", target, computed)
+    if kind == "show":
+        if target == "stderr":
+            return CutterKind("output.stderr", "", false)
+        return CutterKind("output.write", "", false)
+    if kind == "clock":
+        return CutterKind("clock.read", "", false)
+    if kind == "env":
+        # `process.env:NAME` or `os.environ:NAME`; the whole environment is a computed name.
+        let name = cu_strip_prefix(target, ["process.env:", "os.environ:", "Deno.env:"])
+        if name == target or name == "":
+            return CutterKind("process.environment", "", true)
+        return CutterKind("process.environment", name, computed)
+    if kind == "process":
+        return CutterKind("process.spawn", target, computed)
+    return CutterKind("unmapped", target, computed)
+
+fn cu_directory(path: Text) -> Text:
+    let parts = text_split(path, "/")
+    if len(parts) <= 1:
+        return ""
+    var out: List[Text] = []
+    var index = 0
+    while index < len(parts) - 1:
+        set out = list_push(out, parts[index])
+        set index = index + 1
+    return text_join(out, "/")
+
+# `dir` joined with a relative specifier, with `.` and `..` resolved; "" when it leaves the root.
+pub fn cutter_join(dir: Text, specifier: Text) -> Text:
+    var parts: List[Text] = []
+    if dir != "":
+        set parts = text_split(dir, "/")
+    for part in text_split(specifier, "/"):
+        if part == "" or part == ".":
+            pass
+        else if part == "..":
+            if len(parts) == 0:
+                return ""
+            var kept: List[Text] = []
+            var index = 0
+            while index < len(parts) - 1:
+                set kept = list_push(kept, parts[index])
+                set index = index + 1
+            set parts = kept
+        else:
+            set parts = list_push(parts, part)
+    return text_join(parts, "/")
+
+fn cu_without_extension(path: Text, extensions: List[Text]) -> Text:
+    for extension in extensions:
+        if text_ends_with(path, extension):
+            return text_slice(path, 0, len(path) - len(extension))
+    return path
+
+# The files a relative import can name, in the order TypeScript and Node look for them. A
+# specifier written with `.js` names the `.ts` file beside it, as TypeScript's resolution does.
+pub fn cutter_candidates(from_path: Text, specifier: Text) -> List[Text]:
+    var out: List[Text] = []
+    if not (text_starts_with(specifier, "./") or text_starts_with(specifier, "../") or specifier == "." or specifier == ".."):
+        return out
+    let joined = cutter_join(cu_directory(from_path), specifier)
+    if joined == "":
+        return out
+    set out = list_push(out, joined)
+    let stem = cu_without_extension(joined, [".js", ".mjs", ".cjs", ".jsx"])
+    for extension in [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".jsx", ".py"]:
+        set out = list_push(out, stem + extension)
+    for index_file in ["/index.ts", "/index.tsx", "/index.js", "/index.mjs"]:
+        set out = list_push(out, joined + index_file)
+    return out
+
+fn cu_labels_for(card_path: Text, imports: List[Text], files: Map[Text, List[Text]]) -> List[Text]:
+    var labels: List[Text] = []
+    var seen: Map[Text, Bool] = {}
+    var names = [card_path]
+    for specifier in imports:
+        set names = names + cutter_candidates(card_path, specifier)
+    for name in names:
+        if map_has(files, name):
+            for label in files[name]:
+                if not map_has(seen, label):
+                    set seen = map_set(seen, label, true)
+                    set labels = list_push(labels, label)
+    return labels
+
+fn cu_problem(problem: Text, fix: Text) -> TermsProblem:
+    return TermsProblem("E_SURFACE_FORMAT", 1, "catalog: " + problem + " " + fix, fix)
+
+pub record CutterLoad:
+    surface: Text
+    problems: List[TermsProblem]
+
+fn cu_fail(problems: List[TermsProblem]) -> CutterLoad:
+    return CutterLoad("", problems)
+
+pub fn cutter_surface(catalog_text: Text, terms: Terms, system: Text) -> CutterLoad:
+    var problems: List[TermsProblem] = []
+    var files: Map[Text, List[Text]] = {}
+    var named = false
+    for entry in terms.systems:
+        if entry.name == system:
+            set named = true
+            for path in entry.files:
+                var labels: List[Text] = []
+                if map_has(files, path):
+                    set labels = files[path]
+                set files = map_set(files, path, list_push(labels, entry.label))
+    if not named:
+        set problems = list_push(problems, terms_problem("E_TERMS_FORMAT", 1, "The terms have no [systems." + system + "] table.", "Add [systems." + system + "] with one key per label, each listing the files that handle it: youth_record = [\"src/routes/participants.ts\"]."))
+        return cu_fail(problems)
+    var catalog = json_object()
+    match json_parse(catalog_text):
+        Ok(value):
+            set catalog = value
+        Err(error):
+            return cu_fail([cu_problem("it is not JSON (" + json_error_message(error) + ").", "Pass the .cutter/catalog.json a Cutter build wrote.")])
+    if tu_kind(catalog) != "object" or not tu_has(catalog, "cards"):
+        return cu_fail([cu_problem("it has no `cards`.", "Pass the .cutter/catalog.json a Cutter build wrote.")])
+    if json_stringify(json_get(catalog, "format")) != "2":
+        return cu_fail([cu_problem("its format is " + json_stringify(json_get(catalog, "format")) + ", not 2.", "Rebuild the catalog with a Cutter that writes format 2.")])
+    var listed_found: Map[Text, Bool] = {}
+    var flows = json_array()
+    for card in tu_items(json_get(catalog, "cards")):
+        let path = tu_text(card, "path", "")
+        if map_has(files, path):
+            set listed_found = map_set(listed_found, path, true)
+        var imports: List[Text] = []
+        if tu_has(card, "imports"):
+            for specifier in tu_items(json_get(card, "imports")):
+                match json_try_text(specifier):
+                    Ok(text):
+                        set imports = list_push(imports, text)
+                    Err(_):
+                        pass
+        let labels = cu_labels_for(path, imports, files)
+        if not tu_has(card, "reach"):
+            set problems = list_push(problems, cu_problem("the card for " + path + " has no `reach`.", "Rebuild the catalog with a Cutter that writes format 2."))
+        else:
+            for reach in tu_items(json_get(card, "reach")):
+                var computed = false
+                if tu_has(reach, "computed"):
+                    match json_try_bool(json_get(reach, "computed")):
+                        Ok(value):
+                            set computed = value
+                        Err(_):
+                            pass
+                let origin = tu_text(reach, "kind", "unknown")
+                let mapped = cutter_kind(origin, tu_text(reach, "target", ""), computed)
+                var target = mapped.target
+                if mapped.computed:
+                    set target = ""
+                var sink = json_object()
+                set sink = json_set(sink, "kind", json_text(mapped.kind))
+                set sink = json_set(sink, "target", json_text(target))
+                set sink = json_set(sink, "computed", json_bool(mapped.computed))
+                if mapped.kind == "unmapped":
+                    set sink = json_set(sink, "origin_kind", json_text(origin))
+                var data: List[Json] = []
+                for label in labels:
+                    set data = list_push(data, json_text(label))
+                if len(data) == 0:
+                    set data = [json_null()]
+                for datum in data:
+                    var flow = json_object()
+                    set flow = json_set(flow, "data", datum)
+                    set flow = json_set(flow, "sink", sink)
+                    set flow = json_set(flow, "confidence", json_text("possible"))
+                    set flow = json_set(flow, "path", tu_text_list([path]))
+                    set flow = json_set(flow, "span", json_text(path))
+                    set flows = json_push(flows, flow)
+    for entry in terms.systems:
+        if entry.name == system:
+            for path in entry.files:
+                if not map_has(listed_found, path):
+                    set problems = list_push(problems, terms_problem("E_TERMS_FORMAT", 1, "systems." + system + "." + entry.label + " lists " + path + ", which is not a file in the catalog.", "List files by their path from the repository root, as the catalog writes them; the catalog was built at " + tu_text(catalog, "head", "an unknown commit") + "."))
+    if len(problems) > 0:
+        return cu_fail(problems)
+    var subject = json_object()
+    set subject = json_set(subject, "kind", json_text("cutter"))
+    set subject = json_set(subject, "name", json_text(tu_text(catalog, "repo", "") + "@" + tu_text(catalog, "head", "")))
+    set subject = json_set(subject, "digest", json_text(tu_digest(catalog_text)))
+    set subject = json_set(subject, "system", json_text(system))
+    var surface = json_object()
+    set surface = json_set(surface, "surface", json_int(1))
+    set surface = json_set(surface, "subject", subject)
+    set surface = json_set(surface, "flows", flows)
+    return CutterLoad(json_stringify(surface), problems)

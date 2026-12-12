@@ -1,0 +1,10 @@
+[terms]
+format = 1
+owner = "Riverside Youth League"
+version = 2
+summary = "Where anything the league holds may go."
+
+[[permit]]
+data = "*"
+to = { kind = "network.http", host = "archive.example.org" }
+because = "Our archive, and nowhere else."

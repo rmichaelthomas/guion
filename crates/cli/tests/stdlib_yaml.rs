@@ -503,6 +503,7 @@ fn yaml_parse_is_gated_on_format_72() {
     assert_eq!(&bytes[0..4], b"VRTA");
     let format = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
     assert!(format >= 72);
+    bytes = before_labels(&bytes);
     bytes[4..8].copy_from_slice(&71u32.to_le_bytes());
     std::fs::write(scratch.0.join("old.gub"), &bytes).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_guion"))
@@ -516,4 +517,15 @@ fn yaml_parse_is_gated_on_format_72() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// Format 106 added a label count to every record field. A test that patches an older format
+/// number into a current artifact's header first re-encodes the body at format 105, the layout
+/// the older formats share, so only the instruction gate it tests can refuse it.
+fn before_labels(bytes: &[u8]) -> Vec<u8> {
+    let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    artifact.format_version = 105;
+    artifact
+        .to_bytes()
+        .expect("no labels and nothing newer than format 105")
 }

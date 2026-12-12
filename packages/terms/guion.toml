@@ -1,0 +1,10 @@
+[package]
+name = "terms"
+version = "0.1.0"
+guion = ">=0.13.0"
+entry = "src/lib.gu"
+exports = ["src/lib.gu"]
+
+# The checker reads nothing, writes nothing and reaches nothing: every input arrives as an
+# argument and every answer leaves as the return value. Keep this table empty.
+[capabilities]

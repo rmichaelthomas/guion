@@ -104,6 +104,7 @@ fn new_math_instructions_are_rejected_in_older_artifact_formats() {
         String::from_utf8_lossy(&built.stderr)
     );
     let mut bytes = std::fs::read(dir.join("main.gub")).unwrap();
+    bytes = before_labels(&bytes);
     bytes[4..8].copy_from_slice(&51u32.to_le_bytes());
     std::fs::write(dir.join("old.gub"), bytes).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_guion"))
@@ -193,6 +194,7 @@ fn format_61_random_instructions_are_rejected_in_format_60_artifacts() {
         String::from_utf8_lossy(&built.stderr)
     );
     let mut bytes = std::fs::read(dir.join("main.gub")).unwrap();
+    bytes = before_labels(&bytes);
     bytes[4..8].copy_from_slice(&60u32.to_le_bytes());
     std::fs::write(dir.join("old.gub"), bytes).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_guion"))
@@ -251,4 +253,15 @@ fn command_line_programs_have_no_instruction_limit_and_a_memory_in_use_limit() {
         stderr.contains("R_ALLOCATION_LIMIT") && stderr.contains("memory limit reached"),
         "{stderr}"
     );
+}
+
+/// Format 106 added a label count to every record field. A test that patches an older format
+/// number into a current artifact's header first re-encodes the body at format 105, the layout
+/// the older formats share, so only the instruction gate it tests can refuse it.
+fn before_labels(bytes: &[u8]) -> Vec<u8> {
+    let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    artifact.format_version = 105;
+    artifact
+        .to_bytes()
+        .expect("no labels and nothing newer than format 105")
 }

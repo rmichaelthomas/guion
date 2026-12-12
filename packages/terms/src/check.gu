@@ -1,0 +1,163 @@
+# Checking a surface against terms: one outcome per flow.
+import "std:json"
+import "std:text"
+import "util.gu"
+import "terms.gu"
+import "surface.gu"
+
+pub record Finding:
+    flow: SurfaceFlow
+    outcome: Text
+    reason: Text
+    rule: Option[TermsRule]
+
+fn ck_has_target(rule: TermsRule) -> Bool:
+    return rule.host != "" or rule.path != "" or rule.command != ""
+
+fn ck_target_equal(rule: TermsRule, flow: SurfaceFlow) -> Bool:
+    if rule.host != "" and tu_host(flow.target) != rule.host:
+        return false
+    if rule.path != "" and flow.target != rule.path:
+        return false
+    if rule.command != "" and flow.target != rule.command:
+        return false
+    return true
+
+# "yes", "no", or "maybe" when what the flow does not say (its label, its computed target) decides.
+# A surface whose labels were tracked (Guion flow analysis of a program that declares labels)
+# says `data: null` only where no labelled data goes, so a rule about one label does not apply.
+pub fn check_rule_matches(rule: TermsRule, flow: SurfaceFlow, labels_tracked: Bool) -> Text:
+    if rule.to_kind != flow.kind:
+        return "no"
+    var unsure = false
+    if rule.data != "*":
+        if flow.labelled:
+            if rule.data != flow.data:
+                return "no"
+        else if labels_tracked:
+            return "no"
+        else:
+            set unsure = true
+    if ck_has_target(rule):
+        if flow.computed:
+            set unsure = true
+        else if not ck_target_equal(rule, flow):
+            return "no"
+    if unsure:
+        return "maybe"
+    return "yes"
+
+fn ck_reason(rule: TermsRule, flow: SurfaceFlow) -> Text:
+    if ck_has_target(rule) and flow.computed:
+        return "computed"
+    return "unlabelled"
+
+fn ck_any_data_rule_names(terms: Terms, kind: Text) -> Bool:
+    for rule in terms.rules:
+        if rule.data == "*" and rule.to_kind == kind:
+            return true
+    return false
+
+pub fn check_flow(terms: Terms, flow: SurfaceFlow, labels_tracked: Bool) -> Finding:
+    let none: Option[TermsRule] = None
+    var forbid_yes = none
+    var forbid_maybe = none
+    var permit_yes = none
+    var permit_maybe = none
+    for rule in terms.rules:
+        let state = check_rule_matches(rule, flow, labels_tracked)
+        if state == "no":
+            continue
+        if rule.kind == "forbid":
+            if state == "yes" and not is_some(forbid_yes):
+                set forbid_yes = Some(rule)
+            if state == "maybe" and not is_some(forbid_maybe):
+                set forbid_maybe = Some(rule)
+        else:
+            if state == "yes" and not is_some(permit_yes):
+                set permit_yes = Some(rule)
+            if state == "maybe" and not is_some(permit_maybe):
+                set permit_maybe = Some(rule)
+    var deciding = forbid_yes
+    if not is_some(deciding):
+        set deciding = forbid_maybe
+    if not is_some(deciding):
+        set deciding = permit_yes
+    if not is_some(deciding):
+        set deciding = permit_maybe
+    if flow.confidence == "declared":
+        return Finding(flow, "cannot_tell", "declared", deciding)
+    if flow.kind == "unmapped":
+        return Finding(flow, "cannot_tell", "unmapped", deciding)
+    if is_some(forbid_yes):
+        return Finding(flow, "forbidden", "", forbid_yes)
+    if is_some(forbid_maybe):
+        return Finding(flow, "cannot_tell", ck_reason(unwrap(forbid_maybe), flow), forbid_maybe)
+    if is_some(permit_yes):
+        return Finding(flow, "permitted", "", permit_yes)
+    if is_some(permit_maybe):
+        return Finding(flow, "cannot_tell", ck_reason(unwrap(permit_maybe), flow), permit_maybe)
+    # Labelled data is refused unless permitted, and so is any data where a rule about all
+    # data ("*") names this kind of effect.
+    if flow.labelled or ck_any_data_rule_names(terms, flow.kind):
+        return Finding(flow, "not_covered", "", none)
+    # Unlabelled data no rule speaks about: the terms say nothing about it.
+    return Finding(flow, "permitted", "no_rule", none)
+
+fn ck_sort_key(finding: Finding) -> Text:
+    let flow = finding.flow
+    var data = ""
+    if flow.labelled:
+        set data = "\u{1}" + flow.data
+    return flow.kind + "\u{0}" + flow.target + "\u{0}" + data + "\u{0}" + text_join(flow.path, "\u{1}") + "\u{0}" + flow.span
+
+pub fn check_sort(findings: List[Finding]) -> List[Finding]:
+    return sort_by(findings, ck_sort_key)
+
+pub fn check_rule_json(rule: Option[TermsRule]) -> Json:
+    match rule:
+        Some(found):
+            var item = json_object()
+            set item = json_set(item, "kind", json_text(found.kind))
+            set item = json_set(item, "index", json_int(found.index))
+            set item = json_set(item, "because", json_text(found.because))
+            return item
+        None:
+            return json_null()
+
+pub fn check_finding_json(finding: Finding) -> Json:
+    var item = surface_flow_json(finding.flow)
+    set item = json_set(item, "outcome", json_text(finding.outcome))
+    set item = json_set(item, "rule", check_rule_json(finding.rule))
+    if finding.reason != "":
+        set item = json_set(item, "reason", json_text(finding.reason))
+    return item
+
+pub fn check_outcomes() -> List[Text]:
+    return ["forbidden", "not_covered", "cannot_tell", "permitted"]
+
+pub fn check_result(terms: Terms, surface: Surface, guion_version: Text) -> Json:
+    var findings: List[Finding] = []
+    for flow in surface.flows:
+        set findings = list_push(findings, check_flow(terms, flow, surface.labels_tracked))
+    set findings = check_sort(findings)
+    var counts = json_object()
+    for outcome in check_outcomes():
+        set counts = json_set(counts, outcome, json_int(0))
+    var items = json_array()
+    for finding in findings:
+        set items = json_push(items, check_finding_json(finding))
+        set counts = json_set(counts, finding.outcome, json_int(json_as_int(json_get(counts, finding.outcome)) + 1))
+    var head = json_object()
+    set head = json_set(head, "owner", json_text(terms.owner))
+    set head = json_set(head, "version", json_int(terms.version))
+    set head = json_set(head, "digest", json_text(terms.digest))
+    var result = json_object()
+    set result = json_set(result, "result", json_int(1))
+    set result = json_set(result, "guion_version", json_text(guion_version))
+    set result = json_set(result, "terms", head)
+    set result = json_set(result, "subject", surface.subject)
+    set result = json_set(result, "surface_digest", json_text(surface.digest))
+    set result = json_set(result, "findings", items)
+    set result = json_set(result, "counts", counts)
+    return result

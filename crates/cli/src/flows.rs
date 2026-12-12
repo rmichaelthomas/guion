@@ -1,0 +1,685 @@
+//! Flow analysis for data terms: where labelled record fields can go. See
+//! `docs/design-data-terms.md` and `docs/terms.md`.
+//!
+//! The analysis runs over artifact bytecode. Each function is interpreted abstractly: every
+//! stack slot and local holds a set of *taints* (a label read from a record field, or one of the
+//! function's parameters) and, where it is one known constant, that constant. Reading a
+//! labelled field (`GetField`, `MapRecordGet`) adds the field's labels; every other instruction
+//! pushes the join of everything it popped, which is the sound default for an instruction the
+//! analysis has no rule for. Branches join, and each function is iterated to a fixed point.
+//!
+//! Calls use summaries: which taints reach a function's return value, and which reach each
+//! effect (a *sink*) inside it or below it, with parameters left symbolic and substituted at
+//! each call. Summaries are recomputed until none changes, so recursion terminates. A call
+//! through a function value (`CallFn`, `map_list` and every instruction that pops a function)
+//! joins all its operands into its result and reaches every sink of every function the program
+//! forms as a value, as `possible` rather than `proven`.
+//!
+//! Every popped operand of an effect counts as data reaching it, including the target: a
+//! labelled value used as a host is reported. The stack effect of each instruction comes from
+//! the verifier, which simulates every instruction's types; only the targets need a table here.
+
+use crate::{effects, terms};
+use guion_model::{Artifact, Op, ProcessFunction};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Taint {
+    /// A label, with where it was read (`Record.field` and the source position).
+    Label { label: Arc<str>, origin: Arc<str> },
+    /// The function's parameter of this index, resolved where the function is called.
+    Param(usize),
+}
+
+/// What the analysis knows about one value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Abs {
+    taints: BTreeSet<Taint>,
+    /// The value is exactly this constant (text, or an integer's digits).
+    literal: Option<Arc<str>>,
+    /// The value is exactly this parameter, unchanged.
+    param: Option<usize>,
+}
+
+impl Abs {
+    fn join(&mut self, other: &Abs) {
+        self.taints.extend(other.taints.iter().cloned());
+        if self.literal != other.literal {
+            self.literal = None;
+        }
+        if self.param != other.param {
+            self.param = None;
+        }
+    }
+
+    fn joined(values: &[Abs]) -> Abs {
+        let mut taints = BTreeSet::new();
+        for value in values {
+            taints.extend(value.taints.iter().cloned());
+        }
+        Abs {
+            taints,
+            literal: None,
+            param: None,
+        }
+    }
+}
+
+/// Where a sink sends data.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Target {
+    /// The effect has no target (printing, the clock).
+    Nothing,
+    Literal(Arc<str>),
+    /// Whatever the function's parameter of this index is at the call.
+    Param(usize),
+    /// Only known while running.
+    Computed,
+}
+
+impl Target {
+    fn join(&self, other: &Target) -> Target {
+        if self == other {
+            self.clone()
+        } else {
+            Target::Computed
+        }
+    }
+}
+
+/// One effect reached along one call path.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SinkKey {
+    kind: &'static str,
+    /// The function and instruction where the effect happens.
+    function: usize,
+    pc: usize,
+    /// The call chain from the summarised function down to `function`.
+    path: Vec<usize>,
+    /// Reached through a function value.
+    possible: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SinkInfo {
+    taints: BTreeSet<Taint>,
+    target: Target,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Summary {
+    returns: BTreeSet<Taint>,
+    sinks: BTreeMap<SinkKey, SinkInfo>,
+}
+
+/// Where the target of each effect instruction is among its popped operands (counted from the
+/// first pushed), from the argument order of the builtins behind them. An effect whose target is
+/// a handle (a file writer, a database, a socket) is `Computed`.
+fn sink_target(op: &Op, artifact: &Artifact, operands: &[Abs]) -> Target {
+    let operand = |index: usize| -> Target {
+        match operands.get(index) {
+            Some(Abs {
+                literal: Some(text),
+                ..
+            }) => Target::Literal(Arc::clone(text)),
+            Some(Abs {
+                param: Some(param), ..
+            }) => Target::Param(*param),
+            _ => Target::Computed,
+        }
+    };
+    match op {
+        Op::HttpGet => operand(0),
+        Op::HttpRequest | Op::HttpRequestWithTimeout | Op::HttpRequestBytes => operand(1),
+        Op::ReadText
+        | Op::ReadBytes
+        | Op::WriteText
+        | Op::WriteTextAtomic
+        | Op::WriteBytes
+        | Op::FileOpenLines
+        | Op::FileOpenWriter
+        | Op::CsvOpen
+        | Op::CsvReadColumns
+        | Op::FsWalk
+        | Op::ParquetSchema
+        | Op::ParquetRows
+        | Op::ParquetReadColumns
+        | Op::ParquetWriteColumns
+        | Op::LogAppend
+        | Op::SqliteOpen
+        | Op::Fs(_)
+        | Op::Environment => operand(0),
+        Op::Process(ProcessFunction::Run | ProcessFunction::Start) => operand(0),
+        Op::PythonCall(external, _)
+        | Op::PythonCallKw(external, _, _)
+        | Op::HostCall(external, _) => match artifact.externals.get(*external) {
+            Some(external) => {
+                Target::Literal(format!("{}:{}", external.module, external.callable).into())
+            }
+            None => Target::Computed,
+        },
+        Op::Print
+        | Op::PrintErr
+        | Op::UnixTimeMs
+        | Op::TimeTodayLocal
+        | Op::Sleep
+        | Op::Args
+        | Op::ArgsFrom
+        | Op::StdinReadLine
+        | Op::StdinReadAll
+        | Op::Process(_)
+        | Op::HigherOrder(_)
+        | Op::ParallelMap(_) => Target::Nothing,
+        _ => Target::Computed,
+    }
+}
+
+/// Cut a repeated function out of a call path: `[f, g, f, h]` becomes `[f, h]`, so paths stay
+/// finite through recursion.
+fn cut_cycles(path: Vec<usize>) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::with_capacity(path.len());
+    for function in path {
+        if let Some(at) = out.iter().position(|seen| *seen == function) {
+            out.truncate(at);
+        }
+        out.push(function);
+    }
+    out
+}
+
+struct Analysis<'a> {
+    artifact: &'a Artifact,
+    shapes: Vec<Vec<Option<guion_vm_core::StackShape>>>,
+    summaries: Vec<Summary>,
+    /// Functions the program forms as values (`MakeFn`, `MakeClosure`).
+    value_functions: BTreeSet<usize>,
+}
+
+impl Analysis<'_> {
+    fn substitute(taints: &BTreeSet<Taint>, arguments: &[Abs]) -> BTreeSet<Taint> {
+        let mut out = BTreeSet::new();
+        for taint in taints {
+            match taint {
+                Taint::Param(index) => {
+                    if let Some(argument) = arguments.get(*index) {
+                        out.extend(argument.taints.iter().cloned());
+                    }
+                }
+                label => {
+                    out.insert(label.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn substitute_target(target: &Target, arguments: &[Abs]) -> Target {
+        match target {
+            Target::Param(index) => match arguments.get(*index) {
+                Some(Abs {
+                    literal: Some(text),
+                    ..
+                }) => Target::Literal(Arc::clone(text)),
+                Some(Abs {
+                    param: Some(param), ..
+                }) => Target::Param(*param),
+                _ => Target::Computed,
+            },
+            other => other.clone(),
+        }
+    }
+
+    fn add_sink(summary: &mut Summary, key: SinkKey, info: SinkInfo) {
+        match summary.sinks.get_mut(&key) {
+            Some(existing) => {
+                existing.taints.extend(info.taints);
+                existing.target = existing.target.join(&info.target);
+            }
+            None => {
+                summary.sinks.insert(key, info);
+            }
+        }
+    }
+
+    /// Bring a callee's sinks into the caller's summary, with arguments substituted.
+    fn import_sinks(
+        &self,
+        summary: &mut Summary,
+        caller: usize,
+        callee: usize,
+        arguments: &[Abs],
+        possible: bool,
+    ) {
+        for (key, info) in &self.summaries[callee].sinks {
+            let mut path = vec![caller];
+            path.extend(key.path.iter().copied());
+            let key = SinkKey {
+                kind: key.kind,
+                function: key.function,
+                pc: key.pc,
+                path: cut_cycles(path),
+                possible: possible || key.possible,
+            };
+            let info = SinkInfo {
+                taints: Self::substitute(&info.taints, arguments),
+                target: Self::substitute_target(&info.target, arguments),
+            };
+            Self::add_sink(summary, key, info);
+        }
+    }
+
+    /// One function's summary, from the current summaries of everything it calls.
+    fn summarise(&self, index: usize) -> Summary {
+        let function = &self.artifact.functions[index];
+        let shapes = &self.shapes[index];
+        let mut summary = Summary::default();
+        let code = &function.code;
+        if code.is_empty() {
+            return summary;
+        }
+        let mut initial_locals = vec![Abs::default(); function.local_count];
+        for (slot, local) in initial_locals
+            .iter_mut()
+            .enumerate()
+            .take(function.parameters.len())
+        {
+            local.taints.insert(Taint::Param(slot));
+            local.param = Some(slot);
+        }
+        type State = (Vec<Abs>, Vec<Abs>);
+        let mut states: Vec<Option<State>> = vec![None; code.len()];
+        states[0] = Some((Vec::new(), initial_locals));
+        let mut pending = std::collections::VecDeque::from([0usize]);
+        let mut queued = vec![false; code.len()];
+        queued[0] = true;
+        while let Some(pc) = pending.pop_front() {
+            queued[pc] = false;
+            let Some((mut stack, mut locals)) = states[pc].clone() else {
+                continue;
+            };
+            let Some(shape) = shapes.get(pc).copied().flatten() else {
+                continue;
+            };
+            let instruction = &code[pc];
+            if stack.len() < shape.pops {
+                continue;
+            }
+            let operands = stack.split_off(stack.len() - shape.pops);
+            let mut successors = Vec::new();
+            let mut pushed: Vec<Abs> = Vec::new();
+            let joined = Abs::joined(&operands);
+            match &instruction.op {
+                Op::Const(value) => {
+                    let literal: Option<Arc<str>> = match value {
+                        guion_model::Value::Text(text) => Some(Arc::from(text.as_ref())),
+                        guion_model::Value::Int(number) => Some(Arc::from(number.to_string())),
+                        _ => None,
+                    };
+                    pushed.push(Abs {
+                        literal,
+                        ..Abs::default()
+                    });
+                }
+                Op::Load(slot) => pushed.push(locals.get(*slot).cloned().unwrap_or_default()),
+                Op::Store(slot) => {
+                    if let (Some(local), Some(value)) = (locals.get_mut(*slot), operands.first()) {
+                        *local = value.clone();
+                    }
+                }
+                Op::ListPushLocal(slot)
+                | Op::ListSetLocal(slot)
+                | Op::JsonPushLocal(slot)
+                | Op::JsonSetLocal(slot)
+                | Op::ArraySetLocal(slot) => {
+                    if let Some(local) = locals.get_mut(*slot) {
+                        local.join(&joined);
+                        local.literal = None;
+                        local.param = None;
+                    }
+                }
+                Op::GetField(record, field) | Op::MapRecordGet(record, field, _) => {
+                    let mut value = joined.clone();
+                    if let Some(definition) = self.artifact.records.get(*record) {
+                        if let Some(field_definition) = definition.fields.get(*field) {
+                            let origin: Arc<str> = format!(
+                                "{}.{} at {}",
+                                definition.name,
+                                field_definition.name,
+                                terms::span_text(self.artifact, instruction.span)
+                            )
+                            .into();
+                            for label in &field_definition.labels {
+                                value.taints.insert(Taint::Label {
+                                    label: label.as_str().into(),
+                                    origin: Arc::clone(&origin),
+                                });
+                            }
+                        }
+                    }
+                    pushed.push(value);
+                }
+                Op::Call(callee, _) => {
+                    let mut value = Abs::joined(&[]);
+                    if let Some(called) = self.summaries.get(*callee) {
+                        value.taints = Self::substitute(&called.returns, &operands);
+                    }
+                    self.import_sinks(&mut summary, index, *callee, &operands, false);
+                    pushed.push(value);
+                }
+                Op::ParallelMap(callee) => {
+                    let spread =
+                        vec![joined.clone(); self.artifact.functions[*callee].parameters.len()];
+                    let mut value = joined.clone();
+                    value
+                        .taints
+                        .extend(Self::substitute(&self.summaries[*callee].returns, &spread));
+                    self.import_sinks(&mut summary, index, *callee, &spread, false);
+                    pushed.push(value);
+                }
+                Op::Jump(target) => successors.push(*target),
+                Op::JumpIfFalse(target) => {
+                    successors.push(*target);
+                    successors.push(pc + 1);
+                }
+                Op::Return => {
+                    if let Some(value) = operands.first() {
+                        summary.returns.extend(value.taints.iter().cloned());
+                    }
+                }
+                op => {
+                    let mut value = joined.clone();
+                    if shape.pops_function {
+                        // A call through a function value: any function the program forms as a
+                        // value may run, with any of the operands as its arguments.
+                        for callee in &self.value_functions {
+                            let spread = vec![
+                                joined.clone();
+                                self.artifact.functions[*callee].parameters.len()
+                            ];
+                            value.taints.extend(Self::substitute(
+                                &self.summaries[*callee].returns,
+                                &spread,
+                            ));
+                            self.import_sinks(&mut summary, index, *callee, &spread, true);
+                        }
+                    }
+                    for kind in effects::op_effects(op) {
+                        Self::add_sink(
+                            &mut summary,
+                            SinkKey {
+                                kind,
+                                function: index,
+                                pc,
+                                path: vec![index],
+                                possible: false,
+                            },
+                            SinkInfo {
+                                taints: joined.taints.clone(),
+                                target: sink_target(op, self.artifact, &operands),
+                            },
+                        );
+                    }
+                    for _ in 0..shape.pushes {
+                        pushed.push(value.clone());
+                    }
+                }
+            }
+            if !matches!(
+                instruction.op,
+                Op::Jump(_) | Op::JumpIfFalse(_) | Op::Return
+            ) {
+                successors.push(pc + 1);
+            }
+            stack.extend(pushed);
+            for next in successors {
+                if next >= code.len() {
+                    continue;
+                }
+                let changed = match &mut states[next] {
+                    None => {
+                        states[next] = Some((stack.clone(), locals.clone()));
+                        true
+                    }
+                    Some((old_stack, old_locals)) => {
+                        let before = (old_stack.clone(), old_locals.clone());
+                        for (old, new) in old_stack.iter_mut().zip(&stack) {
+                            old.join(new);
+                        }
+                        for (old, new) in old_locals.iter_mut().zip(&locals) {
+                            old.join(new);
+                        }
+                        before != (old_stack.clone(), old_locals.clone())
+                    }
+                };
+                if changed && !queued[next] {
+                    queued[next] = true;
+                    pending.push_back(next);
+                }
+            }
+        }
+        summary
+    }
+
+    fn run(&mut self) {
+        // Bottom-up would need the call graph's components; iterating every function until no
+        // summary changes reaches the same fixed point (every step only adds taints and sinks).
+        loop {
+            let mut changed = false;
+            for index in 0..self.artifact.functions.len() {
+                let summary = self.summarise(index);
+                if summary != self.summaries[index] {
+                    self.summaries[index] = summary;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+}
+
+/// The host of a literal URL, as `guion inspect --grants` reports it (lowercased, trailing dot
+/// trimmed); a literal that is not a URL with a host is treated as computed.
+fn url_host(text: &str) -> Option<String> {
+    reqwest::Url::parse(text).ok().and_then(|url| {
+        url.host_str()
+            .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+    })
+}
+
+/// Whether any record field of the program carries a label.
+pub(crate) fn declares_labels(artifact: &Artifact) -> bool {
+    artifact
+        .records
+        .iter()
+        .any(|record| record.fields.iter().any(|field| !field.labels.is_empty()))
+}
+
+/// The flows of a program as surface format 1. A program that declares no labels gets the same
+/// surface `guion terms check` builds without flow analysis.
+pub(crate) fn surface(program: &terms::Program) -> Result<String, String> {
+    if !declares_labels(&program.artifact) {
+        return Ok(terms::unlabelled_surface(program));
+    }
+    let artifact = &program.artifact;
+    let shapes = guion_vm_core::stack_shapes(artifact)
+        .map_err(|error| format!("error[{}]: {}", error.code, error.message))?;
+    let value_functions = artifact
+        .functions
+        .iter()
+        .flat_map(|function| function.code.iter())
+        .filter_map(|instruction| match instruction.op {
+            Op::MakeFn(target) | Op::MakeClosure(target, _) => Some(target),
+            _ => None,
+        })
+        .collect();
+    let mut analysis = Analysis {
+        artifact,
+        shapes,
+        summaries: vec![Summary::default(); artifact.functions.len()],
+        value_functions,
+    };
+    analysis.run();
+    let Some(entry) = artifact
+        .functions
+        .iter()
+        .position(|function| function.name == artifact.entry)
+    else {
+        return Err(format!(
+            "{}: the program has no entry `{}`",
+            program.name, artifact.entry
+        ));
+    };
+    let mut flows = BTreeSet::new();
+    for (key, info) in &analysis.summaries[entry].sinks {
+        let target = match &info.target {
+            Target::Nothing => Some(String::new()),
+            Target::Literal(text) if key.kind == "network.http" => url_host(text),
+            Target::Literal(text) => Some(text.to_string()),
+            Target::Param(_) | Target::Computed => None,
+        };
+        let path = key
+            .path
+            .iter()
+            .map(|index| artifact.functions[*index].name.clone())
+            .collect::<Vec<_>>();
+        let span = terms::span_text(artifact, artifact.functions[key.function].code[key.pc].span);
+        let confidence = if key.possible { "possible" } else { "proven" };
+        let mut labels: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for taint in &info.taints {
+            if let Taint::Label { label, origin } = taint {
+                labels.entry(label).or_default().insert(origin);
+            }
+        }
+        let target = if terms::kind_has_target(key.kind) {
+            target.filter(|text| !text.is_empty())
+        } else {
+            Some(String::new())
+        };
+        if labels.is_empty() {
+            flows.insert(
+                terms::flow_json(None, key.kind, target.as_deref(), confidence, &path, &span)
+                    .to_string(),
+            );
+        }
+        for (label, origins) in labels {
+            let mut flow = terms::flow_json(
+                Some(label),
+                key.kind,
+                target.as_deref(),
+                confidence,
+                &path,
+                &span,
+            );
+            flow["origins"] = guion_json::json!(origins.into_iter().collect::<Vec<_>>());
+            flows.insert(flow.to_string());
+        }
+    }
+    let flows = flows
+        .into_iter()
+        .map(|flow| guion_json::from_str(&flow).expect("a flow just written"))
+        .collect();
+    let mut surface: guion_json::Value = guion_json::from_str(&terms::surface_json(
+        "guion",
+        &program.name,
+        &program.digest,
+        flows,
+    ))
+    .expect("a surface just written");
+    // Labels were tracked: a flow with `data: null` carries no labelled data.
+    surface["subject"]["labels_tracked"] = guion_json::Value::Bool(true);
+    Ok(surface.to_string())
+}
+
+/// `guion inspect --flows [--json] PATH`.
+pub(crate) fn inspect(args: &[String]) -> Result<std::process::ExitCode, String> {
+    let json = args.iter().any(|argument| argument == "--json");
+    let paths = args
+        .iter()
+        .filter(|argument| !argument.starts_with("--"))
+        .collect::<Vec<_>>();
+    let [path] = paths.as_slice() else {
+        return Err("usage: guion inspect --flows [--json] PATH".to_owned());
+    };
+    let program = terms::load_program(path)?;
+    let surface = surface(&program)?;
+    if json {
+        println!("{surface}");
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    let value: guion_json::Value =
+        guion_json::from_str(&surface).map_err(|error| error.to_string())?;
+    if declares_labels(&program.artifact) {
+        println!(
+            "flows of {} (static; labels from record fields):",
+            program.name
+        );
+    } else {
+        println!(
+            "flows of {} (static; it declares no labels, so no flow carries one):",
+            program.name
+        );
+    }
+    for flow in value["flows"].as_array().into_iter().flatten() {
+        let data = flow["data"].as_str().unwrap_or("unlabelled data");
+        let verb = if flow["confidence"] == "possible" {
+            "may reach"
+        } else {
+            "reaches"
+        };
+        let sink = &flow["sink"];
+        let mut target = sink["target"].as_str().unwrap_or_default().to_owned();
+        if sink["computed"] == true {
+            target = "(target computed while running)".to_owned();
+        }
+        let path = flow["path"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(guion_json::Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" > ");
+        println!(
+            "  {data} {verb} {} {target}",
+            sink["kind"].as_str().unwrap_or_default()
+        );
+        println!(
+            "    through {path}, at {}",
+            flow["span"].as_str().unwrap_or_default()
+        );
+        for origin in flow["origins"].as_array().into_iter().flatten() {
+            println!("    read from {}", origin.as_str().unwrap_or_default());
+        }
+    }
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cycles_are_cut_from_paths() {
+        assert_eq!(cut_cycles(vec![1, 2, 1, 3]), vec![1, 3]);
+        assert_eq!(cut_cycles(vec![1, 2, 3]), vec![1, 2, 3]);
+        assert_eq!(cut_cycles(vec![4, 4]), vec![4]);
+    }
+
+    #[test]
+    fn an_instruction_without_a_rule_keeps_every_label() {
+        let label = Taint::Label {
+            label: "youth_record".into(),
+            origin: "Participant.first_name at main.gu:3:5".into(),
+        };
+        let labelled = Abs {
+            taints: BTreeSet::from([label.clone()]),
+            literal: Some("x".into()),
+            param: None,
+        };
+        let joined = Abs::joined(&[Abs::default(), labelled]);
+        assert!(joined.taints.contains(&label));
+        assert_eq!(joined.literal, None);
+    }
+}

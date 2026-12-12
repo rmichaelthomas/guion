@@ -1,0 +1,190 @@
+# Results in plain words. `possible` reads "may reach", `declared` reads "stated, not verified",
+# and every `cannot_tell` is listed.
+import "std:json"
+import "std:text"
+import "util.gu"
+import "terms.gu"
+
+pub fn render_unsigned_note() -> Text:
+    return "Unsigned. Signed results come from `guion terms check --sign`."
+
+fn rd_data(finding: Json) -> Text:
+    if json_is_null(json_get(finding, "data")):
+        return "unlabelled data"
+    return tu_text(finding, "data", "")
+
+pub fn render_sink(sink: Json) -> Text:
+    var kind = tu_text(sink, "kind", "")
+    if kind == "unmapped":
+        set kind = "unmapped kind `" + tu_text(sink, "origin_kind", "") + "`"
+    let target = tu_text(sink, "target", "")
+    var text = kind
+    if target != "":
+        set text = text + " " + target
+    var computed = false
+    if tu_has(sink, "computed"):
+        match json_try_bool(json_get(sink, "computed")):
+            Ok(value):
+                set computed = value
+            Err(_):
+                pass
+    if computed:
+        set text = text + " (target computed while running)"
+    return text
+
+fn rd_subject_name(result: Json) -> Text:
+    if tu_has(result, "subject"):
+        return tu_text(json_get(result, "subject"), "name", "")
+    return ""
+
+pub fn render_flow(finding: Json, subject_name: Text) -> Text:
+    let confidence = tu_text(finding, "confidence", "")
+    let sink = render_sink(json_get(finding, "sink"))
+    if confidence == "declared":
+        return "stated by " + subject_name + ", not verified: " + rd_data(finding) + " goes to " + sink
+    if confidence == "possible":
+        return rd_data(finding) + " may reach " + sink
+    return rd_data(finding) + " reaches " + sink
+
+fn rd_where(finding: Json) -> Text:
+    var parts: List[Text] = []
+    for step in tu_items(json_get(finding, "path")):
+        match json_try_text(step):
+            Ok(text):
+                set parts = list_push(parts, text)
+            Err(_):
+                pass
+    var text = ""
+    if len(parts) > 0:
+        set text = "through " + text_join(parts, " > ")
+    let span = tu_text(finding, "span", "")
+    if span != "":
+        if text != "":
+            set text = text + ", "
+        set text = text + "at " + span
+    return text
+
+fn rd_rule(finding: Json) -> Text:
+    let rule = json_get(finding, "rule")
+    if json_is_null(rule):
+        return ""
+    return tu_text(rule, "kind", "") + " " + int_to_text(json_as_int(json_get(rule, "index"))) + ": " + tu_text(rule, "because", "")
+
+fn rd_why(finding: Json) -> Text:
+    let outcome = tu_text(finding, "outcome", "")
+    let reason = tu_text(finding, "reason", "")
+    let rule = rd_rule(finding)
+    if outcome == "not_covered":
+        if json_is_null(json_get(finding, "data")):
+            return "no permit covers data going here, and a rule about all data names it; data is refused here unless a rule permits it"
+        return "no permit covers " + tu_text(finding, "data", "") + " going here; labelled data is refused unless a rule permits it"
+    if outcome == "permitted" and reason == "no_rule":
+        return "no rule speaks about unlabelled data going here"
+    if outcome == "cannot_tell":
+        var why = ""
+        if reason == "computed":
+            set why = "the target is only known while running, and a rule names a target"
+        else if reason == "unlabelled":
+            set why = "the data carries no label, and a rule is about one label"
+        else if reason == "declared":
+            set why = "a declared surface is not verified"
+        else if reason == "unmapped":
+            set why = "this kind of effect has no Guion counterpart a rule can name"
+        if rule != "":
+            set why = why + " (" + rule + ")"
+        return why
+    return rule
+
+pub fn render_outcome_title(outcome: Text) -> Text:
+    if outcome == "forbidden":
+        return "Forbidden"
+    if outcome == "not_covered":
+        return "Not covered"
+    if outcome == "cannot_tell":
+        return "Cannot tell"
+    return "Permitted"
+
+pub fn render_result_text(result: Json, signed_line: Text) -> Text:
+    var lines: List[Text] = []
+    let terms = json_get(result, "terms")
+    set lines = list_push(lines, "Terms: " + tu_text(terms, "owner", "") + ", version " + int_to_text(json_as_int(json_get(terms, "version"))) + " (" + tu_text(terms, "digest", "") + ")")
+    let subject = json_get(result, "subject")
+    set lines = list_push(lines, "Checked: " + tu_text(subject, "kind", "") + " " + tu_text(subject, "name", "") + " (" + tu_text(subject, "digest", "") + ")")
+    let counts = json_get(result, "counts")
+    var summary: List[Text] = []
+    for outcome in ["forbidden", "not_covered", "cannot_tell", "permitted"]:
+        set summary = list_push(summary, int_to_text(json_as_int(json_get(counts, outcome))) + " " + text_lower(render_outcome_title(outcome)))
+    set lines = list_push(lines, "Findings: " + text_join(summary, ", "))
+    let findings = tu_items(json_get(result, "findings"))
+    let name = rd_subject_name(result)
+    for outcome in ["forbidden", "not_covered", "cannot_tell", "permitted"]:
+        var section: List[Text] = []
+        for finding in findings:
+            if tu_text(finding, "outcome", "") != outcome:
+                continue
+            set section = list_push(section, "  " + render_flow(finding, name))
+            let where = rd_where(finding)
+            if where != "":
+                set section = list_push(section, "    " + where)
+            let why = rd_why(finding)
+            if why != "":
+                set section = list_push(section, "    " + why)
+        if len(section) > 0:
+            set lines = list_push(lines, "")
+            set lines = list_push(lines, render_outcome_title(outcome) + " (" + int_to_text(json_as_int(json_get(counts, outcome))) + ")")
+            set lines = lines + section
+    set lines = list_push(lines, "")
+    set lines = list_push(lines, signed_line)
+    return text_join(lines, "\n") + "\n"
+
+pub fn render_problems_text(value: Json) -> Text:
+    var lines: List[Text] = []
+    for problem in tu_items(json_get(value, "errors")):
+        set lines = list_push(lines, tu_text(problem, "code", "") + " " + tu_text(problem, "message", ""))
+    return text_join(lines, "\n") + "\n"
+
+fn rd_side(label: Text, side: Json) -> Text:
+    let terms = json_get(side, "terms")
+    let subject = json_get(side, "subject")
+    var signed = "unsigned"
+    if json_as_bool(json_get(side, "signed")):
+        set signed = "signed"
+    return label + ": " + tu_text(terms, "owner", "") + " terms version " + int_to_text(json_as_int(json_get(terms, "version"))) + " (" + tu_text(terms, "digest", "") + "), " + tu_text(subject, "kind", "") + " " + tu_text(subject, "name", "") + ", " + signed
+
+pub fn render_diff_text(diff: Json) -> Text:
+    var lines: List[Text] = []
+    set lines = list_push(lines, rd_side("Old", json_get(diff, "old")))
+    set lines = list_push(lines, rd_side("New", json_get(diff, "new")))
+    if json_as_bool(json_get(diff, "terms_changed")):
+        set lines = list_push(lines, "The terms changed between these results: outcome changes are reported, and only new flows and targets count as widening.")
+    let name = tu_text(json_get(json_get(diff, "new"), "subject"), "name", "")
+    let old_name = tu_text(json_get(json_get(diff, "old"), "subject"), "name", "")
+    for section in [["new_flows", "New flows"], ["removed_flows", "Removed flows"], ["outcome_changes", "Outcome changes"]]:
+        let items = tu_items(json_get(diff, section[0]))
+        if len(items) == 0:
+            continue
+        set lines = list_push(lines, "")
+        set lines = list_push(lines, section[1] + " (" + int_to_text(len(items)) + ")")
+        for finding in items:
+            var subject = name
+            if section[0] == "removed_flows":
+                set subject = old_name
+            var outcome = text_lower(render_outcome_title(tu_text(finding, "outcome", "")))
+            if tu_has(finding, "from"):
+                set outcome = text_lower(render_outcome_title(tu_text(finding, "from", ""))) + " -> " + outcome
+            set lines = list_push(lines, "  " + render_flow(finding, subject) + ": " + outcome)
+    let targets = tu_items(json_get(diff, "new_targets"))
+    if len(targets) > 0:
+        set lines = list_push(lines, "")
+        set lines = list_push(lines, "New targets (" + int_to_text(len(targets)) + ")")
+        for target in targets:
+            set lines = list_push(lines, "  " + tu_text(target, "kind", "") + " " + tu_text(target, "target", ""))
+    set lines = list_push(lines, "")
+    if json_as_bool(json_get(diff, "widening")):
+        var reasons: List[Text] = []
+        for reason in tu_items(json_get(diff, "widening_reasons")):
+            set reasons = list_push(reasons, json_as_text(reason))
+        set lines = list_push(lines, "Widening: " + text_join(reasons, "; ") + ".")
+    else:
+        set lines = list_push(lines, "No widening.")
+    return text_join(lines, "\n") + "\n"

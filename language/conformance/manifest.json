@@ -9716,6 +9716,35 @@
       "declared_status": "implemented_current_cli"
     },
     {
+      "id": "cli_command-terms",
+      "kind": "cli_command",
+      "name": "terms",
+      "owner_task": 8,
+      "source": "crates/cli/src/main.rs::usage-and-dispatch",
+      "compiler_status": {
+        "bootstrap": "not_applicable",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "cli_command.terms.positive",
+          "state": "planned",
+          "owner_task": 8
+        },
+        "negative": {
+          "case_id": "cli_command.terms.negative",
+          "state": "planned",
+          "owner_task": 8
+        },
+        "interaction": {
+          "case_id": "cli_command.terms.interaction",
+          "state": "planned",
+          "owner_task": 8
+        }
+      },
+      "declared_status": "implemented_current_cli"
+    },
+    {
       "id": "cli_command-new",
       "kind": "cli_command",
       "name": "new",

@@ -1,0 +1,124 @@
+# Small helpers the other modules share: reading JSON by shape, digests, text.
+import "std:json"
+import "std:crypto"
+import "std:encoding"
+import "std:text"
+
+# The shape of a JSON value: "null", "bool", "int", "float", "text", "array" or "object".
+pub fn tu_kind(value: Json) -> Text:
+    if json_is_null(value):
+        return "null"
+    if is_ok(json_try_bool(value)):
+        return "bool"
+    if is_ok(json_try_int(value)):
+        return "int"
+    if is_ok(json_try_float(value)):
+        return "float"
+    if is_ok(json_try_text(value)):
+        return "text"
+    if is_ok(json_keys(value)):
+        return "object"
+    return "array"
+
+pub fn tu_has(value: Json, key: Text) -> Bool:
+    if tu_kind(value) != "object":
+        return false
+    return json_has(value, key)
+
+# The text at `key`, or `fallback` when the key is absent or not text.
+pub fn tu_text(value: Json, key: Text, fallback: Text) -> Text:
+    if not tu_has(value, key):
+        return fallback
+    match json_try_text(json_get(value, key)):
+        Ok(text):
+            return text
+        Err(_):
+            return fallback
+
+pub fn tu_is_text(value: Json, key: Text) -> Bool:
+    return tu_has(value, key) and tu_kind(json_get(value, key)) == "text"
+
+pub fn tu_items(value: Json) -> List[Json]:
+    var items: List[Json] = []
+    if tu_kind(value) != "array":
+        return items
+    var index = 0
+    while index < json_len(value):
+        set items = list_push(items, json_index(value, index))
+        set index = index + 1
+    return items
+
+pub fn tu_keys(value: Json) -> List[Text]:
+    match json_keys(value):
+        Ok(keys):
+            return keys
+        Err(_):
+            let none: List[Text] = []
+            return none
+
+pub fn tu_text_list(values: List[Text]) -> Json:
+    var array = json_array()
+    for value in values:
+        set array = json_push(array, json_text(value))
+    return array
+
+pub fn tu_digest(text: Text) -> Text:
+    return "sha256:" + hex_encode(crypto_sha256_text(text))
+
+# Hosts compare lowercased with a trailing dot trimmed; a scheme, user, port, path, query or
+# fragment written around the host is ignored.
+pub fn tu_host(text: Text) -> Text:
+    var rest = text_trim(text)
+    match text_index_of(rest, "://"):
+        Some(at):
+            set rest = text_slice(rest, at + 3, len(rest))
+        None:
+            pass
+    for stop in ["/", "?", "#"]:
+        match text_index_of(rest, stop):
+            Some(at):
+                set rest = text_slice(rest, 0, at)
+            None:
+                pass
+    match text_index_of(rest, "@"):
+        Some(at):
+            set rest = text_slice(rest, at + 1, len(rest))
+        None:
+            pass
+    if text_starts_with(rest, "["):
+        match text_index_of(rest, "]"):
+            Some(at):
+                set rest = text_slice(rest, 1, at)
+            None:
+                pass
+    else:
+        let parts = text_split(rest, ":")
+        if len(parts) == 2:
+            set rest = parts[0]
+    set rest = text_lower(rest)
+    while text_ends_with(rest, "."):
+        set rest = text_slice(rest, 0, len(rest) - 1)
+    return rest
+
+pub fn tu_lines(source: Text) -> List[Text]:
+    return text_split(text_replace(source, "\r\n", "\n"), "\n")
+
+# The first whole number after `marker` in `text`, or `fallback`.
+pub fn tu_number_after(text: Text, marker: Text, fallback: Int) -> Int:
+    match text_index_of(text, marker):
+        Some(at):
+            var index = at + len(marker)
+            var digits = ""
+            while index < len(text) and text_contains("0123456789", text[index]):
+                set digits = digits + text[index]
+                set index = index + 1
+            match text_parse_int(digits):
+                Ok(number):
+                    return number
+                Err(_):
+                    return fallback
+        None:
+            return fallback
+
+pub fn tu_quote(text: Text) -> Text:
+    return json_stringify(json_text(text))

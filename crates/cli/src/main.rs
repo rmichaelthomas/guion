@@ -10,6 +10,8 @@ mod bytecode_ir;
 mod compiler_driver;
 #[cfg(feature = "python-interop")]
 mod dependencies;
+mod effects;
+mod flows;
 mod grants;
 mod lsp;
 mod manifest_edit;
@@ -25,6 +27,7 @@ mod repl;
 mod scratch;
 mod source_run_cache;
 mod templates;
+mod terms;
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: pool_alloc::PoolAllocator = pool_alloc::PoolAllocator;
@@ -45,7 +48,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: guion <new|check|fmt|lint|test|run|build|package|verify-package|add|sync|update|inspect|doc|doctor|install|publish|yank|token|lsp|repl|cache> [path]";
+const USAGE: &str = "usage: guion <new|check|fmt|lint|test|run|build|package|verify-package|add|sync|update|inspect|doc|terms|doctor|install|publish|yank|token|lsp|repl|cache> [path]";
 
 const HELP: &str = "\
 new        create a project (guion new <dir>, or --lib for a library)
@@ -61,8 +64,11 @@ build      compile to an artifact
 package    produce a distributable package; verify-package checks one
 add        add a dependency; sync and update resolve and refresh them
 inspect    print artifact and function metadata and the effects a program can have;
-           --grants compares what a program needs with what guion.toml grants
+           --grants compares what a program needs with what guion.toml grants;
+           --flows lists where labelled record fields can go
 doc        print function, record and external signatures; `doc std:NAME` prints a standard-library module, `doc --all --json` all of them
+terms      check what a program can do with data against terms its owner wrote
+           (guion terms check|validate; see docs/terms.md)
 doctor     report the current host and enabled profile
 lsp        language server for editors, over standard input and output
 repl       interactive prompt; takes the same permission flags as run
@@ -83,6 +89,14 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
     }
     if args.first().is_some_and(|command| command == "repl") {
         return repl::run(&args[1..]);
+    }
+    if args.first().is_some_and(|command| command == "terms") {
+        return terms::run(&args[1..]);
+    }
+    if args.first().is_some_and(|command| command == "inspect")
+        && args.iter().any(|argument| argument == "--flows")
+    {
+        return flows::inspect(&args[1..]);
     }
     // `guion test --record DIR` / `--replay DIR`: one tape per test in DIR.
     let mut test_tape: Option<(bool, std::path::PathBuf)> = None;
@@ -3250,120 +3264,22 @@ fn inspection_report(
                 Op::Call(target, _) | Op::MakeFn(target) | Op::MakeClosure(target, _) => {
                     calls[function_index].insert(*target);
                 }
-                Op::HigherOrder(
-                    guion_model::HigherOrderKind::ParallelMap
-                    | guion_model::HigherOrderKind::TryParallelMap,
-                ) => {
-                    direct_effects[function_index].insert("concurrency.parallel".into());
-                }
                 Op::ParallelMap(target) => {
-                    direct_effects[function_index].insert("concurrency.parallel".into());
                     calls[function_index].insert(*target);
                 }
-                Op::Print => {
-                    direct_effects[function_index].insert("output.write".into());
-                }
-                Op::PrintErr => {
-                    direct_effects[function_index].insert("output.stderr".into());
-                }
-                Op::ReadText
-                | Op::ReadBytes
-                | Op::FsWalk
-                | Op::FileOpenLines
-                | Op::CsvOpen
-                | Op::CsvReadColumns
-                | Op::ParquetSchema
-                | Op::ParquetRows
-                | Op::ParquetReadColumns => {
-                    direct_effects[function_index].insert("filesystem.read".into());
-                }
-                Op::Fs(function) => {
-                    direct_effects[function_index].insert(
-                        if function.writes() {
-                            "filesystem.write"
-                        } else {
-                            "filesystem.read"
-                        }
-                        .into(),
-                    );
-                    if function.also_reads() {
-                        direct_effects[function_index].insert("filesystem.read".into());
-                    }
-                }
-                Op::WriteText
-                | Op::WriteTextAtomic
-                | Op::WriteBytes
-                | Op::FileOpenWriter
-                | Op::FileWrite
-                | Op::FileCloseWriter
-                | Op::ParquetWriteColumns => {
-                    direct_effects[function_index].insert("filesystem.write".into());
-                }
-                Op::Net(_) | Op::Tls(_) => {
-                    direct_effects[function_index].insert("network.socket".into());
-                }
-                Op::Process(function) => match function {
-                    guion_model::ProcessFunction::Run | guion_model::ProcessFunction::Start => {
-                        direct_effects[function_index].insert("process.spawn".into());
-                    }
-                    guion_model::ProcessFunction::SignalPoll
-                    | guion_model::ProcessFunction::StopRequested => {
-                        direct_effects[function_index].insert("process.signals".into());
-                    }
-                    guion_model::ProcessFunction::Pid
-                    | guion_model::ProcessFunction::CoreCount
-                    | guion_model::ProcessFunction::Line
-                    | guion_model::ProcessFunction::Write
-                    | guion_model::ProcessFunction::CloseInput
-                    | guion_model::ProcessFunction::Wait => {}
-                },
-                Op::Args | Op::ArgsFrom => {
-                    direct_effects[function_index].insert("process.arguments".into());
-                }
-                Op::StdinReadLine | Op::StdinReadAll => {
-                    direct_effects[function_index].insert("process.stdin".into());
-                }
-                Op::Environment => {
-                    direct_effects[function_index].insert("process.environment".into());
-                }
-                // A SQLite database is a file: opening it can create and write it, a statement or
-                // transaction that changes it writes, and a query reads.
-                Op::SqliteOpen => {
-                    direct_effects[function_index].insert("filesystem.read".into());
-                    direct_effects[function_index].insert("filesystem.write".into());
-                }
-                Op::SqliteExecute | Op::SqliteBegin | Op::SqliteCommit | Op::SqliteRollback => {
-                    direct_effects[function_index].insert("filesystem.write".into());
-                }
-                Op::SqliteQuery | Op::SqliteBeginRead => {
-                    direct_effects[function_index].insert("filesystem.read".into());
-                }
-                Op::LogAppend => {
-                    direct_effects[function_index].insert("output.write".into());
-                    direct_effects[function_index].insert("filesystem.write".into());
-                }
-                Op::UnixTimeMs | Op::TimeTodayLocal => {
-                    direct_effects[function_index].insert("clock.read".into());
-                }
-                Op::Sleep => {
-                    direct_effects[function_index].insert("clock.sleep".into());
-                }
-                Op::HttpGet
-                | Op::HttpRequest
-                | Op::HttpRequestWithTimeout
-                | Op::HttpRequestBytes => {
-                    direct_effects[function_index].insert("network.http".into());
-                }
                 Op::PythonCall(target, _) | Op::PythonCallKw(target, _, _) => {
-                    direct_effects[function_index].insert("python.opaque".into());
                     python_calls[function_index].insert(*target);
                 }
                 Op::HostCall(target, _) => {
-                    direct_effects[function_index].insert("host.call".into());
                     host_calls[function_index].insert(*target);
                 }
                 _ => {}
             }
+            direct_effects[function_index].extend(
+                effects::op_effects(&instruction.op)
+                    .iter()
+                    .map(|&kind| kind.to_owned()),
+            );
         }
     }
     let mut effects = direct_effects.clone();

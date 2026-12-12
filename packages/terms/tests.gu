@@ -1,0 +1,317 @@
+# Tests for the terms package. Run with `guion test` from this directory.
+import "std:json"
+import "std:text"
+import "src/lib.gu"
+import "src/util.gu"
+
+fn main() -> Int:
+    return 0
+
+fn sample_terms() -> Text:
+    return "[terms]\nformat = 1\nowner = \"Riverside Youth League\"\nversion = 3\nsummary = \"How participant records may be used.\"\n\n[[permit]]\ndata = \"youth_record\"\nto = { kind = \"network.http\", host = \"records.example.org\" }\nbecause = \"The system of record we chose.\"\n\n[[forbid]]\ndata = \"youth_record\"\nto = { kind = \"python.opaque\" }\nbecause = \"No youth data goes to outside AI or analysis code.\"\n\n[[forbid]]\ndata = \"*\"\nto = { kind = \"output.stderr\" }\nbecause = \"Nothing we hold lands in error logs.\"\n"
+
+fn flow(data: Text, kind: Text, target: Text, computed: Bool, confidence: Text) -> Text:
+    var item = json_object()
+    if data == "":
+        set item = json_set(item, "data", json_null())
+    else:
+        set item = json_set(item, "data", json_text(data))
+    var sink = json_object()
+    set sink = json_set(sink, "kind", json_text(kind))
+    set sink = json_set(sink, "target", json_text(target))
+    set sink = json_set(sink, "computed", json_bool(computed))
+    set item = json_set(item, "sink", sink)
+    set item = json_set(item, "confidence", json_text(confidence))
+    set item = json_set(item, "path", unwrap(json_parse("[\"main\"]")))
+    set item = json_set(item, "span", json_text("src/main.gu:1:1"))
+    return json_stringify(item)
+
+fn surface(kind: Text, flows: List[Text]) -> Text:
+    return "{\"surface\": 1, \"subject\": {\"kind\": \"" + kind + "\", \"name\": \"src/main.gu\", \"digest\": \"sha256:00\"}, \"flows\": [" + text_join(flows, ", ") + "]}"
+
+fn first_outcome(terms: Text, one_flow: Text) -> Text:
+    let result = unwrap(json_parse(check_json(terms, surface("guion", [one_flow]))))
+    return json_as_text(json_get(json_index(json_get(result, "findings"), 0), "outcome"))
+
+fn error_codes(output: Text) -> List[Text]:
+    let value = unwrap(json_parse(output))
+    var codes: List[Text] = []
+    if not json_has(value, "errors"):
+        return codes
+    let errors = json_get(value, "errors")
+    var index = 0
+    while index < json_len(errors):
+        set codes = list_push(codes, json_as_text(json_get(json_index(errors, index), "code")))
+        set index = index + 1
+    return codes
+
+fn first_error(output: Text) -> Json:
+    return json_index(json_get(unwrap(json_parse(output)), "errors"), 0)
+
+fn test_sample_terms_validate() -> Unit:
+    assert(validate(sample_terms()) == "{\"ok\":true}")
+
+fn test_parse_error_names_the_line() -> Unit:
+    let output = validate("[terms]\nformat = 1\nowner = \"A\"\nversion = 1\n\n[[permit]]\ndata = \n")
+    assert(error_codes(output) == ["E_TERMS_PARSE"])
+    assert(json_as_int(json_get(first_error(output), "line")) == 7)
+    assert(text_ends_with(json_as_text(json_get(first_error(output), "message")), "Terms belong to the data owner; a program cannot change them."))
+
+fn test_format_other_than_one_is_refused() -> Unit:
+    let output = validate("[terms]\nformat = 2\nowner = \"A\"\nversion = 1\n")
+    assert(error_codes(output) == ["E_TERMS_FORMAT"])
+    assert(json_as_int(json_get(first_error(output), "line")) == 2)
+
+fn test_missing_terms_table_is_a_format_error() -> Unit:
+    assert(list_contains(error_codes(validate("[[permit]]\ndata = \"x\"\nto = { kind = \"output.write\" }\nbecause = \"b\"\n")), "E_TERMS_FORMAT"))
+
+fn test_unknown_kind_is_refused_with_the_list() -> Unit:
+    let output = validate("[terms]\nformat = 1\nowner = \"A\"\nversion = 1\n\n[[permit]]\ndata = \"x\"\nto = { kind = \"network.ftp\" }\nbecause = \"b\"\n")
+    assert(error_codes(output) == ["E_TERMS_UNKNOWN_KIND"])
+    assert(json_as_int(json_get(first_error(output), "line")) == 8)
+    assert(text_contains(json_as_text(json_get(first_error(output), "fix")), "network.http"))
+
+fn test_missing_because_is_refused() -> Unit:
+    let output = validate("[terms]\nformat = 1\nowner = \"A\"\nversion = 1\n\n[[forbid]]\ndata = \"x\"\nto = { kind = \"output.write\" }\nbecause = \"  \"\n")
+    assert(error_codes(output) == ["E_TERMS_MISSING_BECAUSE"])
+    assert(json_as_int(json_get(first_error(output), "line")) == 6)
+
+fn test_conflict_is_refused() -> Unit:
+    let output = validate("[terms]\nformat = 1\nowner = \"A\"\nversion = 1\n\n[[permit]]\ndata = \"x\"\nto = { kind = \"network.http\", host = \"A.example.org.\" }\nbecause = \"b\"\n\n[[forbid]]\ndata = \"x\"\nto = { kind = \"network.http\", host = \"https://a.example.org:8443/path?q\" }\nbecause = \"c\"\n")
+    assert(error_codes(output) == ["E_TERMS_CONFLICT"])
+    assert(json_as_int(json_get(first_error(output), "line")) == 11)
+
+fn test_permit_and_forbid_of_different_targets_do_not_conflict() -> Unit:
+    assert(validate("[terms]\nformat = 1\nowner = \"A\"\nversion = 1\n\n[[permit]]\ndata = \"x\"\nto = { kind = \"network.http\", host = \"a.example.org\" }\nbecause = \"b\"\n\n[[forbid]]\ndata = \"x\"\nto = { kind = \"network.http\" }\nbecause = \"c\"\n") == "{\"ok\":true}")
+
+fn test_wildcard_targets_are_refused() -> Unit:
+    assert(error_codes(validate("[terms]\nformat = 1\nowner = \"A\"\nversion = 1\n\n[[permit]]\ndata = \"x\"\nto = { kind = \"network.http\", host = \"*.example.org\" }\nbecause = \"b\"\n")) == ["E_TERMS_FORMAT"])
+
+fn test_a_host_on_a_kind_without_hosts_is_refused() -> Unit:
+    assert(error_codes(validate("[terms]\nformat = 1\nowner = \"A\"\nversion = 1\n\n[[permit]]\ndata = \"x\"\nto = { kind = \"output.write\", host = \"a\" }\nbecause = \"b\"\n")) == ["E_TERMS_FORMAT"])
+
+fn test_conditions_are_not_part_of_format_one() -> Unit:
+    assert(error_codes(validate("[terms]\nformat = 1\nowner = \"A\"\nversion = 1\n\n[[permit]]\ndata = \"x\"\nto = { kind = \"output.write\" }\nbecause = \"b\"\nwhen = \"consent\"\n")) == ["E_TERMS_FORMAT"])
+
+fn test_every_problem_is_reported_not_only_the_first() -> Unit:
+    let codes = error_codes(validate("[terms]\nformat = 1\nowner = \"A\"\nversion = 1\n\n[[permit]]\ndata = \"x\"\nto = { kind = \"nope\" }\n"))
+    assert(codes == ["E_TERMS_UNKNOWN_KIND", "E_TERMS_MISSING_BECAUSE"])
+
+fn test_surface_format_errors() -> Unit:
+    assert(error_codes(check_json(sample_terms(), "{\"surface\": 2, \"subject\": {\"kind\": \"guion\", \"name\": \"a\"}, \"flows\": []}")) == ["E_SURFACE_FORMAT"])
+    assert(error_codes(check_json(sample_terms(), surface("guion", [flow("", "network.ftp", "", false, "proven")]))) == ["E_SURFACE_FORMAT"])
+    assert(error_codes(check_json(sample_terms(), surface("guion", [flow("", "output.write", "", false, "certain")]))) == ["E_SURFACE_FORMAT"])
+    assert(error_codes(check_json(sample_terms(), surface("python", []))) == ["E_SURFACE_FORMAT"])
+    assert(error_codes(check_json(sample_terms(), "{not json")) == ["E_SURFACE_FORMAT"])
+
+fn test_forbidden() -> Unit:
+    assert(first_outcome(sample_terms(), flow("youth_record", "python.opaque", "", false, "proven")) == "forbidden")
+
+fn test_wildcard_forbid_applies_to_unlabelled_data() -> Unit:
+    assert(first_outcome(sample_terms(), flow("", "output.stderr", "", false, "proven")) == "forbidden")
+
+fn test_permitted_with_host_normalization() -> Unit:
+    assert(first_outcome(sample_terms(), flow("youth_record", "network.http", "https://Records.Example.org./api?x=1", false, "proven")) == "permitted")
+
+fn test_not_covered_for_another_host() -> Unit:
+    assert(first_outcome(sample_terms(), flow("youth_record", "network.http", "api.example.com", false, "proven")) == "not_covered")
+
+fn test_not_covered_for_a_kind_no_rule_names() -> Unit:
+    assert(first_outcome(sample_terms(), flow("youth_record", "output.write", "", false, "proven")) == "not_covered")
+
+fn test_cannot_tell_for_a_computed_host() -> Unit:
+    assert(first_outcome(sample_terms(), flow("youth_record", "network.http", "", true, "proven")) == "cannot_tell")
+
+fn test_cannot_tell_for_unlabelled_data_where_a_label_rule_decides() -> Unit:
+    assert(first_outcome(sample_terms(), flow("", "python.opaque", "", false, "proven")) == "cannot_tell")
+
+fn test_cannot_tell_for_declared_flows() -> Unit:
+    assert(first_outcome(sample_terms(), flow("youth_record", "python.opaque", "", false, "declared")) == "cannot_tell")
+
+fn test_unlabelled_data_no_rule_speaks_about_is_permitted() -> Unit:
+    assert(first_outcome(sample_terms(), flow("", "output.write", "", false, "proven")) == "permitted")
+
+fn test_forbid_beats_permit() -> Unit:
+    let terms = "[terms]\nformat = 1\nowner = \"A\"\nversion = 1\n\n[[permit]]\ndata = \"x\"\nto = { kind = \"network.http\", host = \"a.example.org\" }\nbecause = \"b\"\n\n[[forbid]]\ndata = \"*\"\nto = { kind = \"network.http\" }\nbecause = \"no web at all\"\n"
+    let result = unwrap(json_parse(check_json(terms, surface("guion", [flow("x", "network.http", "a.example.org", false, "proven")]))))
+    let finding = json_index(json_get(result, "findings"), 0)
+    assert(json_as_text(json_get(finding, "outcome")) == "forbidden")
+    assert(json_as_text(json_get(json_get(finding, "rule"), "because")) == "no web at all")
+    assert(json_as_int(json_get(json_get(finding, "rule"), "index")) == 1)
+
+fn test_findings_are_sorted_and_counted() -> Unit:
+    let flows = [flow("youth_record", "python.opaque", "", false, "proven"), flow("", "output.write", "", false, "proven"), flow("youth_record", "network.http", "records.example.org", false, "proven"), flow("", "network.http", "a.example.org", false, "proven")]
+    let result = unwrap(json_parse(check_json(sample_terms(), surface("guion", flows))))
+    let findings = json_get(result, "findings")
+    var order: List[Text] = []
+    var index = 0
+    while index < json_len(findings):
+        let sink = json_get(json_index(findings, index), "sink")
+        set order = list_push(order, json_as_text(json_get(sink, "kind")) + " " + json_as_text(json_get(sink, "target")))
+        set index = index + 1
+    assert(order == ["network.http a.example.org", "network.http records.example.org", "output.write ", "python.opaque "])
+    let counts = json_get(result, "counts")
+    assert(json_as_int(json_get(counts, "forbidden")) == 1)
+    assert(json_as_int(json_get(counts, "permitted")) == 3)
+    assert(json_as_int(json_get(result, "result")) == 1)
+    assert(json_as_text(json_get(json_get(result, "terms"), "owner")) == "Riverside Youth League")
+    assert(text_starts_with(json_as_text(json_get(result, "surface_digest")), "sha256:"))
+
+fn test_render_marks_possible_declared_and_unsigned() -> Unit:
+    let possible = check_json(sample_terms(), surface("cutter", [flow("youth_record", "network.http", "api.example.com", false, "possible")]))
+    let text = render_text(possible)
+    assert(text_contains(text, "youth_record may reach network.http api.example.com"))
+    assert(text_contains(text, "Unsigned. Signed results come from `guion terms check --sign`."))
+    let declared = render_text(check_json(sample_terms(), surface("declared", [flow("youth_record", "network.http", "api.example.com", false, "declared")])))
+    assert(text_contains(declared, "stated by src/main.gu, not verified"))
+    assert(text_contains(declared, "Cannot tell (1)"))
+
+fn test_effect_kinds_are_listed() -> Unit:
+    assert(text_contains(effect_kinds(), "\"python.opaque\""))
+
+fn test_a_rule_about_all_data_refuses_other_targets_of_its_kind() -> Unit:
+    let terms = "[terms]\nformat = 1\nowner = \"A\"\nversion = 1\n\n[[permit]]\ndata = \"*\"\nto = { kind = \"network.http\", host = \"a.example.org\" }\nbecause = \"b\"\n"
+    assert(first_outcome(terms, flow("", "network.http", "a.example.org", false, "proven")) == "permitted")
+    assert(first_outcome(terms, flow("", "network.http", "b.example.org", false, "proven")) == "not_covered")
+    assert(first_outcome(terms, flow("", "network.http", "", true, "proven")) == "cannot_tell")
+    assert(first_outcome(terms, flow("", "output.write", "", false, "proven")) == "permitted")
+
+fn result_for(terms: Text, flows: List[Text]) -> Text:
+    return check_json(terms, surface("guion", flows))
+
+fn test_canonical_sorts_keys_and_drops_whitespace() -> Unit:
+    assert(canonical("{ \"b\" : [1, 2],\n \"a\": {\"d\": \"é\", \"c\": null} }") == "{\"a\":{\"c\":null,\"d\":\"é\"},\"b\":[1,2]}")
+    assert(error_codes(canonical("{oops")) == ["E_RESULT_FORMAT"])
+
+fn test_diff_of_identical_results_does_not_widen() -> Unit:
+    let result = result_for(sample_terms(), [flow("youth_record", "network.http", "records.example.org", false, "proven")])
+    let diff = unwrap(json_parse(diff_json(result, result)))
+    assert(json_as_bool(json_get(diff, "widening")) == false)
+    assert(json_len(json_get(diff, "new_flows")) == 0)
+    assert(text_contains(render_text(diff_json(result, result)), "No widening."))
+
+fn test_a_new_destination_widens() -> Unit:
+    let old = result_for(sample_terms(), [flow("", "network.http", "records.example.org", false, "proven")])
+    let new = result_for(sample_terms(), [flow("", "network.http", "records.example.org", false, "proven"), flow("", "network.http", "tracker.example.net", false, "proven")])
+    let diff = unwrap(json_parse(diff_json(old, new)))
+    assert(json_as_bool(json_get(diff, "widening")))
+    assert(json_len(json_get(diff, "new_flows")) == 1)
+    assert(json_as_text(json_get(json_index(json_get(diff, "new_targets"), 0), "target")) == "tracker.example.net")
+    assert(text_contains(render_text(diff_json(old, new)), "Widening: new flows; new targets."))
+
+fn test_an_outcome_moving_toward_permitted_widens_only_under_the_same_terms() -> Unit:
+    let narrow = "[terms]\nformat = 1\nowner = \"A\"\nversion = 1\n\n[[permit]]\ndata = \"x\"\nto = { kind = \"network.http\", host = \"a.example.org\" }\nbecause = \"b\"\n"
+    let wide = "[terms]\nformat = 1\nowner = \"A\"\nversion = 2\n\n[[permit]]\ndata = \"x\"\nto = { kind = \"network.http\" }\nbecause = \"b\"\n"
+    let one = [flow("x", "network.http", "b.example.org", false, "proven")]
+    let diff = unwrap(json_parse(diff_json(result_for(narrow, one), result_for(wide, one))))
+    assert(json_as_bool(json_get(diff, "terms_changed")))
+    assert(json_len(json_get(diff, "outcome_changes")) == 1)
+    assert(json_as_bool(json_get(diff, "widening")) == false)
+    assert(text_contains(render_text(diff_json(result_for(narrow, one), result_for(wide, one))), "The terms changed between these results"))
+
+fn test_diff_reads_signed_results() -> Unit:
+    let result = result_for(sample_terms(), [flow("", "output.write", "", false, "proven")])
+    let signed = "{\"signed\": 1, \"result\": " + result + ", \"signature\": {\"alg\": \"ed25519\", \"public_key\": \"00\", \"value\": \"00\"}}"
+    let diff = unwrap(json_parse(diff_json(signed, result)))
+    assert(json_as_bool(json_get(json_get(diff, "old"), "signed")))
+    assert(json_as_bool(json_get(json_get(diff, "new"), "signed")) == false)
+    assert(error_codes(diff_json("{}", result)) == ["E_RESULT_FORMAT"])
+
+fn test_signed_parts_give_the_canonical_result() -> Unit:
+    let result = result_for(sample_terms(), [flow("", "output.write", "", false, "proven")])
+    let signed = "{\"signed\": 1, \"result\": " + result + ", \"signature\": {\"alg\": \"ed25519\", \"public_key\": \"ab\", \"value\": \"cd\"}}"
+    let parts = unwrap(json_parse(signed_parts(signed)))
+    assert(json_as_text(json_get(parts, "payload")) == canonical(result))
+    assert(json_as_text(json_get(parts, "public_key")) == "ab")
+    assert(error_codes(signed_parts(result)) == ["E_RESULT_FORMAT"])
+
+fn test_a_tracked_surface_says_unlabelled_flows_carry_no_label() -> Unit:
+    let tracked = "{\"surface\": 1, \"subject\": {\"kind\": \"guion\", \"name\": \"a\", \"digest\": \"sha256:00\", \"labels_tracked\": true}, \"flows\": [" + flow("", "python.opaque", "", false, "proven") + "]}"
+    let finding = json_index(json_get(unwrap(json_parse(check_json(sample_terms(), tracked))), "findings"), 0)
+    assert(json_as_text(json_get(finding, "outcome")) == "permitted")
+    assert(first_outcome(sample_terms(), flow("", "python.opaque", "", false, "proven")) == "cannot_tell")
+
+fn cutter_catalog(cards: Text) -> Text:
+    return "{\"format\": 2, \"repo\": \"example/app\", \"head\": \"abc\", \"cards\": [" + cards + "]}"
+
+fn card(path: Text, imports: Text, reach: Text) -> Text:
+    return "{\"path\": \"" + path + "\", \"imports\": [" + imports + "], \"reach\": [" + reach + "]}"
+
+fn systems_terms() -> Text:
+    return sample_terms() + "\n[systems.app]\nyouth_record = [\"src/people.ts\"]\n"
+
+fn test_cutter_kinds_map_to_guion_effects() -> Unit:
+    assert(cutter_kind("fetch", "https://a.example/x", false).kind == "network.http")
+    assert(cutter_kind("ask", "https://a.example/x", false).kind == "network.http")
+    assert(cutter_kind("show", "stdout", false).kind == "output.write")
+    assert(cutter_kind("show", "stderr", false).kind == "output.stderr")
+    assert(cutter_kind("env", "process.env:API_KEY", false).target == "API_KEY")
+    assert(cutter_kind("env", "process.env", false).computed)
+    assert(cutter_kind("process", "git", false).kind == "process.spawn")
+    assert(cutter_kind("d1", "DB", false).kind == "unmapped")
+    assert(cutter_kind("random", "", false).kind == "unmapped")
+    for kind in cutter_mapped_kinds():
+        let mapped = cutter_kind(kind, "", false).kind
+        assert(list_contains(terms_effect_kinds(), mapped))
+
+fn test_cutter_relative_imports_resolve_like_typescript() -> Unit:
+    assert(list_contains(cutter_candidates("src/report.ts", "./people.js"), "src/people.ts"))
+    assert(list_contains(cutter_candidates("src/a/b.ts", "../people"), "src/people.ts"))
+    assert(list_contains(cutter_candidates("src/a.ts", "./lib"), "src/lib/index.ts"))
+    assert(len(cutter_candidates("src/a.ts", "hono")) == 0)
+    assert(len(cutter_candidates("a.ts", "../../x")) == 0)
+
+fn test_cutter_cards_carry_labels_through_paths_and_imports() -> Unit:
+    let cards = card("src/people.ts", "", "{\"kind\": \"fetch\", \"target\": \"https://records.example.org/\", \"computed\": false}") + ", " + card("src/report.ts", "\"./people.js\"", "{\"kind\": \"fetch\", \"target\": \"https://other.example.net/\", \"computed\": false}") + ", " + card("src/clock.ts", "", "{\"kind\": \"clock\", \"target\": \"system\", \"computed\": false}, {\"kind\": \"kv\", \"target\": \"CACHE\", \"computed\": false}")
+    let surface_text = cutter_to_surface(cutter_catalog(cards), systems_terms(), "app")
+    let value = unwrap(json_parse(surface_text))
+    assert(json_as_text(json_get(json_get(value, "subject"), "kind")) == "cutter")
+    let result = unwrap(json_parse(check_json(systems_terms(), surface_text)))
+    var outcomes: List[Text] = []
+    for finding in tu_items(json_get(result, "findings")):
+        assert(json_as_text(json_get(finding, "confidence")) == "possible")
+        let sink = json_get(finding, "sink")
+        set outcomes = list_push(outcomes, json_stringify(json_get(finding, "data")) + " " + json_as_text(json_get(sink, "kind")) + " " + json_as_text(json_get(finding, "outcome")))
+    assert(list_contains(outcomes, "\"youth_record\" network.http permitted"))
+    assert(list_contains(outcomes, "\"youth_record\" network.http not_covered"))
+    assert(list_contains(outcomes, "null clock.read permitted"))
+    assert(list_contains(outcomes, "null unmapped cannot_tell"))
+    let text = render_text(check_json(systems_terms(), surface_text))
+    assert(text_contains(text, "may reach"))
+    assert(text_contains(text, "unmapped kind `kv`"))
+
+fn test_cutter_refuses_an_unknown_system_and_a_missing_file() -> Unit:
+    let cards = card("src/other.ts", "", "")
+    assert(list_contains(error_codes(cutter_to_surface(cutter_catalog(cards), systems_terms(), "nope")), "E_TERMS_FORMAT"))
+    assert(list_contains(error_codes(cutter_to_surface(cutter_catalog(cards), systems_terms(), "app")), "E_TERMS_FORMAT"))
+    assert(list_contains(error_codes(cutter_to_surface("{\"format\": 1, \"cards\": []}", systems_terms(), "app")), "E_SURFACE_FORMAT"))
+    assert(list_contains(error_codes(cutter_to_surface("nope", systems_terms(), "app")), "E_SURFACE_FORMAT"))
+
+fn test_explain_writes_one_plain_sentence_per_rule() -> Unit:
+    let text = explain(sample_terms())
+    assert(text_contains(text, "Terms from Riverside Youth League, version 3: How participant records may be used."))
+    assert(text_contains(text, "Youth records may be sent over the web to records.example.org, because The system of record we chose."))
+    assert(text_contains(text, "Youth records may not go to Python or outside analysis code, because No youth data goes to outside AI or analysis code."))
+    assert(text_contains(text, "Any data may not go to error output or logs, because Nothing we hold lands in error logs."))
+    for kind in terms_effect_kinds():
+        assert( not text_contains(explain_place(kind, ""), "."))
+        assert(explain_place(kind, "") != "go to " + kind)
+
+fn test_explain_gives_the_problems_for_invalid_terms() -> Unit:
+    let text = explain("[terms]\nformat = 2\n")
+    assert(text_contains(text, "E_TERMS_FORMAT"))
+
+fn test_form_kinds_cover_every_kind_with_its_target_key() -> Unit:
+    let kinds = tu_items(unwrap(json_parse(form_kinds())))
+    assert(len(kinds) == len(terms_effect_kinds()))
+    for item in kinds:
+        let kind = json_as_text(json_get(item, "kind"))
+        let target = json_as_text(json_get(item, "target"))
+        if kind == "network.http" or kind == "network.socket":
+            assert(target == "host")
+        else if kind == "filesystem.read" or kind == "filesystem.write":
+            assert(target == "path")
+        else if kind == "process.spawn":
+            assert(target == "command")
+        else:
+            assert(target == "")

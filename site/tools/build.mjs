@@ -88,6 +88,17 @@ export async function buildSite({ srcDir, vendorDir, outDir, repoRoot = REPO_ROO
     }
     return samples.get(id);
   }
+  let kinds = null;
+  async function termsKinds() {
+    if (!kinds) {
+      const loader = await import(pathToFileURL(loaderFile).href);
+      const modules = await loader.loadModules(null, await readFile(path.join(wasmDir, 'guion_vm.wasm')));
+      const answer = loader.run(modules, await readFile(path.join(wasmDir, 'terms.gub')), {}, { entry: 'form_kinds', arguments: [] });
+      if (!answer.ok) throw new Error(`terms.gub form_kinds: ${answer.code} ${answer.message}`);
+      kinds = JSON.parse(answer.value);
+    }
+    return kinds;
+  }
   const hex = (bytes) => [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join(' ');
   const ascii = (bytes) => [...bytes].map((byte) => (byte >= 0x20 && byte < 0x7f ? String.fromCharCode(byte) : '.')).join('');
   const readJson = async (name) => JSON.parse(await readFile(path.join(srcDir, 'content', name), 'utf8'));
@@ -112,6 +123,8 @@ export async function buildSite({ srcDir, vendorDir, outDir, repoRoot = REPO_ROO
     'hello-ascii': async (row) => ascii((await sampleFacts('hello')).compiled.artifact.slice(Number(row) * 8, Number(row) * 8 + 8)),
     'sample-steps': async (id) => String((await sampleFacts(id)).result.steps),
     'hello-size': async () => String((await sampleFacts('hello')).compiled.artifact.byteLength),
+    // The kinds a terms rule can name, from the checker itself, so the form and the checker cannot drift.
+    'terms-kind-options': async () => (await termsKinds()).map((entry) => `<option value="${escapeHtml(entry.kind)}" data-target="${escapeHtml(entry.target)}">${escapeHtml(entry.place)}</option>`).join(''),
   };
   const cache = new Map();
   const read = async (relative) => {
@@ -167,6 +180,8 @@ export async function buildSite({ srcDir, vendorDir, outDir, repoRoot = REPO_ROO
     { file: 'developer/index.html', context: { base: '../', root: '../', robots: '<meta name="robots" content="noindex">\n', 'plain-checked': '', 'dev-checked': ' checked' } },
   ];
   const render = (report) => Promise.all(pages.map(async (page) => resolve(shell, page.context, report)));
+  // The data terms page has its own shell and the same styles.
+  const termsPage = path.join(srcDir, 'terms', 'page.html');
 
   // The footer reports the page's own weight; iterate until the rounded figures stop moving.
   let report = { htmlKB: '0 KB', cssKB: '0 KB', jsKB: '0.0 KB', wasmKB: '0.0 MB', remoteRequests: '0' };
@@ -201,6 +216,11 @@ export async function buildSite({ srcDir, vendorDir, outDir, repoRoot = REPO_ROO
     await mkdir(path.dirname(path.join(outDir, page.file)), { recursive: true });
     await writeFile(path.join(outDir, page.file), rendered[index]);
   }
+  await rm(path.join(outDir, 'terms'), { recursive: true, force: true });
+  if (existsSync(termsPage)) {
+    await mkdir(path.join(outDir, 'terms'), { recursive: true });
+    await writeFile(path.join(outDir, 'terms', 'index.html'), await resolve(await readFile(termsPage, 'utf8'), { base: '../', root: '../' }, report));
+  }
   await writeFile(path.join(outDir, '.nojekyll'), '');
   // The logo and link-preview card come from the repository's brand/ folder; the page head links each one.
   await rm(path.join(outDir, 'brand'), { recursive: true, force: true });
@@ -208,10 +228,12 @@ export async function buildSite({ srcDir, vendorDir, outDir, repoRoot = REPO_ROO
     await mkdir(path.join(outDir, 'brand'), { recursive: true });
     for (const name of BRAND_FILES) await cp(path.join(repoRoot, 'brand', name), path.join(outDir, 'brand', name));
   }
-  await writeFile(path.join(outDir, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${SITE_URL}</loc></url>\n  <url><loc>${SITE_URL}evidence/</loc></url>\n</urlset>\n`);
+  await writeFile(path.join(outDir, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${SITE_URL}</loc></url>\n  <url><loc>${SITE_URL}evidence/</loc></url>\n${existsSync(termsPage) ? `  <url><loc>${SITE_URL}terms/</loc></url>\n` : ''}</urlset>\n`);
   if (existsSync(loaderFile)) {
     await mkdir(path.join(outDir, 'playground'), { recursive: true });
     await cp(loaderFile, path.join(outDir, 'playground', 'loader.mjs'));
+    const termsScript = path.join(srcDir, 'playground', 'terms.mjs');
+    if (existsSync(termsScript)) await cp(termsScript, path.join(outDir, 'playground', 'terms.mjs'));
     if (existsSync(path.join(srcDir, 'playground', 'samples'))) {
       await cp(path.join(srcDir, 'playground', 'samples'), path.join(outDir, 'playground', 'samples'), { recursive: true });
     }
@@ -219,7 +241,7 @@ export async function buildSite({ srcDir, vendorDir, outDir, repoRoot = REPO_ROO
   if (path.resolve(wasmDir) !== path.resolve(outDir, 'playground') && existsSync(wasmDir)) {
     await mkdir(path.join(outDir, 'playground'), { recursive: true });
     for (const name of await readdir(wasmDir)) {
-      if (name.endsWith('.wasm') || name === 'wasm.build.json') await cp(path.join(wasmDir, name), path.join(outDir, 'playground', name));
+      if (name.endsWith('.wasm') || name.endsWith('.gub') || name === 'wasm.build.json') await cp(path.join(wasmDir, name), path.join(outDir, 'playground', name));
     }
   }
   await publishEvidence({ repoRoot, claims, outDir: path.join(outDir, 'evidence') });
