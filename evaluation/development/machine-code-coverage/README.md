@@ -218,6 +218,37 @@ What remains on the interpreter:
 
 A function that updates in place a list it also passes to a call stays on the interpreter, as the call may return that list (a closure `fn(a): a` handed `xs` and then `list_set(xs, 0, 50)`): `crates/runtime/tests/forwarder_charges.rs` found machine code updating the list the closure returned.
 
+## Text, lists and crossings after S6a (issues 48, 49 and 50)
+
+`results_s6a.json` (`python3 run.py --stage "S6a" --output results_s6a.json`). These rows had no machine code before and have it now: `sorts_list_of_text`, `sorts_list_of_text_by_comparator`, `sorts_list_of_lists_by_comparator` and `sorts_list_of_lists_by_int_key` (issue 22), `sort_by_int_key_over_list_of_lists` (issue 50), `text_append_to_local` (other reasons), and the new row `updates_a_list_a_closure_captured` (issue 50). 108 of the 118 rows have machine code. The patterns are covered on both tiers, with error cases and allocation and step limit sweeps, by `crates/runtime/tests/text_and_crossings_machine_code.rs`.
+
+What changed:
+
+- Text: a concatenation and an `Int` written as text take a short path through the arena, and a temporary text they use up is let go of at once. `set s = s + piece` and `return s + piece` on a text local nothing else holds append in place, charging the appended bytes as the interpreter does.
+- Records: a pushed record of words goes into a block of records, not a box and a hash entry of its own.
+- Sorts: `sort` over `Int`, `Float64` and `Text` lists, and `sort_by`, `sort_by_key` and `sort_by_int_key` over `Text` lists and over lists of `Int`, `Float64` and `Bool` rows, run in machine code. The keys or the comparator's answers come from raw calls on the elements read in place (a row is passed as its descriptor), and only the order is applied, with the interpreter's charges.
+- Closures: a list a closure captured and then updated (`set xs = list_push(xs, n)`) is copied at that update, as the interpreter copies a list with two holders.
+- Array kernels: an operand a kernel made is read from its view first, the kernels name themselves from a table built once (this made both lanes faster), an array result goes into the view of an operand that dies at the kernel, and the crossing no longer takes a charge tally.
+
+Seconds, median of 5 runs, whole program, machine-code tier / interpreter lane (S5, then S6a).
+
+| Workload | S5 | S6a | Interpreter / machine code (S6a) |
+| --- | --- | --- | --- |
+| `sort_by` over `List[Text]` | 0.336 / 0.226 | 0.071 / 0.226 | 3.17 |
+| `sort_by_int_key` over a list of lists | 0.250 / 0.255 | 0.121 / 0.262 | 2.17 |
+| `text_append_to_local` | 0.331 / 0.330 | 0.207 / 0.332 | 1.60 |
+| `native_loop_value_arena_retention` | 0.266 / 0.186 | 0.158 / 0.190 | 1.21 |
+| `List[Text]` built with `list_push` (control) | 0.149 / 0.110 | 0.110 / 0.111 | 1.01 |
+| 200,000 `array_add_scalar` + `array_sum` on a 16-element array | 0.061 / 0.054 | 0.049 / 0.044 | 0.90 |
+| 200,000 in-place `array_add_scalar`/`array_mul_scalar` updates | 0.076 / 0.064 | 0.056 / 0.048 | 0.85 |
+
+What remains:
+
+- The two small-array rows are still slower in machine code. On a 2,000,000-call run each kernel call takes about 105 ns in machine code and 94 ns on the interpreter; the kernel itself is the same Rust code on both. A sample puts about 15% of the machine-code time in the crossing (finding the instruction, reading the operands' handles, storing the result's view) and about 15% in the allocator, which frees at each loop safepoint the arrays the interpreter frees one by one as it replaces them.
+- `pushes_to_a_list_a_function_returned` and `sets_in_a_list_a_function_returned` (and `main` of `issue50_lists.gu`, which calls them). For `return list_push(ys, 9)` and `return list_set(ys, 0, 9)` the interpreter lets go of the function's locals first and then updates in place when nothing else holds the list, or copies it. For a list that came in as an argument that depends on whether the caller still holds it, which machine code does not carry into the function, and machine code has no `list_push` that hands back a new list at all (only the form that updates a local).
+- An in-place array kernel on a local copied from a parameter, or on an array a call returned from a parameter, and `array_set` on such a local, stay on the interpreter (issue 48).
+- `record_list_field_read` (other reasons) is unchanged: it reads a list field of a record held in a list, which machine code does not do.
+
 ## Lifted in S1 (language limits of issue 22, and one defect)
 
 At the baseline (`results_baseline.json`, `refused_today`) these were refused with the code shown;
