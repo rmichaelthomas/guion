@@ -1431,6 +1431,7 @@ impl NativeListArena {
                         len: storage.len(),
                         storage_id,
                         owned: true,
+                        copy_on_write: false,
                         inline_storage: false,
                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                     });
@@ -1504,6 +1505,19 @@ impl NativeListArena {
                 None => return false,
             }
         }
+        // A carried list a closure also holds stays marked in its new descriptor, so its next
+        // update still copies it as the interpreter does.
+        let shared: Vec<bool> = roots
+            .iter()
+            .zip(&carried)
+            .map(|(root, carry)| {
+                *carry
+                    && root[2] < NATIVE_BORROWED_HANDLE_BASE
+                    && self
+                        .handle_list(root[2])
+                        .is_some_and(|list| list.copy_on_write)
+            })
+            .collect();
         // Int, Bool and Float64 lists are kept as they are: the descriptor and the buffer move
         // out of the arena and back, so the handle word stays valid and nothing is copied.
         let mut kept_ints = Vec::new();
@@ -1674,12 +1688,13 @@ impl NativeListArena {
         self.truncate_to_mark(mark);
         self.baseline_valid = false;
         self.restore_lists(kept_ints, kept_floats);
-        for ((((root, value), capacity), block), snapshot) in roots
+        for (((((root, value), capacity), block), snapshot), shared) in roots
             .iter_mut()
             .zip(live)
             .zip(capacities.iter().copied())
             .zip(blocks)
             .zip(row_snapshots)
+            .zip(shared)
         {
             if let Some(snapshot) = snapshot {
                 match self.restore_rows(snapshot) {
@@ -1780,7 +1795,12 @@ impl NativeListArena {
                 self.encode_native_value(value)
             };
             match stored {
-                Some(handle) => root[2] = handle,
+                Some(handle) => {
+                    root[2] = handle;
+                    if shared {
+                        self.mark_copy_on_write(handle);
+                    }
+                }
                 None => {
                     // Allocation of a handle slot failed after the arena was emptied.
                     self.host_error.get_or_insert_with(|| {
@@ -1867,6 +1887,21 @@ impl NativeListArena {
 
     /// Hands over the array a handle names, leaving the handle empty. Only for an array the
     /// compiled function's holder plan proves is used once more, by the instruction taking it.
+    /// Marks the list a handle names as held by something else too (a closure captured it), so
+    /// that the next update in place copies it first, as the interpreter does.
+    pub(crate) fn mark_copy_on_write(&mut self, handle: i64) {
+        let Ok(address) = usize::try_from(handle) else {
+            return;
+        };
+        if let Some(list) = self.int_lists.find_address_mut(address) {
+            list.copy_on_write = true;
+        } else if let Some(list) = self.float_lists.find_address_mut(address) {
+            list.copy_on_write = true;
+        } else if let Some(list) = self.handle_lists.find_address_mut(address) {
+            list.copy_on_write = true;
+        }
+    }
+
     /// The array a kernel's result handle names, shared, or `None` for any other handle.
     #[inline]
     fn array_view_value(&self, handle: i64) -> Option<Value> {
@@ -2024,6 +2059,7 @@ impl NativeListArena {
                         len: storage.len(),
                         storage_id,
                         owned: false,
+                        copy_on_write: false,
                         inline_storage: false,
                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                     });
@@ -2052,6 +2088,7 @@ impl NativeListArena {
                         len: storage.len(),
                         storage_id,
                         owned: false,
+                        copy_on_write: false,
                         inline_storage: false,
                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                     });
@@ -2083,6 +2120,7 @@ impl NativeListArena {
                         len: storage.len(),
                         storage_id,
                         owned: false,
+                        copy_on_write: false,
                         inline_storage: false,
                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                     });
@@ -2757,6 +2795,7 @@ impl NativeListArena {
                 self.handle_storage.len()
             },
             owned: true,
+            copy_on_write: false,
             inline_storage,
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         });
@@ -2799,6 +2838,7 @@ impl NativeListArena {
                 len: words.len(),
                 storage_id: usize::MAX,
                 owned: true,
+                copy_on_write: false,
                 inline_storage: true,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
@@ -2815,6 +2855,7 @@ impl NativeListArena {
                 len: storage.len(),
                 storage_id,
                 owned: true,
+                copy_on_write: false,
                 inline_storage: false,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             }));
@@ -2865,6 +2906,7 @@ impl NativeListArena {
                 len: storage.len(),
                 storage_id,
                 owned: true,
+                copy_on_write: false,
                 inline_storage: false,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
@@ -2937,6 +2979,7 @@ impl NativeListArena {
                     len: storage.len(),
                     storage_id,
                     owned,
+                    copy_on_write: false,
                     inline_storage: false,
                     inline: [0; NATIVE_INLINE_LIST_ITEMS],
                 });
@@ -2971,6 +3014,7 @@ impl NativeListArena {
                     len: storage.len(),
                     storage_id,
                     owned,
+                    copy_on_write: false,
                     inline_storage: false,
                     inline: [0; NATIVE_INLINE_LIST_ITEMS],
                 });
@@ -3015,6 +3059,7 @@ impl NativeListArena {
                         self.handle_storage.len()
                     },
                     owned: true,
+                    copy_on_write: false,
                     inline_storage,
                     inline: [0; NATIVE_INLINE_LIST_ITEMS],
                 });
@@ -3086,6 +3131,7 @@ impl NativeListArena {
                         len: 0,
                         storage_id: usize::MAX,
                         owned: false,
+                        copy_on_write: false,
                         inline_storage: true,
                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                     })
@@ -3122,6 +3168,7 @@ impl NativeListArena {
                         len: 0,
                         storage_id: usize::MAX,
                         owned: false,
+                        copy_on_write: false,
                         inline_storage: true,
                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                     })
@@ -3358,6 +3405,7 @@ impl NativeListArena {
                 self.handle_storage.len()
             },
             owned: true,
+            copy_on_write: false,
             inline_storage,
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         });
@@ -3504,6 +3552,7 @@ impl NativeListArena {
                 self.handle_storage.len()
             },
             owned: true,
+            copy_on_write: false,
             inline_storage,
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         });
@@ -6032,6 +6081,7 @@ impl NativeListArena {
                 len: source.len(),
                 storage_id: usize::MAX,
                 owned: true,
+                copy_on_write: false,
                 inline_storage: true,
                 inline,
             });

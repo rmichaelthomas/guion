@@ -31,6 +31,15 @@ fn makes_a_closure_that_captures_a_list(xs: List[Int]) -> Int:
     let f = fn(x: Int) -> Int: x + len(xs)
     return f(1)
 
+fn updates_a_list_a_closure_captured(n: Int) -> Int:
+    var xs: List[Int] = [1, 2]
+    let f = fn(k: Int) -> Int: k + len(xs)
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, i)
+        set i = i + 1
+    return f(0) + len(xs)
+
 fn builds_list_of_text_with_list_push(n: Int) -> List[Text]:
     var xs: List[Text] = []
     var i = 0
@@ -130,6 +139,7 @@ fn main() -> Unit:
     print(sets_in_a_list_a_function_returned([1, 2]))
     print(makes_a_closure_that_captures_text("abc"))
     print(makes_a_closure_that_captures_a_list([1, 2]))
+    print(updates_a_list_a_closure_captured(5))
     print(len(builds_list_of_text_with_list_push(5)))
     print(for_loop_pushes_to_a_list([1, 2, 3]))
     print(try_map_list_over_list_of_lists(rows))

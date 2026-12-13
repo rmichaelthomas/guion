@@ -379,3 +379,104 @@ fn main() -> Unit:
     );
     assert!(rows.is_err(), "{rows:?}");
 }
+
+// A list a closure captured, then updated -------------------------------------------------
+
+#[cfg(feature = "jit")]
+#[test]
+fn a_list_a_closure_captured_is_copied_at_its_next_update() {
+    let output = check(
+        "capture then update",
+        "fn capture_once(n: Int) -> Int:
+    var xs: List[Int] = [1, 2]
+    let f = fn(k: Int) -> Int: k + len(xs)
+    var i = 0
+    var total = 0
+    while i < n:
+        set xs = list_push(xs, i)
+        set total = total + f(i)
+        set i = i + 1
+    return total + len(xs)
+
+fn capture_each_time(n: Int) -> Int:
+    var xs: List[Int] = []
+    var i = 0
+    var total = 0
+    while i < n:
+        let f = fn(k: Int) -> Int: k * len(xs)
+        set xs = list_push(xs, i)
+        set total = total + f(2)
+        set i = i + 1
+    return total + len(xs)
+
+fn floats(n: Int) -> Float64:
+    var xs: List[Float64] = [0.5]
+    let f = fn(k: Float64) -> Float64: k + int_to_float(len(xs))
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, int_to_float(i))
+        set i = i + 1
+    return f(0.25) + xs[n]
+
+fn texts(n: Int) -> Int:
+    var xs: List[Text] = [\"a\"]
+    let f = fn(k: Int) -> Int: k + len(xs)
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, f\"t{i}\")
+        set i = i + 1
+    return f(0) * 1000 + len(xs)
+
+fn set_after_capture(n: Int) -> Int:
+    var xs: List[Int] = [1, 2, 3, 4]
+    let f = fn(k: Int) -> Int: k + xs[0]
+    var i = 0
+    while i < n:
+        set xs = list_set(xs, i % 4, i)
+        set i = i + 1
+    return f(0) * 100 + xs[0]
+
+fn mapped(n: Int) -> Int:
+    var xs: List[Int] = [3, 4]
+    let f = fn(k: Int) -> Int: k + len(xs)
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, i)
+        set i = i + 1
+    let ys = map_list(xs, f)
+    return ys[0] + ys[n]
+
+fn made_in_the_loop(n: Int) -> Int:
+    var xs: List[Text] = []
+    var total = 0
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, f\"b{i}\")
+        if i % 7 == 0:
+            set xs = [\"c\", \"d\", \"e\"]
+        let f = fn(k: Int) -> Int: k + len(xs)
+        set total = total + f(1)
+        set i = i + 1
+    return total + len(xs)
+
+fn main() -> Unit:
+    print(made_in_the_loop(200))
+    print(capture_once(500))
+    print(capture_each_time(300))
+    print(floats(200))
+    print(texts(100))
+    print(set_after_capture(10))
+    print(mapped(50))
+",
+        &[
+            "capture_once",
+            "capture_each_time",
+            "floats",
+            "texts",
+            "set_after_capture",
+            "mapped",
+            "made_in_the_loop",
+        ],
+    );
+    assert!(output.is_ok(), "{output:?}");
+}

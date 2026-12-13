@@ -887,6 +887,10 @@ pub(crate) struct NativeFloatList {
     pub(crate) len: usize,
     pub(crate) storage_id: usize,
     pub(crate) owned: bool,
+    /// The interpreter finds another holder of this list (a closure captured it), so the next
+    /// update in place copies it first and charges the copy, as the interpreter does; after
+    /// that the list is the local's alone.
+    pub(crate) copy_on_write: bool,
     pub(crate) inline_storage: bool,
     pub(crate) inline: [u64; NATIVE_INLINE_LIST_ITEMS],
 }
@@ -897,6 +901,10 @@ pub(crate) struct NativeIntList {
     pub(crate) len: usize,
     pub(crate) storage_id: usize,
     pub(crate) owned: bool,
+    /// The interpreter finds another holder of this list (a closure captured it), so the next
+    /// update in place copies it first and charges the copy, as the interpreter does; after
+    /// that the list is the local's alone.
+    pub(crate) copy_on_write: bool,
     pub(crate) inline_storage: bool,
     pub(crate) inline: [i64; NATIVE_INLINE_LIST_ITEMS],
 }
@@ -907,6 +915,10 @@ pub(crate) struct NativeHandleList {
     pub(crate) len: usize,
     pub(crate) storage_id: usize,
     pub(crate) owned: bool,
+    /// The interpreter finds another holder of this list (a closure captured it), so the next
+    /// update in place copies it first and charges the copy, as the interpreter does; after
+    /// that the list is the local's alone.
+    pub(crate) copy_on_write: bool,
     pub(crate) inline_storage: bool,
     pub(crate) inline: [i64; NATIVE_INLINE_LIST_ITEMS],
 }
@@ -1724,13 +1736,73 @@ fn list_local_is_exclusive(
                         Some(Op::Return)
                     );
                 if !returned {
-                    flow.load_is_read_only(ip, &[], &flow.alias_stores)?;
+                    if let Err(blocker) = flow.load_is_read_only(ip, &[], &flow.alias_stores) {
+                        if !captured_by_a_held_closure(flow, ip, local) {
+                            return Err(blocker);
+                        }
+                    }
                 }
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// Whether the load at `ip` of the list local `local` is captured by a closure that a local then
+/// holds for as long as the list could be updated: the closure is stored straight into a local
+/// that only ever holds closures capturing this list and is only called (or handed to a
+/// higher-order operation, which keeps nothing). The interpreter then finds the closure as one
+/// more holder of the list until the local is next assigned, and copies it at the first update;
+/// machine code marks the list when the closure is made (`mark_copy_on_write`) and copies it at
+/// that update too, charging the same. The closure holds its own copy of the items, so the
+/// update cannot change what it sees.
+fn captured_by_a_held_closure(flow: &ListFlow<'_>, ip: usize, local: usize) -> bool {
+    let function = flow.function;
+    let capture_of = |load: usize| -> Option<usize> {
+        let (consumer, _) = load_consumer(function, &flow.depths, &flow.jump_targets, load).ok()?;
+        matches!(function.code[consumer].op, Op::MakeClosure(_, _)).then_some(consumer)
+    };
+    let Some(made) = capture_of(ip) else {
+        return false;
+    };
+    let Some(Op::Store(holder)) = function.code.get(made + 1).map(|next| &next.op) else {
+        return false;
+    };
+    let holder = *holder;
+    if holder < function.parameters.len()
+        || holder == local
+        || flow.jump_targets.get(made + 1).copied().unwrap_or(true)
+    {
+        return false;
+    }
+    let captures: Vec<usize> = function
+        .code
+        .iter()
+        .enumerate()
+        .filter(|(_, instruction)| matches!(instruction.op, Op::Load(slot) if slot == local))
+        .filter_map(|(load, _)| capture_of(load))
+        .collect();
+    function
+        .code
+        .iter()
+        .enumerate()
+        .all(|(at, instruction)| match &instruction.op {
+            Op::Store(slot) if *slot == holder => {
+                at > 0 && !flow.jump_targets[at] && captures.contains(&(at - 1))
+            }
+            Op::Load(slot) if *slot == holder => {
+                // The function value is the last operand of the call that makes it.
+                match load_consumer(function, &flow.depths, &flow.jump_targets, at) {
+                    Ok((consumer, operand)) => match &function.code[consumer].op {
+                        Op::CallFn(argc) => operand == *argc,
+                        op => native_host_op_code(op).is_some(),
+                    },
+                    Err(_) => false,
+                }
+            }
+            _ => true,
+        })
 }
 
 /// Whether every list `functions[index]` returns is made by the function and held by nothing

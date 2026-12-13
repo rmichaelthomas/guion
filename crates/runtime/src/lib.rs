@@ -6263,6 +6263,7 @@ impl Instance {
                             len: items.len(),
                             storage_id,
                             owned: false,
+                            copy_on_write: false,
                             inline_storage: false,
                             inline: [0; NATIVE_INLINE_LIST_ITEMS],
                         }));
@@ -6292,6 +6293,7 @@ impl Instance {
                             len: items.len(),
                             storage_id,
                             owned: false,
+                            copy_on_write: false,
                             inline_storage: false,
                             inline: [0; NATIVE_INLINE_LIST_ITEMS],
                         }));
@@ -6312,6 +6314,7 @@ impl Instance {
                             len: items.len(),
                             storage_id,
                             owned: false,
+                            copy_on_write: false,
                             inline_storage: false,
                             inline: [0; NATIVE_INLINE_LIST_ITEMS],
                         }));
@@ -6332,6 +6335,7 @@ impl Instance {
                             len: items.len(),
                             storage_id,
                             owned: false,
+                            copy_on_write: false,
                             inline_storage: false,
                             inline: [0; NATIVE_INLINE_LIST_ITEMS],
                         }));
@@ -6383,6 +6387,7 @@ impl Instance {
                                         len: items.len(),
                                         storage_id,
                                         owned: false,
+                                        copy_on_write: false,
                                         inline_storage: false,
                                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                                     }));
@@ -6415,6 +6420,7 @@ impl Instance {
                                         len: items.len(),
                                         storage_id,
                                         owned: false,
+                                        copy_on_write: false,
                                         inline_storage: false,
                                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                                     }));
@@ -6436,6 +6442,7 @@ impl Instance {
                                         len: items.len(),
                                         storage_id,
                                         owned: false,
+                                        copy_on_write: false,
                                         inline_storage: false,
                                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                                     }));
@@ -6457,6 +6464,7 @@ impl Instance {
                                         len: items.len(),
                                         storage_id,
                                         owned: false,
+                                        copy_on_write: false,
                                         inline_storage: false,
                                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                                     }));
@@ -10380,6 +10388,7 @@ unsafe extern "C" fn native_make_list(
                 len: 0,
                 storage_id: usize::MAX,
                 owned: true,
+                copy_on_write: false,
                 inline_storage: true,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
@@ -10395,6 +10404,7 @@ unsafe extern "C" fn native_make_list(
                 len: 0,
                 storage_id: usize::MAX,
                 owned: true,
+                copy_on_write: false,
                 inline_storage: true,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
@@ -10423,6 +10433,7 @@ unsafe extern "C" fn native_make_list(
             len: count,
             storage_id,
             owned: true,
+            copy_on_write: false,
             inline_storage: false,
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         }));
@@ -10444,6 +10455,7 @@ unsafe extern "C" fn native_make_list(
                 len: count,
                 storage_id: usize::MAX,
                 owned: true,
+                copy_on_write: false,
                 inline_storage: true,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
@@ -10459,6 +10471,7 @@ unsafe extern "C" fn native_make_list(
             len: count,
             storage_id,
             owned: true,
+            copy_on_write: false,
             inline_storage: false,
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         }));
@@ -10478,6 +10491,7 @@ unsafe extern "C" fn native_make_list(
                 len: count,
                 storage_id: usize::MAX,
                 owned: true,
+                copy_on_write: false,
                 inline_storage: true,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
@@ -10493,6 +10507,7 @@ unsafe extern "C" fn native_make_list(
                 len: count,
                 storage_id,
                 owned: true,
+                copy_on_write: false,
                 inline_storage: false,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             }));
@@ -10526,7 +10541,7 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
         let Some(value) = Float64::new(f64::from_bits(value as u64)) else {
             return std::ptr::null_mut();
         };
-        if !ALWAYS_COPY && descriptor.owned {
+        if !ALWAYS_COPY && descriptor.owned && !descriptor.copy_on_write {
             if descriptor.inline_storage {
                 descriptor.inline[index] = value.get().to_bits();
             } else {
@@ -10561,6 +10576,7 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
                 len: list_len,
                 storage_id: usize::MAX,
                 owned: true,
+                copy_on_write: false,
                 inline_storage: true,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
@@ -10593,6 +10609,7 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
             len: list_len,
             storage_id,
             owned: true,
+            copy_on_write: false,
             inline_storage: false,
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         }));
@@ -10610,7 +10627,7 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
         if ITEM_KIND == NATIVE_LIST_BOOL_KIND && value != 0 && value != 1 {
             return std::ptr::null_mut();
         }
-        if !ALWAYS_COPY && descriptor.owned {
+        if !ALWAYS_COPY && descriptor.owned && !descriptor.copy_on_write {
             if descriptor.inline_storage {
                 descriptor.inline[index] = value;
             } else {
@@ -10646,6 +10663,7 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
             len: list_len,
             storage_id,
             owned: true,
+            copy_on_write: false,
             inline_storage: false,
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         }));
@@ -10735,8 +10753,10 @@ unsafe extern "C" fn native_list_push(
     let max_items = arena.max_collection_items;
     // The bytes the interpreter charges for this push: a new buffer when the list is full, none
     // otherwise. `element` is the size of an item in the interpreter's representation.
-    let growth = |len: usize, capacity: usize, vec_bytes: usize, element: usize| {
-        if capacity == len {
+    // A list a closure also holds is copied first, as the interpreter copies a list with two
+    // holders: a fresh buffer of twice the old capacity is charged whether or not it was full.
+    let growth = |len: usize, capacity: usize, vec_bytes: usize, element: usize, shared: bool| {
+        if shared || capacity == len {
             let grown = capacity.saturating_mul(2).max(len.saturating_add(1)).max(4);
             vec_bytes.saturating_add(grown.saturating_mul(element))
         } else {
@@ -10767,9 +10787,23 @@ unsafe extern "C" fn native_list_push(
                     _ => return 0,
                 }
             };
-            let bytes = growth(len, capacity, size_of::<Vec<Value>>(), size_of::<Value>());
+            let bytes = growth(
+                len,
+                capacity,
+                size_of::<Vec<Value>>(),
+                size_of::<Value>(),
+                descriptor.copy_on_write,
+            );
             if bytes != 0 && !arena.charge(bytes) {
                 return 0;
+            }
+            if descriptor.copy_on_write {
+                // The copy the interpreter makes holds exactly the items, and the push grows it.
+                if !descriptor.inline_storage {
+                    let storage = &mut arena.int_storage[descriptor.storage_id];
+                    *storage = storage.clone();
+                }
+                descriptor.copy_on_write = false;
             }
             if descriptor.inline_storage {
                 if arena.int_storage.try_reserve(1).is_err() {
@@ -10809,17 +10843,32 @@ unsafe extern "C" fn native_list_push(
                 .boxed_float_lists
                 .contains(&(list as *const NativeFloatList as usize))
             {
-                growth(len, capacity, size_of::<Vec<Value>>(), size_of::<Value>())
+                growth(
+                    len,
+                    capacity,
+                    size_of::<Vec<Value>>(),
+                    size_of::<Value>(),
+                    descriptor.copy_on_write,
+                )
             } else {
                 growth(
                     len,
                     capacity,
                     size_of::<Vec<Float64>>(),
                     size_of::<Float64>(),
+                    descriptor.copy_on_write,
                 )
             };
             if bytes != 0 && !arena.charge(bytes) {
                 return 0;
+            }
+            if descriptor.copy_on_write {
+                // The copy the interpreter makes holds exactly the items, and the push grows it.
+                if !descriptor.inline_storage {
+                    let storage = &mut arena.float_storage[descriptor.storage_id];
+                    *storage = storage.clone();
+                }
+                descriptor.copy_on_write = false;
             }
             if descriptor.inline_storage {
                 if arena.float_storage.try_reserve(1).is_err() {
@@ -10899,7 +10948,13 @@ unsafe extern "C" fn native_list_push(
                     _ => return 0,
                 }
             };
-            let bytes = growth(len, capacity, size_of::<Vec<Value>>(), size_of::<Value>());
+            let bytes = growth(
+                len,
+                capacity,
+                size_of::<Vec<Value>>(),
+                size_of::<Value>(),
+                descriptor.copy_on_write,
+            );
             if bytes != 0 && !arena.charge(bytes) {
                 return 0;
             }
@@ -10910,6 +10965,14 @@ unsafe extern "C" fn native_list_push(
                 },
                 None => value,
             };
+            if descriptor.copy_on_write {
+                // The copy the interpreter makes holds exactly the items, and the push grows it.
+                if !descriptor.inline_storage {
+                    let storage = &mut arena.handle_storage[descriptor.storage_id];
+                    *storage = storage.clone();
+                }
+                descriptor.copy_on_write = false;
+            }
             if descriptor.inline_storage {
                 if arena.handle_storage.try_reserve(1).is_err() {
                     return 0;
@@ -12726,7 +12789,22 @@ unsafe extern "C" fn native_make_function(
     } else {
         Value::Closure(target, Shared::new(captured))
     };
-    arena_ref.store_value(value).unwrap_or(0)
+    // The closure holds its own copy of each list it captured, and the interpreter finds it as
+    // one more holder of the list: the next update in place copies the list first.
+    let lists: Vec<i64> = words
+        .iter()
+        .zip(tags)
+        .zip(&callee.parameters)
+        .filter(|((_, tag), ty)| **tag == 4 && matches!(ty, Type::List(_)))
+        .map(|((word, _), _)| *word)
+        .collect();
+    let handle = arena_ref.store_value(value).unwrap_or(0);
+    if handle != 0 {
+        for word in lists {
+            arena_ref.mark_copy_on_write(word);
+        }
+    }
+    handle
 }
 
 /// Whether the types of `callee` after its `held` captured parameters are those a wide signature
