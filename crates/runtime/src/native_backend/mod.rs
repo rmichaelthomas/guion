@@ -4272,7 +4272,7 @@ pub(crate) fn native_scalar_record_index(
 
 /// A record the arena holds as a value, not as a block of words: one with a Text, Array or other
 /// field the native layout has no word for. Machine code passes it as an arena handle.
-fn native_value_record(ty: &Type, records: &[guion_model::RecordDefinition]) -> bool {
+pub(crate) fn native_value_record(ty: &Type, records: &[guion_model::RecordDefinition]) -> bool {
     let Type::Record(name) = ty else {
         return false;
     };

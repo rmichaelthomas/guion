@@ -721,3 +721,104 @@ fn main() -> Unit:
         &["names", "by_record", "make"],
     );
 }
+
+/// The raw batch over records held as values reads each record in place: the function gets a
+/// borrowed handle, its Text fields are handed out the same way, and what it keeps, passes on or
+/// builds from the record works as on the interpreter. Comparator sorts of both sizes (insertion
+/// up to 32 items, merge beyond), key sorts through `sort_by`, closures, calls into other
+/// functions and functions that leave values behind are covered at the limits too.
+#[cfg(feature = "jit")]
+#[test]
+fn records_held_as_values_are_read_in_place() {
+    check(
+        "records read in place",
+        "fn builds(n: Int) -> List[Person]:
+    var xs: List[Person] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, Person(f\"p{i % 5}\", (i * 7) % 11))
+        set i = i + 1
+    return xs
+
+fn age_of(p: Person) -> Int:
+    return p.age
+
+fn named(xs: List[Person], name: Text) -> Int:
+    return len(filter_list(xs, fn(p: Person) -> Bool: p.name == name))
+
+fn kept_in_lists(xs: List[Person]) -> Int:
+    return len(filter_list(xs, fn(p: Person) -> Bool: len([p, p]) == 2 and p.age > 4))
+
+fn appended(xs: List[Person]) -> List[Int]:
+    return map_list(xs, fn(p: Person) -> Int: len(p.name + \"xy\") + p.age)
+
+fn through_a_call(xs: List[Person]) -> List[Person]:
+    return sort_by_int_key(xs, fn(p: Person) -> Int: age_of(p) * 3)
+
+fn by_float(xs: List[Person]) -> List[Person]:
+    return sort_by(xs, fn(p: Person) -> Int: 0 - p.age * 2)
+
+fn by_comparator(xs: List[Person]) -> List[Person]:
+    return sort_by(xs, fn(a: Person, b: Person) -> Int: (a.age - b.age) * 2 + len(a.name) - len(b.name))
+
+fn by_name_length(xs: List[Person], base: Int) -> List[Person]:
+    return sort_by(xs, fn(a: Person, b: Person) -> Int: base + a.age - b.age - base)
+
+fn scaled(xs: List[Person], k: Int) -> Int:
+    return fold_list(xs, 0, fn(acc: Int, p: Person) -> Int: (acc + p.age * k) % 1000003)
+
+fn still_held(xs: List[Person]) -> Bool:
+    return all_list(xs, fn(p: Person) -> Bool: p == p)
+
+fn try_named(xs: List[Person]) -> Int:
+    let rs = try_map_list(xs, fn(p: Person) -> Int: len(p.name) * 10 / (p.age % 3))
+    var total = 0
+    for r in rs:
+        match r:
+            Ok(v):
+                set total = total + v
+            Err(e):
+                set total = total + 1000
+    return total
+
+fn digest(xs: List[Person]) -> Int:
+    var total = 0
+    for p in xs:
+        set total = (total * 31 + p.age * 7 + len(p.name)) % 1000003
+    return total
+
+fn sum_of(xs: List[Int]) -> Int:
+    return fold_list(xs, 0, fn(a: Int, v: Int) -> Int: (a * 31 + v) % 1000003)
+
+fn main() -> Unit:
+    let small = builds(20)
+    let large = builds(70)
+    print(named(large, \"p3\"))
+    print(kept_in_lists(large))
+    print(sum_of(appended(small)))
+    print(digest(through_a_call(large)))
+    print(digest(by_float(large)))
+    print(digest(by_comparator(small)))
+    print(digest(by_comparator(large)))
+    print(digest(by_name_length(small, 7)))
+    print(scaled(large, 3))
+    print(still_held(small))
+    print(try_named(small))
+    print(digest(filter_list(by_comparator(large), fn(p: Person) -> Bool: p.age > 2)))
+",
+        &[
+            "builds",
+            "named",
+            "kept_in_lists",
+            "appended",
+            "through_a_call",
+            "by_float",
+            "by_comparator",
+            "by_name_length",
+            "scaled",
+            "still_held",
+            "try_named",
+            "digest",
+        ],
+    );
+}

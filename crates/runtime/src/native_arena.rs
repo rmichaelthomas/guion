@@ -314,7 +314,19 @@ pub(crate) struct NativeListArena {
     /// through a function value, by the closure's captured values (held so the address names
     /// them for as long as the entry stays). The entries are the arena's own, and go with them.
     capture_cache: Vec<(Shared<Vec<Value>>, Vec<i64>)>,
+    /// Records a batch of calls reads in place (see `NATIVE_BORROWED_HANDLE_BASE`): the items of
+    /// a list that outlives the batch, owned by the caller's arena or by the interpreter's list.
+    /// Kept through `reset`, cleared when the entry goes back to its pool.
+    borrowed: *const Value,
+    borrowed_len: usize,
 }
+
+/// Handles from here up to `NATIVE_CONSTANT_HANDLE_BASE` name a record a batch of calls reads in
+/// place, without a copy: the item at `index` of the arena's borrowed records is
+/// `NATIVE_BORROWED_HANDLE_BASE + (index << NATIVE_BORROWED_FIELD_BITS)`, and adding `field + 1`
+/// names that record's field (a Text field read hands it out this way).
+pub(crate) const NATIVE_BORROWED_HANDLE_BASE: i64 = 1_i64 << 59;
+pub(crate) const NATIVE_BORROWED_FIELD_BITS: u32 = 12;
 
 const NATIVE_INLINE_TAGGED_VALUES: usize = 8;
 /// How long native code may sit on printed lines before the next print writes them out.
@@ -562,6 +574,8 @@ impl NativeListArena {
             spare_float_lists: Vec::new(),
             spare_int_lists: Vec::new(),
             capture_cache: Vec::new(),
+            borrowed: std::ptr::null(),
+            borrowed_len: 0,
         }
     }
 
@@ -622,6 +636,10 @@ impl NativeListArena {
             spare_float_lists: _,
             spare_int_lists: _,
             capture_cache,
+            // Kept: a batch sets them once for all of its calls, and its entry clears them when
+            // it goes back to the pool (`clear_borrowed`).
+            borrowed: _,
+            borrowed_len: _,
         } = self;
         capture_cache.clear();
         float_lists.clear();
@@ -752,6 +770,27 @@ impl NativeListArena {
             && self.host_error.is_none()
             && !self.decline_persists
             && self.native_vm_continuations.is_empty()
+    }
+
+    /// After an effect-free call whose only trace in the arena is what it charged (a record
+    /// local copied, as the interpreter charges): the charges stay with the budget, as a reset
+    /// would leave them, and the arena is ready for the next call without one. False, with
+    /// nothing changed, when the call left anything else.
+    #[inline]
+    pub(crate) fn settle_effect_free_charges(&mut self, over_baseline: bool) -> bool {
+        if self.charged_bytes == 0 {
+            return false;
+        }
+        let charged = std::mem::replace(&mut self.charged_bytes, 0);
+        let clean = if over_baseline {
+            self.is_pristine_over_baseline_after_effect_free_call()
+        } else {
+            self.is_pristine_after_effect_free_call()
+        };
+        if !clean {
+            self.charged_bytes = charged;
+        }
+        clean
     }
 
     /// True when the arena has grown enough that keeping it for reuse would hold memory.
@@ -999,6 +1038,7 @@ impl NativeListArena {
             4 => {
                 if native_backend::native_fn_immediate_index(handle).is_some()
                     || self.constant_value(handle).is_some()
+                    || Self::borrowed_parts(handle).is_some()
                 {
                     return Some(false);
                 }
@@ -1123,7 +1163,8 @@ impl NativeListArena {
         // Which roots were made after the mark, and so have to be carried over.
         let mut carried = Vec::with_capacity(roots.len());
         for root in roots.iter() {
-            if root[2] >= NATIVE_CONSTANT_HANDLE_BASE {
+            // A constant, or a record a batch reads in place: neither is the arena's to retire.
+            if root[2] >= NATIVE_BORROWED_HANDLE_BASE {
                 carried.push(false);
                 continue;
             }
@@ -1375,13 +1416,73 @@ impl NativeListArena {
             .then(|| std::mem::replace(&mut view.value, Value::Unit))
     }
 
+    #[inline]
     pub(crate) fn value(&self, handle: i64) -> Option<&Value> {
+        if handle >= NATIVE_BORROWED_HANDLE_BASE {
+            return self.borrowed_value(handle);
+        }
         let index = usize::try_from(handle.checked_sub(1)?).ok()?;
         self.values.get(index).or_else(|| {
             self.array_views
                 .find_address(usize::try_from(handle).ok()?)
                 .map(|view| &view.value)
         })
+    }
+
+    /// Reads `len` records in place for the calls of a batch: `items` must stay alive and
+    /// unchanged until `clear_borrowed`.
+    pub(crate) fn set_borrowed(&mut self, items: *const Value, len: usize) {
+        self.borrowed = items;
+        self.borrowed_len = len;
+    }
+
+    pub(crate) fn clear_borrowed(&mut self) {
+        self.borrowed = std::ptr::null();
+        self.borrowed_len = 0;
+    }
+
+    /// The handle of the borrowed record at `index`.
+    pub(crate) fn borrowed_handle(index: usize) -> Option<i64> {
+        let index = i64::try_from(index).ok()?;
+        if index
+            >= (NATIVE_CONSTANT_HANDLE_BASE - NATIVE_BORROWED_HANDLE_BASE)
+                >> NATIVE_BORROWED_FIELD_BITS
+        {
+            return None;
+        }
+        Some(NATIVE_BORROWED_HANDLE_BASE + (index << NATIVE_BORROWED_FIELD_BITS))
+    }
+
+    /// The item index and field (0 for the record itself, else the field's index plus one) a
+    /// borrowed handle names.
+    #[inline]
+    pub(crate) fn borrowed_parts(handle: i64) -> Option<(usize, usize)> {
+        if !(NATIVE_BORROWED_HANDLE_BASE..NATIVE_CONSTANT_HANDLE_BASE).contains(&handle) {
+            return None;
+        }
+        let offset = handle - NATIVE_BORROWED_HANDLE_BASE;
+        Some((
+            usize::try_from(offset >> NATIVE_BORROWED_FIELD_BITS).ok()?,
+            usize::try_from(offset & ((1 << NATIVE_BORROWED_FIELD_BITS) - 1)).ok()?,
+        ))
+    }
+
+    #[inline]
+    fn borrowed_value(&self, handle: i64) -> Option<&Value> {
+        let (index, field) = Self::borrowed_parts(handle)?;
+        if index >= self.borrowed_len || self.borrowed.is_null() {
+            return None;
+        }
+        // SAFETY: `set_borrowed`'s caller keeps `borrowed_len` items alive and unchanged while
+        // they are set.
+        let item = unsafe { &*self.borrowed.add(index) };
+        if field == 0 {
+            return Some(item);
+        }
+        match item {
+            Value::Record(_, fields) => fields.get(field - 1),
+            _ => None,
+        }
     }
 
     pub(crate) fn constant_value(&self, handle: i64) -> Option<&Value> {
@@ -3192,6 +3293,12 @@ impl NativeListArena {
                     None => Some(-1),
                 }
             }
+            native_backend::NATIVE_BRIDGE_GET_FIELD => {
+                self.hot_value_record_field(request, runtime)
+            }
+            native_backend::NATIVE_BRIDGE_MAKE_RECORD => {
+                self.hot_make_value_record(request, runtime)
+            }
             native_backend::NATIVE_BRIDGE_TEXT_EQUAL => {
                 if tags != [4, 4] || request.result_tag != 3 {
                     return None;
@@ -3208,13 +3315,17 @@ impl NativeListArena {
                 if !matches!(op, Op::Equal | Op::NotEqual) {
                     return None;
                 }
-                let Value::Text(left) = self.bridge_handle_argument(arguments, tags, 0)? else {
-                    return None;
+                // Text compares in place, and so do two records the arena holds as values
+                // (by the interpreter's own equality, on the values both handles name).
+                let equal = match (
+                    self.bridge_handle_argument(arguments, tags, 0)?,
+                    self.bridge_handle_argument(arguments, tags, 1)?,
+                ) {
+                    (Value::Text(left), Value::Text(right)) => left == right,
+                    (left @ Value::Record(_, _), right @ Value::Record(_, _)) => left == right,
+                    _ => return None,
                 };
-                let Value::Text(right) = self.bridge_handle_argument(arguments, tags, 1)? else {
-                    return None;
-                };
-                Some(i64::from((left == right) == matches!(op, Op::Equal)))
+                Some(i64::from(equal == matches!(op, Op::Equal)))
             }
             native_backend::NATIVE_BRIDGE_TEXT_CONCAT => {
                 if tags != [4, 4] || request.result_tag != 4 {
@@ -3271,12 +3382,114 @@ impl NativeListArena {
         }
     }
 
+    /// A field of a record the arena holds as a value (one with a Text, list or Array field),
+    /// read in place: a scalar comes back as its word, Text as a handle. A Text field of a
+    /// record a batch reads in place is handed out by its own borrowed handle, so nothing is
+    /// copied or stored. Anything else (a list field, a field whose copy is charged, an Int past
+    /// 64 bits) goes the general way.
+    #[inline]
+    fn hot_value_record_field(
+        &mut self,
+        request: &NativeOperationRequest<'_>,
+        runtime: &NativeRuntimeContext,
+    ) -> Option<i64> {
+        if request.argument_tags != [4] {
+            return None;
+        }
+        let function_index = usize::try_from(request.function_index).ok()?;
+        let instruction_index = usize::try_from(request.instruction_index).ok()?;
+        let Op::GetField(record_index, field_index) = &runtime
+            .artifact
+            .functions
+            .get(function_index)?
+            .code
+            .get(instruction_index)?
+            .op
+        else {
+            return None;
+        };
+        let handle = request.arguments[0];
+        let Value::Record(name, fields) =
+            self.constant_value(handle).or_else(|| self.value(handle))?
+        else {
+            return None;
+        };
+        let definition = runtime.artifact.records.get(*record_index)?;
+        if *name != definition.name {
+            return None;
+        }
+        match (fields.get(*field_index)?, request.result_tag) {
+            (Value::Int(value), 1) => value.to_i64(),
+            (Value::Float64(value), 2) => Some(value.get().to_bits() as i64),
+            (Value::Bool(value), 3) => Some(i64::from(*value)),
+            (Value::Text(text), 4) => {
+                if let Some((index, 0)) = Self::borrowed_parts(handle) {
+                    if *field_index + 1 < (1 << NATIVE_BORROWED_FIELD_BITS) {
+                        let field = i64::try_from(*field_index + 1).ok()?;
+                        return Self::borrowed_handle(index).map(|record| record + field);
+                    }
+                }
+                let text = SharedText::clone(text);
+                self.store_value(Value::Text(text))
+            }
+            _ => None,
+        }
+    }
+
+    /// A record literal of a record the arena holds as a value, made from its fields' words
+    /// and stored as one: what the general bridge does, without asking which layout the record
+    /// has (it has none) for every record made.
+    #[inline]
+    fn hot_make_value_record(
+        &mut self,
+        request: &NativeOperationRequest<'_>,
+        runtime: &NativeRuntimeContext,
+    ) -> Option<i64> {
+        if request.result_tag != 4 {
+            return None;
+        }
+        let function_index = usize::try_from(request.function_index).ok()?;
+        let instruction_index = usize::try_from(request.instruction_index).ok()?;
+        let instruction = runtime
+            .artifact
+            .functions
+            .get(function_index)?
+            .code
+            .get(instruction_index)?;
+        let Op::MakeRecord(record_index, count) = &instruction.op else {
+            return None;
+        };
+        if *count != request.arguments.len() {
+            return None;
+        }
+        let records = &runtime.artifact.records;
+        let definition = records.get(*record_index)?;
+        if native_record_has_native_layout(definition, records) {
+            return None;
+        }
+        let values = self.decode_bridge_arguments(request.arguments, request.argument_tags)?;
+        let charge_bytes = size_of::<Vec<Value>>()
+            .saturating_add(values.len().saturating_mul(size_of::<Value>()))
+            .saturating_add(definition.name.len());
+        self.values.try_reserve(1).ok()?;
+        if !self.charge_or_error(charge_bytes, instruction.span) {
+            return None;
+        }
+        self.store_value(Value::Record(definition.name.clone(), Shared::new(values)))
+    }
+
     pub(crate) fn execute_native_operation(
         &mut self,
         request: NativeOperationRequest<'_>,
     ) -> Option<i64> {
+        let had_error = self.host_error.is_some();
         if let Some(result) = self.execute_hot_text_operation(&request) {
             return Some(result);
+        }
+        // A fast path that raised (a record literal past the allocation limit) has done what
+        // the general one would.
+        if !had_error && self.host_error.is_some() {
+            return None;
         }
         self.execute_native_operation_general(request)
     }

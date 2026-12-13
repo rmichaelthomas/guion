@@ -1114,6 +1114,12 @@ struct BatchTarget {
     /// The index of the element's record when each element is a record of scalars, which is passed
     /// as the pointer to the record a list of records holds.
     element_record: Option<usize>,
+    /// Each element is a record held as a value (one with a Text, list or Array field), passed
+    /// as the handle of the record the batch reads in place from `view`.
+    element_view: bool,
+    /// The records `element_view` elements are read from: the items of a list that outlives the
+    /// batch (see `NativeListArena::set_borrowed`).
+    view: std::cell::Cell<(*const Value, usize)>,
     element: Type,
     result: Type,
 }
@@ -1147,10 +1153,33 @@ fn record_pointer_value(
 impl BatchTarget {
     /// The interpreter's value for an element word.
     fn item_value(&self, records: &[guion_model::RecordDefinition], item: i64) -> Value {
+        if self.element_view {
+            return self.viewed_value(item);
+        }
         match self.element_record {
             Some(index) => record_pointer_value(item, index, records)
                 .expect("a record in a list of records has its layout"),
             None => scalar_value(item, &self.element),
+        }
+    }
+
+    /// The record a borrowed handle of this batch names, as the interpreter's value.
+    fn viewed_value(&self, handle: i64) -> Value {
+        let (items, len) = self.view.get();
+        let index = NativeListArena::borrowed_parts(handle)
+            .filter(|(index, field)| *field == 0 && *index < len && !items.is_null())
+            .map(|(index, _)| index)
+            .expect("a viewed element names a record of the view");
+        // SAFETY: the view's items outlive the batch and do not change while it runs.
+        unsafe { &*items.add(index) }.clone()
+    }
+
+    /// The value of a fold's accumulator or a comparator's first argument held as a word.
+    fn carried_value(&self, word: i64, ty: &Type) -> Value {
+        if self.element_view && *ty == self.element {
+            self.viewed_value(word)
+        } else {
+            scalar_value(word, ty)
         }
     }
 
@@ -1361,6 +1390,8 @@ fn take_native_entry(
 
 /// Clears everything the call stored and keeps the entry for the next call on this thread.
 fn release_native_entry(mut entry: Box<NativeEntry>) {
+    // The records a batch read in place belong to its caller.
+    entry.arena.clear_borrowed();
     if entry.arena.is_oversized()
         || entry.scratch.is_oversized()
         || entry.words.capacity() > 1024
@@ -6999,7 +7030,9 @@ impl Instance {
         let kind = run.kind;
         let fold = kind == HigherOrderKind::FoldList;
         if run.items.is_empty()
-            || kind == HigherOrderKind::TryMapList
+            // A try_map runs raw only over records read in place, where it is measured.
+            || (kind == HigherOrderKind::TryMapList
+                && !native_backend::native_value_record(&run.item_type, &self.artifact.records))
             || (fold && run.initial.is_none())
             // A result limit on integers could fail a record the elements keep: that is checked
             // on the values.
@@ -7064,6 +7097,130 @@ impl Instance {
         self.flush_batch_calls(&batch);
         release_native_entry(entry);
         outcome
+    }
+
+    /// The order a comparator sort gives the records of `run.items` (borrowed handles), one call
+    /// of `batch`'s target per comparison, made in the interpreter's order (`Op::SortBy`):
+    /// insertion up to 32 items, a bottom-up merge beyond, with its bookkeeping charged first. The
+    /// list's own allocation has been charged by the caller.
+    fn run_comparator_sort_raw(
+        &mut self,
+        run: &RawRun<'_>,
+        batch: BatchTarget,
+        mut entry: Box<NativeEntry>,
+        budget: &Arc<Budget>,
+    ) -> Result<Vec<usize>, RuntimeError> {
+        let outcome = self.raw_comparator_order(run, &batch, &mut entry, budget);
+        batch.fuel.give_back();
+        self.flush_batch_calls(&batch);
+        release_native_entry(entry);
+        outcome
+    }
+
+    fn raw_comparator_order(
+        &mut self,
+        run: &RawRun<'_>,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+    ) -> Result<Vec<usize>, RuntimeError> {
+        let (target, depth, span) = (run.target, run.depth, run.span);
+        let call = |this: &mut Self, args: Vec<Value>| -> Result<Value, RuntimeError> {
+            let args = match &run.captured {
+                Some(values) => {
+                    let mut with_captured = values.as_ref().clone();
+                    with_captured.extend(args);
+                    with_captured
+                }
+                None => args,
+            };
+            this.invoke_inner(target, args, depth + 1, budget.clone())
+                .map_err(|mut error| {
+                    error.trace.push(span);
+                    error
+                })
+        };
+        Self::prepare_raw_words(batch, entry);
+        let items = run.items;
+        // Whether the comparator puts `left` before `right` (a negative answer), and with
+        // `or_equal` also when it says they are equal.
+        let mut answer = |this: &mut Self,
+                          left: usize,
+                          right: usize,
+                          or_equal: bool|
+         -> Result<bool, RuntimeError> {
+            let slot = this.batch_step_words(
+                batch,
+                entry,
+                budget,
+                span,
+                &call,
+                Some(&Slot::Word(items[left])),
+                items[right],
+            )?;
+            let (negative, zero) = match slot {
+                Slot::Word(word) => (word < 0, word == 0),
+                Slot::Big(Value::Int(ordering)) => (ordering.is_negative(), ordering.is_zero()),
+                Slot::Big(_) => {
+                    return Err(RuntimeError::new(
+                        "R_TYPE_INVALID",
+                        "sort comparator must return Int",
+                        span,
+                    ));
+                }
+            };
+            Ok(negative || (or_equal && zero))
+        };
+        let length = items.len();
+        let mut order: Vec<usize> = (0..length).collect();
+        if length <= 32 {
+            for index in 1..length {
+                let value = order[index];
+                let mut position = index;
+                while position > 0 {
+                    if answer(self, value, order[position - 1], false)? {
+                        order[position] = order[position - 1];
+                        position -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                order[position] = value;
+            }
+            return Ok(order);
+        }
+        let index_storage = size_of::<Vec<usize>>()
+            .saturating_mul(2)
+            .saturating_add(size_of::<Vec<bool>>())
+            .saturating_add(length.saturating_mul(size_of::<usize>()).saturating_mul(2))
+            .saturating_add(length);
+        charge_allocation(budget.as_ref(), index_storage, span)?;
+        let mut merged = Vec::with_capacity(length);
+        let mut width = 1usize;
+        while width < length {
+            merged.clear();
+            let mut run_start = 0usize;
+            while run_start < length {
+                let middle = run_start.saturating_add(width).min(length);
+                let run_end = middle.saturating_add(width).min(length);
+                let (mut left, mut right) = (run_start, middle);
+                while left < middle && right < run_end {
+                    if answer(self, order[left], order[right], true)? {
+                        merged.push(order[left]);
+                        left += 1;
+                    } else {
+                        merged.push(order[right]);
+                        right += 1;
+                    }
+                }
+                merged.extend_from_slice(&order[left..middle]);
+                merged.extend_from_slice(&order[right..run_end]);
+                run_start = run_end;
+            }
+            std::mem::swap(&mut order, &mut merged);
+            width = width.saturating_mul(2);
+        }
+        Ok(order)
     }
 
     fn raw_sort_keys(
@@ -7193,6 +7350,37 @@ impl Instance {
                     None => raw_list_done(words, &batch.result, &limits, span),
                 }
             }
+            HigherOrderKind::TryMapList => {
+                // Each call is its own boundary, as in `run_higher_order`: a fault in one item
+                // becomes that item's `Err(TaskError)` and the rest still run. Cancellation is
+                // not a fault and still stops the whole call.
+                let mut outcomes = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    match self.batch_step_words(batch, entry, budget, span, &call, None, *item) {
+                        Ok(Slot::Word(word)) => outcomes
+                            .push(Value::ResultOk(Box::new(scalar_value(word, &batch.result)))),
+                        Ok(Slot::Big(value)) => outcomes.push(Value::ResultOk(Box::new(value))),
+                        Err(error) if error.code == "R_CANCELLED" => return Err(error),
+                        Err(error) => {
+                            let mut trace = error.trace;
+                            trace.push(span);
+                            outcomes.push(Value::ResultErr(Box::new(Value::TaskError(Box::new(
+                                TaskErrorValue {
+                                    index: BigInt::from_usize(index),
+                                    code: error.code,
+                                    message: error.message,
+                                    trace,
+                                },
+                            )))));
+                        }
+                    }
+                }
+                let result = Value::List(Shared::new(outcomes));
+                match value_limit_error(&result, &self.policy, span) {
+                    Some(error) => Err(error),
+                    None => Ok(RawDone::Value(result)),
+                }
+            }
             HigherOrderKind::FilterList => {
                 let mut kept: Vec<i64> = Vec::new();
                 for item in items.iter() {
@@ -7301,9 +7489,18 @@ impl Instance {
         } else {
             None
         };
+        // A record held as a value is read in place from the list the caller holds; a
+        // comparator's first argument is another such record.
+        let element_view =
+            element_records && native_backend::native_value_record(&element, &artifact.records);
         if !result_ok(&function.result, accumulator.as_ref())
-            || !(is_scalar_type(&element) || element_list.is_some() || element_record.is_some())
-            || !accumulator.as_ref().is_none_or(is_scalar_type)
+            || !(is_scalar_type(&element)
+                || element_list.is_some()
+                || element_record.is_some()
+                || element_view)
+            || !accumulator
+                .as_ref()
+                .is_none_or(|ty| is_scalar_type(ty) || (element_view && *ty == element))
             || !captured_types.iter().all(captured_type_ok)
         {
             return None;
@@ -7339,6 +7536,8 @@ impl Instance {
             accumulator,
             element_list,
             element_record,
+            element_view,
+            view: std::cell::Cell::new((std::ptr::null(), 0)),
             element,
             result: function.result.clone(),
         };
@@ -7767,8 +7966,14 @@ impl Instance {
         if let Some(raw) = raw {
             if raw.status == 0
                 && match (batch.effect_free, batch.staged_captures) {
-                    (true, false) => arena.is_pristine_after_effect_free_call(),
-                    (true, true) => arena.is_pristine_over_baseline_after_effect_free_call(),
+                    (true, false) => {
+                        arena.is_pristine_after_effect_free_call()
+                            || arena.settle_effect_free_charges(false)
+                    }
+                    (true, true) => {
+                        arena.is_pristine_over_baseline_after_effect_free_call()
+                            || arena.settle_effect_free_charges(true)
+                    }
                     (false, false) => arena.is_pristine(),
                     (false, true) => arena.is_pristine_over_baseline(),
                 }
@@ -7812,7 +8017,7 @@ impl Instance {
 
     fn slot_value(batch: &BatchTarget, slot: Option<&Slot>) -> Option<Value> {
         slot.map(|slot| match (slot, &batch.accumulator) {
-            (Slot::Word(word), Some(ty)) => scalar_value(*word, ty),
+            (Slot::Word(word), Some(ty)) => batch.carried_value(*word, ty),
             (Slot::Word(word), None) => scalar_value(*word, &batch.result),
             (Slot::Big(value), _) => value.clone(),
         })
@@ -10454,6 +10659,105 @@ fn native_higher_order_span(arena: &NativeListArena, site: i64) -> Option<Span> 
     )
 }
 
+/// A list of records held as values (records with a Text, list or Array field), read in place
+/// by a raw batch: each element is passed as a borrowed handle (`NATIVE_BORROWED_HANDLE_BASE`)
+/// naming an item of `items`, so no record is copied, dropped or stored for a call.
+struct RecordView {
+    /// The borrowed handle of each element, in list order.
+    words: Vec<i64>,
+    items: *const Value,
+    len: usize,
+    /// Machine code holds the list: a handle list of the arena's record values, and `items` are
+    /// the arena's values (an element's handle is its index there plus one). Otherwise `items`
+    /// are the interpreter's list.
+    native_list: bool,
+}
+
+impl RecordView {
+    /// The element a borrowed handle names, as the caller held it: its handle, or a copy of the
+    /// interpreter's value.
+    fn position(&self, word: i64) -> Option<usize> {
+        let (index, field) = NativeListArena::borrowed_parts(word)?;
+        (field == 0 && index < self.len).then_some(index)
+    }
+
+    fn value_at(&self, index: usize) -> &Value {
+        // SAFETY: `index < len`, and the items outlive the view without changing.
+        unsafe { &*self.items.add(index) }
+    }
+}
+
+/// The records of `list` read in place: the interpreter's list in the arena, or a handle list of
+/// the arena's record values. `None` when the list is empty or held any other way.
+fn value_record_view(arena: &NativeListArena, list: i64) -> Option<RecordView> {
+    if let Some(Value::List(items)) = arena.value(list) {
+        if items.is_empty() || !items.iter().all(|item| matches!(item, Value::Record(_, _))) {
+            return None;
+        }
+        let words = (0..items.len())
+            .map(NativeListArena::borrowed_handle)
+            .collect::<Option<Vec<_>>>()?;
+        return Some(RecordView {
+            words,
+            items: items.as_ptr(),
+            len: items.len(),
+            native_list: false,
+        });
+    }
+    let descriptor = arena.handle_list(list)?;
+    if descriptor.len == 0 {
+        return None;
+    }
+    // SAFETY: a descriptor's data holds `len` words while the arena lives, and nothing changes
+    // the list while the batch runs.
+    let handles: &[i64] =
+        unsafe { std::slice::from_raw_parts(descriptor.data as *const i64, descriptor.len) };
+    let values = &arena.values;
+    let mut words = Vec::with_capacity(handles.len());
+    for handle in handles {
+        let index = usize::try_from(handle.checked_sub(1)?).ok()?;
+        if !matches!(values.get(index), Some(Value::Record(_, _))) {
+            return None;
+        }
+        words.push(NativeListArena::borrowed_handle(index)?);
+    }
+    Some(RecordView {
+        words,
+        items: values.as_ptr(),
+        len: values.len(),
+        native_list: true,
+    })
+}
+
+/// The records a raw batch over `view` kept or ordered (`words`, borrowed handles), stored in
+/// the caller's arena in the form the list came in: the caller's own handles for machine code's
+/// list, copies of the values (as the interpreter makes) for the interpreter's. `capacity` is the
+/// room the result has. `None` when the arena cannot hold it.
+fn store_viewed_records(
+    arena: &mut NativeListArena,
+    view: &RecordView,
+    words: &[i64],
+    capacity: usize,
+    record_index: usize,
+) -> Option<i64> {
+    let positions = words
+        .iter()
+        .map(|word| view.position(*word))
+        .collect::<Option<Vec<_>>>()?;
+    if view.native_list {
+        let mut kept = Vec::new();
+        kept.try_reserve_exact(capacity.max(positions.len())).ok()?;
+        for index in positions {
+            kept.push(i64::try_from(index).ok()?.checked_add(1)?);
+        }
+        arena.store_owned_handle_words(kept, capacity).ok()
+    } else {
+        let mut kept = Vec::with_capacity(capacity.max(positions.len()));
+        kept.extend(positions.iter().map(|index| view.value_at(*index).clone()));
+        arena.store_native_record_list(&Value::from_list_items(kept), record_index)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn native_higher_order_run(
     arena: &mut NativeListArena,
@@ -10648,21 +10952,36 @@ fn native_higher_order_run(
     } else {
         None
     };
+    // Records held as values are read in place, from the list the caller holds.
+    let view = if value_items {
+        value_record_view(arena, list)
+    } else {
+        None
+    };
     let raw_run = RawRun {
         kind,
         target,
         captured: captured.clone(),
         initial: initial.clone(),
-        items: words,
+        items: view.as_ref().map_or(words, |view| view.words.as_slice()),
         item_type: item_type.clone(),
         depth,
         span,
     };
     let native_records = record_items && arena.value(list).is_none();
-    let raw_batch = if rows || value_items || (record_items && !native_records) {
+    let raw_batch = if rows || (value_items && view.is_none()) || (record_items && !native_records)
+    {
         None
     } else {
-        instance.open_raw_batch(&raw_run, &budget)
+        instance
+            .open_raw_batch(&raw_run, &budget)
+            .map(|(batch, mut entry)| {
+                if let Some(view) = &view {
+                    entry.arena.set_borrowed(view.items, view.len);
+                    batch.view.set((view.items, view.len));
+                }
+                (batch, entry)
+            })
     };
     let items = if raw_batch.is_some() {
         None
@@ -10781,6 +11100,22 @@ fn native_higher_order_run(
     let word = match done {
         Done::Word(word) => Some(word),
         // The records a filter kept, as pointers to the records the list already holds.
+        // The records a filter kept from a list read in place, in the form the list came in.
+        Done::List(words, element) if matches!(element, Type::Record(_)) && view.is_some() => {
+            let view = view.as_ref().expect("checked above");
+            let stored = record_index_of(&element).and_then(|index| {
+                store_viewed_records(arena, view, &words, words.capacity(), index)
+            });
+            if stored.is_none() {
+                let items = words
+                    .iter()
+                    .filter_map(|word| view.position(*word))
+                    .map(|index| view.value_at(index).clone())
+                    .collect();
+                value = Some(Value::from_list_items(items));
+            }
+            stored
+        }
         Done::List(words, element) if matches!(element, Type::Record(_)) => {
             let capacity = words.capacity();
             match arena.store_owned_handle_words(words, capacity) {
@@ -11004,6 +11339,131 @@ fn native_list_op_run(
         // Neither changes from call to call.
         arena.decline_persists = true;
         return DECLINED;
+    }
+    // A sort over records held as values (a Text, list or Array field), read in place: the
+    // keys, or the comparator's answers, come from raw calls on borrowed handles, and only the
+    // order is applied to the list as the caller holds it.
+    let value_records = native_backend::native_value_record(&item_type, &artifact.records);
+    if let (Some(record_index), true) = (record_index, value_records) {
+        if let Some(view) = value_record_view(arena, list) {
+            let comparator = code == native_backend::NATIVE_LIST_OP_SORT_BY;
+            let int_key = code == native_backend::NATIVE_LIST_OP_SORT_BY_INT_KEY;
+            let result_ok = |result: &Type, _: Option<&Type>| {
+                if comparator || int_key {
+                    *result == Type::Int
+                } else {
+                    matches!(result, Type::Int | Type::Float64)
+                }
+            };
+            if let Some((batch, mut entry)) = instance.open_batch(
+                target,
+                captured.as_ref().map_or(&[], |values| values.as_slice()),
+                arity,
+                depth + 1,
+                &budget,
+                &result_ok,
+                false,
+                true,
+            ) {
+                entry.arena.set_borrowed(view.items, view.len);
+                batch.view.set((view.items, view.len));
+                let released = u64::try_from(released).unwrap_or(0);
+                budget.refund(released);
+                let steps_before = budget.remaining.load(Ordering::Relaxed);
+                progress.set(HigherOrderProgress {
+                    committed: true,
+                    steps_before,
+                });
+                let tally = budget.begin_tally();
+                let span = instruction.span;
+                let length = view.words.len();
+                // What copying the records costs the interpreter, read from the records.
+                let payload = view
+                    .words
+                    .iter()
+                    .filter_map(|word| view.position(*word))
+                    .map(|index| cloned_value_allocation(view.value_at(index)))
+                    .fold(0usize, usize::saturating_add);
+                let run = RawRun {
+                    kind: HigherOrderKind::MapList,
+                    target,
+                    captured: captured.clone(),
+                    initial: None,
+                    items: &view.words,
+                    item_type: item_type.clone(),
+                    depth,
+                    span,
+                };
+                let allocation = if comparator {
+                    size_of::<Vec<Value>>()
+                        .saturating_add(length.saturating_mul(size_of::<Value>()))
+                        .saturating_add(payload)
+                } else {
+                    sort_allocation_of(
+                        length,
+                        payload,
+                        if int_key {
+                            size_of::<BigInt>()
+                        } else {
+                            size_of::<SortKey>()
+                        },
+                    )
+                };
+                let order = match charge_allocation(budget.as_ref(), allocation, span) {
+                    Err(error) => {
+                        release_native_entry(entry);
+                        Err(error)
+                    }
+                    Ok(()) if comparator => {
+                        instance.run_comparator_sort_raw(&run, batch, entry, &budget)
+                    }
+                    Ok(()) => instance
+                        .run_sort_keys_raw(&run, batch, entry, &budget, int_key)
+                        .and_then(|keys| {
+                            stable_sort_order(
+                                length,
+                                |left, right| keys[left].compare(&keys[right]),
+                                budget.as_ref(),
+                                span,
+                            )
+                        }),
+                };
+                let steps = steps_before.saturating_sub(budget.remaining.load(Ordering::Relaxed));
+                out[1] = i64::try_from(steps).unwrap_or(i64::MAX);
+                let order = match order {
+                    Ok(order) => order,
+                    Err(error) => {
+                        arena.host_error = Some(error);
+                        arena.host_error_adds_native_trace = true;
+                        return RAISED;
+                    }
+                };
+                let sorted: Vec<i64> = order.iter().map(|index| view.words[*index]).collect();
+                let allocated = tally.charged();
+                arena.charged_bytes = arena.charged_bytes.saturating_add(allocated);
+                if let Some(handle) =
+                    store_viewed_records(arena, &view, &sorted, length, record_index)
+                {
+                    out[0] = handle;
+                    return 0;
+                }
+                // The handle table is full: the interpreter carries on with the list as values.
+                let items = sorted
+                    .iter()
+                    .filter_map(|word| view.position(*word))
+                    .map(|index| view.value_at(index).clone())
+                    .collect();
+                if let Some(handle) = arena.store_value(Value::from_list_items(items)) {
+                    out[0] = handle;
+                    return OVERFLOWED;
+                }
+                budget.refund(steps);
+                budget.refund_allocation(allocated);
+                arena.charged_bytes = arena.charged_bytes.saturating_sub(allocated);
+                budget.reserve(released);
+                return DECLINED;
+            }
+        }
     }
     // A key sort over records machine code holds: the keys come from calls on the record
     // pointers with raw words, and only the order is applied to the pointers. The charges are the
@@ -11732,10 +12192,15 @@ unsafe extern "C" fn native_charge_value_clone(arena: *mut NativeListArena, hand
         };
         return i32::from(arena.charge(bytes));
     }
-    let Ok(index) = usize::try_from(handle.checked_sub(1).unwrap_or(-1)) else {
-        return 0;
+    // A record a batch reads in place, or one of the arena's values.
+    let held = if NativeListArena::borrowed_parts(handle).is_some() {
+        arena.value(handle)
+    } else {
+        usize::try_from(handle.checked_sub(1).unwrap_or(-1))
+            .ok()
+            .and_then(|index| arena.values.get(index))
     };
-    let Some(bytes) = arena.values.get(index).map(cloned_value_allocation) else {
+    let Some(bytes) = held.map(cloned_value_allocation) else {
         return 0;
     };
     i32::from(arena.charge(bytes))
