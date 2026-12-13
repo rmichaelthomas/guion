@@ -162,6 +162,37 @@ The map-returning-records and comparator rows were already machine code in a fun
 
 A loop that keeps a list of records of words live while it allocates (`names` and a `Point` list in `native_loop_value_arena_retention`, and the 300,000 `Pt` list of the map workload) is still `native_loop_value_arena_retention`. A first version of S4 carried such a list through the loop safepoint: the kit's `map_returns_records.gu` took 2.4 s and `loop_arena_retention.gu` 0.63 s, against 0.84 s and 0.19 s on the interpreter, because every record of the list is registered again after each safepoint. Only lists of records that are held as values (a `Text`, `List` or `Array` field) are carried.
 
+## S4-fix (issue 49 slowdowns)
+
+`results_s4fix.json` (`python3 run.py --stage "S4-fix" --output results_s4fix.json`). What changed:
+
+- A host operation over records held as values (a `Text`, `List` or `Array` field) reads them in place from the caller's list. Each record gets a borrowed handle (`NATIVE_BORROWED_HANDLE_BASE` plus its index and field), a field read on it goes straight to the list's value, and the function runs over the whole list in one raw batch of machine-code calls instead of a fresh entry per element. This covers `map_list`, `filter_list`, `fold_list` (a carried record too), `any_list`, `all_list`, `try_map_list`, `sort_by`, `sort_by_key` and `sort_by_int_key`.
+- A map whose function returns a record of `Int`, `Float64` or `Bool`, a fold whose accumulator is one, and a comparator `sort_by` over a list of them keep the records as words from start to end; the result is registered as one block of records.
+- A list of records of words carried through a loop safepoint is registered as one block (root kind 9), not record by record, so `native_loop_value_arena_retention` is lifted. The next reclamation after a safepoint is put off further when the last one freed little.
+- `print` of a record, a list of records, a list of `Int`, `Float64`, `Bool` or `Text` or a list of such lists, and `list_slice` over records run in machine code; the interpreter enters machine code with a `List` of records argument.
+- The process allocator (`crates/cli/src/pool_alloc.rs`) refills a thread's free list with at most 8,192 blocks from the shared list. It used to take the whole list, so after a million records were freed every refill and spill walked about a million blocks: the map workload took 4.9 s while main was machine code.
+
+Seconds, median of 5 runs, whole program, machine-code tier / interpreter lane. The S3 column is before S4.
+
+| Workload | S3 | S4 | S4-fix | Interpreter / machine code (S4-fix) |
+| --- | --- | --- | --- | --- |
+| `sort_by_int_key` over records with a Text field | 0.184 / 0.164 | 0.260 / 0.164 | 0.118 / 0.166 | 1.41 |
+| `map_list`, `filter_list`, `fold_list` over records with a Text field | 0.588 / 0.574 | 0.708 / 0.577 | 0.214 / 0.577 | 2.70 |
+| `==` on records with a Text field | 0.512 / 0.505 | 0.574 / 0.509 | 0.491 / 0.510 | 1.04 |
+| map whose function returns records | 0.699 / 0.828 | 0.703 / 0.837 | 0.166 / 0.694 | 4.18 |
+| comparator `sort_by` over records | 0.710 / 0.860 | 0.713 / 0.868 | 0.152 / 0.848 | 5.58 |
+| fold with a record accumulator | 0.539 / 0.860 | 0.878 / 0.875 | 0.153 / 0.866 | 5.66 |
+| `native_loop_value_arena_retention` | 0.189 / 0.189 | 0.186 / 0.187 | 0.266 / 0.187 | 0.70 |
+| `sort_by` over `List[Text]` (`work` on the interpreter) | 0.271 / 0.227 | 0.268 / 0.227 | 0.337 / 0.226 | 0.67 |
+| `List[Text]` built with `list_push` (control) | 0.189 / 0.110 | 0.169 / 0.110 | 0.146 / 0.110 | 0.75 |
+
+Every record row is now as fast as the interpreter or faster. Two rows are slower:
+
+- `native_loop_value_arena_retention` now runs in machine code (S4 left it on the interpreter) and is slower than the interpreter. Each pushed `Point` is registered with the arena one at a time and each pushed text is made and freed through the host. That is the cost the `List[Text]` control row shows too.
+- `sort_by` over `List[Text]` is unchanged code on this path: `work` is on the interpreter in every stage, and `main` calls it. Its machine-code lane moves between about 0.27 s and 0.34 s with the size of the process environment, for this build and for the S4 build alike. A run under `zsh` gives 0.274 s for both builds; under the kit's Python `subprocess`, this build gives 0.34 s and the S4 build 0.27 s, and padding the environment by 32 to 128 bytes brings this build to 0.27 s. That points to stack or code placement rather than added work, but the slower figure is what the kit records.
+
+The records kit (`../records`, 5 trials) gives 88 ns a call for its machine-code caller and 545 ns for the interpreter caller, against 86 ns and 534 ns in its committed results. Its startup was 7 ms higher on this run, for both callers. The closures kit's closure-over-loop ratios are within the committed results' 95% intervals.
+
 ## Lifted in S1 (language limits of issue 22, and one defect)
 
 At the baseline (`results_baseline.json`, `refused_today`) these were refused with the code shown;
