@@ -5628,6 +5628,10 @@ impl Instance {
                     list_push: native_list_push as *const () as *const u8,
                     list_push_value: native_list_push_value as *const () as *const u8,
                     list_set_value: native_list_set_value as *const () as *const u8,
+                    array_f64_target: native_array_f64_target as *const () as *const u8,
+                    array_f64_raise: native_array_f64_raise as *const () as *const u8,
+                    array_release: native_array_release as *const () as *const u8,
+                    array_sum_f64: native_array_sum_f64 as *const () as *const u8,
                     list_argsort: native_list_argsort as *const () as *const u8,
                     charge_record: native_charge_record as *const () as *const u8,
                     make_function: native_make_function as *const () as *const u8,
@@ -11078,6 +11082,65 @@ unsafe extern "C" fn native_list_push(
         }
         _ => 0,
     }
+}
+
+/// `NativeListArena::array_f64_target` for machine code.
+unsafe extern "C" fn native_array_f64_target(
+    arena: *mut NativeListArena,
+    view: i64,
+    flags: i64,
+    site: i64,
+) -> i64 {
+    // SAFETY: machine code passes the arena of the running invocation.
+    let Some(arena) = (unsafe { arena.as_mut() }) else {
+        return 0;
+    };
+    arena.array_f64_target(view, flags, site)
+}
+
+/// `NativeListArena::array_f64_raise` for machine code.
+unsafe extern "C" fn native_array_f64_raise(
+    arena: *mut NativeListArena,
+    view: i64,
+    function: i64,
+    site: i64,
+) -> i64 {
+    // SAFETY: as above.
+    let Some(arena) = (unsafe { arena.as_mut() }) else {
+        return 0;
+    };
+    arena.array_f64_raise(view, function, site)
+}
+
+/// `NativeListArena::array_release` (`held` < 0) or `array_release_replaced` for machine code.
+unsafe extern "C" fn native_array_release(
+    arena: *mut NativeListArena,
+    view: i64,
+    held: i64,
+) -> i64 {
+    // SAFETY: as above.
+    if let Some(arena) = unsafe { arena.as_mut() } {
+        if held < 0 {
+            arena.array_release(view);
+        } else {
+            arena.array_release_replaced(view, held);
+        }
+    }
+    0
+}
+
+/// `array_sum` of `len` `f64` elements at `data`, for an array too long for machine code's own
+/// loop: the kernel's order of additions.
+unsafe extern "C" fn native_array_sum_f64(data: *const f64, len: i64) -> f64 {
+    let Ok(len) = usize::try_from(len) else {
+        return f64::NAN;
+    };
+    if data.is_null() {
+        return 0.0;
+    }
+    // SAFETY: machine code passes a live array view's buffer and its element count.
+    let items = unsafe { std::slice::from_raw_parts(data, len) };
+    guion_vm_core::array::native_kernels::sum_f64(items)
 }
 
 /// What `native_list_push_value` and `native_list_set_value` read of a list descriptor: its

@@ -1,9 +1,10 @@
 //! Updates whose cost depends on who holds the value, decided in machine code at run time as the
 //! interpreter decides them: `list_push` and `list_set` that hand back a list (pushed to or set in
 //! a list a call returned, a parameter, a copy of one), in-place array kernels and `array_set` on
-//! a local copied from a parameter or on an array a call returned. Each program runs on both
-//! tiers with the same output, errors, trace and the same smallest allocation and step limits,
-//! and the functions named must have machine code. Programs whose `main` stays on the interpreter
+//! a local copied from a parameter or on an array a call returned, an array a store replaces, and
+//! machine code's own loops for `array_sum` and the element-wise kernels with a scalar. Each
+//! program runs on both tiers with the same output, errors, trace and the same smallest
+//! allocation and step limits, and the functions named must have machine code. Programs whose `main` stays on the interpreter
 //! (it calls `parallel_map`) also check that what machine code charged is what the interpreter
 //! charges: the interpreter allocates after the machine-code calls return, so an overcharge
 //! would move the smallest allocation limit.
@@ -380,4 +381,119 @@ fn array_updates_on_a_held_array_raise_the_interpreters_errors() {
         let error = output.expect_err("raises");
         assert!(error.starts_with(expected), "{label}: {error}");
     }
+}
+
+// Machine code's own loops for `array_sum` and the element-wise kernels with a scalar ----------
+
+#[cfg(feature = "jit")]
+#[test]
+fn sums_and_scalar_kernels_of_every_length_match_the_kernels() {
+    // Lengths on each side of the sum's three orders of addition (one running sum under 8,
+    // eight up to 128, halves beyond), with values whose sums depend on that order.
+    let output = check(
+        "own loops",
+        "fn values(n: Int) -> Array[f64]:
+    var xs: List[Float64] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, int_to_float((i * 7919) % 1013) / 7.0 + 1.0e-9 * int_to_float(i))
+        set i = i + 1
+    return array_f64(xs)
+
+fn work(n: Int) -> Float64:
+    let a = values(n)
+    var b = array_add_scalar(a, 0.1)
+    set b = array_mul_scalar(array_sub_scalar(b, 0.3), 1.7)
+    set b = array_div_scalar(b, 3.0)
+    var total = 0.0
+    var i = 0
+    while i < 3:
+        set total = total + array_sum(array_add_scalar(a, 1.5)) + array_sum(b)
+        set b = array_mul_scalar(array_add_scalar(b, 0.5), 0.5)
+        set i = i + 1
+    return total + array_sum(a) * 1.0e-3
+
+fn main() -> Unit:
+    print(parallel_map([0, 1, 7, 8, 9, 15, 16, 17, 127, 128, 129, 130, 255, 300, 1000], work, 1))
+    print(work(64))
+    print(work(129))
+",
+        &["values", "work"],
+    );
+    assert!(output.is_ok(), "{output:?}");
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn own_loops_raise_the_kernels_errors() {
+    for (label, body, expected) in [
+        (
+            "not finite in a copy",
+            "    let b = array_mul_scalar(a, 1.0e300)\n    return array_sum(b)\n",
+            "R_FLOAT_NONFINITE",
+        ),
+        (
+            "not finite in place",
+            "    var b = array_add_scalar(a, 0.0)\n    set b = array_mul_scalar(b, 1.0e300)\n    return array_sum(b)\n",
+            "R_FLOAT_NONFINITE",
+        ),
+        (
+            "divides by zero",
+            "    return array_sum(array_div_scalar(a, 0.0))\n",
+            "R_DIV_ZERO",
+        ),
+        (
+            "divides by negative zero in place",
+            "    var b = array_add_scalar(a, 1.0)\n    set b = array_div_scalar(b, -0.0)\n    return array_sum(b)\n",
+            "R_DIV_ZERO",
+        ),
+        (
+            "a sum that is not finite",
+            "    return array_sum(array_mul_scalar(a, 1.0e305))\n",
+            "R_FLOAT_NONFINITE",
+        ),
+    ] {
+        let source = format!(
+            "fn run(a: Array[f64]) -> Float64:\n{body}\nfn make(n: Int) -> Array[f64]:\n    return array_f64([1.0, 2.0, 1.0e10, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])\n\nfn main() -> Unit:\n    print(run(make(1)))\n"
+        );
+        let output = check(label, &source, &["run", "make"]);
+        let error = output.expect_err("raises");
+        assert!(error.starts_with(expected), "{label}: {error}");
+    }
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn a_replaced_array_is_let_go_of_only_when_nothing_else_holds_it() {
+    let output = check(
+        "released on store",
+        "fn same(a: Array[f64]) -> Array[f64]:
+    return a
+
+fn steps(a: Array[f64], n: Int) -> Float64:
+    var b = array_add_scalar(a, 1.0)
+    var c = b
+    var i = 0
+    var total = 0.0
+    while i < n:
+        set b = array_mul_scalar(array_add_scalar(b, 0.5), 0.5)
+        set total = total + array_sum(c) + array_sum(b)
+        set c = same(b)
+        set i = i + 1
+    return total + array_sum(a) + array_sum(c)
+
+fn outer(n: Int) -> Float64:
+    let a = array_f64([1.0, 2.0, 3.0])
+    var x = array_add_scalar(a, 2.0)
+    let y = steps(x, n)
+    set x = array_add_scalar(x, 1.0)
+    return y + array_sum(x) + steps(x, 2) + array_sum(x)
+
+fn main() -> Unit:
+    print(parallel_map([0, 1, 5, 40], outer, 1))
+    print(outer(3))
+",
+        &["same", "steps", "outer"],
+    );
+    assert!(output.is_ok(), "{output:?}");
 }

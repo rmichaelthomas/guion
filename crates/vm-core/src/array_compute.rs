@@ -178,8 +178,8 @@ trait Numeric: Element {
 }
 
 const OVERFLOW: &str = "R_ARRAY_OVERFLOW";
-const DIV_ZERO: &str = "R_DIV_ZERO";
-const NONFINITE: &str = "R_FLOAT_NONFINITE";
+pub(crate) const DIV_ZERO: &str = "R_DIV_ZERO";
+pub(crate) const NONFINITE: &str = "R_FLOAT_NONFINITE";
 
 macro_rules! integer_numeric {
     ($($ty:ty),*) => {$(
@@ -304,7 +304,12 @@ fn finite<T: Into<f64> + Copy>(value: T) -> Result<T, &'static str> {
     }
 }
 
-fn element_error(code: &'static str, what: &str, element: ElementType, index: usize) -> ArrayError {
+pub(crate) fn element_error(
+    code: &'static str,
+    what: &str,
+    element: ElementType,
+    index: usize,
+) -> ArrayError {
     let message = match code {
         OVERFLOW => format!("{what} overflows {} at element {index}", element.name()),
         DIV_ZERO => format!("{what} divides by zero at element {index}"),
@@ -922,7 +927,7 @@ impl ExactSum {
 }
 
 /// Pairwise summation in f64, for accuracy on long arrays.
-fn pairwise_sum<T: Element>(items: &[T]) -> f64 {
+pub(crate) fn pairwise_sum<T: Element>(items: &[T]) -> f64 {
     if items.len() < 8 {
         return items.iter().fold(0.0, |total, item| total + item.to_f64());
     }

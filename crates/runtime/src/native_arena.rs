@@ -1974,6 +1974,156 @@ impl NativeListArena {
         Some(value)
     }
 
+    /// The span of instruction `site` (the function's index in the high 32 bits, the
+    /// instruction's in the low).
+    fn site_span(&self, site: i64) -> Span {
+        let function_index = usize::try_from(site >> 32).ok();
+        let instruction_index = usize::try_from(site & 0xFFFF_FFFF).ok();
+        function_index
+            .zip(instruction_index)
+            .and_then(|(function_index, instruction_index)| {
+                let context = self.runtime_context.as_ref()?;
+                let function = context.artifact.functions.get(function_index)?;
+                function
+                    .code
+                    .get(instruction_index)
+                    .map(|instruction| instruction.span)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Where machine code's own loop of an element-wise `Array[f64]` kernel with a scalar
+    /// (`array_add_scalar` and the like) writes its result, decided as the interpreter's kernel
+    /// decides it: over the operand's own buffer when nothing else holds the array, otherwise
+    /// into a new array of the same shape, charged first. `flags` bit 0: the holder plan says
+    /// the operand is held once and dies here (`array_reuse_plan`); bit 1: its holders were
+    /// counted at run time (`array_sole_operands`). Returns the view the loop writes to (the
+    /// operand's own view when the result replaces it there), 0 when the charge failed (the
+    /// error is raised), or -1 when the kernel itself must run (not an `Array[f64]`, or one
+    /// large enough for the kernel to split over threads).
+    ///
+    /// The loop reads the operand's elements from where they were before this call: a copy
+    /// leaves them where they are (something else holds them).
+    pub(crate) fn array_f64_target(&mut self, handle: i64, flags: i64, site: i64) -> i64 {
+        const KERNEL: i64 = -1;
+        let Some(address) = usize::try_from(handle).ok() else {
+            return KERNEL;
+        };
+        let sole_at_run_time = flags & 2 != 0 && self.array_sole_operands & 1 != 0;
+        let Some(view) = self.array_views.find_address_mut(address) else {
+            return KERNEL;
+        };
+        let Value::Array(array) = &mut view.value else {
+            return KERNEL;
+        };
+        if !matches!(array.data, guion_model::ArrayData::F64(_))
+            || !guion_vm_core::array::native_kernels::one_thread(array.size())
+        {
+            return KERNEL;
+        }
+        let taken = flags & 1 != 0 || sole_at_run_time;
+        if taken && sole_at_run_time && Shared::strong_count(array) > 1 {
+            // Held once as the interpreter counts it; the arena's other hold (the argument it
+            // entered with) keeps its own, uncharged.
+            *array = Shared::new(array.as_ref().clone());
+        }
+        if taken && Shared::strong_count(array) == 1 {
+            // Overwritten in place; the buffer stays where it is.
+            view.owned = true;
+            return handle;
+        }
+        let shape = array.shape.clone();
+        let size = array.size();
+        let bytes = guion_vm_core::array::native_kernels::result_bytes(
+            guion_model::ElementType::F64,
+            shape.len(),
+            size,
+        );
+        let span = self.site_span(site);
+        if !self.charge_or_error(bytes, span) {
+            return 0;
+        }
+        let Ok(result) =
+            guion_model::ArrayValue::new(shape, guion_model::ArrayData::F64(vec![0.0; size]))
+        else {
+            return KERNEL;
+        };
+        let value = Value::Array(Shared::new(result));
+        let stored = if taken {
+            // The operand's view takes the result; its other holder keeps the elements the
+            // loop reads.
+            self.refill_array_view(handle, value)
+        } else {
+            self.store_value(value)
+        };
+        match stored {
+            Some(stored) => {
+                self.mark_array_owned(stored);
+                stored
+            }
+            None => {
+                self.record_bridge_panic(site >> 32, site & 0xFFFF_FFFF);
+                0
+            }
+        }
+    }
+
+    /// Raises the error of an element-wise `Array[f64]` kernel whose result in the view
+    /// `handle` has an element that is not finite, at the first such element, as the kernel
+    /// raises it. Returns 0.
+    pub(crate) fn array_f64_raise(&mut self, handle: i64, function: i64, site: i64) -> i64 {
+        let index = usize::try_from(handle)
+            .ok()
+            .and_then(|address| self.array_views.find_address(address))
+            .and_then(|view| match &view.value {
+                Value::Array(array) => match &array.data {
+                    guion_model::ArrayData::F64(items) => {
+                        items.iter().position(|item| !item.is_finite())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            });
+        let function = usize::try_from(function)
+            .ok()
+            .and_then(|index| guion_model::ArrayFunction::ALL.get(index).copied());
+        let span = self.site_span(site);
+        match (index, function) {
+            (Some(index), Some(function)) => {
+                let (code, message) =
+                    guion_vm_core::array::native_kernels::element_error(function, false, index);
+                self.host_error = Some(RuntimeError::new(code, message, span));
+                self.host_error_adds_native_trace = true;
+            }
+            _ => self.record_bridge_panic(site >> 32, site & 0xFFFF_FFFF),
+        }
+        0
+    }
+
+    /// Lets go of the array in the view `handle`: a temporary a kernel only read, at its last
+    /// use, or a local's array as a store replaces it (`array_release_on_store`). The interpreter
+    /// frees such an array then, too.
+    pub(crate) fn array_release(&mut self, handle: i64) {
+        let _ = self.take_array_value(handle);
+        self.array_views.pop_if_last(handle);
+    }
+
+    /// `array_release` for the array a local held before a store replaced it, when nothing else
+    /// holds it: `held` says another name in the function holds it, and a view not marked owned
+    /// may be held by a caller.
+    pub(crate) fn array_release_replaced(&mut self, handle: i64, held: i64) {
+        if held != 0 {
+            return;
+        }
+        let owned = usize::try_from(handle)
+            .ok()
+            .and_then(|address| self.array_views.find_address(address))
+            .is_some_and(|view| view.owned && matches!(view.value, Value::Array(_)));
+        if owned {
+            self.array_release(handle);
+        }
+    }
+
     /// Marks the view `handle` names as held by nothing outside the function: an array a
     /// kernel made.
     fn mark_array_owned(&mut self, handle: i64) {

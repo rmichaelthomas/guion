@@ -48,6 +48,47 @@ fn big_of(value: i128) -> BigInt {
     }
 }
 
+/// What machine code's own loops over an `Array[f64]` (`array_sum` and the element-wise kernels
+/// with a scalar) need in order to give exactly what these kernels give.
+pub mod native_kernels {
+    use super::*;
+
+    /// The bytes an array result of `size` elements and `rank` axes is charged.
+    pub fn result_bytes(element: ElementType, rank: usize, size: usize) -> usize {
+        array_bytes(element, rank, size)
+    }
+
+    /// `array_sum` of an `Array[f64]`'s elements, added in the kernel's order.
+    pub fn sum_f64(items: &[f64]) -> f64 {
+        crate::array_compute::pairwise_sum(items)
+    }
+
+    /// Whether the kernels run over `len` elements on one thread (the order of the work is then
+    /// the one a single loop has; the results are the same either way).
+    pub fn one_thread(len: usize) -> bool {
+        len < crate::parallel::PARALLEL_MIN_ELEMENTS
+    }
+
+    /// The error an element-wise kernel raises at element `index`: a result that is not finite,
+    /// or a division by zero.
+    pub fn element_error(
+        function: ArrayFunction,
+        divides_by_zero: bool,
+        index: usize,
+    ) -> ArrayError {
+        crate::array_compute::element_error(
+            if divides_by_zero {
+                crate::array_compute::DIV_ZERO
+            } else {
+                crate::array_compute::NONFINITE
+            },
+            function.static_guest_name(),
+            ElementType::F64,
+            index,
+        )
+    }
+}
+
 #[allow(dead_code)]
 pub(crate) fn float_value(value: f64) -> Result<Value, ArrayError> {
     Float64::new(value).map(Value::Float64).ok_or_else(|| {

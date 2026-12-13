@@ -33,6 +33,10 @@ pub(crate) struct NativeBackend {
     list_push: FuncId,
     list_push_value: FuncId,
     list_set_value: FuncId,
+    array_f64_target: FuncId,
+    array_f64_raise: FuncId,
+    array_release: FuncId,
+    array_sum_f64: FuncId,
     /// Functions whose list updates depend on who holds the list (`owner_sensitive_functions`):
     /// a call to one marks the list arguments the caller still holds.
     owner_sensitive: Vec<bool>,
@@ -173,6 +177,10 @@ impl NativeBackend {
         builder.symbol("guion_list_push", symbols.list_push);
         builder.symbol("guion_list_push_value", symbols.list_push_value);
         builder.symbol("guion_list_set_value", symbols.list_set_value);
+        builder.symbol("guion_array_f64_target", symbols.array_f64_target);
+        builder.symbol("guion_array_f64_raise", symbols.array_f64_raise);
+        builder.symbol("guion_array_release", symbols.array_release);
+        builder.symbol("guion_array_sum_f64", symbols.array_sum_f64);
         builder.symbol("guion_list_argsort", symbols.list_argsort);
         builder.symbol("guion_charge_record", symbols.charge_record);
         builder.symbol("guion_charge_value_clone", symbols.charge_value_clone);
@@ -342,6 +350,56 @@ impl NativeBackend {
                 "guion_list_set_value",
                 Linkage::Import,
                 &list_set_value_signature,
+            )
+            .ok()?;
+        // (arena, i64 x count) -> i64, for the array helpers of machine code's own kernel loops.
+        let arena_words_signature = |count: usize| {
+            let mut signature = Signature::new(module.target_config().default_call_conv);
+            signature.params.push(AbiParam::new(pointer_type));
+            for _ in 0..count {
+                signature.params.push(AbiParam::new(types::I64));
+            }
+            signature.returns.push(AbiParam::new(types::I64));
+            signature
+        };
+        let array_f64_target_signature = arena_words_signature(3);
+        let array_release_signature = arena_words_signature(2);
+        let array_f64_target_id = module
+            .declare_function(
+                "guion_array_f64_target",
+                Linkage::Import,
+                &array_f64_target_signature,
+            )
+            .ok()?;
+        let array_f64_raise_id = module
+            .declare_function(
+                "guion_array_f64_raise",
+                Linkage::Import,
+                &array_f64_target_signature,
+            )
+            .ok()?;
+        let array_release_id = module
+            .declare_function(
+                "guion_array_release",
+                Linkage::Import,
+                &array_release_signature,
+            )
+            .ok()?;
+        let mut array_sum_f64_signature = Signature::new(module.target_config().default_call_conv);
+        array_sum_f64_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        array_sum_f64_signature
+            .params
+            .push(AbiParam::new(types::I64));
+        array_sum_f64_signature
+            .returns
+            .push(AbiParam::new(types::F64));
+        let array_sum_f64_id = module
+            .declare_function(
+                "guion_array_sum_f64",
+                Linkage::Import,
+                &array_sum_f64_signature,
             )
             .ok()?;
         let mut list_argsort_signature = Signature::new(module.target_config().default_call_conv);
@@ -689,6 +747,10 @@ impl NativeBackend {
             list_push: list_push_id,
             list_push_value: list_push_value_id,
             list_set_value: list_set_value_id,
+            array_f64_target: array_f64_target_id,
+            array_f64_raise: array_f64_raise_id,
+            array_release: array_release_id,
+            array_sum_f64: array_sum_f64_id,
             owner_sensitive: owner_sensitive_functions(&artifact.functions),
             list_argsort: list_argsort_id,
             charge_record: charge_record_id,
@@ -1006,6 +1068,11 @@ impl NativeBackend {
         // through the bridge instead.
         let array_plan = array_reuse_plan(function, all_functions)
             .map_err(|_| "array holders cannot be proved".to_owned())?;
+        let release_on_store = if self.owner_sensitive.get(index).copied().unwrap_or(false) {
+            array_release_on_store(function, all_functions)
+        } else {
+            vec![false; function.code.len()]
+        };
         let live_locals_at_ip = live_local_slots_at_ip(function);
         let depths = stack_depths(function).ok_or_else(|| "invalid stack graph".to_owned())?;
         let (leader_indices, block_for_ip) = bytecode_block_layout(function, &depths)
@@ -1140,6 +1207,18 @@ impl NativeBackend {
         let list_set_value = self
             .module
             .declare_func_in_func(self.list_set_value, &mut context.func);
+        let array_f64_target = self
+            .module
+            .declare_func_in_func(self.array_f64_target, &mut context.func);
+        let array_f64_raise = self
+            .module
+            .declare_func_in_func(self.array_f64_raise, &mut context.func);
+        let array_release = self
+            .module
+            .declare_func_in_func(self.array_release, &mut context.func);
+        let array_sum_f64 = self
+            .module
+            .declare_func_in_func(self.array_sum_f64, &mut context.func);
         let list_argsort = self
             .module
             .declare_func_in_func(self.list_argsort, &mut context.func);
@@ -2127,6 +2206,46 @@ impl NativeBackend {
                         let Some(value) = stack.pop() else {
                             return Err("stack underflow".into());
                         };
+                        let array_type = type_states
+                            .locals_at_ip
+                            .get(ip)
+                            .and_then(Option::as_ref)
+                            .and_then(|locals| locals.get(*slot))
+                            .and_then(Option::as_ref)
+                            .filter(|ty| matches!(ty, Type::Array(_)))
+                            .cloned();
+                        if let Some(array_type) = array_type.filter(|_| release_on_store[ip]) {
+                            // The array the local held is let go of as the store replaces it,
+                            // as the interpreter frees it, unless another name in the function
+                            // holds it (or, for a view not marked owned, a caller might).
+                            let old = builder.use_var(local_vars[*slot]);
+                            let mut held = builder.ins().icmp(IntCC::Equal, old, value);
+                            let locals = type_states
+                                .locals_at_ip
+                                .get(ip)
+                                .and_then(Option::as_ref)
+                                .ok_or_else(|| "missing local types".to_owned())?;
+                            for (other, ty) in locals.iter().enumerate() {
+                                if other != *slot && ty.as_ref() == Some(&array_type) {
+                                    let other = builder.use_var(local_vars[other]);
+                                    let same = builder.ins().icmp(IntCC::Equal, other, old);
+                                    held = builder.ins().bor(held, same);
+                                }
+                            }
+                            let below_types = stack_types[ip]
+                                .as_ref()
+                                .ok_or_else(|| "missing stack types".to_owned())?;
+                            for (below, ty) in stack.iter().zip(below_types.iter()) {
+                                if *ty == array_type {
+                                    let same = builder.ins().icmp(IntCC::Equal, *below, old);
+                                    held = builder.ins().bor(held, same);
+                                }
+                            }
+                            let held = builder.ins().uextend(types::I64, held);
+                            builder
+                                .ins()
+                                .call(array_release, &[arena_pointer, old, held]);
+                        }
                         let stored_record = stack_types[ip]
                             .as_ref()
                             .and_then(|types| types.last())
@@ -4997,6 +5116,56 @@ impl NativeBackend {
                             instruction_stack.len(),
                             records,
                         );
+                        // `array_sum` and the element-wise kernels with a scalar over an
+                        // `Array[f64]` run as machine code's own loops, with the kernel's
+                        // results, errors and charges; anything else they meet (another element
+                        // type, an array the kernel splits over threads, a division by zero, a
+                        // sum that is not finite) goes to the kernel below.
+                        let fast = array_f64_fast_kernel(&instruction.op, array_plan[ip]);
+                        let done = fast.map(|_| {
+                            let done = builder.create_block();
+                            builder.append_block_param(done, types::I64);
+                            done
+                        });
+                        if let (Some(fast), Some(done)) = (fast, done) {
+                            let kernel = builder.create_block();
+                            let raised = builder.create_block();
+                            let site = builder.ins().iconst(
+                                types::I64,
+                                ((continuation_codegen.function_index as i64) << 32)
+                                    | (ip as i64 & 0xFFFF_FFFF),
+                            );
+                            emit_array_f64_fast_kernel(
+                                &mut builder,
+                                ptr,
+                                fast,
+                                &arguments,
+                                ArrayKernelHelpers {
+                                    arena: arena_pointer,
+                                    site,
+                                    target: array_f64_target,
+                                    raise: array_f64_raise,
+                                    release: array_release,
+                                    sum: array_sum_f64,
+                                },
+                                kernel,
+                                raised,
+                                done,
+                            );
+                            builder.switch_to_block(raised);
+                            builder.seal_block(raised);
+                            emit_native_capture_exit(
+                                &mut builder,
+                                continuation_codegen,
+                                ip,
+                                block_instruction_offsets[ip],
+                                &local_tags,
+                                &instruction_stack,
+                                &stack_tags,
+                            );
+                            builder.switch_to_block(kernel);
+                            builder.seal_block(kernel);
+                        }
                         let result = emit_native_direct_operation_call(
                             &mut builder,
                             ptr,
@@ -5011,7 +5180,15 @@ impl NativeBackend {
                             &instruction_stack,
                             &stack_tags,
                         )?;
-                        stack.push(result);
+                        match done {
+                            Some(done) => {
+                                builder.ins().jump(done, &[BlockArg::Value(result)]);
+                                builder.switch_to_block(done);
+                                builder.seal_block(done);
+                                stack.push(builder.block_params(done)[0]);
+                            }
+                            None => stack.push(result),
+                        }
                     }
                     Op::PrintErr => {
                         let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
@@ -6085,6 +6262,287 @@ struct NativeListSetFunctions {
     float_local: FuncRef,
     int_local: FuncRef,
     bool_local: FuncRef,
+}
+
+/// Which of machine code's own `Array[f64]` loops an `Op::Array` runs (see
+/// `array_f64_fast_kernel`).
+#[derive(Clone, Copy)]
+enum ArrayFastKernel {
+    /// An element-wise kernel with a scalar: the operation, the kernel's index in
+    /// `ArrayFunction::ALL` (for its errors) and the flags `array_f64_target` takes.
+    Scalar {
+        operation: ScalarOperation,
+        function: i64,
+        flags: i64,
+    },
+    /// `array_sum`, and whether the array is a temporary to let go of after it.
+    Sum { release: bool },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ScalarOperation {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+}
+
+/// The loop machine code runs for `op` itself, given the instruction's holder plan, or `None`
+/// for the kernel.
+fn array_f64_fast_kernel(op: &Op, plan: u8) -> Option<ArrayFastKernel> {
+    use guion_model::{ArrayFunction, ElementType};
+    let Op::Array(function, ElementType::F64) = op else {
+        return None;
+    };
+    let operation = match function {
+        ArrayFunction::Sum => {
+            return Some(ArrayFastKernel::Sum {
+                release: plan & 1 != 0,
+            })
+        }
+        ArrayFunction::AddScalar => ScalarOperation::Add,
+        ArrayFunction::SubScalar => ScalarOperation::Subtract,
+        ArrayFunction::MulScalar => ScalarOperation::Multiply,
+        ArrayFunction::DivScalar => ScalarOperation::Divide,
+        _ => return None,
+    };
+    let index = ArrayFunction::ALL
+        .iter()
+        .position(|candidate| candidate == function)?;
+    Some(ArrayFastKernel::Scalar {
+        operation,
+        function: index as i64,
+        flags: i64::from(plan & 1 != 0) | (i64::from(plan & ARRAY_PLAN_AT_RUN_TIME != 0) << 1),
+    })
+}
+
+/// The arena helpers of machine code's own `Array[f64]` loops.
+struct ArrayKernelHelpers {
+    arena: cranelift_codegen::ir::Value,
+    site: cranelift_codegen::ir::Value,
+    target: FuncRef,
+    raise: FuncRef,
+    release: FuncRef,
+    sum: FuncRef,
+}
+
+/// Emits machine code's own loop for `fast` over `arguments` (the view, and the scalar's bits
+/// for a kernel with a scalar). It jumps to `done` with the result, to `raised` when the
+/// arena raised the kernel's error, and to `kernel` when the kernel itself must run (nothing
+/// has changed then).
+#[allow(clippy::too_many_arguments)]
+fn emit_array_f64_fast_kernel(
+    builder: &mut FunctionBuilder<'_>,
+    pointer_type: cranelift_codegen::ir::Type,
+    fast: ArrayFastKernel,
+    arguments: &[cranelift_codegen::ir::Value],
+    helpers: ArrayKernelHelpers,
+    kernel: cranelift_codegen::ir::Block,
+    raised: cranelift_codegen::ir::Block,
+    done: cranelift_codegen::ir::Block,
+) {
+    let flags = MemFlagsData::new();
+    let view = arguments[0];
+    let data_offset = std::mem::offset_of!(NativeArrayView, data) as i32;
+    let len_offset = std::mem::offset_of!(NativeArrayView, len) as i32;
+    let data = builder.ins().load(pointer_type, flags, view, data_offset);
+    let len = builder.ins().load(types::I64, flags, view, len_offset);
+    let not_finite = |builder: &mut FunctionBuilder<'_>, value| {
+        let difference = builder.ins().fsub(value, value);
+        builder
+            .ins()
+            .fcmp(FloatCC::Unordered, difference, difference)
+    };
+    match fast {
+        ArrayFastKernel::Scalar {
+            operation,
+            function,
+            flags: target_flags,
+        } => {
+            let scalar = builder.ins().bitcast(types::F64, flags, arguments[1]);
+            if operation == ScalarOperation::Divide {
+                // The kernel raises a division by zero itself.
+                let zero = builder.ins().f64const(0.0);
+                let by_zero = builder.ins().fcmp(FloatCC::Equal, scalar, zero);
+                let divides = builder.create_block();
+                builder.ins().brif(by_zero, kernel, &[], divides, &[]);
+                builder.switch_to_block(divides);
+                builder.seal_block(divides);
+            }
+            let target_flags = builder.ins().iconst(types::I64, target_flags);
+            let call = builder.ins().call(
+                helpers.target,
+                &[helpers.arena, view, target_flags, helpers.site],
+            );
+            let target = builder.inst_results(call)[0];
+            let decided = builder.create_block();
+            let ready = builder.create_block();
+            let kernel_runs = builder.ins().icmp_imm_s(IntCC::Equal, target, -1);
+            builder.ins().brif(kernel_runs, kernel, &[], decided, &[]);
+            builder.switch_to_block(decided);
+            builder.seal_block(decided);
+            builder.ins().brif(target, ready, &[], raised, &[]);
+            builder.switch_to_block(ready);
+            builder.seal_block(ready);
+            let destination = builder.ins().load(pointer_type, flags, target, data_offset);
+            let header = builder.create_block();
+            let body = builder.create_block();
+            let exit = builder.create_block();
+            let index = builder.append_block_param(header, types::I64);
+            let bad = builder.append_block_param(header, types::I8);
+            let start = builder.ins().iconst(types::I64, 0);
+            let clean = builder.ins().iconst(types::I8, 0);
+            builder
+                .ins()
+                .jump(header, &[BlockArg::Value(start), BlockArg::Value(clean)]);
+            builder.switch_to_block(header);
+            let more = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+            builder.ins().brif(more, body, &[], exit, &[]);
+            builder.switch_to_block(body);
+            builder.seal_block(body);
+            let offset = builder.ins().ishl_imm_u(index, 3);
+            let from = builder.ins().iadd(data, offset);
+            let item = builder.ins().load(types::F64, flags, from, 0);
+            let result = match operation {
+                ScalarOperation::Add => builder.ins().fadd(item, scalar),
+                ScalarOperation::Subtract => builder.ins().fsub(item, scalar),
+                ScalarOperation::Multiply => builder.ins().fmul(item, scalar),
+                ScalarOperation::Divide => builder.ins().fdiv(item, scalar),
+            };
+            let to = builder.ins().iadd(destination, offset);
+            builder.ins().store(flags, result, to, 0);
+            let failed = not_finite(builder, result);
+            let bad_after = builder.ins().bor(bad, failed);
+            let next = builder.ins().iadd_imm_u(index, 1);
+            builder
+                .ins()
+                .jump(header, &[BlockArg::Value(next), BlockArg::Value(bad_after)]);
+            builder.seal_block(header);
+            builder.switch_to_block(exit);
+            builder.seal_block(exit);
+            let raise = builder.create_block();
+            builder
+                .ins()
+                .brif(bad, raise, &[], done, &[BlockArg::Value(target)]);
+            builder.switch_to_block(raise);
+            builder.seal_block(raise);
+            let function = builder.ins().iconst(types::I64, function);
+            builder.ins().call(
+                helpers.raise,
+                &[helpers.arena, target, function, helpers.site],
+            );
+            builder.ins().jump(raised, &[]);
+        }
+        ArrayFastKernel::Sum { release } => {
+            // The kernel's order of additions (`pairwise_sum`): one running sum under 8
+            // elements, eight running sums combined in a fixed order up to 128, and halves
+            // added recursively beyond (by the host).
+            let large = builder.create_block();
+            let small = builder.create_block();
+            let lanes_header = builder.create_block();
+            let lanes_body = builder.create_block();
+            let combine = builder.create_block();
+            let rest_header = builder.create_block();
+            let rest_body = builder.create_block();
+            let finish = builder.create_block();
+            let total = builder.append_block_param(finish, types::F64);
+            let is_large = builder
+                .ins()
+                .icmp_imm_u(IntCC::UnsignedGreaterThan, len, 128);
+            builder.ins().brif(is_large, large, &[], small, &[]);
+            builder.switch_to_block(large);
+            builder.seal_block(large);
+            let call = builder.ins().call(helpers.sum, &[data, len]);
+            let large_total = builder.inst_results(call)[0];
+            builder.ins().jump(finish, &[BlockArg::Value(large_total)]);
+            builder.switch_to_block(small);
+            builder.seal_block(small);
+            let zero = builder.ins().f64const(0.0);
+            let start = builder.ins().iconst(types::I64, 0);
+            let few = builder.ins().icmp_imm_u(IntCC::UnsignedLessThan, len, 8);
+            let lane_start: Vec<BlockArg> = std::iter::once(BlockArg::Value(start))
+                .chain((0..8).map(|_| BlockArg::Value(zero)))
+                .collect();
+            builder.ins().brif(
+                few,
+                rest_header,
+                &[BlockArg::Value(start), BlockArg::Value(zero)],
+                lanes_header,
+                &lane_start,
+            );
+            // Eight running sums over whole chunks of eight.
+            let chunk = builder.append_block_param(lanes_header, types::I64);
+            let lanes: Vec<_> = (0..8)
+                .map(|_| builder.append_block_param(lanes_header, types::F64))
+                .collect();
+            builder.switch_to_block(lanes_header);
+            let chunk_end = builder.ins().iadd_imm_u(chunk, 8);
+            let whole = builder
+                .ins()
+                .icmp(IntCC::UnsignedLessThanOrEqual, chunk_end, len);
+            builder.ins().brif(whole, lanes_body, &[], combine, &[]);
+            builder.switch_to_block(lanes_body);
+            builder.seal_block(lanes_body);
+            let offset = builder.ins().ishl_imm_u(chunk, 3);
+            let at = builder.ins().iadd(data, offset);
+            let mut next_lanes = vec![BlockArg::Value(chunk_end)];
+            for (lane, sum) in lanes.iter().enumerate() {
+                let item = builder.ins().load(types::F64, flags, at, (lane * 8) as i32);
+                next_lanes.push(BlockArg::Value(builder.ins().fadd(*sum, item)));
+            }
+            builder.ins().jump(lanes_header, &next_lanes);
+            builder.seal_block(lanes_header);
+            builder.switch_to_block(combine);
+            builder.seal_block(combine);
+            let first = builder.ins().fadd(lanes[0], lanes[1]);
+            let second = builder.ins().fadd(lanes[2], lanes[3]);
+            let third = builder.ins().fadd(lanes[4], lanes[5]);
+            let fourth = builder.ins().fadd(lanes[6], lanes[7]);
+            let left = builder.ins().fadd(first, second);
+            let right = builder.ins().fadd(third, fourth);
+            let combined = builder.ins().fadd(left, right);
+            builder.ins().jump(
+                rest_header,
+                &[BlockArg::Value(chunk), BlockArg::Value(combined)],
+            );
+            // One running sum over what is left.
+            let index = builder.append_block_param(rest_header, types::I64);
+            let running = builder.append_block_param(rest_header, types::F64);
+            builder.switch_to_block(rest_header);
+            let more = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+            builder
+                .ins()
+                .brif(more, rest_body, &[], finish, &[BlockArg::Value(running)]);
+            builder.switch_to_block(rest_body);
+            builder.seal_block(rest_body);
+            let offset = builder.ins().ishl_imm_u(index, 3);
+            let at = builder.ins().iadd(data, offset);
+            let item = builder.ins().load(types::F64, flags, at, 0);
+            let added = builder.ins().fadd(running, item);
+            let next = builder.ins().iadd_imm_u(index, 1);
+            builder.ins().jump(
+                rest_header,
+                &[BlockArg::Value(next), BlockArg::Value(added)],
+            );
+            builder.seal_block(rest_header);
+            builder.switch_to_block(finish);
+            builder.seal_block(finish);
+            // A sum that is not finite is the kernel's error to raise.
+            let failed = not_finite(builder, total);
+            let finite = builder.create_block();
+            builder.ins().brif(failed, kernel, &[], finite, &[]);
+            builder.switch_to_block(finite);
+            builder.seal_block(finite);
+            if release {
+                let held = builder.ins().iconst(types::I64, -1);
+                builder
+                    .ins()
+                    .call(helpers.release, &[helpers.arena, view, held]);
+            }
+            let bits = builder.ins().bitcast(types::I64, flags, total);
+            builder.ins().jump(done, &[BlockArg::Value(bits)]);
+        }
+    }
 }
 
 /// 1 (as an `i8`) when the descriptor or view `value` is marked owned (its mark at `owned_offset`)

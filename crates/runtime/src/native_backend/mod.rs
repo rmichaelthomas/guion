@@ -853,6 +853,10 @@ pub(crate) struct NativeSymbols {
     pub(crate) list_push: *const u8,
     pub(crate) list_push_value: *const u8,
     pub(crate) list_set_value: *const u8,
+    pub(crate) array_f64_target: *const u8,
+    pub(crate) array_f64_raise: *const u8,
+    pub(crate) array_release: *const u8,
+    pub(crate) array_sum_f64: *const u8,
     pub(crate) list_argsort: *const u8,
     pub(crate) charge_record: *const u8,
     pub(crate) charge_value_clone: *const u8,
@@ -1665,10 +1669,15 @@ impl<'a> ListFlow<'a> {
                 continue;
             }
             return match &instruction.op {
-                // `text_join` reads the items and keeps nothing of the list.
-                Op::Length | Op::Index | Op::List(_) | Op::Equal | Op::NotEqual | Op::TextJoin => {
-                    Ok(())
-                }
+                // `text_join` reads the items and keeps nothing of the list, and an array kernel
+                // (`array_f64`, a shape, the parts of `array_concat`) copies what it reads.
+                Op::Length
+                | Op::Index
+                | Op::List(_)
+                | Op::Equal
+                | Op::NotEqual
+                | Op::TextJoin
+                | Op::Array(_, _) => Ok(()),
                 op if native_host_op_code(op).is_some() => Ok(()),
                 Op::Store(_) if aliases.get(at).copied().unwrap_or(false) => Ok(()),
                 Op::Call(target, argc) => {
@@ -2270,11 +2279,17 @@ pub(crate) fn update_operand_is_loaded(
 /// argument enters them marked as owned when nothing outside holds it.
 pub(crate) fn owner_sensitive_functions(functions: &[Function]) -> Vec<bool> {
     let arrays = array_sensitive_functions(functions);
+    let values = function_value_targets(functions);
     functions
         .iter()
+        .enumerate()
         .zip(arrays)
-        .map(|(function, arrays)| {
+        .map(|((index, function), arrays)| {
             arrays
+                || (!values.contains(&index)
+                    && array_release_on_store(function, functions)
+                        .into_iter()
+                        .any(|release| release))
                 || function.code.iter().enumerate().any(|(ip, instruction)| {
                     matches!(instruction.op, Op::ListPush)
                         || (matches!(instruction.op, Op::ListSet)
@@ -2610,6 +2625,29 @@ pub(crate) fn call_argument_followed(
     } else {
         OwnerTracking { flow }.source(producer, &mut Vec::new())
     }
+}
+
+/// For each `Store` to an array local whose arrays the function follows (`ArrayTracking`), true:
+/// the array the local held before is let go of there when nothing else holds it, as the
+/// interpreter frees it.
+pub(crate) fn array_release_on_store(function: &Function, functions: &[Function]) -> Vec<bool> {
+    let mut release = vec![false; function.code.len()];
+    let Some(flow) = ListFlow::new(function, functions) else {
+        return release;
+    };
+    let tracking = ArrayTracking { flow };
+    for (ip, instruction) in function.code.iter().enumerate() {
+        if let Op::Store(slot) = &instruction.op {
+            let array = operand_producer(&tracking.flow, ip, 0).is_some_and(|producer| {
+                matches!(function.code[producer].op, Op::Array(_, _))
+                    || matches!(&function.code[producer].op, Op::Call(target, _)
+                        if functions.get(*target).is_some_and(|callee| matches!(callee.result, Type::Array(_))))
+                    || matches!(function.code[producer].op, Op::Load(_))
+            });
+            release[ip] = array && tracking.local(*slot, &mut Vec::new());
+        }
+    }
+    release
 }
 
 /// Functions with an array update whose holder count is found at run time
