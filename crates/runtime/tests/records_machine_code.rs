@@ -910,6 +910,119 @@ fn main() -> Unit:
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// `print` of a record (of words, held as a value, or with a list field) and of a list of
+/// records, and `list_slice` over lists of records, in machine code, with the interpreter's
+/// output, errors and charges.
+#[cfg(feature = "jit")]
+#[test]
+fn printing_and_slicing_records() {
+    check(
+        "print and slice records",
+        "fn people(n: Int) -> List[Person]:
+    var xs: List[Person] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, Person(f\"p{i}\", i))
+        set i = i + 1
+    return xs
+
+fn pts(n: Int) -> List[Pt]:
+    var xs: List[Pt] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, Pt(i, i * i))
+        set i = i + 1
+    return xs
+
+fn shows(xs: List[Person], ps: List[Pt]) -> Int:
+    print(xs[1])
+    print(ps[2])
+    print(Bag([1, 2], 3))
+    print(Wrap(xs[0], 9))
+    print(list_slice(xs, 1, 3))
+    print(list_slice(ps, 0, 2))
+    let middle = list_slice(ps, 2, 5)
+    print(middle[0].y + len(middle))
+    let none = list_slice(xs, 2, 2)
+    print(len(none))
+    print(none)
+    return len(list_slice(xs, 0, len(xs)))
+
+fn main() -> Unit:
+    let xs = people(6)
+    let ps = pts(6)
+    print(shows(xs, ps))
+    print(xs)
+    print(ps)
+    print(list_slice(map_list(xs, fn(p: Person) -> Person: Person(p.name + \"!\", p.age)), 4, 6))
+",
+        &["people", "pts", "shows"],
+    );
+    check(
+        "print lists of scalars, text and rows",
+        "fn ints(n: Int) -> List[Int]:
+    var xs: List[Int] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, i * i - 3)
+        set i = i + 1
+    return xs
+
+fn shows_lists(n: Int) -> Int:
+    let xs = ints(n)
+    print(xs)
+    print([0.5, 0.0 - 2.25, 1.0e21, 3.0])
+    print([true, false, n > 2])
+    print([\"a\", \"b c\", f\"n{n}\", \"\"])
+    print(list_slice(xs, 1, 3))
+    let empty: List[Int] = []
+    print(empty)
+    let rows: List[List[Int]] = [[1, 2], [3], []]
+    print(rows)
+    print([[\"x\"], [\"y\", \"z\"]])
+    print([[true], [false, true]])
+    print([[1.5], [2.0, 0.25]])
+    return len(xs)
+
+fn main() -> Unit:
+    print(shows_lists(5))
+    print(ints(3))
+",
+        &["ints", "shows_lists"],
+    );
+    for (label, call, code) in [
+        (
+            "slice past the end",
+            "list_slice(xs, 2, 9)",
+            "R_INDEX_BOUNDS",
+        ),
+        (
+            "slice start after end",
+            "list_slice(xs, 3, 1)",
+            "R_INDEX_BOUNDS",
+        ),
+        (
+            "slice negative",
+            "list_slice(xs, 0 - 1, 1)",
+            "R_INDEX_INVALID",
+        ),
+    ] {
+        let source = format!(
+            "{RECORDS}fn f(xs: List[Person]) -> Int:
+    return len({call})
+
+fn main() -> Unit:
+    let xs = [Person(\"a\", 3), Person(\"bb\", 1), Person(\"ccc\", 0)]
+    print(f(xs))
+"
+        );
+        match same_tiers(label, &source, true) {
+            Err(error) => assert!(error.contains(code), "{label}: {error}"),
+            Ok(output) => panic!("{label} should fail with {code}: {output}"),
+        }
+    }
+}
+
 /// A map whose function makes a record of scalars, a fold whose accumulator is one, and a
 /// comparator sort over them run as raw calls, with the interpreter's results, errors and
 /// charges: an Int past 64 bits in a made record, a fault in the function, short and long sorts.

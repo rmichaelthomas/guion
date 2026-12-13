@@ -899,18 +899,14 @@ fn programs_with_function_values_give_identical_output_with_machine_code_on_and_
     assert_eq!(output, vm.take_output());
     assert_eq!(output, "499500\n19800\n30\n[5, 6, 7]\nfalse\ntrue\n");
     // A function that calls a function value compiles, and so does one that makes a function
-    // value in a loop (`via_values`); `main` prints lists, so it stays in the interpreter.
+    // value in a loop (`via_values`), and so does `main`, which prints lists.
     let compiled = native.native_function_names();
-    for name in ["apply_twice", "via_values"] {
+    for name in ["apply_twice", "via_values", "main"] {
         assert!(
             compiled.iter().any(|compiled| compiled == name),
             "`{name}` uses function values and compiles: {compiled:?}"
         );
     }
-    assert!(
-        !compiled.iter().any(|compiled| compiled == "main"),
-        "`main` prints lists and must not be compiled: {compiled:?}"
-    );
     assert_eq!(native.native_deoptimizations(), 0);
 }
 

@@ -2426,11 +2426,23 @@ fn infer_native_types(
                     _ => None,
                 };
                 let result = match function {
+                    // A list of records is sliced too: a handle list by its words, the
+                    // interpreter's list as values (see `slice_record_list`).
                     L::Slice => {
                         if state.stack.pop()? != Type::Int || state.stack.pop()? != Type::Int {
                             return None;
                         }
-                        Type::List(Box::new(pop_list(&mut state.stack)?))
+                        match state.stack.pop()? {
+                            Type::List(item)
+                                if native_item(&item)
+                                    || records.iter().any(|record| {
+                                        matches!(&*item, Type::Record(name) if record.name == *name)
+                                    }) =>
+                            {
+                                Type::List(item)
+                            }
+                            _ => return None,
+                        }
                     }
                     L::Concat => {
                         let right = pop_list(&mut state.stack)?;
@@ -2901,7 +2913,7 @@ fn infer_native_types(
             Op::Print | Op::PrintErr => {
                 let printed_type = state.stack.pop()?;
                 if matches!(op, Op::Print) {
-                    native_print_kind(&printed_type)?;
+                    native_print_kind(&printed_type, records)?;
                     // Compiling straight-line text output costs more than running it once.
                     if printed_type == Type::Text && !function_has_backward_jump(function) {
                         return None;
@@ -4330,12 +4342,59 @@ fn function_has_backward_jump(function: &Function) -> bool {
     })
 }
 
-fn native_print_kind(value_type: &Type) -> Option<i64> {
+/// The print kind of a record (this plus the record's index): a pointer to its words when it
+/// has a native layout, else the handle of the value the arena holds.
+pub(crate) const NATIVE_PRINT_RECORD_BASE: i64 = 0x100;
+/// The print kind of a list of records (this plus the record's index).
+pub(crate) const NATIVE_PRINT_RECORD_LIST_BASE: i64 = 0x1_0000;
+/// The print kinds of a list of `Int`, `Float64`, `Bool` or `Text` (this plus 0 to 3), and of a
+/// list of such lists (plus 4 to 7): the list's handle.
+pub(crate) const NATIVE_PRINT_LIST_BASE: i64 = 0x10;
+
+/// The list type a print kind from `NATIVE_PRINT_LIST_BASE` stands for.
+pub(crate) fn native_print_list_type(kind: i64) -> Option<Type> {
+    let item = match (kind - NATIVE_PRINT_LIST_BASE) % 4 {
+        0 => Type::Int,
+        1 => Type::Float64,
+        2 => Type::Bool,
+        _ => Type::Text,
+    };
+    match kind - NATIVE_PRINT_LIST_BASE {
+        0..=3 => Some(Type::List(Box::new(item))),
+        4..=7 => Some(Type::List(Box::new(Type::List(Box::new(item))))),
+        _ => None,
+    }
+}
+
+fn native_print_kind(value_type: &Type, records: &[guion_model::RecordDefinition]) -> Option<i64> {
+    let record_kind = |ty: &Type, base: i64| match ty {
+        Type::Record(name) => {
+            let index = records.iter().position(|record| record.name == *name)?;
+            let index = i64::try_from(index).ok()?;
+            (index < NATIVE_PRINT_RECORD_LIST_BASE - NATIVE_PRINT_RECORD_BASE)
+                .then_some(base + index)
+        }
+        _ => None,
+    };
+    let scalar = |ty: &Type| match ty {
+        Type::Int => Some(0),
+        Type::Float64 => Some(1),
+        Type::Bool => Some(2),
+        Type::Text => Some(3),
+        _ => None,
+    };
     match value_type {
         Type::Int => Some(1),
         Type::Float64 => Some(2),
         Type::Bool => Some(3),
         Type::Text => Some(4),
+        Type::Record(_) => record_kind(value_type, NATIVE_PRINT_RECORD_BASE),
+        Type::List(item) => match &**item {
+            Type::List(row) => scalar(row).map(|offset| NATIVE_PRINT_LIST_BASE + 4 + offset),
+            item => scalar(item)
+                .map(|offset| NATIVE_PRINT_LIST_BASE + offset)
+                .or_else(|| record_kind(item, NATIVE_PRINT_RECORD_LIST_BASE)),
+        },
         _ => None,
     }
 }

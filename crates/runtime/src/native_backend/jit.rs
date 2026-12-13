@@ -4340,7 +4340,7 @@ impl NativeBackend {
                             .ok_or_else(|| "missing printed value type".to_owned())?;
                         let kind = builder.ins().iconst(
                             types::I64,
-                            native_print_kind(value_type)
+                            native_print_kind(value_type, records)
                                 .ok_or_else(|| "unsupported native print value".to_owned())?,
                         );
                         let printed = builder.ins().call(print, &[arena_pointer, value, kind]);

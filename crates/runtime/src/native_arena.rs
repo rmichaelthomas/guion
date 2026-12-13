@@ -3971,6 +3971,13 @@ impl NativeListArena {
                 {
                     return None;
                 }
+                if function == guion_model::ListFunction::Slice {
+                    if let Some(result) =
+                        self.slice_record_list(arguments, argument_tags, runtime, result_tag)
+                    {
+                        return result;
+                    }
+                }
                 // The element kind of the result is the kind of the first list operand, found
                 // from the descriptor that handle points at; `list_range` makes `Int`s.
                 let mut kind = guion_model::Type::Int;
@@ -5516,6 +5523,115 @@ impl NativeListArena {
         }
     }
 
+    /// `list_slice` over a list of records: `Some(result)` when the list holds records (the
+    /// result is `None` for a slice the interpreter must raise an error for), `None` when it does
+    /// not and the general path runs. Machine code's list (a handle list) is sliced by its words,
+    /// sharing the records as the interpreter's slice shares nothing it need not copy; the
+    /// interpreter's list is sliced as values. The charge is the interpreter's: the new list.
+    fn slice_record_list(
+        &mut self,
+        arguments: &[i64],
+        argument_tags: &[i64],
+        runtime: &NativeRuntimeContext,
+        result_tag: i64,
+    ) -> Option<Option<i64>> {
+        if argument_tags != [4, 1, 1] || result_tag != 4 {
+            return None;
+        }
+        let list = arguments[0];
+        let is_record = |this: &Self, handle: i64| {
+            this.native_record(handle).is_some()
+                || matches!(this.value(handle), Some(Value::Record(_, _)))
+        };
+        let (length, first_record) = match (self.handle_list(list), self.value(list)) {
+            (Some(descriptor), None) => {
+                // SAFETY: a descriptor's data holds `len` words while the arena lives.
+                let words = unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) };
+                (
+                    words.len(),
+                    words.first().map(|word| is_record(self, *word)),
+                )
+            }
+            (_, Some(Value::List(items))) => (
+                items.len(),
+                items
+                    .first()
+                    .map(|item| matches!(item, Value::Record(_, _))),
+            ),
+            _ => return None,
+        };
+        if first_record != Some(true) {
+            return None;
+        }
+        let (Ok(start), Ok(end)) = (usize::try_from(arguments[1]), usize::try_from(arguments[2]))
+        else {
+            return Some(None);
+        };
+        if start > end || end > length {
+            return Some(None);
+        }
+        let bytes = size_of::<Vec<Value>>()
+            .saturating_add((end - start).saturating_mul(size_of::<Value>()));
+        let tally = runtime.budget.begin_tally();
+        let charged = runtime.budget.allocate(bytes);
+        let counted = tally.charged();
+        drop(tally);
+        if !charged {
+            runtime.budget.refund_allocation(counted);
+            return Some(None);
+        }
+        let stored = match self.handle_list(list) {
+            Some(descriptor) if self.value(list).is_none() => {
+                // SAFETY: as above.
+                let words = unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) };
+                let sliced = words[start..end].to_vec();
+                self.store_owned_handle_words(sliced, end - start).ok()
+            }
+            _ => match self.value(list) {
+                Some(Value::List(items)) => {
+                    let sliced = Value::List(Shared::new(items[start..end].to_vec()));
+                    let index = match items.first() {
+                        Some(Value::Record(name, _)) => self.record_lookup.as_ref()?.get(name)?.0,
+                        _ => return Some(None),
+                    };
+                    self.store_native_record_list(&sliced, index)
+                }
+                _ => None,
+            },
+        };
+        if stored.is_none() {
+            runtime.budget.refund_allocation(counted);
+            return Some(None);
+        }
+        self.charged_bytes = self.charged_bytes.saturating_add(counted);
+        Some(stored)
+    }
+
+    /// The value of a record or list of records `print` was handed (see `native_print_kind`).
+    fn printed_record_value(&self, value: i64, kind: i64) -> Option<Value> {
+        let (list, index) = if kind >= native_backend::NATIVE_PRINT_RECORD_LIST_BASE {
+            (true, kind - native_backend::NATIVE_PRINT_RECORD_LIST_BASE)
+        } else {
+            (false, kind - native_backend::NATIVE_PRINT_RECORD_BASE)
+        };
+        let index = usize::try_from(index).ok()?;
+        let records = &self.runtime_context.as_ref()?.artifact.records;
+        let definition = records.get(index)?;
+        let record = guion_model::Type::Record(definition.name.to_string());
+        if list {
+            return self
+                .materialize_native_typed(value, &guion_model::Type::List(Box::new(record)));
+        }
+        if native_record_has_native_layout(definition, records) {
+            self.materialize_native_record_pointer(value, index)
+        } else {
+            self.constant_value(value)
+                .or_else(|| self.value(value))
+                .filter(|held| matches!(held, Value::Record(name, _) if *name == definition.name))
+                .cloned()
+        }
+    }
+
     pub(crate) fn print(&mut self, value: i64, kind: i64) -> bool {
         // Output is held in `pending_output` until the native function completes (or resumes in
         // the VM at a continuation); a deoptimization that replays the function drops it.
@@ -5533,6 +5649,23 @@ impl NativeListArena {
                 Some(Value::Text(text)) => text.to_string(),
                 _ => return false,
             },
+            // A list of scalars or text, or a list of such lists, rendered the same way.
+            kind if native_backend::native_print_list_type(kind).is_some() => {
+                let Some(printed) = native_backend::native_print_list_type(kind)
+                    .and_then(|ty| self.materialize_native_typed(value, &ty))
+                else {
+                    return false;
+                };
+                printed.to_string()
+            }
+            // A record or a list of records, rendered from the interpreter's value as its
+            // `print` renders it.
+            kind if kind >= native_backend::NATIVE_PRINT_RECORD_BASE => {
+                let Some(printed) = self.printed_record_value(value, kind) else {
+                    return false;
+                };
+                printed.to_string()
+            }
             _ => return false,
         };
         let bytes = rendered.len().saturating_add(1);
