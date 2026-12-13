@@ -82,6 +82,22 @@ impl<T> AddressedBoxes<T> {
         Some(self.items.swap_remove(position))
     }
 
+    /// Drops the last descriptor when `handle` names it: a temporary that died at the
+    /// instruction that pushed nothing after it.
+    pub(crate) fn pop_if_last(&mut self, handle: i64) {
+        let Ok(address) = usize::try_from(handle) else {
+            return;
+        };
+        if self
+            .items
+            .last()
+            .is_some_and(|item| (&**item as *const T) as usize == address)
+        {
+            self.addresses.remove(&address);
+            self.items.pop();
+        }
+    }
+
     pub(crate) fn last_mut(&mut self) -> Option<&mut Box<T>> {
         self.items.last_mut()
     }
@@ -1909,6 +1925,24 @@ impl NativeListArena {
             .array_views
             .find_address(usize::try_from(handle).ok()?)?;
         matches!(view.value, Value::Array(_)).then(|| view.value.clone())
+    }
+
+    /// Puts the array `value` in the view `handle` names, in place of what it held (an operand
+    /// that died at this instruction), and returns the handle.
+    fn refill_array_view(&mut self, handle: i64, value: Value) -> Option<i64> {
+        let view = self
+            .array_views
+            .find_address_mut(usize::try_from(handle).ok()?)?;
+        let Value::Array(array) = &value else {
+            return None;
+        };
+        // The macro expands once per element type; the cast is a no-op only for u8.
+        #[allow(clippy::unnecessary_cast)]
+        let data = guion_model::with_array_data!(&array.data, items => items.as_ptr() as *const u8);
+        view.data = data;
+        view.len = array.size();
+        view.value = value;
+        Some(handle)
     }
 
     fn take_array_value(&mut self, handle: i64) -> Option<Value> {
@@ -4359,6 +4393,9 @@ impl NativeListArena {
         &mut self,
         request: NativeOperationRequest<'_>,
     ) -> Option<i64> {
+        if request.operation == native_backend::NATIVE_BRIDGE_ARRAY {
+            return self.execute_array_operation(&request);
+        }
         let had_error = self.host_error.is_some();
         if let Some(result) = self.execute_hot_text_operation(&request) {
             return Some(result);
@@ -4371,36 +4408,32 @@ impl NativeListArena {
         self.execute_native_operation_general(request)
     }
 
+    /// An array kernel or `array_set` assignment for machine code: the general path's lookups,
+    /// kept out of its large frame, since a loop of small kernels crosses here on every call.
     #[inline(never)]
-    fn execute_native_operation_general(
-        &mut self,
-        request: NativeOperationRequest<'_>,
-    ) -> Option<i64> {
+    fn execute_array_operation(&mut self, request: &NativeOperationRequest<'_>) -> Option<i64> {
         let NativeOperationRequest {
-            operation,
             function_index,
             instruction_index,
-            depth,
             arguments,
             argument_tags,
             result_tag,
-        } = request;
+            ..
+        } = *request;
         if arguments.len() != argument_tags.len() {
             return None;
         }
-        // The context is set once per entry by `attach_runtime_context` and cleared only when
-        // the arena is reset, neither of which happens while an operation runs; it is read
-        // through the slot's pointer, so the `&mut self` calls below do not overlap a borrow of
-        // the field, and no `Arc` is cloned per operation.
         let runtime = self.runtime_context.detached()?;
         let function_index = usize::try_from(function_index).ok()?;
         let instruction_index = usize::try_from(instruction_index).ok()?;
         let function = runtime.artifact.functions.get(function_index)?;
         let instruction = function.code.get(instruction_index)?;
-        if native_backend::native_bridge_operation(&instruction.op)? != operation {
+        if native_backend::native_bridge_operation(&instruction.op)?
+            != native_backend::NATIVE_BRIDGE_ARRAY
+        {
             return None;
         }
-        let value = match &instruction.op {
+        match &instruction.op {
             Op::ArraySetLocal(_) => {
                 if arguments.len() != 3 || argument_tags[0] != 4 || result_tag != 4 {
                     return None;
@@ -4429,7 +4462,7 @@ impl NativeListArena {
                     // The array is gone from its handle, so the instruction cannot run again.
                     self.record_bridge_panic(function_index as i64, instruction_index as i64);
                 }
-                return stored;
+                stored
             }
             Op::Array(function, element) => {
                 let arity = function.arity();
@@ -4442,6 +4475,7 @@ impl NativeListArena {
                     .array_reuse_bits(function_index, instruction_index)?;
                 let mut operands = [Value::Unit, Value::Unit, Value::Unit];
                 let mut taken = false;
+                let mut taken_handles = [None; 3];
                 let mut release_after = [None; 3];
                 for (slot, operand) in operands.iter_mut().enumerate().take(arity) {
                     *operand = if argument_tags[slot] != 4 {
@@ -4453,6 +4487,7 @@ impl NativeListArena {
                         // overwrite it; the handle is dead after this instruction, so the
                         // arena lets go of its hold on the value.
                         taken = true;
+                        taken_handles[slot] = Some(arguments[slot]);
                         self.take_array_value(arguments[slot])?
                     } else if held & (1 << slot) != 0 {
                         // The kernel only reads this last use of a temporary. It stays in
@@ -4479,21 +4514,27 @@ impl NativeListArena {
                 }
                 // The charge is taken straight from the budget, as the interpreter does, and
                 // counted so a replay in the interpreter can give it back.
-                let budget = Arc::clone(&runtime.budget);
+                // The kernel charges only through `charge` and gives back only through
+                // `release`, so the two count what it charged without a tally.
+                let budget: &guion_vm_core::Budget = &runtime.budget;
                 let span = instruction.span;
                 let mut limit_message = None;
-                let tally = budget.begin_tally();
+                let counted = std::cell::Cell::new(0_i64);
                 let mut charge = |bytes: usize| {
                     if budget.allocate(bytes) {
+                        counted.set(counted.get().saturating_add(bytes as i64));
                         Ok(())
                     } else {
                         limit_message = Some(
-                            guion_vm_core::allocation_limit_error(&budget, bytes, span).message,
+                            guion_vm_core::allocation_limit_error(budget, bytes, span).message,
                         );
                         Err(("R_ALLOCATION_LIMIT", String::new()))
                     }
                 };
-                let mut release = |bytes: usize| budget.refund_allocation(bytes);
+                let mut release = |bytes: usize| {
+                    budget.refund_allocation(bytes);
+                    counted.set(counted.get().saturating_sub(bytes as i64));
+                };
                 let outcome = guion_vm_core::array::apply(
                     *function,
                     *element,
@@ -4501,8 +4542,7 @@ impl NativeListArena {
                     &mut charge,
                     &mut release,
                 );
-                let charged = tally.charged();
-                drop(tally);
+                let charged = usize::try_from(counted.get()).unwrap_or(0);
                 if let Err((code, message)) = &outcome {
                     // A kernel that overwrites an operand it was handed cannot be run again, and
                     // one that ran out of allocation budget must not be: the interpreter holds
@@ -4548,19 +4588,76 @@ impl NativeListArena {
                         item.filter(|_| result_tag == 4)
                             .and_then(|item| self.store_native_list_owned(&value, &item))
                     }
+                    // An array result goes into the view of an operand that dies here, when
+                    // there is one, instead of a new view: the kernel's loop then allocates no
+                    // view and leaves none for the next safepoint to free.
+                    Value::Array(_) if result_tag == 4 => {
+                        let spare = taken_handles
+                            .iter()
+                            .chain(release_after.iter())
+                            .flatten()
+                            .copied()
+                            .next();
+                        match spare {
+                            Some(handle) => {
+                                for released in release_after.iter_mut() {
+                                    if *released == Some(handle) {
+                                        *released = None;
+                                    }
+                                }
+                                self.refill_array_view(handle, value)
+                            }
+                            None => self.encode_bridge_value(value, result_tag),
+                        }
+                    }
                     _ => self.encode_bridge_value(value, result_tag),
                 };
                 if stored.is_some() {
                     for handle in release_after.into_iter().flatten() {
                         let _ = self.take_array_value(handle);
+                        self.array_views.pop_if_last(handle);
                     }
                 }
                 if stored.is_none() && taken {
                     // An operand is gone from its handle, so the instruction cannot run again.
                     self.record_bridge_panic(function_index as i64, instruction_index as i64);
                 }
-                return stored;
+                stored
             }
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn execute_native_operation_general(
+        &mut self,
+        request: NativeOperationRequest<'_>,
+    ) -> Option<i64> {
+        let NativeOperationRequest {
+            operation,
+            function_index,
+            instruction_index,
+            depth,
+            arguments,
+            argument_tags,
+            result_tag,
+        } = request;
+        if arguments.len() != argument_tags.len() {
+            return None;
+        }
+        // The context is set once per entry by `attach_runtime_context` and cleared only when
+        // the arena is reset, neither of which happens while an operation runs; it is read
+        // through the slot's pointer, so the `&mut self` calls below do not overlap a borrow of
+        // the field, and no `Arc` is cloned per operation.
+        let runtime = self.runtime_context.detached()?;
+        let function_index = usize::try_from(function_index).ok()?;
+        let instruction_index = usize::try_from(instruction_index).ok()?;
+        let function = runtime.artifact.functions.get(function_index)?;
+        let instruction = function.code.get(instruction_index)?;
+        if native_backend::native_bridge_operation(&instruction.op)? != operation {
+            return None;
+        }
+        let value = match &instruction.op {
             Op::List(function) => {
                 let function = *function;
                 if arguments.len() != function.arity()
