@@ -19,6 +19,7 @@ use guion_model::{Artifact, Function, HigherOrderKind, Op, Type, Value};
 
 #[cfg(feature = "jit")]
 mod jit;
+mod machine_stack;
 #[cfg(feature = "jit")]
 pub(crate) use jit::NativeBackend;
 
@@ -971,6 +972,11 @@ pub(crate) struct NativeCode {
     max_result_words: usize,
     vm_call_stays_in_vm: Vec<bool>,
     owner_sensitive: Vec<bool>,
+    /// The machine stack one level of native calls can take when a compiled function is
+    /// recursive, in bytes; 0 when none is.
+    level_stack_bytes: usize,
+    /// The largest frame of any compiled function, with its frame record, in bytes.
+    max_frame_bytes: usize,
 }
 
 pub(crate) struct NativeOutcome {
@@ -1073,17 +1079,33 @@ impl NativeCode {
         }
         // The function starts with whatever fuel it is handed in the last metadata word.
         scratch.output[metadata_start + 4] = i64::try_from(fuel.handed).unwrap_or(i64::MAX);
+        let output_pointer = scratch.output.as_mut_ptr();
+        let trace_pointer = scratch.trace.as_mut_ptr();
+        let arena_pointer = arena as *mut NativeListArena as *mut std::ffi::c_void;
         // `args` and `output` are live, properly aligned arrays for this call.
-        let status = unsafe {
+        let call = || unsafe {
             function(
                 args.as_ptr(),
-                scratch.output.as_mut_ptr(),
+                output_pointer,
                 budget,
                 depth.min(i64::MAX as usize) as i64,
                 depth_limit.min(i64::MAX as usize) as i64,
-                scratch.trace.as_mut_ptr(),
-                arena as *mut NativeListArena as *mut std::ffi::c_void,
+                trace_pointer,
+                arena_pointer,
             )
+        };
+        // Recursion under a limit deeper than the thread's stack is sure to hold runs on a stack
+        // sized from the limit; a call made from inside one checks that its levels still fit.
+        let status = if machine_stack::on_own_stack()
+            || (self.level_stack_bytes > 0 && depth_limit > MAX_NATIVE_RECURSION_DEPTH)
+        {
+            let level = self.level_stack_bytes.max(self.max_frame_bytes);
+            machine_stack::with_stack(
+                machine_stack::bytes_needed(depth, depth_limit, level)?,
+                call,
+            )?
+        } else {
+            call()
         };
         let output = &scratch.output;
         let unused_fuel = output[metadata_start + 4].max(0) as u64;
@@ -4700,9 +4722,10 @@ fn instruction_may_allocate_native_arena_value(op: &Op) -> bool {
     )
 }
 
-/// The deepest call-depth limit at which recursive functions are compiled natively. A native
-/// call uses the machine stack, which the VM's heap frames do not, so a higher limit keeps
-/// recursion on the VM.
+/// The deepest call-depth limit at which recursive native calls run on the thread's own stack.
+/// A native call uses the machine stack, which the VM's heap frames do not, so under a higher
+/// limit they run on a stack sized from the limit (`machine_stack`); a target that cannot switch
+/// stacks keeps recursion on the VM.
 const MAX_NATIVE_RECURSION_DEPTH: usize = 256;
 
 /// Digits an `i64` word can hold in every case (`i64::MAX` has 19). Under a smaller
@@ -4747,12 +4770,15 @@ fn native_eligibility_report(
                     blocking_callee: None,
                 });
             }
-            if recursive[index] && call_depth_limit > MAX_NATIVE_RECURSION_DEPTH {
+            if recursive[index]
+                && call_depth_limit > MAX_NATIVE_RECURSION_DEPTH
+                && !machine_stack::SUPPORTED
+            {
                 return Some(NativeFunctionRejectionProfile {
                     name: function.name.clone(),
                     reason_code: "recursive_function".into(),
                     reason: format!(
-                        "recursive functions are compiled natively only when the call depth limit is at most {MAX_NATIVE_RECURSION_DEPTH}; native calls use the machine stack, and this limit is {call_depth_limit}"
+                        "on this target recursive functions are compiled natively only when the call depth limit is at most {MAX_NATIVE_RECURSION_DEPTH}; native calls use the machine stack, this target cannot give them a stack of their own, and this limit is {call_depth_limit}"
                     ),
                     blocking_instruction: None,
                     blocking_callee: None,

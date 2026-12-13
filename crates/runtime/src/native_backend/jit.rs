@@ -75,6 +75,12 @@ pub(crate) struct NativeBackend {
     result_words: Vec<usize>,
     max_result_words: usize,
     vm_call_stays_in_vm: Vec<bool>,
+    /// The largest machine-stack frame of any compiled function, in bytes, from Cranelift's
+    /// frame layout: what one level of native calls can take of the machine stack.
+    max_frame_bytes: usize,
+    /// Whether a compiled function can reach itself: its native calls can then go as deep as the
+    /// call depth limit, and the machine stack is sized from that limit (see `machine_stack`).
+    recursion_compiled: bool,
     bytecode_instructions: usize,
     bytecode_blocks: usize,
     cranelift_ir_blocks: usize,
@@ -802,6 +808,8 @@ impl NativeBackend {
                 .unwrap_or(1)
                 .max(1),
             vm_call_stays_in_vm: functions_reaching_native_host_callbacks(artifact),
+            max_frame_bytes: 0,
+            recursion_compiled: false,
             bytecode_instructions: 0,
             bytecode_blocks: 0,
             cranelift_ir_blocks: 0,
@@ -910,9 +918,11 @@ impl NativeBackend {
         backend.module.finalize_definitions().ok()?;
         backend.finalize_nanoseconds =
             finalize_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let recursive = recursive_functions(&artifact.functions);
         for (index, function_id) in function_ids.into_iter().enumerate() {
             if let Some(function_id) = function_id {
                 backend.functions[index] = Some(backend.module.get_finalized_function(function_id));
+                backend.recursion_compiled |= recursive[index];
             }
         }
         // A function value enters a function through a table lookup, which cannot see whether the
@@ -1042,6 +1052,12 @@ impl NativeBackend {
             max_result_words: self.max_result_words,
             vm_call_stays_in_vm: self.vm_call_stays_in_vm.clone(),
             owner_sensitive: self.owner_sensitive.clone(),
+            level_stack_bytes: if self.recursion_compiled {
+                self.max_frame_bytes
+            } else {
+                0
+            },
+            max_frame_bytes: self.max_frame_bytes,
         })
     }
 }
@@ -5393,6 +5409,16 @@ impl NativeBackend {
         self.module
             .define_function(function_id, &mut context)
             .map_err(|error| error.to_string())?;
+        // The frame below the frame pointer (spills, stack slots, saved registers, outgoing
+        // arguments) and the frame record and return address above it.
+        let frame_bytes = context
+            .compiled_code()
+            .and_then(|code| code.buffer.frame_layout())
+            .map(|layout| layout.frame_to_fp_offset as usize)
+            .ok_or_else(|| "compiled code has no frame layout".to_owned())?;
+        self.max_frame_bytes = self
+            .max_frame_bytes
+            .max(frame_bytes.saturating_add(machine_stack::FRAME_RECORD_BYTES));
         let define_nanoseconds = define_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         self.module.clear_context(&mut context);
         Ok(NativeFunctionCompileProfile {

@@ -2977,7 +2977,7 @@ fn dependency_lock_digest(root: &std::path::Path) -> Result<Option<String>, Stri
 fn speed_advice(code: &str, reason: &str) -> String {
     match code {
         "recursive_function" => format!(
-            "{reason}. Raise nothing: recursion is fast at the default call depth limit of 128; a limit above 256 keeps it in the interpreter."
+            "{reason}. On this target a call depth limit above 256 keeps recursion in the interpreter; keep the limit at 256 or below for machine code."
         ),
         "integer_digit_limit" => format!(
             "{reason}. Raise max_integer_digits to 19 or more to get machine code."
