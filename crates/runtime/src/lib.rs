@@ -6464,6 +6464,19 @@ impl Instance {
                             _ => None,
                         }
                     }
+                    // A list of records enters as machine code's list of records: records of
+                    // words registered in the arena, any other record held as its value.
+                    (Value::List(_), Type::List(item)) if matches!(**item, Type::Record(_)) => {
+                        let Type::Record(name) = &**item else {
+                            return None;
+                        };
+                        let record_index = self
+                            .artifact
+                            .records
+                            .iter()
+                            .position(|record| record.name == *name)?;
+                        native_arena.store_native_record_list(value, record_index)
+                    }
                     (_, Type::List(_)) => None,
                     _ => native_arena.store_value(value.clone()),
                 })

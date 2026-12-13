@@ -1023,6 +1023,132 @@ fn main() -> Unit:
     }
 }
 
+/// A function the interpreter calls with a `List[Record]` argument enters machine code: records
+/// of words are registered in the entry's arena, any other record is held as its value.
+#[cfg(feature = "jit")]
+#[test]
+fn the_interpreter_enters_machine_code_with_lists_of_records() {
+    use guion_model::{BigInt, Shared, SharedText, Value};
+    use guion_runtime::{HostPolicy, Runtime};
+    let source = format!(
+        "{RECORDS}fn people_total(xs: List[Person]) -> Int:
+    var total = 0
+    for p in xs:
+        set total = total + p.age * 10 + len(p.name)
+    let older = filter_list(xs, fn(p: Person) -> Bool: p.age > 1)
+    return total * 100 + len(older)
+
+fn pts_total(xs: List[Pt]) -> Int:
+    let sorted = sort_by_int_key(xs, fn(p: Pt) -> Int: p.y)
+    return sorted[0].x * 1000 + fold_list(xs, 0, fn(a: Int, p: Pt) -> Int: a + p.x * p.y)
+
+fn pts_loop(xs: List[Pt]) -> Int:
+    var total = 0
+    for p in xs:
+        set total = total * 7 + p.x - p.y
+    return total
+
+fn people_loop(xs: List[Person]) -> Int:
+    var total = 0
+    for p in xs:
+        set total = total * 7 + len(p.name) + p.age
+    return total
+
+fn bags_total(xs: List[Bag]) -> Int:
+    var total = 0
+    for b in xs:
+        set total = total + len(b.items) + b.n
+    return total
+
+fn main() -> Unit:
+    print(0)
+"
+    );
+    let person = |name: &str, age: i64| {
+        Value::Record(
+            "Person".into(),
+            Shared::new(vec![
+                Value::Text(SharedText::from(name)),
+                Value::Int(BigInt::from_i64(age)),
+            ]),
+        )
+    };
+    let pt = |x: i64, y: i64| {
+        Value::Record(
+            "Pt".into(),
+            Shared::new(vec![
+                Value::Int(BigInt::from_i64(x)),
+                Value::Int(BigInt::from_i64(y)),
+            ]),
+        )
+    };
+    let bag = |items: &[i64], n: i64| {
+        Value::Record(
+            "Bag".into(),
+            Shared::new(vec![
+                Value::List(Shared::new(
+                    items
+                        .iter()
+                        .map(|item| Value::Int(BigInt::from_i64(*item)))
+                        .collect(),
+                )),
+                Value::Int(BigInt::from_i64(n)),
+            ]),
+        )
+    };
+    // The `_loop` functions and `bags_total` call no function value, so a native call is the
+    // entry itself.
+    let calls: Vec<(&str, Value)> = vec![
+        (
+            "people_loop",
+            Value::List(Shared::new(vec![person("ann", 3), person("bo", 1)])),
+        ),
+        (
+            "pts_loop",
+            Value::List(Shared::new(vec![pt(4, 9), pt(2, 1), pt(7, 5)])),
+        ),
+        (
+            "people_total",
+            Value::List(Shared::new(vec![
+                person("ann", 3),
+                person("bo", 1),
+                person("cy", 2),
+            ])),
+        ),
+        (
+            "pts_total",
+            Value::List(Shared::new(vec![pt(4, 9), pt(2, 1), pt(7, 5)])),
+        ),
+        (
+            "bags_total",
+            Value::List(Shared::new(vec![bag(&[1, 2, 3], 4), bag(&[], 5)])),
+        ),
+        ("people_total", Value::List(Shared::new(Vec::new()))),
+    ];
+    for (name, argument) in calls {
+        let run = |runtime: Runtime| {
+            let artifact = guion_compiler::compile("entry.gu", &source).expect("compiles");
+            let mut instance = runtime
+                .load(
+                    artifact,
+                    HostPolicy {
+                        instruction_limit: 1_000_000,
+                        ..HostPolicy::default()
+                    },
+                )
+                .expect("loads");
+            let result = instance
+                .invoke(name, vec![argument.clone()])
+                .map_err(|error| (error.code.to_string(), error.message));
+            (result, instance.native_calls())
+        };
+        let (native, calls) = run(Runtime::new());
+        let (vm, _) = run(Runtime::vm_only());
+        assert_eq!(native, vm, "{name}");
+        assert!(calls > 0, "{name} did not enter machine code");
+    }
+}
+
 /// A map whose function makes a record of scalars, a fold whose accumulator is one, and a
 /// comparator sort over them run as raw calls, with the interpreter's results, errors and
 /// charges: an Int past 64 bits in a made record, a fault in the function, short and long sorts.
