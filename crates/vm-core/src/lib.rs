@@ -5889,6 +5889,11 @@ impl AllocationPool {
         let left = self.remaining.load(Ordering::Relaxed);
         self.remaining
             .store(left.saturating_sub(net), Ordering::Relaxed);
+        // What the workers used is charged here, on the thread that made the call, so a tally
+        // that thread holds (machine code's count of what a function charged) counts it.
+        if self.tallies.load(Ordering::Relaxed) != 0 {
+            tally_add(net.min(i64::MAX as usize) as i64);
+        }
         self.low
             .fetch_min(started_at.saturating_sub(peak), Ordering::Relaxed);
         if refused {

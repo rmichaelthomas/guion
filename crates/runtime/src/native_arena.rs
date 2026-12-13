@@ -1887,6 +1887,12 @@ impl NativeListArena {
         }
     }
 
+    /// Makes room for one more value, so the next `store_value` of a value that is not an
+    /// array cannot fail.
+    pub(crate) fn reserve_value_slot(&mut self) -> Option<()> {
+        self.values.try_reserve(1).ok()
+    }
+
     pub(crate) fn store_value(&mut self, value: Value) -> Option<i64> {
         // A function that captures nothing is a word, not an entry.
         if let Value::Function(index) = &value {

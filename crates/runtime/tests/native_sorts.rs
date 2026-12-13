@@ -176,9 +176,9 @@ fn a_sort_of_a_text_list_runs_in_machine_code() {
 
 #[test]
 fn parallel_map_with_captures_gives_the_same_results_with_machine_code_on_and_off() {
-    // `parallel_map` and `try_parallel_map` stay in the interpreter (their workers' charges are
-    // not the calling thread's own, and the result is a Result holding a list); the worker body
-    // has machine code, and a closure that captures values is accepted.
+    // `parallel_map` and `try_parallel_map` are called from machine code, the interpreter's
+    // workers run the worker body (which has machine code), and a closure that captures values
+    // is accepted.
     let source = "import \"std:process\"\n\nfn main() -> Unit:\n    let k = 10\n    let scale = 3\n    let inputs = list_range(1, 33)\n    let r = parallel_map(inputs, fn(x: Int) -> Int: x * scale + k, 4)\n    let t = try_parallel_map(inputs, fn(x: Int) -> Int: 100 / (x - 5) + k, Workers(at_once=4, each_ms=0, all_ms=0))\n    print(unwrap(r))\n    print(len(t))\n    print(t[0])\n    print(t[4])\n";
     let result = both_with(source, policy());
     assert_eq!(result.native, result.vm);

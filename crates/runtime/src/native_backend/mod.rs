@@ -1924,11 +1924,13 @@ fn list_returns_blocker(
                     | HigherOrderKind::FilterList
                     | HigherOrderKind::SortBy
                     | HigherOrderKind::SortByKey
-                    | HigherOrderKind::SortByIntKey,
+                    | HigherOrderKind::SortByIntKey
+                    | HigherOrderKind::MergeSortedByIntKey,
                 )
                 | Op::SortBy(_)
                 | Op::SortByKey(_)
                 | Op::SortByIntKey(_)
+                | Op::MergeSortedByIntKey(_)
                 | Op::SortNatural => true,
                 Op::Call(target, _) => {
                     function_returns_fresh_lists(functions, *target, visiting)
@@ -3073,6 +3075,7 @@ fn infer_native_types(
                             | Op::SortBy(_)
                             | Op::SortByKey(_)
                             | Op::SortByIntKey(_)
+                            | Op::MergeSortedByIntKey(_)
                             | Op::SortNatural
                             | Op::ParallelMap(_)
                             | Op::CallFn(_)
@@ -3809,6 +3812,57 @@ fn infer_native_types(
                 }
                 state.stack.push(list);
             }
+            op if native_host_op_code(op).is_some_and(native_parallel_list_op) => {
+                // `parallel_map` and `try_parallel_map`: the worker limit or the `Workers` record
+                // is on top, over the function value (unless the instruction names it) and the
+                // list. The workers run the function as the interpreter's workers do.
+                let code = native_host_op_code(op)?;
+                let limit = state.stack.pop()?;
+                let limit_ok = if code == NATIVE_LIST_OP_PARALLEL_MAP {
+                    limit == Type::Int
+                } else {
+                    matches!(&limit, Type::Record(name) if name == "Workers")
+                        && scalar_record_index(&limit, records).is_some()
+                };
+                if !limit_ok {
+                    return None;
+                }
+                let (parameters, result) =
+                    match native_host_list_op(op).and_then(|host| host.static_target) {
+                        Some(target) => {
+                            let callee = functions.get(target)?;
+                            (callee.parameters.clone(), callee.result.clone())
+                        }
+                        None => {
+                            let Type::Fn(parameters, result) = state.stack.pop()? else {
+                                return None;
+                            };
+                            (parameters, *result)
+                        }
+                    };
+                let Type::List(item) = state.stack.pop()? else {
+                    return None;
+                };
+                let is_record = |ty: &Type| native_value_record_tag(ty, records).is_some();
+                let carried = |ty: &Type| is_native_item(ty) || *ty == Type::Text || is_record(ty);
+                if parameters != [(*item).clone()]
+                    || !(carried(&item) || native_higher_order_row_tag(&item).is_some())
+                    || !carried(&result)
+                {
+                    return None;
+                }
+                state.stack.push(if code == NATIVE_LIST_OP_PARALLEL_MAP {
+                    Type::Result(
+                        Box::new(Type::List(Box::new(result))),
+                        Box::new(Type::TaskError),
+                    )
+                } else {
+                    Type::List(Box::new(Type::Result(
+                        Box::new(result),
+                        Box::new(Type::TaskError),
+                    )))
+                });
+            }
             op if native_host_op_code(op).is_some() => {
                 let code = native_host_op_code(op)?;
                 let host_list_op = native_host_list_op(op);
@@ -3864,7 +3918,16 @@ fn infer_native_types(
                     return None;
                 }
                 let is_record = |ty: &Type| native_value_record_tag(ty, records).is_some();
-                let produced = if code >= NATIVE_LIST_OP_SORT_BY {
+                let produced = if code == NATIVE_LIST_OP_MERGE_SORTED_BY_INT_KEY {
+                    // Rows merged by an Int key of their items: a list of the rows' items.
+                    let Type::List(row_item) = &item else {
+                        return None;
+                    };
+                    if !rows || parameters != [(**row_item).clone()] || *result != Type::Int {
+                        return None;
+                    }
+                    Type::List(row_item.clone())
+                } else if code >= NATIVE_LIST_OP_SORT_BY {
                     // The sorts run on lists of words, records, text (read in place) and rows.
                     // A row of Int, Float64 or Bool is handed to the function as the descriptor
                     // the list holds. A row of text is a list of handles into this function's
@@ -4324,6 +4387,7 @@ fn native_arena_allocation_sites_with(artifact: &Artifact, lists: bool) -> Vec<V
                                     | Op::SortBy(_)
                                     | Op::SortByKey(_)
                                     | Op::SortByIntKey(_)
+                                    | Op::MergeSortedByIntKey(_)
                                     | Op::SortNatural
                                     | Op::ParallelMap(_)
                             )
@@ -4351,6 +4415,7 @@ fn native_arena_allocation_sites_with(artifact: &Artifact, lists: bool) -> Vec<V
                             Op::SortBy(_)
                             | Op::SortByKey(_)
                             | Op::SortByIntKey(_)
+                            | Op::MergeSortedByIntKey(_)
                             | Op::SortNatural
                             | Op::ParallelMap(_) => result_is_handle(ip),
                             Op::GetField(_, _) | Op::Add => result_is_handle(ip),
@@ -4981,6 +5046,9 @@ pub(crate) fn native_higher_order_code(kind: HigherOrderKind) -> Option<i64> {
         HigherOrderKind::SortBy => Some(NATIVE_LIST_OP_SORT_BY),
         HigherOrderKind::SortByKey => Some(NATIVE_LIST_OP_SORT_BY_KEY),
         HigherOrderKind::SortByIntKey => Some(NATIVE_LIST_OP_SORT_BY_INT_KEY),
+        HigherOrderKind::MergeSortedByIntKey => Some(NATIVE_LIST_OP_MERGE_SORTED_BY_INT_KEY),
+        HigherOrderKind::ParallelMap => Some(NATIVE_LIST_OP_PARALLEL_MAP),
+        HigherOrderKind::TryParallelMap => Some(NATIVE_LIST_OP_TRY_PARALLEL_MAP),
         _ => None,
     }
 }
@@ -4997,16 +5065,32 @@ pub(crate) fn native_higher_order_kind(code: i64) -> Option<HigherOrderKind> {
     }
 }
 
-/// Codes for the sorts, which the host runs as the interpreter's own instruction on the operands
-/// read from the arena. `parallel_map` and `try_parallel_map` are not among them: the allocation
-/// their worker threads charge is not the calling thread's own, so a function abandoned after
-/// the operation could not hand back exactly what it charged, and `parallel_map`'s result is a
-/// `Result` holding a list, which has no native form.
+/// Codes for the sorts, `merge_sorted_by_int_key`, `parallel_map` and `try_parallel_map`, which
+/// the host runs as the interpreter's own instruction on the operands read from the arena. What
+/// the workers of a parallel operation use is committed to the budget on the calling thread, so
+/// it is counted with what the calling function charged.
 pub(crate) const NATIVE_LIST_OP_SORT_BY: i64 = 6;
 pub(crate) const NATIVE_LIST_OP_SORT_BY_KEY: i64 = 7;
 pub(crate) const NATIVE_LIST_OP_SORT_BY_INT_KEY: i64 = 8;
 /// `sort(xs)` over a list of `Int`, `Float64` or `Text`: no function.
 pub(crate) const NATIVE_LIST_OP_SORT_NATURAL: i64 = 9;
+/// `merge_sorted_by_int_key(rows, key)` over rows of `Int`, `Float64`, `Bool` or `Text`: the
+/// host runs the interpreter's instruction on the rows, and the merged list is a list of the
+/// rows' items.
+pub(crate) const NATIVE_LIST_OP_MERGE_SORTED_BY_INT_KEY: i64 = 10;
+/// `parallel_map(xs, f, workers)`: the result is the interpreter's `Result` holding the list.
+pub(crate) const NATIVE_LIST_OP_PARALLEL_MAP: i64 = 11;
+/// `try_parallel_map(xs, f, Workers(...))`: a list of `Result`s, one per item.
+pub(crate) const NATIVE_LIST_OP_TRY_PARALLEL_MAP: i64 = 12;
+
+/// Whether a host list operation is a parallel one: its last operand is the worker limit (an
+/// `Int`) or the `Workers` record, above the function value and the list.
+pub(crate) fn native_parallel_list_op(code: i64) -> bool {
+    matches!(
+        code,
+        NATIVE_LIST_OP_PARALLEL_MAP | NATIVE_LIST_OP_TRY_PARALLEL_MAP
+    )
+}
 
 /// What machine code needs to know about an instruction the host runs on lists: its code and the
 /// function it names when the instruction carries one.
@@ -5026,6 +5110,8 @@ pub(crate) fn native_host_list_op(op: &Op) -> Option<NativeHostListOp> {
         Op::SortBy(target) => (NATIVE_LIST_OP_SORT_BY, Some(*target)),
         Op::SortByKey(target) => (NATIVE_LIST_OP_SORT_BY_KEY, Some(*target)),
         Op::SortByIntKey(target) => (NATIVE_LIST_OP_SORT_BY_INT_KEY, Some(*target)),
+        Op::MergeSortedByIntKey(target) => (NATIVE_LIST_OP_MERGE_SORTED_BY_INT_KEY, Some(*target)),
+        Op::ParallelMap(target) => (NATIVE_LIST_OP_PARALLEL_MAP, Some(*target)),
         Op::SortNatural => {
             return Some(NativeHostListOp {
                 code: NATIVE_LIST_OP_SORT_NATURAL,
@@ -5061,7 +5147,12 @@ pub(crate) fn native_host_op_code(op: &Op) -> Option<i64> {
 /// stack, the initial value of a fold.
 fn native_host_op_pops(op: &Op) -> usize {
     match op {
-        Op::HigherOrder(HigherOrderKind::FoldList) => 3,
+        Op::HigherOrder(
+            HigherOrderKind::FoldList
+            | HigherOrderKind::ParallelMap
+            | HigherOrderKind::TryParallelMap,
+        ) => 3,
+        Op::ParallelMap(_) => 2,
         Op::HigherOrder(_) => 2,
         _ => 1,
     }

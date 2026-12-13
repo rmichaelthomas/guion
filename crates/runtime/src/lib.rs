@@ -11721,7 +11721,7 @@ fn native_higher_order_run(
     const OVERFLOWED: i64 = 3;
     if kind >= native_backend::NATIVE_LIST_OP_SORT_BY {
         return native_list_op_run(
-            arena, kind, list, function, depth, types, site, released, out, progress,
+            arena, kind, list, initial, function, depth, types, site, released, out, progress,
         );
     }
     let (Some(kind), Ok(depth)) = (
@@ -12229,6 +12229,7 @@ fn native_list_op_run(
     arena: &mut NativeListArena,
     code: i64,
     list: i64,
+    limit: i64,
     function: i64,
     depth: i64,
     types: i64,
@@ -12259,6 +12260,14 @@ fn native_list_op_run(
         return DECLINED;
     };
     let natural = code == native_backend::NATIVE_LIST_OP_SORT_NATURAL;
+    // `merge_sorted_by_int_key` over rows: the interpreter's instruction on the rows as values,
+    // whose result is a list of the rows' items.
+    let merge = code == native_backend::NATIVE_LIST_OP_MERGE_SORTED_BY_INT_KEY;
+    // `parallel_map` and `try_parallel_map`: the interpreter's instruction, whose workers run
+    // the function (in machine code where it has it) and commit what they used to the budget
+    // on this thread. `limit` is the worker count or the `Workers` record.
+    let parallel = native_backend::native_parallel_list_op(code);
+    let sorting = !merge && !parallel;
     // A list of rows is the interpreter's own value in the arena, or a handle list of row
     // descriptors machine code made.
     let native_rows = matches!(item_type, Type::List(_))
@@ -12340,7 +12349,7 @@ fn native_list_op_run(
     // keys, or the comparator's answers, come from raw calls on borrowed handles, and only the
     // order is applied to the list as the caller holds it.
     let value_records = native_backend::native_value_record(&item_type, &artifact.records);
-    if let (Some(record_index), true) = (record_index, value_records) {
+    if let (Some(record_index), true, true) = (record_index, value_records, sorting) {
         if let Some(view) = value_record_view(arena, list) {
             let length = view.words.len();
             let sort = ViewedSort {
@@ -12367,7 +12376,7 @@ fn native_list_op_run(
     }
     // A sort over text, read in place the same way from the texts as values: the sorted list
     // shares the texts, as the interpreter's does.
-    if item_type == Type::Text && !natural {
+    if item_type == Type::Text && !natural && sorting {
         let texts = match arena.value(list) {
             Some(Value::List(items)) => Some(items.as_ref().clone()),
             _ => match arena.materialize_native_value(list) {
@@ -12429,7 +12438,7 @@ fn native_list_op_run(
     // own storage are charged, then the calls, then one instruction for each comparison.
     let word_rows = native_rows
         && matches!(&item_type, Type::List(row) if matches!(**row, Type::Int | Type::Float64 | Type::Bool));
-    if word_rows && !natural {
+    if word_rows && !natural && sorting {
         let held = arena
             .handle_list(list)
             .filter(|descriptor| descriptor.len > 0)
@@ -12802,6 +12811,28 @@ fn native_list_op_run(
             None => Value::Function(target),
         });
     }
+    if parallel {
+        let limit = if code == native_backend::NATIVE_LIST_OP_PARALLEL_MAP {
+            Some(Value::Int(BigInt::from_i64(limit)))
+        } else {
+            artifact
+                .records
+                .iter()
+                .position(|record| record.name == "Workers")
+                .and_then(|index| arena.materialize_native_record_pointer(limit, index))
+        };
+        // The result is stored as one value (and a `Result` around it) once the workers have
+        // run: the room is taken first, so the operation never has to be given back after its
+        // workers charged.
+        let room = arena
+            .reserve_value_slot()
+            .and_then(|()| arena.ensure_tagged_capacity());
+        let (Some(limit), Some(())) = (limit, room) else {
+            arena.decline_persists = true;
+            return DECLINED;
+        };
+        stack.push(limit);
+    }
     // Committed to running: the fuel the function reserved goes back to the budget the
     // operation draws from. From here a panic cannot be a decline.
     let released = u64::try_from(released).unwrap_or(0);
@@ -12840,7 +12871,30 @@ fn native_list_op_run(
         }
     };
     let word = match (record_index, &item_type) {
+        // `parallel_map`'s `Result` holding the list, encoded as a `Result` argument enters
+        // machine code (the list stays the interpreter's, adopted when it is unwrapped).
+        _ if code == native_backend::NATIVE_LIST_OP_PARALLEL_MAP => {
+            arena.encode_native_value(value.clone())
+        }
+        // `try_parallel_map`'s list of `Result`s, as `try_map_list` leaves it.
+        _ if parallel => {
+            let carried_tag = (types >> native_backend::NATIVE_HIGHER_ORDER_TAG_BITS)
+                & native_backend::NATIVE_HIGHER_ORDER_TAG_MASK;
+            let carried = if carried_tag == 4 {
+                Some(Type::Text)
+            } else {
+                native_backend::native_higher_order_tag_type(carried_tag, &artifact.records)
+            };
+            carried.and_then(|carried| {
+                arena.store_native_list_field(
+                    &value,
+                    &Type::Result(Box::new(carried), Box::new(Type::TaskError)),
+                )
+            })
+        }
         (Some(index), _) => arena.store_native_record_list(&value, index),
+        // The merged items of rows of Int, Float64, Bool or Text.
+        (None, Type::List(row)) if merge => arena.store_native_list_owned(&value, row),
         // The rows stay in the form the list came in.
         (None, Type::List(row)) if native_rows => arena.store_native_rows(&value, row),
         (None, Type::List(_)) => arena.store_value(value.clone()),

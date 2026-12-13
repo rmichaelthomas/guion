@@ -2971,6 +2971,14 @@ impl NativeBackend {
                             _ => HigherOrderKind::MapList,
                         };
                         let fold = kind == HigherOrderKind::FoldList;
+                        // A parallel operation's worker limit (or `Workers` record) is on top; it
+                        // goes to the host where a fold's initial value goes.
+                        let parallel = native_parallel_list_op(code);
+                        let limit = if parallel {
+                            Some(stack.pop().ok_or_else(|| "stack underflow".to_owned())?)
+                        } else {
+                            None
+                        };
                         let function_value = if host_list_op.as_ref().is_some_and(|host| {
                             host.static_target.is_some() || !host.takes_function
                         }) {
@@ -2980,6 +2988,8 @@ impl NativeBackend {
                         };
                         let initial = if fold {
                             stack.pop().ok_or_else(|| "stack underflow".to_owned())?
+                        } else if let Some(limit) = limit {
+                            limit
                         } else {
                             builder.ins().iconst(types::I64, 0)
                         };
@@ -3001,7 +3011,20 @@ impl NativeBackend {
                             .ok_or_else(|| "missing higher-order result type".to_owned())?;
                         // The element type, and what the result carries: the accumulator, the
                         // elements a map produces, or a Bool.
-                        let carried = if code >= NATIVE_LIST_OP_SORT_BY {
+                        let carried = if parallel {
+                            // What each worker returns.
+                            match result_type {
+                                Type::Result(ok, _) => match &**ok {
+                                    Type::List(item) => (**item).clone(),
+                                    _ => return Err("unexpected parallel result".to_owned()),
+                                },
+                                Type::List(item) => match &**item {
+                                    Type::Result(ok, _) => (**ok).clone(),
+                                    _ => return Err("unexpected parallel result".to_owned()),
+                                },
+                                _ => return Err("unexpected parallel result".to_owned()),
+                            }
+                        } else if code >= NATIVE_LIST_OP_SORT_BY {
                             (**item_type).clone()
                         } else {
                             match (&kind, result_type) {
