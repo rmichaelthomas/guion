@@ -170,12 +170,97 @@ fn main() -> Int:
 }
 
 #[test]
-fn start_still_refuses_a_capturing_function_literal() {
-    let (ok, _, err) = run(r##"fn main() -> Int:
-    let k = 2
+fn start_takes_a_function_literal_that_captures_values() {
+    let (ok, out, err) = run(r##"fn work(n: Int) -> Int:
+    return n + 1
+
+fn main() -> Int:
+    let k = 10
+    let names = ["a", "b"]
     together:
-        let t = start(fn(x: Int) -> Int: x * k, 1)
+        let t = start(fn(x: Int) -> Int: x * k + len(names), 4)
+        let v = start(work, 6)
         print(wait(t))
+        print(wait(v))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "Ok(42)\nOk(7)\n");
+}
+
+#[test]
+fn start_takes_a_closure_held_in_a_variable() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let k = 10
+    let add = fn(x: Int) -> Int: x + k
+    together:
+        let a = start(add, 1)
+        let b = start(add, 2)
+        print(wait(a))
+        print(wait(b))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "Ok(11)\nOk(12)\n");
+}
+
+#[test]
+fn a_started_closure_sees_the_values_it_captured_not_later_changes() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    var k = 1
+    let f = fn(x: Int) -> Int: x + k
+    set k = 100
+    together:
+        let t = start(f, 1)
+        print(wait(t))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "Ok(2)\n");
+}
+
+#[test]
+fn a_started_closure_that_faults_is_a_task_error_and_the_others_still_finish() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let items = [1, 2, 3]
+    together:
+        let bad = start(fn(i: Int) -> Int: items[i], 9)
+        let good = start(fn(i: Int) -> Int: items[i], 1)
+        print(wait(good))
+        print(is_ok(wait(bad)))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "Ok(2)\nfalse\n");
+}
+
+#[test]
+fn start_refuses_a_literal_that_captures_a_task_and_names_the_type() {
+    let (ok, _, err) = run(r##"fn work(n: Int) -> Int:
+    return n + 1
+
+fn main() -> Int:
+    together:
+        let t = start(work, 1)
+        let u = start(fn(x: Int) -> Int: x + len([t]), 2)
+        print(wait(u))
+    return 0
+"##);
+    assert!(!ok);
+    assert!(err.contains("E_FN_CLOSURE"), "{err}");
+    assert!(err.contains("`t`") && err.contains("Task"), "{err}");
+}
+
+#[test]
+fn a_function_value_cannot_capture_a_task_at_all() {
+    let (ok, _, err) = run(r##"fn work(n: Int) -> Int:
+    return n + 1
+
+fn main() -> Int:
+    together:
+        let t = start(work, 1)
+        let f = fn(x: Int) -> Int: x + len([t])
+        print(f(2))
     return 0
 "##);
     assert!(!ok);

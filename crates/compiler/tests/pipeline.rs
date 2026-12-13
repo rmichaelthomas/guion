@@ -644,9 +644,12 @@ fn sorts_and_parallel_map_accept_a_capturing_function_literal() {
 }
 
 #[test]
-fn start_still_refuses_a_capturing_function_literal_at_check_time() {
+fn start_takes_a_capturing_function_literal_and_refuses_an_unsendable_capture() {
     let source = "fn main() -> Int:\n    let k = 2\n    together:\n        let t = start(fn(x: Int) -> Int: x * k, 1)\n        print(wait(t))\n    return 0\n";
-    let error = compile("capture.gu", source).expect_err("a capturing literal is refused");
+    compile("capture.gu", source).expect("a capturing literal is accepted");
+    let source = "fn work(n: Int) -> Int:\n    return n\n\nfn main() -> Int:\n    together:\n        let t = start(work, 1)\n        let u = start(fn(x: Int) -> Int: x + len([t]), 1)\n        print(wait(u))\n    return 0\n";
+    let error = compile("capture.gu", source).expect_err("a captured task is refused");
     assert_eq!(error.code, "E_FN_CLOSURE", "{}", error.message);
-    assert!(error.message.contains("`k`"), "{}", error.message);
+    assert!(error.message.contains("`t`"), "{}", error.message);
+    assert!(error.message.contains("start"), "{}", error.message);
 }

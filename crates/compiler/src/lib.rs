@@ -4285,26 +4285,9 @@ impl<'a> FnCompiler<'a> {
         (captured, *span)
     }
 
-    /// `start` takes a named function or a function value that captures nothing. A function
-    /// literal written in the argument that uses a local variable is visible in the source, so
-    /// it is refused here at check time instead of as `R_FN_CLOSURE` when the call runs.
-    fn reject_capturing_literal(&self, arg: &Expr, operation: &str) -> Result<(), Diagnostic> {
-        let (captured, span) = self.literal_captures(arg);
-        if let Some(name) = captured.first() {
-            return Err(diagnostic(
-                "E_FN_CLOSURE",
-                format!(
-                    "{operation} takes a named function or a function literal that uses no outside variables; this one uses `{name}`"
-                ),
-                span,
-            ));
-        }
-        Ok(())
-    }
-
-    /// `parallel_map` and `try_parallel_map` send what a function literal captures to worker
-    /// threads, so a captured native resource, task or channel is refused here. (A closure
-    /// passed through a variable is checked when the call runs.)
+    /// `parallel_map`, `try_parallel_map` and `start` send what a function literal captures to
+    /// another thread, so a captured native resource, task or channel is refused here. (A
+    /// closure passed through a variable is checked when the call runs.)
     fn reject_unsendable_captures(&self, arg: &Expr, operation: &str) -> Result<(), Diagnostic> {
         let (captured, span) = self.literal_captures(arg);
         for name in &captured {
@@ -4313,7 +4296,7 @@ impl<'a> FnCompiler<'a> {
                 return Err(diagnostic(
                     "E_FN_CLOSURE",
                     format!(
-                        "{operation} sends what its function captures to worker threads; `{name}` has type {ty:?}, which cannot be sent"
+                        "{operation} sends what its function captures to another thread; `{name}` has type {ty:?}, which cannot be sent"
                     ),
                     span,
                 ));
@@ -5438,6 +5421,19 @@ impl<'a> FnCompiler<'a> {
                         continue;
                     }
                     if let Some(local) = self.locals.get(&name) {
+                        // A task belongs to the `together:` block that started it; a function
+                        // that held one would carry it out of the block (and a function
+                        // parameter of task type is not a valid artifact).
+                        if self.type_has_task(&local.ty) {
+                            return Err(diagnostic(
+                                "E_FN_CLOSURE",
+                                format!(
+                                    "a function value cannot capture a task; `{name}` has type {:?}",
+                                    local.ty
+                                ),
+                                *s,
+                            ));
+                        }
                         captured.push((name, local.ty.clone()));
                     }
                 }
@@ -5847,7 +5843,7 @@ impl<'a> FnCompiler<'a> {
                             ));
                         }
                         let argument_type = self.expr(&args[1])?;
-                        self.reject_capturing_literal(&args[0], "start")?;
+                        self.reject_unsendable_captures(&args[0], "start")?;
                         let worker = self.function_argument(
                             &args[0],
                             (

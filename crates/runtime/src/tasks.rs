@@ -238,6 +238,7 @@ impl Instance {
     pub(super) fn task_start(
         &mut self,
         function: usize,
+        captured: Vec<Value>,
         argument: Value,
         depth: usize,
         span: Span,
@@ -264,7 +265,13 @@ impl Instance {
                 span,
             ));
         }
-        argument.share_across_threads();
+        // A closure's captured values come before the argument, as for any call of a lifted
+        // function.
+        let mut arguments = captured;
+        arguments.push(argument);
+        for value in &arguments {
+            value.share_across_threads();
+        }
         let lane = self.together_lane(call_number, ordinal);
         let cancelled = Arc::new(AtomicBool::new(false));
         let parts = TaskParts {
@@ -291,7 +298,7 @@ impl Instance {
         let handle = thread::spawn(move || {
             let mut task = parts.build(thread_lane, thread_cancelled);
             let thread_id = format!("{:?}", thread::current().id());
-            let result = task.invoke_inner(function, vec![argument], depth, task_budget);
+            let result = task.invoke_inner(function, arguments, depth, task_budget);
             if let Ok(value) = &result {
                 value.share_across_threads();
             }

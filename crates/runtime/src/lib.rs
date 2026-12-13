@@ -2815,14 +2815,17 @@ impl Instance {
         };
         match *static_form.as_ref().unwrap_or(&instruction.op) {
             Op::HigherOrder(HigherOrderKind::StartTask) => {
-                let function = match pop!() {
-                    Value::Function(index) => index,
-                    Value::Closure(..) => {
-                        return Err(RuntimeError::new(
-                            "R_FN_CLOSURE",
-                            "start takes a named function, not a function that captures values",
-                            instruction.span,
-                        ));
+                let (function, captured) = match pop!() {
+                    Value::Function(index) => (index, Vec::new()),
+                    Value::Closure(index, values) => {
+                        if values.iter().any(value_cannot_cross_threads) {
+                            return Err(RuntimeError::new(
+                                "R_FN_CLOSURE",
+                                "a task cannot capture a native resource, task or channel; it cannot be sent to another thread",
+                                instruction.span,
+                            ));
+                        }
+                        (index, values.as_ref().clone())
                     }
                     _ => {
                         return Err(RuntimeError::new(
@@ -2833,7 +2836,8 @@ impl Instance {
                     }
                 };
                 let argument = pop!();
-                let task = self.task_start(function, argument, depth + 1, instruction.span)?;
+                let task =
+                    self.task_start(function, captured, argument, depth + 1, instruction.span)?;
                 push_stack!(task);
             }
             Op::TogetherEnter => self.together_enter(budget),
