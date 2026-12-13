@@ -7194,17 +7194,38 @@ impl<'a> FnCompiler<'a> {
                     }
                 }
             }
-            let mut placed = vec![false; count];
+            // A function that mentions itself or a sibling declared after it needs the group, as
+            // does every function on a cycle; a call back to an earlier sibling that does not
+            // come back is an ordinary closure capture.
+            let mut component: Vec<usize> = (0..count).collect();
+            fn root(component: &mut [usize], mut at: usize) -> usize {
+                while component[at] != at {
+                    component[at] = component[component[at]];
+                    at = component[at];
+                }
+                at
+            }
+            let mut in_group = vec![false; count];
+            for from in 0..count {
+                for to in 0..count {
+                    let forward = from <= to
+                        && run[from].mentioned.contains(&run[to].name)
+                        && !run[from].bound.contains(&run[to].name);
+                    if forward || (reach[from][to] && reach[to][from]) {
+                        in_group[from] = true;
+                        in_group[to] = true;
+                        let (a, b) = (root(&mut component, from), root(&mut component, to));
+                        component[a.max(b)] = a.min(b);
+                    }
+                }
+            }
             for first in 0..count {
-                if placed[first] || !reach[first][first] {
+                if !in_group[first] || root(&mut component, first) != first {
                     continue;
                 }
                 let members: Vec<usize> = (first..count)
-                    .filter(|other| reach[first][*other] && reach[*other][first])
+                    .filter(|other| in_group[*other] && root(&mut component, *other) == first)
                     .collect();
-                for member in &members {
-                    placed[*member] = true;
-                }
                 let group = Rc::new(LocalFnGroup {
                     defs: members.iter().map(|member| run[*member].clone()).collect(),
                 });

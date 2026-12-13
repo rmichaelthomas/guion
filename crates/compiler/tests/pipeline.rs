@@ -665,7 +665,9 @@ fn a_nested_function_may_call_itself_and_a_sibling_that_calls_it_back() {
     let error = compile("nested.gu", wrong_type).expect_err("the argument type is checked");
     assert_eq!(error.code, "E_TYPE_ARGUMENT", "{}", error.message);
     let forward = "fn main() -> Int:\n    fn first(n: Int) -> Int:\n        return second(n)\n    fn second(n: Int) -> Int:\n        return n\n    return first(1)\n";
-    let error = compile("nested.gu", forward)
-        .expect_err("a later function that does not call back is unknown");
+    compile("nested.gu", forward).expect("a later sibling that does not call back is seen");
+    let apart = "fn main() -> Int:\n    fn first(n: Int) -> Int:\n        return second(n)\n    let k = 5\n    fn second(n: Int) -> Int:\n        return n + k\n    return first(1)\n";
+    let error = compile("nested.gu", apart)
+        .expect_err("a sibling after a statement between them is not adjacent");
     assert_eq!(error.code, "E_NAME_UNKNOWN", "{}", error.message);
 }

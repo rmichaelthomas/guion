@@ -375,12 +375,28 @@ fn a_recursive_nested_function_stops_at_the_call_depth_limit() {
 }
 
 #[test]
-fn a_nested_function_that_does_not_call_itself_still_cannot_see_a_later_one() {
+fn a_nested_function_can_call_a_later_sibling_that_does_not_call_back() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let k = 10
+    fn first(n: Int) -> Int:
+        return second(n) + k
+    fn second(n: Int) -> Int:
+        return n + k
+    print(first(1))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "21\n");
+}
+
+#[test]
+fn a_nested_function_cannot_see_a_sibling_declared_after_a_statement_between_them() {
     let (ok, _, err) = run(r##"fn main() -> Int:
     fn first(n: Int) -> Int:
         return second(n)
+    let k = 5
     fn second(n: Int) -> Int:
-        return n + 1
+        return n + k
     print(first(1))
     return 0
 "##);

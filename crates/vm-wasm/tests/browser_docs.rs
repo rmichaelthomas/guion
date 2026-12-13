@@ -190,6 +190,11 @@ fn nested_functions_call_themselves_and_each_other_in_the_browser_vm() {
     );
     assert_eq!(mutual["ok"], true, "{mutual}");
     assert_eq!(mutual["value"]["value"], "2");
+    let forward = run(
+        "fn main() -> Int:\n    let k = 10\n    fn first(n: Int) -> Int:\n        return second(n) + k\n    fn second(n: Int) -> Int:\n        return n + k\n    return first(1)\n",
+    );
+    assert_eq!(forward["ok"], true, "{forward}");
+    assert_eq!(forward["value"]["value"], "21");
 }
 
 #[test]

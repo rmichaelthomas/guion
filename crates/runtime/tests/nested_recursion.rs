@@ -47,6 +47,15 @@ fn captures_are_seen_on_every_recursive_call() {
 }
 
 #[test]
+fn a_later_sibling_that_does_not_call_back_is_seen_on_both_tiers() {
+    check(
+        "forward",
+        "fn main() -> Unit:\n    let k = 10\n    let xs = [1, 2]\n    fn first(n: Int) -> Int:\n        return second(n) + k\n    fn between(n: Int) -> Int:\n        return n * 2\n    fn second(n: Int) -> Int:\n        return n + len(xs)\n    print(first(1))\n    print(between(4))\n    print(map_list([1, 2], first))\n",
+        "13\n8\n[13, 14]\n",
+    );
+}
+
+#[test]
 fn a_recursive_nested_function_is_a_value_too() {
     check(
         "as a value",
