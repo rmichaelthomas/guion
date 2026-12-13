@@ -264,3 +264,118 @@ fn main() -> Unit:
     );
     assert!(output.is_err(), "{output:?}");
 }
+
+// Sorts of every list kind -----------------------------------------------------------------
+
+#[cfg(feature = "jit")]
+#[test]
+fn sorts_of_text_ints_floats_and_rows() {
+    let output = check(
+        "sorts",
+        "fn natural_text(xs: List[Text]) -> List[Text]:
+    return sort(xs)
+
+fn natural_ints(xs: List[Int]) -> List[Int]:
+    return sort(xs)
+
+fn natural_floats(xs: List[Float64]) -> List[Float64]:
+    return sort(xs)
+
+fn by_length(xs: List[Text]) -> List[Text]:
+    return sort_by(xs, fn(a: Text, b: Text) -> Int: len(a) - len(b))
+
+fn by_key(xs: List[Text]) -> List[Text]:
+    return sort_by_int_key(xs, fn(a: Text) -> Int: 0 - len(a))
+
+fn by_float_key(xs: List[Text]) -> List[Text]:
+    return sort_by(xs, fn(a: Text) -> Float64: 1.0 / int_to_float(len(a)))
+
+fn rows_by_key(xs: List[List[Int]]) -> List[List[Int]]:
+    return sort_by_int_key(xs, fn(r: List[Int]) -> Int: r[0] % 7 * 10 + len(r))
+
+fn rows_by_comparator(xs: List[List[Int]]) -> List[List[Int]]:
+    return sort_by(xs, fn(a: List[Int], b: List[Int]) -> Int: len(a) - len(b))
+
+fn float_rows(xs: List[List[Float64]]) -> List[List[Float64]]:
+    return sort_by(xs, fn(r: List[Float64]) -> Float64: r[0])
+
+fn bool_rows(xs: List[List[Bool]]) -> List[List[Bool]]:
+    return sort_by_int_key(xs, fn(r: List[Bool]) -> Int: len(r))
+
+fn words(n: Int) -> List[Text]:
+    var xs: List[Text] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, f\"w{(i * 7919) % 211}\")
+        set i = i + 1
+    return xs
+
+fn rows(n: Int) -> List[List[Int]]:
+    var xs: List[List[Int]] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, [(i * 31) % 97, i])
+        if i % 3 == 0:
+            set xs = list_push(xs, [i])
+        set i = i + 1
+    return xs
+
+fn main() -> Unit:
+    let ws = words(300)
+    print(natural_text(ws)[0])
+    print(natural_text([\"pear\", \"apple\", \"fig\"]))
+    print(natural_ints([5, 3, 9, 1, 3]))
+    print(natural_floats([2.5, -1.0, 2.25]))
+    print(by_length([\"ccc\", \"a\", \"bb\", \"dd\"]))
+    print(by_length(ws)[299])
+    print(by_key([\"ccc\", \"a\", \"bb\", \"dd\"]))
+    print(by_float_key([\"ccc\", \"a\", \"bb\", \"dd\"]))
+    let rs = rows(200)
+    print(rows_by_key(rs)[0])
+    print(rows_by_key(rs)[266])
+    print(rows_by_comparator([[1, 2, 3], [4], [5, 6]]))
+    print(float_rows([[2.5, 1.0], [0.5], [1.5, 9.0]]))
+    print(bool_rows([[true, false], [true], []]))
+",
+        &[
+            "natural_text",
+            "natural_ints",
+            "natural_floats",
+            "by_length",
+            "by_key",
+            "by_float_key",
+            "rows_by_key",
+            "rows_by_comparator",
+            "float_rows",
+            "bool_rows",
+        ],
+    );
+    assert!(output.is_ok(), "{output:?}");
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn sorts_that_fail_fail_the_same() {
+    let text = same_tiers(
+        "text sort error",
+        "fn by(xs: List[Text]) -> List[Text]:
+    return sort_by_int_key(xs, fn(a: Text) -> Int: 10 / (len(a) - 2))
+
+fn main() -> Unit:
+    print(by([\"abc\", \"a\", \"ab\"]))
+",
+        false,
+    );
+    assert!(text.is_err(), "{text:?}");
+    let rows = same_tiers(
+        "row sort error",
+        "fn by(xs: List[List[Int]]) -> List[List[Int]]:
+    return sort_by(xs, fn(a: List[Int], b: List[Int]) -> Int: a[1] - b[1])
+
+fn main() -> Unit:
+    print(by([[1, 2], [3], [4, 5]]))
+",
+        false,
+    );
+    assert!(rows.is_err(), "{rows:?}");
+}

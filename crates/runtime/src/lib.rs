@@ -1132,6 +1132,11 @@ struct BatchTarget {
     /// The records `element_view` elements are read from: the items of a list that outlives the
     /// batch (see `NativeListArena::set_borrowed`).
     view: std::cell::Cell<(*const Value, usize)>,
+    /// Each element is a row of Int, Float64 or Bool, passed as the descriptor pointer the
+    /// caller's list holds; `row_arena` is the caller's arena, where a row is read as a value
+    /// when an element goes the interpreter's way.
+    element_rows: bool,
+    row_arena: std::cell::Cell<*const NativeListArena>,
     /// The record and its word count when the target returns a record of scalars (a map's
     /// function). Each call's record is copied out of the arena into `made` before the arena
     /// takes the next call.
@@ -1176,11 +1181,46 @@ impl BatchTarget {
         if self.element_view {
             return self.viewed_value(item);
         }
+        if self.element_rows {
+            return self.row_value(item);
+        }
         match self.element_record {
             Some(index) => record_pointer_value(item, index, records)
                 .expect("a record in a list of records has its layout"),
             None => scalar_value(item, &self.element),
         }
+    }
+
+    /// The row a descriptor of the caller's list names, as the interpreter's value.
+    fn row_value(&self, descriptor: i64) -> Value {
+        let arena = self.row_arena.get();
+        assert!(!arena.is_null(), "a batch over rows has the caller's arena");
+        let Type::List(item) = &self.element else {
+            unreachable!("a batch over rows has a list element");
+        };
+        // SAFETY: the caller's arena outlives the batch and does not change while it runs.
+        let arena = unsafe { &*arena };
+        let value = if **item == Type::Float64 {
+            arena.decode_bridge_list(descriptor).map(|(value, _)| value)
+        } else {
+            arena.int_list(descriptor).map(|list| {
+                // SAFETY: a descriptor's data holds `len` words while the arena lives.
+                let words = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+                Value::List(Shared::new(
+                    words
+                        .iter()
+                        .map(|word| {
+                            if **item == Type::Bool {
+                                Value::Bool(*word != 0)
+                            } else {
+                                Value::Int(BigInt::from_i64(*word))
+                            }
+                        })
+                        .collect(),
+                ))
+            })
+        };
+        value.expect("a row of the caller's list")
     }
 
     /// The record a borrowed handle of this batch names, as the interpreter's value.
@@ -1203,6 +1243,8 @@ impl BatchTarget {
     ) -> Value {
         if self.element_view && *ty == self.element {
             self.viewed_value(word)
+        } else if self.element_rows && *ty == self.element {
+            self.row_value(word)
         } else if let Some(index) = self.accumulator_record {
             record_pointer_value(word, index, records)
                 .expect("an accumulator record points at its words")
@@ -1257,6 +1299,7 @@ impl TargetCaller {
             result_ok,
             false,
             false,
+            BatchElement::Plain,
         );
         Self {
             target,
@@ -7074,6 +7117,7 @@ impl Instance {
             &result_ok,
             true,
             false,
+            BatchElement::Plain,
         ) else {
             return Ok(None);
         };
@@ -7130,6 +7174,7 @@ impl Instance {
             &result_ok,
             false,
             true,
+            BatchElement::Plain,
         )
     }
 
@@ -7719,6 +7764,7 @@ impl Instance {
         result_ok: &dyn Fn(&Type, Option<&Type>) -> bool,
         element_lists: bool,
         element_records: bool,
+        extra: BatchElement,
     ) -> Option<(BatchTarget, Box<NativeEntry>)> {
         let native = self.native_code.clone()?;
         if !native.has_function(target) {
@@ -7746,8 +7792,12 @@ impl Instance {
         };
         // A record held as a value is read in place from the list the caller holds; a
         // comparator's first argument is another such record.
-        let element_view =
-            element_records && native_backend::native_value_record(&element, &artifact.records);
+        let element_view = element_records
+            && (native_backend::native_value_record(&element, &artifact.records)
+                || (extra == BatchElement::Text && element == Type::Text));
+        // A row of Int, Float64 or Bool is passed as the descriptor the caller's list holds.
+        let element_rows = extra == BatchElement::Rows
+            && matches!(&element, Type::List(item) if matches!(**item, Type::Int | Type::Float64 | Type::Bool));
         // A record of scalars as the accumulator is passed as a pointer to its words.
         let accumulator_record = accumulator
             .as_ref()
@@ -7757,10 +7807,11 @@ impl Instance {
             || !(is_scalar_type(&element)
                 || element_list.is_some()
                 || element_record.is_some()
-                || element_view)
+                || element_view
+                || element_rows)
             || !accumulator.as_ref().is_none_or(|ty| {
                 is_scalar_type(ty)
-                    || (element_view && *ty == element)
+                    || ((element_view || element_rows) && *ty == element)
                     || accumulator_record.is_some()
             })
             || !captured_types.iter().all(captured_type_ok)
@@ -7800,6 +7851,8 @@ impl Instance {
             element_record,
             element_view,
             view: std::cell::Cell::new((std::ptr::null(), 0)),
+            element_rows,
+            row_arena: std::cell::Cell::new(std::ptr::null()),
             result_record: native_backend::native_scalar_record_index(
                 &function.result,
                 &artifact.records,
@@ -11624,14 +11677,17 @@ fn native_list_op_run(
     };
     let budget = Arc::clone(&context.budget);
     let artifact = Arc::clone(&context.artifact);
-    // The items are scalars or records of scalars.
-    let Some(item_type) = native_backend::native_higher_order_tag_type(
-        types & native_backend::NATIVE_HIGHER_ORDER_TAG_MASK,
-        &artifact.records,
-    )
-    .filter(|ty| is_scalar_type(ty) || matches!(ty, Type::Record(_) | Type::List(_))) else {
+    // The items are scalars, text, records or rows.
+    let tag = types & native_backend::NATIVE_HIGHER_ORDER_TAG_MASK;
+    let Some(item_type) = (if tag == 4 {
+        Some(Type::Text)
+    } else {
+        native_backend::native_higher_order_tag_type(tag, &artifact.records)
+    })
+    .filter(|ty| is_scalar_type(ty) || matches!(ty, Type::Record(_) | Type::List(_) | Type::Text)) else {
         return DECLINED;
     };
+    let natural = code == native_backend::NATIVE_LIST_OP_SORT_NATURAL;
     // A list of rows is the interpreter's own value in the arena, or a handle list of row
     // descriptors machine code made.
     let native_rows = matches!(item_type, Type::List(_))
@@ -11671,6 +11727,8 @@ fn native_list_op_run(
     };
     let (target, captured): (usize, Option<Shared<Vec<Value>>>) = match host.static_target {
         Some(index) => (index, None),
+        // `sort` calls nothing.
+        None if natural => (usize::MAX, None),
         None => match native_backend::native_fn_immediate_index(function) {
             Some(index) => (index, None),
             None => match arena.value(function) {
@@ -11686,20 +11744,22 @@ fn native_list_op_run(
     } else {
         1
     };
-    if artifact
-        .functions
-        .get(target)
-        .is_none_or(|callee| callee.parameters.len() != arity + held)
+    if !natural
+        && artifact
+            .functions
+            .get(target)
+            .is_none_or(|callee| callee.parameters.len() != arity + held)
     {
         return DECLINED;
     }
     // SAFETY: the instance outlives the arena attached to it.
     let instance = unsafe { &mut *instance_pointer };
     if instance.tape.is_some()
-        || !instance
-            .native_code
-            .as_ref()
-            .is_some_and(|code| code.effect_free(target))
+        || (!natural
+            && !instance
+                .native_code
+                .as_ref()
+                .is_some_and(|code| code.effect_free(target)))
     {
         // Neither changes from call to call.
         arena.decline_persists = true;
@@ -11711,16 +11771,122 @@ fn native_list_op_run(
     let value_records = native_backend::native_value_record(&item_type, &artifact.records);
     if let (Some(record_index), true) = (record_index, value_records) {
         if let Some(view) = value_record_view(arena, list) {
+            let length = view.words.len();
+            let sort = ViewedSort {
+                code,
+                target,
+                captured: captured.clone(),
+                arity,
+                depth,
+                budget: &budget,
+                item_type: item_type.clone(),
+                instruction,
+                released,
+                text: false,
+            };
+            let store = |arena: &mut NativeListArena, sorted: &[i64]| {
+                store_viewed_records(arena, &view, sorted, length, record_index)
+            };
+            if let Some(status) =
+                native_sort_viewed(arena, instance, sort, &view, out, progress, &store)
+            {
+                return status;
+            }
+        }
+    }
+    // A sort over text, read in place the same way from the texts as values: the sorted list
+    // shares the texts, as the interpreter's does.
+    if item_type == Type::Text && !natural {
+        let texts = match arena.value(list) {
+            Some(Value::List(items)) => Some(items.as_ref().clone()),
+            _ => match arena.materialize_native_value(list) {
+                Some(Value::List(items)) if arena.handle_list(list).is_some() => {
+                    Some(items.as_ref().clone())
+                }
+                _ => None,
+            },
+        };
+        let texts = texts.filter(|texts| {
+            !texts.is_empty() && texts.iter().all(|text| matches!(text, Value::Text(_)))
+        });
+        let words = texts.as_ref().and_then(|texts| {
+            (0..texts.len())
+                .map(NativeListArena::borrowed_handle)
+                .collect::<Option<Vec<_>>>()
+        });
+        if let (Some(texts), Some(words)) = (texts.as_ref(), words) {
+            let length = texts.len();
+            let view = RecordView {
+                words,
+                items: texts.as_ptr(),
+                len: length,
+                native_list: false,
+            };
+            let sort = ViewedSort {
+                code,
+                target,
+                captured: captured.clone(),
+                arity,
+                depth,
+                budget: &budget,
+                item_type: item_type.clone(),
+                instruction,
+                released,
+                text: true,
+            };
+            let store = |arena: &mut NativeListArena, sorted: &[i64]| {
+                let items = sorted
+                    .iter()
+                    .map(|word| match view.value_at(view.position(*word)?) {
+                        Value::Text(text) => Some(SharedText::clone(text)),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                arena.store_native_text_list_sized(items, false, length)
+            };
+            if let Some(status) =
+                native_sort_viewed(arena, instance, sort, &view, out, progress, &store)
+            {
+                return status;
+            }
+        }
+    }
+    // A sort over rows of Int, Float64 or Bool that machine code holds (a handle list of row
+    // descriptors): each row is handed to the function as its descriptor, as a list of records
+    // of scalars hands each record's pointer, and only the order is applied to the descriptors.
+    // The charges are the interpreter's: the rows are shared, so only the list and the sort's
+    // own storage are charged, then the calls, then one instruction for each comparison.
+    let word_rows = native_rows
+        && matches!(&item_type, Type::List(row) if matches!(**row, Type::Int | Type::Float64 | Type::Bool));
+    if word_rows && !natural {
+        let held = arena
+            .handle_list(list)
+            .filter(|descriptor| descriptor.len > 0)
+            .map(|descriptor| (descriptor.data as *const i64, descriptor.len));
+        if let Some((data, length)) = held {
+            // SAFETY: a descriptor's data holds `len` words while the arena lives, and nothing
+            // changes the list while the sort runs.
+            let words: &[i64] = unsafe { std::slice::from_raw_parts(data, length) };
             let comparator = code == native_backend::NATIVE_LIST_OP_SORT_BY;
             let int_key = code == native_backend::NATIVE_LIST_OP_SORT_BY_INT_KEY;
             let result_ok = |result: &Type, _: Option<&Type>| {
-                if comparator || int_key {
+                if int_key || comparator {
                     *result == Type::Int
                 } else {
                     matches!(result, Type::Int | Type::Float64)
                 }
             };
-            if let Some((batch, mut entry)) = instance.open_batch(
+            let run = RawRun {
+                kind: HigherOrderKind::MapList,
+                target,
+                captured: captured.clone(),
+                initial: None,
+                items: words,
+                item_type: item_type.clone(),
+                depth,
+                span: instruction.span,
+            };
+            if let Some((batch, entry)) = instance.open_batch(
                 target,
                 captured.as_ref().map_or(&[], |values| values.as_slice()),
                 arity,
@@ -11728,10 +11894,10 @@ fn native_list_op_run(
                 &budget,
                 &result_ok,
                 false,
-                true,
+                false,
+                BatchElement::Rows,
             ) {
-                entry.arena.set_borrowed(view.items, view.len);
-                batch.view.set((view.items, view.len));
+                batch.row_arena.set(arena as *const NativeListArena);
                 let released = u64::try_from(released).unwrap_or(0);
                 budget.refund(released);
                 let steps_before = budget.remaining.load(Ordering::Relaxed);
@@ -11741,32 +11907,13 @@ fn native_list_op_run(
                 });
                 let tally = budget.begin_tally();
                 let span = instruction.span;
-                let length = view.words.len();
-                // What copying the records costs the interpreter, read from the records.
-                let payload = view
-                    .words
-                    .iter()
-                    .filter_map(|word| view.position(*word))
-                    .map(|index| cloned_value_allocation(view.value_at(index)))
-                    .fold(0usize, usize::saturating_add);
-                let run = RawRun {
-                    kind: HigherOrderKind::MapList,
-                    target,
-                    captured: captured.clone(),
-                    initial: None,
-                    items: &view.words,
-                    item_type: item_type.clone(),
-                    depth,
-                    span,
-                };
                 let allocation = if comparator {
                     size_of::<Vec<Value>>()
                         .saturating_add(length.saturating_mul(size_of::<Value>()))
-                        .saturating_add(payload)
                 } else {
                     sort_allocation_of(
                         length,
-                        payload,
+                        0,
                         if int_key {
                             size_of::<BigInt>()
                         } else {
@@ -11774,14 +11921,14 @@ fn native_list_op_run(
                         },
                     )
                 };
-                let order = match charge_allocation(budget.as_ref(), allocation, span) {
+                let sorted = match charge_allocation(budget.as_ref(), allocation, span) {
                     Err(error) => {
                         release_native_entry(entry);
                         Err(error)
                     }
-                    Ok(()) if comparator => {
-                        instance.run_comparator_sort_raw(&run, batch, entry, &budget)
-                    }
+                    Ok(()) if comparator => instance
+                        .run_comparator_sort_raw(&run, batch, entry, &budget)
+                        .map(|order| order.iter().map(|index| words[*index]).collect::<Vec<_>>()),
                     Ok(()) => instance
                         .run_sort_keys_raw(&run, batch, entry, &budget, int_key)
                         .and_then(|keys| {
@@ -11791,42 +11938,69 @@ fn native_list_op_run(
                                 budget.as_ref(),
                                 span,
                             )
-                        }),
+                        })
+                        .map(|order| order.iter().map(|index| words[*index]).collect::<Vec<_>>()),
                 };
                 let steps = steps_before.saturating_sub(budget.remaining.load(Ordering::Relaxed));
                 out[1] = i64::try_from(steps).unwrap_or(i64::MAX);
-                let order = match order {
-                    Ok(order) => order,
+                let sorted = match sorted {
+                    Ok(sorted) => sorted,
                     Err(error) => {
                         arena.host_error = Some(error);
                         arena.host_error_adds_native_trace = true;
                         return RAISED;
                     }
                 };
-                let sorted: Vec<i64> = order.iter().map(|index| view.words[*index]).collect();
                 let allocated = tally.charged();
                 arena.charged_bytes = arena.charged_bytes.saturating_add(allocated);
-                if let Some(handle) =
-                    store_viewed_records(arena, &view, &sorted, length, record_index)
-                {
-                    out[0] = handle;
-                    return 0;
+                match arena.store_owned_handle_words(sorted, length) {
+                    Ok(handle) => {
+                        out[0] = handle;
+                        return 0;
+                    }
+                    Err(sorted) => {
+                        // The handle table is full: the interpreter carries on with the rows as
+                        // values.
+                        let rows = sorted
+                            .iter()
+                            .map(|word| match &item_type {
+                                Type::List(row) if **row == Type::Float64 => {
+                                    arena.decode_bridge_list(*word).map(|(value, _)| value)
+                                }
+                                Type::List(row) => arena.int_list(*word).map(|descriptor| {
+                                    // SAFETY: a descriptor's data holds `len` words.
+                                    let items = unsafe {
+                                        std::slice::from_raw_parts(descriptor.data, descriptor.len)
+                                    };
+                                    Value::List(Shared::new(
+                                        items
+                                            .iter()
+                                            .map(|item| {
+                                                if **row == Type::Bool {
+                                                    Value::Bool(*item != 0)
+                                                } else {
+                                                    Value::Int(BigInt::from_i64(*item))
+                                                }
+                                            })
+                                            .collect(),
+                                    ))
+                                }),
+                                _ => None,
+                            })
+                            .collect::<Option<Vec<_>>>();
+                        if let Some(handle) =
+                            rows.and_then(|rows| arena.store_value(Value::from_list_items(rows)))
+                        {
+                            out[0] = handle;
+                            return OVERFLOWED;
+                        }
+                        budget.refund(steps);
+                        budget.refund_allocation(allocated);
+                        arena.charged_bytes = arena.charged_bytes.saturating_sub(allocated);
+                        budget.reserve(released);
+                        return DECLINED;
+                    }
                 }
-                // The handle table is full: the interpreter carries on with the list as values.
-                let items = sorted
-                    .iter()
-                    .filter_map(|word| view.position(*word))
-                    .map(|index| view.value_at(index).clone())
-                    .collect();
-                if let Some(handle) = arena.store_value(Value::from_list_items(items)) {
-                    out[0] = handle;
-                    return OVERFLOWED;
-                }
-                budget.refund(steps);
-                budget.refund_allocation(allocated);
-                arena.charged_bytes = arena.charged_bytes.saturating_sub(allocated);
-                budget.reserve(released);
-                return DECLINED;
             }
         }
     }
@@ -11875,6 +12049,7 @@ fn native_list_op_run(
                 &result_ok,
                 false,
                 true,
+                BatchElement::Plain,
             ) {
                 let released = u64::try_from(released).unwrap_or(0);
                 budget.refund(released);
@@ -11979,6 +12154,17 @@ fn native_list_op_run(
                 }
             },
         },
+        // Text: the interpreter's list, or machine code's list of text handles as values.
+        Type::Text => match arena.value(list) {
+            Some(value @ Value::List(_)) => value.clone(),
+            _ => match arena.materialize_native_value(list) {
+                Some(value @ Value::List(_)) if arena.handle_list(list).is_some() => value,
+                _ => {
+                    arena.decline_persists = true;
+                    return DECLINED;
+                }
+            },
+        },
         // A list of records machine code made, as the interpreter's values (the same items, in
         // a list with the room the native list has).
         Type::Record(_) => match arena.materialize_native_value(list) {
@@ -12002,8 +12188,15 @@ fn native_list_op_run(
             else {
                 return DECLINED;
             };
-            if values.is_empty() {
-                Value::List(Shared::new(Vec::new()))
+            // A list the interpreter holds as boxed values (see `boxed_float_lists`) is sorted
+            // as one, with what that costs.
+            let boxed = arena
+                .boxed_float_lists
+                .contains(&(descriptor as *const NativeFloatList as usize));
+            if values.is_empty() || boxed {
+                Value::List(Shared::new(
+                    values.into_iter().map(Value::Float64).collect(),
+                ))
             } else {
                 Value::Float64List(Shared::new(values))
             }
@@ -12032,7 +12225,7 @@ fn native_list_op_run(
     // The operands as the interpreter holds them on its stack: the list, the function value if
     // the instruction takes one, the worker record.
     let mut stack = vec![list_value];
-    if host.static_target.is_none() {
+    if host.static_target.is_none() && host.takes_function {
         stack.push(match &captured {
             Some(values) => Value::Closure(target, values.clone()),
             None => Value::Function(target),
@@ -12103,6 +12296,180 @@ fn native_list_op_run(
     };
     out[0] = word;
     0
+}
+
+/// What a batch's elements are beyond scalars, records and staged lists: text read in place, or
+/// rows passed as their descriptors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BatchElement {
+    Plain,
+    Text,
+    Rows,
+}
+
+/// What `native_sort_viewed` sorts with: the instruction and the function it calls.
+struct ViewedSort<'a> {
+    code: i64,
+    target: usize,
+    captured: Option<Shared<Vec<Value>>>,
+    arity: usize,
+    depth: usize,
+    budget: &'a Arc<Budget>,
+    item_type: Type,
+    instruction: &'a guion_model::Instruction,
+    released: i64,
+    /// Each element is read in place as text rather than as a record.
+    text: bool,
+}
+
+/// A sort over elements read in place (records held as values, or text): the keys, or the
+/// comparator's answers, come from raw calls on borrowed handles, and only the order is applied
+/// to the list. `store` puts the sorted elements (borrowed handles) in the arena as the caller
+/// holds such a list. `None` when no batch could be opened and nothing ran; otherwise the
+/// status `native_list_op_run` returns.
+fn native_sort_viewed(
+    arena: &mut NativeListArena,
+    instance: &mut Instance,
+    sort: ViewedSort<'_>,
+    view: &RecordView,
+    out: &mut [i64],
+    progress: &std::cell::Cell<HigherOrderProgress>,
+    store: &dyn Fn(&mut NativeListArena, &[i64]) -> Option<i64>,
+) -> Option<i64> {
+    const DECLINED: i64 = 1;
+    const RAISED: i64 = 2;
+    const OVERFLOWED: i64 = 3;
+    let ViewedSort {
+        code,
+        target,
+        captured,
+        arity,
+        depth,
+        budget,
+        item_type,
+        instruction,
+        released,
+        text,
+    } = sort;
+    let comparator = code == native_backend::NATIVE_LIST_OP_SORT_BY;
+    let int_key = code == native_backend::NATIVE_LIST_OP_SORT_BY_INT_KEY;
+    let result_ok = |result: &Type, _: Option<&Type>| {
+        if comparator || int_key {
+            *result == Type::Int
+        } else {
+            matches!(result, Type::Int | Type::Float64)
+        }
+    };
+    if let Some((batch, mut entry)) = instance.open_batch(
+        target,
+        captured.as_ref().map_or(&[], |values| values.as_slice()),
+        arity,
+        depth + 1,
+        budget,
+        &result_ok,
+        false,
+        true,
+        if text {
+            BatchElement::Text
+        } else {
+            BatchElement::Plain
+        },
+    ) {
+        entry.arena.set_borrowed(view.items, view.len);
+        batch.view.set((view.items, view.len));
+        let released = u64::try_from(released).unwrap_or(0);
+        budget.refund(released);
+        let steps_before = budget.remaining.load(Ordering::Relaxed);
+        progress.set(HigherOrderProgress {
+            committed: true,
+            steps_before,
+        });
+        let tally = budget.begin_tally();
+        let span = instruction.span;
+        let length = view.words.len();
+        // What copying the records costs the interpreter, read from the records.
+        let payload = view
+            .words
+            .iter()
+            .filter_map(|word| view.position(*word))
+            .map(|index| cloned_value_allocation(view.value_at(index)))
+            .fold(0usize, usize::saturating_add);
+        let run = RawRun {
+            kind: HigherOrderKind::MapList,
+            target,
+            captured: captured.clone(),
+            initial: None,
+            items: &view.words,
+            item_type: item_type.clone(),
+            depth,
+            span,
+        };
+        let allocation = if comparator {
+            size_of::<Vec<Value>>()
+                .saturating_add(length.saturating_mul(size_of::<Value>()))
+                .saturating_add(payload)
+        } else {
+            sort_allocation_of(
+                length,
+                payload,
+                if int_key {
+                    size_of::<BigInt>()
+                } else {
+                    size_of::<SortKey>()
+                },
+            )
+        };
+        let order = match charge_allocation(budget.as_ref(), allocation, span) {
+            Err(error) => {
+                release_native_entry(entry);
+                Err(error)
+            }
+            Ok(()) if comparator => instance.run_comparator_sort_raw(&run, batch, entry, budget),
+            Ok(()) => instance
+                .run_sort_keys_raw(&run, batch, entry, budget, int_key)
+                .and_then(|keys| {
+                    stable_sort_order(
+                        length,
+                        |left, right| keys[left].compare(&keys[right]),
+                        budget.as_ref(),
+                        span,
+                    )
+                }),
+        };
+        let steps = steps_before.saturating_sub(budget.remaining.load(Ordering::Relaxed));
+        out[1] = i64::try_from(steps).unwrap_or(i64::MAX);
+        let order = match order {
+            Ok(order) => order,
+            Err(error) => {
+                arena.host_error = Some(error);
+                arena.host_error_adds_native_trace = true;
+                return Some(RAISED);
+            }
+        };
+        let sorted: Vec<i64> = order.iter().map(|index| view.words[*index]).collect();
+        let allocated = tally.charged();
+        arena.charged_bytes = arena.charged_bytes.saturating_add(allocated);
+        if let Some(handle) = store(arena, &sorted) {
+            out[0] = handle;
+            return Some(0);
+        }
+        // The handle table is full: the interpreter carries on with the list as values.
+        let items = sorted
+            .iter()
+            .filter_map(|word| view.position(*word))
+            .map(|index| view.value_at(index).clone())
+            .collect();
+        if let Some(handle) = arena.store_value(Value::from_list_items(items)) {
+            out[0] = handle;
+            return Some(OVERFLOWED);
+        }
+        budget.refund(steps);
+        budget.refund_allocation(allocated);
+        arena.charged_bytes = arena.charged_bytes.saturating_sub(allocated);
+        budget.reserve(released);
+        return Some(DECLINED);
+    }
+    None
 }
 
 /// `list_argsort` for machine code: the order a stable sort gives a `List[Int]` or `List[Float64]`,

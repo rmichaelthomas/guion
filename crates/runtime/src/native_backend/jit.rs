@@ -2778,10 +2778,9 @@ impl NativeBackend {
                             _ => HigherOrderKind::MapList,
                         };
                         let fold = kind == HigherOrderKind::FoldList;
-                        let function_value = if host_list_op
-                            .as_ref()
-                            .is_some_and(|host| host.static_target.is_some())
-                        {
+                        let function_value = if host_list_op.as_ref().is_some_and(|host| {
+                            host.static_target.is_some() || !host.takes_function
+                        }) {
                             builder.ins().iconst(types::I64, 0)
                         } else {
                             stack.pop().ok_or_else(|| "stack underflow".to_owned())?

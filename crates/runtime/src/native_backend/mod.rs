@@ -1793,7 +1793,8 @@ fn list_returns_blocker(
                 )
                 | Op::SortBy(_)
                 | Op::SortByKey(_)
-                | Op::SortByIntKey(_) => true,
+                | Op::SortByIntKey(_)
+                | Op::SortNatural => true,
                 Op::Call(target, _) => {
                     function_returns_fresh_lists(functions, *target, visiting)
                         || (!fresh_only
@@ -2367,6 +2368,7 @@ fn infer_native_types(
                             | Op::SortBy(_)
                             | Op::SortByKey(_)
                             | Op::SortByIntKey(_)
+                            | Op::SortNatural
                             | Op::ParallelMap(_)
                             | Op::CallFn(_)
                             | Op::Unwrap
@@ -3081,6 +3083,16 @@ fn infer_native_types(
                 state.stack.truncate(start);
                 state.stack.push(*result);
             }
+            Op::SortNatural => {
+                // `sort(xs)`: the host sorts a list of Int, Float64 or Text with the
+                // interpreter's own code.
+                let list = state.stack.pop()?;
+                if !matches!(&list, Type::List(item) if matches!(**item, Type::Int | Type::Float64 | Type::Text))
+                {
+                    return None;
+                }
+                state.stack.push(list);
+            }
             op if native_host_op_code(op).is_some() => {
                 let code = native_host_op_code(op)?;
                 let host_list_op = native_host_list_op(op);
@@ -3128,17 +3140,25 @@ fn infer_native_types(
                 // one to the function.
                 let value_items =
                     native_value_record_tag(&item, records).is_some() && !record_items;
-                if !is_native_item(&item) && !rows && !record_items && !value_items {
+                // Text is sorted, read in place; the other operations over it stay where they
+                // are.
+                let sorted_text = code >= NATIVE_LIST_OP_SORT_BY && item == Type::Text;
+                if !is_native_item(&item) && !rows && !record_items && !value_items && !sorted_text
+                {
                     return None;
                 }
                 let is_record = |ty: &Type| native_value_record_tag(ty, records).is_some();
                 let produced = if code >= NATIVE_LIST_OP_SORT_BY {
-                    // The sorts run on lists of words. A sort over rows would convert every
-                    // row to the interpreter's value and back on each call, which costs about
-                    // twice what the interpreter's own sort does, so those stay there.
-                    if !matches!(item, Type::Int | Type::Float64 | Type::Bool)
+                    // The sorts run on lists of words, records, text (read in place) and rows
+                    // of Int, Float64 or Bool (each row handed to the function as the
+                    // descriptor the list holds). A row of text is a list of handles into the
+                    // caller's arena, which the function's own arena cannot read: those stay
+                    // in the interpreter.
+                    let word_rows = rows && item != Type::List(Box::new(Type::Text));
+                    if !matches!(item, Type::Int | Type::Float64 | Type::Bool | Type::Text)
                         && !record_items
                         && !value_items
+                        && !word_rows
                     {
                         return None;
                     }
@@ -3587,6 +3607,7 @@ fn native_arena_allocation_sites_with(artifact: &Artifact, lists: bool) -> Vec<V
                                     | Op::SortBy(_)
                                     | Op::SortByKey(_)
                                     | Op::SortByIntKey(_)
+                                    | Op::SortNatural
                                     | Op::ParallelMap(_)
                             )
                             && type_states
@@ -3613,6 +3634,7 @@ fn native_arena_allocation_sites_with(artifact: &Artifact, lists: bool) -> Vec<V
                             Op::SortBy(_)
                             | Op::SortByKey(_)
                             | Op::SortByIntKey(_)
+                            | Op::SortNatural
                             | Op::ParallelMap(_) => result_is_handle(ip),
                             Op::GetField(_, _) | Op::Add => result_is_handle(ip),
                             // Indexing a list hands back a handle the list already holds;
@@ -4262,6 +4284,8 @@ pub(crate) fn native_higher_order_kind(code: i64) -> Option<HigherOrderKind> {
 pub(crate) const NATIVE_LIST_OP_SORT_BY: i64 = 6;
 pub(crate) const NATIVE_LIST_OP_SORT_BY_KEY: i64 = 7;
 pub(crate) const NATIVE_LIST_OP_SORT_BY_INT_KEY: i64 = 8;
+/// `sort(xs)` over a list of `Int`, `Float64` or `Text`: no function.
+pub(crate) const NATIVE_LIST_OP_SORT_NATURAL: i64 = 9;
 
 /// What machine code needs to know about an instruction the host runs on lists: its code and the
 /// function it names when the instruction carries one.
@@ -4270,6 +4294,8 @@ pub(crate) struct NativeHostListOp {
     /// The function the instruction names itself (`Op::SortBy(target)`), if it does; otherwise a
     /// function value is on the stack.
     pub(crate) static_target: Option<usize>,
+    /// Whether the instruction takes a function at all (`sort` takes none).
+    pub(crate) takes_function: bool,
 }
 
 /// The sorts, in the form that carries a function index and the form that takes
@@ -4279,6 +4305,13 @@ pub(crate) fn native_host_list_op(op: &Op) -> Option<NativeHostListOp> {
         Op::SortBy(target) => (NATIVE_LIST_OP_SORT_BY, Some(*target)),
         Op::SortByKey(target) => (NATIVE_LIST_OP_SORT_BY_KEY, Some(*target)),
         Op::SortByIntKey(target) => (NATIVE_LIST_OP_SORT_BY_INT_KEY, Some(*target)),
+        Op::SortNatural => {
+            return Some(NativeHostListOp {
+                code: NATIVE_LIST_OP_SORT_NATURAL,
+                static_target: None,
+                takes_function: false,
+            })
+        }
         Op::HigherOrder(kind) => {
             let code = native_higher_order_code(*kind)?;
             if code < NATIVE_LIST_OP_SORT_BY {
@@ -4291,6 +4324,7 @@ pub(crate) fn native_host_list_op(op: &Op) -> Option<NativeHostListOp> {
     Some(NativeHostListOp {
         code,
         static_target,
+        takes_function: true,
     })
 }
 

@@ -167,11 +167,11 @@ fn a_cancelled_sort_stops_with_the_same_error() {
 }
 
 #[test]
-fn a_sort_of_a_text_or_record_list_is_left_to_the_interpreter() {
+fn a_sort_of_a_text_list_runs_in_machine_code() {
     let source = "fn main() -> Unit:\n    let names = [\"pear\", \"fig\", \"apple\"]\n    let sorted = sort_by(names, fn(s: Text) -> Int: len(s))\n    print(sorted)\n";
     let (out, names) = same_compiled(source);
     assert!(out.find("fig") < out.find("pear") && out.find("pear") < out.find("apple"));
-    assert!(!names.iter().any(|name| name == "main"));
+    assert!(names.iter().any(|name| name == "main"), "{names:?}");
 }
 
 #[test]
