@@ -7834,14 +7834,24 @@ impl Instance {
         extra: BatchElement,
     ) -> Option<(BatchTarget, Box<NativeEntry>)> {
         let native = self.native_code.clone()?;
-        // A function that decides by who holds a list or array it was handed reads a mark a
-        // batch's elements do not carry: it is called the way a single call is.
-        if !native.has_function(target) || native.owner_sensitive(target) {
+        if !native.has_function(target) {
             return None;
         }
         let artifact = Arc::clone(&self.artifact);
         let function = artifact.functions.get(target)?;
         if function.parameters.len() != captured.len() + args {
+            return None;
+        }
+        // A function that decides by who holds a list or array it was handed reads its `owned`
+        // mark. Its captured lists and arrays are staged as not owned (the closure holds them,
+        // as the interpreter finds); an element or accumulator list or array would carry a mark
+        // the batch does not set per element, so such a function is called the way a single
+        // call is.
+        if native.owner_sensitive(target)
+            && function.parameters[captured.len()..]
+                .iter()
+                .any(|ty| matches!(ty, Type::List(_) | Type::Array(_)))
+        {
             return None;
         }
         let (captured_types, rest) = function.parameters.split_at(captured.len());

@@ -1696,12 +1696,23 @@ impl<'a> ListFlow<'a> {
                     if calls.contains(target)
                         || !self.functions.get(*target).is_some_and(|callee| {
                             callee.parameters.len() == *argc
-                                && list_parameter_is_read_only(
+                                && (list_parameter_is_read_only(
                                     callee,
                                     self.functions,
                                     argument,
                                     &[calls, &[*target][..]].concat(),
-                                )
+                                ) || (list_parameter_keeps_nothing(
+                                    callee,
+                                    self.functions,
+                                    argument,
+                                ) && (callee.parameters[argument] != callee.result
+                                    || list_returns_blocker(
+                                        callee,
+                                        self.functions,
+                                        &[calls, &[*target][..]].concat(),
+                                        true,
+                                    )
+                                    .is_none())))
                         })
                     {
                         return Err(at);
@@ -2094,6 +2105,37 @@ fn list_parameter_read_or_returned(
         })
 }
 
+thread_local! {
+    /// How many callees `list_parameter_keeps_nothing` is looking into at once.
+    static PARAMETER_FOLLOW_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether `callee` keeps nothing of its list parameter `parameter` beyond what it returns: it
+/// reads it, updates it (an update the caller's `owned` mark decides, so a list the caller still
+/// holds is copied, as the interpreter copies a list with a second holder), hands it to calls
+/// that keep nothing of it, and returns it or what an update made of it. After such a call the
+/// caller's list has the holders it had before, plus the result when the result is the list (a
+/// callee that returns only lists it made or updated, `list_returns_blocker` with `fresh_only`,
+/// hands back a copy, never the caller's list). Calls nested past a few levels are not looked
+/// into.
+fn list_parameter_keeps_nothing(
+    callee: &Function,
+    functions: &[Function],
+    parameter: usize,
+) -> bool {
+    const MAX_DEPTH: usize = 4;
+    if PARAMETER_FOLLOW_DEPTH.with(std::cell::Cell::get) >= MAX_DEPTH {
+        return false;
+    }
+    let Some(flow) = ListFlow::new(callee, functions) else {
+        return false;
+    };
+    PARAMETER_FOLLOW_DEPTH.with(|depth| depth.set(depth.get() + 1));
+    let keeps_nothing = OwnerTracking { flow }.local(parameter, &mut Vec::new());
+    PARAMETER_FOLLOW_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    keeps_nothing
+}
+
 /// The item types `list_push` and `list_set` that hand back a list run with in machine code.
 fn owner_tracked_item(item: &Type, set: bool) -> bool {
     matches!(item, Type::Int | Type::Float64 | Type::Bool) || (!set && *item == Type::Text)
@@ -2181,7 +2223,8 @@ impl<'a> OwnerTracking<'a> {
             Op::ListPush | Op::ListSet => operand == 0,
             Op::Call(target, argc) => self.flow.functions.get(*target).is_some_and(|callee| {
                 callee.parameters.len() == *argc
-                    && list_parameter_read_or_returned(callee, self.flow.functions, operand)
+                    && (list_parameter_read_or_returned(callee, self.flow.functions, operand)
+                        || list_parameter_keeps_nothing(callee, self.flow.functions, operand))
                     && (callee.parameters[operand] != callee.result
                         || self.use_keeps_nothing(consumer, assumed))
             }),
@@ -2501,6 +2544,12 @@ impl ArrayTracking<'_> {
         match &self.flow.function.code[producer].op {
             Op::Array(_, _) => true,
             Op::Load(slot) => self.local(*slot, assumed),
+            // An array read out of a field of a record a parameter holds (directly or through
+            // other fields): the parameter is never replaced, so the record still holds the
+            // array at every update and the interpreter finds a second holder. The view machine
+            // code reads out of the record is marked as not owned, so the update copies, as the
+            // interpreter's does, and the copy it hands back is followed like any kernel result.
+            Op::GetField(_, _) => self.held_by_a_kept_parameter(producer),
             Op::Call(target, argc) => {
                 let Some(callee) = self.flow.functions.get(*target) else {
                     return false;
@@ -2515,6 +2564,31 @@ impl ArrayTracking<'_> {
                     })
             }
             _ => false,
+        }
+    }
+
+    /// Whether the field read at `producer` reads a record that a parameter the function never
+    /// stores to holds, through any number of field reads.
+    fn held_by_a_kept_parameter(&self, producer: usize) -> bool {
+        let function = self.flow.function;
+        let mut at = producer;
+        loop {
+            let Some(container) = operand_producer(&self.flow, at, 0) else {
+                return false;
+            };
+            match &function.code[container].op {
+                Op::GetField(_, _) => at = container,
+                Op::Load(slot) => {
+                    return *slot < function.parameters.len()
+                        && !function.code.iter().any(|instruction| {
+                            matches!(instruction.op, Op::Store(stored)
+                                | Op::ListSetLocal(stored)
+                                | Op::ListPushLocal(stored)
+                                | Op::ArraySetLocal(stored) if stored == *slot)
+                        });
+                }
+                _ => return false,
+            }
         }
     }
 
@@ -2805,13 +2879,12 @@ fn infer_native_types(
         let hands_collection_on = match &instruction.op {
             Op::MapSet => matches!(next, Some(Op::Return)),
             // An update that hands back a list is made in machine code where the list's holders
-            // can be told at run time (see `owner_tracked_update`). Such a function is entered
-            // only by a call that marks its list arguments, never through a function value.
+            // can be told at run time (see `owner_tracked_update`). Every way into such a
+            // function marks its list arguments: a direct call, a call through a function value
+            // (the caller marks them as for a direct call), the interpreter's entry (from the
+            // value's holders) and a batch (which takes no list or array per element).
             Op::ListPush | Op::ListSet => {
-                let tracked = owner_tracked_update(function, functions, ip)
-                    && !function_value_targets(functions)
-                        .iter()
-                        .any(|target| std::ptr::eq(&functions[*target], function));
+                let tracked = owner_tracked_update(function, functions, ip);
                 if matches!(instruction.op, Op::ListSet) {
                     matches!(next, Some(Op::Return)) && !tracked
                 } else {
@@ -2853,27 +2926,11 @@ fn infer_native_types(
         *blocking_ip = Some(blocker);
         return None;
     }
-    match array_reuse_plan(function, functions) {
-        Err(blocker) => {
-            *blocking_ip = Some(blocker);
-            return None;
-        }
-        // A count found at run time needs a caller that marks what it holds: never a function
-        // value.
-        Ok(plan)
-            if plan
-                .iter()
-                .any(|bits| bits & (ARRAY_PLAN_AT_RUN_TIME * 0b111) != 0)
-                && function_value_targets(functions)
-                    .iter()
-                    .any(|target| std::ptr::eq(&functions[*target], function)) =>
-        {
-            *blocking_ip = plan
-                .iter()
-                .position(|bits| bits & (ARRAY_PLAN_AT_RUN_TIME * 0b111) != 0);
-            return None;
-        }
-        Ok(_) => {}
+    // A count found at run time needs a caller that marks what it holds, which every way into
+    // the function does (see the list updates above).
+    if let Err(blocker) = array_reuse_plan(function, functions) {
+        *blocking_ip = Some(blocker);
+        return None;
     }
     if let Some(blocker) = list_push_ownership_blocker(function, functions) {
         *blocking_ip = Some(blocker);

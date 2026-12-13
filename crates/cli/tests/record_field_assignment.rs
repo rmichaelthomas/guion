@@ -162,12 +162,7 @@ fn inspect_speed_names_the_functions_that_run_as_machine_code() {
     };
     assert_eq!(row("fib")["runs_as"], "machine code");
     // A push to a list it was handed is decided at run time from whether the caller still holds
-    // the list; a call through a function value does not say, so `add_one` stays on the
-    // interpreter.
+    // the list, which a call through a function value says too.
     assert_eq!(row("add")["runs_as"], "machine code");
-    assert_eq!(row("add_one")["runs_as"], "interpreter");
-    assert_eq!(
-        row("add_one")["reason_code"],
-        "unsupported_types_or_control_flow"
-    );
+    assert_eq!(row("add_one")["runs_as"], "machine code");
 }

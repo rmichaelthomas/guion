@@ -191,3 +191,71 @@ fn closures_capturing_options_results_and_record_lists_are_called_in_machine_cod
         "54\n",
     );
 }
+
+// Functions that decide their updates at run time, called through function values -------------
+
+#[test]
+fn an_update_decided_at_run_time_through_a_function_value_matches() {
+    check(
+        "a held list is copied",
+        "fn grow(xs: List[Int], n: Int) -> List[Int]:\n    return list_push(xs, n)\n\nfn run(k: Int) -> Int:\n    let f = grow\n    var acc: List[Int] = []\n    var i = 0\n    while i < k:\n        set acc = f(acc, i)\n        set i = i + 1\n    return len(acc) + acc[k - 1]\n\nfn main() -> Unit:\n    print(run(40))\n",
+        "79\n",
+    );
+    check(
+        "a fresh list is updated in place",
+        "fn fresh(n: Int) -> List[Int]:\n    return [n, n]\n\nfn grow(xs: List[Int], n: Int) -> List[Int]:\n    return list_push(xs, n)\n\nfn run(k: Int) -> Int:\n    let f = grow\n    var t = 0\n    var i = 0\n    while i < k:\n        set t = t + len(f(fresh(i), i))\n        set i = i + 1\n    return t\n\nfn main() -> Unit:\n    print(run(30))\n",
+        "90\n",
+    );
+    check(
+        "a closure over a list in a batch",
+        "fn run(base: List[Int]) -> Int:\n    let f = fn(x: Int) -> Int: len(list_push(base, x))\n    let ys = map_list([1, 2, 3, 4], f)\n    return ys[0] + ys[3] + len(base)\n\nfn main() -> Unit:\n    print(run([5, 6]))\n",
+        "8\n",
+    );
+    check(
+        "an array copied from a parameter, through a value",
+        "fn bump(a: Array[f64]) -> Array[f64]:\n    var b = a\n    set b = array_add_scalar(b, 1.0)\n    return b\n\nfn run(k: Int) -> Float64:\n    let f = bump\n    var a = array_f64([1.0, 2.0])\n    var i = 0\n    while i < k:\n        set a = f(a)\n        set i = i + 1\n    return array_sum(a) + array_sum(f(array_f64([0.5])))\n\nfn main() -> Unit:\n    print(run(10))\n",
+        "24.5\n",
+    );
+}
+
+// A list updated in place and also handed to a call --------------------------------------------
+
+const HANDED: &str = "fn grow(xs: List[Int], n: Int) -> List[Int]:\n    return list_push(xs, n)\n\nfn total(xs: List[Int]) -> Int:\n    var t = 0\n    for x in xs:\n        set t = t + x\n    return t\n\nfn run(k: Int) -> Int:\n    var ys: List[Int] = []\n    var s = 0\n    var i = 0\n    while i < k:\n        set ys = list_push(ys, i)\n        let zs = grow(ys, i)\n        set s = s + len(zs) + total(ys)\n        set i = i + 1\n    set ys = grow(ys, 7)\n    return s + len(ys)\n\nfn main() -> Unit:\n    print(run(30))\n";
+
+#[test]
+fn a_list_updated_in_place_and_handed_to_a_call_is_tracked() {
+    check("handed to a call", HANDED, "5021\n");
+    assert_native(HANDED, "run");
+}
+
+// An in-place array kernel on an array read from a record field ----------------------------------
+
+const FIELD_ARRAY: &str = "record Holder:\n    a: Array[f64]\n    n: Int\n\nrecord Outer:\n    h: Holder\n    k: Int\n\nfn update(h: Holder, k: Int) -> Float64:\n    var b = h.a\n    var i = 0\n    while i < k:\n        set b = array_neg(b)\n        set b = array_add_scalar(b, 1.0)\n        set i = i + 1\n    return array_sum(b) * 100.0 + array_sum(h.a)\n\nfn nested(o: Outer) -> Float64:\n    var b = o.h.a\n    set b = array_mul_scalar(b, 2.0)\n    return array_sum(b) + array_sum(o.h.a)\n\nfn main() -> Unit:\n    let h = Holder(array_f64([1.0, 2.0, 3.0]), 1)\n    print(update(h, 3))\n    print(update(h, 0))\n    print(nested(Outer(h, 2)))\n    print(array_sum(h.a))\n";
+
+#[test]
+fn an_in_place_kernel_on_an_array_read_from_a_field_copies_as_the_interpreter_does() {
+    let output = same_tiers("kernel on a field's array", FIELD_ARRAY, true).unwrap();
+    assert_eq!(output, "-294\n606\n18\n6\n");
+    assert_native(FIELD_ARRAY, "update");
+    assert_native(FIELD_ARRAY, "nested");
+}
+
+#[test]
+fn lists_and_arrays_whose_holders_cannot_be_followed_still_match() {
+    // The callee may hand back the caller's own list, which the caller then keeps.
+    let output = same_tiers(
+        "a call that returns its argument",
+        "fn same(xs: List[Int]) -> List[Int]:\n    return xs\n\nfn run(k: Int) -> Int:\n    var ys: List[Int] = []\n    var s = 0\n    var i = 0\n    while i < k:\n        set ys = list_push(ys, i)\n        let zs = same(ys)\n        set s = s + len(zs)\n        set i = i + 1\n    return s + len(ys)\n\nfn main() -> Unit:\n    print(run(20))\n",
+        false,
+    )
+    .unwrap();
+    assert_eq!(output, "230\n");
+    // The record parameter is replaced, so its array may have no other holder at the update.
+    let output = same_tiers(
+        "a field of a replaced record",
+        "record Holder:\n    a: Array[f64]\n    n: Int\n\nfn update(h: Holder) -> Float64:\n    var r = h\n    var b = r.a\n    set r = Holder(array_f64([0.0]), 0)\n    set b = array_neg(b)\n    return array_sum(b) + array_sum(r.a)\n\nfn main() -> Unit:\n    print(update(Holder(array_f64([1.0, 2.0]), 1)))\n",
+        false,
+    )
+    .unwrap();
+    assert_eq!(output, "-3\n");
+}

@@ -928,14 +928,15 @@ impl NativeBackend {
                 backend.recursion_compiled |= recursive[index];
             }
         }
-        // A function value enters a function through a table lookup, which cannot see whether the
-        // function updates a list in place; direct calls to functions that set an item in place
-        // stay in the VM, and so do these. A function that appends to a list local of its own has
+        // A function value enters a function through a table lookup. A function that decides
+        // by who holds a list it was handed (`owner_sensitive`) is entered that way too: a call
+        // through a function value marks the list arguments its caller still holds, as a direct
+        // call does. Direct calls to functions that set an item in place stay in the VM, and so
+        // do these. A function that appends to a list local of its own has
         // machine code only when it is proven to own that list (see `list_local_is_exclusive`),
         // and that proof does not depend on who calls it, so it is entered the same way.
         for (index, function) in artifact.functions.iter().enumerate() {
             backend.indirect_callable[index] = backend.functions[index].is_some()
-                && !backend.owner_sensitive[index]
                 && !function.code.iter().any(|instruction| {
                     matches!(instruction.op, Op::ListSetLocal(_) | Op::JsonPushLocal(_))
                 });
@@ -3431,11 +3432,23 @@ impl NativeBackend {
                         // the callee holds it". A list this function still holds (in a local, on
                         // its stack, or as another argument) is marked as not owned for the call,
                         // and the mark is put back after it.
+                        // A call through a function value may reach such a callee too: its list
+                        // arguments are marked the same way, by the value's parameter types (the
+                        // function value is on top of the stack, above them).
                         let mut owner_marks = Vec::new();
-                        if let Some(target) =
-                            static_target.filter(|target| self.owner_sensitive[*target])
-                        {
-                            let callee = &all_functions[target];
+                        let marked_call = match static_target {
+                            Some(target) if self.owner_sensitive[target] => {
+                                Some((all_functions[target].parameters.clone(), call_args.len()))
+                            }
+                            Some(_) => None,
+                            None => match stack_types[ip].as_ref().and_then(|types| types.last()) {
+                                Some(Type::Fn(parameters, _)) => {
+                                    Some((parameters.clone(), call_args.len() + 1))
+                                }
+                                _ => None,
+                            },
+                        };
+                        if let Some((parameters, followed_argc)) = marked_call {
                             let locals = type_states
                                 .locals_at_ip
                                 .get(ip)
@@ -3446,7 +3459,7 @@ impl NativeBackend {
                                 .ok_or_else(|| "missing stack types".to_owned())?;
                             for (argument_index, argument) in call_args.iter().enumerate() {
                                 let Some(list_type) =
-                                    callee.parameters.get(argument_index).filter(|ty| {
+                                    parameters.get(argument_index).filter(|ty| {
                                         matches!(ty, Type::Array(_))
                                             || matches!(ty, Type::List(item) if owner_tracked_item(item, false))
                                     })
@@ -3471,7 +3484,7 @@ impl NativeBackend {
                                 }
                                 for (other_index, other) in call_args.iter().enumerate() {
                                     if other_index != argument_index
-                                        && callee.parameters.get(other_index) == Some(list_type)
+                                        && parameters.get(other_index) == Some(list_type)
                                     {
                                         holders.push(*other);
                                     }
@@ -3495,7 +3508,7 @@ impl NativeBackend {
                                     all_functions,
                                     ip,
                                     argument_index,
-                                    call_args.len(),
+                                    followed_argc,
                                     matches!(list_type, Type::Array(_)),
                                 ) {
                                     builder.ins().select(held, cleared, saved)
