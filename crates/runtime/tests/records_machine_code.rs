@@ -909,3 +909,178 @@ fn main() -> Unit:
     )
     .unwrap_or_else(|error| panic!("{error}"));
 }
+
+/// A map whose function makes a record of scalars, a fold whose accumulator is one, and a
+/// comparator sort over them run as raw calls, with the interpreter's results, errors and
+/// charges: an Int past 64 bits in a made record, a fault in the function, short and long sorts.
+#[cfg(feature = "jit")]
+#[test]
+fn records_of_scalars_made_by_maps_folds_and_comparators() {
+    check(
+        "records of scalars made raw",
+        "record Seg:
+    a: Pt
+    b: Pt
+
+fn pts(n: Int) -> List[Pt]:
+    var xs: List[Pt] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, Pt((i * 7919) % 101, i))
+        set i = i + 1
+    return xs
+
+fn swapped(xs: List[Pt]) -> List[Pt]:
+    return map_list(xs, fn(p: Pt) -> Pt: Pt(p.y, p.x + 1))
+
+fn shifted(xs: List[Pt], k: Int) -> List[Pt]:
+    return map_list(xs, fn(p: Pt) -> Pt: Pt(p.x + k, p.y - k))
+
+fn segs(xs: List[Pt]) -> List[Seg]:
+    return map_list(xs, fn(p: Pt) -> Seg: Seg(p, Pt(p.y, p.x)))
+
+fn from_ints(xs: List[Int]) -> List[Pt]:
+    return map_list(xs, fn(n: Int) -> Pt: Pt(n, n * n))
+
+fn faulty(xs: List[Pt]) -> List[Pt]:
+    return map_list(xs, fn(p: Pt) -> Pt: Pt(100 / (p.y - 7), p.x))
+
+fn summed(xs: List[Pt]) -> Pt:
+    return fold_list(xs, Pt(0, 0), fn(a: Pt, p: Pt) -> Pt: Pt((a.x + p.x) % 1000003, a.y + p.y))
+
+fn summed_ints(xs: List[Int]) -> Pt:
+    return fold_list(xs, Pt(1, 0), fn(a: Pt, n: Int) -> Pt: Pt(a.x * 3 % 1009, a.y + n))
+
+fn summed_faulty(xs: List[Pt]) -> Pt:
+    return fold_list(xs, Pt(0, 0), fn(a: Pt, p: Pt) -> Pt: Pt(a.x + 10 / (p.y - 9), a.y))
+
+fn ordered(xs: List[Pt]) -> List[Pt]:
+    return sort_by(xs, fn(a: Pt, b: Pt) -> Int: a.x - b.x)
+
+fn ordered_by(xs: List[Pt], k: Int) -> List[Pt]:
+    return sort_by(xs, fn(a: Pt, b: Pt) -> Int: (b.y % k) - (a.y % k))
+
+fn ordered_faulty(xs: List[Pt]) -> List[Pt]:
+    return sort_by(xs, fn(a: Pt, b: Pt) -> Int: a.x / (b.y - 3) - 1)
+
+fn digest(xs: List[Pt]) -> Int:
+    var total = 0
+    for p in xs:
+        set total = (total * 31 + p.x * 7 + p.y) % 1000003
+    return total
+
+fn main() -> Unit:
+    let short = pts(20)
+    let long = pts(300)
+    print(digest(swapped(short)))
+    print(digest(swapped(long)))
+    print(digest(shifted(long, 5)))
+    let s = segs(short)
+    print(s[3].a.x * 1000 + s[3].b.x)
+    print(digest(from_ints([1, 2, 3, 4])))
+    print(digest(ordered(short)))
+    print(digest(ordered(long)))
+    print(digest(ordered_by(long, 13)))
+    let f = summed(long)
+    print(f.x * 1000 + f.y)
+    let g = summed_ints([5, 6, 7])
+    print(g.x * 1000 + g.y)
+",
+        &[
+            "pts",
+            "swapped",
+            "shifted",
+            "segs",
+            "from_ints",
+            "summed",
+            "summed_ints",
+            "ordered",
+            "ordered_by",
+        ],
+    );
+    // A record whose Int no longer fits 64 bits comes back through the interpreter, and the
+    // rest of the operation goes on with values.
+    let source = format!(
+        "{RECORDS}fn pts(n: Int) -> List[Pt]:
+    var xs: List[Pt] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, Pt(i, i))
+        set i = i + 1
+    return xs
+
+fn huge(xs: List[Pt]) -> List[Pt]:
+    return map_list(xs, fn(p: Pt) -> Pt: Pt(p.x * 4611686018427387904 * 4, p.y))
+
+fn summed_huge(xs: List[Pt]) -> Pt:
+    return fold_list(xs, Pt(4611686018427387904, 0), fn(a: Pt, p: Pt) -> Pt: Pt(a.x * 2, a.y + p.y))
+
+fn swapped(xs: List[Pt]) -> List[Pt]:
+    return map_list(xs, fn(p: Pt) -> Pt: Pt(p.y, p.x + 1))
+
+fn main() -> Unit:
+    let short = pts(20)
+    for n in [300, 20, 1]:
+        var grown = swapped(pts(n))
+        set grown = list_push(grown, Pt(1, 2))
+        print(len(grown))
+    let h = huge(short)
+    print(h[2].x)
+    let b = summed_huge(short)
+    print(b.x)
+    print(b.y)
+"
+    );
+    let output = same_tiers("records of scalars past 64 bits", &source, true)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(output.contains("36893488147419103232"), "{output}");
+    let pts = "fn pts(n: Int) -> List[Pt]:
+    var xs: List[Pt] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, Pt(i, i))
+        set i = i + 1
+    return xs
+";
+    for (label, function, call) in [
+        (
+            "a map that makes records of scalars and faults",
+            "fn f(xs: List[Pt]) -> Int:
+    return len(map_list(xs, fn(p: Pt) -> Pt: Pt(100 / (p.y - 7), p.x)))
+",
+            "f(pts(40))",
+        ),
+        (
+            "a fold over records of scalars that faults",
+            "fn f(xs: List[Pt]) -> Int:
+    return fold_list(xs, Pt(0, 0), fn(a: Pt, p: Pt) -> Pt: Pt(a.x + 10 / (p.y - 9), a.y)).x
+",
+            "f(pts(40))",
+        ),
+        (
+            "a comparator over records of scalars that faults",
+            "fn f(xs: List[Pt]) -> Int:
+    return len(sort_by(xs, fn(a: Pt, b: Pt) -> Int: a.x / (b.y - 3) - 1))
+",
+            "f(pts(40))",
+        ),
+        (
+            "a short comparator sort over records of scalars that faults",
+            "fn f(xs: List[Pt]) -> Int:
+    return len(sort_by(xs, fn(a: Pt, b: Pt) -> Int: a.x / (b.y - 3) - 1))
+",
+            "f(pts(8))",
+        ),
+    ] {
+        let source = format!(
+            "{RECORDS}{pts}{function}
+fn main() -> Unit:
+    print({call})
+"
+        );
+        match same_tiers(label, &source, true) {
+            Err(error) => assert!(error.contains("R_DIV_ZERO"), "{label}: {error}"),
+            Ok(output) => panic!("{label} should fail: {output}"),
+        }
+    }
+}

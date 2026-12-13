@@ -882,6 +882,30 @@ impl NativeListArena {
         clean
     }
 
+    /// Stores `count` records of scalars of `words` words each, given as their words in order, as
+    /// one block and a list of them with room for `capacity`. The words back (or none, once they
+    /// were taken into the arena) when the arena cannot.
+    pub(crate) fn store_record_words_list(
+        &mut self,
+        fields: Vec<i64>,
+        count: usize,
+        words: usize,
+        record_index: usize,
+        capacity: usize,
+    ) -> Result<i64, Vec<i64>> {
+        if count.checked_mul(words) != Some(fields.len()) {
+            return Err(fields);
+        }
+        let Some(block) = NativeRecordBlock::from_fields(fields, count, words, record_index) else {
+            return Err(Vec::new());
+        };
+        let Some(pointers) = self.register_record_block(block) else {
+            return Err(Vec::new());
+        };
+        self.store_owned_handle_words(pointers, capacity.max(count))
+            .map_err(|_| Vec::new())
+    }
+
     /// True when the arena has grown enough that keeping it for reuse would hold memory.
     pub(crate) fn is_oversized(&self) -> bool {
         self.retained_entries() > 1024

@@ -995,6 +995,7 @@ struct RawRun<'a> {
 enum Done {
     Word(i64),
     List(Vec<i64>, Type),
+    Records(MadeRecords),
     Value(Value),
 }
 
@@ -1003,7 +1004,18 @@ enum RawDone {
     Word(i64),
     /// A list of words of this element type, within the limits.
     List(Vec<i64>, Type),
+    /// A list of records of scalars, within the limits: their words in order, how many, and the
+    /// record (see `MadeRecords`).
+    Records(MadeRecords),
     Value(Value),
+}
+
+/// Records of scalars a map made, as their words in order.
+struct MadeRecords {
+    fields: Vec<i64>,
+    count: usize,
+    words: usize,
+    record_index: usize,
 }
 
 /// A result list of words, or the limit error the interpreter would raise for it.
@@ -1120,6 +1132,14 @@ struct BatchTarget {
     /// The records `element_view` elements are read from: the items of a list that outlives the
     /// batch (see `NativeListArena::set_borrowed`).
     view: std::cell::Cell<(*const Value, usize)>,
+    /// The record and its word count when the target returns a record of scalars (a map's
+    /// function). Each call's record is copied out of the arena into `made` before the arena
+    /// takes the next call.
+    result_record: Option<(usize, usize)>,
+    made: std::cell::RefCell<Vec<i64>>,
+    /// The accumulator's record when it is a record of scalars (a fold's accumulator, a
+    /// comparator's first argument): it is passed as a pointer to a record of words.
+    accumulator_record: Option<usize>,
     element: Type,
     result: Type,
 }
@@ -1175,9 +1195,17 @@ impl BatchTarget {
     }
 
     /// The value of a fold's accumulator or a comparator's first argument held as a word.
-    fn carried_value(&self, word: i64, ty: &Type) -> Value {
+    fn carried_value(
+        &self,
+        records: &[guion_model::RecordDefinition],
+        word: i64,
+        ty: &Type,
+    ) -> Value {
         if self.element_view && *ty == self.element {
             self.viewed_value(word)
+        } else if let Some(index) = self.accumulator_record {
+            record_pointer_value(word, index, records)
+                .expect("an accumulator record points at its words")
         } else {
             scalar_value(word, ty)
         }
@@ -7041,11 +7069,19 @@ impl Instance {
         {
             return None;
         }
+        let artifact = Arc::clone(&self.artifact);
         let result_ok = |result: &Type, accumulator: Option<&Type>| match kind {
             HigherOrderKind::FilterList | HigherOrderKind::AnyList | HigherOrderKind::AllList => {
                 *result == Type::Bool
             }
             HigherOrderKind::FoldList => accumulator == Some(result),
+            // A map's function may make a record of scalars: its words are copied out after
+            // each call (see `BatchTarget::result_record`).
+            HigherOrderKind::MapList => {
+                is_scalar_type(result)
+                    || native_backend::native_scalar_record_index(result, &artifact.records)
+                        .is_some()
+            }
             _ => is_scalar_type(result),
         };
         self.open_batch(
@@ -7273,6 +7309,183 @@ impl Instance {
         Ok(keys)
     }
 
+    /// The error a single call raises when machine code leaves a record it cannot have made.
+    #[cold]
+    fn native_record_result_error(span: Span) -> RuntimeError {
+        RuntimeError::new(
+            "R_NATIVE_RESULT",
+            "native record returned an invalid result",
+            span,
+        )
+    }
+
+    /// `raw_loop`'s fold whose accumulator is a record of scalars: the accumulator is kept as
+    /// its words and passed as a pointer to them, and each call's record replaces them.
+    #[allow(clippy::too_many_arguments)]
+    fn raw_fold_record(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+        call: HigherOrderCall<'_>,
+        items: &[i64],
+        initial: &Value,
+    ) -> Result<RawDone, RuntimeError> {
+        let (record_index, words) = batch.result_record.expect("a fold that makes records");
+        let artifact = Arc::clone(&self.artifact);
+        let records = &artifact.records;
+        let definition = &records[record_index];
+        // The accumulator's words, or its value while it does not fit words (an Int past 64
+        // bits came back through the interpreter).
+        let mut held: Vec<i64> = Vec::with_capacity(words);
+        let mut big: Option<Value> = None;
+        if native_backend::encode_inline_native_record(initial, definition, records, &mut held)
+            .is_none()
+        {
+            held.clear();
+            big = Some(initial.clone());
+        }
+        // What machine code reads the accumulator through; `held` never grows past `words`, so
+        // its words stay where the descriptor points.
+        let mut descriptor = Box::new(NativeRecord {
+            fields: held.as_ptr(),
+            len: words,
+        });
+        for item in items.iter() {
+            let accumulator = match &big {
+                None => {
+                    descriptor.fields = held.as_ptr();
+                    Slot::Word(&*descriptor as *const NativeRecord as i64)
+                }
+                Some(value) => Slot::Big(value.clone()),
+            };
+            batch.made.borrow_mut().clear();
+            match self.batch_step_words(
+                batch,
+                entry,
+                budget,
+                span,
+                call,
+                Some(&accumulator),
+                *item,
+            )? {
+                Slot::Word(_) => {
+                    held.clear();
+                    held.extend_from_slice(&batch.made.borrow());
+                    big = None;
+                }
+                Slot::Big(value) => {
+                    held.clear();
+                    if native_backend::encode_inline_native_record(
+                        &value, definition, records, &mut held,
+                    )
+                    .is_some()
+                    {
+                        big = None;
+                    } else {
+                        held.clear();
+                        big = Some(value);
+                    }
+                }
+            }
+        }
+        batch.made.borrow_mut().clear();
+        let value = match big {
+            Some(value) => value,
+            None => native_backend::decode_inline_native_record(&held, definition, records)
+                .expect("a record's words decode as the record"),
+        };
+        match value_limit_error(&value, &self.policy, span) {
+            Some(error) => Err(error),
+            None => Ok(RawDone::Value(value)),
+        }
+    }
+
+    /// `raw_loop`'s map whose function makes a record of scalars: each record's words are kept
+    /// as they come out of its call, and the list is made of them at the end.
+    fn raw_map_records(
+        &mut self,
+        batch: &BatchTarget,
+        entry: &mut NativeEntry,
+        budget: &Arc<Budget>,
+        span: Span,
+        call: HigherOrderCall<'_>,
+        items: &[i64],
+    ) -> Result<RawDone, RuntimeError> {
+        let (record_index, words) = batch.result_record.expect("a map that makes records");
+        let artifact = Arc::clone(&self.artifact);
+        let records = &artifact.records;
+        let definition = &records[record_index];
+        let decode = |fields: &[i64]| {
+            native_backend::decode_inline_native_record(fields, definition, records)
+                .expect("a record's words decode as the record")
+        };
+        {
+            let mut made = batch.made.borrow_mut();
+            made.clear();
+            made.reserve(items.len().saturating_mul(words));
+        }
+        // Set once a record does not fit words (an Int past 64 bits came back through the
+        // interpreter): every record is a value from then on.
+        let mut values: Option<Vec<Value>> = None;
+        for item in items.iter() {
+            let slot = self.batch_step_words(batch, entry, budget, span, call, None, *item)?;
+            let mut made = batch.made.borrow_mut();
+            match (slot, values.as_mut()) {
+                (Slot::Word(_), None) => {}
+                (Slot::Word(_), Some(values)) => {
+                    let start = made.len() - words;
+                    values.push(decode(&made[start..]));
+                    made.truncate(start);
+                }
+                (Slot::Big(value), Some(values)) => values.push(value),
+                (Slot::Big(value), None) => {
+                    let before = made.len();
+                    if native_backend::encode_inline_native_record(
+                        &value, definition, records, &mut made,
+                    )
+                    .is_none()
+                    {
+                        made.truncate(before);
+                        let mut all: Vec<Value> = if words == 0 {
+                            (0..before).map(|_| decode(&[])).collect()
+                        } else {
+                            made.chunks(words).map(decode).collect()
+                        };
+                        made.clear();
+                        all.push(value);
+                        values = Some(all);
+                    }
+                }
+            }
+        }
+        let fields = std::mem::take(&mut *batch.made.borrow_mut());
+        let limits = self.policy.vm_limits();
+        let values = match values {
+            Some(values) => Some(values),
+            None if items.len() > limits.max_collection_items => Some(if words == 0 {
+                (0..items.len()).map(|_| decode(&[])).collect()
+            } else {
+                fields.chunks(words).map(decode).collect()
+            }),
+            None => None,
+        };
+        if let Some(values) = values {
+            let result = Value::from_list_items(values);
+            return match value_limit_error(&result, &self.policy, span) {
+                Some(error) => Err(error),
+                None => Ok(RawDone::Value(result)),
+            };
+        }
+        Ok(RawDone::Records(MadeRecords {
+            fields,
+            count: items.len(),
+            words,
+            record_index,
+        }))
+    }
+
     fn raw_loop(
         &mut self,
         run: &RawRun<'_>,
@@ -7320,6 +7533,9 @@ impl Instance {
         let limits = self.policy.vm_limits();
         Self::prepare_raw_words(batch, entry);
         match kind {
+            HigherOrderKind::MapList if batch.result_record.is_some() => {
+                self.raw_map_records(batch, entry, budget, span, &call, items)
+            }
             HigherOrderKind::MapList => {
                 let mut words: Vec<i64> = Vec::with_capacity(items.len());
                 let mut values: Option<Vec<Value>> = None;
@@ -7404,6 +7620,10 @@ impl Instance {
                     }
                 }
                 Ok(RawDone::Word(i64::from(answer)))
+            }
+            _ if batch.accumulator_record.is_some() && batch.result_record.is_some() => {
+                let initial = initial.as_ref().expect("fold_list has an initial value");
+                self.raw_fold_record(batch, entry, budget, span, &call, items, initial)
             }
             _ => {
                 let initial = initial.as_ref().expect("fold_list has an initial value");
@@ -7493,14 +7713,21 @@ impl Instance {
         // comparator's first argument is another such record.
         let element_view =
             element_records && native_backend::native_value_record(&element, &artifact.records);
+        // A record of scalars as the accumulator is passed as a pointer to its words.
+        let accumulator_record = accumulator
+            .as_ref()
+            .filter(|_| element_records)
+            .and_then(|ty| native_backend::native_scalar_record_index(ty, &artifact.records));
         if !result_ok(&function.result, accumulator.as_ref())
             || !(is_scalar_type(&element)
                 || element_list.is_some()
                 || element_record.is_some()
                 || element_view)
-            || !accumulator
-                .as_ref()
-                .is_none_or(|ty| is_scalar_type(ty) || (element_view && *ty == element))
+            || !accumulator.as_ref().is_none_or(|ty| {
+                is_scalar_type(ty)
+                    || (element_view && *ty == element)
+                    || accumulator_record.is_some()
+            })
             || !captured_types.iter().all(captured_type_ok)
         {
             return None;
@@ -7538,6 +7765,19 @@ impl Instance {
             element_record,
             element_view,
             view: std::cell::Cell::new((std::ptr::null(), 0)),
+            result_record: native_backend::native_scalar_record_index(
+                &function.result,
+                &artifact.records,
+            )
+            .and_then(|index| {
+                let words = native_backend::native_record_words(
+                    artifact.records.get(index)?,
+                    &artifact.records,
+                )?;
+                Some((index, words))
+            }),
+            made: std::cell::RefCell::new(Vec::new()),
+            accumulator_record,
             element,
             result: function.result.clone(),
         };
@@ -7980,6 +8220,18 @@ impl Instance {
             {
                 batch.fuel.amount.set(raw.unused_fuel);
                 batch.calls.set(batch.calls.get() + raw.calls);
+                // A record of scalars comes back as its words, which the next call overwrites:
+                // they are kept now (see `BatchTarget::result_record`).
+                if let Some((_, record_words)) = batch.result_record {
+                    let kept = batch
+                        .native
+                        .result_words(batch.index, scratch)
+                        .filter(|words| words.len() == record_words)
+                        .map(|words| batch.made.borrow_mut().extend_from_slice(words));
+                    if kept.is_none() {
+                        return Err(Self::native_record_result_error(span));
+                    }
+                }
                 return Ok(Slot::Word(raw.value));
             }
         }
@@ -8010,14 +8262,18 @@ impl Instance {
         batch.fuel.give_back();
         let artifact = Arc::clone(&self.artifact);
         let mut args = Vec::with_capacity(2);
-        args.extend(Self::slot_value(batch, accumulator));
+        args.extend(Self::slot_value(&artifact.records, batch, accumulator));
         args.push(batch.item_value(&artifact.records, item));
         call(self, args).map(|value| Slot::of(value, &batch.result))
     }
 
-    fn slot_value(batch: &BatchTarget, slot: Option<&Slot>) -> Option<Value> {
+    fn slot_value(
+        records: &[guion_model::RecordDefinition],
+        batch: &BatchTarget,
+        slot: Option<&Slot>,
+    ) -> Option<Value> {
         slot.map(|slot| match (slot, &batch.accumulator) {
-            (Slot::Word(word), Some(ty)) => batch.carried_value(*word, ty),
+            (Slot::Word(word), Some(ty)) => batch.carried_value(records, *word, ty),
             (Slot::Word(word), None) => scalar_value(*word, &batch.result),
             (Slot::Big(value), _) => value.clone(),
         })
@@ -8043,13 +8299,13 @@ impl Instance {
         let artifact = Arc::clone(&self.artifact);
         let general = |this: &mut Self| {
             let mut args = Vec::with_capacity(2);
-            args.extend(Self::slot_value(batch, accumulator));
+            args.extend(Self::slot_value(&artifact.records, batch, accumulator));
             args.push(batch.item_value(&artifact.records, item));
             call(this, args)
         };
         let vm_args = || {
             let mut args = batch.captured_values.clone();
-            args.extend(Self::slot_value(batch, accumulator));
+            args.extend(Self::slot_value(&artifact.records, batch, accumulator));
             args.push(batch.item_value(&artifact.records, item));
             args
         };
@@ -8156,6 +8412,26 @@ impl Instance {
             if carry_fuel {
                 batch.fuel.amount.set(raw.unused_fuel);
             }
+            // A record the call returned is read before the arena that holds it is reset.
+            let record = match batch.result_record {
+                Some((index, _)) => {
+                    let records = &self.artifact.records;
+                    Some(
+                        batch
+                            .native
+                            .result_words(batch.index, scratch)
+                            .and_then(|words| {
+                                native_backend::decode_inline_native_record(
+                                    words,
+                                    &records[index],
+                                    records,
+                                )
+                            })
+                            .ok_or_else(|| Self::native_record_result_error(span))?,
+                    )
+                }
+                None => None,
+            };
             if !(if batch.staged_captures {
                 arena.is_pristine_over_baseline()
             } else {
@@ -8173,7 +8449,10 @@ impl Instance {
                 self.attach_entry(entry, budget);
                 committed.map_err(push_span)?;
             }
-            return Ok(Stepped::Word(raw.value));
+            return Ok(match record {
+                Some(record) => Stepped::Value(record),
+                None => Stepped::Word(raw.value),
+            });
         }
         // Whatever was left goes back before the budget is drawn on again.
         if carry_fuel && raw.unused_fuel > 0 {
@@ -11062,6 +11341,7 @@ fn native_higher_order_run(
                 RawDone::Value(value) => Done::Value(value),
                 RawDone::Word(word) => Done::Word(word),
                 RawDone::List(words, element) => Done::List(words, element),
+                RawDone::Records(made) => Done::Records(made),
             }),
         (None, Some(items)) => instance
             .run_higher_order(
@@ -11099,6 +11379,45 @@ fn native_higher_order_run(
     };
     let word = match done {
         Done::Word(word) => Some(word),
+        // The records a map made, as one block of records.
+        Done::Records(made) => {
+            let MadeRecords {
+                fields,
+                count,
+                words,
+                record_index,
+            } = made;
+            match arena.store_record_words_list(fields, count, words, record_index, count) {
+                Ok(handle) => Some(handle),
+                Err(fields) => {
+                    let items = artifact.records.get(record_index).and_then(|definition| {
+                        (0..count)
+                            .map(|index| {
+                                native_backend::decode_inline_native_record(
+                                    fields.get(index * words..(index + 1) * words)?,
+                                    definition,
+                                    &artifact.records,
+                                )
+                            })
+                            .collect::<Option<Vec<_>>>()
+                    });
+                    match items {
+                        Some(items) => {
+                            value = Some(Value::from_list_items(items));
+                            None
+                        }
+                        None => {
+                            // Nothing can be made of the records: hand everything back, as a
+                            // run that never was.
+                            budget.refund(steps);
+                            budget.refund_allocation(tally.charged());
+                            budget.reserve(released);
+                            return DECLINED;
+                        }
+                    }
+                }
+            }
+        }
         // The records a filter kept, as pointers to the records the list already holds.
         // The records a filter kept from a list read in place, in the form the list came in.
         Done::List(words, element) if matches!(element, Type::Record(_)) && view.is_some() => {
@@ -11471,7 +11790,10 @@ fn native_list_op_run(
     // comparison.
     let key_sort = code == native_backend::NATIVE_LIST_OP_SORT_BY_KEY
         || code == native_backend::NATIVE_LIST_OP_SORT_BY_INT_KEY;
-    if let (Some(record_index), true) = (record_index, key_sort) {
+    // A comparator sort the same way: the comparator's answers come from calls on two record
+    // pointers.
+    let comparator = code == native_backend::NATIVE_LIST_OP_SORT_BY;
+    if let (Some(record_index), true) = (record_index, key_sort || comparator) {
         let held = arena
             .handle_list(list)
             .filter(|descriptor| descriptor.len > 0 && arena.value(list).is_none())
@@ -11482,7 +11804,7 @@ fn native_list_op_run(
             let words: &[i64] = unsafe { std::slice::from_raw_parts(data, length) };
             let int_key = code == native_backend::NATIVE_LIST_OP_SORT_BY_INT_KEY;
             let result_ok = |result: &Type, _: Option<&Type>| {
-                if int_key {
+                if int_key || comparator {
                     *result == Type::Int
                 } else {
                     matches!(result, Type::Int | Type::Float64)
@@ -11501,7 +11823,7 @@ fn native_list_op_run(
             if let Some((batch, entry)) = instance.open_batch(
                 target,
                 captured.as_ref().map_or(&[], |values| values.as_slice()),
-                1,
+                arity,
                 depth + 1,
                 &budget,
                 &result_ok,
@@ -11521,20 +11843,30 @@ fn native_list_op_run(
                     .records
                     .get(record_index)
                     .map_or(0, |record| record.name.len());
-                let allocation = sort_allocation_of(
-                    length,
-                    length.saturating_mul(size_of::<String>().saturating_add(name_bytes)),
-                    if int_key {
-                        size_of::<BigInt>()
-                    } else {
-                        size_of::<SortKey>()
-                    },
-                );
+                let payload = length.saturating_mul(size_of::<String>().saturating_add(name_bytes));
+                let allocation = if comparator {
+                    size_of::<Vec<Value>>()
+                        .saturating_add(length.saturating_mul(size_of::<Value>()))
+                        .saturating_add(payload)
+                } else {
+                    sort_allocation_of(
+                        length,
+                        payload,
+                        if int_key {
+                            size_of::<BigInt>()
+                        } else {
+                            size_of::<SortKey>()
+                        },
+                    )
+                };
                 let sorted = match charge_allocation(budget.as_ref(), allocation, span) {
                     Err(error) => {
                         release_native_entry(entry);
                         Err(error)
                     }
+                    Ok(()) if comparator => instance
+                        .run_comparator_sort_raw(&run, batch, entry, &budget)
+                        .map(|order| order.iter().map(|index| words[*index]).collect::<Vec<_>>()),
                     Ok(()) => instance
                         .run_sort_keys_raw(&run, batch, entry, &budget, int_key)
                         .and_then(|keys| {
