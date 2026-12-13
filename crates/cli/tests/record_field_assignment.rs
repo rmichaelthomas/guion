@@ -137,7 +137,7 @@ fn inspect_speed_names_the_functions_that_run_as_machine_code() {
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(
         directory.join("main.gu"),
-        "fn fib(n: Int) -> Int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nfn add(xs: List[Int], v: Int) -> List[Int]:\n    return list_push(xs, v)\n\nfn main() -> Unit:\n    print(fib(5))\n    print(add([], 1))\n",
+        "fn fib(n: Int) -> Int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nfn add(xs: List[Int], v: Int) -> List[Int]:\n    return list_push(xs, v)\n\nfn add_one(xs: List[Int]) -> List[Int]:\n    return list_push(xs, 1)\n\nfn main() -> Unit:\n    print(fib(5))\n    print(add([], 1))\n    let f = add_one\n    print(f([2]))\n",
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_guion"))
@@ -161,9 +161,13 @@ fn inspect_speed_names_the_functions_that_run_as_machine_code() {
             .clone()
     };
     assert_eq!(row("fib")["runs_as"], "machine code");
-    assert_eq!(row("add")["runs_as"], "interpreter");
+    // A push to a list it was handed is decided at run time from whether the caller still holds
+    // the list; a call through a function value does not say, so `add_one` stays on the
+    // interpreter.
+    assert_eq!(row("add")["runs_as"], "machine code");
+    assert_eq!(row("add_one")["runs_as"], "interpreter");
     assert_eq!(
-        row("add")["reason_code"],
+        row("add_one")["reason_code"],
         "unsupported_types_or_control_flow"
     );
 }
