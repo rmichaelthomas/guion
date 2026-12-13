@@ -29,6 +29,10 @@ impl std::hash::Hasher for AddressHasher {
     fn write_usize(&mut self, value: usize) {
         self.0 = (value as u64 >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     }
+
+    fn write_i64(&mut self, value: i64) {
+        self.write_usize(value as usize);
+    }
 }
 
 impl<T> AddressedBoxes<T> {
@@ -243,7 +247,8 @@ pub(crate) struct NativeListArena {
     pub(crate) native_records: Vec<Box<NativeRecord>>,
     pub(crate) native_record_types: Vec<usize>,
     pub(crate) native_record_fields: Vec<Box<[i64]>>,
-    pub(crate) native_record_indices: HashMap<i64, usize>,
+    pub(crate) native_record_indices:
+        HashMap<i64, usize, std::hash::BuildHasherDefault<AddressHasher>>,
     /// Records of scalars a loop safepoint carried over for a live list, one block per list:
     /// the list's records are copied into one allocation and registered once, by the address
     /// range of their descriptors (`record_block_starts`), not one by one.
@@ -251,6 +256,9 @@ pub(crate) struct NativeListArena {
     record_block_starts: std::collections::BTreeMap<usize, usize>,
     /// How many records the blocks hold.
     record_block_records: usize,
+    /// The block records pushed onto a list are copied into while it has room (see
+    /// `push_record_into_block`), by its index in `record_blocks`.
+    open_record_block: Option<usize>,
     pub(crate) values: Vec<Value>,
     pub(crate) constant_values: Arc<Vec<Value>>,
     /// Heap block of `NATIVE_INLINE_TAGGED_VALUES` slots, owned through this raw pointer so that
@@ -421,10 +429,13 @@ enum RowWords {
 /// Records of scalars kept together for one list (see `NativeListArena::record_blocks`): the
 /// descriptors and the words they point into, each one allocation.
 struct NativeRecordBlock {
-    descriptors: Box<[NativeRecord]>,
-    // Read through the descriptors' pointers only.
-    #[allow(dead_code)]
-    fields: Box<[i64]>,
+    /// Never grown past its capacity, so the descriptors keep their addresses: a block that
+    /// records are pushed into (see `NativeListArena::push_record_into_block`) has room
+    /// reserved, and only its first `len` descriptors are records.
+    descriptors: Vec<NativeRecord>,
+    /// Read through the descriptors' pointers; grown, like `descriptors`, only within its
+    /// capacity.
+    fields: Vec<i64>,
     record_index: usize,
 }
 
@@ -448,7 +459,6 @@ impl NativeRecordBlock {
         if count.checked_mul(words)? != fields.len() {
             return None;
         }
-        let fields = fields.into_boxed_slice();
         let base = fields.as_ptr();
         let mut descriptors: Vec<NativeRecord> = Vec::new();
         descriptors.try_reserve_exact(count).ok()?;
@@ -460,7 +470,7 @@ impl NativeRecordBlock {
             });
         }
         Some(Self {
-            descriptors: descriptors.into_boxed_slice(),
+            descriptors,
             fields,
             record_index,
         })
@@ -555,6 +565,9 @@ pub(crate) struct NativeRecordLookup {
     /// its kernel with a single holder (see `native_backend::array_reuse_plan`); computed on
     /// first use.
     array_plans: Vec<std::sync::OnceLock<Option<Vec<u8>>>>,
+    /// Per function, which operands of each text concatenation are temporaries no one else
+    /// holds (see `native_backend::text_temporary_operands`); computed on first use.
+    text_plans: Vec<std::sync::OnceLock<Vec<u8>>>,
 }
 
 impl NativeRecordLookup {
@@ -569,10 +582,14 @@ impl NativeRecordLookup {
         let array_plans = (0..artifact.functions.len())
             .map(|_| std::sync::OnceLock::new())
             .collect();
+        let text_plans = (0..artifact.functions.len())
+            .map(|_| std::sync::OnceLock::new())
+            .collect();
         Self {
             artifact,
             by_name,
             array_plans,
+            text_plans,
         }
     }
 
@@ -591,6 +608,23 @@ impl NativeRecordLookup {
             })
             .as_ref()?;
         plan.get(instruction_index).copied()
+    }
+
+    /// Which operands of one text concatenation are temporaries: bit 0 the left, bit 1 the right.
+    fn text_temporary_bits(&self, function_index: usize, instruction_index: usize) -> u8 {
+        let Some(plan) = self.text_plans.get(function_index) else {
+            return 0;
+        };
+        plan.get_or_init(|| {
+            self.artifact
+                .functions
+                .get(function_index)
+                .map(native_backend::text_temporary_operands)
+                .unwrap_or_default()
+        })
+        .get(instruction_index)
+        .copied()
+        .unwrap_or(0)
     }
 }
 
@@ -657,10 +691,11 @@ impl NativeListArena {
             native_records: Vec::new(),
             native_record_types: Vec::new(),
             native_record_fields: Vec::new(),
-            native_record_indices: HashMap::new(),
+            native_record_indices: HashMap::default(),
             record_blocks: Vec::new(),
             record_block_starts: std::collections::BTreeMap::new(),
             record_block_records: 0,
+            open_record_block: None,
             values: Vec::new(),
             constant_values: Arc::new(Vec::new()),
             inline_tagged_base: Box::into_raw(Box::new(
@@ -734,6 +769,7 @@ impl NativeListArena {
             record_blocks,
             record_block_starts,
             record_block_records,
+            open_record_block,
             values,
             constant_values,
             inline_tagged_base: _,
@@ -795,6 +831,7 @@ impl NativeListArena {
         native_record_fields.clear();
         native_record_indices.clear();
         // A block is rare: an empty index is left alone rather than cleared on every call.
+        *open_record_block = None;
         if !record_blocks.is_empty() {
             record_blocks.clear();
             record_block_starts.clear();
@@ -1084,7 +1121,10 @@ impl NativeListArena {
     }
 
     /// The mark a function that has callers takes when it starts.
-    pub(crate) fn frame_mark(&self) -> ArenaMark {
+    pub(crate) fn frame_mark(&mut self) -> ArenaMark {
+        // Records pushed from here on go to a block of their own, so retiring what the frame
+        // made retires them with it.
+        self.open_record_block = None;
         ArenaMark {
             values: self.values.len(),
             array_views: self.array_views.items.len(),
@@ -1289,6 +1329,12 @@ impl NativeListArena {
             }
         }
         self.record_blocks.truncate(mark.record_blocks);
+        if self
+            .open_record_block
+            .is_some_and(|open| open >= self.record_blocks.len())
+        {
+            self.open_record_block = None;
+        }
         self.values.truncate(mark.values);
         self.inline_int_lists.truncate(mark.inline_int_chunks);
         if mark.inline_int_chunks > 0 {
@@ -1821,6 +1867,15 @@ impl NativeListArena {
 
     /// Hands over the array a handle names, leaving the handle empty. Only for an array the
     /// compiled function's holder plan proves is used once more, by the instruction taking it.
+    /// The array a kernel's result handle names, shared, or `None` for any other handle.
+    #[inline]
+    fn array_view_value(&self, handle: i64) -> Option<Value> {
+        let view = self
+            .array_views
+            .find_address(usize::try_from(handle).ok()?)?;
+        matches!(view.value, Value::Array(_)).then(|| view.value.clone())
+    }
+
     fn take_array_value(&mut self, handle: i64) -> Option<Value> {
         let view = self
             .array_views
@@ -2102,7 +2157,69 @@ impl NativeListArena {
                 list.owned = false;
             }
         }
-        self.register_native_record(record_index, encoded_fields)
+        self.push_record_into_block(record_index, &encoded_fields)
+    }
+
+    /// Copies a record of scalars into the open block of records (opening one when there is
+    /// none, it is full or it holds another record type) and returns its descriptor's address.
+    /// Blocks start at 64 records and double up to 8,192, so a loop that pushes a million
+    /// records registers about 130 blocks rather than a million records.
+    fn push_record_into_block(&mut self, record_index: usize, words: &[i64]) -> Option<i64> {
+        const FIRST_BLOCK_RECORDS: usize = 64;
+        const LARGEST_BLOCK_RECORDS: usize = 8192;
+        let open = self.open_record_block.filter(|index| {
+            self.record_blocks.get(*index).is_some_and(|block| {
+                block.record_index == record_index
+                    && block.descriptors.len() < block.descriptors.capacity()
+                    && block.fields.capacity() - block.fields.len() >= words.len()
+                    && block
+                        .descriptors
+                        .first()
+                        .is_none_or(|first| first.len == words.len())
+            })
+        });
+        let index = match open {
+            Some(index) => index,
+            None => {
+                let records = self
+                    .open_record_block
+                    .and_then(|index| self.record_blocks.get(index))
+                    .map_or(FIRST_BLOCK_RECORDS, |block| {
+                        block.descriptors.capacity().saturating_mul(2)
+                    })
+                    .clamp(FIRST_BLOCK_RECORDS, LARGEST_BLOCK_RECORDS);
+                let mut descriptors = Vec::new();
+                descriptors.try_reserve_exact(records).ok()?;
+                let mut fields = Vec::new();
+                fields
+                    .try_reserve_exact(records.checked_mul(words.len())?)
+                    .ok()?;
+                self.record_blocks.try_reserve(1).ok()?;
+                let index = self.record_blocks.len();
+                self.record_block_starts
+                    .insert(descriptors.as_ptr() as usize, index);
+                self.record_blocks.push(NativeRecordBlock {
+                    descriptors,
+                    fields,
+                    record_index,
+                });
+                self.open_record_block = Some(index);
+                index
+            }
+        };
+        let block = self.record_blocks.get_mut(index)?;
+        let offset = block.fields.len();
+        // Within the capacity checked above: neither vector moves.
+        block.fields.extend_from_slice(words);
+        // SAFETY: `offset + words.len()` words are initialized in `fields`.
+        let fields = unsafe { block.fields.as_ptr().add(offset) };
+        block.descriptors.push(NativeRecord {
+            fields,
+            len: words.len(),
+        });
+        let address = block.descriptors.last()? as *const NativeRecord as usize;
+        self.record_block_records = self.record_block_records.saturating_add(1);
+        i64::try_from(address).ok()
     }
 
     /// The block a record handle points into, if it names one of a block's descriptors.
@@ -2126,8 +2243,8 @@ impl NativeListArena {
             Some(first) => self.native_record(*first)?,
             None => {
                 return Some(NativeRecordBlock {
-                    descriptors: Box::new([]),
-                    fields: Box::new([]),
+                    descriptors: Vec::new(),
+                    fields: Vec::new(),
                     record_index: 0,
                 })
             }
@@ -3898,6 +4015,23 @@ impl NativeListArena {
                 if tags != [4, 4] || request.result_tag != 4 {
                     return None;
                 }
+                let temporaries = self.text_temporaries(request);
+                if temporaries & 4 != 0 {
+                    let span = runtime
+                        .artifact
+                        .functions
+                        .get(usize::try_from(request.function_index).ok()?)?
+                        .code
+                        .get(usize::try_from(request.instruction_index).ok()?)?
+                        .span;
+                    return self.append_text_to_local(
+                        arguments,
+                        tags,
+                        runtime.limits.max_text_bytes,
+                        temporaries,
+                        span,
+                    );
+                }
                 let Value::Text(left) = self.bridge_handle_argument(arguments, tags, 0)? else {
                     return None;
                 };
@@ -3908,15 +4042,39 @@ impl NativeListArena {
                 if text_bytes > runtime.limits.max_text_bytes {
                     return None;
                 }
-                let mut text = String::with_capacity(text_bytes);
-                text.push_str(left);
-                text.push_str(right);
+                // The interpreter's concatenation: one allocation of exactly the two lengths.
+                let text = SharedText::concat(left, right, 0, false);
                 // Room for the value first, so a store that cannot happen is never charged.
                 self.values.try_reserve(1).ok()?;
                 if !self.charge(size_of::<String>().saturating_add(text_bytes)) {
                     return None;
                 }
-                self.store_value(Value::Text(text.into()))
+                // An operand made just before for this concatenation alone (the digits of an
+                // f-text hole, an earlier piece of the same chain) is dead now. The interpreter
+                // frees it here; so does machine code, when it is the arena's last entry, so a
+                // loop that builds text does not leave a dead text per piece for the next
+                // safepoint to free.
+                if temporaries & 2 != 0 {
+                    self.pop_last_value(arguments[1]);
+                }
+                if temporaries & 1 != 0 {
+                    self.pop_last_value(arguments[0]);
+                }
+                self.store_value(Value::Text(text))
+            }
+            native_backend::NATIVE_BRIDGE_NUMBER_TO_TEXT => {
+                // An Int that fits a word, written without a passing `String`: the digits and
+                // the charge of the interpreter's conversion. A Float64 goes the general way.
+                if tags != [1] || request.result_tag != 4 {
+                    return None;
+                }
+                let mut digits = [0_u8; 20];
+                let text = SharedText::from(int_word_digits(arguments[0], &mut digits));
+                self.values.try_reserve(1).ok()?;
+                if !self.charge(size_of::<String>().saturating_add(text.len())) {
+                    return None;
+                }
+                self.store_value(Value::Text(text))
             }
             native_backend::NATIVE_BRIDGE_TEXT_SLICE => {
                 if tags != [4, 1, 1] || request.result_tag != 4 {
@@ -4045,6 +4203,109 @@ impl NativeListArena {
         self.store_value(Value::Record(definition.name.clone(), Shared::new(values)))
     }
 
+    /// The temporary bits of the text concatenation `request` names (see
+    /// `NativeRecordLookup::text_temporary_bits`).
+    fn text_temporaries(&self, request: &NativeOperationRequest<'_>) -> u8 {
+        let (Ok(function), Ok(instruction)) = (
+            usize::try_from(request.function_index),
+            usize::try_from(request.instruction_index),
+        ) else {
+            return 0;
+        };
+        self.record_lookup.as_ref().map_or(0, |lookup| {
+            lookup.text_temporary_bits(function, instruction)
+        })
+    }
+
+    /// `set s = s + piece` (or `return s + piece`) on a text local machine code owns (see
+    /// `native_backend::text_local_owned`): what the interpreter does. When the local's text is
+    /// growable and held only by the local, the piece is appended in place and only its bytes
+    /// are charged; otherwise the two are copied into new growable text with room for more,
+    /// charged as a new text. The local's own entry is reused, so the arena does not grow with
+    /// each append. `None`, with nothing changed, leaves the instruction to the interpreter.
+    fn append_text_to_local(
+        &mut self,
+        arguments: &[i64],
+        tags: &[i64],
+        max_text_bytes: usize,
+        temporaries: u8,
+        span: Span,
+    ) -> Option<i64> {
+        let (left, right) = (arguments[0], arguments[1]);
+        // The local's entry, when the left handle names one of the arena's values (a constant
+        // is not one).
+        let own = usize::try_from(left)
+            .ok()
+            .filter(|handle| *handle >= 1 && *handle <= self.values.len())
+            .map(|handle| handle - 1);
+        let (total, in_place) = {
+            let Value::Text(text) = self.bridge_handle_argument(arguments, tags, 0)? else {
+                return None;
+            };
+            let Value::Text(piece) = self.bridge_handle_argument(arguments, tags, 1)? else {
+                return None;
+            };
+            // `s + s` reads the text twice: the interpreter sees it held twice and copies.
+            let in_place = left != right && own.is_some() && text.appends_in_place();
+            (text.len().saturating_add(piece.len()), in_place)
+        };
+        if total > max_text_bytes {
+            return None;
+        }
+        let piece = match self.bridge_handle_argument(arguments, tags, 1)? {
+            Value::Text(piece) => SharedText::clone(piece),
+            _ => return None,
+        };
+        if in_place {
+            let own = own?;
+            // Raised here: the interpreter, handed the text back, would see it held twice and
+            // ask for a whole new text instead of the piece.
+            if !self.charge_or_error(piece.len(), span) {
+                return None;
+            }
+            let Some(Value::Text(text)) = self.values.get_mut(own) else {
+                return None;
+            };
+            if !SharedText::try_append(text, &piece) {
+                return None;
+            }
+            drop(piece);
+            if temporaries & 2 != 0 {
+                self.pop_last_value(right);
+            }
+            return Some(left);
+        }
+        let text = match self.bridge_handle_argument(arguments, tags, 0)? {
+            Value::Text(text) => {
+                SharedText::concat(text, &piece, guion_vm_core::TEXT_APPEND_MIN_CAPACITY, true)
+            }
+            _ => return None,
+        };
+        drop(piece);
+        self.values.try_reserve(1).ok()?;
+        if !self.charge(size_of::<String>().saturating_add(text.len())) {
+            return None;
+        }
+        if temporaries & 2 != 0 {
+            self.pop_last_value(right);
+        }
+        match own.and_then(|own| self.values.get_mut(own)) {
+            Some(slot) => {
+                *slot = Value::Text(text);
+                Some(left)
+            }
+            None => self.store_value(Value::Text(text)),
+        }
+    }
+
+    /// Drops the value `handle` names when it is the arena's last entry: a temporary that the
+    /// instruction consuming it was its only reader. Anything else is left alone.
+    fn pop_last_value(&mut self, handle: i64) {
+        if usize::try_from(handle).is_ok_and(|handle| handle != 0 && handle == self.values.len()) {
+            self.values.pop();
+        }
+    }
+
     pub(crate) fn execute_native_operation(
         &mut self,
         request: NativeOperationRequest<'_>,
@@ -4150,7 +4411,16 @@ impl NativeListArena {
                         // machine code (a result that does not fit a handle) can replay it,
                         // and is let go of then.
                         release_after[slot] = Some(arguments[slot]);
-                        self.decode_bridge_value(arguments[slot], argument_tags[slot])?
+                        match self.array_view_value(arguments[slot]) {
+                            Some(array) => array,
+                            None => {
+                                self.decode_bridge_value(arguments[slot], argument_tags[slot])?
+                            }
+                        }
+                    } else if let Some(array) = self.array_view_value(arguments[slot]) {
+                        // An array a kernel made: read from its view before any other kind of
+                        // handle is looked for.
+                        array
                     } else if let Some((list, _)) = self.decode_bridge_list(arguments[slot]) {
                         // A shape, the items of `array_from_list`, the parts of `array_concat`.
                         list
@@ -6034,4 +6304,24 @@ fn is_text_rows(value: &Value) -> bool {
         row,
         Value::List(items) if items.iter().all(|item| matches!(item, Value::Text(_)))
     )))
+}
+
+/// The decimal digits of `value`, as the interpreter writes an Int, in `buffer`.
+fn int_word_digits(value: i64, buffer: &mut [u8; 20]) -> &str {
+    let mut magnitude = value.unsigned_abs();
+    let mut start = buffer.len();
+    loop {
+        start -= 1;
+        buffer[start] = b'0' + (magnitude % 10) as u8;
+        magnitude /= 10;
+        if magnitude == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        start -= 1;
+        buffer[start] = b'-';
+    }
+    // SAFETY: only ASCII digits and a sign were written.
+    unsafe { std::str::from_utf8_unchecked(&buffer[start..]) }
 }

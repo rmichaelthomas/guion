@@ -102,7 +102,7 @@ struct TextScalarIndex {
 
 const TEXT_INDEX_STRIDE: usize = 64;
 /// Room reserved when appending to a text local first makes it growable.
-const TEXT_APPEND_MIN_CAPACITY: usize = 32;
+pub const TEXT_APPEND_MIN_CAPACITY: usize = 32;
 /// Texts shorter than this are scanned directly; indexing them would cost more than it saves.
 const TEXT_INDEX_MIN_BYTES: usize = 4096;
 

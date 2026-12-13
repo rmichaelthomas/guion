@@ -1213,12 +1213,211 @@ fn text_append_to_local(function: &Function, types: &NativeTypeStates) -> Option
                     return None;
                 }
                 if depth == left_depth {
-                    return matches!(function.code[ip].op, Op::Load(source) if source == *slot)
-                        .then_some(add_ip);
+                    // A local machine code owns is appended to in place there too.
+                    let owned = || {
+                        let depths = stack_depths(function)?;
+                        let mut targets = vec![false; function.code.len()];
+                        for instruction in &function.code {
+                            if let Op::Jump(target) | Op::JumpIfFalse(target) = instruction.op {
+                                *targets.get_mut(target)? = true;
+                            }
+                        }
+                        text_temporary_operands(function)
+                            .get(add_ip)
+                            .map(|bits| bits & 4 != 0)
+                            .filter(|owned| *owned)
+                            .map(|_| text_local_owned(function, &depths, &targets, *slot).is_ok())
+                    };
+                    return (matches!(function.code[ip].op, Op::Load(source) if source == *slot)
+                        && owned() != Some(true))
+                    .then_some(add_ip);
                 }
             }
             None
         })
+}
+
+/// For each text concatenation (`Op::Add`), which of its operands are temporaries: bit 0 the
+/// left, bit 1 the right. An operand is a temporary when the instruction that made it is a
+/// conversion of a number to text or another concatenation, in the same straight run of code,
+/// so the concatenation is the only thing that reads it and nothing else holds its handle.
+///
+/// Bit 2 marks `set s = s + piece` (and `return s + piece`) on a text local machine code owns
+/// (see `text_local_owned`): the concatenation appends to the local's text in place, as the
+/// interpreter does.
+pub(crate) fn text_temporary_operands(function: &Function) -> Vec<u8> {
+    let count = function.code.len();
+    let mut plan = vec![0_u8; count];
+    let Some(depths) = stack_depths(function) else {
+        return plan;
+    };
+    let mut targets = vec![false; count];
+    for instruction in &function.code {
+        if let Op::Jump(target) | Op::JumpIfFalse(target) = instruction.op {
+            if let Some(slot) = targets.get_mut(target) {
+                *slot = true;
+            }
+        }
+    }
+    let mut owned: Vec<Option<bool>> =
+        vec![None; function.local_count.max(function.parameters.len())];
+    // The instruction that pushed each value on the stack, where it is known.
+    let mut producers: Vec<Option<usize>> = Vec::new();
+    for ip in 0..count {
+        let Some(depth) = depths[ip] else {
+            producers.clear();
+            continue;
+        };
+        if targets[ip] || producers.len() != depth {
+            producers = vec![None; depth];
+        }
+        let op = &function.code[ip].op;
+        let Some((pops, pushes)) = stack_effect(op) else {
+            producers.clear();
+            continue;
+        };
+        if matches!(op, Op::Add) && depth >= 2 {
+            let fresh = |producer: Option<usize>| {
+                producer.is_some_and(|producer| {
+                    matches!(function.code[producer].op, Op::NumberToText | Op::Add)
+                })
+            };
+            let left = producers[depth - 2];
+            plan[ip] = u8::from(fresh(left)) | (u8::from(fresh(producers[depth - 1])) << 1);
+            let appended = match (
+                left.map(|producer| &function.code[producer].op),
+                function.code.get(ip + 1).map(|next| &next.op),
+            ) {
+                (Some(Op::Load(source)), Some(Op::Store(target)))
+                    if source == target && !targets.get(ip + 1).copied().unwrap_or(true) =>
+                {
+                    Some(*target)
+                }
+                // `return s + piece`: the interpreter lets go of the local first and appends
+                // in place too.
+                (Some(Op::Load(source)), Some(Op::Return))
+                    if !targets.get(ip + 1).copied().unwrap_or(true) =>
+                {
+                    Some(*source)
+                }
+                _ => None,
+            };
+            if let Some(slot) = appended {
+                let in_place = match owned.get(slot).copied().flatten() {
+                    Some(known) => known,
+                    None => {
+                        let known = text_local_owned(function, &depths, &targets, slot).is_ok();
+                        if let Some(entry) = owned.get_mut(slot) {
+                            *entry = Some(known);
+                        }
+                        known
+                    }
+                };
+                if in_place {
+                    plan[ip] |= 4;
+                }
+            }
+        }
+        producers.truncate(depth.saturating_sub(pops));
+        producers.extend(std::iter::repeat_n(Some(ip), pushes));
+    }
+    plan
+}
+
+/// The instruction that consumes the value the `Load` at `ip` leaves on the stack, and which of
+/// its operands that value is (0 is the first it pops, the deepest). The scan follows
+/// straight-line code; a branch or a join before the consumer is reported as not provable.
+fn load_consumer(
+    function: &Function,
+    depths: &[Option<usize>],
+    targets: &[bool],
+    ip: usize,
+) -> Result<(usize, usize), usize> {
+    let position = depths.get(ip).copied().flatten().ok_or(ip)?;
+    let mut at = ip + 1;
+    loop {
+        let instruction = function.code.get(at).ok_or(at)?;
+        if targets.get(at).copied().unwrap_or(true) {
+            return Err(at);
+        }
+        let before = depths.get(at).copied().flatten().ok_or(at)?;
+        let (pops, _) = stack_effect(&instruction.op).ok_or(at)?;
+        let floor = before.checked_sub(pops).ok_or(at)?;
+        if floor > position {
+            if matches!(
+                instruction.op,
+                Op::Jump(_) | Op::JumpIfFalse(_) | Op::Return
+            ) {
+                return Err(at);
+            }
+            at += 1;
+            continue;
+        }
+        return Ok((at, position - floor));
+    }
+}
+
+/// Whether the text local `slot` holds text no one else holds, at every append to it, because
+/// of how the function is written, so that appending in place (and charging only the appended
+/// bytes, when the text has room) agrees with the interpreter, which counts the holders of the
+/// text as it runs:
+///
+/// - the local is not a parameter, and every store into it is of text made right there (a
+///   constant, a concatenation, a number written as text), at an instruction no jump lands on;
+/// - every load of it is consumed by an operation that reads the text and keeps nothing of it:
+///   its length, a comparison, `print`, `text_find`, a concatenation (which makes new text), or
+///   `return`.
+///
+/// `Err` holds the first instruction that breaks this. Copying the text into another local,
+/// passing it to a call, storing it in a list or record or capturing it all end up here, and
+/// those functions stay in the interpreter.
+pub(crate) fn text_local_owned(
+    function: &Function,
+    depths: &[Option<usize>],
+    targets: &[bool],
+    slot: usize,
+) -> Result<(), usize> {
+    if slot < function.parameters.len() {
+        return Err(0);
+    }
+    for (ip, instruction) in function.code.iter().enumerate() {
+        match &instruction.op {
+            Op::Store(target) if *target == slot => {
+                let made_here = ip > 0
+                    && !targets[ip]
+                    && matches!(
+                        &function.code[ip - 1].op,
+                        Op::Const(Value::Text(_)) | Op::Add | Op::NumberToText
+                    );
+                if !made_here {
+                    return Err(ip);
+                }
+            }
+            Op::Load(source) if *source == slot => {
+                let (consumer, _) = load_consumer(function, depths, targets, ip)?;
+                let reads = matches!(
+                    function.code[consumer].op,
+                    Op::Length
+                        | Op::Equal
+                        | Op::NotEqual
+                        | Op::Less
+                        | Op::LessEqual
+                        | Op::Greater
+                        | Op::GreaterEqual
+                        | Op::Print
+                        | Op::PrintErr
+                        | Op::TextFind
+                        | Op::Add
+                        | Op::Return
+                );
+                if !reads {
+                    return Err(consumer);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn recursive_functions(functions: &[Function]) -> Vec<bool> {

@@ -55,14 +55,22 @@ fn main() -> Int:
     );
     assert_eq!(output, vm.take_output());
     let compile_profile = native.native_compile_profile();
-    let build = compile_profile["rejected_functions"]
+    let rejected = compile_profile["rejected_functions"]
         .as_array()
-        .expect("native compile profile lists rejected functions")
+        .expect("native compile profile lists rejected functions");
+    // `build` owns its text local, so machine code appends in place as the interpreter does;
+    // `main` copies its local (`let before = s`, a push), so the interpreter, which counts who
+    // holds the text, keeps it.
+    assert!(
+        rejected.iter().all(|function| function["name"] != "build"),
+        "{rejected:?}"
+    );
+    let main = rejected
         .iter()
-        .find(|function| function["name"] == "build")
-        .expect("text append loop stays in the VM")
+        .find(|function| function["name"] == "main")
+        .expect("a text local that is shared stays in the VM")
         .clone();
-    assert_eq!(build["reason_code"], "text_append_to_local");
+    assert_eq!(main["reason_code"], "text_append_to_local");
 }
 
 #[test]

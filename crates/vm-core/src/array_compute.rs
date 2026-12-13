@@ -700,7 +700,7 @@ fn arithmetic<T: Numeric>(
         AddScalar | SubScalar | MulScalar | DivScalar => Some(scalar_array::<T>(&args[1])?),
         _ => None,
     };
-    let name = &function.guest_name();
+    let name = function.static_guest_name();
     match function {
         Add | AddScalar => zip_numeric(args, scalar, charge, name, true, T::add_raw),
         Sub | SubScalar => zip_numeric(args, scalar, charge, name, true, T::sub_raw),
@@ -731,7 +731,7 @@ fn compare<T: Element>(
         }
         _ => array_arg(args, 1)?,
     };
-    let name = &function.guest_name();
+    let name = function.static_guest_name();
     let test: fn(&T, &T) -> bool = match function {
         Eq | EqScalar => |x, y| x == y,
         Ne | NeScalar => |x, y| x != y,
@@ -780,7 +780,7 @@ fn float_math<T: Element>(
         0.0
     };
     let math = math_function(function);
-    let name = &function.guest_name();
+    let name = function.static_guest_name();
     map_owned(args, charge, name, |x: T| {
         let x = x.to_f64();
         let result = match math {
@@ -955,7 +955,7 @@ fn reduce<T: Element>(function: ArrayFunction, args: &[Value]) -> Result<Value, 
     use ArrayFunction::*;
     let array = array_arg(args, 0)?;
     let items = T::items(&array.data);
-    let name = &function.guest_name();
+    let name = function.static_guest_name();
     match function {
         Sum if T::TYPE.is_integer() => {
             let mut sum = ExactSum::default();
@@ -1063,7 +1063,7 @@ fn reduce_axis<T: Numeric>(
     let (outer, extent, inner, shape) = axis_parts(array, int_arg(args, 1)?)?;
     let items = T::items(&array.data);
     let size = outer * inner;
-    let name = &function.guest_name();
+    let name = function.static_guest_name();
     if extent == 0 && size > 0 && function != SumAxis {
         return Err(empty_error(name));
     }
@@ -1262,7 +1262,7 @@ fn order<T: Numeric>(
     use ArrayFunction::*;
     let array = array_arg(args, 0)?;
     let items = T::items(&array.data);
-    let name = &function.guest_name();
+    let name = function.static_guest_name();
     if function == Cumsum {
         charge(array_bytes(T::TYPE, 1, items.len()))?;
         let mut out = Vec::with_capacity(items.len());
