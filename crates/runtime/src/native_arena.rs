@@ -322,6 +322,9 @@ pub(crate) struct NativeListArena {
     /// through a function value, by the closure's captured values (held so the address names
     /// them for as long as the entry stays). The entries are the arena's own, and go with them.
     capture_cache: Vec<(Shared<Vec<Value>>, Vec<i64>)>,
+    /// The native lists made from the interpreter's lists inside an `Option` or `Result`, by the
+    /// value's handle and the list's type, so reading one out twice reads one list.
+    adopted_lists: std::collections::HashMap<(i64, i64), i64>,
     /// Records a batch of calls reads in place (see `NATIVE_BORROWED_HANDLE_BASE`): the items of
     /// a list that outlives the batch, owned by the caller's arena or by the interpreter's list.
     /// Kept through `reset`, cleared when the entry goes back to its pool.
@@ -363,6 +366,57 @@ pub(crate) const NATIVE_SAFEPOINT_RECORD_LIST_TAG: i64 = 8;
 /// Safepoint root kind for a list of records of scalars: the list's records are copied into one
 /// block (`NativeRecordBlock`) and the list stored again over the copies, with the room it had.
 pub(crate) const NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG: i64 = 9;
+/// Safepoint root kinds for a list of `Int` or `Bool` rows and a list of `Float64` rows made by
+/// machine code: a handle list of row descriptors, stored again row by row with the room each had.
+pub(crate) const NATIVE_SAFEPOINT_INT_ROWS_TAG: i64 = 10;
+pub(crate) const NATIVE_SAFEPOINT_FLOAT_ROWS_TAG: i64 = 11;
+
+/// Safepoint root kinds from here up name a type the arena keeps in `intern_type`'s table: a
+/// value whose type has a list inside (an `Option` or `Result` of one), materialized by that type
+/// and stored again.
+pub(crate) const NATIVE_SAFEPOINT_TYPED_BASE: i64 = 64;
+
+/// The `kind` word `native_make_tagged_value` takes to adopt the list an `Option` or `Result`
+/// holds as a list machine code can read (`NativeListArena::adopt_list_payload`).
+pub(crate) const NATIVE_ADOPT_LIST: i64 = 100;
+
+static INTERNED_TYPES: std::sync::Mutex<Vec<guion_model::Type>> = std::sync::Mutex::new(Vec::new());
+
+/// A number that names `ty` for as long as the process runs; the same type always gets the same
+/// number.
+pub(crate) fn intern_type(ty: &guion_model::Type) -> i64 {
+    let mut table = INTERNED_TYPES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let index = table
+        .iter()
+        .position(|known| known == ty)
+        .unwrap_or_else(|| {
+            table.push(ty.clone());
+            table.len() - 1
+        });
+    i64::try_from(index).unwrap_or(0)
+}
+
+fn interned_type(index: i64) -> Option<guion_model::Type> {
+    INTERNED_TYPES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(usize::try_from(index).ok()?)
+        .cloned()
+}
+
+/// The words of a list of rows taken out of the arena at a safepoint, with the room the outer
+/// list and each row had (the next push is charged by it).
+struct RowsSnapshot {
+    capacity: usize,
+    rows: Vec<RowWords>,
+}
+
+enum RowWords {
+    Ints(Vec<i64>),
+    Floats(Vec<Float64>, bool),
+}
 
 /// Records of scalars kept together for one list (see `NativeListArena::record_blocks`): the
 /// descriptors and the words they point into, each one allocation.
@@ -653,6 +707,7 @@ impl NativeListArena {
             spare_float_lists: Vec::new(),
             spare_int_lists: Vec::new(),
             capture_cache: Vec::new(),
+            adopted_lists: std::collections::HashMap::new(),
             borrowed: std::ptr::null(),
             borrowed_len: 0,
         }
@@ -718,12 +773,14 @@ impl NativeListArena {
             spare_float_lists: _,
             spare_int_lists: _,
             capture_cache,
+            adopted_lists,
             // Kept: a batch sets them once for all of its calls, and its entry clears them when
             // it goes back to the pool (`clear_borrowed`).
             borrowed: _,
             borrowed_len: _,
         } = self;
         capture_cache.clear();
+        adopted_lists.clear();
         float_lists.clear();
         boxed_float_lists.clear();
         array_views.clear();
@@ -1158,6 +1215,10 @@ impl NativeListArena {
             | NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG => usize::try_from(handle)
                 .ok()
                 .and_then(|address| self.handle_lists.pushed_since(mark.handle_lists, address)),
+            NATIVE_SAFEPOINT_INT_ROWS_TAG | NATIVE_SAFEPOINT_FLOAT_ROWS_TAG => {
+                self.root_since(4, handle, mark)
+            }
+            typed if typed >= NATIVE_SAFEPOINT_TYPED_BASE => self.root_since(4, handle, mark),
             4 => {
                 if native_backend::native_fn_immediate_index(handle).is_some()
                     || self.constant_value(handle).is_some()
@@ -1194,6 +1255,7 @@ impl NativeListArena {
     /// Drops every entry made after `mark`.
     fn truncate_to_mark(&mut self, mark: &ArenaMark) {
         self.capture_cache.clear();
+        self.adopted_lists.clear();
         if !self.boxed_float_lists.is_empty() {
             if let Some(tail) = self.float_lists.items.get(mark.float_lists..) {
                 for list in tail {
@@ -1245,6 +1307,98 @@ impl NativeListArena {
                 last.truncate(mark.tagged_last);
             }
         }
+    }
+
+    /// The rows of a handle list of row descriptors machine code made, as words with the room each
+    /// list has. `None` for a list the arena holds in any other way.
+    fn snapshot_rows(&self, handle: i64, floats: bool) -> Option<RowsSnapshot> {
+        let outer = self.handle_list(handle)?;
+        // SAFETY: a descriptor's data holds `len` words while the arena lives.
+        let encoded = unsafe { std::slice::from_raw_parts(outer.data, outer.len) };
+        let capacity = if outer.inline_storage {
+            encoded.len()
+        } else {
+            self.handle_storage
+                .get(outer.storage_id)
+                .map_or(encoded.len(), Vec::capacity)
+                .max(encoded.len())
+        };
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(encoded.len()).ok()?;
+        for row in encoded {
+            if floats {
+                let list = self.float_list(*row)?;
+                // SAFETY: as above.
+                let bits = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+                let room = if list.inline_storage {
+                    list.len
+                } else {
+                    self.float_storage.get(list.storage_id)?.capacity()
+                };
+                let mut items = Vec::new();
+                items.try_reserve_exact(room.max(list.len)).ok()?;
+                for word in bits {
+                    items.push(Float64::new(f64::from_bits(*word))?);
+                }
+                let boxed = self
+                    .boxed_float_lists
+                    .contains(&(list as *const NativeFloatList as usize));
+                rows.push(RowWords::Floats(items, boxed));
+            } else {
+                let list = self.int_list(*row)?;
+                // SAFETY: as above.
+                let words = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+                let room = if list.inline_storage {
+                    list.len
+                } else {
+                    self.int_storage.get(list.storage_id)?.capacity()
+                };
+                let mut items = Vec::new();
+                items.try_reserve_exact(room.max(list.len)).ok()?;
+                items.extend_from_slice(words);
+                rows.push(RowWords::Ints(items));
+            }
+        }
+        Some(RowsSnapshot { capacity, rows })
+    }
+
+    /// Stores a snapshot of rows again; the handle of the outer list.
+    fn restore_rows(&mut self, snapshot: RowsSnapshot) -> Option<i64> {
+        let mut encoded = Vec::new();
+        encoded
+            .try_reserve_exact(snapshot.capacity.max(snapshot.rows.len()))
+            .ok()?;
+        for row in snapshot.rows {
+            encoded.push(match row {
+                RowWords::Ints(words) => self.store_owned_int_words(words)?,
+                RowWords::Floats(items, boxed) => {
+                    self.float_storage.try_reserve(1).ok()?;
+                    self.float_lists.try_reserve(1).ok()?;
+                    if boxed {
+                        self.boxed_float_lists.try_reserve(1).ok()?;
+                    }
+                    let storage_id = self.float_storage.len();
+                    self.float_storage.push(items);
+                    let storage = self.float_storage.last_mut()?;
+                    let descriptor = Box::new(NativeFloatList {
+                        data: storage.as_mut_ptr().cast::<u64>(),
+                        len: storage.len(),
+                        storage_id,
+                        owned: true,
+                        inline_storage: false,
+                        inline: [0; NATIVE_INLINE_LIST_ITEMS],
+                    });
+                    let address = (&*descriptor as *const NativeFloatList) as usize;
+                    self.float_lists.push(descriptor);
+                    if boxed {
+                        self.boxed_float_lists.insert(address);
+                    }
+                    i64::try_from(address).ok()?
+                }
+            });
+        }
+        self.store_owned_handle_words(encoded, snapshot.capacity)
+            .ok()
     }
 
     /// Retire every handle that is not reachable from the supplied live locals.
@@ -1349,6 +1503,7 @@ impl NativeListArena {
         // A list of records of scalars keeps its records as one block, copied here before the
         // arena lets go of them. Two roots naming one list get a copy each, as text lists do.
         let mut blocks: Vec<Option<NativeRecordBlock>> = Vec::with_capacity(roots.len());
+        let mut row_snapshots: Vec<Option<RowsSnapshot>> = Vec::with_capacity(roots.len());
         for (root, carry) in roots.iter().zip(&carried) {
             // The room a text list has for pushes, which is what the interpreter's list charges
             // by.
@@ -1387,9 +1542,56 @@ impl NativeListArena {
                         return false;
                     }
                 }
+                row_snapshots.push(None);
                 continue;
             }
             blocks.push(None);
+            if *carry
+                && matches!(
+                    root[1],
+                    NATIVE_SAFEPOINT_INT_ROWS_TAG | NATIVE_SAFEPOINT_FLOAT_ROWS_TAG
+                )
+            {
+                // Rows machine code made are kept as words; a list of rows the interpreter
+                // handed over is its own value and is stored again as it is.
+                if self.value(root[2]).is_none() && self.handle_list(root[2]).is_some() {
+                    match self.snapshot_rows(root[2], root[1] == NATIVE_SAFEPOINT_FLOAT_ROWS_TAG) {
+                        Some(snapshot) => {
+                            live.push(None);
+                            row_snapshots.push(Some(snapshot));
+                            continue;
+                        }
+                        None => {
+                            self.restore_lists(kept_ints, kept_floats);
+                            return false;
+                        }
+                    }
+                }
+                match self.value(root[2]).cloned() {
+                    Some(value) => {
+                        live.push(Some(value));
+                        row_snapshots.push(None);
+                        continue;
+                    }
+                    None => {
+                        self.restore_lists(kept_ints, kept_floats);
+                        return false;
+                    }
+                }
+            }
+            row_snapshots.push(None);
+            if *carry && root[1] >= NATIVE_SAFEPOINT_TYPED_BASE {
+                let value = interned_type(root[1] - NATIVE_SAFEPOINT_TYPED_BASE)
+                    .and_then(|ty| self.materialize_native_typed(root[2], &ty));
+                match value {
+                    Some(value) => live.push(Some(value)),
+                    None => {
+                        self.restore_lists(kept_ints, kept_floats);
+                        return false;
+                    }
+                }
+                continue;
+            }
             if !carry
                 || !matches!(
                     root[1],
@@ -1426,12 +1628,31 @@ impl NativeListArena {
         self.truncate_to_mark(mark);
         self.baseline_valid = false;
         self.restore_lists(kept_ints, kept_floats);
-        for (((root, value), capacity), block) in roots
+        for ((((root, value), capacity), block), snapshot) in roots
             .iter_mut()
             .zip(live)
             .zip(capacities.iter().copied())
             .zip(blocks)
+            .zip(row_snapshots)
         {
+            if let Some(snapshot) = snapshot {
+                match self.restore_rows(snapshot) {
+                    Some(handle) => {
+                        root[2] = handle;
+                        continue;
+                    }
+                    None => {
+                        self.host_error.get_or_insert_with(|| {
+                            RuntimeError::new(
+                                "R_ALLOCATION_LIMIT",
+                                "native arena could not retain a live value",
+                                Span::default(),
+                            )
+                        });
+                        return true;
+                    }
+                }
+            }
             if root[1] == NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG {
                 let Some(block) = block else { continue };
                 let stored = self
@@ -1498,6 +1719,13 @@ impl NativeListArena {
                     }
                     _ => None,
                 }
+            } else if matches!(
+                root[1],
+                NATIVE_SAFEPOINT_INT_ROWS_TAG | NATIVE_SAFEPOINT_FLOAT_ROWS_TAG
+            ) {
+                self.store_value(value)
+            } else if root[1] >= NATIVE_SAFEPOINT_TYPED_BASE {
+                self.encode_native_value(value)
             } else if root[1] == 4 && is_array_list(&value) {
                 self.store_native_array_list(&value)
             } else if root[1] == 4 && matches!(value, Value::List(_)) {
@@ -2143,9 +2371,22 @@ impl NativeListArena {
         if descriptor_value.kind == NATIVE_TAGGED_OPTION_NONE {
             return Some(0);
         }
-        let payload =
-            self.decode_bridge_value(descriptor_value.payload, descriptor_value.payload_tag)?;
-        let bytes = size_of::<Value>().saturating_add(cloned_value_allocation(&payload));
+        let payload_bytes = match self
+            .decode_bridge_value(descriptor_value.payload, descriptor_value.payload_tag)
+        {
+            Some(payload) => cloned_value_allocation(&payload),
+            // A list machine code made is shared by a clone, as the interpreter's is: it
+            // allocates nothing.
+            None if descriptor_value.payload_tag == 4
+                && (self.int_list(descriptor_value.payload).is_some()
+                    || self.float_list(descriptor_value.payload).is_some()
+                    || self.handle_list(descriptor_value.payload).is_some()) =>
+            {
+                0
+            }
+            None => return None,
+        };
+        let bytes = size_of::<Value>().saturating_add(payload_bytes);
         let charge = u64::try_from(bytes).unwrap_or(u64::MAX);
         // The generated code has no Rust reference to this descriptor while the
         // callback runs; update only its cached quota field.
@@ -2157,8 +2398,45 @@ impl NativeListArena {
         self.constant_value(handle).is_some()
             || self.value(handle).is_some()
             || self.handle_list(handle).is_some()
+            || self.int_list(handle).is_some()
+            || self.float_list(handle).is_some()
             || self.native_record(handle).is_some()
             || self.tagged_value(handle).is_some()
+    }
+
+    /// The list an `Option` or `Result` holds, as a list machine code can read: the handle itself
+    /// when machine code made the list, otherwise a native copy of the interpreter's list (not
+    /// owned, so nothing appends to it in place). `ty` names the list's type (`intern_type`).
+    /// Nothing is charged: the list exists already.
+    pub(crate) fn adopt_list_payload(&mut self, handle: i64, ty: i64) -> Option<i64> {
+        let guion_model::Type::List(item) = interned_type(ty)? else {
+            return None;
+        };
+        let native = match &*item {
+            Type::Int | Type::Bool => self.int_list(handle).is_some(),
+            Type::Float64 => self.float_list(handle).is_some(),
+            Type::Text | Type::List(_) => {
+                self.handle_list(handle).is_some() && self.value(handle).is_none()
+            }
+            _ => return None,
+        };
+        if native {
+            return Some(handle);
+        }
+        if let Some(adopted) = self.adopted_lists.get(&(handle, ty)) {
+            return Some(*adopted);
+        }
+        let value = self.value(handle)?.clone();
+        let adopted = match &*item {
+            Type::List(row) => self.store_native_rows(&value, row),
+            Type::Int | Type::Bool | Type::Float64 | Type::Text => {
+                self.store_native_list(&value, &item, false)
+            }
+            _ => None,
+        }?;
+        self.adopted_lists.try_reserve(1).ok()?;
+        self.adopted_lists.insert((handle, ty), adopted);
+        Some(adopted)
     }
 
     pub(crate) fn ensure_tagged_capacity(&mut self) -> Option<()> {

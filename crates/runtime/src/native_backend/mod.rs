@@ -592,6 +592,20 @@ fn native_bridge_tag(ty: &Type) -> i64 {
 // the whole value. Lists are allowed only at the outer level.
 const MAX_NESTED_RECORD_DEPTH: usize = 8;
 
+/// A row: a list of `Int`, `Float64`, `Bool` or `Text`, held by a list of rows as the handle of
+/// its own descriptor.
+fn native_row_type(ty: &Type) -> bool {
+    matches!(ty, Type::List(item) if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text))
+}
+
+/// A list an `Option` or `Result` can hold that machine code reads out and carries across a loop
+/// safepoint: a list of `Int`, `Float64`, `Bool` or `Text`, or a list of such rows.
+pub(crate) fn native_adoptable_list(ty: &Type) -> bool {
+    matches!(ty, Type::List(item)
+        if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text)
+            || native_row_type(item))
+}
+
 fn native_scalar(ty: &Type) -> bool {
     matches!(ty, Type::Int | Type::Float64 | Type::Bool)
 }
@@ -1311,8 +1325,9 @@ impl<'a> ListFlow<'a> {
         Some(flow)
     }
 
-    /// Whether code that starts at `start` can reach an in-place update of a list local.
-    fn reaches_list_update(&self, start: usize) -> bool {
+    /// Whether code that starts at `start` can reach an in-place update of the list local
+    /// `first` or `second` (the two names of one list).
+    fn reaches_list_update(&self, start: usize, first: usize, second: usize) -> bool {
         let mut seen = vec![false; self.function.code.len()];
         let mut pending = vec![start];
         while let Some(ip) = pending.pop() {
@@ -1323,7 +1338,12 @@ impl<'a> ListFlow<'a> {
                 continue;
             }
             match &instruction.op {
-                Op::ListSetLocal(_) | Op::ListPushLocal(_) | Op::JsonPushLocal(_) => return true,
+                Op::ListSetLocal(slot) | Op::ListPushLocal(slot)
+                    if *slot == first || *slot == second =>
+                {
+                    return true;
+                }
+                Op::JsonPushLocal(_) => return true,
                 Op::Return => {}
                 Op::Jump(target) => pending.push(*target),
                 Op::JumpIfFalse(target) => {
@@ -1346,9 +1366,12 @@ impl<'a> ListFlow<'a> {
             .map(|ip| {
                 ip > 0
                     && !self.jump_targets[ip]
-                    && matches!(code[ip].op, Op::Store(_))
-                    && matches!(code[ip - 1].op, Op::Load(_))
-                    && !self.reaches_list_update(ip + 1)
+                    && match (&code[ip - 1].op, &code[ip].op) {
+                        (Op::Load(source), Op::Store(target)) => {
+                            !self.reaches_list_update(ip + 1, *source, *target)
+                        }
+                        _ => false,
+                    }
             })
             .collect();
         // Keep a copy only while every use of the new name reads; one copy dropped can make
@@ -1477,7 +1500,7 @@ fn list_local_is_exclusive(
                                     | Type::Text
                                     | Type::Array(_)
                                     | Type::Record(_)
-                            )
+                            ) || native_row_type(item)
                         }
                         // A literal of floats is packed storage; an empty one is not the same
                         // value as `[]` of floats, and the types of its items are not known here.
@@ -1521,19 +1544,32 @@ fn function_returns_fresh_lists(functions: &[Function], index: usize, visiting: 
         return false;
     };
     if !matches!(&function.result, Type::List(item)
-        if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Array(_) | Type::Record(_)))
+        if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Array(_) | Type::Record(_))
+            || native_row_type(item))
         || visiting.contains(&index)
     {
         return false;
     }
-    list_returns_blocker(function, functions, &[visiting, &[index][..]].concat()).is_none()
+    list_returns_blocker(
+        function,
+        functions,
+        &[visiting, &[index][..]].concat(),
+        true,
+    )
+    .is_none()
 }
 
 /// The first `Return` of a list-returning function whose list is not known to be fresh.
+///
+/// `fresh_only` asks whether every list is fresh (what a caller needs to know to append to the
+/// result in place). Without it, a function may also hand back a list parameter (or a captured
+/// list, which arrives as one) that it only reads: the holders are the caller's, so the callers
+/// are the ones that must not append to the result, and `function_returns_fresh_lists` says so.
 fn list_returns_blocker(
     function: &Function,
     functions: &[Function],
     visiting: &[usize],
+    fresh_only: bool,
 ) -> Option<usize> {
     if !matches!(function.result, Type::List(_)) {
         return None;
@@ -1559,11 +1595,29 @@ fn list_returns_blocker(
                 | Op::SortBy(_)
                 | Op::SortByKey(_)
                 | Op::SortByIntKey(_) => true,
-                Op::Call(target, _) => function_returns_fresh_lists(functions, *target, visiting),
-                Op::Load(slot) => {
-                    *slot >= function.parameters.len()
-                        && list_local_is_exclusive(&flow, *slot, true, visiting).is_ok()
+                Op::Call(target, _) => {
+                    function_returns_fresh_lists(functions, *target, visiting)
+                        || (!fresh_only
+                            && !visiting.contains(target)
+                            && functions.get(*target).is_some_and(|callee| {
+                                list_returns_blocker(
+                                    callee,
+                                    functions,
+                                    &[visiting, &[*target][..]].concat(),
+                                    false,
+                                )
+                                .is_none()
+                            }))
                 }
+                Op::Load(slot) if *slot < function.parameters.len() => {
+                    !fresh_only
+                        && function.parameters[*slot] == function.result
+                        && !function.code.iter().any(|other| {
+                            matches!(&other.op, Op::Store(stored) | Op::ListSetLocal(stored)
+                                | Op::ListPushLocal(stored) if stored == slot)
+                        })
+                }
+                Op::Load(slot) => list_local_is_exclusive(&flow, *slot, true, visiting).is_ok(),
                 _ => false,
             };
         if !fresh {
@@ -1896,7 +1950,19 @@ fn infer_native_types(
                     && functions.get(*target).is_some_and(|callee| {
                         is_text_appender(callee)
                             || (matches!(callee.result, Type::List(_) | Type::Map(_))
-                                && callee.parameters.contains(&callee.result))
+                                && callee.parameters.contains(&callee.result)
+                                // A callee that only hands the collection back copies nothing.
+                                && callee.code.iter().any(|inner| {
+                                    matches!(
+                                        inner.op,
+                                        Op::MapSet
+                                            | Op::ListPush
+                                            | Op::ListSet
+                                            | Op::ListPushLocal(_)
+                                            | Op::ListSetLocal(_)
+                                            | Op::Call(_, _)
+                                    )
+                                }))
                     })
             }
             _ => false,
@@ -1906,7 +1972,7 @@ fn infer_native_types(
             return None;
         }
     }
-    if let Some(blocker) = list_returns_blocker(function, functions, &[]) {
+    if let Some(blocker) = list_returns_blocker(function, functions, &[], false) {
         *blocking_ip = Some(blocker);
         return None;
     }
@@ -1937,6 +2003,33 @@ fn infer_native_types(
             matches!(instruction.op, Op::ListSetLocal(slot) if slot < function.parameters.len())
         }) {
             return None;
+        }
+        // A list handed to a call is not the only holder after it: the callee may return it,
+        // and the interpreter then copies it on the update. Machine code updates in place.
+        let updated: Vec<usize> = function
+            .code
+            .iter()
+            .filter_map(|instruction| match instruction.op {
+                Op::ListSetLocal(slot) => Some(slot),
+                _ => None,
+            })
+            .collect();
+        if let Some(flow) = ListFlow::new(function, functions) {
+            for (ip, instruction) in function.code.iter().enumerate() {
+                if let Op::Load(slot) = instruction.op {
+                    if updated.contains(&slot) {
+                        if let Err(at) = flow.load_is_read_only(ip, &[], &flow.alias_stores) {
+                            if matches!(
+                                function.code.get(at).map(|next| &next.op),
+                                Some(Op::Call(_, _) | Op::CallFn(_))
+                            ) {
+                                *blocking_ip = Some(at);
+                                return None;
+                            }
+                        }
+                    }
+                }
+            }
         }
         let mut read_fields = std::collections::HashSet::new();
         for instruction in &function.code[..first_update] {
@@ -2077,6 +2170,8 @@ fn infer_native_types(
                             | Op::SortByIntKey(_)
                             | Op::ParallelMap(_)
                             | Op::CallFn(_)
+                            | Op::Unwrap
+                            | Op::GetError
                     )
                 {
                     return None;
@@ -2092,6 +2187,19 @@ fn infer_native_types(
                             if updated == *slot)
                     })
                 {
+                    return None;
+                }
+                // A list unwrapped from an Option or Result is held by the value too, so the
+                // function that binds it may only read it.
+                let unwrapped = matches!(
+                    function.code.get(ip.wrapping_sub(1))?.op,
+                    Op::Unwrap | Op::GetError
+                );
+                let updated = function.code.iter().any(|instruction| {
+                    matches!(instruction.op, Op::ListSetLocal(updated) | Op::ListPushLocal(updated)
+                        if updated == *slot)
+                });
+                if unwrapped && matches!(&ty, Type::List(_)) && updated {
                     return None;
                 }
                 let local = state.locals.get_mut(*slot)?;
@@ -2247,9 +2355,12 @@ fn infer_native_types(
             Op::Unwrap => {
                 let ty = state.stack.pop()?;
                 match ty {
-                    // A list inside a Result or Option is a value of the interpreter's, not a
-                    // native list descriptor, so reading it out as one would be wrong.
-                    Type::Result(ok, _) | Type::Option(ok) if !matches!(*ok, Type::List(_)) => {
+                    // A list inside a Result or Option may be the interpreter's own value, not a
+                    // native list descriptor; reading it out adopts it as one (see
+                    // `adopt_list_payload`), for the lists machine code can adopt.
+                    Type::Result(ok, _) | Type::Option(ok)
+                        if !matches!(*ok, Type::List(_)) || native_adoptable_list(&ok) =>
+                    {
                         state.stack.push(*ok)
                     }
                     _ => return None,
@@ -2809,11 +2920,9 @@ fn infer_native_types(
                 };
                 let item = *item;
                 // A list of rows (lists of Int, Float64, Bool or Text) is walked by the host,
-                // which hands each row to the function as a list argument; the sorts and
-                // `try_map_list` stay with lists of words.
-                let rows = native_higher_order_row_tag(&item).is_some()
-                    && code < NATIVE_LIST_OP_SORT_BY
-                    && !matches!(op, Op::HigherOrder(HigherOrderKind::TryMapList));
+                // which hands each row to the function as a list argument; the sorts run the
+                // interpreter's own instruction on the rows.
+                let rows = native_higher_order_row_tag(&item).is_some();
                 // A list of records of scalars is a handle list of record pointers; the host walks
                 // it, handing each record to the function.
                 let record_items = scalar_record_index(&item, records).is_some();
@@ -2830,6 +2939,7 @@ fn infer_native_types(
                     if !matches!(item, Type::Int | Type::Float64 | Type::Bool)
                         && !record_items
                         && !value_items
+                        && !rows
                     {
                         return None;
                     }
@@ -2940,7 +3050,8 @@ fn infer_native_types(
                     && (matches!(
                         value,
                         Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Array(_)
-                    ) || layout_record_index(&value, records).is_some()
+                    ) || native_row_type(&value)
+                        || layout_record_index(&value, records).is_some()
                         || native_value_record(&value, records)))
                 {
                     return None;
@@ -3415,11 +3526,19 @@ fn safepoint_type_ok(ty: &Type) -> bool {
             matches!(&**item, Type::List(row) if **row == Type::Text)
                 || matches!(**item, Type::Array(_))
         }
-        Type::Option(inner) => safepoint_type_ok(inner) && !matches!(**inner, Type::List(_)),
+        Type::Option(inner) => {
+            if matches!(**inner, Type::List(_)) {
+                native_adoptable_list(inner)
+            } else {
+                safepoint_type_ok(inner)
+            }
+        }
         Type::Result(ok, error) => {
-            safepoint_type_ok(ok)
-                && safepoint_type_ok(error)
-                && !matches!(**ok, Type::List(_))
+            (if matches!(**ok, Type::List(_)) {
+                native_adoptable_list(ok)
+            } else {
+                safepoint_type_ok(ok)
+            }) && safepoint_type_ok(error)
                 && !matches!(**error, Type::List(_))
         }
         _ => false,
@@ -3467,6 +3586,14 @@ fn loop_safepoint_roots(
             // one piece and registered once for the whole list.
             Type::List(item) if matches!(&**item, Type::Record(_)) => roots.push(*slot),
             Type::List(item) if matches!(**item, Type::Int | Type::Float64 | Type::Bool) => {
+                roots.push(*slot)
+            }
+            // A list of rows of Int, Float64 or Bool: a handle list of row descriptors, stored
+            // again row by row.
+            Type::List(item)
+                if matches!(&**item, Type::List(row)
+                    if matches!(**row, Type::Int | Type::Float64 | Type::Bool)) =>
+            {
                 roots.push(*slot)
             }
             ty if safepoint_type_ok(ty)
@@ -4228,6 +4355,14 @@ fn native_result_types(
                     | Type::Array(_)
                     | Type::Record(_)
             ) =>
+        {
+            Some(vec![result.clone()])
+        }
+        // A list of rows comes back as the handle list of row descriptors the function made, or
+        // as the interpreter's own list of rows it was handed.
+        Type::List(item)
+            if matches!(&**item, Type::List(row)
+                if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text)) =>
         {
             Some(vec![result.clone()])
         }

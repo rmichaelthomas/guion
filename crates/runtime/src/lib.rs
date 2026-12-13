@@ -6818,6 +6818,28 @@ impl Instance {
                                 }
                                 Value::Record(name.as_str().into(), Shared::new(fields))
                             }
+                            // A list the function was handed and returned as it was: the
+                            // caller's own value, so its holders are counted as the
+                            // interpreter's are.
+                            Type::List(_)
+                                if native_args.len() == f.parameters.len()
+                                    && !plan.has_record_parameter
+                                    && f.parameters.iter().zip(native_args).any(
+                                        |(parameter, word)| {
+                                            *parameter == f.result && *word == outcome.value
+                                        },
+                                    ) =>
+                            {
+                                let position = f
+                                    .parameters
+                                    .iter()
+                                    .zip(native_args)
+                                    .position(|(parameter, word)| {
+                                        *parameter == f.result && *word == outcome.value
+                                    })
+                                    .unwrap_or(0);
+                                args[position].clone()
+                            }
                             Type::List(item)
                                 if matches!(
                                     **item,
@@ -10788,18 +10810,24 @@ unsafe extern "C" fn native_list_push(
                     .runtime_context
                     .as_ref()
                     .map(|context| &context.limits);
-                let within = arena
-                    .constant_value(value)
-                    .or_else(|| arena.value(value))
-                    .is_some_and(|item| match item {
-                        Value::Text(text) => text.len() <= limits.1,
-                        Value::Array(_) => true,
-                        Value::Record(_, _) => record_limits.is_some_and(|limits| {
-                            guion_vm_core::stored_limit_error(item, limits, Span::default())
-                                .is_none()
-                        }),
-                        _ => false,
-                    });
+                // A row: the descriptor of a list machine code made, whose items were checked
+                // when they were made.
+                let row = arena.int_list(value).is_some()
+                    || arena.float_list(value).is_some()
+                    || arena.handle_list(value).is_some();
+                let within = row
+                    || arena
+                        .constant_value(value)
+                        .or_else(|| arena.value(value))
+                        .is_some_and(|item| match item {
+                            Value::Text(text) => text.len() <= limits.1,
+                            Value::Array(_) => true,
+                            Value::Record(_, _) => record_limits.is_some_and(|limits| {
+                                guion_vm_core::stored_limit_error(item, limits, Span::default())
+                                    .is_none()
+                            }),
+                            _ => false,
+                        });
                 if !within {
                     return 0;
                 }
@@ -11601,9 +11629,14 @@ fn native_list_op_run(
         types & native_backend::NATIVE_HIGHER_ORDER_TAG_MASK,
         &artifact.records,
     )
-    .filter(|ty| is_scalar_type(ty) || matches!(ty, Type::Record(_))) else {
+    .filter(|ty| is_scalar_type(ty) || matches!(ty, Type::Record(_) | Type::List(_))) else {
         return DECLINED;
     };
+    // A list of rows is the interpreter's own value in the arena, or a handle list of row
+    // descriptors machine code made.
+    let native_rows = matches!(item_type, Type::List(_))
+        && arena.value(list).is_none()
+        && arena.handle_list(list).is_some();
     let record_index = match &item_type {
         Type::Record(name) => artifact
             .records
@@ -11935,7 +11968,17 @@ fn native_list_op_run(
             }
         }
     }
-    let list_value = match item_type {
+    let list_value = match &item_type {
+        Type::List(row) => match arena.value(list) {
+            Some(value @ Value::List(_)) => value.clone(),
+            _ => match arena.materialize_native_rows(list, row) {
+                Some(value @ Value::List(_)) if native_rows => value,
+                _ => {
+                    arena.decline_persists = true;
+                    return DECLINED;
+                }
+            },
+        },
         // A list of records machine code made, as the interpreter's values (the same items, in
         // a list with the room the native list has).
         Type::Record(_) => match arena.materialize_native_value(list) {
@@ -12032,9 +12075,12 @@ fn native_list_op_run(
             return RAISED;
         }
     };
-    let word = match record_index {
-        Some(index) => arena.store_native_record_list(&value, index),
-        None => arena.store_native_list_owned(&value, &item_type),
+    let word = match (record_index, &item_type) {
+        (Some(index), _) => arena.store_native_record_list(&value, index),
+        // The rows stay in the form the list came in.
+        (None, Type::List(row)) if native_rows => arena.store_native_rows(&value, row),
+        (None, Type::List(_)) => arena.store_value(value.clone()),
+        (None, _) => arena.store_native_list_owned(&value, &item_type),
     };
     arena.charged_bytes = arena.charged_bytes.saturating_add(tally.charged());
     let Some(word) = word else {
@@ -12514,6 +12560,16 @@ unsafe extern "C" fn native_make_tagged_value(
 ) -> i64 {
     if arena.is_null() {
         return 0;
+    }
+    if kind == NATIVE_ADOPT_LIST {
+        // Not a new tagged value: the list the one named holds, as machine code reads it
+        // (`payload_tag` is the list's interned type).
+        return match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            (&mut *arena).adopt_list_payload(payload, payload_tag)
+        })) {
+            Ok(Some(handle)) => handle,
+            Ok(None) | Err(_) => 0,
+        };
     }
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         (&mut *arena).store_native_tagged_value(kind, payload_tag, payload)

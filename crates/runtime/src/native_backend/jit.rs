@@ -2483,6 +2483,26 @@ impl NativeBackend {
                                         {
                                             tags[*slot] = crate::NATIVE_SAFEPOINT_INT_LIST_TAG;
                                         }
+                                        Some(Type::List(item))
+                                            if matches!(&**item, Type::List(row)
+                                                if matches!(**row, Type::Int | Type::Bool)) =>
+                                        {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_INT_ROWS_TAG;
+                                        }
+                                        Some(Type::List(item))
+                                            if matches!(&**item, Type::List(row)
+                                                if **row == Type::Float64) =>
+                                        {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_FLOAT_ROWS_TAG;
+                                        }
+                                        // An `Option` or `Result` that holds a list is stored
+                                        // again from its value, by its type.
+                                        Some(ty @ (Type::Option(_) | Type::Result(_, _)))
+                                            if type_holds_list(ty) =>
+                                        {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_TYPED_BASE
+                                                + crate::intern_type(ty);
+                                        }
                                         _ => {}
                                     }
                                 }
@@ -4419,6 +4439,39 @@ impl NativeBackend {
                             &instruction_stack,
                             &stack_tags,
                         )?;
+                        // A list the value holds is read as a native list: the interpreter's
+                        // own list is adopted as one, and a list machine code made is as it is.
+                        let value = if matches!(output_type, Type::List(_)) {
+                            let adopt = builder.ins().iconst(types::I64, crate::NATIVE_ADOPT_LIST);
+                            let type_id = builder
+                                .ins()
+                                .iconst(types::I64, crate::intern_type(output_type));
+                            let call = builder
+                                .ins()
+                                .call(make_tagged_value, &[arena_pointer, adopt, type_id, value]);
+                            let adopted = builder.inst_results(call)[0];
+                            let zero = builder.ins().iconst(types::I64, 0);
+                            let succeeded = builder.ins().icmp(IntCC::NotEqual, adopted, zero);
+                            let success = builder.create_block();
+                            let failure = builder.create_block();
+                            builder.ins().brif(succeeded, success, &[], failure, &[]);
+                            builder.switch_to_block(failure);
+                            emit_native_capture_exit(
+                                &mut builder,
+                                continuation_codegen,
+                                ip,
+                                block_instruction_offsets[ip],
+                                &local_tags,
+                                &instruction_stack,
+                                &stack_tags,
+                            );
+                            builder.seal_block(failure);
+                            builder.switch_to_block(success);
+                            builder.seal_block(success);
+                            adopted
+                        } else {
+                            value
+                        };
                         stack.push(value);
                     }
                     Op::MakeOk | Op::MakeErr | Op::MakeSome | Op::MakeNone => {
@@ -4988,6 +5041,16 @@ fn native_tagged_value_pointer(
         address
     } else {
         builder.ins().ireduce(pointer_type, address)
+    }
+}
+
+/// Whether a value of this type holds a list.
+fn type_holds_list(ty: &Type) -> bool {
+    match ty {
+        Type::List(_) => true,
+        Type::Option(inner) => type_holds_list(inner),
+        Type::Result(ok, error) => type_holds_list(ok) || type_holds_list(error),
+        _ => false,
     }
 }
 
