@@ -6766,7 +6766,7 @@ impl Instance {
                                     })?
                             }
                             _ => native_arena
-                                .materialize_native_value(outcome.value)
+                                .materialize_native_typed(outcome.value, &f.result)
                                 .ok_or_else(|| {
                                     RuntimeError::new(
                                         "R_NATIVE_RESULT",

@@ -2635,6 +2635,87 @@ impl NativeListArena {
         }
     }
 
+    /// The interpreter's value for a handle machine code returned, given the type the function
+    /// declares. A list of Int and a list of Bool (or a list of rows of each) hold the same
+    /// words, and a `Result` or `Option` wraps whatever its payload is, so the payload is read by
+    /// its type: a list of rows inside one is the handle list of row descriptors machine code
+    /// made, which has no value of its own.
+    pub(crate) fn materialize_native_typed(
+        &self,
+        handle: i64,
+        ty: &guion_model::Type,
+    ) -> Option<Value> {
+        use guion_model::Type;
+        match ty {
+            Type::Result(ok, error) => {
+                let (kind, payload_tag, payload) = self.tagged_parts(handle)?;
+                let inner = if kind == NATIVE_TAGGED_RESULT_ERR {
+                    error
+                } else {
+                    ok
+                };
+                let payload = self.materialize_tagged_payload(payload_tag, payload, inner)?;
+                match kind {
+                    NATIVE_TAGGED_RESULT_OK => Some(Value::ResultOk(Box::new(payload))),
+                    NATIVE_TAGGED_RESULT_ERR => Some(Value::ResultErr(Box::new(payload))),
+                    _ => None,
+                }
+            }
+            Type::Option(inner) => {
+                let (kind, payload_tag, payload) = self.tagged_parts(handle)?;
+                if kind == NATIVE_TAGGED_OPTION_NONE {
+                    return Some(Value::OptionNone);
+                }
+                let payload = self.materialize_tagged_payload(payload_tag, payload, inner)?;
+                (kind == NATIVE_TAGGED_OPTION_SOME).then(|| Value::OptionSome(Box::new(payload)))
+            }
+            Type::List(item) if matches!(&**item, Type::List(row) if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text)) =>
+            {
+                let Type::List(row) = &**item else {
+                    return None;
+                };
+                if self.handle_list(handle).is_some() && self.value(handle).is_none() {
+                    self.materialize_native_rows(handle, row)
+                } else {
+                    self.materialize_native_value(handle)
+                }
+            }
+            Type::List(item)
+                if matches!(
+                    **item,
+                    Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Record(_)
+                ) && (self.int_list(handle).is_some()
+                    || self.float_list(handle).is_some()
+                    || self.handle_list(handle).is_some()) =>
+            {
+                self.list_result_value(handle, item)
+            }
+            _ => self.materialize_native_value(handle),
+        }
+    }
+
+    fn tagged_parts(&self, handle: i64) -> Option<(i64, i64, i64)> {
+        let tagged = self.tagged_value(handle)?;
+        Some((tagged.kind, tagged.payload_tag, tagged.payload))
+    }
+
+    fn materialize_tagged_payload(
+        &self,
+        payload_tag: i64,
+        payload: i64,
+        ty: &guion_model::Type,
+    ) -> Option<Value> {
+        match payload_tag {
+            1 => Some(Value::Int(BigInt::from_i64(payload))),
+            2 => Some(Value::Float64(Float64::new(f64::from_bits(
+                payload as u64,
+            ))?)),
+            3 => Some(Value::Bool(payload != 0)),
+            4 => self.materialize_native_typed(payload, ty),
+            _ => None,
+        }
+    }
+
     /// The interpreter's value for a list a native function returned: its items, with room for as
     /// many as the buffer the function built it in has, as the interpreter's own list would.
     pub(crate) fn list_result_value(&self, handle: i64, item: &guion_model::Type) -> Option<Value> {
