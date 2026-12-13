@@ -380,6 +380,84 @@ fn main() -> Unit:
     assert!(rows.is_err(), "{rows:?}");
 }
 
+#[cfg(feature = "jit")]
+#[test]
+fn sorts_over_rows_of_text() {
+    // The rows are made in machine code (handles into the sorting function's arena); the sorted
+    // list is checked from a `main` the interpreter runs, so what the sorts charged shows in the
+    // smallest allocation limit.
+    let output = check(
+        "text rows",
+        "fn by_first(l: List[Text], r: List[Text]) -> Int:
+    return len(l[0]) - len(r[0])
+
+fn key(r: List[Text]) -> Int:
+    return len(r[1])
+
+fn rows(n: Int) -> List[List[Text]]:
+    var xs: List[List[Text]] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, [int_to_text((i * 7) % 5), \"abc\" + int_to_text(i * i)])
+        if i % 4 == 0:
+            set xs = list_push(xs, [\"x\" + int_to_text(i), \"\"])
+        set i = i + 1
+    return xs
+
+fn sorts(n: Int) -> Int:
+    let xs = rows(n)
+    let a = sort_by(xs, by_first)
+    let b = sort_by_int_key(xs, key)
+    let c = sort_by(xs, key)
+    let d = sort_by(xs, fn(l: List[Text], r: List[Text]) -> Int: len(l[1]) - len(r[1]))
+    let e = sort_by(xs, fn(r: List[Text]) -> Float64: int_to_float(len(r[0])) / 2.0)
+    return len(a[0][0]) * 10000 + len(b[len(b) - 1][1]) * 1000 + len(c[0][1]) * 100 + len(d[1][1]) * 10 + len(e[0][0])
+
+fn sorted(n: Int) -> List[List[Text]]:
+    return sort_by_int_key(rows(n), key)
+
+fn main() -> Unit:
+    print(parallel_map([3, 9, 40], sorts, 1))
+    print(sorted(5))
+    print(sort_by(rows(6), by_first))
+    print(parallel_map([2, 7], fn(n: Int) -> Int: len(sorted(n)), 1))
+",
+        &["by_first", "key", "rows", "sorts", "sorted"],
+    );
+    assert_eq!(
+        output.expect("runs"),
+        "Ok([14041, 15001, 17001])\n[[x0, ], [x4, ], [0, abc0], [2, abc1], [4, abc4], [1, abc9], [3, abc16]]\n\
+         [[0, abc0], [2, abc1], [4, abc4], [1, abc9], [3, abc16], [0, abc25], [x0, ], [x4, ]]\nOk([3, 9])\n"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn sorts_over_rows_of_text_that_fail_fail_the_same() {
+    let rows = same_tiers(
+        "text row sort error",
+        "fn by(xs: List[List[Text]]) -> List[List[Text]]:
+    return sort_by(xs, fn(a: List[Text], b: List[Text]) -> Int: len(a[1]) - len(b[1]))
+
+fn main() -> Unit:
+    print(by([[\"a\", \"b\"], [\"c\"], [\"d\", \"e\"]]))
+",
+        false,
+    );
+    assert!(rows.is_err(), "{rows:?}");
+    let keys = same_tiers(
+        "text row key error",
+        "fn by(xs: List[List[Text]]) -> List[List[Text]]:
+    return sort_by_int_key(xs, fn(a: List[Text]) -> Int: 10 / (len(a) - 1))
+
+fn main() -> Unit:
+    print(by([[\"a\", \"b\"], [\"c\"]]))
+",
+        false,
+    );
+    assert!(keys.is_err(), "{keys:?}");
+}
+
 // A list a closure captured, then updated -------------------------------------------------
 
 #[cfg(feature = "jit")]

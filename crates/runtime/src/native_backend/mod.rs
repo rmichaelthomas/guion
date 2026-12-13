@@ -3805,16 +3805,16 @@ fn infer_native_types(
                 }
                 let is_record = |ty: &Type| native_value_record_tag(ty, records).is_some();
                 let produced = if code >= NATIVE_LIST_OP_SORT_BY {
-                    // The sorts run on lists of words, records, text (read in place) and rows
-                    // of Int, Float64 or Bool (each row handed to the function as the
-                    // descriptor the list holds). A row of text is a list of handles into the
-                    // caller's arena, which the function's own arena cannot read: those stay
-                    // in the interpreter.
-                    let word_rows = rows && item != Type::List(Box::new(Type::Text));
+                    // The sorts run on lists of words, records, text (read in place) and rows.
+                    // A row of Int, Float64 or Bool is handed to the function as the descriptor
+                    // the list holds. A row of text is a list of handles into this function's
+                    // arena, which the called function's own arena cannot read, so the host
+                    // reads those rows out as the interpreter's values and runs the
+                    // interpreter's sort on them (`native_list_op_run`).
                     if !matches!(item, Type::Int | Type::Float64 | Type::Bool | Type::Text)
                         && !record_items
                         && !value_items
-                        && !word_rows
+                        && !rows
                     {
                         return None;
                     }
