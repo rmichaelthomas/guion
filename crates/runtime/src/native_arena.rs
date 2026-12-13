@@ -418,6 +418,21 @@ impl NativeRecordBlock {
 /// many small ones.
 const NATIVE_ARENA_RECLAIM_CHARGED_BYTES: usize = 16 * 1024 * 1024;
 
+/// The entry count at which the next reclamation is due, after one took the arena from `before`
+/// entries to `after`. Twice what is live; four times when most of it was live, since a loop
+/// whose values mostly stay (a list it keeps growing) would otherwise copy them all again after
+/// every small step of growth.
+fn next_reclaim_floor(before: usize, after: usize) -> usize {
+    let factor = if after.saturating_mul(2) > before {
+        4
+    } else {
+        2
+    };
+    after
+        .saturating_mul(factor)
+        .max(NATIVE_ARENA_RECLAIM_MIN_ENTRIES)
+}
+
 /// What a safepoint waits for in charged bytes before it retires handles. It grows with what the
 /// last reclamation left alive (`floor` is twice that), so a loop that keeps a big list pays for
 /// each retirement in proportion to the work between them, not once every 16 MiB.
@@ -1218,14 +1233,13 @@ impl NativeListArena {
         if !self.reclaim_due() || !self.native_vm_continuations.is_empty() {
             return false;
         }
+        let before = self.retained_entries();
         if !self.reclaim_since(&ArenaMark::default(), roots) {
             return false;
         }
         self.charged_at_reclaim = self.charged_bytes;
-        self.reclaim_floor = self
-            .retained_entries()
-            .saturating_mul(2)
-            .max(NATIVE_ARENA_RECLAIM_MIN_ENTRIES);
+        let after = self.retained_entries();
+        self.reclaim_floor = next_reclaim_floor(before, after);
         true
     }
 
@@ -1240,14 +1254,13 @@ impl NativeListArena {
             return false;
         }
         let snapshot = *mark;
+        let before = self.entries_since(mark);
         if !self.reclaim_since(&snapshot, roots) {
             return false;
         }
         mark.charged_at = self.charged_bytes;
-        mark.floor = self
-            .entries_since(mark)
-            .saturating_mul(2)
-            .max(NATIVE_ARENA_RECLAIM_MIN_ENTRIES);
+        let after = self.entries_since(mark);
+        mark.floor = next_reclaim_floor(before, after);
         true
     }
 
@@ -1362,7 +1375,12 @@ impl NativeListArena {
                 live.push(None);
                 continue;
             }
-            match self.materialize_native_value(root[2]) {
+            let value = if root[1] == NATIVE_SAFEPOINT_TEXT_LIST_TAG {
+                self.materialize_text_list(root[2])
+            } else {
+                self.materialize_native_value(root[2])
+            };
+            match value {
                 // A list of rows is stored again as handle lists (`store_native_rows`), which
                 // only text rows have; any other list at a safepoint is not carried over.
                 Some(value)
@@ -3161,6 +3179,29 @@ impl NativeListArena {
             }
             _ => self.materialize_native_typed(word, ty),
         }
+    }
+
+    /// `materialize_native_value` for a list of text: a text the arena stores as a value is
+    /// read straight from its slot, without first asking whether the handle names a record.
+    fn materialize_text_list(&self, handle: i64) -> Option<Value> {
+        let Some(list) = self.handle_list(handle) else {
+            return self.materialize_native_value(handle);
+        };
+        // SAFETY: a descriptor's data holds `len` words while the arena lives.
+        let encoded = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+        let mut values = Vec::new();
+        values.try_reserve_exact(encoded.len()).ok()?;
+        for word in encoded {
+            let slot = usize::try_from(*word)
+                .ok()
+                .filter(|slot| *slot > 0)
+                .and_then(|slot| self.values.get(slot - 1));
+            match slot {
+                Some(text @ Value::Text(_)) => values.push(text.clone()),
+                _ => values.push(self.materialize_native_value(*word)?),
+            }
+        }
+        Some(Value::List(Shared::new(values)))
     }
 
     pub(crate) fn materialize_native_value(&self, handle: i64) -> Option<Value> {
