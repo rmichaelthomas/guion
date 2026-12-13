@@ -355,6 +355,13 @@ pub(crate) struct NativeListArena {
     /// through a function value, by the closure's captured values (held so the address names
     /// them for as long as the entry stays). The entries are the arena's own, and go with them.
     capture_cache: Vec<(Shared<Vec<Value>>, Vec<i64>)>,
+    /// The lists of records or results read out of a record's field, by the interpreter's list
+    /// they were made from (held, so its address names it while the entry stays): reading the
+    /// field again reads the same native list, which is not owned, so an update copies it, as
+    /// the interpreter copies the list the record shares. Each entry also keeps how many handle
+    /// lists the arena held once the list was made: a safepoint that keeps that many keeps the
+    /// list (and the items made before it), and the entry with it.
+    field_lists: Vec<(Shared<Vec<Value>>, i64, usize)>,
     /// The native lists made from the interpreter's lists inside an `Option` or `Result`, by the
     /// value's handle and the list's type, so reading one out twice reads one list.
     adopted_lists: std::collections::HashMap<(i64, i64), i64>,
@@ -769,6 +776,7 @@ impl NativeListArena {
             spare_float_lists: Vec::new(),
             spare_int_lists: Vec::new(),
             capture_cache: Vec::new(),
+            field_lists: Vec::new(),
             adopted_lists: std::collections::HashMap::new(),
             borrowed: std::ptr::null(),
             borrowed_len: 0,
@@ -838,6 +846,7 @@ impl NativeListArena {
             spare_float_lists: _,
             spare_int_lists: _,
             capture_cache,
+            field_lists,
             adopted_lists,
             // Kept: a batch sets them once for all of its calls, and its entry clears them when
             // it goes back to the pool (`clear_borrowed`).
@@ -845,6 +854,7 @@ impl NativeListArena {
             borrowed_len: _,
         } = self;
         capture_cache.clear();
+        field_lists.clear();
         adopted_lists.clear();
         float_lists.clear();
         boxed_float_lists.clear();
@@ -1325,6 +1335,8 @@ impl NativeListArena {
     /// Drops every entry made after `mark`.
     fn truncate_to_mark(&mut self, mark: &ArenaMark) {
         self.capture_cache.clear();
+        self.field_lists
+            .retain(|(_, _, made_by)| *made_by <= mark.handle_lists);
         self.adopted_lists.clear();
         if !self.boxed_float_lists.is_empty() {
             if let Some(tail) = self.float_lists.items.get(mark.float_lists..) {
@@ -3773,6 +3785,92 @@ impl NativeListArena {
             .ok()
     }
 
+    /// The native list of records or results a record field holds, made once per list for as
+    /// long as the arena keeps it: the interpreter shares the list on every read, so machine
+    /// code reads one list too instead of making it again, item by item, on every read. The
+    /// list is not owned (the record holds it), so an update copies it, charged from the
+    /// interpreter's list's capacity, which the list carries.
+    fn shared_field_list(&mut self, items: &Shared<Vec<Value>>, item: &Type) -> Option<i64> {
+        if let Some((_, handle, _)) = self
+            .field_lists
+            .iter()
+            .find(|(held, _, _)| Shared::ptr_eq(held, items))
+        {
+            return Some(*handle);
+        }
+        if items.len() > self.max_collection_items {
+            return None;
+        }
+        let handle = match self.shared_scalar_record_list(items, item) {
+            Some(handle) => handle,
+            None => self.shared_field_list_items(items, item)?,
+        };
+        // SAFETY: the handle names the descriptor just stored.
+        unsafe {
+            (*(handle as usize as *mut NativeHandleList)).owned = false;
+        }
+        if self.field_lists.len() < 16 && self.field_lists.try_reserve(1).is_ok() {
+            let made_by = self.handle_lists.len();
+            self.field_lists
+                .push((Shared::clone(items), handle, made_by));
+        }
+        Some(handle)
+    }
+
+    /// A list of records of scalars (nested ones included) as one block of their words, as a
+    /// list machine code builds keeps them: one allocation for the records instead of one each.
+    fn shared_scalar_record_list(
+        &mut self,
+        items: &Shared<Vec<Value>>,
+        item: &Type,
+    ) -> Option<i64> {
+        let Type::Record(name) = item else {
+            return None;
+        };
+        let artifact = self.runtime_context.as_ref()?.artifact.clone();
+        let records = &artifact.records;
+        let record_index = records.iter().position(|record| record.name == *name)?;
+        let definition = &records[record_index];
+        let (index, native_layout) = self.record_lookup.as_ref()?.get(name.as_str())?;
+        if index != record_index || !native_layout {
+            return None;
+        }
+        let words = native_backend::native_inline_record(item, records)
+            .and_then(|record| native_backend::native_record_words(record, records))?;
+        let mut fields = Vec::new();
+        fields
+            .try_reserve_exact(items.len().checked_mul(words)?)
+            .ok()?;
+        for value in items.iter() {
+            native_backend::encode_inline_native_record(value, definition, records, &mut fields)?;
+        }
+        if fields.len() != items.len().checked_mul(words)? {
+            return None;
+        }
+        self.store_record_words_list(fields, items.len(), words, record_index, items.capacity())
+            .ok()
+    }
+
+    /// A list of records or results, item by item, as a call into machine code hands one over.
+    fn shared_field_list_items(&mut self, items: &Shared<Vec<Value>>, item: &Type) -> Option<i64> {
+        let mut encoded = Vec::new();
+        encoded
+            .try_reserve_exact(items.capacity().max(items.len()))
+            .ok()?;
+        for value in items.iter() {
+            let fits = match item {
+                Type::Record(_) => matches!(value, Value::Record(_, _)),
+                _ => matches!(value, Value::ResultOk(_) | Value::ResultErr(_)),
+            };
+            if !fits {
+                return None;
+            }
+            encoded.push(self.encode_native_value(value.clone())?);
+        }
+        self.store_owned_handle_words(encoded, items.capacity())
+            .ok()
+    }
+
     /// Stores handles as a handle list the arena owns. `capacity` is the number of slots the
     /// interpreter's list has; a list that is not exactly full keeps a buffer of its own, because
     /// the next push is charged by that room.
@@ -4455,6 +4553,16 @@ impl NativeListArena {
                 let text = SharedText::clone(text);
                 self.store_value(Value::Text(text))
             }
+            // A list of records or results: the native list made once for the interpreter's
+            // list (sharing it is not charged, as the interpreter's clone of it is not).
+            (Value::List(items), 4) => match &definition.fields.get(*field_index)?.ty {
+                Type::List(item) if matches!(**item, Type::Record(_) | Type::Result(_, _)) => {
+                    let items = Shared::clone(items);
+                    let item = (**item).clone();
+                    self.shared_field_list(&items, &item)
+                }
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -6032,6 +6140,11 @@ impl NativeListArena {
                 if let Type::List(item) = &definition.fields.get(*field_index)?.ty {
                     if result_tag != 4 {
                         return None;
+                    }
+                    if let (Type::Record(_) | Type::Result(_, _), Value::List(items)) =
+                        (&**item, &field)
+                    {
+                        return self.shared_field_list(items, item);
                     }
                     return self.store_native_list_field(&field, item);
                 }
