@@ -249,6 +249,33 @@ What remains:
 - An in-place array kernel on a local copied from a parameter, or on an array a call returned from a parameter, and `array_set` on such a local, stay on the interpreter (issue 48).
 - `record_list_field_read` (other reasons) is unchanged: it reads a list field of a record held in a list, which machine code does not do.
 
+## Held updates and small kernels after S6b (issues 48 and 50)
+
+`results_s6b.json` (`python3 run.py --stage "S6b" --output results_s6b.json`). These rows had no machine code before and have it now: `pushes_to_a_list_a_function_returned`, `sets_in_a_list_a_function_returned` and `main` of `issue50_lists.gu`. 111 of the 118 rows have machine code. The patterns are covered on both tiers, with error cases and allocation and step limit sweeps, by `crates/runtime/tests/held_updates_machine_code.rs` and, for the sorts, `crates/runtime/tests/text_and_crossings_machine_code.rs`.
+
+What changed:
+
+- Lists a call returned: `list_push` and `list_set` that hand back a list have machine code, and decide at run time, as the interpreter does, whether to update in place or copy. A list descriptor carries an `owned` mark, set on entry from the interpreter's holder count, and its capacity, so a copy is charged as the interpreter charges it. Machine code compares the function's other names of the list at the update. A machine-code caller clears the mark for the length of a call when it still holds the list or cannot follow where it came from, and a list pushed as a row into another list is marked shared.
+- Arrays held elsewhere: an element-wise kernel or `array_set` on a local copied from a parameter, or on an array a call returned from a parameter, counts the function's other holders in machine code and reads the view's `owned` mark, and the arena updates in place or charges a whole copy. An error of such a kernel is raised where it happens.
+- Small kernels: `array_sum` and `array_add_scalar`, `array_sub_scalar`, `array_mul_scalar` and `array_div_scalar` over an `Array[f64]` run as Cranelift loops. The sum adds in the kernel's order: one running sum under 8 elements, eight combined in a fixed order up to 128, and the host's pairwise sum beyond. The element-wise loop writes in place or into a new array charged as the kernel charges, and raises the kernel's error at the first element that is not finite. A division by zero, a sum that is not finite and arrays of more than 65,536 elements (which the kernel splits over threads) still call the kernel. The array a store replaces is freed at once when nothing else holds it, as the interpreter frees it, instead of at the next safepoint.
+- Sorts over rows of text: `sort_by`, `sort_by_key` and `sort_by_int_key` over a `List[List[Text]]` run in machine code. The rows hold text handles of the sorting function's arena, which the called function's arena cannot read, so the host reads them out and runs the interpreter's sort, with its results, errors and charges.
+
+Seconds, median of 5 runs, whole program, machine-code tier / interpreter lane (S6a, then S6b). Both lanes print the same output.
+
+| Workload | S6a | S6b | Interpreter / machine code (S6b) |
+| --- | --- | --- | --- |
+| 200,000 `array_add_scalar` + `array_sum` on a 16-element array | 0.049 / 0.044 | 0.022 / 0.044 | 2.02 |
+| 200,000 in-place `array_add_scalar`/`array_mul_scalar` updates | 0.056 / 0.048 | 0.024 / 0.048 | 1.99 |
+
+The other rows are within 6% of S6a.
+
+What remains:
+
+- A function whose update is decided at run time, whether to a list a call returned or to an array copied from a parameter, stays on the interpreter when it is also used as a function value (a closure, or the function given to `map_list`). A call through a function value does not carry in whether the caller still holds the value.
+- An in-place array kernel on an operand machine code cannot follow, such as an array read from a record field or a list, stays on the interpreter (issue 48).
+- `record_list_field_read` (other reasons) is unchanged.
+- The `issue22_function_values.gu` rows (`parallel_map`, `try_parallel_map`, `merge_sorted_by_int_key` and its `main`) and the `call_depth_limit = 1000` `fib` row are unchanged.
+
 ## Lifted in S1 (language limits of issue 22, and one defect)
 
 At the baseline (`results_baseline.json`, `refused_today`) these were refused with the code shown;
