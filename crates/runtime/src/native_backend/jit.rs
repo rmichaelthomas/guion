@@ -2520,7 +2520,21 @@ impl NativeBackend {
                                 words_address,
                                 (position * 8) as i32,
                             );
-                            let tag = builder.ins().iconst(types::I64, native_bridge_tag(ty));
+                            // A record of native layout is a pointer to its words, not a handle.
+                            let record_tag = match ty {
+                                Type::Record(name) => records
+                                    .iter()
+                                    .position(|record| {
+                                        record.name == *name
+                                            && native_record_has_native_layout(record, records)
+                                    })
+                                    .and_then(native_record_bridge_tag),
+                                _ => None,
+                            };
+                            let tag = builder.ins().iconst(
+                                types::I64,
+                                record_tag.unwrap_or_else(|| native_bridge_tag(ty)),
+                            );
                             builder.ins().store(
                                 MemFlagsData::new(),
                                 tag,

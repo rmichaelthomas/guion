@@ -2430,7 +2430,9 @@ fn infer_native_types(
                 }
                 let start = state.stack.len().checked_sub(*captured)?;
                 if state.stack[start..] != callee.parameters[..*captured]
-                    || !callee.parameters[..*captured].iter().all(is_native_item)
+                    || !callee.parameters[..*captured]
+                        .iter()
+                        .all(is_native_parameter)
                 {
                     return None;
                 }

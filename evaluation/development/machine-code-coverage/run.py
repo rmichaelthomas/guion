@@ -151,6 +151,8 @@ def main():
     parser.add_argument("--lifted-only", action="store_true",
                         help="run only part 2 (lifted/ and bugs/) and write results_lifted.json")
     parser.add_argument("--output", default=os.path.join(HERE, "results_baseline.json"))
+    parser.add_argument("--stage", default="S0 baseline",
+                        help="label written to the results file (S2 uses results_s2.json)")
     args = parser.parse_args()
     if not args.no_build:
         subprocess.run(["cargo", "build", "--release", "-p", "guion-cli"], cwd=ROOT, check=True)
@@ -249,7 +251,7 @@ def main():
             / entry["median_seconds"]["machine_code_tier"])
     report = {
         "schema": "guion-machine-code-coverage/v1",
-        "stage": "S0 baseline",
+        "stage": args.stage,
         "trials": args.trials,
         "statistic": f"median of {args.trials} wall-clock runs of `guion run --no-cache`; "
                      "min also given",

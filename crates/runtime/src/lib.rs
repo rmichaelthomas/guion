@@ -11445,25 +11445,32 @@ unsafe extern "C" fn native_make_function(
             )
         }
     };
+    // SAFETY: the arena belongs to the native invocation making this call.
+    let arena_ref = unsafe { &mut *arena };
+    let Some(context) = arena_ref.runtime_context.as_ref() else {
+        return 0;
+    };
+    let Some(callee) = context.artifact.functions.get(target) else {
+        return 0;
+    };
+    if callee.parameters.len() < count {
+        return 0;
+    }
     let mut captured = Vec::with_capacity(count);
-    for (word, tag) in words.iter().zip(tags) {
-        captured.push(match tag {
-            1 => Value::Int(BigInt::from_i64(*word)),
-            2 => match Float64::new(f64::from_bits(*word as u64)) {
-                Some(value) => Value::Float64(value),
+    for ((word, tag), ty) in words.iter().zip(tags).zip(&callee.parameters) {
+        captured.push(
+            match arena_ref.materialize_native_capture(*word, *tag, ty) {
+                Some(value) => value,
                 None => return 0,
             },
-            3 => Value::Bool(*word != 0),
-            _ => return 0,
-        });
+        );
     }
     let value = if count == 0 {
         Value::Function(target)
     } else {
         Value::Closure(target, Shared::new(captured))
     };
-    // SAFETY: the arena belongs to the native invocation making this call.
-    unsafe { &mut *arena }.store_value(value).unwrap_or(0)
+    arena_ref.store_value(value).unwrap_or(0)
 }
 
 /// Whether the types of `callee` after its `held` captured parameters are those a wide signature

@@ -1211,6 +1211,21 @@ impl NativeListArena {
         true
     }
 
+    /// `finish_json_value`, with what it charges counted in `charged_bytes`, so that a run that
+    /// leaves machine code for the interpreter hands it back with the rest.
+    fn finish_json_charged(
+        &mut self,
+        value: guion_json::Value,
+        runtime: &NativeRuntimeContext,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let tally = runtime.budget.begin_tally();
+        let result = finish_json_value(value, &runtime.limits, &runtime.budget, span);
+        self.charged_bytes = self.charged_bytes.saturating_add(tally.charged());
+        drop(tally);
+        result
+    }
+
     pub(crate) fn charge_or_error(&mut self, bytes: usize, span: Span) -> bool {
         if self.charge(bytes) {
             true
@@ -2296,8 +2311,27 @@ impl NativeListArena {
     /// native code reads it as. The entry stays until the arena is reset; `set_baseline` says the
     /// batch's entries are all in. `None` for a value that does not fit the type or has no
     /// encoding.
+    /// Whether `ty` is a record whose fields are all scalars (or such records): the layout
+    /// machine code holds a record in.
+    fn is_scalar_record(&self, ty: &Type) -> bool {
+        self.runtime_context.as_ref().is_some_and(|context| {
+            native_backend::native_scalar_record_index(ty, &context.artifact.records).is_some()
+        })
+    }
+
     pub(crate) fn stage_capture(&mut self, value: &Value, ty: &Type) -> Option<i64> {
         match (ty, value) {
+            // A list of records of scalars is a handle list of record pointers.
+            (Type::List(item), Value::List(_)) if self.is_scalar_record(item) => {
+                self.store_native_list(value, item, false)
+            }
+            // A list of rows is held as the handle list of row descriptors machine code uses.
+            (Type::List(item), Value::List(_)) if matches!(&**item, Type::List(row) if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text)) => {
+                match &**item {
+                    Type::List(row) => self.store_native_rows(value, row),
+                    _ => None,
+                }
+            }
             (Type::List(item), Value::List(_) | Value::Float64List(_)) => self
                 .stage_list_argument(value, item)
                 .map(|(handle, _)| handle),
@@ -2306,6 +2340,24 @@ impl NativeListArena {
             }
             // An array is held by its view, which keeps the caller's buffer where it is.
             (Type::Array(element), Value::Array(array)) if array.element() == *element => {
+                self.store_value(value.clone())
+            }
+            // Options, results and records are encoded as the interpreter's own call into
+            // machine code does; the other kinds the arena holds as values.
+            (Type::Option(_), Value::OptionNone) => self.encode_native_value(Value::OptionNone),
+            (Type::Option(_), Value::OptionSome(payload))
+            | (Type::Result(_, _), Value::ResultOk(payload) | Value::ResultErr(payload))
+                if matches!(
+                    **payload,
+                    Value::Int(_) | Value::Float64(_) | Value::Bool(_) | Value::Text(_)
+                ) || matches!((&**payload, ty), (Value::Record(_, _), Type::Option(inner)) if self.is_scalar_record(inner)) =>
+            {
+                self.encode_native_value(value.clone())
+            }
+            (Type::Record(name), Value::Record(value_name, _)) if name == value_name => {
+                self.encode_native_value(value.clone())
+            }
+            (Type::Map(_), Value::Map(_)) | (Type::Bytes, Value::Bytes(_)) => {
                 self.store_value(value.clone())
             }
             _ => None,
@@ -2583,6 +2635,23 @@ impl NativeListArena {
             });
         }
         Some(Value::List(Shared::new(rows)))
+    }
+
+    /// The value a closure captures, from the word machine code holds it as: `tag` is the bridge
+    /// tag of the stack slot (a scalar, a handle, or a native-layout record's pointer) and `ty` the
+    /// type of the parameter of the closure's function that receives it. `None` for a value that
+    /// cannot be rebuilt here; the interpreter then makes the closure.
+    pub(crate) fn materialize_native_capture(
+        &self,
+        word: i64,
+        tag: i64,
+        ty: &guion_model::Type,
+    ) -> Option<Value> {
+        match tag {
+            1..=3 => self.decode_bridge_value(word, tag),
+            4 => self.materialize_native_typed(word, ty),
+            _ => self.decode_bridge_value(word, tag),
+        }
     }
 
     pub(crate) fn materialize_native_value(&self, handle: i64) -> Option<Value> {
@@ -3494,12 +3563,7 @@ impl NativeListArena {
                 }
                 let parsed =
                     guion_json::from_str::<guion_json::Value>(&integer.to_string()).ok()?;
-                let value = match finish_json_value(
-                    parsed,
-                    &runtime.limits,
-                    &runtime.budget,
-                    instruction.span,
-                ) {
+                let value = match self.finish_json_charged(parsed, runtime, instruction.span) {
                     Ok(value) => value,
                     Err(error) => {
                         self.host_error = Some(error);
@@ -3533,10 +3597,9 @@ impl NativeListArena {
                 if text.len() > runtime.limits.max_text_bytes {
                     return None;
                 }
-                let value = match finish_json_value(
+                let value = match self.finish_json_charged(
                     guion_json::Value::String(text.to_string()),
-                    &runtime.limits,
-                    &runtime.budget,
+                    runtime,
                     instruction.span,
                 ) {
                     Ok(value) => value,
@@ -3551,10 +3614,9 @@ impl NativeListArena {
                 if !arguments.is_empty() || result_tag != 4 {
                     return None;
                 }
-                let value = match finish_json_value(
+                let value = match self.finish_json_charged(
                     guion_json::Value::Object(guion_json::Map::new()),
-                    &runtime.limits,
-                    &runtime.budget,
+                    runtime,
                     instruction.span,
                 ) {
                     Ok(value) => value,

@@ -201,3 +201,22 @@ Other findings:
 - The interpreter lane is `--record`, which the CLI offers for tapes; there is no flag to turn
   machine code off. Parallel work is not timed because the tape mode limits `parallel_map` to one
   worker.
+
+## After S2 (closures that capture any value)
+
+`results_s2.json` (`python3 run.py --no-build --stage "S2 closure captures" --output
+results_s2.json`) is the same run after `MakeClosure` in machine code took every capture kind.
+Functions that went from the interpreter to machine code:
+
+| Program | Function |
+| --- | --- |
+| `issue22_function_values.gu`, `issue50_lists.gu` | `returns_a_captured_list` (it makes a closure over the list) |
+| `issue48_arrays.gu` | `makes_a_closure_that_captures_an_array` |
+| `issue49_records.gu` | `makes_a_closure_that_captures_a_record`, `makes_a_closure_that_captures_a_list` |
+| `issue50_lists.gu` | `makes_a_closure_that_captures_text`, `makes_a_closure_that_captures_a_list` |
+
+Workload "closure that captures a list" (the closure is made in a loop and captures a list and
+an `Int`): the function has machine code now, and the whole program runs in 0.183 s against the
+interpreter lane's 0.230 s (x1.25; it was 0.330 s against 0.229 s, x0.69, when the function stayed
+on the interpreter and called into machine code). Every other row of the run is unchanged within
+noise.
