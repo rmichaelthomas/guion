@@ -6575,6 +6575,14 @@ impl Instance {
                         native_arena.store_native_record_list(value, record_index)
                     }
                     (_, Type::List(_)) => None,
+                    // An array held by nothing but the argument is the function's own, as the
+                    // interpreter's frame would hold it once (`ARRAY_PLAN_AT_RUN_TIME`).
+                    (Value::Array(array), Type::Array(_)) if owner_sensitive => {
+                        let sole = Shared::strong_count(array) == 1;
+                        let handle = native_arena.store_value(value.clone())?;
+                        native_arena.mark_array_view_owned(handle, sole);
+                        Some(handle)
+                    }
                     _ => native_arena.store_value(value.clone()),
                 })
                 .collect::<Option<Vec<_>>>()

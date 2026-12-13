@@ -881,7 +881,15 @@ pub(crate) struct NativeArrayView {
     pub(crate) data: *const u8,
     pub(crate) len: usize,
     pub(crate) value: Value,
+    /// Nothing outside the function that holds the view holds its array: set for an array a
+    /// kernel made, for a parameter the interpreter handed over held once, and cleared for the
+    /// length of a call by a caller that still holds it (see `ARRAY_PLAN_AT_RUN_TIME`).
+    pub(crate) owned: bool,
 }
+
+/// Where the `owned` mark sits in an array view.
+pub(crate) const NATIVE_ARRAY_OWNED_OFFSET: i32 =
+    std::mem::offset_of!(NativeArrayView, owned) as i32;
 
 /// Where the `owned` mark sits in each list descriptor (the three layouts agree on it).
 pub(crate) const NATIVE_LIST_OWNED_OFFSET: i32 = std::mem::offset_of!(NativeIntList, owned) as i32;
@@ -2261,14 +2269,17 @@ pub(crate) fn update_operand_is_loaded(
 /// update in place and a copy depends on who else holds it (`owner_tracked_update`). A list
 /// argument enters them marked as owned when nothing outside holds it.
 pub(crate) fn owner_sensitive_functions(functions: &[Function]) -> Vec<bool> {
+    let arrays = array_sensitive_functions(functions);
     functions
         .iter()
-        .map(|function| {
-            function.code.iter().enumerate().any(|(ip, instruction)| {
-                matches!(instruction.op, Op::ListPush)
-                    || (matches!(instruction.op, Op::ListSet)
-                        && owner_tracked_update(function, functions, ip))
-            })
+        .zip(arrays)
+        .map(|(function, arrays)| {
+            arrays
+                || function.code.iter().enumerate().any(|(ip, instruction)| {
+                    matches!(instruction.op, Op::ListPush)
+                        || (matches!(instruction.op, Op::ListSet)
+                            && owner_tracked_update(function, functions, ip))
+                })
         })
         .collect()
 }
@@ -2337,6 +2348,9 @@ pub(crate) fn array_reuse_plan(
         return Ok(plan);
     }
     let flow = ListFlow::new(function, functions).ok_or(0_usize)?;
+    let tracking = ArrayTracking {
+        flow: ListFlow::new(function, functions).ok_or(0_usize)?,
+    };
     let mut stack: Vec<ArrayHeld> = Vec::new();
     for (ip, instruction) in function.code.iter().enumerate() {
         let Some(depth) = flow.depths[ip] else {
@@ -2350,10 +2364,18 @@ pub(crate) fn array_reuse_plan(
         let at = stack.len().checked_sub(pops).ok_or(ip)?;
         if let Op::ArraySetLocal(slot) = &instruction.op {
             // The interpreter updates the local's array in place when nothing else holds it
-            // and charges a whole copy when something does; only a local that is exclusive
-            // gives a count machine code knows.
-            array_local_is_exclusive(&flow, *slot, &[])?;
-            plan[ip] |= 1;
+            // and charges a whole copy when something does; a local that is exclusive gives a
+            // count machine code knows, and one whose array is followed (`ArrayTracking`) is
+            // counted at run time.
+            match array_local_is_exclusive(&flow, *slot, &[]) {
+                Ok(()) => plan[ip] |= 1,
+                Err(blocker) => {
+                    if !tracking.local(*slot, &mut Vec::new()) {
+                        return Err(blocker);
+                    }
+                    plan[ip] |= ARRAY_PLAN_AT_RUN_TIME;
+                }
+            }
         }
         if let Op::Array(kernel, element) = &instruction.op {
             let (operand_types, _) = kernel.signature(*element);
@@ -2381,13 +2403,30 @@ pub(crate) fn array_reuse_plan(
                             other != operand && *held == ArrayHeld::Local(slot)
                         });
                         if stored_back && !again {
-                            array_local_is_exclusive(&flow, slot, &[])?;
-                            true
+                            match array_local_is_exclusive(&flow, slot, &[]) {
+                                Ok(()) => true,
+                                Err(blocker) => {
+                                    if !tracking.local(slot, &mut Vec::new()) {
+                                        return Err(blocker);
+                                    }
+                                    plan[ip] |= ARRAY_PLAN_AT_RUN_TIME << operand;
+                                    false
+                                }
+                            }
                         } else {
                             false
                         }
                     }
-                    ArrayHeld::Other if reuses => return Err(ip),
+                    ArrayHeld::Other if reuses => {
+                        let from_top = operand_types.len() - 1 - operand;
+                        let followed = operand_producer(&tracking.flow, ip, from_top)
+                            .is_some_and(|producer| tracking.source(producer, &mut Vec::new()));
+                        if !followed {
+                            return Err(ip);
+                        }
+                        plan[ip] |= ARRAY_PLAN_AT_RUN_TIME << operand;
+                        false
+                    }
                     _ => false,
                 };
                 if single {
@@ -2413,8 +2452,140 @@ pub(crate) fn array_reuse_plan(
     Ok(plan)
 }
 
-/// Whether argument `argument` of the call at `ip` (one of `argc`) is a list this function
-/// follows (`OwnerTracking`): only such an argument may carry its
+/// In a holder plan (`array_reuse_plan`), bit `ARRAY_PLAN_AT_RUN_TIME << k` says the interpreter's
+/// holder count of operand `k` (of `array_set` assignment's local for bit 4) is found at run time:
+/// machine code counts the function's other names of the array and reads the view's `owned` mark,
+/// and hands the arena the answer (`NativeListArena::array_sole_operands`).
+pub(crate) const ARRAY_PLAN_AT_RUN_TIME: u8 = 1 << 4;
+
+/// Arrays whose every name in the function is followed, so that whether the interpreter would find
+/// one held once can be told at run time: a parameter, a kernel's result, an array a call hands
+/// back that is fresh or one of its arguments, and locals that hold only such arrays and hand them
+/// only to kernels, to other such locals, back to the caller, or to a call that only reads them or
+/// hands them back. A view's `owned` mark then says nothing outside the function holds it, and the
+/// function's own names are compared at the update (see `OwnerTracking` for lists).
+struct ArrayTracking<'a> {
+    flow: ListFlow<'a>,
+}
+
+impl ArrayTracking<'_> {
+    fn source(&self, producer: usize, assumed: &mut Vec<usize>) -> bool {
+        match &self.flow.function.code[producer].op {
+            Op::Array(_, _) => true,
+            Op::Load(slot) => self.local(*slot, assumed),
+            Op::Call(target, argc) => {
+                let Some(callee) = self.flow.functions.get(*target) else {
+                    return false;
+                };
+                matches!(callee.result, Type::Array(_))
+                    && callee.parameters.len() == *argc
+                    && array_returns_fresh_or_parameters(self.flow.functions, *target)
+                    && (0..*argc).all(|parameter| {
+                        callee.parameters[parameter] != callee.result
+                            || operand_producer(&self.flow, producer, argc - 1 - parameter)
+                                .is_some_and(|argument| self.source(argument, assumed))
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    fn use_keeps_nothing(&self, producer: usize, assumed: &mut Vec<usize>) -> bool {
+        let Some((consumer, operand)) = result_consumer(&self.flow, producer) else {
+            return false;
+        };
+        match &self.flow.function.code[consumer].op {
+            Op::Array(_, _) | Op::Return | Op::Pop => true,
+            Op::Store(slot) => self.local(*slot, assumed),
+            Op::Call(target, argc) => self.flow.functions.get(*target).is_some_and(|callee| {
+                callee.parameters.len() == *argc
+                    && array_parameter_read_or_returned(callee, self.flow.functions, operand)
+                    && (callee.parameters[operand] != callee.result
+                        || self.use_keeps_nothing(consumer, assumed))
+            }),
+            _ => false,
+        }
+    }
+
+    fn local(&self, slot: usize, assumed: &mut Vec<usize>) -> bool {
+        if assumed.contains(&slot) {
+            return true;
+        }
+        assumed.push(slot);
+        self.flow
+            .function
+            .code
+            .iter()
+            .enumerate()
+            .all(|(ip, instruction)| match &instruction.op {
+                Op::Store(stored) if *stored == slot => operand_producer(&self.flow, ip, 0)
+                    .is_some_and(|producer| self.source(producer, assumed)),
+                Op::Load(loaded) if *loaded == slot => self.use_keeps_nothing(ip, assumed),
+                _ => true,
+            })
+    }
+}
+
+/// Whether `callee` only hands its array parameter `parameter` to kernels or straight back.
+fn array_parameter_read_or_returned(
+    callee: &Function,
+    functions: &[Function],
+    parameter: usize,
+) -> bool {
+    let Some(flow) = ListFlow::new(callee, functions) else {
+        return false;
+    };
+    callee
+        .code
+        .iter()
+        .enumerate()
+        .all(|(ip, instruction)| match &instruction.op {
+            Op::Store(slot) | Op::ArraySetLocal(slot) if *slot == parameter => false,
+            Op::Load(slot) if *slot == parameter => {
+                (!flow.jump_targets.get(ip + 1).copied().unwrap_or(true)
+                    && matches!(
+                        callee.code.get(ip + 1).map(|next| &next.op),
+                        Some(Op::Return)
+                    ))
+                    || matches!(array_load_consumer(&flow, ip), Some(Op::Array(_, _)))
+            }
+            _ => true,
+        })
+}
+
+/// Whether every array `functions[index]` returns is fresh (see `function_returns_fresh_arrays`)
+/// or one of its parameters, which it only hands to kernels or back.
+fn array_returns_fresh_or_parameters(functions: &[Function], index: usize) -> bool {
+    let Some(function) = functions.get(index) else {
+        return false;
+    };
+    if function_returns_fresh_arrays(functions, index, &[]) {
+        return true;
+    }
+    let Some(flow) = ListFlow::new(function, functions) else {
+        return false;
+    };
+    function.code.iter().enumerate().all(|(ip, instruction)| {
+        if !matches!(instruction.op, Op::Return) {
+            return true;
+        }
+        ip > 0
+            && !flow.jump_targets[ip]
+            && match &function.code[ip - 1].op {
+                Op::Array(_, _) => true,
+                Op::Call(target, _) => function_returns_fresh_arrays(functions, *target, &[index]),
+                Op::Load(slot) if *slot < function.parameters.len() => {
+                    function.parameters[*slot] == function.result
+                        && array_parameter_read_or_returned(function, functions, *slot)
+                }
+                Op::Load(slot) => array_local_is_exclusive(&flow, *slot, &[index]).is_ok(),
+                _ => false,
+            }
+    })
+}
+
+/// Whether argument `argument` of the call at `ip` (one of `argc`) is a list or array this
+/// function follows (`OwnerTracking`, `ArrayTracking`): only such an argument may carry its
 /// `owned` mark into the call. Anything else (an element read out of a list, a field of a
 /// record) may be held by a container the marks do not see.
 pub(crate) fn call_argument_followed(
@@ -2423,6 +2594,7 @@ pub(crate) fn call_argument_followed(
     ip: usize,
     argument: usize,
     argc: usize,
+    array: bool,
 ) -> bool {
     let Some(flow) = ListFlow::new(function, functions) else {
         return false;
@@ -2433,7 +2605,25 @@ pub(crate) fn call_argument_followed(
     let Some(producer) = operand_producer(&flow, ip, from_top) else {
         return false;
     };
-    OwnerTracking { flow }.source(producer, &mut Vec::new())
+    if array {
+        ArrayTracking { flow }.source(producer, &mut Vec::new())
+    } else {
+        OwnerTracking { flow }.source(producer, &mut Vec::new())
+    }
+}
+
+/// Functions with an array update whose holder count is found at run time
+/// (`ARRAY_PLAN_AT_RUN_TIME`).
+pub(crate) fn array_sensitive_functions(functions: &[Function]) -> Vec<bool> {
+    functions
+        .iter()
+        .map(|function| {
+            array_reuse_plan(function, functions).is_ok_and(|plan| {
+                plan.iter()
+                    .any(|bits| bits & (ARRAY_PLAN_AT_RUN_TIME * 0b111) != 0)
+            })
+        })
+        .collect()
 }
 
 /// Whether the array local `local` is held by nothing but the local: it is not a parameter,
@@ -2612,9 +2802,27 @@ fn infer_native_types(
         *blocking_ip = Some(blocker);
         return None;
     }
-    if let Err(blocker) = array_reuse_plan(function, functions) {
-        *blocking_ip = Some(blocker);
-        return None;
+    match array_reuse_plan(function, functions) {
+        Err(blocker) => {
+            *blocking_ip = Some(blocker);
+            return None;
+        }
+        // A count found at run time needs a caller that marks what it holds: never a function
+        // value.
+        Ok(plan)
+            if plan
+                .iter()
+                .any(|bits| bits & (ARRAY_PLAN_AT_RUN_TIME * 0b111) != 0)
+                && function_value_targets(functions)
+                    .iter()
+                    .any(|target| std::ptr::eq(&functions[*target], function)) =>
+        {
+            *blocking_ip = plan
+                .iter()
+                .position(|bits| bits & (ARRAY_PLAN_AT_RUN_TIME * 0b111) != 0);
+            return None;
+        }
+        Ok(_) => {}
     }
     if let Some(blocker) = list_push_ownership_blocker(function, functions) {
         *blocking_ip = Some(blocker);

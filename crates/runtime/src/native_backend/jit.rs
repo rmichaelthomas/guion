@@ -3285,12 +3285,17 @@ impl NativeBackend {
                             for (argument_index, argument) in call_args.iter().enumerate() {
                                 let Some(list_type) =
                                     callee.parameters.get(argument_index).filter(|ty| {
-                                        matches!(ty, Type::List(item) if owner_tracked_item(item, false))
+                                        matches!(ty, Type::Array(_))
+                                            || matches!(ty, Type::List(item) if owner_tracked_item(item, false))
                                     })
                                 else {
                                     continue;
                                 };
-                                let owned_offset = NATIVE_LIST_OWNED_OFFSET;
+                                let owned_offset = if matches!(list_type, Type::Array(_)) {
+                                    NATIVE_ARRAY_OWNED_OFFSET
+                                } else {
+                                    NATIVE_LIST_OWNED_OFFSET
+                                };
                                 let mut holders = Vec::new();
                                 for (slot, ty) in locals.iter().enumerate() {
                                     if ty.as_ref() == Some(list_type) {
@@ -3329,6 +3334,7 @@ impl NativeBackend {
                                     ip,
                                     argument_index,
                                     call_args.len(),
+                                    matches!(list_type, Type::Array(_)),
                                 ) {
                                     builder.ins().select(held, cleared, saved)
                                 } else {
@@ -3640,6 +3646,36 @@ impl NativeBackend {
                             .and_then(Option::as_ref)
                             .ok_or_else(|| "missing array set local type".to_owned())?
                             .clone();
+                        if array_plan[ip] & ARRAY_PLAN_AT_RUN_TIME != 0 {
+                            let locals = type_states
+                                .locals_at_ip
+                                .get(ip)
+                                .and_then(Option::as_ref)
+                                .ok_or_else(|| "missing local types".to_owned())?;
+                            let mut holders = Vec::new();
+                            for (other, ty) in locals.iter().enumerate() {
+                                if other != *slot && ty.as_ref() == Some(&array_type) {
+                                    holders.push(builder.use_var(local_vars[other]));
+                                }
+                            }
+                            for (below, ty) in stack.iter().zip(input_types.iter()) {
+                                if *ty == array_type {
+                                    holders.push(*below);
+                                }
+                            }
+                            let sole = emit_sole_holder(
+                                &mut builder,
+                                array,
+                                &holders,
+                                NATIVE_ARRAY_OWNED_OFFSET,
+                            );
+                            builder.ins().store(
+                                MemFlagsData::new(),
+                                sole,
+                                arena_pointer,
+                                std::mem::offset_of!(NativeListArena, array_sole_operands) as i32,
+                            );
+                        }
                         let arguments = [array, index, value];
                         let argument_types = [array_type.clone(), Type::Int, value_type];
                         let local_tags =
@@ -4882,6 +4918,70 @@ impl NativeBackend {
                             .checked_sub(argument_count)
                             .ok_or_else(|| "native bridge stack underflow".to_owned())?;
                         let arguments = stack.split_off(argument_start);
+                        if matches!(instruction.op, Op::Array(_, _))
+                            && array_plan[ip] & (ARRAY_PLAN_AT_RUN_TIME * 0b111) != 0
+                        {
+                            let released = match function.code.get(ip + 1).map(|next| &next.op) {
+                                Some(Op::Store(target)) => Some(*target),
+                                _ => None,
+                            };
+                            let locals = type_states
+                                .locals_at_ip
+                                .get(ip)
+                                .and_then(Option::as_ref)
+                                .ok_or_else(|| "missing local types".to_owned())?;
+                            let mut sole_bits = builder.ins().iconst(types::I8, 0);
+                            for (operand, argument) in arguments.iter().enumerate() {
+                                if array_plan[ip] & (ARRAY_PLAN_AT_RUN_TIME << operand) == 0 {
+                                    continue;
+                                }
+                                let array_type = &input_types[argument_start + operand];
+                                let mut holders = Vec::new();
+                                for (slot, ty) in locals.iter().enumerate() {
+                                    if ty.as_ref() != Some(array_type) {
+                                        continue;
+                                    }
+                                    let local = builder.use_var(local_vars[slot]);
+                                    if Some(slot) == released {
+                                        // The interpreter empties the local the result is
+                                        // stored back to when it holds the first operand.
+                                        let first =
+                                            builder.ins().icmp(IntCC::Equal, local, arguments[0]);
+                                        let zero = builder.ins().iconst(ptr, 0);
+                                        let kept = builder.ins().select(first, zero, local);
+                                        holders.push(kept);
+                                    } else {
+                                        holders.push(local);
+                                    }
+                                }
+                                for (below, ty) in stack.iter().zip(input_types.iter()) {
+                                    if ty == array_type {
+                                        holders.push(*below);
+                                    }
+                                }
+                                for (other, other_value) in arguments.iter().enumerate() {
+                                    if other != operand
+                                        && &input_types[argument_start + other] == array_type
+                                    {
+                                        holders.push(*other_value);
+                                    }
+                                }
+                                let sole = emit_sole_holder(
+                                    &mut builder,
+                                    *argument,
+                                    &holders,
+                                    NATIVE_ARRAY_OWNED_OFFSET,
+                                );
+                                let shifted = builder.ins().ishl_imm_u(sole, operand as i64);
+                                sole_bits = builder.ins().bor(sole_bits, shifted);
+                            }
+                            builder.ins().store(
+                                MemFlagsData::new(),
+                                sole_bits,
+                                arena_pointer,
+                                std::mem::offset_of!(NativeListArena, array_sole_operands) as i32,
+                            );
+                        }
                         let result_type = stack_types
                             .get(ip + 1)
                             .and_then(Option::as_ref)
@@ -5985,6 +6085,27 @@ struct NativeListSetFunctions {
     float_local: FuncRef,
     int_local: FuncRef,
     bool_local: FuncRef,
+}
+
+/// 1 (as an `i8`) when the descriptor or view `value` is marked owned (its mark at `owned_offset`)
+/// and none of `holders` is the same handle; 0 otherwise.
+fn emit_sole_holder(
+    builder: &mut FunctionBuilder<'_>,
+    value: cranelift_codegen::ir::Value,
+    holders: &[cranelift_codegen::ir::Value],
+    owned_offset: i32,
+) -> cranelift_codegen::ir::Value {
+    let owned = builder
+        .ins()
+        .load(types::I8, MemFlagsData::new(), value, owned_offset);
+    let mut held = builder.ins().iconst(types::I8, 0);
+    for holder in holders {
+        let same = builder.ins().icmp(IntCC::Equal, *holder, value);
+        held = builder.ins().bor(held, same);
+    }
+    let one = builder.ins().iconst(types::I8, 1);
+    let not_held = builder.ins().bxor(held, one);
+    builder.ins().band(owned, not_held)
 }
 
 fn native_list_set_function(

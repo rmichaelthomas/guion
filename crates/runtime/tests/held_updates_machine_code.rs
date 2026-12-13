@@ -1,8 +1,9 @@
 //! Updates whose cost depends on who holds the value, decided in machine code at run time as the
 //! interpreter decides them: `list_push` and `list_set` that hand back a list (pushed to or set in
-//! a list a call returned, a parameter, a copy of one). Each program runs on both tiers with the
-//! same output, errors, trace and the same smallest allocation and step limits, and the functions
-//! named must have machine code. Programs whose `main` stays on the interpreter
+//! a list a call returned, a parameter, a copy of one), in-place array kernels and `array_set` on
+//! a local copied from a parameter or on an array a call returned. Each program runs on both
+//! tiers with the same output, errors, trace and the same smallest allocation and step limits,
+//! and the functions named must have machine code. Programs whose `main` stays on the interpreter
 //! (it calls `parallel_map`) also check that what machine code charged is what the interpreter
 //! charges: the interpreter allocates after the machine-code calls return, so an overcharge
 //! would move the smallest allocation limit.
@@ -280,4 +281,103 @@ fn main() -> Unit:
         &["bools", "floats"],
     );
     assert!(output.is_ok(), "{output:?}");
+}
+
+// Array kernels and `array_set` whose holders are counted at run time ----------------------------
+
+#[cfg(feature = "jit")]
+#[test]
+fn array_kernels_on_a_copy_of_a_parameter_or_a_returned_parameter() {
+    let output = check(
+        "arrays",
+        "fn same(a: Array[f64]) -> Array[f64]:
+    return a
+
+fn from_param(a: Array[f64]) -> Array[f64]:
+    var b = a
+    set b = array_add_scalar(b, 1.0)
+    set b = array_mul_scalar(b, 2.0)
+    return b
+
+fn from_call(a: Array[f64]) -> Array[f64]:
+    var b = same(a)
+    set b = array_add_scalar(b, 1.0)
+    set b = array_add(b, b)
+    return b
+
+fn sets_param(a: Array[f64]) -> Array[f64]:
+    var b = a
+    set b = array_set(b, 0, 7.0)
+    set b = array_set(b, 1, 8.0)
+    return b
+
+fn fresh(n: Int) -> Array[f64]:
+    return array_f64([1.0, 2.0, 3.0, 4.0])
+
+fn caller(n: Int) -> Float64:
+    let a = fresh(n)
+    let b = from_param(a)
+    let c = from_param(fresh(n))
+    let d = sets_param(fresh(n))
+    let e = sets_param(a)
+    let f = from_call(a)
+    return array_sum(a) + array_sum(b) + array_sum(c) + array_sum(d) + array_sum(e) + array_sum(f)
+
+fn size(n: Int) -> Int:
+    return len(array_to_list(from_param(fresh(n)))) + len(array_to_list(sets_param(fresh(n))))
+
+fn main() -> Unit:
+    let a = array_f64([1.0, 2.0, 3.0, 4.0])
+    print(array_sum(from_param(a)))
+    print(array_sum(from_call(a)))
+    print(array_sum(sets_param(a)))
+    print(array_sum(a))
+    print(array_sum(from_param(array_f64([1.0, 2.0]))))
+    print(caller(1))
+    print(parallel_map([1, 2, 3], size, 1))
+    print(array_sum(from_param(array_f64([5.0, 6.0]))))
+",
+        &[
+            "same",
+            "from_param",
+            "from_call",
+            "sets_param",
+            "fresh",
+            "caller",
+            "size",
+        ],
+    );
+    assert_eq!(
+        output.expect("runs"),
+        "28\n28\n22\n10\n10\n138\nOk([8, 8, 8])\n26\n"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn array_updates_on_a_held_array_raise_the_interpreters_errors() {
+    for (label, body, expected) in [
+        (
+            "index",
+            "    var b = a\n    set b = array_set(b, 9, 1.0)\n    return b\n",
+            "R_ARRAY_INDEX",
+        ),
+        (
+            "divides by zero",
+            "    var b = a\n    set b = array_add_scalar(b, 1.0)\n    set b = array_div_scalar(b, 0.0)\n    return b\n",
+            "R_DIV_ZERO",
+        ),
+        (
+            "not finite",
+            "    var b = a\n    set b = array_add_scalar(b, 1.0)\n    set b = array_mul_scalar(b, 1.0e308)\n    return b\n",
+            "R_FLOAT_NONFINITE",
+        ),
+    ] {
+        let source = format!(
+            "fn update(a: Array[f64]) -> Array[f64]:\n{body}\nfn main() -> Unit:\n    let a = array_f64([1.0, 2.0])\n    print(array_sum(update(a)))\n    print(array_sum(update(array_f64([3.0]))))\n"
+        );
+        let output = check(label, &source, &[]);
+        let error = output.expect_err("raises");
+        assert!(error.starts_with(expected), "{label}: {error}");
+    }
 }

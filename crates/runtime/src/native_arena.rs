@@ -302,6 +302,11 @@ pub(crate) struct NativeListArena {
     /// on a list nothing else held): a list argument it hands back is then not the caller's
     /// value as it was.
     pub(crate) entry_lists_changed: bool,
+    /// Written by machine code just before an array kernel or `array_set` assignment whose
+    /// holder plan counts holders at run time (`native_backend::ARRAY_PLAN_AT_RUN_TIME`): bit
+    /// `k` set when operand `k` (the local, for `array_set`) is held by nothing but the value
+    /// the kernel is handed, as the interpreter would find it.
+    pub(crate) array_sole_operands: u8,
     pub(crate) budget: *const Budget,
     pub(crate) profile: Option<Arc<RuntimeProfileCounters>>,
     pub(crate) max_collection_items: usize,
@@ -736,6 +741,7 @@ impl NativeListArena {
             host_error: None,
             host_error_adds_native_trace: false,
             entry_lists_changed: false,
+            array_sole_operands: 0,
             decline_persists: false,
             budget,
             profile,
@@ -805,6 +811,7 @@ impl NativeListArena {
             host_error_adds_native_trace,
             decline_persists,
             entry_lists_changed,
+            array_sole_operands: _,
             budget: budget_field,
             profile: profile_field,
             max_collection_items: max_items_field,
@@ -1894,6 +1901,7 @@ impl NativeListArena {
                 data,
                 len: array.size(),
                 value,
+                owned: false,
             };
             self.array_views.try_reserve(1).ok()?;
             self.array_views.push(Box::new(view));
@@ -1950,6 +1958,35 @@ impl NativeListArena {
         view.len = array.size();
         view.value = value;
         Some(handle)
+    }
+
+    /// Takes the array out of its view for a kernel that may overwrite it, as the only holder:
+    /// a copy the arena holds elsewhere (the interpreter's argument it entered with) is left
+    /// to that holder, and the kernel gets its own, uncharged, as the interpreter's sole
+    /// holder would have it.
+    fn take_sole_array_value(&mut self, handle: i64) -> Option<Value> {
+        let mut value = self.take_array_value(handle)?;
+        if let Value::Array(array) = &mut value {
+            if Shared::strong_count(array) > 1 {
+                *array = Shared::new(array.as_ref().clone());
+            }
+        }
+        Some(value)
+    }
+
+    /// Marks the view `handle` names as held by nothing outside the function: an array a
+    /// kernel made.
+    fn mark_array_owned(&mut self, handle: i64) {
+        self.mark_array_view_owned(handle, true);
+    }
+
+    pub(crate) fn mark_array_view_owned(&mut self, handle: i64, owned: bool) {
+        if let Some(view) = usize::try_from(handle)
+            .ok()
+            .and_then(|address| self.array_views.find_address_mut(address))
+        {
+            view.owned = owned;
+        }
     }
 
     fn take_array_value(&mut self, handle: i64) -> Option<Value> {
@@ -4466,10 +4503,29 @@ impl NativeListArena {
                     .record_lookup
                     .as_ref()?
                     .array_reuse_bits(function_index, instruction_index)?;
-                if held & 1 == 0 {
+                let at_run_time = held & native_backend::ARRAY_PLAN_AT_RUN_TIME != 0;
+                if held & 1 == 0 && !at_run_time {
                     return None;
                 }
-                let mut array = self.take_array_value(arguments[0])?;
+                let mut array = if !at_run_time {
+                    self.take_array_value(arguments[0])?
+                } else if self.array_sole_operands & 1 != 0 {
+                    self.take_sole_array_value(arguments[0])?
+                } else {
+                    // Something else holds the array: the interpreter charges a whole copy,
+                    // and the update makes it (the view keeps the array for its other names).
+                    let shared = self.array_view_value(arguments[0])?;
+                    let Value::Array(array) = &shared else {
+                        return None;
+                    };
+                    // Raised here: the interpreter, handed the array on leaving machine code,
+                    // would hold it once and charge nothing.
+                    let bytes = guion_vm_core::array_allocation(array);
+                    if !self.charge_or_error(bytes, instruction.span) {
+                        return None;
+                    }
+                    shared
+                };
                 let index = self.decode_bridge_value(arguments[1], argument_tags[1])?;
                 let value = self.decode_bridge_value(arguments[2], argument_tags[2])?;
                 if let Err((code, message)) =
@@ -4480,9 +4536,12 @@ impl NativeListArena {
                     return None;
                 }
                 let stored = self.encode_bridge_value(array, 4);
-                if stored.is_none() {
+                match stored {
+                    Some(handle) => self.mark_array_owned(handle),
                     // The array is gone from its handle, so the instruction cannot run again.
-                    self.record_bridge_panic(function_index as i64, instruction_index as i64);
+                    None => {
+                        self.record_bridge_panic(function_index as i64, instruction_index as i64)
+                    }
                 }
                 stored
             }
@@ -4497,11 +4556,24 @@ impl NativeListArena {
                     .array_reuse_bits(function_index, instruction_index)?;
                 let mut operands = [Value::Unit, Value::Unit, Value::Unit];
                 let mut taken = false;
+                let mut counted_at_run_time = false;
                 let mut taken_handles = [None; 3];
                 let mut release_after = [None; 3];
                 for (slot, operand) in operands.iter_mut().enumerate().take(arity) {
                     *operand = if argument_tags[slot] != 4 {
                         self.decode_bridge_value(arguments[slot], argument_tags[slot])?
+                    } else if held & (native_backend::ARRAY_PLAN_AT_RUN_TIME << slot) != 0 {
+                        // The holders were counted at run time. Any error is raised here: the
+                        // interpreter, handed the operands on leaving machine code, would count
+                        // their holders differently.
+                        counted_at_run_time = true;
+                        if self.array_sole_operands & (1 << slot) != 0 {
+                            taken = true;
+                            taken_handles[slot] = Some(arguments[slot]);
+                            self.take_sole_array_value(arguments[slot])?
+                        } else {
+                            self.array_view_value(arguments[slot])?
+                        }
                     } else if held & (1 << slot) != 0
                         && crate::native_backend::array_reuse_operands(*function).contains(&slot)
                     {
@@ -4571,7 +4643,7 @@ impl NativeListArena {
                     // the operand differently once machine code has been left, so the same
                     // instruction run again may find it unshared and charge nothing. Either
                     // way the error is raised here, as the interpreter raises it.
-                    if taken || *code == "R_ALLOCATION_LIMIT" {
+                    if taken || counted_at_run_time || *code == "R_ALLOCATION_LIMIT" {
                         self.charged_bytes = self.charged_bytes.saturating_add(charged);
                         let message = limit_message.unwrap_or_else(|| message.clone());
                         self.host_error = Some(RuntimeError::new(*code, message, span));
@@ -4601,6 +4673,7 @@ impl NativeListArena {
                     }
                 }
                 self.charged_bytes = self.charged_bytes.saturating_add(charged);
+                let array_result = matches!(value, Value::Array(_));
                 let stored = match &value {
                     Value::List(_) | Value::Float64List(_) => {
                         let item = match function.signature(*element).1 {
@@ -4634,10 +4707,13 @@ impl NativeListArena {
                     }
                     _ => self.encode_bridge_value(value, result_tag),
                 };
-                if stored.is_some() {
+                if let Some(handle) = stored {
                     for handle in release_after.into_iter().flatten() {
                         let _ = self.take_array_value(handle);
                         self.array_views.pop_if_last(handle);
+                    }
+                    if array_result {
+                        self.mark_array_owned(handle);
                     }
                 }
                 if stored.is_none() && taken {
