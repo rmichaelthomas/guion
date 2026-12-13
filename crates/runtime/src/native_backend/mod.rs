@@ -851,6 +851,8 @@ pub(crate) struct NativeSymbols {
     pub(crate) list_set_int_local: *const u8,
     pub(crate) list_set_bool_local: *const u8,
     pub(crate) list_push: *const u8,
+    pub(crate) list_push_value: *const u8,
+    pub(crate) list_set_value: *const u8,
     pub(crate) list_argsort: *const u8,
     pub(crate) charge_record: *const u8,
     pub(crate) charge_value_clone: *const u8,
@@ -880,6 +882,14 @@ pub(crate) struct NativeArrayView {
     pub(crate) len: usize,
     pub(crate) value: Value,
 }
+
+/// Where the `owned` mark sits in each list descriptor (the three layouts agree on it).
+pub(crate) const NATIVE_LIST_OWNED_OFFSET: i32 = std::mem::offset_of!(NativeIntList, owned) as i32;
+const _: () = assert!(
+    std::mem::offset_of!(NativeIntList, owned) == std::mem::offset_of!(NativeFloatList, owned)
+        && std::mem::offset_of!(NativeIntList, owned)
+            == std::mem::offset_of!(NativeHandleList, owned)
+);
 
 #[repr(C)]
 pub(crate) struct NativeFloatList {
@@ -948,6 +958,7 @@ pub(crate) struct NativeCode {
     result_words: Vec<usize>,
     max_result_words: usize,
     vm_call_stays_in_vm: Vec<bool>,
+    owner_sensitive: Vec<bool>,
 }
 
 pub(crate) struct NativeOutcome {
@@ -985,6 +996,16 @@ impl NativeCode {
             return None;
         }
         *self.functions.get(function_index)?
+    }
+
+    /// Whether the function decides between updating a list it was handed in place and copying
+    /// it by who holds the list (`owner_sensitive_functions`), so a list argument the interpreter
+    /// holds once enters it marked as owned.
+    pub(crate) fn owner_sensitive(&self, function_index: usize) -> bool {
+        self.owner_sensitive
+            .get(function_index)
+            .copied()
+            .unwrap_or(false)
     }
 
     pub(crate) fn vm_call_stays_in_vm(&self, function_index: usize) -> bool {
@@ -1856,6 +1877,9 @@ fn list_returns_blocker(
             && !flow.jump_targets[ip]
             && match &function.code[ip - 1].op {
                 Op::MakeTypedList(_) | Op::MakeList(_) | Op::Array(_, _) => true,
+                // The list an update hands back has one holder: the interpreter updates in
+                // place only a list nothing else holds, and copies any other.
+                Op::ListPush | Op::ListSet => true,
                 Op::HigherOrder(
                     HigherOrderKind::MapList
                     | HigherOrderKind::FilterList
@@ -1948,6 +1972,305 @@ fn list_push_ownership_blocker(function: &Function, functions: &[Function]) -> O
         }
     }
     None
+}
+
+/// The instruction that pushed the value `from_top` places below the top of the stack when
+/// `ip` starts (0 is the top), found along straight-line code: `None` where a jump lands
+/// between the two or the value was not pushed by one instruction.
+fn operand_producer(flow: &ListFlow<'_>, ip: usize, from_top: usize) -> Option<usize> {
+    let before = flow.depths.get(ip).copied().flatten()?;
+    let position = before.checked_sub(from_top.checked_add(1)?)?;
+    let mut at = ip;
+    loop {
+        if *flow.jump_targets.get(at)? {
+            return None;
+        }
+        at = at.checked_sub(1)?;
+        let op = &flow.function.code.get(at)?.op;
+        if matches!(op, Op::Jump(_) | Op::JumpIfFalse(_) | Op::Return) {
+            return None;
+        }
+        let depth = flow.depths.get(at).copied().flatten()?;
+        let (pops, pushes) = stack_effect(op)?;
+        let floor = depth.checked_sub(pops)?;
+        if floor <= position {
+            return (pushes == 1 && floor == position).then_some(at);
+        }
+    }
+}
+
+/// The consumer of the value the instruction at `ip` pushed (its only result), found along
+/// straight-line code, and the operand it is (0 is the deepest of what the consumer pops).
+fn result_consumer(flow: &ListFlow<'_>, ip: usize) -> Option<(usize, usize)> {
+    let before = flow.depths.get(ip).copied().flatten()?;
+    let (pops, pushes) = stack_effect(&flow.function.code.get(ip)?.op)?;
+    if pushes != 1 {
+        return None;
+    }
+    let position = before.checked_sub(pops)?;
+    let mut at = ip + 1;
+    loop {
+        let instruction = flow.function.code.get(at)?;
+        if *flow.jump_targets.get(at)? {
+            return None;
+        }
+        let depth = flow.depths.get(at).copied().flatten()?;
+        let (pops, _) = stack_effect(&instruction.op)?;
+        let floor = depth.checked_sub(pops)?;
+        if floor > position {
+            if matches!(
+                instruction.op,
+                Op::Jump(_) | Op::JumpIfFalse(_) | Op::Return
+            ) {
+                return None;
+            }
+            at += 1;
+            continue;
+        }
+        return Some((at, position - floor));
+    }
+}
+
+/// Whether `callee` does nothing with its list parameter `parameter` but read it and hand it
+/// straight back (`return xs`): after the call nothing holds the list but what held it before,
+/// and the call's result.
+fn list_parameter_read_or_returned(
+    callee: &Function,
+    functions: &[Function],
+    parameter: usize,
+) -> bool {
+    let Some(flow) = ListFlow::new(callee, functions) else {
+        return false;
+    };
+    callee
+        .code
+        .iter()
+        .enumerate()
+        .all(|(ip, instruction)| match &instruction.op {
+            Op::Store(slot) | Op::ListSetLocal(slot) | Op::ListPushLocal(slot)
+                if *slot == parameter =>
+            {
+                false
+            }
+            Op::Load(slot) if *slot == parameter => {
+                let returned = !flow.jump_targets.get(ip + 1).copied().unwrap_or(true)
+                    && matches!(
+                        callee.code.get(ip + 1).map(|next| &next.op),
+                        Some(Op::Return)
+                    );
+                returned || flow.load_is_read_only(ip, &[], &flow.alias_stores).is_ok()
+            }
+            _ => true,
+        })
+}
+
+/// The item types `list_push` and `list_set` that hand back a list run with in machine code.
+fn owner_tracked_item(item: &Type, set: bool) -> bool {
+    matches!(item, Type::Int | Type::Float64 | Type::Bool) || (!set && *item == Type::Text)
+}
+
+/// Where machine code can tell at run time whether the interpreter would find the list an update
+/// takes (`list_push(xs, v)` or `list_set(xs, i, v)`, the forms that hand back a list) held once.
+///
+/// The interpreter updates a list in place when its value is the only holder (for `return
+/// list_push(..)` after letting go of the function's locals that hold it) and copies it
+/// otherwise. Machine code decides the same way with what it knows at run time: whether a local
+/// of the function or another value on its stack holds the same list, and the list's `owned`
+/// mark, which says nothing outside the function holds it (set when the interpreter hands the
+/// function a list nothing else holds, when the list is made, and by a machine-code caller that
+/// does not hold it itself). That mark is only exact for a list whose every name in the function
+/// is followed: a parameter, a list made here, a list an update or a call that hands back one of
+/// its arguments or a fresh list made, and locals that hold only such lists and pass them only to
+/// operations that keep nothing of them. This is that test.
+struct OwnerTracking<'a> {
+    flow: ListFlow<'a>,
+}
+
+impl<'a> OwnerTracking<'a> {
+    /// Whether the value the instruction at `producer` leaves is a list the function follows.
+    fn source(&self, producer: usize, assumed: &mut Vec<usize>) -> bool {
+        let function = self.flow.function;
+        match &function.code[producer].op {
+            Op::MakeList(_) | Op::MakeTypedList(_) => true,
+            Op::Load(slot) => self.local(*slot, assumed),
+            Op::ListPush => self.update_site(producer, assumed),
+            Op::ListSet => self.update_site(producer, assumed),
+            Op::Call(target, argc) => {
+                let Some(callee) = self.flow.functions.get(*target) else {
+                    return false;
+                };
+                if !matches!(callee.result, Type::List(_))
+                    || callee.parameters.len() != *argc
+                    || list_returns_blocker(callee, self.flow.functions, &[*target], false)
+                        .is_some()
+                {
+                    return false;
+                }
+                // The result may be one of the arguments of its type: those must be followed too.
+                (0..*argc).all(|parameter| {
+                    callee.parameters[parameter] != callee.result
+                        || operand_producer(&self.flow, producer, argc - 1 - parameter)
+                            .is_some_and(|argument| self.source(argument, assumed))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the update at `ip` takes a list the function follows (see the type).
+    fn update_site(&self, ip: usize, assumed: &mut Vec<usize>) -> bool {
+        let from_top = match self.flow.function.code[ip].op {
+            Op::ListPush => 1,
+            Op::ListSet => 2,
+            _ => return false,
+        };
+        operand_producer(&self.flow, ip, from_top)
+            .is_some_and(|producer| self.source(producer, assumed))
+    }
+
+    /// Whether the value the instruction at `producer` leaves goes only where nothing keeps it:
+    /// an operation that only reads it, a followed local, the list operand of an update, a
+    /// return, or a call that only reads it or hands it back (whose result must then go only
+    /// to such places too).
+    fn use_keeps_nothing(&self, producer: usize, assumed: &mut Vec<usize>) -> bool {
+        let function = self.flow.function;
+        if matches!(function.code[producer].op, Op::Load(_))
+            && self
+                .flow
+                .load_is_read_only(producer, &[], &self.flow.alias_stores)
+                .is_ok()
+        {
+            return true;
+        }
+        let Some((consumer, operand)) = result_consumer(&self.flow, producer) else {
+            return false;
+        };
+        match &function.code[consumer].op {
+            Op::Return | Op::Pop => true,
+            Op::Store(slot) => self.local(*slot, assumed),
+            Op::ListPush | Op::ListSet => operand == 0,
+            Op::Call(target, argc) => self.flow.functions.get(*target).is_some_and(|callee| {
+                callee.parameters.len() == *argc
+                    && list_parameter_read_or_returned(callee, self.flow.functions, operand)
+                    && (callee.parameters[operand] != callee.result
+                        || self.use_keeps_nothing(consumer, assumed))
+            }),
+            op => native_host_op_code(op).is_some(),
+        }
+    }
+
+    /// Whether every list the local `slot` holds is one the function follows and every use of it
+    /// keeps nothing of the list.
+    fn local(&self, slot: usize, assumed: &mut Vec<usize>) -> bool {
+        if assumed.contains(&slot) {
+            return true;
+        }
+        assumed.push(slot);
+        let function = self.flow.function;
+        function
+            .code
+            .iter()
+            .enumerate()
+            .all(|(ip, instruction)| match &instruction.op {
+                Op::Store(stored) if *stored == slot => operand_producer(&self.flow, ip, 0)
+                    .is_some_and(|producer| self.source(producer, assumed)),
+                Op::ListPushLocal(updated) | Op::ListSetLocal(updated) if *updated == slot => false,
+                Op::Load(loaded) if *loaded == slot => self.use_keeps_nothing(ip, assumed),
+                _ => true,
+            })
+    }
+}
+
+/// Whether the `list_push` or `list_set` at `ip` that hands back a list can be decided in
+/// machine code as the interpreter decides it (see `OwnerTracking`).
+fn owner_tracked_update(function: &Function, functions: &[Function], ip: usize) -> bool {
+    let Some(flow) = ListFlow::new(function, functions) else {
+        return false;
+    };
+    let tracking = OwnerTracking { flow };
+    let mut assumed = Vec::new();
+    if !tracking.update_site(ip, &mut assumed) {
+        return false;
+    }
+    // Where the update returns, the interpreter lets go of the locals first: nothing but the list
+    // and its operands may be on the stack.
+    let operands = if matches!(function.code[ip].op, Op::ListPush) {
+        2
+    } else {
+        3
+    };
+    !matches!(
+        function.code.get(ip + 1).map(|next| &next.op),
+        Some(Op::Return)
+    ) || tracking.flow.depths.get(ip).copied().flatten() == Some(operands)
+}
+
+/// Whether every update in `callee` of a list it may have been handed is one machine code
+/// decides at run time (`owner_tracked_update`), and it calls nothing it hands a list.
+fn owner_tracked_callee(callee: &Function, functions: &[Function]) -> bool {
+    let mut tracked_update = false;
+    for (ip, instruction) in callee.code.iter().enumerate() {
+        match instruction.op {
+            Op::ListPush | Op::ListSet => {
+                if !owner_tracked_update(callee, functions, ip) {
+                    return false;
+                }
+                tracked_update = true;
+            }
+            Op::MapSet | Op::ListPushLocal(_) | Op::ListSetLocal(_) => return false,
+            _ => {}
+        }
+    }
+    tracked_update
+}
+
+/// Whether the list local `slot` is one `OwnerTracking` follows: a copy of another name of a
+/// followed list (`var ys = xs`) then needs no proof that the two never diverge, as machine code
+/// counts the names at run time where an update is made.
+fn owner_tracked_local(function: &Function, functions: &[Function], slot: usize) -> bool {
+    let Some(flow) = ListFlow::new(function, functions) else {
+        return false;
+    };
+    let tracking = OwnerTracking { flow };
+    // Only where some update of a list that hands one back reads it.
+    function
+        .code
+        .iter()
+        .any(|instruction| matches!(instruction.op, Op::ListPush))
+        && tracking.local(slot, &mut Vec::new())
+}
+
+/// Whether the list operand of the update at `ip` was loaded from a local: the local still holds
+/// it, so the interpreter finds a second holder unless the update is returned.
+pub(crate) fn update_operand_is_loaded(
+    function: &Function,
+    functions: &[Function],
+    ip: usize,
+) -> bool {
+    let from_top = if matches!(function.code[ip].op, Op::ListSet) {
+        2
+    } else {
+        1
+    };
+    ListFlow::new(function, functions)
+        .and_then(|flow| operand_producer(&flow, ip, from_top))
+        .is_some_and(|producer| matches!(function.code[producer].op, Op::Load(_)))
+}
+
+/// Functions that update a list they did not make, where the interpreter's choice between an
+/// update in place and a copy depends on who else holds it (`owner_tracked_update`). A list
+/// argument enters them marked as owned when nothing outside holds it.
+pub(crate) fn owner_sensitive_functions(functions: &[Function]) -> Vec<bool> {
+    functions
+        .iter()
+        .map(|function| {
+            function.code.iter().enumerate().any(|(ip, instruction)| {
+                matches!(instruction.op, Op::ListPush)
+                    || (matches!(instruction.op, Op::ListSet)
+                        && owner_tracked_update(function, functions, ip))
+            })
+        })
+        .collect()
 }
 
 /// The stores that copy a list local into another that the analysis proved harmless.
@@ -2090,6 +2413,29 @@ pub(crate) fn array_reuse_plan(
     Ok(plan)
 }
 
+/// Whether argument `argument` of the call at `ip` (one of `argc`) is a list this function
+/// follows (`OwnerTracking`): only such an argument may carry its
+/// `owned` mark into the call. Anything else (an element read out of a list, a field of a
+/// record) may be held by a container the marks do not see.
+pub(crate) fn call_argument_followed(
+    function: &Function,
+    functions: &[Function],
+    ip: usize,
+    argument: usize,
+    argc: usize,
+) -> bool {
+    let Some(flow) = ListFlow::new(function, functions) else {
+        return false;
+    };
+    let Some(from_top) = argc.checked_sub(argument + 1) else {
+        return false;
+    };
+    let Some(producer) = operand_producer(&flow, ip, from_top) else {
+        return false;
+    };
+    OwnerTracking { flow }.source(producer, &mut Vec::new())
+}
+
 /// Whether the array local `local` is held by nothing but the local: it is not a parameter,
 /// every store into it is the result of an array kernel (or of a function that returns arrays it
 /// made) at an instruction no jump lands on, and every load of it is consumed by an array
@@ -2216,13 +2562,31 @@ fn infer_native_types(
     for (ip, instruction) in function.code.iter().enumerate() {
         let next = function.code.get(ip + 1).map(|next| &next.op);
         let hands_collection_on = match &instruction.op {
-            Op::MapSet | Op::ListPush | Op::ListSet => matches!(next, Some(Op::Return)),
+            Op::MapSet => matches!(next, Some(Op::Return)),
+            // An update that hands back a list is made in machine code where the list's holders
+            // can be told at run time (see `owner_tracked_update`). Such a function is entered
+            // only by a call that marks its list arguments, never through a function value.
+            Op::ListPush | Op::ListSet => {
+                let tracked = owner_tracked_update(function, functions, ip)
+                    && !function_value_targets(functions)
+                        .iter()
+                        .any(|target| std::ptr::eq(&functions[*target], function));
+                if matches!(instruction.op, Op::ListSet) {
+                    matches!(next, Some(Op::Return)) && !tracked
+                } else {
+                    !tracked
+                }
+            }
             Op::Call(target, _) => {
                 matches!(next, Some(Op::Store(_) | Op::Return))
                     && functions.get(*target).is_some_and(|callee| {
                         is_text_appender(callee)
                             || (matches!(callee.result, Type::List(_) | Type::Map(_))
                                 && callee.parameters.contains(&callee.result)
+                                // A callee whose only updates are decided at run time from who
+                                // holds the list (see `owner_tracked_update`) copies what this
+                                // function still holds, as the interpreter does.
+                                && !owner_tracked_callee(callee, functions)
                                 // A callee that only hands the collection back copies nothing.
                                 && callee.code.iter().any(|inner| {
                                     matches!(
@@ -2434,6 +2798,7 @@ fn infer_native_types(
                             | Op::MakeList(_)
                             | Op::MakeTypedList(_)
                             | Op::ListSet
+                            | Op::ListPush
                             | Op::HigherOrder(_)
                             | Op::List(_)
                             | Op::Call(_, _)
@@ -2446,6 +2811,7 @@ fn infer_native_types(
                             | Op::Unwrap
                             | Op::GetError
                     )
+                    && !owner_tracked_local(function, functions, *slot)
                 {
                     return None;
                 }
@@ -3033,6 +3399,16 @@ fn infer_native_types(
                     }
                     _ => return None,
                 }
+            }
+            Op::ListPush => {
+                let value_type = state.stack.pop()?;
+                let Type::List(item_type) = state.stack.pop()? else {
+                    return None;
+                };
+                if *item_type != value_type || !owner_tracked_item(&item_type, false) {
+                    return None;
+                }
+                state.stack.push(Type::List(item_type));
             }
             Op::ListSet => {
                 let value_type = state.stack.pop()?;
@@ -3674,6 +4050,7 @@ fn native_arena_allocation_sites_with(artifact: &Artifact, lists: bool) -> Vec<V
                                 Op::MakeList(_)
                                     | Op::MakeTypedList(_)
                                     | Op::ListSet
+                                    | Op::ListPush
                                     | Op::List(_)
                                     | Op::HigherOrder(_)
                                     | Op::SortBy(_)
@@ -4898,6 +5275,7 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         Op::ListSetLocal(_) | Op::ArraySetLocal(_) => (2, 0),
         Op::ListPushLocal(_) | Op::JsonPushLocal(_) => (1, 0),
         Op::ListSet => (3, 1),
+        Op::ListPush => (2, 1),
         Op::Add
         | Op::Subtract
         | Op::Multiply

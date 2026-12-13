@@ -31,6 +31,11 @@ pub(crate) struct NativeBackend {
     list_set_int_local: FuncId,
     list_set_bool_local: FuncId,
     list_push: FuncId,
+    list_push_value: FuncId,
+    list_set_value: FuncId,
+    /// Functions whose list updates depend on who holds the list (`owner_sensitive_functions`):
+    /// a call to one marks the list arguments the caller still holds.
+    owner_sensitive: Vec<bool>,
     list_argsort: FuncId,
     charge_record: FuncId,
     charge_value_clone: FuncId,
@@ -166,6 +171,8 @@ impl NativeBackend {
         builder.symbol("guion_list_set_int_local", symbols.list_set_int_local);
         builder.symbol("guion_list_set_bool_local", symbols.list_set_bool_local);
         builder.symbol("guion_list_push", symbols.list_push);
+        builder.symbol("guion_list_push_value", symbols.list_push_value);
+        builder.symbol("guion_list_set_value", symbols.list_set_value);
         builder.symbol("guion_list_argsort", symbols.list_argsort);
         builder.symbol("guion_charge_record", symbols.charge_record);
         builder.symbol("guion_charge_value_clone", symbols.charge_value_clone);
@@ -296,6 +303,46 @@ impl NativeBackend {
         list_push_signature.returns.push(AbiParam::new(types::I64));
         let list_push_id = module
             .declare_function("guion_list_push", Linkage::Import, &list_push_signature)
+            .ok()?;
+        // (arena, list, value, kind, held) -> list, and (arena, list, index, value, kind, held).
+        let mut list_push_value_signature =
+            Signature::new(module.target_config().default_call_conv);
+        list_push_value_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        for _ in 0..4 {
+            list_push_value_signature
+                .params
+                .push(AbiParam::new(types::I64));
+        }
+        list_push_value_signature
+            .returns
+            .push(AbiParam::new(types::I64));
+        let list_push_value_id = module
+            .declare_function(
+                "guion_list_push_value",
+                Linkage::Import,
+                &list_push_value_signature,
+            )
+            .ok()?;
+        let mut list_set_value_signature = Signature::new(module.target_config().default_call_conv);
+        list_set_value_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        for _ in 0..5 {
+            list_set_value_signature
+                .params
+                .push(AbiParam::new(types::I64));
+        }
+        list_set_value_signature
+            .returns
+            .push(AbiParam::new(types::I64));
+        let list_set_value_id = module
+            .declare_function(
+                "guion_list_set_value",
+                Linkage::Import,
+                &list_set_value_signature,
+            )
             .ok()?;
         let mut list_argsort_signature = Signature::new(module.target_config().default_call_conv);
         list_argsort_signature
@@ -640,6 +687,9 @@ impl NativeBackend {
             list_set_int_local: list_set_int_local_id,
             list_set_bool_local: list_set_bool_local_id,
             list_push: list_push_id,
+            list_push_value: list_push_value_id,
+            list_set_value: list_set_value_id,
+            owner_sensitive: owner_sensitive_functions(&artifact.functions),
             list_argsort: list_argsort_id,
             charge_record: charge_record_id,
             charge_value_clone: charge_value_clone_id,
@@ -810,6 +860,7 @@ impl NativeBackend {
         // and that proof does not depend on who calls it, so it is entered the same way.
         for (index, function) in artifact.functions.iter().enumerate() {
             backend.indirect_callable[index] = backend.functions[index].is_some()
+                && !backend.owner_sensitive[index]
                 && !function.code.iter().any(|instruction| {
                     matches!(instruction.op, Op::ListSetLocal(_) | Op::JsonPushLocal(_))
                 });
@@ -928,6 +979,7 @@ impl NativeBackend {
             result_words: self.result_words.clone(),
             max_result_words: self.max_result_words,
             vm_call_stays_in_vm: self.vm_call_stays_in_vm.clone(),
+            owner_sensitive: self.owner_sensitive.clone(),
         })
     }
 }
@@ -1082,6 +1134,12 @@ impl NativeBackend {
         let list_push = self
             .module
             .declare_func_in_func(self.list_push, &mut context.func);
+        let list_push_value = self
+            .module
+            .declare_func_in_func(self.list_push_value, &mut context.func);
+        let list_set_value = self
+            .module
+            .declare_func_in_func(self.list_set_value, &mut context.func);
         let list_argsort = self
             .module
             .declare_func_in_func(self.list_argsort, &mut context.func);
@@ -3206,6 +3264,85 @@ impl NativeBackend {
                             trace_pointer,
                             arena_pointer,
                         ];
+                        // A callee that decides by who holds a list it was handed (see
+                        // `owner_tracked_update`) reads the list's `owned` mark as "nothing outside
+                        // the callee holds it". A list this function still holds (in a local, on
+                        // its stack, or as another argument) is marked as not owned for the call,
+                        // and the mark is put back after it.
+                        let mut owner_marks = Vec::new();
+                        if let Some(target) =
+                            static_target.filter(|target| self.owner_sensitive[*target])
+                        {
+                            let callee = &all_functions[target];
+                            let locals = type_states
+                                .locals_at_ip
+                                .get(ip)
+                                .and_then(Option::as_ref)
+                                .ok_or_else(|| "missing local types".to_owned())?;
+                            let caller_stack_types = stack_types[ip]
+                                .as_ref()
+                                .ok_or_else(|| "missing stack types".to_owned())?;
+                            for (argument_index, argument) in call_args.iter().enumerate() {
+                                let Some(list_type) =
+                                    callee.parameters.get(argument_index).filter(|ty| {
+                                        matches!(ty, Type::List(item) if owner_tracked_item(item, false))
+                                    })
+                                else {
+                                    continue;
+                                };
+                                let owned_offset = NATIVE_LIST_OWNED_OFFSET;
+                                let mut holders = Vec::new();
+                                for (slot, ty) in locals.iter().enumerate() {
+                                    if ty.as_ref() == Some(list_type) {
+                                        holders.push(builder.use_var(local_vars[slot]));
+                                    }
+                                }
+                                for (below, ty) in stack.iter().zip(caller_stack_types.iter()) {
+                                    if ty == list_type {
+                                        holders.push(*below);
+                                    }
+                                }
+                                for (other_index, other) in call_args.iter().enumerate() {
+                                    if other_index != argument_index
+                                        && callee.parameters.get(other_index) == Some(list_type)
+                                    {
+                                        holders.push(*other);
+                                    }
+                                }
+                                let mut held = builder.ins().iconst(types::I8, 0);
+                                for holder in holders {
+                                    let same = builder.ins().icmp(IntCC::Equal, holder, *argument);
+                                    held = builder.ins().bor(held, same);
+                                }
+                                let saved = builder.ins().load(
+                                    types::I8,
+                                    MemFlagsData::new(),
+                                    *argument,
+                                    owned_offset,
+                                );
+                                let cleared = builder.ins().iconst(types::I8, 0);
+                                // An argument this function does not follow (read out of a list
+                                // or a record, say) may be held where the marks do not look.
+                                let marked = if call_argument_followed(
+                                    function,
+                                    all_functions,
+                                    ip,
+                                    argument_index,
+                                    call_args.len(),
+                                ) {
+                                    builder.ins().select(held, cleared, saved)
+                                } else {
+                                    cleared
+                                };
+                                builder.ins().store(
+                                    MemFlagsData::new(),
+                                    marked,
+                                    *argument,
+                                    owned_offset,
+                                );
+                                owner_marks.push((*argument, saved, owned_offset));
+                            }
+                        }
                         let result = match (static_target, value_call) {
                             (Some(target), _) => {
                                 let callee = direct_function_refs[target]
@@ -3297,6 +3434,11 @@ impl NativeBackend {
                         builder.ins().return_(&[status]);
 
                         builder.switch_to_block(success);
+                        for (argument, saved, owned_offset) in owner_marks {
+                            builder
+                                .ins()
+                                .store(MemFlagsData::new(), saved, argument, owned_offset);
+                        }
                         builder.ins().store(
                             MemFlagsData::new(),
                             depth_value,
@@ -3836,25 +3978,100 @@ impl NativeBackend {
                         builder.switch_to_block(success);
                         builder.seal_block(success);
                     }
-                    Op::ListSet => {
-                        let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
-                        let list_index = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
-                        let list = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                    Op::ListPush | Op::ListSet => {
+                        // `list_push(xs, v)` and `list_set(xs, i, v)` that hand back a list.
+                        let set = matches!(instruction.op, Op::ListSet);
+                        let operands = if set { 3 } else { 2 };
                         let type_stack = stack_types[ip]
                             .as_ref()
                             .ok_or_else(|| "missing list update types".to_owned())?;
-                        let item_type = type_stack
-                            .get(type_stack.len().checked_sub(1).ok_or("stack underflow")?)
-                            .ok_or_else(|| "missing list item type".to_owned())?;
-                        let list_set =
-                            native_list_set_function(item_type, true, list_set_functions)
-                                .ok_or_else(|| "unsupported native list item".to_owned())?;
-                        let result = builder
-                            .ins()
-                            .call(list_set, &[arena_pointer, list, list_index, value]);
+                        let list_type = type_stack
+                            .len()
+                            .checked_sub(operands)
+                            .and_then(|at| type_stack.get(at))
+                            .cloned()
+                            .ok_or_else(|| "stack underflow".to_owned())?;
+                        let Type::List(item_type) = &list_type else {
+                            return Err("list update on a value that is not a list".to_owned());
+                        };
+                        let kind = native_list_kind(item_type)
+                            .ok_or_else(|| "unsupported native list item".to_owned())?;
+                        let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let list_index = if set {
+                            Some(stack.pop().ok_or_else(|| "stack underflow".to_owned())?)
+                        } else {
+                            None
+                        };
+                        let list = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        // Whether the interpreter would find another holder of the list in this
+                        // function: a local or a value under it on the stack. Where the update
+                        // is returned the interpreter lets go of the locals first. A list whose
+                        // holders cannot be followed (`owner_tracked_update`) is always copied.
+                        let tracked = owner_tracked_update(function, all_functions, ip);
+                        let returned = matches!(
+                            function.code.get(ip + 1).map(|next| &next.op),
+                            Some(Op::Return)
+                        );
+                        let loaded =
+                            !returned && update_operand_is_loaded(function, all_functions, ip);
+                        let always_copy = !tracked || loaded;
+                        let typed_copy = set && always_copy;
+                        let mut held = if typed_copy {
+                            list
+                        } else {
+                            builder.ins().iconst(types::I64, i64::from(always_copy))
+                        };
+                        if tracked && !returned && !loaded {
+                            let locals = type_states
+                                .locals_at_ip
+                                .get(ip)
+                                .and_then(Option::as_ref)
+                                .ok_or_else(|| "missing local types".to_owned())?;
+                            let mut holders = Vec::new();
+                            for (slot, ty) in locals.iter().enumerate() {
+                                if ty.as_ref() == Some(&list_type) {
+                                    holders.push(builder.use_var(local_vars[slot]));
+                                }
+                            }
+                            for (below, ty) in stack.iter().zip(type_stack.iter()) {
+                                if *ty == list_type {
+                                    holders.push(*below);
+                                }
+                            }
+                            for holder in holders {
+                                let same = builder.ins().icmp(IntCC::Equal, holder, list);
+                                let same = builder.ins().uextend(types::I64, same);
+                                held = builder.ins().bor(held, same);
+                            }
+                        }
+                        let result = match list_index {
+                            // A list something else holds is always copied: the typed copy.
+                            Some(list_index) if typed_copy => {
+                                let list_set =
+                                    native_list_set_function(item_type, true, list_set_functions)
+                                        .ok_or_else(|| "unsupported native list item".to_owned())?;
+                                builder
+                                    .ins()
+                                    .call(list_set, &[arena_pointer, list, list_index, value])
+                            }
+                            Some(list_index) => {
+                                let kind_value = builder.ins().iconst(types::I64, kind);
+                                builder.ins().call(
+                                    list_set_value,
+                                    &[arena_pointer, list, list_index, value, kind_value, held],
+                                )
+                            }
+                            None => {
+                                let kind_value = builder.ins().iconst(types::I64, kind);
+                                builder.ins().call(
+                                    list_push_value,
+                                    &[arena_pointer, list, value, kind_value, held],
+                                )
+                            }
+                        };
                         let updated = builder.inst_results(result)[0];
-                        let null = builder.ins().iconst(ptr, 0);
-                        let succeeded = builder.ins().icmp(IntCC::NotEqual, updated, null);
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        let succeeded = builder.ins().icmp(IntCC::NotEqual, updated, zero);
                         let success = builder.create_block();
                         let exit_args = step_exit_args(
                             &mut builder,

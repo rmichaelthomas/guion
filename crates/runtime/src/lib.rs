@@ -5626,6 +5626,8 @@ impl Instance {
                     list_set_int_local: native_list_set_int_local as *const () as *const u8,
                     list_set_bool_local: native_list_set_bool_local as *const () as *const u8,
                     list_push: native_list_push as *const () as *const u8,
+                    list_push_value: native_list_push_value as *const () as *const u8,
+                    list_set_value: native_list_set_value as *const () as *const u8,
                     list_argsort: native_list_argsort as *const () as *const u8,
                     charge_record: native_charge_record as *const () as *const u8,
                     make_function: native_make_function as *const () as *const u8,
@@ -6239,6 +6241,15 @@ impl Instance {
         } else {
             fill_scalar_arguments(args, &f.parameters, words)
         };
+        // A function that decides between updating a list it was handed in place and copying it
+        // by who holds the list gets each list argument with the room the interpreter's list has
+        // and marked as owned when nothing but the argument holds it, as the interpreter would
+        // find it in the function's locals. Other functions never update a list they were handed.
+        let owner_sensitive = self
+            .native_code
+            .as_ref()
+            .is_some_and(|code| code.owner_sensitive(index));
+        native_arena.entry_lists_changed = false;
         let encoded_arguments = if scalar_arguments {
             Some(Vec::new())
         } else {
@@ -6253,7 +6264,13 @@ impl Instance {
                     (Value::Bool(flag), Type::Bool) => Some(i64::from(*flag)),
                     (Value::Float64List(items), Type::List(item)) if **item == Type::Float64 => {
                         let storage_id = native_arena.float_storage.len();
-                        native_arena.float_storage.push(items.as_ref().clone());
+                        if owner_sensitive {
+                            let mut copied = Vec::with_capacity(items.capacity());
+                            copied.extend_from_slice(items);
+                            native_arena.float_storage.push(copied);
+                        } else {
+                            native_arena.float_storage.push(items.as_ref().clone());
+                        }
                         native_arena.float_lists.push(Box::new(NativeFloatList {
                             data: native_arena
                                 .float_storage
@@ -6262,7 +6279,7 @@ impl Instance {
                                 .cast::<u64>(),
                             len: items.len(),
                             storage_id,
-                            owned: false,
+                            owned: owner_sensitive && Shared::strong_count(items) == 1,
                             copy_on_write: false,
                             inline_storage: false,
                             inline: [0; NATIVE_INLINE_LIST_ITEMS],
@@ -6278,12 +6295,16 @@ impl Instance {
                             })
                             .collect::<Option<_>>()?;
                         let storage_id = native_arena.float_storage.len();
-                        native_arena.float_storage.push(
-                            values
-                                .into_iter()
-                                .map(Float64::new)
-                                .collect::<Option<Vec<_>>>()?,
-                        );
+                        let mut packed = Vec::with_capacity(if owner_sensitive {
+                            items.capacity()
+                        } else {
+                            values.len()
+                        });
+                        for value in values {
+                            packed.push(Float64::new(value)?);
+                        }
+                        native_arena.float_storage.push(packed);
+
                         native_arena.float_lists.push(Box::new(NativeFloatList {
                             data: native_arena
                                 .float_storage
@@ -6292,12 +6313,19 @@ impl Instance {
                                 .cast::<u64>(),
                             len: items.len(),
                             storage_id,
-                            owned: false,
+                            owned: owner_sensitive && Shared::strong_count(items) == 1,
                             copy_on_write: false,
                             inline_storage: false,
                             inline: [0; NATIVE_INLINE_LIST_ITEMS],
                         }));
-                        Some((&**native_arena.float_lists.last()? as *const NativeFloatList) as i64)
+                        let address =
+                            (&**native_arena.float_lists.last()? as *const NativeFloatList) as usize;
+                        if owner_sensitive {
+                            // The interpreter holds these as boxed values: an update charges
+                            // and copies them as such.
+                            native_arena.boxed_float_lists.insert(address);
+                        }
+                        Some(address as i64)
                     }
                     (Value::List(items), Type::List(item)) if **item == Type::Int => {
                         let values: Vec<i64> = items
@@ -6308,12 +6336,16 @@ impl Instance {
                             })
                             .collect::<Option<_>>()?;
                         let storage_id = native_arena.int_storage.len();
+                        let mut values = values;
+                        if owner_sensitive {
+                            values.reserve_exact(items.capacity().saturating_sub(values.len()));
+                        }
                         native_arena.int_storage.push(values);
                         native_arena.int_lists.push(Box::new(NativeIntList {
                             data: native_arena.int_storage.last_mut()?.as_mut_ptr(),
                             len: items.len(),
                             storage_id,
-                            owned: false,
+                            owned: owner_sensitive && Shared::strong_count(items) == 1,
                             copy_on_write: false,
                             inline_storage: false,
                             inline: [0; NATIVE_INLINE_LIST_ITEMS],
@@ -6329,12 +6361,16 @@ impl Instance {
                             })
                             .collect::<Option<_>>()?;
                         let storage_id = native_arena.int_storage.len();
+                        let mut values = values;
+                        if owner_sensitive {
+                            values.reserve_exact(items.capacity().saturating_sub(values.len()));
+                        }
                         native_arena.int_storage.push(values);
                         native_arena.int_lists.push(Box::new(NativeIntList {
                             data: native_arena.int_storage.last_mut()?.as_mut_ptr(),
                             len: items.len(),
                             storage_id,
-                            owned: false,
+                            owned: owner_sensitive && Shared::strong_count(items) == 1,
                             copy_on_write: false,
                             inline_storage: false,
                             inline: [0; NATIVE_INLINE_LIST_ITEMS],
@@ -6503,7 +6539,17 @@ impl Instance {
                                 _ => None,
                             })
                             .collect::<Option<Vec<_>>>()?;
-                        native_arena.store_native_text_list_charged(texts, false)
+                        if !owner_sensitive {
+                            return native_arena.store_native_text_list_charged(texts, false);
+                        }
+                        let handle =
+                            native_arena.store_native_text_list_sized(texts, false, items.capacity())?;
+                        // SAFETY: the handle names the descriptor just stored.
+                        unsafe {
+                            (*(handle as usize as *mut NativeHandleList)).owned =
+                                Shared::strong_count(items) == 1;
+                        }
+                        Some(handle)
                     }
                     // A list of rows (of Int, Float64, Bool or Text) enters as the handle lists
                     // machine code holds it.
@@ -6875,6 +6921,7 @@ impl Instance {
                             Type::List(_)
                                 if native_args.len() == f.parameters.len()
                                     && !plan.has_record_parameter
+                                    && !native_arena.entry_lists_changed
                                     && f.parameters.iter().zip(native_args).any(
                                         |(parameter, word)| {
                                             *parameter == f.result && *word == outcome.value
@@ -7775,7 +7822,9 @@ impl Instance {
         extra: BatchElement,
     ) -> Option<(BatchTarget, Box<NativeEntry>)> {
         let native = self.native_code.clone()?;
-        if !native.has_function(target) {
+        // A function that decides by who holds a list or array it was handed reads a mark a
+        // batch's elements do not carry: it is called the way a single call is.
+        if !native.has_function(target) || native.owner_sensitive(target) {
             return None;
         }
         let artifact = Arc::clone(&self.artifact);
@@ -10563,6 +10612,22 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
         } else {
             size_of::<Vec<Float64>>().saturating_add(list_len.saturating_mul(size_of::<Float64>()))
         };
+        if ALWAYS_COPY && boxed {
+            // `list_set` that hands back a list: the interpreter packs its copy of boxed floats
+            // into a list of floats (`Value::from_list_items`) in the buffer the copy had.
+            let source = unsafe { std::slice::from_raw_parts(descriptor.data, list_len) };
+            let mut words = Vec::new();
+            if words.try_reserve_exact(list_len).is_err() || !arena.charge(bytes) {
+                return std::ptr::null_mut();
+            }
+            words.extend(source.iter().map(|bits| *bits as i64));
+            words[index] = value.get().to_bits() as i64;
+            arena.record_list_set_copy(list_len, bytes);
+            return match arena.store_owned_list_words(words, &Type::Float64) {
+                Ok(address) => address as usize as *mut std::ffi::c_void,
+                Err(_) => std::ptr::null_mut(),
+            };
+        }
         if !arena.charge(bytes) {
             return std::ptr::null_mut();
         }
@@ -10900,6 +10965,7 @@ unsafe extern "C" fn native_list_push(
             } else {
                 None
             };
+            let mut pushed_row = false;
             let value = if record_index.is_some() {
                 value
             } else {
@@ -10917,6 +10983,7 @@ unsafe extern "C" fn native_list_push(
                 let row = arena.int_list(value).is_some()
                     || arena.float_list(value).is_some()
                     || arena.handle_list(value).is_some();
+                pushed_row = row;
                 let within = row
                     || arena
                         .constant_value(value)
@@ -10987,10 +11054,380 @@ unsafe extern "C" fn native_list_push(
             storage.push(value);
             descriptor.data = storage.as_mut_ptr();
             descriptor.len = storage.len();
+            // A row pushed into the list is held by it too: the interpreter finds two holders
+            // from now on, so nothing updates the row in place.
+            if pushed_row {
+                let address = value as usize;
+                if let Some(row) = arena.int_lists.find_address_mut(address) {
+                    row.owned = false;
+                } else if let Some(row) = arena.float_lists.find_address_mut(address) {
+                    row.owned = false;
+                } else if let Some(row) = arena.handle_lists.find_address_mut(address) {
+                    row.owned = false;
+                }
+            }
             1
         }
         _ => 0,
     }
+}
+
+/// What `native_list_push_value` and `native_list_set_value` read of a list descriptor: its
+/// items as words, the room its buffer has, and the marks that say who holds it. All three
+/// descriptor layouts agree up to `inline`.
+struct NativeListHeader {
+    len: usize,
+    capacity: usize,
+    owned: bool,
+    copy_on_write: bool,
+    /// The interpreter holds this list as boxed values (`Value::List`), not as packed floats.
+    value_list: bool,
+    words: Vec<i64>,
+}
+
+/// Reads the list `list` of `kind` (see `NATIVE_LIST_*_KIND`) for an update that hands back a
+/// list. `None` for a handle this cannot read.
+///
+/// SAFETY: `list` is a descriptor of that kind the arena holds.
+unsafe fn native_list_header(
+    arena: &NativeListArena,
+    list: i64,
+    kind: i64,
+) -> Option<NativeListHeader> {
+    if list == 0 {
+        return None;
+    }
+    let (len, storage_id, owned, copy_on_write, inline_storage, data) = match kind {
+        NATIVE_LIST_FLOAT_KIND => {
+            let descriptor = unsafe { &*(list as usize as *const NativeFloatList) };
+            (
+                descriptor.len,
+                descriptor.storage_id,
+                descriptor.owned,
+                descriptor.copy_on_write,
+                descriptor.inline_storage,
+                descriptor.data.cast::<i64>().cast_const(),
+            )
+        }
+        NATIVE_LIST_INT_KIND | NATIVE_LIST_BOOL_KIND => {
+            let descriptor = unsafe { &*(list as usize as *const NativeIntList) };
+            (
+                descriptor.len,
+                descriptor.storage_id,
+                descriptor.owned,
+                descriptor.copy_on_write,
+                descriptor.inline_storage,
+                descriptor.data.cast_const(),
+            )
+        }
+        NATIVE_LIST_HANDLE_KIND => {
+            let descriptor = unsafe { &*(list as usize as *const NativeHandleList) };
+            (
+                descriptor.len,
+                descriptor.storage_id,
+                descriptor.owned,
+                descriptor.copy_on_write,
+                descriptor.inline_storage,
+                descriptor.data.cast_const(),
+            )
+        }
+        _ => return None,
+    };
+    let capacity = if inline_storage {
+        len
+    } else {
+        match kind {
+            NATIVE_LIST_FLOAT_KIND => {
+                let storage = arena.float_storage.get(storage_id)?;
+                (storage.len() == len).then(|| storage.capacity())?
+            }
+            NATIVE_LIST_INT_KIND | NATIVE_LIST_BOOL_KIND => {
+                let storage = arena.int_storage.get(storage_id)?;
+                (storage.len() == len).then(|| storage.capacity())?
+            }
+            _ => {
+                let storage = arena.handle_storage.get(storage_id)?;
+                (storage.len() == len).then(|| storage.capacity())?
+            }
+        }
+    };
+    // SAFETY: a descriptor's data holds `len` words while the arena lives.
+    let words = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+    Some(NativeListHeader {
+        len,
+        capacity,
+        owned,
+        copy_on_write,
+        value_list: kind != NATIVE_LIST_FLOAT_KIND
+            || arena.boxed_float_lists.contains(&(list as usize)),
+        words,
+    })
+}
+
+/// Whether `value` may be stored as an item of a list of `kind`, as the interpreter checks a
+/// stored value (`stored_limit_error`): a Bool is 0 or 1, an Int within the digit limit, a
+/// Float64 finite, a Text within the text limit.
+fn native_list_item_fits(arena: &NativeListArena, kind: i64, value: i64) -> bool {
+    let Some(limits) = arena
+        .runtime_context
+        .as_ref()
+        .map(|context| &context.limits)
+    else {
+        return false;
+    };
+    match kind {
+        NATIVE_LIST_BOOL_KIND => value == 0 || value == 1,
+        NATIVE_LIST_INT_KIND => {
+            limits.max_integer_digits >= 19
+                || !BigInt::from_i64(value).exceeds_digits(limits.max_integer_digits)
+        }
+        NATIVE_LIST_FLOAT_KIND => Float64::new(f64::from_bits(value as u64)).is_some(),
+        NATIVE_LIST_HANDLE_KIND => arena
+            .constant_value(value)
+            .or_else(|| arena.value(value))
+            .is_some_and(
+                |item| matches!(item, Value::Text(text) if text.len() <= limits.max_text_bytes),
+            ),
+        _ => false,
+    }
+}
+
+/// Stores `words` (the items of a list of `kind` the interpreter would hold as `value_list` or
+/// packed floats) as a new list the arena owns, with the room the `Vec` of words has.
+fn native_store_updated_list(
+    arena: &mut NativeListArena,
+    kind: i64,
+    value_list: bool,
+    words: Vec<i64>,
+) -> Option<i64> {
+    match kind {
+        // The interpreter packs a list of boxed floats it copied (`Value::from_list_items`).
+        NATIVE_LIST_FLOAT_KIND if value_list => {
+            arena.store_owned_list_words(words, &Type::Float64).ok()
+        }
+        NATIVE_LIST_FLOAT_KIND => {
+            let mut floats = Vec::new();
+            floats.try_reserve_exact(words.capacity()).ok()?;
+            for word in &words {
+                floats.push(Float64::new(f64::from_bits(*word as u64))?);
+            }
+            arena.float_storage.try_reserve(1).ok()?;
+            arena.float_lists.try_reserve(1).ok()?;
+            let storage_id = arena.float_storage.len();
+            arena.float_storage.push(floats);
+            let storage = arena.float_storage.last_mut()?;
+            let descriptor = Box::new(NativeFloatList {
+                data: storage.as_mut_ptr().cast::<u64>(),
+                len: storage.len(),
+                storage_id,
+                owned: true,
+                copy_on_write: false,
+                inline_storage: false,
+                inline: [0; NATIVE_INLINE_LIST_ITEMS],
+            });
+            let address = (&*descriptor as *const NativeFloatList) as i64;
+            arena.float_lists.push(descriptor);
+            Some(address)
+        }
+        NATIVE_LIST_INT_KIND | NATIVE_LIST_BOOL_KIND => {
+            if arena.int_lists.try_reserve(1).is_err() || arena.int_storage.try_reserve(1).is_err()
+            {
+                return None;
+            }
+            arena.store_owned_int_words(words)
+        }
+        NATIVE_LIST_HANDLE_KIND => {
+            let capacity = words.capacity();
+            arena.store_owned_handle_words(words, capacity).ok()
+        }
+        _ => None,
+    }
+}
+
+/// Appends `word` in place to the list `list` of `kind`, moving inline items to a buffer first.
+/// The buffer grows by `Vec`'s rule, as the interpreter's does.
+///
+/// SAFETY: `list` is a descriptor of that kind the arena holds.
+unsafe fn native_list_append_in_place(
+    arena: &mut NativeListArena,
+    list: i64,
+    kind: i64,
+    word: i64,
+) -> Option<()> {
+    macro_rules! append {
+        ($descriptor:ty, $storage:ident, $item:expr, $cast:expr) => {{
+            let descriptor = unsafe { &mut *(list as usize as *mut $descriptor) };
+            if descriptor.inline_storage {
+                arena.$storage.try_reserve(1).ok()?;
+                let len = descriptor.len;
+                let mut moved = Vec::new();
+                moved.try_reserve_exact(len).ok()?;
+                for bits in &descriptor.inline[..len] {
+                    moved.push($item(*bits as i64)?);
+                }
+                descriptor.storage_id = arena.$storage.len();
+                descriptor.inline_storage = false;
+                arena.$storage.push(moved);
+            }
+            let storage = arena.$storage.get_mut(descriptor.storage_id)?;
+            storage.try_reserve(1).ok()?;
+            storage.push($item(word)?);
+            descriptor.data = $cast(storage.as_mut_ptr());
+            descriptor.len = storage.len();
+            Some(())
+        }};
+    }
+    match kind {
+        NATIVE_LIST_FLOAT_KIND => append!(
+            NativeFloatList,
+            float_storage,
+            |bits: i64| Float64::new(f64::from_bits(bits as u64)),
+            |pointer: *mut Float64| pointer.cast::<u64>()
+        ),
+        NATIVE_LIST_INT_KIND | NATIVE_LIST_BOOL_KIND => append!(
+            NativeIntList,
+            int_storage,
+            |bits: i64| Some(bits),
+            |pointer: *mut i64| pointer
+        ),
+        NATIVE_LIST_HANDLE_KIND => append!(
+            NativeHandleList,
+            handle_storage,
+            |bits: i64| Some(bits),
+            |pointer: *mut i64| pointer
+        ),
+        _ => None,
+    }
+}
+
+/// `list_push(xs, value)` that hands back a list (`Op::ListPush`), decided as the interpreter
+/// decides it: a non-empty list (or a list of packed floats) nothing else holds is extended in
+/// place and the item is charged; any other is copied with room for the item, the copy charged,
+/// and the copy has the room the interpreter's copy has. `held` is nonzero when this function
+/// holds the list elsewhere (a local, or a value on its stack) or its holders cannot be followed;
+/// the list's `owned` mark says nothing outside the function holds it.
+///
+/// Returns the list, or 0 when nothing was changed and the interpreter runs the function again
+/// and raises whatever error applies (a full list, a value outside the limits, an allocation the
+/// budget refuses).
+unsafe extern "C" fn native_list_push_value(
+    arena: *mut NativeListArena,
+    list: i64,
+    value: i64,
+    kind: i64,
+    held: i64,
+) -> i64 {
+    if arena.is_null() {
+        return 0;
+    }
+    let arena = unsafe { &mut *arena };
+    if !native_list_item_fits(arena, kind, value) {
+        return 0;
+    }
+    let Some(header) = (unsafe { native_list_header(arena, list, kind) }) else {
+        return 0;
+    };
+    let max_items = arena.max_collection_items;
+    if header.len >= max_items {
+        return 0;
+    }
+    let sole = held == 0 && header.owned && !header.copy_on_write;
+    if sole && (!header.value_list || header.len > 0) {
+        let item = if header.value_list {
+            size_of::<Value>()
+        } else {
+            size_of::<Float64>()
+        };
+        if !arena.charge(item) {
+            return 0;
+        }
+        if unsafe { native_list_append_in_place(arena, list, kind, value) }.is_none() {
+            return 0;
+        }
+        arena.entry_lists_changed = true;
+        return list;
+    }
+    let (vec_bytes, item) = if header.value_list {
+        (size_of::<Vec<Value>>(), size_of::<Value>())
+    } else {
+        (size_of::<Vec<Float64>>(), size_of::<Float64>())
+    };
+    let bytes = vec_bytes.saturating_add(header.len.saturating_add(1).saturating_mul(item));
+    // The copy holds exactly the items, and the push grows it.
+    let mut words = header.words;
+    debug_assert_eq!(words.capacity(), header.len);
+    let _ = header.capacity;
+    if words.try_reserve(1).is_err() || !arena.charge(bytes) {
+        return 0;
+    }
+    words.push(value);
+    native_store_updated_list(arena, kind, header.value_list, words).unwrap_or(0)
+}
+
+/// `list_set(xs, index, value)` that hands back a list (`Op::ListSet`), decided as the
+/// interpreter decides it: a list nothing else holds is updated in place, any other copied and
+/// the copy charged. `held` is as for `native_list_push_value`. Returns the list, or 0 when
+/// nothing was changed and the interpreter runs the function again.
+unsafe extern "C" fn native_list_set_value(
+    arena: *mut NativeListArena,
+    list: i64,
+    index: i64,
+    value: i64,
+    kind: i64,
+    held: i64,
+) -> i64 {
+    if arena.is_null() || index < 0 {
+        return 0;
+    }
+    let arena = unsafe { &mut *arena };
+    let Some(header) = (unsafe { native_list_header(arena, list, kind) }) else {
+        return 0;
+    };
+    let Ok(index) = usize::try_from(index) else {
+        return 0;
+    };
+    if index >= header.len {
+        return 0;
+    }
+    arena.record_list_set_operation();
+    if !native_list_item_fits(arena, kind, value) {
+        return 0;
+    }
+    if held == 0 && header.owned && !header.copy_on_write {
+        let data = match kind {
+            NATIVE_LIST_FLOAT_KIND => unsafe {
+                (*(list as usize as *mut NativeFloatList))
+                    .data
+                    .cast::<i64>()
+            },
+            NATIVE_LIST_INT_KIND | NATIVE_LIST_BOOL_KIND => unsafe {
+                (*(list as usize as *mut NativeIntList)).data
+            },
+            _ => return 0,
+        };
+        // SAFETY: `index` is below the descriptor's length.
+        unsafe { *data.add(index) = value };
+        arena.entry_lists_changed = true;
+        return list;
+    }
+    let item = if header.value_list {
+        size_of::<Value>()
+    } else {
+        size_of::<Float64>()
+    };
+    let vec_bytes = if header.value_list {
+        size_of::<Vec<Value>>()
+    } else {
+        size_of::<Vec<Float64>>()
+    };
+    let bytes = vec_bytes.saturating_add(header.len.saturating_mul(item));
+    if !arena.charge(bytes) {
+        return 0;
+    }
+    arena.record_list_set_copy(header.len, bytes);
+    let mut words = header.words;
+    words[index] = value;
+    native_store_updated_list(arena, kind, header.value_list, words).unwrap_or(0)
 }
 
 /// Runs a higher-order operation over a list for machine code: the same code the interpreter

@@ -298,6 +298,10 @@ pub(crate) struct NativeListArena {
     /// Set by a helper that declined for a reason that will hold on every later call (see
     /// `native_higher_order`), so the instance can keep the function out of machine code.
     pub(crate) decline_persists: bool,
+    /// Set when machine code updated in place a list it did not make (`list_push` or `list_set`
+    /// on a list nothing else held): a list argument it hands back is then not the caller's
+    /// value as it was.
+    pub(crate) entry_lists_changed: bool,
     pub(crate) budget: *const Budget,
     pub(crate) profile: Option<Arc<RuntimeProfileCounters>>,
     pub(crate) max_collection_items: usize,
@@ -731,6 +735,7 @@ impl NativeListArena {
             record_lookup: None,
             host_error: None,
             host_error_adds_native_trace: false,
+            entry_lists_changed: false,
             decline_persists: false,
             budget,
             profile,
@@ -799,6 +804,7 @@ impl NativeListArena {
             host_error,
             host_error_adds_native_trace,
             decline_persists,
+            entry_lists_changed,
             budget: budget_field,
             profile: profile_field,
             max_collection_items: max_items_field,
@@ -865,6 +871,7 @@ impl NativeListArena {
         *host_error = None;
         *host_error_adds_native_trace = false;
         *decline_persists = false;
+        *entry_lists_changed = false;
         *budget_field = std::ptr::null();
         *profile_field = None;
         *max_items_field = 0;
@@ -2054,7 +2061,22 @@ impl NativeListArena {
 
     pub(crate) fn int_list(&self, handle: i64) -> Option<&NativeIntList> {
         let address = usize::try_from(handle).ok()?;
-        self.int_lists.find_address(address)
+        self.int_lists
+            .find_address(address)
+            .or_else(|| self.inline_int_list(address))
+    }
+
+    /// A small Int list `list_set` copied into one of the arena's chunks of descriptors
+    /// (`allocate_inline_int`).
+    fn inline_int_list(&self, address: usize) -> Option<&NativeIntList> {
+        let size = size_of::<NativeIntList>();
+        self.inline_int_lists.iter().find_map(|chunk| {
+            let start = chunk.as_ptr() as usize;
+            let offset = address.checked_sub(start)?;
+            (offset % size == 0)
+                .then(|| chunk.get(offset / size))
+                .flatten()
+        })
     }
 
     pub(crate) fn store_native_record_value(
