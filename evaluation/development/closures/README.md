@@ -95,18 +95,21 @@ Readings:
   them, so `main` of both sort closure lanes is machine code. The helper runs the interpreter's
   own instruction, with the batched key and comparator calls, so the sort itself is not faster;
   what changed is that the surrounding function is machine code.
-- `parallel_map` is 0.03 of CPython's time; the worker body is compiled, and only the dispatch is
-  on the interpreter. `parallel_map` and `try_parallel_map` are not lowered: the allocation the
-  worker threads charge is not the calling thread's, so a function abandoned after the operation
-  could not hand back exactly what it charged, and `parallel_map`'s result is a `Result` holding
-  a list, which has no native form.
+- `parallel_map` is 0.03 of CPython's time; the worker body is compiled. Since
+  `results_s6c.json`, `parallel_map` and `try_parallel_map` are called from machine code too: the
+  host runs the interpreter's instruction, whose workers run the function, and what they use is
+  counted against the calling function's limits. The closure lane's `main` is machine code; the
+  time is unchanged (0.066 s), as the workers do the work.
+- `results_s6c.json` (the same lanes after S6c): the loop, CPython and `parallel_map` lanes are
+  within 8% of the table above, which comes from an earlier build; the `map_fold`, `filter`,
+  `any_all` and `sort_by` closure lanes take 10 to 13% longer than it.
 - The measurements were taken with nothing else heavy running; CPython lanes match the earlier
   run to within 3%.
 
 ## `guion inspect --speed` for each lane
 
-Every function literal compiles to machine code, and so does every lane's `main` except the
-`parallel_map` closure lane (checked by `crates/runtime/tests/closures_kit.rs`).
+Every function literal compiles to machine code, and so does every lane's `main` (checked by
+`crates/runtime/tests/closures_kit.rs`).
 
 ```
 map_fold      main: machine code
@@ -124,13 +127,13 @@ sort_by_key   main: machine code
 sort_by       main: machine code
               lambda@8:26#0: machine code
 parallel_map  work: machine code
-              main: interpreter, unsupported_types_or_control_flow (blocked near line 11)
+              main: machine code
 ```
 
 The `loop` lanes: `main` is machine code in every one of them (`work` as well in `parallel_map`).
 
-The `parallel_map` closure lane's `main` stays on the interpreter because it calls
-`parallel_map` and reads its `Result[List[Int], TaskError]`.
+The `parallel_map` closure lane's `main` calls `parallel_map` and reads its
+`Result[List[Int], TaskError]` in machine code (it stayed on the interpreter before S6c).
 
 ## Where the time goes (`map_fold`, closure lane)
 

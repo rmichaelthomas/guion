@@ -36,6 +36,7 @@ ns per call, median of 9 trials. The stage files hold the full samples.
 | 1: fast boundary for records of scalars (`results_stage1.json`) | 535 | 86 | 662 |
 | 3: records inside Option and Result (`results_stage3.json`) | 534 | 86 | 638 |
 | Pushes onto a list in machine code (`results_s6b.json`) | 135 | 87 | 669 |
+| Remaining machine-code rows (`results_s6c.json`), no change to this kit's path | 134 | 88 | 660 |
 
 In `results_s6b.json` the VM-caller lane's `main` runs in machine code (`guion inspect --speed`
 named it `unsupported_types_or_control_flow` at its `list_push` before), so it no longer measures

@@ -276,6 +276,33 @@ What remains:
 - `record_list_field_read` (other reasons) is unchanged.
 - The `issue22_function_values.gu` rows (`parallel_map`, `try_parallel_map`, `merge_sorted_by_int_key` and its `main`) and the `call_depth_limit = 1000` `fib` row are unchanged.
 
+## The remaining rows after S6c (issues 22, 48, 49 and 50)
+
+`results_s6c.json` (`python3 run.py --stage "S6c" --output results_s6c.json`). These rows had no machine code before and have it now: `calls_parallel_map`, `calls_try_parallel_map`, `calls_merge_sorted_by_int_key` and `main` of `issue22_function_values.gu`, `record_list_field_read` and `main` of `other_reasons.gu`, and `fib` of the `call_depth_limit = 1000` project. All 118 rows have machine code. The patterns are covered on both tiers, with error cases and allocation and step limit sweeps, by `crates/runtime/tests/remaining_machine_code.rs` and `crates/runtime/tests/deep_recursion_native.rs`.
+
+What changed:
+
+- `parallel_map`, `try_parallel_map` and `merge_sorted_by_int_key` are host list operations of machine code: the host runs the interpreter's instruction on the operands. The workers run the function as the interpreter's workers do, with the same worker limit, and what they use is committed to the calling thread's charges, so a function abandoned after the operation hands back exactly what it charged. The kit's timings cannot show `parallel_map` (the interpreter lane runs one worker); the closures kit's `parallel_map` closure lane, whose `main` is now machine code, takes 0.066 s, as before.
+- A list of records or results read from a record field is made once per interpreter list (records of scalars as one block of words) and shared on every read, as the interpreter shares it; it is not owned, so an update copies it.
+- Recursion under a call depth limit above 256 runs native calls on a stack of their own, sized from the remaining levels times the largest compiled frame plus 8 MiB for the host. The depth checks every native call makes stop it at the interpreter's exact depth. Windows and targets other than 64-bit ARM and x86 keep recursion on the interpreter above 256.
+- A closure may capture any number of values, and an `Option` or `Result` of anything, a list of records or a list of lists, and still be called in machine code.
+- A function that decides its update at run time can be used as a function value; a list updated in place may be handed to a call that copies it or keeps nothing of it; an in-place array kernel on an array read from a field of a record parameter copies it, as the interpreter does.
+
+Seconds, median of 5 runs, whole program, machine-code tier / interpreter lane. Both lanes print the same output.
+
+| Workload | S6b | S6c | Interpreter / machine code (S6c) |
+| --- | --- | --- | --- |
+| `record_list_field_read` | 0.391 / 0.389 (interpreter both) | 0.324 / 0.385 | 1.19 |
+| `fib(32)` under `call_depth_limit = 1000` | 0.832 (interpreter) | 0.048 | 17.2 |
+
+The other rows are within 6% of S6b, except `list of Int rows kept live across a loop` (0.118 s against 0.107 s).
+
+What remains:
+
+- An in-place array kernel on an array read from a list element, or from a field of a record that is not a parameter the function never replaces, stays on the interpreter (issue 48).
+- A function that updates a list in place after handing it to a call that may return that same list, which it keeps, and a function that pushes to or sets in a list read from a record field stay on the interpreter (issue 50).
+- A call through a function value counts as reaching every function the program makes into a value, so a function that makes such a call and is also called from one of those functions counts as recursive, and stays on the interpreter (`native_loop_value_arena_retention`) when it loops while allocating, as before.
+
 ## Lifted in S1 (language limits of issue 22, and one defect)
 
 At the baseline (`results_baseline.json`, `refused_today`) these were refused with the code shown;
