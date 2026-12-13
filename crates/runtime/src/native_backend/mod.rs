@@ -1085,14 +1085,10 @@ impl NativeCode {
         };
         // Recursion under a limit deeper than the thread's stack is sure to hold runs on a stack
         // sized from the limit; a call made from inside one checks that its levels still fit.
-        let status = if machine_stack::on_own_stack()
-            || (self.level_stack_bytes > 0 && depth_limit > MAX_NATIVE_RECURSION_DEPTH)
+        let status = if (self.level_stack_bytes > 0 && depth_limit > MAX_NATIVE_RECURSION_DEPTH)
+            || machine_stack::on_own_stack()
         {
-            let level = self.level_stack_bytes.max(self.max_frame_bytes);
-            machine_stack::with_stack(
-                machine_stack::bytes_needed(depth, depth_limit, level)?,
-                call,
-            )?
+            self.call_on_own_stack(depth, depth_limit, &call)?
         } else {
             call()
         };
@@ -1120,6 +1116,24 @@ impl NativeCode {
         scratch: &'a NativeScratch,
     ) -> Option<&'a [i64]> {
         scratch.output.get(..*self.result_words.get(index)?)
+    }
+
+    /// Runs a native call on a stack sized from the call depth limit (see `machine_stack`), or
+    /// `None` when there is not room for it. Kept out of line: the call on the thread's own
+    /// stack is the common one, and batches make it once per element.
+    #[cold]
+    #[inline(never)]
+    fn call_on_own_stack(
+        &self,
+        depth: usize,
+        depth_limit: usize,
+        call: &dyn Fn() -> i32,
+    ) -> Option<i32> {
+        let level = self.level_stack_bytes.max(self.max_frame_bytes);
+        machine_stack::with_stack(
+            machine_stack::bytes_needed(depth, depth_limit, level)?,
+            call,
+        )
     }
 
     /// The full outcome of a call `invoke_raw` made: the trace and, when asked, the result words.

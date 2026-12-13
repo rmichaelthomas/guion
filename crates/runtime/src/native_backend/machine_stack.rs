@@ -12,6 +12,11 @@
 //! enforced exactly by the depth checks machine code already makes, on either stack.
 
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// How many threads are running native code on a stack of their own: while none is, a native
+/// call needs no look at this thread's state to know it is on the thread's own stack.
+static OWN_STACKS: AtomicUsize = AtomicUsize::new(0);
 
 /// The frame record (saved frame pointer and return address) above the frame pointer, which
 /// Cranelift's `frame_to_fp_offset` does not count, with room for stack arguments.
@@ -104,7 +109,15 @@ fn map(_usable: usize) -> Option<MappedStack> {
 }
 
 /// Whether this thread is running native code on a stack of its own.
+#[inline]
 pub(crate) fn on_own_stack() -> bool {
+    OWN_STACKS.load(Ordering::Relaxed) != 0 && floor_is_set()
+}
+
+/// Out of line, so that the thread-local lookup is not made (or hoisted) on every native call.
+#[cold]
+#[inline(never)]
+fn floor_is_set() -> bool {
     FLOOR.with(Cell::get) != 0
 }
 
@@ -144,6 +157,8 @@ pub(crate) fn with_stack<R>(needed: usize, call: impl FnOnce() -> R) -> Option<R
     let mut result = None;
     let mut run = || result = call.take().map(|call| call());
     let mut run: &mut dyn FnMut() = &mut run;
+    // Counted before this thread's floor is set, so a nested call on this thread always sees it.
+    OWN_STACKS.fetch_add(1, Ordering::Relaxed);
     FLOOR.with(|cell| cell.set(floor));
     // SAFETY: `top` is the 16-byte-aligned end of a live mapping this thread owns, which stays
     // mapped until the call returns (a nested call never replaces it: it sees `FLOOR`).
@@ -155,6 +170,7 @@ pub(crate) fn with_stack<R>(needed: usize, call: impl FnOnce() -> R) -> Option<R
         );
     }
     FLOOR.with(|cell| cell.set(0));
+    OWN_STACKS.fetch_sub(1, Ordering::Relaxed);
     result
 }
 
