@@ -510,11 +510,40 @@ fn native_record_item_tag(ty: &Type, records: &[guion_model::RecordDefinition]) 
     (tag <= 0xFF).then_some(tag)
 }
 
+/// The tag of any other record (one with a Text, Array or other field, or a list field) in the
+/// type word of a higher-order operation: this plus the record's index. The host walks such a
+/// list as the interpreter's values.
+const NATIVE_VALUE_RECORD_TAG_BASE: i64 = 0x100;
+
+/// The width of one tag in the type word of a higher-order operation.
+pub(crate) const NATIVE_HIGHER_ORDER_TAG_BITS: u32 = 16;
+pub(crate) const NATIVE_HIGHER_ORDER_TAG_MASK: i64 = (1 << NATIVE_HIGHER_ORDER_TAG_BITS) - 1;
+
+fn native_value_record_tag(ty: &Type, records: &[guion_model::RecordDefinition]) -> Option<i64> {
+    let Type::Record(name) = ty else {
+        return None;
+    };
+    let index = records.iter().position(|record| record.name == *name)?;
+    let tag = NATIVE_VALUE_RECORD_TAG_BASE.checked_add(i64::try_from(index).ok()?)?;
+    (tag <= NATIVE_HIGHER_ORDER_TAG_MASK).then_some(tag)
+}
+
 /// The tag of an item or a carried value in the type word of a higher-order operation.
 fn native_higher_order_tag(ty: &Type, records: &[guion_model::RecordDefinition]) -> i64 {
     native_record_item_tag(ty, records)
+        .or_else(|| native_value_record_tag(ty, records))
         .or_else(|| native_higher_order_row_tag(ty))
         .unwrap_or_else(|| native_bridge_tag(ty))
+}
+
+/// The packed type word of a higher-order operation: the item's tag, then the carried value's.
+pub(crate) fn native_higher_order_types_word(
+    item: &Type,
+    carried: &Type,
+    records: &[guion_model::RecordDefinition],
+) -> i64 {
+    native_higher_order_tag(item, records)
+        | (native_higher_order_tag(carried, records) << NATIVE_HIGHER_ORDER_TAG_BITS)
 }
 
 /// The type a tag from `native_higher_order_tag` stands for (a scalar, a record of scalars, or a
@@ -523,6 +552,10 @@ pub(crate) fn native_higher_order_tag_type(
     tag: i64,
     records: &[guion_model::RecordDefinition],
 ) -> Option<Type> {
+    if tag >= NATIVE_VALUE_RECORD_TAG_BASE {
+        let definition = records.get(usize::try_from(tag - NATIVE_VALUE_RECORD_TAG_BASE).ok()?)?;
+        return Some(Type::Record(definition.name.to_string()));
+    }
     if tag >= NATIVE_RECORD_ITEM_TAG_BASE {
         let definition = records.get(usize::try_from(tag - NATIVE_RECORD_ITEM_TAG_BASE).ok()?)?;
         let ty = Type::Record(definition.name.to_string());
@@ -1119,6 +1152,28 @@ struct NativeTypeStates {
 
 /// The first text `Add` whose left operand was loaded from the local its result is stored
 /// back into, as `set s = s + piece` compiles.
+/// Whether `slot` is a local that only ever holds a map this function made (`{}` or an update of
+/// its own map), never a parameter or a map a call returned. No caller holds such a map.
+pub(crate) fn map_local_made_here(function: &Function, slot: usize) -> bool {
+    if slot < function.parameters.len() {
+        return false;
+    }
+    let mut stored = false;
+    for (ip, instruction) in function.code.iter().enumerate() {
+        if matches!(instruction.op, Op::Store(target) if target == slot) {
+            let from_own_map = ip
+                .checked_sub(1)
+                .and_then(|before| function.code.get(before))
+                .is_some_and(|before| matches!(before.op, Op::MakeTypedMap(_) | Op::MapSet));
+            if !from_own_map {
+                return false;
+            }
+            stored = true;
+        }
+    }
+    stored
+}
+
 fn text_append_to_local(function: &Function, types: &NativeTypeStates) -> Option<usize> {
     let depth_at = |ip: usize| types.stack_at_ip.get(ip)?.as_ref().map(Vec::len);
     function
@@ -2256,13 +2311,6 @@ fn infer_native_types(
                 // A native-layout record is a descriptor over words in a stack slot that the
                 // next run of the same code overwrites. A record of scalars is copied into the
                 // arena for the list; one with a list field has no such copy, so it stays out.
-                if scalar_record_index(&item_type, records).is_none()
-                    && matches!(&item_type, Type::Record(name) if records.iter().any(|record| {
-                        record.name == *name && native_record_has_native_layout(record, records)
-                    }))
-                {
-                    return None;
-                }
                 state.stack.truncate(start);
                 state.stack.push(Type::List(Box::new(item_type)));
             }
@@ -2608,11 +2656,16 @@ fn infer_native_types(
                 let left = state.stack.pop()?;
                 // A record of scalars (nested records included) is compared word by word.
                 let scalar_record = native_inline_record(&left, records).is_some();
+                // Any other record is compared by the interpreter's own equality, through the
+                // bridge, on the values the arena holds for both.
+                let value_record = matches!(&left, Type::Record(name)
+                    if records.iter().any(|record| record.name == *name));
                 if left != right
                     || !(is_numeric(&left)
                         || left == Type::Bool
                         || left == Type::Text
-                        || scalar_record)
+                        || scalar_record
+                        || value_record)
                 {
                     return None;
                 }
@@ -2650,7 +2703,13 @@ fn infer_native_types(
             Op::MakeFn(target) => {
                 let callee = functions.get(*target)?;
                 let ty = Type::Fn(callee.parameters.clone(), Box::new(callee.result.clone()));
-                if !native_fn_type_ok(&ty, records) {
+                // A function value no signature word can name (a record that is not a block of
+                // words as a parameter) is only ever handed to a higher-order operation or a
+                // sort, which the host runs; calling it from machine code needs the word.
+                if !native_fn_type_ok(&ty, records)
+                    && !(callee.parameters.iter().all(is_native_parameter)
+                        && native_result_types(&callee.result, records).is_some())
+                {
                     return None;
                 }
                 state.stack.push(ty);
@@ -2675,7 +2734,12 @@ fn infer_native_types(
                     callee.parameters[*captured..].to_vec(),
                     Box::new(callee.result.clone()),
                 );
-                if !native_fn_type_ok(&ty, records) {
+                if !native_fn_type_ok(&ty, records)
+                    && !(callee.parameters[*captured..]
+                        .iter()
+                        .all(is_native_parameter)
+                        && native_result_types(&callee.result, records).is_some())
+                {
                     return None;
                 }
                 state.stack.truncate(start);
@@ -2713,7 +2777,10 @@ fn infer_native_types(
                             (parameters, result)
                         }
                     };
-                if !native_fn_type_ok(&Type::Fn(parameters.clone(), result.clone()), records) {
+                if !native_fn_type_ok(&Type::Fn(parameters.clone(), result.clone()), records)
+                    && !(parameters.iter().all(is_native_parameter)
+                        && native_result_types(&result, records).is_some())
+                {
                     return None;
                 }
                 let kind = match op {
@@ -2738,12 +2805,20 @@ fn infer_native_types(
                 // A list of records of scalars is a handle list of record pointers; the host walks
                 // it, handing each record to the function.
                 let record_items = scalar_record_index(&item, records).is_some();
-                if !is_native_item(&item) && !rows && !record_items {
+                // Any other record is walked as the interpreter's values: the host hands each
+                // one to the function.
+                let value_items =
+                    native_value_record_tag(&item, records).is_some() && !record_items;
+                if !is_native_item(&item) && !rows && !record_items && !value_items {
                     return None;
                 }
+                let is_record = |ty: &Type| native_value_record_tag(ty, records).is_some();
                 let produced = if code >= NATIVE_LIST_OP_SORT_BY {
                     // The sorts run on lists of words.
-                    if !matches!(item, Type::Int | Type::Float64 | Type::Bool) && !record_items {
+                    if !matches!(item, Type::Int | Type::Float64 | Type::Bool)
+                        && !record_items
+                        && !value_items
+                    {
                         return None;
                     }
                     match code {
@@ -2778,15 +2853,16 @@ fn infer_native_types(
                     match kind {
                         HigherOrderKind::MapList => {
                             if parameters != [item.clone()]
-                                || !(is_native_item(&result)
-                                    || scalar_record_index(&result, records).is_some())
+                                || !(is_native_item(&result) || is_record(&result))
                             {
                                 return None;
                             }
                             Type::List(result)
                         }
                         HigherOrderKind::TryMapList => {
-                            if parameters != [item.clone()] || !is_native_item(&result) {
+                            if parameters != [item.clone()]
+                                || !(is_native_item(&result) || is_record(&result))
+                            {
                                 return None;
                             }
                             Type::List(Box::new(Type::Result(result, Box::new(Type::TaskError))))
@@ -2805,7 +2881,7 @@ fn infer_native_types(
                         }
                         _ => {
                             let accumulator = initial?;
-                            if !is_native_item(&accumulator)
+                            if !(is_native_item(&accumulator) || is_record(&accumulator))
                                 || parameters != [accumulator.clone(), item.clone()]
                                 || *result != accumulator
                             {
@@ -2852,7 +2928,8 @@ fn infer_native_types(
                     && (matches!(
                         value,
                         Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Array(_)
-                    ) || scalar_record_index(&value, records).is_some()))
+                    ) || layout_record_index(&value, records).is_some()
+                        || native_value_record(&value, records)))
                 {
                     return None;
                 }
@@ -3372,6 +3449,17 @@ fn loop_safepoint_roots(
             // A text list is stored again from its items with the room it had, which is what the
             // appends to it are charged by.
             Type::List(item) if **item == Type::Text => roots.push(*slot),
+            // A list of records is a handle list of record handles, stored again from them.
+            // A list of records that are not blocks of words is held as values and stored again
+            // from them. A list of scalar records is a list of registered records, which a
+            // safepoint cannot cheaply carry (it would register every record again), so a loop
+            // that keeps one live while it allocates stays on the interpreter.
+            Type::List(item)
+                if matches!(&**item, Type::Record(_))
+                    && scalar_record_index(item, records).is_none() =>
+            {
+                roots.push(*slot)
+            }
             Type::List(item) if matches!(**item, Type::Int | Type::Float64 | Type::Bool) => {
                 roots.push(*slot)
             }
@@ -4182,7 +4270,36 @@ pub(crate) fn native_scalar_record_index(
     scalar_record_index(ty, records)
 }
 
-fn scalar_record_index(ty: &Type, records: &[guion_model::RecordDefinition]) -> Option<usize> {
+/// A record the arena holds as a value, not as a block of words: one with a Text, Array or other
+/// field the native layout has no word for. Machine code passes it as an arena handle.
+fn native_value_record(ty: &Type, records: &[guion_model::RecordDefinition]) -> bool {
+    let Type::Record(name) = ty else {
+        return false;
+    };
+    records
+        .iter()
+        .find(|record| record.name == *name)
+        .is_some_and(|record| !native_record_has_native_layout(record, records))
+}
+
+/// The index of the record type, when `ty` is a record with a native layout: a block of words
+/// (scalars, lists and such records). Its descriptors point into generated code's frame, so a
+/// list keeps the arena's own copy of each.
+pub(crate) fn layout_record_index(
+    ty: &Type,
+    records: &[guion_model::RecordDefinition],
+) -> Option<usize> {
+    let Type::Record(name) = ty else {
+        return None;
+    };
+    let index = records.iter().position(|record| record.name == *name)?;
+    native_record_has_native_layout(&records[index], records).then_some(index)
+}
+
+pub(crate) fn scalar_record_index(
+    ty: &Type,
+    records: &[guion_model::RecordDefinition],
+) -> Option<usize> {
     let Type::Record(name) = ty else {
         return None;
     };

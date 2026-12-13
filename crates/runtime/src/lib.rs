@@ -10284,12 +10284,23 @@ unsafe extern "C" fn native_list_push(
             } else {
                 // A Text item: the handle must name a text within the limit; an Array item, an
                 // array the arena holds.
+                // A record the arena holds as a value (one with a Text, Array or other field
+                // that is not a block of words) is checked as the interpreter checks a pushed
+                // value.
+                let record_limits = arena
+                    .runtime_context
+                    .as_ref()
+                    .map(|context| &context.limits);
                 let within = arena
                     .constant_value(value)
                     .or_else(|| arena.value(value))
                     .is_some_and(|item| match item {
                         Value::Text(text) => text.len() <= limits.1,
                         Value::Array(_) => true,
+                        Value::Record(_, _) => record_limits.is_some_and(|limits| {
+                            guion_vm_core::stored_limit_error(item, limits, Span::default())
+                                .is_none()
+                        }),
                         _ => false,
                     });
                 if !within {
@@ -10480,19 +10491,27 @@ fn native_higher_order_run(
     // what a fold carries is a scalar, a map produces a scalar or a record, and what a filter
     // keeps is the item.
     let (Some(item_type), Some(carried_type)) = (
-        native_backend::native_higher_order_tag_type(types & 0xFF, &artifact.records),
-        native_backend::native_higher_order_tag_type((types >> 8) & 0xFF, &artifact.records),
+        native_backend::native_higher_order_tag_type(
+            types & native_backend::NATIVE_HIGHER_ORDER_TAG_MASK,
+            &artifact.records,
+        ),
+        native_backend::native_higher_order_tag_type(
+            (types >> native_backend::NATIVE_HIGHER_ORDER_TAG_BITS)
+                & native_backend::NATIVE_HIGHER_ORDER_TAG_MASK,
+            &artifact.records,
+        ),
     ) else {
         return DECLINED;
     };
     let rows = matches!(item_type, Type::List(_));
-    let record_items = matches!(item_type, Type::Record(_));
+    // A record of scalars is a pointer to words machine code holds; any other record is an
+    // arena value the host walks as the interpreter's own.
+    let scalar_item_record =
+        native_backend::native_scalar_record_index(&item_type, &artifact.records).is_some();
+    let record_items = matches!(item_type, Type::Record(_)) && scalar_item_record;
+    let value_items = matches!(item_type, Type::Record(_)) && !scalar_item_record;
     let record_carried = matches!(carried_type, Type::Record(_));
-    if !rows
-        && !is_scalar_type(&carried_type)
-        && !(record_carried
-            && matches!(kind, HigherOrderKind::MapList | HigherOrderKind::FilterList))
-    {
+    if !rows && !is_scalar_type(&carried_type) && !record_carried {
         return DECLINED;
     }
     let instance_pointer = context.instance;
@@ -10594,6 +10613,7 @@ fn native_higher_order_run(
         Type::List(_) => &[],
         // A list of records machine code made is a handle list of record pointers; the
         // interpreter's own list of records is walked as values.
+        Type::Record(_) if value_items => &[],
         Type::Record(_) => match arena.handle_list(list) {
             // SAFETY: a descriptor's data holds `len` words while the arena lives, and nothing
             // changes the list while the elements run.
@@ -10621,8 +10641,7 @@ fn native_higher_order_run(
         }
     };
     let initial = if fold {
-        let tag = types >> 8 & 0xFF;
-        match arena.decode_bridge_value(initial, tag) {
+        match arena.materialize_native_carried(initial, &carried_type) {
             Some(value) => Some(value),
             None => return DECLINED,
         }
@@ -10640,7 +10659,7 @@ fn native_higher_order_run(
         span,
     };
     let native_records = record_items && arena.value(list).is_none();
-    let raw_batch = if rows || (record_items && !native_records) {
+    let raw_batch = if rows || value_items || (record_items && !native_records) {
         None
     } else {
         instance.open_raw_batch(&raw_run, &budget)
@@ -10653,6 +10672,16 @@ fn native_higher_order_run(
             Type::List(_) => HigherOrderList::Values(
                 row_values.clone().expect("a list of rows holds its values"),
             ),
+            Type::Record(_) if value_items => match arena.materialize_native_value(list) {
+                Some(Value::List(items)) if arena.handle_list(list).is_some() => {
+                    HigherOrderList::Values(items)
+                }
+                Some(Value::List(items)) => HigherOrderList::Values(items),
+                _ => {
+                    arena.decline_persists = true;
+                    return DECLINED;
+                }
+            },
             Type::Record(_) => match arena.value(list) {
                 Some(Value::List(items)) => HigherOrderList::Values(items.clone()),
                 // Machine code's list of records, made into the interpreter's values at the
@@ -10800,6 +10829,9 @@ fn native_higher_order_run(
                 (Value::Bool(flag), HigherOrderKind::AnyList | HigherOrderKind::AllList) => {
                     Some(i64::from(*flag))
                 }
+                (_, HigherOrderKind::FoldList) if record_carried => {
+                    arena.encode_native_value(result.clone())
+                }
                 (_, HigherOrderKind::FoldList) => scalar_word(&result, &carried_type),
                 // The rows kept stay in the form the list came in: handle lists when machine
                 // code made it, the interpreter's value when the interpreter did.
@@ -10808,6 +10840,8 @@ fn native_higher_order_run(
                     _ => None,
                 },
                 (_, HigherOrderKind::FilterList) if rows => arena.store_value(result.clone()),
+                (_, HigherOrderKind::FilterList) if value_items => record_index_of(&item_type)
+                    .and_then(|index| arena.store_native_record_list(&result, index)),
                 (_, HigherOrderKind::FilterList) if record_items => {
                     if native_records {
                         record_index_of(&item_type)
@@ -10896,10 +10930,11 @@ fn native_list_op_run(
     let budget = Arc::clone(&context.budget);
     let artifact = Arc::clone(&context.artifact);
     // The items are scalars or records of scalars.
-    let Some(item_type) =
-        native_backend::native_higher_order_tag_type(types & 0xFF, &artifact.records)
-            .filter(|ty| is_scalar_type(ty) || matches!(ty, Type::Record(_)))
-    else {
+    let Some(item_type) = native_backend::native_higher_order_tag_type(
+        types & native_backend::NATIVE_HIGHER_ORDER_TAG_MASK,
+        &artifact.records,
+    )
+    .filter(|ty| is_scalar_type(ty) || matches!(ty, Type::Record(_))) else {
         return DECLINED;
     };
     let record_index = match &item_type {

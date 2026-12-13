@@ -1528,7 +1528,7 @@ impl NativeBackend {
                         // list holds handles and not the addresses of this frame's words.
                         let not_typed_empty = builder.ins().iconst(
                             types::I64,
-                            match scalar_record_index(first, records) {
+                            match layout_record_index(first, records) {
                                 Some(record_index) => i64::try_from(record_index)
                                     .map_err(|_| "record index overflow".to_owned())?
                                     .saturating_add(2),
@@ -2357,6 +2357,49 @@ impl NativeBackend {
                                 builder.ins().bxor(equal, one)
                             };
                             stack.push(builder.ins().uextend(types::I64, result));
+                        } else if matches!(instruction.op, Op::Equal | Op::NotEqual)
+                            && matches!(operand_types.last(), Some(Type::Record(_)))
+                        {
+                            // A record that is not a block of scalar words: both records go to
+                            // the interpreter's own equality, as the values the arena holds.
+                            let argument_start = operand_types.len() - 2;
+                            let operation_index = native_direct_operation_index(&instruction.op)
+                                .ok_or_else(|| "missing record equality operation".to_owned())?;
+                            let tag = operand_types.last().and_then(|ty| match ty {
+                                Type::Record(name) => records
+                                    .iter()
+                                    .position(|record| {
+                                        record.name == *name
+                                            && native_record_has_native_layout(record, records)
+                                    })
+                                    .and_then(native_record_bridge_tag),
+                                _ => None,
+                            });
+                            let local_tags =
+                                continuation_local_tags(function, &type_states, ip, records);
+                            let stack_tags = continuation_stack_tags(
+                                &type_states,
+                                ip,
+                                instruction_stack.len(),
+                                records,
+                            );
+                            let result =
+                                emit_native_direct_operation_call_with_argument_tag_overrides(
+                                    &mut builder,
+                                    ptr,
+                                    direct_operations[operation_index],
+                                    continuation_codegen,
+                                    ip,
+                                    block_instruction_offsets[ip],
+                                    &[left, right],
+                                    &operand_types[argument_start..],
+                                    &[tag, tag],
+                                    &Type::Bool,
+                                    &local_tags,
+                                    &instruction_stack,
+                                    &stack_tags,
+                                )?;
+                            stack.push(result);
                         } else {
                             let float_operands = operand_types.len() >= 2
                                 && operand_types[operand_types.len() - 2] == Type::Float64;
@@ -2423,6 +2466,11 @@ impl NativeBackend {
                                         }
                                         Some(Type::List(item)) if **item == Type::Float64 => {
                                             tags[*slot] = crate::NATIVE_SAFEPOINT_FLOAT_LIST_TAG;
+                                        }
+                                        Some(Type::List(item))
+                                            if matches!(&**item, Type::Record(_)) =>
+                                        {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_RECORD_LIST_TAG;
                                         }
                                         Some(Type::List(item))
                                             if matches!(**item, Type::Int | Type::Bool) =>
@@ -2748,8 +2796,8 @@ impl NativeBackend {
                                 (_, other) => other.clone(),
                             }
                         };
-                        let types_word = native_higher_order_tag(item_type, records)
-                            | (native_higher_order_tag(&carried, records) << 8);
+                        let types_word =
+                            native_higher_order_types_word(item_type, &carried, records);
                         let out_slot = builder.create_sized_stack_slot(StackSlotData::new(
                             StackSlotKind::ExplicitSlot,
                             16,
@@ -3634,7 +3682,16 @@ impl NativeBackend {
                             let unique_target =
                                 builder.ins().band(target_matches, exactly_one_reference);
                             if safe_alias_analysis {
-                                builder.ins().uextend(types::I64, unique_target)
+                                let unique = builder.ins().uextend(types::I64, unique_target);
+                                // Bit 1 says the map was made in this function, so no caller
+                                // holds it, whatever the call depth.
+                                if store_slot
+                                    .is_some_and(|slot| map_local_made_here(function, slot))
+                                {
+                                    builder.ins().imul_imm_s(unique, 3)
+                                } else {
+                                    unique
+                                }
                             } else {
                                 builder.ins().iconst(types::I64, 0)
                             }
@@ -3726,7 +3783,7 @@ impl NativeBackend {
                             .as_ref()
                             .and_then(|types| types.last())
                             .ok_or_else(|| "missing list push item type".to_owned())?;
-                        let kind = match scalar_record_index(item_type, records) {
+                        let kind = match layout_record_index(item_type, records) {
                             // 5 and up: a record of scalars, copied into the arena by the push.
                             Some(record_index) => i64::try_from(record_index)
                                 .map_err(|_| "record index overflow".to_owned())?

@@ -143,6 +143,25 @@ holder count cannot be proved from how the function is written, such as `var b =
 `set b = array_neg(b)`, `array_neg(identity(a))` where `identity` returns its parameter, and the
 `array_set` assignment on such a local.
 
+## Records after S4 (issue 49)
+
+`results_s4.json` (`python3 run.py --stage "S4 records" --output results_s4.json`). These issue 49 rows had no machine code before and have it now: `builds_list_of_text_records`, `compares_text_records`, `maps_text_records`, `filters_text_records`, `folds_text_records`, `any_text_records`, `all_text_records`, `try_maps_text_records`, `sorts_text_records_by_comparator`, `sorts_text_records_by_int_key`, `maps_list_field_records`, `filters_list_field_records`, `folds_list_field_records`, `sorts_list_field_records_by_int_key`, `maps_array_field_records`, `filters_array_field_records`, `sorts_array_field_records_by_int_key`, `fold_with_a_record_accumulator` and `try_map_list_returns_records`. The patterns are covered on both tiers, with error cases and allocation and step limit sweeps, by `crates/runtime/tests/records_machine_code.rs`.
+
+Seconds, median of 5 runs, whole program, machine-code tier / interpreter lane. The S3 column is the state before S4 (the function was on the interpreter, so the machine-code tier ran only the callers).
+
+| Workload | S3 | S4 | Interpreter / machine code (S4) |
+| --- | --- | --- | --- |
+| `sort_by_int_key` over records with a Text field | 0.184 / 0.164 | 0.260 / 0.164 | 0.63 |
+| `map_list`, `filter_list`, `fold_list` over records with a Text field | 0.588 / 0.574 | 0.708 / 0.577 | 0.81 |
+| `==` on records with a Text field | 0.512 / 0.505 | 0.574 / 0.509 | 0.89 |
+| map whose function returns records | 0.699 / 0.828 | 0.703 / 0.837 | 1.19 |
+| comparator `sort_by` over records | 0.710 / 0.860 | 0.713 / 0.868 | 1.22 |
+| fold with a record accumulator | 0.539 / 0.860 | 0.878 / 0.875 | 1.00 |
+
+The map-returning-records and comparator rows were already machine code in a function that called the interpreter's own instruction; they are faster than the interpreter by about the same margin. The three Text-field rows are slower than the interpreter. A sample of `sort_by_int_key` shows the interpreter's own sort (the same code the interpreter lane runs) and, around it, the record values cloned and dropped, a machine-code entry and arena reset for each call of a function that is the three instructions `p.age`, and the bridged field read; none of that is paid by the interpreter. The fold with a record accumulator runs at the interpreter's speed, but the S3 machine-code lane (0.539) was faster than that, because `main` was machine code and `work` was the interpreter running a lambda that was machine code, without a native list to read back as values on every call (300,000 records, 10 calls).
+
+A loop that keeps a list of records of words live while it allocates (`names` and a `Point` list in `native_loop_value_arena_retention`, and the 300,000 `Pt` list of the map workload) is still `native_loop_value_arena_retention`. A first version of S4 carried such a list through the loop safepoint: the kit's `map_returns_records.gu` took 2.4 s and `loop_arena_retention.gu` 0.63 s, against 0.84 s and 0.19 s on the interpreter, because every record of the list is registered again after each safepoint. Only lists of records that are held as values (a `Text`, `List` or `Array` field) are carried.
+
 ## Lifted in S1 (language limits of issue 22, and one defect)
 
 At the baseline (`results_baseline.json`, `refused_today`) these were refused with the code shown;
