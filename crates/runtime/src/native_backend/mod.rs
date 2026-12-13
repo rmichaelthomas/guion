@@ -2920,8 +2920,7 @@ fn infer_native_types(
                 };
                 let item = *item;
                 // A list of rows (lists of Int, Float64, Bool or Text) is walked by the host,
-                // which hands each row to the function as a list argument; the sorts run the
-                // interpreter's own instruction on the rows.
+                // which hands each row to the function as a list argument.
                 let rows = native_higher_order_row_tag(&item).is_some();
                 // A list of records of scalars is a handle list of record pointers; the host walks
                 // it, handing each record to the function.
@@ -2935,11 +2934,12 @@ fn infer_native_types(
                 }
                 let is_record = |ty: &Type| native_value_record_tag(ty, records).is_some();
                 let produced = if code >= NATIVE_LIST_OP_SORT_BY {
-                    // The sorts run on lists of words.
+                    // The sorts run on lists of words. A sort over rows would convert every
+                    // row to the interpreter's value and back on each call, which costs about
+                    // twice what the interpreter's own sort does, so those stay there.
                     if !matches!(item, Type::Int | Type::Float64 | Type::Bool)
                         && !record_items
                         && !value_items
-                        && !rows
                     {
                         return None;
                     }

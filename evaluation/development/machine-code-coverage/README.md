@@ -193,6 +193,31 @@ Every record row is now as fast as the interpreter or faster. Two rows are slowe
 
 The records kit (`../records`, 5 trials) gives 88 ns a call for its machine-code caller and 545 ns for the interpreter caller, against 86 ns and 534 ns in its committed results. Its startup was 7 ms higher on this run, for both callers. The closures kit's closure-over-loop ratios are within the committed results' 95% intervals.
 
+## Lists after S5 (issue 50)
+
+`results_s5.json` (`python3 run.py --stage "S5 lists" --output results_s5.json`). These rows had no machine code before and have it now: `returns_a_parameter_list` (issues 22 and 50), `identity_list`, `for_loop_pushes_to_a_list`, `try_map_list_over_list_of_lists`, `control_filter_list_over_list_of_lists`, `loop_keeps_int_rows_live`, `loop_keeps_float_rows_live`, `loop_keeps_bool_rows_live`, `rows_inside_an_option_kept_live`, `rows_inside_a_result_kept_live`, `unwraps_a_result_that_holds_a_list`, `unwraps_an_option_that_holds_a_list`, `calls_a_function_that_returns_a_parameter_list`, and `main` of `issue48_arrays.gu` and `issue49_records.gu` (their callees all have machine code now). The patterns are covered on both tiers, with error cases and allocation and step limit sweeps, by `crates/runtime/tests/lists_machine_code.rs`.
+
+Seconds, median of 5 runs, whole program, machine-code tier / interpreter lane (S4-fix, then S5).
+
+| Workload | S4-fix | S5 | Interpreter / machine code (S5) |
+| --- | --- | --- | --- |
+| function that returns a parameter list | 0.699 / 0.708 | 0.048 / 0.707 | 14.8 |
+| `for x in xs` loop that pushes to a list | 0.564 / 0.564 | 0.147 / 0.558 | 3.79 |
+| `sort_by_int_key` over a list of lists | 0.248 / 0.255 | 0.250 / 0.255 | 1.02 |
+| list of Int rows kept live across a loop | 0.147 / 0.147 | 0.103 / 0.145 | 1.41 |
+| unwrap of an Option that holds a list | 0.498 / 0.499 | 0.245 / 0.497 | 2.03 |
+| `sort_by` over `List[Text]` | 0.337 / 0.226 | 0.336 / 0.226 | 0.67 |
+| `native_loop_value_arena_retention` | 0.266 / 0.187 | 0.266 / 0.186 | 0.70 |
+| `List[Text]` built with `list_push` (control) | 0.146 / 0.110 | 0.149 / 0.110 | 0.73 |
+
+What remains on the interpreter:
+
+- `pushes_to_a_list_a_function_returned` and `sets_in_a_list_a_function_returned` (and `main` of `issue50_lists.gu`, which calls them). The interpreter copies a list that something else holds when it is pushed to or set, and charges the copy from the capacity of the list it was handed; machine code cannot know that capacity for a list that came in as an argument.
+- `sort_by_int_key` over a list of lists (and `sorts_list_of_lists_by_*`). A first version ran these in machine code and took 0.538 s against 0.257 s on the interpreter: each sort turns every row into the interpreter's value and back, and a sample showed that conversion (about a third of the time) around the interpreter's own sort. The sort stays on the interpreter, where the kit row is 1.02.
+- The three slow rows of S4-fix (`sort_by` over `List[Text]`, `native_loop_value_arena_retention`, `List[Text]` built with `list_push`) are unchanged.
+
+A function that updates in place a list it also passes to a call stays on the interpreter, as the call may return that list (a closure `fn(a): a` handed `xs` and then `list_set(xs, 0, 50)`): `crates/runtime/tests/forwarder_charges.rs` found machine code updating the list the closure returned.
+
 ## Lifted in S1 (language limits of issue 22, and one defect)
 
 At the baseline (`results_baseline.json`, `refused_today`) these were refused with the code shown;

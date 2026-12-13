@@ -1,4 +1,4 @@
-//! Lists in machine code (known issue 50): lists of rows through filters, sorts and
+//! Lists in machine code (known issue 50): lists of rows through filters and
 //! `try_map_list`, loops that push, lists returned by functions that did not make them, rows
 //! and `Option`/`Result` values kept live across a loop safepoint. Each program runs on both
 //! tiers with the same output, errors, trace and the same smallest allocation and step limits,
@@ -44,13 +44,38 @@ fn check(label: &str, body: &str, names: &[&str]) -> Result<String, String> {
 
 #[cfg(feature = "jit")]
 #[test]
-fn rows_through_filter_sort_and_try_map() {
+fn rows_through_filter_and_try_map() {
     let output = check(
         "rows",
         "fn keep(xs: List[List[Int]]) -> List[List[Int]]:
     return filter_list(xs, fn(r: List[Int]) -> Bool: len(r) > 1)
 
-fn sorted(xs: List[List[Int]]) -> List[List[Int]]:
+fn keep_text(xs: List[List[Text]]) -> List[List[Text]]:
+    return filter_list(xs, fn(r: List[Text]) -> Bool: len(r) > 1)
+
+fn tried(xs: List[List[Int]]) -> Int:
+    return len(try_map_list(xs, fn(r: List[Int]) -> Int: 100 / len(r)))
+
+fn main() -> Unit:
+    let rows = [[1, 2], [3], [4, 5, 6]]
+    print(keep(rows))
+    print(keep_text([[\"a\", \"b\"], [\"c\"]]))
+    print(tried(rows))
+    print(tried([[1], [2, 3]]))
+",
+        &["keep", "keep_text", "tried"],
+    );
+    assert!(output.is_ok(), "{output:?}");
+}
+
+/// A sort over rows would convert each row to the interpreter's value and back on every call,
+/// about twice the interpreter's own cost, so it stays there; both tiers agree.
+#[cfg(feature = "jit")]
+#[test]
+fn sorts_over_rows_agree_across_tiers() {
+    let output = same_tiers(
+        "sorts of rows",
+        "fn sorted(xs: List[List[Int]]) -> List[List[Int]]:
     return sort_by_int_key(xs, fn(r: List[Int]) -> Int: len(r))
 
 fn sorted_text(xs: List[List[Text]]) -> List[List[Text]]:
@@ -62,35 +87,22 @@ fn sorted_float(xs: List[List[Float64]]) -> List[List[Float64]]:
 fn sorted_cmp(xs: List[List[Int]]) -> List[List[Int]]:
     return sort_by(xs, fn(a: List[Int], b: List[Int]) -> Int: len(b) - len(a))
 
-fn tried(xs: List[List[Int]]) -> Int:
-    return len(try_map_list(xs, fn(r: List[Int]) -> Int: 100 / len(r)))
-
 fn main() -> Unit:
     let rows = [[1, 2], [3], [4, 5, 6]]
-    print(keep(rows))
     print(sorted(rows))
     print(sorted_cmp(rows))
     print(sorted_text([[\"a\", \"b\"], [\"c\"]]))
     print(sorted_float([[1.5, 2.5], [3.5]]))
-    print(tried(rows))
-    print(tried([[1], [2, 3]]))
 ",
-        &[
-            "keep",
-            "sorted",
-            "sorted_text",
-            "sorted_float",
-            "sorted_cmp",
-            "tried",
-        ],
+        false,
     );
     assert!(output.is_ok(), "{output:?}");
 }
 
 #[cfg(feature = "jit")]
 #[test]
-fn try_map_over_rows_fails_the_same() {
-    let output = check(
+fn a_sort_over_rows_fails_the_same() {
+    let output = same_tiers(
         "rows error",
         "fn sorted(xs: List[List[Int]]) -> List[List[Int]]:
     return sort_by_int_key(xs, fn(r: List[Int]) -> Int: 100 / len(r))
@@ -98,7 +110,7 @@ fn try_map_over_rows_fails_the_same() {
 fn main() -> Unit:
     print(sorted([[1], [], [2, 3]]))
 ",
-        &["sorted"],
+        false,
     );
     assert!(output.is_err());
 }
