@@ -113,6 +113,15 @@ impl<T> AddressedBoxes<T> {
         }))
     }
 
+    pub(crate) fn find_address_mut(&mut self, address: usize) -> Option<&mut T> {
+        if !self.addresses.contains(&address) {
+            return None;
+        }
+        // The address is a live boxed descriptor owned by `items`, and `&mut self` is the only
+        // way in.
+        Some(unsafe { &mut *(address as *mut T) })
+    }
+
     pub(crate) fn find_address(&self, address: usize) -> Option<&T> {
         if !self.addresses.contains(&address) {
             return None;
@@ -390,6 +399,10 @@ impl Drop for ContextSlot {
 pub(crate) struct NativeRecordLookup {
     artifact: Arc<Artifact>,
     by_name: HashMap<String, (usize, bool)>,
+    /// Per function, which operands of each array instruction the interpreter would hand to
+    /// its kernel with a single holder (see `native_backend::array_reuse_plan`); computed on
+    /// first use.
+    array_plans: Vec<std::sync::OnceLock<Option<Vec<u8>>>>,
 }
 
 impl NativeRecordLookup {
@@ -401,11 +414,31 @@ impl NativeRecordLookup {
                 .entry(record.name.to_string())
                 .or_insert((index, native_record_has_native_layout(record, records)));
         }
-        Self { artifact, by_name }
+        let array_plans = (0..artifact.functions.len())
+            .map(|_| std::sync::OnceLock::new())
+            .collect();
+        Self {
+            artifact,
+            by_name,
+            array_plans,
+        }
     }
 
     fn get(&self, name: &str) -> Option<(usize, bool)> {
         self.by_name.get(name).copied()
+    }
+
+    /// The holder plan of one array instruction: bit `k` is set when operand `k` has one holder.
+    fn array_reuse_bits(&self, function_index: usize, instruction_index: usize) -> Option<u8> {
+        let plan = self
+            .array_plans
+            .get(function_index)?
+            .get_or_init(|| {
+                let function = self.artifact.functions.get(function_index)?;
+                native_backend::array_reuse_plan(function, &self.artifact.functions).ok()
+            })
+            .as_ref()?;
+        plan.get(instruction_index).copied()
     }
 }
 
@@ -1155,7 +1188,10 @@ impl NativeListArena {
                 // A list of rows is stored again as handle lists (`store_native_rows`), which
                 // only text rows have; any other list at a safepoint is not carried over.
                 Some(value)
-                    if root[1] == 4 && matches!(value, Value::List(_)) && !is_text_rows(&value) =>
+                    if root[1] == 4
+                        && matches!(value, Value::List(_))
+                        && !is_text_rows(&value)
+                        && !is_array_list(&value) =>
                 {
                     self.restore_lists(kept_ints, kept_floats);
                     return false;
@@ -1186,6 +1222,8 @@ impl NativeListArena {
                         }),
                     _ => None,
                 }
+            } else if root[1] == 4 && is_array_list(&value) {
+                self.store_native_array_list(&value)
             } else if root[1] == 4 && matches!(value, Value::List(_)) {
                 self.store_native_rows(&value, &Type::Text)
             } else {
@@ -1273,6 +1311,16 @@ impl NativeListArena {
         // here would make the quota depend on whether the VM or JIT ran it.
         self.values.push(value);
         i64::try_from(self.values.len()).ok()
+    }
+
+    /// Hands over the array a handle names, leaving the handle empty. Only for an array the
+    /// compiled function's holder plan proves is used once more, by the instruction taking it.
+    fn take_array_value(&mut self, handle: i64) -> Option<Value> {
+        let view = self
+            .array_views
+            .find_address_mut(usize::try_from(handle).ok()?)?;
+        matches!(view.value, Value::Array(_))
+            .then(|| std::mem::replace(&mut view.value, Value::Unit))
     }
 
     pub(crate) fn value(&self, handle: i64) -> Option<&Value> {
@@ -2496,6 +2544,23 @@ impl NativeListArena {
 
     /// Stores a list of lists of text as machine code holds it: each row a handle list, and the
     /// outer list a handle list of the rows' descriptors, each with the room the value has.
+    /// Stores a list of arrays as machine code holds it: a handle list of array handles, with the
+    /// room the interpreter's list has. Nothing is charged here.
+    pub(crate) fn store_native_array_list(&mut self, value: &Value) -> Option<i64> {
+        let Value::List(items) = value else {
+            return None;
+        };
+        let mut encoded = Vec::new();
+        encoded
+            .try_reserve_exact(items.capacity().max(items.len()))
+            .ok()?;
+        for item in items.iter() {
+            encoded.push(self.store_value(item.clone())?);
+        }
+        self.store_owned_handle_words(encoded, items.capacity())
+            .ok()
+    }
+
     pub(crate) fn store_native_rows(&mut self, value: &Value, row_item: &Type) -> Option<i64> {
         let Value::List(rows) = value else {
             return None;
@@ -3127,29 +3192,86 @@ impl NativeListArena {
             return None;
         }
         let value = match &instruction.op {
-            Op::Array(function, element) => {
-                let arity = function.arity();
-                if arguments.len() != arity || !native_backend::native_array_function(*function) {
+            Op::ArraySetLocal(_) => {
+                if arguments.len() != 3 || argument_tags[0] != 4 || result_tag != 4 {
                     return None;
                 }
+                // The holder plan proves the local is the array's only holder, so the
+                // interpreter updates it in place and charges nothing.
+                let held = self
+                    .record_lookup
+                    .as_ref()?
+                    .array_reuse_bits(function_index, instruction_index)?;
+                if held & 1 == 0 {
+                    return None;
+                }
+                let mut array = self.take_array_value(arguments[0])?;
+                let index = self.decode_bridge_value(arguments[1], argument_tags[1])?;
+                let value = self.decode_bridge_value(arguments[2], argument_tags[2])?;
+                if let Err((code, message)) =
+                    guion_vm_core::array::set_local(&mut array, &index, &value)
+                {
+                    self.host_error = Some(RuntimeError::new(code, message, instruction.span));
+                    self.host_error_adds_native_trace = true;
+                    return None;
+                }
+                let stored = self.encode_bridge_value(array, 4);
+                if stored.is_none() {
+                    // The array is gone from its handle, so the instruction cannot run again.
+                    self.record_bridge_panic(function_index as i64, instruction_index as i64);
+                }
+                return stored;
+            }
+            Op::Array(function, element) => {
+                let arity = function.arity();
+                if arguments.len() != arity {
+                    return None;
+                }
+                let held = self
+                    .record_lookup
+                    .as_ref()?
+                    .array_reuse_bits(function_index, instruction_index)?;
                 let mut operands = [Value::Unit, Value::Unit, Value::Unit];
+                let mut taken = false;
+                let mut release_after = [None; 3];
                 for (slot, operand) in operands.iter_mut().enumerate().take(arity) {
-                    *operand =
-                        if argument_tags[slot] == 4 && self.int_list(arguments[slot]).is_some() {
-                            // The shape of `array_full`.
-                            self.decode_bridge_list(arguments[slot])?.0
-                        } else {
-                            self.decode_bridge_value(arguments[slot], argument_tags[slot])?
-                        };
+                    *operand = if argument_tags[slot] != 4 {
+                        self.decode_bridge_value(arguments[slot], argument_tags[slot])?
+                    } else if held & (1 << slot) != 0
+                        && crate::native_backend::array_reuse_operands(*function).contains(&slot)
+                    {
+                        // The interpreter finds this array held once, so its kernel may
+                        // overwrite it; the handle is dead after this instruction, so the
+                        // arena lets go of its hold on the value.
+                        taken = true;
+                        self.take_array_value(arguments[slot])?
+                    } else if held & (1 << slot) != 0 {
+                        // The kernel only reads this last use of a temporary. It stays in
+                        // the arena until the instruction has succeeded, so that leaving
+                        // machine code (a result that does not fit a handle) can replay it,
+                        // and is let go of then.
+                        release_after[slot] = Some(arguments[slot]);
+                        self.decode_bridge_value(arguments[slot], argument_tags[slot])?
+                    } else if let Some((list, _)) = self.decode_bridge_list(arguments[slot]) {
+                        // A shape, the items of `array_from_list`, the parts of `array_concat`.
+                        list
+                    } else {
+                        self.decode_bridge_value(arguments[slot], argument_tags[slot])?
+                    };
                 }
                 // The charge is taken straight from the budget, as the interpreter does, and
                 // counted so a replay in the interpreter can give it back.
                 let budget = Arc::clone(&runtime.budget);
+                let span = instruction.span;
+                let mut limit_message = None;
                 let tally = budget.begin_tally();
                 let mut charge = |bytes: usize| {
                     if budget.allocate(bytes) {
                         Ok(())
                     } else {
+                        limit_message = Some(
+                            guion_vm_core::allocation_limit_error(&budget, bytes, span).message,
+                        );
                         Err(("R_ALLOCATION_LIMIT", String::new()))
                     }
                 };
@@ -3163,17 +3285,63 @@ impl NativeListArena {
                 );
                 let charged = tally.charged();
                 drop(tally);
-                // Any error (an index outside the array, the limit) leaves machine code, and
-                // the interpreter runs the same instruction and raises it. What the kernel
-                // charged before it failed goes back first, since the interpreter charges it
-                // again.
-                if outcome.is_err() {
+                if let Err((code, message)) = &outcome {
+                    // A kernel that overwrites an operand it was handed cannot be run again, and
+                    // one that ran out of allocation budget must not be: the interpreter holds
+                    // the operand differently once machine code has been left, so the same
+                    // instruction run again may find it unshared and charge nothing. Either
+                    // way the error is raised here, as the interpreter raises it.
+                    if taken || *code == "R_ALLOCATION_LIMIT" {
+                        self.charged_bytes = self.charged_bytes.saturating_add(charged);
+                        let message = limit_message.unwrap_or_else(|| message.clone());
+                        self.host_error = Some(RuntimeError::new(*code, message, span));
+                        self.host_error_adds_native_trace = true;
+                        return None;
+                    }
+                    // Any other error (an index outside the array) leaves machine code, and the
+                    // interpreter runs the same instruction and raises it. What the kernel
+                    // charged before it failed goes back first, since the interpreter charges it
+                    // again.
                     budget.refund_allocation(charged);
                     return None;
                 }
-                self.charged_bytes = self.charged_bytes.saturating_add(charged);
                 let value = outcome.ok()?;
-                return self.encode_bridge_value(value, result_tag);
+                if !matches!(value, Value::Array(_)) {
+                    if let Some(error) =
+                        guion_vm_core::value_limit_error(&value, &runtime.limits, span)
+                    {
+                        if taken {
+                            self.charged_bytes = self.charged_bytes.saturating_add(charged);
+                            self.host_error = Some(error);
+                            self.host_error_adds_native_trace = true;
+                        } else {
+                            budget.refund_allocation(charged);
+                        }
+                        return None;
+                    }
+                }
+                self.charged_bytes = self.charged_bytes.saturating_add(charged);
+                let stored = match &value {
+                    Value::List(_) | Value::Float64List(_) => {
+                        let item = match function.signature(*element).1 {
+                            guion_model::Type::List(item) => Some(*item),
+                            _ => None,
+                        };
+                        item.filter(|_| result_tag == 4)
+                            .and_then(|item| self.store_native_list_owned(&value, &item))
+                    }
+                    _ => self.encode_bridge_value(value, result_tag),
+                };
+                if stored.is_some() {
+                    for handle in release_after.into_iter().flatten() {
+                        let _ = self.take_array_value(handle);
+                    }
+                }
+                if stored.is_none() && taken {
+                    // An operand is gone from its handle, so the instruction cannot run again.
+                    self.record_bridge_panic(function_index as i64, instruction_index as i64);
+                }
+                return stored;
             }
             Op::List(function) => {
                 let function = *function;
@@ -4814,6 +4982,12 @@ impl NativeListArena {
 }
 
 /// Whether `value` is a list of lists of text.
+/// A list whose items are all arrays (an empty list counts as text rows, which stores the same).
+fn is_array_list(value: &Value) -> bool {
+    matches!(value, Value::List(items)
+        if !items.is_empty() && items.iter().all(|item| matches!(item, Value::Array(_))))
+}
+
 fn is_text_rows(value: &Value) -> bool {
     matches!(value, Value::List(rows) if rows.iter().all(|row| matches!(
         row,

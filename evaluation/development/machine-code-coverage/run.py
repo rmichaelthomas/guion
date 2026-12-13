@@ -62,6 +62,10 @@ WORKLOADS = {
     "comparator sort_by over records": ("comparator_sort_records.gu", ["work"], "49"),
     "fold with a record accumulator": ("fold_record_accumulator.gu", ["work"], "49"),
     "closure that captures a list": ("closure_captures_list.gu", ["work"], "49/50"),
+    "200,000 array_add_scalar + array_sum on a 16-element array":
+        ("small_array_ops_loop.gu", ["work"], "48"),
+    "200,000 in-place array_add_scalar/array_mul_scalar updates of a 16-element array":
+        ("array_update_in_place_loop.gu", ["work"], "48"),
     "function that returns a parameter list": ("returns_parameter_list.gu", ["same"], "22/50"),
     "for x in xs loop that pushes to a list": ("for_loop_pushes.gu", ["doubled"], "50"),
     "sort_by_int_key over a list of lists":

@@ -949,6 +949,11 @@ impl NativeBackend {
         let mut blocking_ip = None;
         let type_states = infer_native_types(function, all_functions, records, &mut blocking_ip)
             .ok_or_else(|| "unsupported types or control flow".to_owned())?;
+        // Which array operands are the last use of a temporary: the arena lets go of those when
+        // the instruction has run, so an inline read (`array_size`, `array_get`) of one goes
+        // through the bridge instead.
+        let array_plan = array_reuse_plan(function, all_functions)
+            .map_err(|_| "array holders cannot be proved".to_owned())?;
         let live_locals_at_ip = live_local_slots_at_ip(function);
         let depths = stack_depths(function).ok_or_else(|| "invalid stack graph".to_owned())?;
         let (leader_indices, block_for_ip) = bytecode_block_layout(function, &depths)
@@ -3398,6 +3403,56 @@ impl NativeBackend {
                         )?;
                         builder.def_var(local_vars[*slot], updated);
                     }
+                    Op::ArraySetLocal(slot) => {
+                        // `set a = array_set(a, i, v)`: the array kernel on the local's array,
+                        // whose handle the local then holds. The bridge takes the array out of
+                        // its handle (the holder plan proves the local is its only holder).
+                        let input_types = stack_types[ip]
+                            .as_ref()
+                            .ok_or_else(|| "missing array set local input types".to_owned())?;
+                        let value_type = input_types
+                            .last()
+                            .ok_or_else(|| "missing array set local value type".to_owned())?
+                            .clone();
+                        let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let index = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let array = builder.use_var(local_vars[*slot]);
+                        let array_type = type_states
+                            .locals_at_ip
+                            .get(ip)
+                            .and_then(Option::as_ref)
+                            .and_then(|locals| locals.get(*slot))
+                            .and_then(Option::as_ref)
+                            .ok_or_else(|| "missing array set local type".to_owned())?
+                            .clone();
+                        let arguments = [array, index, value];
+                        let argument_types = [array_type.clone(), Type::Int, value_type];
+                        let local_tags =
+                            continuation_local_tags(function, &type_states, ip, records);
+                        let stack_tags = continuation_stack_tags(
+                            &type_states,
+                            ip,
+                            instruction_stack.len(),
+                            records,
+                        );
+                        let operation_index = native_direct_operation_index(&instruction.op)
+                            .ok_or_else(|| "missing native array set local operation".to_owned())?;
+                        let updated = emit_native_direct_operation_call(
+                            &mut builder,
+                            ptr,
+                            direct_operations[operation_index],
+                            continuation_codegen,
+                            ip,
+                            block_instruction_offsets[ip],
+                            &arguments,
+                            &argument_types,
+                            &array_type,
+                            &local_tags,
+                            &instruction_stack,
+                            &stack_tags,
+                        )?;
+                        builder.def_var(local_vars[*slot], updated);
+                    }
                     Op::JsonPushLocal(slot) => {
                         let input_types = stack_types[ip]
                             .as_ref()
@@ -4384,7 +4439,7 @@ impl NativeBackend {
                         stack.push(tagged_value);
                         builder.seal_block(success);
                     }
-                    Op::Array(guion_model::ArrayFunction::Size, _) => {
+                    Op::Array(guion_model::ArrayFunction::Size, _) if array_plan[ip] & 1 == 0 => {
                         // The number of elements is the view's own length.
                         let array = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
                         let length = builder.ins().load(
@@ -4400,7 +4455,7 @@ impl NativeBackend {
                         guion_model::ElementType::F64
                         | guion_model::ElementType::I64
                         | guion_model::ElementType::Bool,
-                    ) => {
+                    ) if array_plan[ip] & 1 == 0 => {
                         // One bounds check, then a load from the array's own buffer. An
                         // index outside the array leaves machine code, and the interpreter
                         // raises the error, so its code and message are the interpreter's.

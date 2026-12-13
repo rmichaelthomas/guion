@@ -117,6 +117,32 @@ input), not from the pattern.
 
 Issue 48 lists one row per kernel in the table above only for the four the issue names plus `builds_take`; the kit has 35 kernel functions (`builds_*`). Interpreter: builds_add_scalar, builds_sub_scalar, builds_mul_scalar, builds_div_scalar, builds_add, builds_sub, builds_mul, builds_div, builds_pow, builds_maximum, builds_minimum, builds_neg, builds_abs, builds_sqrt, builds_exp, builds_log, builds_sin, builds_round, builds_floor, builds_clip, builds_cumsum, builds_sort, builds_argsort, builds_slice, builds_concat, builds_reshape, builds_transpose, builds_flatten, builds_matmul, builds_to_list, builds_to_i64, builds_gt_scalar, builds_where, builds_filter, builds_stack. Machine code: .
 
+## Arrays after S3 (issue 48)
+
+`results_s3.json` (`python3 run.py --stage "S3 arrays" --output results_s3.json`). Every row of
+issue 48 that was interpreter-only at the baseline has machine code now: the 35 kernel functions
+(`builds_*`, every one but `builds_take`, which already had it), `pushes_array_onto_a_list` and
+`makes_record_literal_with_array_field`. `makes_a_closure_that_captures_an_array` had it after S2.
+The array kernels are covered by `crates/runtime/tests/arrays_machine_code.rs`, which runs all
+103 array functions on both tiers.
+
+Two workloads put many small array operations in one loop (200,000 iterations on a 16-element
+array), where the cost is the crossing into the kernel, not the kernel:
+
+| Workload | fn? | Machine-code tier | Interpreter lane | Interpreter / machine code |
+| --- | --- | --- | --- | --- |
+| `array_sum(array_add_scalar(a, 1.5))` summed (`small_array_ops_loop.gu`) | yes | 0.061 | 0.054 | 0.88 |
+| `set a = array_mul_scalar(array_add_scalar(a, 0.5), 0.5)` (`array_update_in_place_loop.gu`) | yes | 0.076 | 0.064 | 0.85 |
+
+Machine code is 12 to 15 percent slower here: each kernel call decodes its operands from handles,
+runs the same Rust kernel and stores the result behind a new handle, which costs more than the
+interpreter's direct call. Startup (7 ms and 6 ms) is inside both numbers.
+
+Still on the interpreter (known issue 48): a function that overwrites an array in place where the
+holder count cannot be proved from how the function is written, such as `var b = a` followed by
+`set b = array_neg(b)`, `array_neg(identity(a))` where `identity` returns its parameter, and the
+`array_set` assignment on such a local.
+
 ## Lifted in S1 (language limits of issue 22, and one defect)
 
 At the baseline (`results_baseline.json`, `refused_today`) these were refused with the code shown;
@@ -157,7 +183,7 @@ Seconds, median of 5 runs, whole program. `fn?` is whether the pattern's functio
 | recursive_function at call depth limit 128 (control: machine code) (other) | yes |  | 0.049 | 0.839 | 17.23 |
 | same recursion at call depth limit 1000 (`deep_recursion/`, default tier) | no | recursive_function | 0.838 | | |
 
-Not timed: the array kernels (issue 48). The kernel does the work in Rust on both tiers, so the
+Not timed at the baseline: the array kernels (issue 48; timed in S3, above). The kernel does the work in Rust on both tiers, so the
 time is the same wherever it is called from.
 
 ## Stale clauses and surprises (baseline)

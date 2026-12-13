@@ -302,6 +302,7 @@ pub(crate) fn native_bridge_operation(op: &Op) -> Option<i64> {
         Op::TextUpper => Some(NATIVE_BRIDGE_TEXT_UPPER),
         Op::JsonSetLocal(_) => Some(NATIVE_BRIDGE_JSON_SET_LOCAL),
         Op::JsonPushLocal(_) => Some(NATIVE_BRIDGE_JSON_PUSH_LOCAL),
+        Op::ArraySetLocal(_) => Some(NATIVE_BRIDGE_ARRAY),
         Op::MakeRecord(_, _) => Some(NATIVE_BRIDGE_MAKE_RECORD),
         Op::GetField(_, _) => Some(NATIVE_BRIDGE_GET_FIELD),
         Op::Array(function, _) if native_array_function(*function) => Some(NATIVE_BRIDGE_ARRAY),
@@ -317,33 +318,14 @@ pub(crate) fn native_list_function(function: guion_model::ListFunction) -> bool 
     !matches!(function, guion_model::ListFunction::Argsort)
 }
 
-/// The array functions machine code runs through the runtime: those whose operands and result
-/// are scalars or arrays, and that never overwrite an operand's buffer, so the arena's shared
-/// handle gives the same answer and the same allocation charge as the interpreter. Updates in
-/// place (`array_set`, the element-wise kernels) stay in the interpreter, which knows when an
-/// array has one owner.
-pub(crate) fn native_array_function(function: guion_model::ArrayFunction) -> bool {
-    use guion_model::ArrayFunction::*;
-    matches!(
-        function,
-        Range
-            | Linspace
-            | Get
-            | Size
-            | Ndim
-            | Sum
-            | Prod
-            | Min
-            | Max
-            | Argmin
-            | Argmax
-            | Mean
-            | Var
-            | Std
-            | Filter
-            | Take
-            | Full
-    )
+/// The array functions machine code runs through the runtime: every one. Each calls the same
+/// kernel the interpreter calls, with the same charges. A kernel that may overwrite an operand's
+/// buffer when nothing else holds the array (`array_set`, the element-wise kernels) is only run
+/// there when `array_reuse_plan` proves, for each such operand, whether the interpreter would
+/// find it held once or more than once; a function where that cannot be proved stays in the
+/// interpreter.
+pub(crate) fn native_array_function(_function: guion_model::ArrayFunction) -> bool {
+    true
 }
 
 fn native_direct_operation_index(op: &Op) -> Option<usize> {
@@ -392,6 +374,8 @@ fn native_direct_operation_index(op: &Op) -> Option<usize> {
         {
             Some(36 + function.arity())
         }
+        // `set a = array_set(a, i, v)` is `array_set`, whose arity is 3.
+        Op::ArraySetLocal(_) => Some(39),
         // Slots 40..=42 hold list functions of arity 1 to 3.
         Op::List(function) if native_list_function(*function) => Some(39 + function.arity()),
         Op::NumberToText => Some(43),
@@ -490,6 +474,7 @@ fn native_direct_argument_count(op: &Op) -> Option<usize> {
         Op::TextSplit | Op::TextJoin => Some(2),
         Op::TextTrim | Op::Length | Op::NumberToText | Op::TextLower | Op::TextUpper => Some(1),
         Op::Array(function, _) => Some(function.arity()),
+        Op::ArraySetLocal(_) => Some(3),
         Op::List(function) => Some(function.arity()),
         _ => None,
     }
@@ -1435,12 +1420,15 @@ fn list_local_is_exclusive(
                                     | Type::Float64
                                     | Type::Bool
                                     | Type::Text
+                                    | Type::Array(_)
                                     | Type::Record(_)
                             )
                         }
                         // A literal of floats is packed storage; an empty one is not the same
                         // value as `[]` of floats, and the types of its items are not known here.
                         Op::MakeList(count) => *count > 0,
+                        // The list `array_to_list` and `array_shape` make.
+                        Op::Array(_, _) => true,
                         // A list a function made and returned is held by no one else.
                         Op::Call(target, _) => {
                             function_returns_fresh_lists(flow.functions, *target, visiting)
@@ -1478,7 +1466,7 @@ fn function_returns_fresh_lists(functions: &[Function], index: usize, visiting: 
         return false;
     };
     if !matches!(&function.result, Type::List(item)
-        if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Record(_)))
+        if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Array(_) | Type::Record(_)))
         || visiting.contains(&index)
     {
         return false;
@@ -1505,7 +1493,7 @@ fn list_returns_blocker(
         let fresh = ip > 0
             && !flow.jump_targets[ip]
             && match &function.code[ip - 1].op {
-                Op::MakeTypedList(_) | Op::MakeList(_) => true,
+                Op::MakeTypedList(_) | Op::MakeList(_) | Op::Array(_, _) => true,
                 Op::HigherOrder(
                     HigherOrderKind::MapList
                     | HigherOrderKind::FilterList
@@ -1589,6 +1577,237 @@ fn list_alias_store_set(function: &Function, functions: &[Function]) -> Vec<bool
     )
 }
 
+/// The operands (by position) an array kernel overwrites in place when the array it was handed
+/// has one holder; for every other kernel the holder count does not change what it does or what
+/// it charges.
+pub(crate) fn array_reuse_operands(function: guion_model::ArrayFunction) -> &'static [usize] {
+    use guion_model::ArrayFunction::*;
+    match function {
+        Set | SetAt | Neg | Abs | Clip | Sqrt | Exp | Log | Log10 | Log2 | Sin | Cos | Tan
+        | Asin | Acos | Atan | Sinh | Cosh | Tanh | Floor | Ceil | Round | Pow | AddScalar
+        | SubScalar | MulScalar | DivScalar => &[0],
+        Add | Sub | Mul | Div | Minimum | Maximum => &[0, 1],
+        _ => &[],
+    }
+}
+
+/// Where the interpreter's value for an array operand came from, as far as the holders go.
+#[derive(Clone, Copy, PartialEq)]
+enum ArrayHeld {
+    /// Made by an array kernel or by a function that returns arrays it made: nothing else holds
+    /// it, so the interpreter finds one holder.
+    Fresh,
+    /// Loaded from a local, which keeps holding it until a store replaces it.
+    Local(usize),
+    /// Read out of a record, a list, a map, an `Option` or a `Result` that a local holds, which
+    /// keeps holding it: the interpreter finds more than one holder.
+    Held,
+    Other,
+}
+
+/// For each `Op::Array` whose kernel may overwrite an operand, which operands (bit `k` for
+/// operand `k`) the interpreter hands over with a single holder. The interpreter counts holders
+/// as it runs and the kernel updates the buffer in place, charging nothing, exactly when the
+/// count is one; machine code keeps arrays behind handles it cannot count, so a function runs
+/// there only when this proves the count at every such operand:
+///
+/// - the result of an array kernel, or of a call to a function that returns arrays it made, has
+///   one holder;
+/// - an array loaded from a local that is not stored back right after the kernel is also held by
+///   that local, so it has more than one;
+/// - `set a = array_f(a, ...)` leaves the kernel the only holder of the array `a` held (the
+///   interpreter releases the local first) when `a` is exclusive (`array_local_is_exclusive`),
+///   and more than one when the same local is also the kernel's other operand;
+/// - anything else (a field, an element, a parameter that is stored back, a call that returns
+///   an array it did not make) is not provable, and the error is the instruction.
+pub(crate) fn array_reuse_plan(
+    function: &Function,
+    functions: &[Function],
+) -> Result<Vec<u8>, usize> {
+    let mut plan = vec![0_u8; function.code.len()];
+    if !function
+        .code
+        .iter()
+        .any(|instruction| matches!(instruction.op, Op::Array(_, _) | Op::ArraySetLocal(_)))
+    {
+        return Ok(plan);
+    }
+    let flow = ListFlow::new(function, functions).ok_or(0_usize)?;
+    let mut stack: Vec<ArrayHeld> = Vec::new();
+    for (ip, instruction) in function.code.iter().enumerate() {
+        let Some(depth) = flow.depths[ip] else {
+            stack.clear();
+            continue;
+        };
+        if flow.jump_targets[ip] || stack.len() != depth {
+            stack = vec![ArrayHeld::Other; depth];
+        }
+        let (pops, pushes) = stack_effect(&instruction.op).ok_or(ip)?;
+        let at = stack.len().checked_sub(pops).ok_or(ip)?;
+        if let Op::ArraySetLocal(slot) = &instruction.op {
+            // The interpreter updates the local's array in place when nothing else holds it
+            // and charges a whole copy when something does; only a local that is exclusive
+            // gives a count machine code knows.
+            array_local_is_exclusive(&flow, *slot, &[])?;
+            plan[ip] |= 1;
+        }
+        if let Op::Array(kernel, element) = &instruction.op {
+            let (operand_types, _) = kernel.signature(*element);
+            for (operand, operand_type) in operand_types.iter().enumerate() {
+                let is_array = matches!(
+                    operand_type,
+                    guion_model::ArrayOperand::AnyArray
+                        | guion_model::ArrayOperand::Exact(Type::Array(_))
+                );
+                if !is_array {
+                    continue;
+                }
+                // Only a kernel that may overwrite the operand needs the count to be exact; for
+                // the others the plan only says the operand is the last use of a temporary, so
+                // the arena can let go of it at once, as the interpreter does.
+                let reuses = array_reuse_operands(*kernel).contains(&operand);
+                let single = match stack[at + operand] {
+                    ArrayHeld::Fresh => true,
+                    ArrayHeld::Local(slot) if reuses => {
+                        let stored_back = operand == 0
+                            && !flow.jump_targets.get(ip + 1).copied().unwrap_or(true)
+                            && matches!(function.code.get(ip + 1).map(|next| &next.op),
+                                Some(Op::Store(target)) if *target == slot);
+                        let again = stack[at..].iter().enumerate().any(|(other, held)| {
+                            other != operand && *held == ArrayHeld::Local(slot)
+                        });
+                        if stored_back && !again {
+                            array_local_is_exclusive(&flow, slot, &[])?;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    ArrayHeld::Other if reuses => return Err(ip),
+                    _ => false,
+                };
+                if single {
+                    plan[ip] |= 1 << operand;
+                }
+            }
+        }
+        let inside_a_local = matches!(stack.get(at), Some(ArrayHeld::Local(_) | ArrayHeld::Held));
+        stack.truncate(at);
+        let pushed = match &instruction.op {
+            Op::Array(_, _) => ArrayHeld::Fresh,
+            Op::Load(slot) => ArrayHeld::Local(*slot),
+            Op::GetField(_, _) | Op::Index | Op::Unwrap if inside_a_local => ArrayHeld::Held,
+            Op::Call(target, _) if function_returns_fresh_arrays(functions, *target, &[]) => {
+                ArrayHeld::Fresh
+            }
+            _ => ArrayHeld::Other,
+        };
+        for _ in 0..pushes {
+            stack.push(pushed);
+        }
+    }
+    Ok(plan)
+}
+
+/// Whether the array local `local` is held by nothing but the local: it is not a parameter,
+/// every store into it is the result of an array kernel (or of a function that returns arrays it
+/// made) at an instruction no jump lands on, and every load of it is consumed by an array
+/// kernel, which keeps no reference, or is returned.
+fn array_local_is_exclusive(
+    flow: &ListFlow<'_>,
+    local: usize,
+    visiting: &[usize],
+) -> Result<(), usize> {
+    if local < flow.function.parameters.len() {
+        return Err(0);
+    }
+    for (ip, instruction) in flow.function.code.iter().enumerate() {
+        match &instruction.op {
+            Op::Store(slot) if *slot == local => {
+                let made_here = ip > 0
+                    && !flow.jump_targets[ip]
+                    && match &flow.function.code[ip - 1].op {
+                        Op::Array(_, _) => true,
+                        Op::Call(target, _) => {
+                            function_returns_fresh_arrays(flow.functions, *target, visiting)
+                        }
+                        _ => false,
+                    };
+                if !made_here {
+                    return Err(ip);
+                }
+            }
+            Op::Load(slot) if *slot == local => {
+                let returned = !flow.jump_targets.get(ip + 1).copied().unwrap_or(true)
+                    && matches!(
+                        flow.function.code.get(ip + 1).map(|next| &next.op),
+                        Some(Op::Return)
+                    );
+                if !returned && !matches!(array_load_consumer(flow, ip), Some(Op::Array(_, _))) {
+                    return Err(ip);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The operation that consumes the value the `Load` at `ip` pushed, found along straight-line
+/// code; `None` where a branch or a join comes first.
+fn array_load_consumer<'a>(flow: &'a ListFlow<'_>, ip: usize) -> Option<&'a Op> {
+    let position = flow.depths.get(ip).copied().flatten()?;
+    let mut at = ip + 1;
+    loop {
+        let instruction = flow.function.code.get(at)?;
+        if flow.jump_targets[at] {
+            return None;
+        }
+        let before = flow.depths.get(at).copied().flatten()?;
+        let (pops, _) = stack_effect(&instruction.op)?;
+        if before.checked_sub(pops)? > position {
+            if matches!(
+                instruction.op,
+                Op::Jump(_) | Op::JumpIfFalse(_) | Op::Return
+            ) {
+                return None;
+            }
+            at += 1;
+            continue;
+        }
+        return Some(&instruction.op);
+    }
+}
+
+/// Whether every array `functions[index]` returns was made by the function and is held by
+/// nothing else: the result of an array kernel, of a call to such a function, or a local that is
+/// exclusive.
+fn function_returns_fresh_arrays(functions: &[Function], index: usize, visiting: &[usize]) -> bool {
+    let Some(function) = functions.get(index) else {
+        return false;
+    };
+    if !matches!(function.result, Type::Array(_)) || visiting.contains(&index) {
+        return false;
+    }
+    let visiting = [visiting, &[index][..]].concat();
+    let Some(flow) = ListFlow::new(function, functions) else {
+        return false;
+    };
+    function.code.iter().enumerate().all(|(ip, instruction)| {
+        if !matches!(instruction.op, Op::Return) {
+            return true;
+        }
+        ip > 0
+            && !flow.jump_targets[ip]
+            && match &function.code[ip - 1].op {
+                Op::Array(_, _) => true,
+                Op::Call(target, _) => function_returns_fresh_arrays(functions, *target, &visiting),
+                Op::Load(slot) => array_local_is_exclusive(&flow, *slot, &visiting).is_ok(),
+                _ => false,
+            }
+    })
+}
+
 fn infer_native_types(
     function: &Function,
     functions: &[Function],
@@ -1633,6 +1852,10 @@ fn infer_native_types(
         }
     }
     if let Some(blocker) = list_returns_blocker(function, functions, &[]) {
+        *blocking_ip = Some(blocker);
+        return None;
+    }
+    if let Err(blocker) = array_reuse_plan(function, functions) {
         *blocking_ip = Some(blocker);
         return None;
     }
@@ -1690,6 +1913,7 @@ fn infer_native_types(
                     | Type::FileError
                     | Type::HttpError
                     | Type::NativeResource(_)
+                    | Type::Array(_)
                     | Type::Record(_)
             )
     };
@@ -1765,13 +1989,6 @@ fn infer_native_types(
             Op::MakeRecord(record_index, count) => {
                 let definition = records.get(*record_index)?;
                 if *count != definition.fields.len() {
-                    return None;
-                }
-                if definition
-                    .fields
-                    .iter()
-                    .any(|field| matches!(field.ty, Type::Array(_)))
-                {
                     return None;
                 }
                 let start = state.stack.len().checked_sub(*count)?;
@@ -2120,8 +2337,18 @@ fn infer_native_types(
                     return None;
                 }
                 let (operands, result) = function.signature(*element);
-                let native_type = |ty: &Type| {
-                    matches!(ty, Type::Int | Type::Float64 | Type::Bool | Type::Array(_))
+                // Scalars and arrays are words; the lists of scalars (a shape, the items of
+                // `array_to_list`, the parts of `array_concat`) and bytes cross as handles
+                // the bridge reads and writes.
+                let native_type = |ty: &Type| match ty {
+                    Type::Int | Type::Float64 | Type::Bool | Type::Array(_) | Type::Bytes => true,
+                    Type::List(item) => {
+                        matches!(
+                            **item,
+                            Type::Int | Type::Float64 | Type::Bool | Type::Array(_)
+                        )
+                    }
+                    _ => false,
                 };
                 if !native_type(&result) {
                     return None;
@@ -2132,11 +2359,7 @@ fn infer_native_types(
                         guion_model::ArrayOperand::Exact(expected) => actual == *expected,
                         guion_model::ArrayOperand::AnyArray => matches!(actual, Type::Array(_)),
                     };
-                    // The shape of `array_full` is a list of `Int`, which the bridge reads from
-                    // its descriptor.
-                    let shape = *function == guion_model::ArrayFunction::Full
-                        && actual == Type::List(Box::new(Type::Int));
-                    if !matches || !(native_type(&actual) || shape) {
+                    if !matches || !native_type(&actual) {
                         return None;
                     }
                 }
@@ -2305,6 +2528,18 @@ fn infer_native_types(
                     || state.stack.pop()? != Type::Text
                     || state.locals.get(*slot).and_then(Option::as_ref) != Some(&Type::Json)
                 {
+                    return None;
+                }
+            }
+            Op::ArraySetLocal(slot) => {
+                let value = state.stack.pop()?;
+                if state.stack.pop()? != Type::Int {
+                    return None;
+                }
+                let Some(Type::Array(element)) = state.locals.get(*slot)?.clone() else {
+                    return None;
+                };
+                if value != element.scalar_type() {
                     return None;
                 }
             }
@@ -2614,8 +2849,10 @@ fn infer_native_types(
                 let value = state.stack.pop()?;
                 let list_type = state.locals.get(*slot)?.as_ref()?;
                 if !matches!(list_type, Type::List(item) if **item == value
-                    && (matches!(value, Type::Int | Type::Float64 | Type::Bool | Type::Text)
-                        || scalar_record_index(&value, records).is_some()))
+                    && (matches!(
+                        value,
+                        Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Array(_)
+                    ) || scalar_record_index(&value, records).is_some()))
                 {
                     return None;
                 }
@@ -2835,6 +3072,7 @@ fn instruction_requires_native_value_bridge(instruction: &guion_model::Instructi
         | Op::Length => false,
         Op::JsonSetLocal(_) => false,
         Op::JsonPushLocal(_) => false,
+        Op::ArraySetLocal(_) => false,
         Op::Args
         | Op::FileNextLine
         | Op::JsonParse
@@ -2971,6 +3209,8 @@ fn native_arena_allocation_sites_with(artifact: &Artifact, lists: bool) -> Vec<V
                             Op::Array(_, _) | Op::List(_) | Op::HigherOrder(_) => {
                                 result_is_handle(ip)
                             }
+                            // The updated array is a new handle.
+                            Op::ArraySetLocal(_) => true,
                             Op::SortBy(_)
                             | Op::SortByKey(_)
                             | Op::SortByIntKey(_)
@@ -3081,7 +3321,11 @@ fn safepoint_type_ok(ty: &Type) -> bool {
         // stores it again as such (`store_native_rows`). Other lists of rows, and a list inside
         // an Option or Result, are not carried over, so a loop that keeps one live has no
         // safepoint.
-        Type::List(item) => matches!(&**item, Type::List(row) if **row == Type::Text),
+        // A list of arrays is a handle list of array handles, stored again from the arrays.
+        Type::List(item) => {
+            matches!(&**item, Type::List(row) if **row == Type::Text)
+                || matches!(**item, Type::Array(_))
+        }
         Type::Option(inner) => safepoint_type_ok(inner) && !matches!(**inner, Type::List(_)),
         Type::Result(ok, error) => {
             safepoint_type_ok(ok)
@@ -3883,7 +4127,12 @@ fn native_result_types(
         Type::List(item)
             if matches!(
                 **item,
-                Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Record(_)
+                Type::Int
+                    | Type::Float64
+                    | Type::Bool
+                    | Type::Text
+                    | Type::Array(_)
+                    | Type::Record(_)
             ) =>
         {
             Some(vec![result.clone()])
@@ -3958,6 +4207,7 @@ fn native_list_kind(item_type: &Type) -> Option<i64> {
         | Type::FileError
         | Type::HttpError
         | Type::NativeResource(_)
+        | Type::Array(_)
         | Type::Record(_) => Some(4),
         _ => None,
     }
@@ -4035,7 +4285,7 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         Op::MapSet => (3, 1),
         Op::MapHas => (2, 1),
         Op::WriteTextAtomic => (2, 1),
-        Op::ListSetLocal(_) => (2, 0),
+        Op::ListSetLocal(_) | Op::ArraySetLocal(_) => (2, 0),
         Op::ListPushLocal(_) | Op::JsonPushLocal(_) => (1, 0),
         Op::ListSet => (3, 1),
         Op::Add
@@ -4144,7 +4394,9 @@ fn bytecode_block_layout(
             {
                 leaders[ip + 1] = true;
             }
-            Op::JsonSetLocal(_) if ip + 1 < instruction_count && depths[ip + 1].is_some() => {
+            Op::JsonSetLocal(_) | Op::ArraySetLocal(_)
+                if ip + 1 < instruction_count && depths[ip + 1].is_some() =>
+            {
                 leaders[ip + 1] = true;
             }
             Op::JsonPushLocal(_) if ip + 1 < instruction_count && depths[ip + 1].is_some() => {

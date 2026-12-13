@@ -1,0 +1,10 @@
+fn work(n: Int) -> Float64:
+    var a = array_f64_linspace(0.0, 1.0, 16)
+    var i = 0
+    while i < n:
+        set a = array_mul_scalar(array_add_scalar(a, 0.5), 0.5)
+        set i = i + 1
+    return array_sum(a)
+
+fn main() -> Unit:
+    print(work(200000))

@@ -10282,13 +10282,16 @@ unsafe extern "C" fn native_list_push(
             let value = if record_index.is_some() {
                 value
             } else {
-                // A Text item: the handle must name a text within the limit.
+                // A Text item: the handle must name a text within the limit; an Array item, an
+                // array the arena holds.
                 let within = arena
                     .constant_value(value)
                     .or_else(|| arena.value(value))
-                    .is_some_and(
-                        |item| matches!(item, Value::Text(text) if text.len() <= limits.1),
-                    );
+                    .is_some_and(|item| match item {
+                        Value::Text(text) => text.len() <= limits.1,
+                        Value::Array(_) => true,
+                        _ => false,
+                    });
                 if !within {
                     return 0;
                 }
