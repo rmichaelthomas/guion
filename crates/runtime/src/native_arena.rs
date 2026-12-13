@@ -159,6 +159,7 @@ pub(crate) struct ArenaMark {
     int_storage: usize,
     handle_storage: usize,
     native_records: usize,
+    record_blocks: usize,
     inline_int_chunks: usize,
     inline_int_last: usize,
     inline_tagged: usize,
@@ -243,6 +244,13 @@ pub(crate) struct NativeListArena {
     pub(crate) native_record_types: Vec<usize>,
     pub(crate) native_record_fields: Vec<Box<[i64]>>,
     pub(crate) native_record_indices: HashMap<i64, usize>,
+    /// Records of scalars a loop safepoint carried over for a live list, one block per list:
+    /// the list's records are copied into one allocation and registered once, by the address
+    /// range of their descriptors (`record_block_starts`), not one by one.
+    record_blocks: Vec<NativeRecordBlock>,
+    record_block_starts: std::collections::BTreeMap<usize, usize>,
+    /// How many records the blocks hold.
+    record_block_records: usize,
     pub(crate) values: Vec<Value>,
     pub(crate) constant_values: Arc<Vec<Value>>,
     /// Heap block of `NATIVE_INLINE_TAGGED_VALUES` slots, owned through this raw pointer so that
@@ -352,6 +360,59 @@ pub(crate) const NATIVE_SAFEPOINT_FLOAT_LIST_TAG: i64 = 7;
 /// Safepoint root kind for a list of records (of any layout): a handle list stored again from its
 /// records, with the room it had.
 pub(crate) const NATIVE_SAFEPOINT_RECORD_LIST_TAG: i64 = 8;
+/// Safepoint root kind for a list of records of scalars: the list's records are copied into one
+/// block (`NativeRecordBlock`) and the list stored again over the copies, with the room it had.
+pub(crate) const NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG: i64 = 9;
+
+/// Records of scalars kept together for one list (see `NativeListArena::record_blocks`): the
+/// descriptors and the words they point into, each one allocation.
+struct NativeRecordBlock {
+    descriptors: Box<[NativeRecord]>,
+    // Read through the descriptors' pointers only.
+    #[allow(dead_code)]
+    fields: Box<[i64]>,
+    record_index: usize,
+}
+
+impl NativeRecordBlock {
+    fn len(&self) -> usize {
+        self.descriptors.len()
+    }
+
+    fn start(&self) -> usize {
+        self.descriptors.as_ptr() as usize
+    }
+
+    /// A block of `count` records of `words` words each, from their words in order. `None` when
+    /// the words do not make `count` such records or there is no room for the descriptors.
+    fn from_fields(
+        fields: Vec<i64>,
+        count: usize,
+        words: usize,
+        record_index: usize,
+    ) -> Option<Self> {
+        if count.checked_mul(words)? != fields.len() {
+            return None;
+        }
+        let fields = fields.into_boxed_slice();
+        let base = fields.as_ptr();
+        let mut descriptors: Vec<NativeRecord> = Vec::new();
+        descriptors.try_reserve_exact(count).ok()?;
+        for index in 0..count {
+            descriptors.push(NativeRecord {
+                // SAFETY: `index * words` is within the block's words (or 0 for an empty record).
+                fields: unsafe { base.add(index * words) },
+                len: words,
+            });
+        }
+        Some(Self {
+            descriptors: descriptors.into_boxed_slice(),
+            fields,
+            record_index,
+        })
+    }
+}
+
 /// Bytes charged since the last safepoint reclamation that make the next safepoint look at the
 /// arena even when few entries have piled up: a few large dead lists are as much to give back as
 /// many small ones.
@@ -528,6 +589,9 @@ impl NativeListArena {
             native_record_types: Vec::new(),
             native_record_fields: Vec::new(),
             native_record_indices: HashMap::new(),
+            record_blocks: Vec::new(),
+            record_block_starts: std::collections::BTreeMap::new(),
+            record_block_records: 0,
             values: Vec::new(),
             constant_values: Arc::new(Vec::new()),
             inline_tagged_base: Box::into_raw(Box::new(
@@ -597,6 +661,9 @@ impl NativeListArena {
             native_record_types,
             native_record_fields,
             native_record_indices,
+            record_blocks,
+            record_block_starts,
+            record_block_records,
             values,
             constant_values,
             inline_tagged_base: _,
@@ -655,6 +722,12 @@ impl NativeListArena {
         native_record_types.clear();
         native_record_fields.clear();
         native_record_indices.clear();
+        // A block is rare: an empty index is left alone rather than cleared on every call.
+        if !record_blocks.is_empty() {
+            record_blocks.clear();
+            record_block_starts.clear();
+            *record_block_records = 0;
+        }
         values.clear();
         if !constant_values.is_empty() {
             *constant_values = Arc::new(Vec::new());
@@ -752,6 +825,7 @@ impl NativeListArena {
             && self.float_lists.is_empty()
             && self.array_views.is_empty()
             && self.native_records.is_empty()
+            && self.record_blocks.is_empty()
             && self.inline_tagged_value_len == 0
             && self.tagged_values.is_empty()
             && self.host_error.is_none()
@@ -820,6 +894,7 @@ impl NativeListArena {
             .saturating_add(self.float_lists.len())
             .saturating_add(self.array_views.len())
             .saturating_add(self.native_records.len())
+            .saturating_add(self.record_block_records)
             .saturating_add(self.inline_tagged_value_len)
             .saturating_add(
                 self.tagged_values
@@ -924,6 +999,7 @@ impl NativeListArena {
             int_storage: self.int_storage.len(),
             handle_storage: self.handle_storage.len(),
             native_records: self.native_records.len(),
+            record_blocks: self.record_blocks.len(),
             inline_int_chunks: self.inline_int_lists.len(),
             inline_int_last: self.inline_int_lists.last().map_or(0, Vec::len),
             inline_tagged: self.inline_tagged_value_len,
@@ -963,6 +1039,14 @@ impl NativeListArena {
                 self.native_records
                     .len()
                     .saturating_sub(mark.native_records),
+            )
+            .saturating_add(
+                self.record_blocks
+                    .get(mark.record_blocks..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(NativeRecordBlock::len)
+                    .fold(0usize, usize::saturating_add),
             )
             .saturating_add(
                 self.inline_tagged_value_len
@@ -1030,11 +1114,11 @@ impl NativeListArena {
             NATIVE_SAFEPOINT_FLOAT_LIST_TAG => usize::try_from(handle)
                 .ok()
                 .and_then(|address| self.float_lists.pushed_since(mark.float_lists, address)),
-            NATIVE_SAFEPOINT_TEXT_LIST_TAG | NATIVE_SAFEPOINT_RECORD_LIST_TAG => {
-                usize::try_from(handle)
-                    .ok()
-                    .and_then(|address| self.handle_lists.pushed_since(mark.handle_lists, address))
-            }
+            NATIVE_SAFEPOINT_TEXT_LIST_TAG
+            | NATIVE_SAFEPOINT_RECORD_LIST_TAG
+            | NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG => usize::try_from(handle)
+                .ok()
+                .and_then(|address| self.handle_lists.pushed_since(mark.handle_lists, address)),
             4 => {
                 if native_backend::native_fn_immediate_index(handle).is_some()
                     || self.constant_value(handle).is_some()
@@ -1044,6 +1128,9 @@ impl NativeListArena {
                 }
                 if let Some(index) = self.native_record_indices.get(&handle) {
                     return Some(*index >= mark.native_records);
+                }
+                if let Some(block) = self.record_block_of(handle) {
+                    return Some(block >= mark.record_blocks);
                 }
                 if let Ok(address) = usize::try_from(handle) {
                     if self.handle_lists.addresses.contains(&address) {
@@ -1094,6 +1181,13 @@ impl NativeListArena {
         self.native_records.truncate(mark.native_records);
         self.native_record_types.truncate(mark.native_records);
         self.native_record_fields.truncate(mark.native_records);
+        if let Some(tail) = self.record_blocks.get(mark.record_blocks..) {
+            for block in tail {
+                self.record_block_starts.remove(&block.start());
+                self.record_block_records = self.record_block_records.saturating_sub(block.len());
+            }
+        }
+        self.record_blocks.truncate(mark.record_blocks);
         self.values.truncate(mark.values);
         self.inline_int_lists.truncate(mark.inline_int_chunks);
         if mark.inline_int_chunks > 0 {
@@ -1215,6 +1309,9 @@ impl NativeListArena {
         }
         let mut live = Vec::with_capacity(roots.len());
         let mut capacities = Vec::with_capacity(roots.len());
+        // A list of records of scalars keeps its records as one block, copied here before the
+        // arena lets go of them. Two roots naming one list get a copy each, as text lists do.
+        let mut blocks: Vec<Option<NativeRecordBlock>> = Vec::with_capacity(roots.len());
         for (root, carry) in roots.iter().zip(&carried) {
             // The room a text list has for pushes, which is what the interpreter's list charges
             // by.
@@ -1222,7 +1319,9 @@ impl NativeListArena {
                 (*carry
                     && matches!(
                         root[1],
-                        NATIVE_SAFEPOINT_TEXT_LIST_TAG | NATIVE_SAFEPOINT_RECORD_LIST_TAG
+                        NATIVE_SAFEPOINT_TEXT_LIST_TAG
+                            | NATIVE_SAFEPOINT_RECORD_LIST_TAG
+                            | NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG
                     ))
                 .then(|| self.handle_list(root[2]))
                 .flatten()
@@ -1237,6 +1336,23 @@ impl NativeListArena {
                 })
                 .unwrap_or(0),
             );
+            if *carry && root[1] == NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG {
+                live.push(None);
+                let block = self.handle_list(root[2]).and_then(|list| {
+                    // SAFETY: a descriptor's data holds `len` words while the arena lives.
+                    let pointers = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+                    self.copy_record_block(pointers)
+                });
+                match block {
+                    Some(block) => blocks.push(Some(block)),
+                    None => {
+                        self.restore_lists(kept_ints, kept_floats);
+                        return false;
+                    }
+                }
+                continue;
+            }
+            blocks.push(None);
             if !carry
                 || !matches!(
                     root[1],
@@ -1268,7 +1384,34 @@ impl NativeListArena {
         self.truncate_to_mark(mark);
         self.baseline_valid = false;
         self.restore_lists(kept_ints, kept_floats);
-        for ((root, value), capacity) in roots.iter_mut().zip(live).zip(capacities) {
+        for (((root, value), capacity), block) in roots
+            .iter_mut()
+            .zip(live)
+            .zip(capacities.iter().copied())
+            .zip(blocks)
+        {
+            if root[1] == NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG {
+                let Some(block) = block else { continue };
+                let stored = self
+                    .register_record_block(block)
+                    .and_then(|pointers| self.store_owned_handle_words(pointers, capacity).ok());
+                match stored {
+                    Some(handle) => {
+                        root[2] = handle;
+                        continue;
+                    }
+                    None => {
+                        self.host_error.get_or_insert_with(|| {
+                            RuntimeError::new(
+                                "R_ALLOCATION_LIMIT",
+                                "native arena could not retain a live value",
+                                Span::default(),
+                            )
+                        });
+                        return true;
+                    }
+                }
+            }
             let Some(value) = value else { continue };
             let stored = if root[1] == NATIVE_SAFEPOINT_TEXT_LIST_TAG {
                 match value {
@@ -1496,7 +1639,14 @@ impl NativeListArena {
     }
 
     pub(crate) fn native_record(&self, handle: i64) -> Option<(&NativeRecord, usize)> {
-        let index = *self.native_record_indices.get(&handle)?;
+        let Some(index) = self.native_record_indices.get(&handle).copied() else {
+            let block = self.record_blocks.get(self.record_block_of(handle)?)?;
+            let offset = usize::try_from(handle).ok()? - block.start();
+            return Some((
+                block.descriptors.get(offset / size_of::<NativeRecord>())?,
+                block.record_index,
+            ));
+        };
         Some((
             self.native_records.get(index)?.as_ref(),
             *self.native_record_types.get(index)?,
@@ -1683,6 +1833,80 @@ impl NativeListArena {
             }
         }
         self.register_native_record(record_index, encoded_fields)
+    }
+
+    /// The block a record handle points into, if it names one of a block's descriptors.
+    fn record_block_of(&self, handle: i64) -> Option<usize> {
+        if self.record_blocks.is_empty() {
+            return None;
+        }
+        let address = usize::try_from(handle).ok()?;
+        let (start, index) = self.record_block_starts.range(..=address).next_back()?;
+        let offset = address - start;
+        let block = self.record_blocks.get(*index)?;
+        (offset.is_multiple_of(size_of::<NativeRecord>())
+            && offset / size_of::<NativeRecord>() < block.len())
+        .then_some(*index)
+    }
+
+    /// A copy of the records of scalars `pointers` name, in order, as one block not yet in the
+    /// arena (see `register_record_block`). `None` when one is not such a record.
+    fn copy_record_block(&self, pointers: &[i64]) -> Option<NativeRecordBlock> {
+        let (first, record_index) = match pointers.first() {
+            Some(first) => self.native_record(*first)?,
+            None => {
+                return Some(NativeRecordBlock {
+                    descriptors: Box::new([]),
+                    fields: Box::new([]),
+                    record_index: 0,
+                })
+            }
+        };
+        let words = first.len;
+        let mut fields: Vec<i64> = Vec::new();
+        fields
+            .try_reserve_exact(pointers.len().checked_mul(words)?)
+            .ok()?;
+        for pointer in pointers {
+            let address = usize::try_from(*pointer)
+                .ok()
+                .filter(|address| *address != 0)?;
+            // SAFETY: a list of records of scalars holds pointers to live descriptors of one
+            // record type, each over `words` words.
+            let descriptor = unsafe { &*(address as *const NativeRecord) };
+            if descriptor.len != words || (words > 0 && descriptor.fields.is_null()) {
+                return None;
+            }
+            if words > 0 {
+                fields.extend_from_slice(unsafe {
+                    std::slice::from_raw_parts(descriptor.fields, words)
+                });
+            }
+        }
+        NativeRecordBlock::from_fields(fields, pointers.len(), words, record_index)
+    }
+
+    /// Puts a block from `copy_record_block` in the arena and returns its records' pointers, in
+    /// order. One entry in the block index stands for all of them.
+    fn register_record_block(&mut self, block: NativeRecordBlock) -> Option<Vec<i64>> {
+        let start = block.start();
+        let stride = size_of::<NativeRecord>();
+        // Exactly as many slots as records: the list made of them grows (and is charged) when the
+        // interpreter's would.
+        let mut made = Vec::new();
+        made.try_reserve_exact(block.len()).ok()?;
+        for index in 0..block.len() {
+            made.push(i64::try_from(start + index * stride).ok()?);
+        }
+        if block.len() == 0 {
+            return Some(made);
+        }
+        self.record_blocks.try_reserve(1).ok()?;
+        self.record_block_records = self.record_block_records.saturating_add(block.len());
+        self.record_block_starts
+            .insert(start, self.record_blocks.len());
+        self.record_blocks.push(block);
+        Some(made)
     }
 
     fn register_native_record(

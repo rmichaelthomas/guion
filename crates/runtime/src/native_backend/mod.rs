@@ -3451,15 +3451,9 @@ fn loop_safepoint_roots(
             Type::List(item) if **item == Type::Text => roots.push(*slot),
             // A list of records is a handle list of record handles, stored again from them.
             // A list of records that are not blocks of words is held as values and stored again
-            // from them. A list of scalar records is a list of registered records, which a
-            // safepoint cannot cheaply carry (it would register every record again), so a loop
-            // that keeps one live while it allocates stays on the interpreter.
-            Type::List(item)
-                if matches!(&**item, Type::Record(_))
-                    && scalar_record_index(item, records).is_none() =>
-            {
-                roots.push(*slot)
-            }
+            // from them. A list of records of scalars keeps its records as one block, copied in
+            // one piece and registered once for the whole list.
+            Type::List(item) if matches!(&**item, Type::Record(_)) => roots.push(*slot),
             Type::List(item) if matches!(**item, Type::Int | Type::Float64 | Type::Bool) => {
                 roots.push(*slot)
             }

@@ -2468,6 +2468,12 @@ impl NativeBackend {
                                             tags[*slot] = crate::NATIVE_SAFEPOINT_FLOAT_LIST_TAG;
                                         }
                                         Some(Type::List(item))
+                                            if scalar_record_index(item, records).is_some() =>
+                                        {
+                                            tags[*slot] =
+                                                crate::NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG;
+                                        }
+                                        Some(Type::List(item))
                                             if matches!(&**item, Type::Record(_)) =>
                                         {
                                             tags[*slot] = crate::NATIVE_SAFEPOINT_RECORD_LIST_TAG;

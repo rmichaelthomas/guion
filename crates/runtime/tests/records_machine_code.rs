@@ -822,3 +822,90 @@ fn main() -> Unit:
         ],
     );
 }
+
+/// A loop that keeps a list of records of scalars live while it allocates (a `List[Text]` beside
+/// it) runs in machine code: at a safepoint the list's records are copied into one block and the
+/// list carried over them, so nothing is registered again record by record. The kept list is read,
+/// filtered, sorted and returned afterwards; two lists share records (a filter's result) and a
+/// local names the same list as another.
+#[cfg(feature = "jit")]
+#[test]
+fn scalar_record_lists_live_across_a_loop_safepoint() {
+    let source = format!(
+        "{RECORDS}fn build(n: Int) -> List[Pt]:
+    var xs: List[Pt] = []
+    var names: List[Text] = []
+    var i = 0
+    while i < n:
+        set names = list_push(names, f\"p{{i}}\")
+        set xs = list_push(xs, Pt(i, len(names)))
+        set i = i + 1
+    return xs
+
+fn kept_beside(n: Int) -> Int:
+    var xs: List[Pt] = []
+    var evens: List[Pt] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, Pt(i % 97, i))
+        let label = f\"row {{i}}\"
+        if i % 500 == 0:
+            set evens = filter_list(xs, fn(p: Pt) -> Bool: p.x % 2 == 0)
+        set i = i + len(label) - len(label) + 1
+    let same = xs
+    return len(xs) * 1000 + len(evens) + same[n - 1].y % 1000
+
+fn digest(xs: List[Pt]) -> Int:
+    var total = 0
+    for p in xs:
+        set total = (total * 31 + p.x * 7 + p.y) % 1000003
+    return total
+
+fn main() -> Unit:
+    let xs = build(6000)
+    print(len(xs))
+    print(xs[5999].y)
+    print(digest(xs))
+    print(digest(sort_by_int_key(xs, fn(p: Pt) -> Int: 0 - p.x)))
+    print(kept_beside(5000))
+"
+    );
+    let before = guion_runtime::native_safepoint_reclamations();
+    let names = compiled_names(&source);
+    let reclaimed = guion_runtime::native_safepoint_reclamations() - before;
+    for name in ["build", "kept_beside", "main"] {
+        assert!(
+            names.iter().any(|compiled| compiled == name),
+            "{name} has no machine code: {names:?}"
+        );
+    }
+    assert!(reclaimed > 0, "no safepoint retired a handle");
+    same_tiers("scalar record list across a safepoint", &source, true)
+        .unwrap_or_else(|error| panic!("{error}"));
+    // The list carried over has the room the list had, so a push after it is charged as the
+    // interpreter charges it.
+    let source = format!(
+        "{RECORDS}fn build(n: Int) -> List[Pt]:
+    var xs: List[Pt] = []
+    var names: List[Text] = []
+    var i = 0
+    while i < n:
+        set names = list_push(names, f\"p{{i}}\")
+        set xs = list_push(xs, Pt(i, len(names)))
+        set i = i + 1
+    return xs
+
+fn main() -> Unit:
+    for n in [6000, 4097, 5]:
+        var xs = build(n)
+        set xs = list_push(xs, Pt(1, 2))
+        print(len(xs))
+"
+    );
+    same_tiers(
+        "a push onto a list carried across a safepoint",
+        &source,
+        true,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+}
