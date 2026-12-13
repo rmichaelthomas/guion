@@ -289,3 +289,101 @@ fn an_unimported_std_function_names_its_module_instead_of_a_lexical_neighbour() 
     assert!(err.contains("import \"std:text\""), "{err}");
     assert!(!err.contains("text_find"), "{err}");
 }
+
+#[test]
+fn a_nested_function_calls_itself_by_name() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    fn fact(n: Int) -> Int:
+        if n < 2:
+            return 1
+        return n * fact(n - 1)
+    print(fact(10))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "3628800\n");
+}
+
+#[test]
+fn a_recursive_nested_function_sees_its_captures_on_every_call() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let base = 100
+    let names = ["a", "bb", "ccc"]
+    fn total(n: Int) -> Int:
+        if n == 0:
+            return base + len(names)
+        return n + total(n - 1)
+    print(total(5))
+    print(map_list([0, 1, 2], total))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "118\n[103, 104, 106]\n");
+}
+
+#[test]
+fn nested_functions_declared_together_call_each_other() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let step = 1
+    fn is_even(n: Int) -> Bool:
+        if n == 0:
+            return true
+        return is_odd(n - step)
+    fn is_odd(n: Int) -> Bool:
+        if n == 0:
+            return false
+        return is_even(n - step)
+    print(is_even(10))
+    print(is_odd(10))
+    print(is_odd(7))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "true\nfalse\ntrue\n");
+}
+
+#[test]
+fn a_recursive_nested_function_is_held_in_a_closure_and_used_by_a_literal() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let scale = 2
+    fn fibs(n: Int) -> Int:
+        if n < 2:
+            return n * scale
+        return fibs(n - 1) + fibs(n - 2)
+    let squares = map_list([1, 2, 3], fn(x: Int) -> Int: fibs(x + 5) + x)
+    print(squares)
+    let again = fibs
+    print(again(6))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "[17, 28, 45]\n16\n");
+}
+
+#[test]
+fn a_recursive_nested_function_stops_at_the_call_depth_limit() {
+    let (ok, _, err) = run(r##"fn main() -> Int:
+    fn down(k: Int) -> Int:
+        if k == 0:
+            return 0
+        return 1 + down(k - 1)
+    print(down(100000))
+    return 0
+"##);
+    assert!(!ok);
+    assert!(err.contains("R_CALL_DEPTH"), "{err}");
+}
+
+#[test]
+fn a_nested_function_that_does_not_call_itself_still_cannot_see_a_later_one() {
+    let (ok, _, err) = run(r##"fn main() -> Int:
+    fn first(n: Int) -> Int:
+        return second(n)
+    fn second(n: Int) -> Int:
+        return n + 1
+    print(first(1))
+    return 0
+"##);
+    assert!(!ok);
+    assert!(err.contains("E_NAME_UNKNOWN"), "{err}");
+}

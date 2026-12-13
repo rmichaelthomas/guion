@@ -653,3 +653,19 @@ fn start_takes_a_capturing_function_literal_and_refuses_an_unsendable_capture() 
     assert!(error.message.contains("`t`"), "{}", error.message);
     assert!(error.message.contains("start"), "{}", error.message);
 }
+
+#[test]
+fn a_nested_function_may_call_itself_and_a_sibling_that_calls_it_back() {
+    let direct = "fn main() -> Int:\n    fn fact(n: Int) -> Int:\n        if n < 2:\n            return 1\n        return n * fact(n - 1)\n    return fact(5)\n";
+    compile("nested.gu", direct).expect("a nested function calls itself");
+    let mutual = "fn main() -> Int:\n    let k = 1\n    fn even(n: Int) -> Bool:\n        if n == 0:\n            return true\n        return odd(n - k)\n    fn odd(n: Int) -> Bool:\n        if n == 0:\n            return false\n        return even(n - k)\n    if even(4):\n        return 1\n    return 0\n";
+    compile("nested.gu", mutual).expect("nested functions call each other");
+    let wrong_type =
+        "fn main() -> Int:\n    fn f(n: Int) -> Int:\n        return f(\"x\")\n    return f(1)\n";
+    let error = compile("nested.gu", wrong_type).expect_err("the argument type is checked");
+    assert_eq!(error.code, "E_TYPE_ARGUMENT", "{}", error.message);
+    let forward = "fn main() -> Int:\n    fn first(n: Int) -> Int:\n        return second(n)\n    fn second(n: Int) -> Int:\n        return n\n    return first(1)\n";
+    let error = compile("nested.gu", forward)
+        .expect_err("a later function that does not call back is unknown");
+    assert_eq!(error.code, "E_NAME_UNKNOWN", "{}", error.message);
+}

@@ -11,7 +11,9 @@ Three parts.
    named `control_*` are patterns the known issues say already work; they are the control.
    The deep_recursion project is built to an artifact first because the call depth limit is
    read from the artifact's build metadata, not from the project, by `inspect --speed`.
-2. Refused today. The programs in refused/ and bugs/ are run and the error code is recorded.
+2. The programs in lifted/ (the two language limits of issue 22, refused when the kit was
+   written) and bugs/ (a defect the kit found) are run on both tiers; the error code, if any,
+   and the output are recorded. `--lifted-only` runs just this part.
 3. Timing. Each program in workloads/ does its work in Guion code (not in a Rust kernel). It is
    run with `guion run --no-cache` on both tiers, TRIALS times each, with the lanes in a shuffled
    order (seed 2026). The report gives the median wall time of the TRIALS runs (and the minimum),
@@ -124,15 +126,47 @@ def interpreter_command(source, tape_dir):
             os.path.join(tape_dir, f"tape-{random.random()}"), source]
 
 
+def lifted_programs(scratch):
+    rows = []
+    for folder in ("lifted", "bugs"):
+        for name in sorted(os.listdir(os.path.join(HERE, folder))):
+            path = os.path.join(folder, name)
+            _, native = run([GUION, "run", "--no-cache", path], HERE)
+            _, vm = run(interpreter_command(path, scratch), HERE)
+            rows.append({"program": path, "tier_default_code": error_code(native.stderr),
+                         "tier_default_exit": native.returncode,
+                         "interpreter_code": error_code(vm.stderr),
+                         "interpreter_exit": vm.returncode,
+                         "same_output": native.stdout == vm.stdout,
+                         "output": native.stdout,
+                         "message": native.stderr.strip().splitlines()[0]
+                         if native.stderr.strip() else ""})
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--trials", type=int, default=5)
     parser.add_argument("--no-build", action="store_true")
+    parser.add_argument("--lifted-only", action="store_true",
+                        help="run only part 2 (lifted/ and bugs/) and write results_lifted.json")
     parser.add_argument("--output", default=os.path.join(HERE, "results_baseline.json"))
     args = parser.parse_args()
     if not args.no_build:
         subprocess.run(["cargo", "build", "--release", "-p", "guion-cli"], cwd=ROOT, check=True)
     scratch = tempfile.mkdtemp(prefix="machine-code-coverage-")
+
+    if args.lifted_only:
+        report = {"schema": "guion-machine-code-coverage/lifted/v1",
+                  "guion": subprocess.run([GUION, "--version"], capture_output=True, text=True)
+                  .stdout.strip(), "programs": lifted_programs(scratch)}
+        with open(os.path.join(HERE, "results_lifted.json"), "w") as handle:
+            json.dump(report, handle, indent=2)
+            handle.write("\n")
+        for row in report["programs"]:
+            print(row["program"], row["tier_default_code"] or "ok", row["interpreter_code"] or "ok",
+                  "same output" if row["same_output"] else "DIFFERENT")
+        return
 
     # 1. coverage
     functions = []
@@ -153,19 +187,8 @@ def main():
                       "reason_code": rows["fib"]["reason_code"],
                       "blocking_line": rows["fib"]["blocking_line"]})
 
-    # 2. refused today, and bugs found
-    refused = []
-    for folder in ("refused", "bugs"):
-        for name in sorted(os.listdir(os.path.join(HERE, folder))):
-            path = os.path.join(folder, name)
-            _, native = run([GUION, "run", "--no-cache", path], HERE)
-            _, vm = run(interpreter_command(path, scratch), HERE)
-            refused.append({"program": path, "tier_default_code": error_code(native.stderr),
-                            "tier_default_exit": native.returncode,
-                            "interpreter_code": error_code(vm.stderr),
-                            "interpreter_exit": vm.returncode,
-                            "message": native.stderr.strip().splitlines()[0]
-                            if native.stderr.strip() else ""})
+    # 2. language limits that were lifted, and bugs found
+    refused = lifted_programs(scratch)
 
     # 3. timing
     workloads = {}

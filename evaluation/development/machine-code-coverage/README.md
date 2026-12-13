@@ -15,7 +15,7 @@ Run it with `python3 run.py [--trials N] [--no-build]` (builds `guion` in releas
 | --- | --- |
 | `issue22_function_values.gu`, `issue48_arrays.gu`, `issue49_records.gu`, `issue50_lists.gu`, `other_reasons.gu` | one small function per clause, named after the clause; `control_*` functions are patterns the known issues say already work |
 | `deep_recursion/` | a project with `call_depth_limit = 1000` (the only way to get the `recursive_function` reason); built to an artifact before `inspect --speed` |
-| `refused/` | the two language limits of issue 22 (a nested `fn` calling itself, `start` with a capturing closure): refused today with the code shown below, so later stages can flip them |
+| `lifted/` | the two language limits of issue 22 (a nested `fn` calling itself, `start` with a capturing closure), refused at the baseline and lifted in stage S1; `results_lifted.json` has the run (`python3 run.py --lifted-only`) |
 | `bugs/` | a defect found while building the kit |
 | `workloads/` | programs whose time is in Guion code (not in a Rust kernel), timed on both tiers |
 | `run.py` | records per function: machine code or not, `reason_code`, blocking line; times the workloads |
@@ -117,21 +117,19 @@ input), not from the pattern.
 
 Issue 48 lists one row per kernel in the table above only for the four the issue names plus `builds_take`; the kit has 35 kernel functions (`builds_*`). Interpreter: builds_add_scalar, builds_sub_scalar, builds_mul_scalar, builds_div_scalar, builds_add, builds_sub, builds_mul, builds_div, builds_pow, builds_maximum, builds_minimum, builds_neg, builds_abs, builds_sqrt, builds_exp, builds_log, builds_sin, builds_round, builds_floor, builds_clip, builds_cumsum, builds_sort, builds_argsort, builds_slice, builds_concat, builds_reshape, builds_transpose, builds_flatten, builds_matmul, builds_to_list, builds_to_i64, builds_gt_scalar, builds_where, builds_filter, builds_stack. Machine code: .
 
-## Refused today (language limits of issue 22, and one defect)
+## Lifted in S1 (language limits of issue 22, and one defect)
 
-| Program | Default tier | Interpreter lane |
+At the baseline (`results_baseline.json`, `refused_today`) these were refused with the code shown;
+`results_lifted.json` is the same programs after S1, run on both tiers with equal output.
+
+| Program | Baseline | After S1 (both tiers) |
 | --- | --- | --- |
-| `refused/mutual_nested_recursion.gu` | E_NAME_UNKNOWN (exit 1) | E_NAME_UNKNOWN |
-| `refused/nested_fn_calls_itself.gu` | E_NAME_UNKNOWN (exit 1) | E_NAME_UNKNOWN |
-| `refused/start_with_capturing_literal.gu` | E_FN_CLOSURE (exit 1) | E_FN_CLOSURE |
-| `refused/start_with_closure_through_variable.gu` | R_FN_CLOSURE (exit 1) | R_FN_CLOSURE |
-| `bugs/result_ok_list_of_lists.gu` | R_NATIVE_RESULT (exit 1) | runs, exit 0 |
-
-`refused/nested_fn_calls_itself.gu` and `mutual_nested_recursion.gu` are `E_NAME_UNKNOWN` (the
-nested name is not in scope inside its own body), `start_with_capturing_literal.gu` is
-`E_FN_CLOSURE` at check time, `start_with_closure_through_variable.gu` is `R_FN_CLOSURE` when it
-runs. Stage S1 flips all four. `bugs/result_ok_list_of_lists.gu` is not a limit but a defect: see
-"Surprises".
+| `lifted/mutual_nested_recursion.gu` | E_NAME_UNKNOWN | prints `true` |
+| `lifted/nested_fn_calls_itself.gu` | E_NAME_UNKNOWN | prints `120` |
+| `lifted/nested_fn_captures_and_recurses.gu` | (new, E_NAME_UNKNOWN) | prints `118` |
+| `lifted/start_with_capturing_literal.gu` | E_FN_CLOSURE | prints `Ok(42)` |
+| `lifted/start_with_closure_through_variable.gu` | R_FN_CLOSURE | prints `Ok(42)` |
+| `bugs/result_ok_list_of_lists.gu` | R_NATIVE_RESULT on the default tier | prints `2` (fixed: the returned value is rebuilt by its declared type) |
 
 ## Timings (Guion-code workloads)
 
