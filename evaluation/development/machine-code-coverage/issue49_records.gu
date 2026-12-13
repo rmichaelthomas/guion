@@ -1,0 +1,137 @@
+# Known issue 49: records in machine code. Lists of records with a Text, list or Array field,
+# `==` on such records, higher-order operations over them, closures that capture a record or
+# list, records returned from a map, comparator sorts over records, record fold accumulators
+# and try_map_list results.
+
+record Person:
+    name: Text
+    age: Int
+
+record Bag:
+    items: List[Int]
+    n: Int
+
+record Cells:
+    cells: Array[f64]
+    n: Int
+
+record Pt:
+    x: Int
+    y: Int
+
+fn builds_list_of_text_records(n: Int) -> List[Person]:
+    var xs: List[Person] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, Person(f"p{i}", i % 50))
+        set i = i + 1
+    return xs
+
+fn compares_text_records(a: Person, b: Person) -> Bool:
+    return a == b
+
+fn maps_text_records(xs: List[Person]) -> List[Int]:
+    return map_list(xs, fn(p: Person) -> Int: p.age + len(p.name))
+
+fn filters_text_records(xs: List[Person]) -> List[Person]:
+    return filter_list(xs, fn(p: Person) -> Bool: p.age > 10)
+
+fn folds_text_records(xs: List[Person]) -> Int:
+    return fold_list(xs, 0, fn(a: Int, p: Person) -> Int: a + p.age)
+
+fn any_text_records(xs: List[Person]) -> Bool:
+    return any_list(xs, fn(p: Person) -> Bool: p.age > 40)
+
+fn all_text_records(xs: List[Person]) -> Bool:
+    return all_list(xs, fn(p: Person) -> Bool: p.age >= 0)
+
+fn try_maps_text_records(xs: List[Person]) -> Int:
+    return len(try_map_list(xs, fn(p: Person) -> Int: 100 / p.age))
+
+fn sorts_text_records_by_comparator(xs: List[Person]) -> List[Person]:
+    return sort_by(xs, fn(a: Person, b: Person) -> Int: a.age - b.age)
+
+fn sorts_text_records_by_int_key(xs: List[Person]) -> List[Person]:
+    return sort_by_int_key(xs, fn(p: Person) -> Int: p.age)
+
+fn maps_list_field_records(xs: List[Bag]) -> List[Int]:
+    return map_list(xs, fn(b: Bag) -> Int: len(b.items) + b.n)
+
+fn filters_list_field_records(xs: List[Bag]) -> List[Bag]:
+    return filter_list(xs, fn(b: Bag) -> Bool: b.n > 1)
+
+fn folds_list_field_records(xs: List[Bag]) -> Int:
+    return fold_list(xs, 0, fn(a: Int, b: Bag) -> Int: a + len(b.items))
+
+fn sorts_list_field_records_by_int_key(xs: List[Bag]) -> List[Bag]:
+    return sort_by_int_key(xs, fn(b: Bag) -> Int: b.n)
+
+fn maps_array_field_records(xs: List[Cells]) -> List[Int]:
+    return map_list(xs, fn(c: Cells) -> Int: array_size(c.cells) + c.n)
+
+fn filters_array_field_records(xs: List[Cells]) -> List[Cells]:
+    return filter_list(xs, fn(c: Cells) -> Bool: c.n > 1)
+
+fn sorts_array_field_records_by_int_key(xs: List[Cells]) -> List[Cells]:
+    return sort_by_int_key(xs, fn(c: Cells) -> Int: c.n)
+
+fn makes_a_closure_that_captures_a_record(p: Person) -> Int:
+    let f = fn(x: Int) -> Int: x + p.age
+    return f(1)
+
+fn makes_a_closure_that_captures_a_list(xs: List[Int]) -> Int:
+    let f = fn(x: Int) -> Int: x + len(xs)
+    return f(1)
+
+fn map_returns_records(xs: List[Pt]) -> List[Pt]:
+    return map_list(xs, fn(p: Pt) -> Pt: Pt(p.y, p.x))
+
+fn comparator_sort_by_over_records(xs: List[Pt]) -> List[Pt]:
+    return sort_by(xs, fn(a: Pt, b: Pt) -> Int: a.x - b.x)
+
+fn fold_with_a_record_accumulator(xs: List[Pt]) -> Pt:
+    return fold_list(xs, Pt(0, 0), fn(a: Pt, p: Pt) -> Pt: Pt(a.x + p.x, a.y + p.y))
+
+fn try_map_list_returns_records(xs: List[Pt]) -> Int:
+    let rs = try_map_list(xs, fn(p: Pt) -> Pt: Pt(100 / p.x, p.y))
+    return len(rs)
+
+# Controls: the known issue says these already have machine code.
+fn control_records_of_ints_map_filter_fold(xs: List[Pt]) -> Int:
+    let ys = filter_list(xs, fn(p: Pt) -> Bool: p.y > 0)
+    let zs = map_list(ys, fn(p: Pt) -> Int: p.x + p.y)
+    return fold_list(zs, 0, fn(a: Int, v: Int) -> Int: a + v)
+
+fn control_text_record_built_and_read(n: Int) -> Int:
+    let p = Person("ann", n)
+    return len(p.name) + p.age
+
+fn main() -> Unit:
+    let people = builds_list_of_text_records(60)
+    let bags = [Bag([1, 2], 3), Bag([4], 1)]
+    let cells = [Cells(array_f64([1.0, 2.0]), 3), Cells(array_f64([5.0]), 1)]
+    let pts = [Pt(3, 4), Pt(1, 2), Pt(2, 0)]
+    print(compares_text_records(people[1], people[1]))
+    print(len(maps_text_records(people)))
+    print(len(filters_text_records(people)))
+    print(folds_text_records(people))
+    print(any_text_records(people))
+    print(all_text_records(people))
+    print(sorts_text_records_by_comparator(people)[0])
+    print(sorts_text_records_by_int_key(people)[0])
+    print(maps_list_field_records(bags))
+    print(len(filters_list_field_records(bags)))
+    print(folds_list_field_records(bags))
+    print(len(sorts_list_field_records_by_int_key(bags)))
+    print(maps_array_field_records(cells))
+    print(len(filters_array_field_records(cells)))
+    print(len(sorts_array_field_records_by_int_key(cells)))
+    print(makes_a_closure_that_captures_a_record(people[3]))
+    print(makes_a_closure_that_captures_a_list([1, 2]))
+    print(map_returns_records(pts))
+    print(comparator_sort_by_over_records(pts))
+    print(fold_with_a_record_accumulator(pts))
+    print(try_map_list_returns_records(pts))
+    print(control_records_of_ints_map_filter_fold(pts))
+    print(control_text_record_built_and_read(7))
+    print(try_maps_text_records(list_slice(people, 1, 3)))

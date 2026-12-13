@@ -1,0 +1,20 @@
+record Pt:
+    x: Int
+    y: Int
+
+fn work(xs: List[Pt]) -> Int:
+    let s = fold_list(xs, Pt(0, 0), fn(a: Pt, p: Pt) -> Pt: Pt((a.x + p.x) % 1000003, (a.y + p.y) % 1000003))
+    return s.x + s.y
+
+fn main() -> Unit:
+    var xs: List[Pt] = []
+    var i = 0
+    while i < 300000:
+        set xs = list_push(xs, Pt(i, i * 2))
+        set i = i + 1
+    var total = 0
+    var r = 0
+    while r < 10:
+        set total = total + work(xs)
+        set r = r + 1
+    print(total)

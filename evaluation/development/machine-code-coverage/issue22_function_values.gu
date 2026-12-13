@@ -1,0 +1,86 @@
+import "std:process"
+
+# Known issue 22: a function that makes or calls function values has machine code, except the
+# clauses below. Each function is named after its clause.
+
+record Item:
+    id: Int
+    weight: Int
+
+fn double(x: Int) -> Int:
+    return x * 2
+
+fn negate(x: Int) -> Int:
+    return 0 - x
+
+fn by_weight(a: Item, b: Item) -> Int:
+    return a.weight - b.weight
+
+fn weight_key(it: Item) -> Int:
+    return it.weight
+
+fn calls_parallel_map(xs: List[Int]) -> Int:
+    let r = parallel_map(xs, double, 2)
+    return len(unwrap(r))
+
+fn calls_try_parallel_map(xs: List[Int]) -> Int:
+    let rs = try_parallel_map(xs, double, Workers(at_once=2, each_ms=0, all_ms=0))
+    return len(rs)
+
+fn calls_merge_sorted_by_int_key(rows: List[List[Int]]) -> List[Int]:
+    return merge_sorted_by_int_key(rows, negate)
+
+fn sorts_list_of_text(xs: List[Text]) -> List[Text]:
+    return sort(xs)
+
+fn sorts_list_of_text_by_comparator(xs: List[Text]) -> List[Text]:
+    return sort_by(xs, fn(a: Text, b: Text) -> Int: len(a) - len(b))
+
+fn sorts_list_of_records_by_comparator(xs: List[Item]) -> List[Item]:
+    return sort_by(xs, by_weight)
+
+fn sorts_list_of_records_by_int_key(xs: List[Item]) -> List[Item]:
+    return sort_by_int_key(xs, weight_key)
+
+fn sorts_list_of_lists_by_comparator(xs: List[List[Int]]) -> List[List[Int]]:
+    return sort_by(xs, fn(a: List[Int], b: List[Int]) -> Int: len(a) - len(b))
+
+fn sorts_list_of_lists_by_int_key(xs: List[List[Int]]) -> List[List[Int]]:
+    return sort_by_int_key(xs, fn(a: List[Int]) -> Int: len(a))
+
+fn returns_a_parameter_list(xs: List[Int]) -> List[Int]:
+    return xs
+
+fn returns_a_captured_list(xs: List[Int]) -> Int:
+    fn get(i: Int) -> List[Int]:
+        return xs
+    return len(get(0))
+
+fn unwraps_a_result_that_holds_a_list(r: Result[List[Int], Text]) -> Int:
+    let xs = unwrap(r)
+    return len(xs)
+
+fn unwraps_an_option_that_holds_a_list(o: Option[List[Int]]) -> Int:
+    let xs = unwrap(o)
+    return len(xs)
+
+fn control_makes_a_closure_that_captures_an_int(k: Int) -> Int:
+    let f = fn(x: Int) -> Int: x + k
+    return f(1)
+
+fn main() -> Unit:
+    let items = [Item(1, 30), Item(2, 10), Item(3, 20)]
+    print(calls_parallel_map([1, 2, 3]))
+    print(calls_try_parallel_map([1, 2, 3]))
+    print(calls_merge_sorted_by_int_key([[3, 1], [2]]))
+    print(sorts_list_of_text(["b", "a"]))
+    print(sorts_list_of_text_by_comparator(["bb", "a"]))
+    print(sorts_list_of_records_by_comparator(items))
+    print(sorts_list_of_records_by_int_key(items))
+    print(sorts_list_of_lists_by_comparator([[1, 2], [3]]))
+    print(sorts_list_of_lists_by_int_key([[1, 2], [3]]))
+    print(returns_a_parameter_list([1, 2]))
+    print(returns_a_captured_list([1, 2]))
+    print(unwraps_a_result_that_holds_a_list(Ok([1, 2])))
+    print(unwraps_an_option_that_holds_a_list(Some([1, 2])))
+    print(control_makes_a_closure_that_captures_an_int(4))

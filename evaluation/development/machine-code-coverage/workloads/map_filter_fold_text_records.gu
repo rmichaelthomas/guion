@@ -1,0 +1,25 @@
+record Person:
+    name: Text
+    age: Int
+
+fn build(n: Int) -> List[Person]:
+    var xs: List[Person] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, Person("p", (i * 7919) % 100003))
+        set i = i + 1
+    return xs
+
+fn work(xs: List[Person]) -> Int:
+    let ys = filter_list(xs, fn(p: Person) -> Bool: p.age % 3 == 0)
+    let zs = map_list(ys, fn(p: Person) -> Int: p.age + len(p.name))
+    return fold_list(zs, 0, fn(a: Int, v: Int) -> Int: (a * 31 + v) % 1000003)
+
+fn main() -> Unit:
+    let xs = build(200000)
+    var total = 0
+    var r = 0
+    while r < 10:
+        set total = total + work(xs)
+        set r = r + 1
+    print(total)

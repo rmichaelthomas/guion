@@ -1,0 +1,29 @@
+record Point:
+    x: Int
+    y: Int
+
+record Cloud:
+    points: List[Point]
+    label: Text
+
+fn total(c: Cloud) -> Int:
+    var t = 0
+    var i = 0
+    while i < len(c.points):
+        set t = t + c.points[i].x
+        set i = i + 1
+    return t
+
+fn main() -> Unit:
+    var pts: List[Point] = []
+    var i = 0
+    while i < 2000:
+        set pts = list_push(pts, Point(i, i * 2))
+        set i = i + 1
+    let c = Cloud(pts, "c")
+    var sum = 0
+    var r = 0
+    while r < 2000:
+        set sum = sum + total(c)
+        set r = r + 1
+    print(sum)

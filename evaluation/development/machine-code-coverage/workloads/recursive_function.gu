@@ -1,0 +1,8 @@
+# Recursion at the default call depth limit (128): machine code. See ../deep_recursion for limit 1000.
+fn fib(n: Int) -> Int:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+fn main() -> Unit:
+    print(fib(32))

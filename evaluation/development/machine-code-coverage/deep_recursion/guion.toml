@@ -1,0 +1,7 @@
+[project]
+name = "deep-recursion"
+version = "0.1.0"
+entry = "main.gu"
+
+[runtime]
+call_depth_limit = 1000

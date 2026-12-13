@@ -1,0 +1,12 @@
+fn work(xs: List[Text]) -> Int:
+    let ys = sort_by(xs, fn(a: Text, b: Text) -> Int: len(a) - len(b))
+    return len(ys[0]) * 100 + len(ys[len(ys) - 1])
+
+fn main() -> Unit:
+    let words = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg"]
+    var xs: List[Text] = []
+    var i = 0
+    while i < 100000:
+        set xs = list_push(xs, words[i % 7])
+        set i = i + 1
+    print(work(xs))

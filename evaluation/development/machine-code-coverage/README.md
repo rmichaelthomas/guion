@@ -1,0 +1,205 @@
+# Machine-code coverage kit
+
+Which patterns that known issues 22, 48, 49 and 50 (and the four other rejection reasons) list as
+"runs on the interpreter" have machine code today, and what each costs against the interpreter.
+This is the baseline (`results_baseline.json`, stage S0 of the closures and machine-code batch);
+the same kit is re-run after the work for the after numbers.
+
+Run it with `python3 run.py [--trials N] [--no-build]` (builds `guion` in release first unless
+`--no-build`). Everything is measured on this machine (Apple M1 Pro); the guion build is
+`guion 0.13.0 (artifact format 107, timezone data 2026c)`.
+
+## What is in the kit
+
+| Path | What |
+| --- | --- |
+| `issue22_function_values.gu`, `issue48_arrays.gu`, `issue49_records.gu`, `issue50_lists.gu`, `other_reasons.gu` | one small function per clause, named after the clause; `control_*` functions are patterns the known issues say already work |
+| `deep_recursion/` | a project with `call_depth_limit = 1000` (the only way to get the `recursive_function` reason); built to an artifact before `inspect --speed` |
+| `refused/` | the two language limits of issue 22 (a nested `fn` calling itself, `start` with a capturing closure): refused today with the code shown below, so later stages can flip them |
+| `bugs/` | a defect found while building the kit |
+| `workloads/` | programs whose time is in Guion code (not in a Rust kernel), timed on both tiers |
+| `run.py` | records per function: machine code or not, `reason_code`, blocking line; times the workloads |
+
+Method. `guion inspect --speed --json` gives, per function, `runs_as` and `reason_code`. The
+CLI has no switch for the interpreter alone; `guion run --record TAPE` runs on the bytecode VM
+only (`with_tape` turns machine code off), so the interpreter lane is
+`guion run --no-cache --record <fresh tape> file`. Its own cost is nil here: startup of an
+empty program is 6.5 ms on the machine-code tier and 6.9 ms on the interpreter lane. Times are
+the **median of 5** end-to-end wall-clock runs of `guion run --no-cache` (the minimum is in the
+JSON), the two lanes interleaved in a shuffled order (seed 2026). Output must be equal across
+the lanes or the run stops. Times are whole-program: where the pattern's function stays on the
+interpreter, `main` usually does too (it calls it), so the ratio is about 1.00; where it is not
+1.00 the difference comes from the rest of the program (the loop in `main` that builds the
+input), not from the pattern.
+
+## Coverage today
+
+`MC` = has machine code; otherwise the interpreter runs it, with the `reason_code` shown.
+
+| Issue | Function (clause) | Tier today | reason_code |
+| --- | --- | --- | --- |
+| 22 | `calls_parallel_map` | interpreter | unsupported_types_or_control_flow |
+| 22 | `calls_try_parallel_map` | interpreter | unsupported_types_or_control_flow |
+| 22 | `calls_merge_sorted_by_int_key` | interpreter | unsupported_types_or_control_flow |
+| 22 | `sorts_list_of_text` | interpreter | unsupported_types_or_control_flow |
+| 22 | `sorts_list_of_text_by_comparator` | interpreter | unsupported_types_or_control_flow |
+| 22 | `sorts_list_of_records_by_comparator` | MC |  |
+| 22 | `sorts_list_of_records_by_int_key` | MC |  |
+| 22 | `sorts_list_of_lists_by_comparator` | interpreter | unsupported_types_or_control_flow |
+| 22 | `sorts_list_of_lists_by_int_key` | interpreter | unsupported_types_or_control_flow |
+| 22 | `returns_a_parameter_list` | interpreter | unsupported_types_or_control_flow |
+| 22 | `returns_a_captured_list` | interpreter | unsupported_types_or_control_flow |
+| 22 | `unwraps_a_result_that_holds_a_list` | interpreter | unsupported_types_or_control_flow |
+| 22 | `unwraps_an_option_that_holds_a_list` | interpreter | unsupported_types_or_control_flow |
+| 22 | `control_makes_a_closure_that_captures_an_int (control)` | MC |  |
+| 48 | `builds_add_scalar` | interpreter | unsupported_types_or_control_flow |
+| 48 | `builds_take` | MC |  |
+| 48 | `builds_slice` | interpreter | unsupported_types_or_control_flow |
+| 48 | `builds_concat` | interpreter | unsupported_types_or_control_flow |
+| 48 | `builds_to_list` | interpreter | unsupported_types_or_control_flow |
+| 48 | `pushes_array_onto_a_list` | interpreter | unsupported_types_or_control_flow |
+| 48 | `makes_record_literal_with_array_field` | interpreter | unsupported_types_or_control_flow |
+| 48 | `control_takes_an_array_parameter (control)` | MC |  |
+| 48 | `control_reads_an_array_field (control)` | MC |  |
+| 48 | `makes_a_closure_that_captures_an_array` | interpreter | unsupported_types_or_control_flow |
+| 49 | `builds_list_of_text_records` | interpreter | native_loop_value_arena_retention |
+| 49 | `compares_text_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `maps_text_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `filters_text_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `folds_text_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `any_text_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `all_text_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `try_maps_text_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `sorts_text_records_by_comparator` | interpreter | unsupported_types_or_control_flow |
+| 49 | `sorts_text_records_by_int_key` | interpreter | unsupported_types_or_control_flow |
+| 49 | `maps_list_field_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `filters_list_field_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `folds_list_field_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `sorts_list_field_records_by_int_key` | interpreter | unsupported_types_or_control_flow |
+| 49 | `maps_array_field_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `filters_array_field_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `sorts_array_field_records_by_int_key` | interpreter | unsupported_types_or_control_flow |
+| 49 | `makes_a_closure_that_captures_a_record` | interpreter | unsupported_types_or_control_flow |
+| 49 | `makes_a_closure_that_captures_a_list` | interpreter | unsupported_types_or_control_flow |
+| 49 | `map_returns_records` | MC |  |
+| 49 | `comparator_sort_by_over_records` | MC |  |
+| 49 | `fold_with_a_record_accumulator` | interpreter | unsupported_types_or_control_flow |
+| 49 | `try_map_list_returns_records` | interpreter | unsupported_types_or_control_flow |
+| 49 | `control_records_of_ints_map_filter_fold (control)` | MC |  |
+| 49 | `control_text_record_built_and_read (control)` | MC |  |
+| 50 | `returns_a_parameter_list` | interpreter | unsupported_types_or_control_flow |
+| 50 | `returns_a_captured_list` | interpreter | unsupported_types_or_control_flow |
+| 50 | `pushes_to_a_list_a_function_returned` | interpreter | unsupported_types_or_control_flow |
+| 50 | `sets_in_a_list_a_function_returned` | interpreter | unsupported_types_or_control_flow |
+| 50 | `makes_a_closure_that_captures_text` | interpreter | unsupported_types_or_control_flow |
+| 50 | `makes_a_closure_that_captures_a_list` | interpreter | unsupported_types_or_control_flow |
+| 50 | `builds_list_of_text_with_list_push` | MC |  |
+| 50 | `for_loop_pushes_to_a_list` | interpreter | unsupported_types_or_control_flow |
+| 50 | `try_map_list_over_list_of_lists` | interpreter | unsupported_types_or_control_flow |
+| 50 | `sort_by_int_key_over_list_of_lists` | interpreter | unsupported_types_or_control_flow |
+| 50 | `loop_keeps_int_rows_live` | interpreter | unsupported_types_or_control_flow |
+| 50 | `loop_keeps_float_rows_live` | interpreter | unsupported_types_or_control_flow |
+| 50 | `loop_keeps_bool_rows_live` | interpreter | unsupported_types_or_control_flow |
+| 50 | `rows_inside_an_option_kept_live` | interpreter | unsupported_types_or_control_flow |
+| 50 | `rows_inside_a_result_kept_live` | interpreter | unsupported_types_or_control_flow |
+| 50 | `calls_a_function_that_builds_text_list` | MC |  |
+| 50 | `calls_a_function_that_returns_a_parameter_list` | interpreter | callee_requires_vm |
+| 50 | `control_map_list_over_list_of_lists (control)` | MC |  |
+| 50 | `control_filter_list_over_list_of_lists (control)` | interpreter | unsupported_types_or_control_flow |
+| 50 | `control_fold_list_over_list_of_lists (control)` | MC |  |
+| 50 | `control_any_list_over_list_of_lists (control)` | MC |  |
+| 50 | `control_all_list_over_list_of_lists (control)` | MC |  |
+| other | `text_append_to_local` | interpreter | text_append_to_local |
+| other | `record_list_field_read` | interpreter | record_list_field_read |
+| other | `native_loop_value_arena_retention` | interpreter | native_loop_value_arena_retention |
+| other | `recursive_function` | MC |  |
+| other | `fib` | interpreter | recursive_function |
+
+Issue 48 lists one row per kernel in the table above only for the four the issue names plus `builds_take`; the kit has 35 kernel functions (`builds_*`). Interpreter: builds_add_scalar, builds_sub_scalar, builds_mul_scalar, builds_div_scalar, builds_add, builds_sub, builds_mul, builds_div, builds_pow, builds_maximum, builds_minimum, builds_neg, builds_abs, builds_sqrt, builds_exp, builds_log, builds_sin, builds_round, builds_floor, builds_clip, builds_cumsum, builds_sort, builds_argsort, builds_slice, builds_concat, builds_reshape, builds_transpose, builds_flatten, builds_matmul, builds_to_list, builds_to_i64, builds_gt_scalar, builds_where, builds_filter, builds_stack. Machine code: .
+
+## Refused today (language limits of issue 22, and one defect)
+
+| Program | Default tier | Interpreter lane |
+| --- | --- | --- |
+| `refused/mutual_nested_recursion.gu` | E_NAME_UNKNOWN (exit 1) | E_NAME_UNKNOWN |
+| `refused/nested_fn_calls_itself.gu` | E_NAME_UNKNOWN (exit 1) | E_NAME_UNKNOWN |
+| `refused/start_with_capturing_literal.gu` | E_FN_CLOSURE (exit 1) | E_FN_CLOSURE |
+| `refused/start_with_closure_through_variable.gu` | R_FN_CLOSURE (exit 1) | R_FN_CLOSURE |
+| `bugs/result_ok_list_of_lists.gu` | R_NATIVE_RESULT (exit 1) | runs, exit 0 |
+
+`refused/nested_fn_calls_itself.gu` and `mutual_nested_recursion.gu` are `E_NAME_UNKNOWN` (the
+nested name is not in scope inside its own body), `start_with_capturing_literal.gu` is
+`E_FN_CLOSURE` at check time, `start_with_closure_through_variable.gu` is `R_FN_CLOSURE` when it
+runs. Stage S1 flips all four. `bugs/result_ok_list_of_lists.gu` is not a limit but a defect: see
+"Surprises".
+
+## Timings (Guion-code workloads)
+
+Seconds, median of 5 runs, whole program. `fn?` is whether the pattern's function has machine code.
+
+| Pattern (issue) | fn? | reason_code | Machine-code tier | Interpreter lane | Interpreter / machine code |
+| --- | --- | --- | --- | --- | --- |
+| sort_by_int_key over records with a Text field (49) | no | unsupported_types_or_control_flow | 0.187 | 0.168 | 0.89 |
+| filter/map/fold over records with a Text field (49) | no | unsupported_types_or_control_flow | 0.592 | 0.584 | 0.99 |
+| == on records with a Text field (49) | no | native_loop_value_arena_retention | 0.512 | 0.512 | 1.00 |
+| map whose function returns records (49) | yes |  | 0.702 | 0.852 | 1.21 |
+| comparator sort_by over records (49) | yes |  | 0.762 | 0.912 | 1.20 |
+| fold with a record accumulator (49) | no | unsupported_types_or_control_flow | 0.550 | 0.865 | 1.57 |
+| closure that captures a list (49/50) | no | native_loop_value_arena_retention | 0.330 | 0.229 | 0.69 |
+| function that returns a parameter list (22/50) | no | unsupported_types_or_control_flow | 0.709 | 0.704 | 0.99 |
+| for x in xs loop that pushes to a list (50) | no | unsupported_types_or_control_flow | 0.568 | 0.567 | 1.00 |
+| sort_by_int_key over a list of lists (22/50) | no | unsupported_types_or_control_flow | 0.253 | 0.262 | 1.03 |
+| list of Int rows kept live across a loop (50) | no | unsupported_types_or_control_flow | 0.151 | 0.151 | 1.00 |
+| unwrap of an Option that holds a list (22) | no | unsupported_types_or_control_flow | 0.501 | 0.502 | 1.00 |
+| sort_by over List[Text] (22) | no | unsupported_types_or_control_flow | 0.270 | 0.229 | 0.85 |
+| text_append_to_local (other) | no | text_append_to_local | 0.331 | 0.331 | 1.00 |
+| record_list_field_read (other) | no | record_list_field_read | 0.392 | 0.394 | 1.00 |
+| native_loop_value_arena_retention (other) | no | native_loop_value_arena_retention | 0.193 | 0.192 | 1.00 |
+| List[Text] built with list_push (control: machine code) (50) | yes |  | 0.199 | 0.111 | 0.56 |
+| recursive_function at call depth limit 128 (control: machine code) (other) | yes |  | 0.049 | 0.839 | 17.23 |
+| same recursion at call depth limit 1000 (`deep_recursion/`, default tier) | no | recursive_function | 0.838 | | |
+
+Not timed: the array kernels (issue 48). The kernel does the work in Rust on both tiers, so the
+time is the same wherever it is called from.
+
+## Stale clauses and surprises (baseline)
+
+Clauses already running as machine code, so the known issue is stale there (to be corrected in S7):
+
+- Issue 22: `sort_by` with a comparator and `sort_by_int_key` over a list of records whose fields
+  are `Int`, `Float64` or `Bool` have machine code. Sorting a `List[Text]` and a list of lists, and
+  records with a `Text` field, do not.
+- Issue 50: a function that builds a `List[Text]` with `list_push` has machine code
+  (`builds_list_of_text_with_list_push`), and so does a function that calls it. A `List[Text]`
+  built in a loop that also builds text per row (`f"p{i}"` pushed into a list of records) is the
+  `native_loop_value_arena_retention` case instead.
+- Issue 48: `array_take` has machine code. Every other kernel in the kit (35 of 36), the push
+  of an `Array` onto a list and the record literal with an `Array` field do not.
+- Issue 49: a map whose function returns records and a comparator `sort_by` over records of
+  `Int` fields have machine code and measure 1.20 to 1.21 times faster than the interpreter lane
+  (whole program, including the loop that builds the input), so "not faster than the interpreter"
+  is also stale. A fold with a record accumulator is interpreter-only.
+- Issue 50: `filter_list` over a list of lists is listed as machine code; the kit's
+  `control_filter_list_over_list_of_lists` (returns the filtered rows) is on the interpreter.
+
+Other findings:
+
+- A defect: `Ok([[1, 2], [3]])` typed `Result[List[List[Int]], Text]` fails at run time on the
+  default tier with `R_NATIVE_RESULT` ("native function returned an invalid value handle"); the
+  interpreter lane prints the right answer. `Result[List[Int], Text]` and
+  `Option[List[List[Int]]]` are fine (`bugs/result_ok_list_of_lists.gu`).
+- `guion inspect --speed` on a project or source file does not read the project's
+  `call_depth_limit`; only the built artifact carries it, so `recursive_function` is shown only for
+  the artifact.
+- With the default depth limit (128) recursion has machine code and is 17 times faster than the
+  interpreter; with the limit at 1000 the same program takes the interpreter's time.
+- Machine code is slower than the interpreter lane in three places: the `List[Text]` build
+  (machine code `build`, 0.56 of the interpreter's speed), a closure that captures a list made in
+  a loop (0.69) and `sort_by` over `List[Text]` (0.85). The last two sit next to machine-code
+  closures called from interpreter functions, so the cost looks like crossings between tiers;
+  this is a measurement of the whole program, not an isolated cause.
+- `sort_by_int_key` over records with a `Text` field runs 10 percent faster on the interpreter
+  lane (0.89).
+- The interpreter lane is `--record`, which the CLI offers for tapes; there is no flag to turn
+  machine code off. Parallel work is not timed because the tape mode limits `parallel_map` to one
+  worker.

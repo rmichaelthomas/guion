@@ -1,0 +1,15 @@
+fn doubled(xs: List[Int]) -> List[Int]:
+    var ys: List[Int] = []
+    for x in xs:
+        set ys = list_push(ys, x * 2)
+    return ys
+
+fn main() -> Unit:
+    let xs = list_range(0, 300000)
+    var total = 0
+    var r = 0
+    while r < 40:
+        let ys = doubled(xs)
+        set total = total + ys[len(ys) - 1] + len(ys)
+        set r = r + 1
+    print(total)

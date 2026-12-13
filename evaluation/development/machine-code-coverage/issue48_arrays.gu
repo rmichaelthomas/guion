@@ -1,0 +1,109 @@
+# Known issue 48: a function that builds an Array with an array kernel, pushes an Array onto a
+# list, or makes a record literal with an Array field runs on the interpreter. One function per
+# kernel; the first four are the kernels the known issue names.
+
+record Box:
+    a: Array[f64]
+    n: Int
+
+fn builds_add_scalar(a: Array[f64]) -> Array[f64]:
+    return array_add_scalar(a, 1.5)
+fn builds_sub_scalar(a: Array[f64]) -> Array[f64]:
+    return array_sub_scalar(a, 1.5)
+fn builds_mul_scalar(a: Array[f64]) -> Array[f64]:
+    return array_mul_scalar(a, 2.0)
+fn builds_div_scalar(a: Array[f64]) -> Array[f64]:
+    return array_div_scalar(a, 2.0)
+fn builds_add(a: Array[f64], b: Array[f64]) -> Array[f64]:
+    return array_add(a, b)
+fn builds_sub(a: Array[f64], b: Array[f64]) -> Array[f64]:
+    return array_sub(a, b)
+fn builds_mul(a: Array[f64], b: Array[f64]) -> Array[f64]:
+    return array_mul(a, b)
+fn builds_div(a: Array[f64], b: Array[f64]) -> Array[f64]:
+    return array_div(a, b)
+fn builds_pow(a: Array[f64]) -> Array[f64]:
+    return array_pow(a, 2.0)
+fn builds_maximum(a: Array[f64], b: Array[f64]) -> Array[f64]:
+    return array_maximum(a, b)
+fn builds_minimum(a: Array[f64], b: Array[f64]) -> Array[f64]:
+    return array_minimum(a, b)
+fn builds_neg(a: Array[f64]) -> Array[f64]:
+    return array_neg(a)
+fn builds_abs(a: Array[f64]) -> Array[f64]:
+    return array_abs(a)
+fn builds_sqrt(a: Array[f64]) -> Array[f64]:
+    return array_sqrt(a)
+fn builds_exp(a: Array[f64]) -> Array[f64]:
+    return array_exp(a)
+fn builds_log(a: Array[f64]) -> Array[f64]:
+    return array_log(a)
+fn builds_sin(a: Array[f64]) -> Array[f64]:
+    return array_sin(a)
+fn builds_round(a: Array[f64]) -> Array[f64]:
+    return array_round(a)
+fn builds_floor(a: Array[f64]) -> Array[f64]:
+    return array_floor(a)
+fn builds_clip(a: Array[f64]) -> Array[f64]:
+    return array_clip(a, 0.0, 2.0)
+fn builds_cumsum(a: Array[f64]) -> Array[f64]:
+    return array_cumsum(a)
+fn builds_sort(a: Array[f64]) -> Array[f64]:
+    return array_sort(a)
+fn builds_argsort(a: Array[f64]) -> Array[i64]:
+    return array_argsort(a)
+fn builds_take(a: Array[f64], i: Array[i64]) -> Array[f64]:
+    return array_take(a, i)
+fn builds_slice(a: Array[f64]) -> Array[f64]:
+    return array_slice(a, 1, 3)
+fn builds_concat(a: Array[f64]) -> Array[f64]:
+    return array_concat([a, a])
+fn builds_reshape(a: Array[f64]) -> Array[f64]:
+    return array_reshape(a, [2, 2])
+fn builds_transpose(a: Array[f64]) -> Array[f64]:
+    return array_transpose(array_reshape(a, [2, 2]))
+fn builds_flatten(a: Array[f64]) -> Array[f64]:
+    return array_flatten(array_reshape(a, [2, 2]))
+fn builds_matmul(a: Array[f64]) -> Array[f64]:
+    let m = array_reshape(a, [2, 2])
+    return array_matmul(m, m)
+fn builds_to_list(a: Array[f64]) -> List[Float64]:
+    return array_to_list(a)
+fn builds_to_i64(a: Array[f64]) -> Array[i64]:
+    return array_to_i64(a)
+fn builds_gt_scalar(a: Array[f64]) -> Array[bool]:
+    return array_gt_scalar(a, 2.0)
+fn builds_where(a: Array[f64]) -> Array[f64]:
+    return array_where(array_gt_scalar(a, 2.0), a, array_neg(a))
+fn builds_filter(a: Array[f64]) -> Array[f64]:
+    return array_filter(a, array_gt_scalar(a, 2.0))
+fn builds_stack(a: Array[f64]) -> Array[f64]:
+    return array_stack([a, a])
+fn pushes_array_onto_a_list(a: Array[f64]) -> List[Array[f64]]:
+    var xs: List[Array[f64]] = []
+    set xs = list_push(xs, a)
+    return xs
+fn makes_record_literal_with_array_field(a: Array[f64]) -> Box:
+    return Box(a, 3)
+# Controls: the known issue says these already have machine code.
+fn control_takes_an_array_parameter(a: Array[f64]) -> Float64:
+    return array_get(a, 1) + array_sum(a)
+
+fn control_reads_an_array_field(b: Box) -> Array[f64]:
+    return b.a
+
+fn makes_a_closure_that_captures_an_array(a: Array[f64]) -> Float64:
+    let f = fn(i: Int) -> Float64: array_get(a, i)
+    return f(2)
+
+fn main() -> Unit:
+    let a = array_f64([1.0, 2.0, 3.0, 4.0])
+    print(array_sum(builds_add_scalar(a)))
+    print(array_sum(builds_slice(a)))
+    print(array_sum(builds_concat(a)))
+    print(builds_to_list(a))
+    print(len(pushes_array_onto_a_list(a)))
+    print(makes_record_literal_with_array_field(a).n)
+    print(control_takes_an_array_parameter(a))
+    print(array_sum(control_reads_an_array_field(Box(a, 1))))
+    print(makes_a_closure_that_captures_an_array(a))

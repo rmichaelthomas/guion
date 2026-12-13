@@ -1,0 +1,6 @@
+fn main() -> Unit:
+    let k = 2
+    let f = fn(x: Int) -> Int: x * k
+    together:
+        let t = start(f, 21)
+        print(wait(t))

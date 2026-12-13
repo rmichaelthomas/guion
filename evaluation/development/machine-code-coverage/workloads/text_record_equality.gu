@@ -1,0 +1,17 @@
+record Person:
+    name: Text
+    age: Int
+
+fn same_count(n: Int) -> Int:
+    let a = Person("ann", 30)
+    var hits = 0
+    var i = 0
+    while i < n:
+        let b = Person("ann", 30 + i % 2)
+        if a == b:
+            set hits = hits + 1
+        set i = i + 1
+    return hits
+
+fn main() -> Unit:
+    print(same_count(5000000))

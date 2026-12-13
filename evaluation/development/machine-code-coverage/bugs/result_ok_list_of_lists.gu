@@ -1,0 +1,5 @@
+# Found while building this kit: a Result[List[List[Int]], Text] built with Ok(...) fails at run
+# time on the default (machine code) tier with R_NATIVE_RESULT; the interpreter prints 2.
+fn main() -> Unit:
+    let found: Result[List[List[Int]], Text] = Ok([[1, 2], [3]])
+    print(len(unwrap(found)))
