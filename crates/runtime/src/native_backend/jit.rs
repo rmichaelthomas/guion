@@ -78,6 +78,8 @@ pub(crate) struct NativeBackend {
     /// The largest machine-stack frame of any compiled function, in bytes, from Cranelift's
     /// frame layout: what one level of native calls can take of the machine stack.
     max_frame_bytes: usize,
+    /// The most captured values a closure of the program carries (`native_max_captured`).
+    max_captured: usize,
     /// Whether a compiled function can reach itself: its native calls can then go as deep as the
     /// call depth limit, and the machine stack is sized from that limit (see `machine_stack`).
     recursion_compiled: bool,
@@ -809,6 +811,7 @@ impl NativeBackend {
                 .max(1),
             vm_call_stays_in_vm: functions_reaching_native_host_callbacks(artifact),
             max_frame_bytes: 0,
+            max_captured: native_max_captured(artifact),
             recursion_compiled: false,
             bytecode_instructions: 0,
             bytecode_blocks: 0,
@@ -1058,6 +1061,7 @@ impl NativeBackend {
                 0
             },
             max_frame_bytes: self.max_frame_bytes,
+            max_captured: self.max_captured,
         })
     }
 }
@@ -2780,7 +2784,7 @@ impl NativeBackend {
                             .ok_or_else(|| "missing closure capture types".to_owned())?;
                         let words_slot = builder.create_sized_stack_slot(StackSlotData::new(
                             StackSlotKind::ExplicitSlot,
-                            (NATIVE_MAX_CAPTURED * 16) as u32,
+                            (captured * 16) as u32,
                             3,
                         ));
                         let words_address = builder.ins().stack_addr(ptr, words_slot, 0);
@@ -2811,12 +2815,12 @@ impl NativeBackend {
                                 MemFlagsData::new(),
                                 tag,
                                 words_address,
-                                (NATIVE_MAX_CAPTURED * 8 + position * 8) as i32,
+                                (captured * 8 + position * 8) as i32,
                             );
                         }
                         let tags_address = builder
                             .ins()
-                            .iadd_imm_s(words_address, (NATIVE_MAX_CAPTURED * 8) as i64);
+                            .iadd_imm_s(words_address, (captured * 8) as i64);
                         let target_value = builder.ins().iconst(types::I64, target as i64);
                         let count_value = builder.ins().iconst(types::I64, captured as i64);
                         let made = builder.ins().call(
@@ -3253,7 +3257,7 @@ impl NativeBackend {
                                 let args_slot =
                                     builder.create_sized_stack_slot(StackSlotData::new(
                                         StackSlotKind::ExplicitSlot,
-                                        ((NATIVE_MAX_CAPTURED + *argc).max(1) * 8) as u32,
+                                        ((self.max_captured + *argc).max(1) * 8) as u32,
                                         3,
                                     ));
                                 let meta_slot = builder.create_sized_stack_slot(

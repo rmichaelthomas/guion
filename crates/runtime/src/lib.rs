@@ -13312,7 +13312,7 @@ unsafe extern "C" fn native_make_function(
     let (Ok(target), Ok(count)) = (usize::try_from(target), usize::try_from(count)) else {
         return 0;
     };
-    if arena.is_null() || count > native_backend::NATIVE_MAX_CAPTURED {
+    if arena.is_null() {
         return 0;
     }
     // SAFETY: generated code passes `count` words and tags it has just written.
@@ -13427,7 +13427,11 @@ unsafe extern "C" fn native_resolve_function(
         return 0;
     };
     let held = captured.len();
-    if held > native_backend::NATIVE_MAX_CAPTURED || callee.parameters.len() != held + argc {
+    // SAFETY: the instance outlives the arena attached to it.
+    let room = unsafe { context.instance.as_ref() }
+        .and_then(|instance| instance.native_code.as_ref())
+        .map_or(0, |code| code.max_captured());
+    if held > room || callee.parameters.len() != held + argc {
         return 0;
     }
     let code = |ty: &Type| native_backend::native_fn_type_code(ty).unwrap_or(0);
@@ -13454,7 +13458,7 @@ unsafe extern "C" fn native_resolve_function(
             // A list, text or function value is held in the arena for the closure.
             _ => return native_resolve_held_captures(arena, handle, signature, args, meta),
         };
-        // SAFETY: the array has room for `NATIVE_MAX_CAPTURED` captured values.
+        // SAFETY: the array has room for the program's most captured values (`max_captured`).
         unsafe { *args.add(position) = word };
     }
     // SAFETY: the instance outlives the arena attached to it.
@@ -13505,7 +13509,7 @@ fn native_resolve_held_captures(
     let _ = signature;
     if let Some(words) = arena.cached_captured_words(captured) {
         for (position, word) in words.iter().enumerate() {
-            // SAFETY: the array has room for `NATIVE_MAX_CAPTURED` captured values.
+            // SAFETY: the array has room for the program's most captured values (`max_captured`).
             unsafe { *args.add(position) = *word };
         }
         // SAFETY: `meta` points at two words.
@@ -13524,7 +13528,7 @@ fn native_resolve_held_captures(
         return 0;
     };
     for (position, word) in words.into_iter().enumerate() {
-        // SAFETY: the array has room for `NATIVE_MAX_CAPTURED` captured values.
+        // SAFETY: the array has room for the program's most captured values (`max_captured`).
         unsafe { *args.add(position) = word };
     }
     // SAFETY: `meta` points at two words.

@@ -158,3 +158,36 @@ fn a_list_read_from_a_field_and_updated_is_copied_as_the_interpreter_copies_it()
     assert_eq!(output, "6200\n");
     assert_native(nested, "total");
 }
+
+// Closures with many captures, and captures of options, results and lists of records -----------
+
+#[test]
+fn a_closure_with_more_than_eight_captures_is_called_in_machine_code() {
+    let source = "fn run(k: Int) -> Int:\n    let a = 1\n    let b = 2\n    let c = 3\n    let d = 4\n    let e = 5\n    let f = 6\n    let g = 7\n    let h = 8\n    let i = 9\n    let j = 10\n    let xs = [1, 2, 3]\n    let add = fn(x: Int) -> Int: x + a + b + c + d + e + f + g + h + i + j + len(xs)\n    var t = 0\n    var n = 0\n    while n < k:\n        set t = t + add(n)\n        set n = n + 1\n    return t\n\nfn main() -> Unit:\n    print(run(50))\n    print(run(2))\n";
+    check("eleven captures", source, "4125\n117\n");
+    assert_native(source, "run");
+}
+
+#[test]
+fn closures_capturing_options_results_and_record_lists_are_called_in_machine_code() {
+    check(
+        "Option[List]",
+        "fn run(k: Int, o: Option[List[Int]]) -> Int:\n    let f = fn(x: Int) -> Int: x + len(unwrap(o))\n    var t = 0\n    var i = 0\n    while i < k:\n        set t = t + f(i)\n        set i = i + 1\n    return t\n\nfn main() -> Unit:\n    print(run(20, Some([1, 2, 3])))\n",
+        "250\n",
+    );
+    check(
+        "Result[List]",
+        "fn run(k: Int, r: Result[List[Text], Text]) -> Int:\n    let f = fn(x: Int) -> Int: x * len(unwrap(r))\n    var t = 0\n    var i = 0\n    while i < k:\n        set t = t + f(i)\n        set i = i + 1\n    return t\n\nfn main() -> Unit:\n    print(run(10, Ok([\"a\", \"b\"])))\n",
+        "90\n",
+    );
+    check(
+        "List of text records",
+        "record Named:\n    name: Text\n    n: Int\n\nfn run(k: Int, rs: List[Named]) -> Int:\n    let f = fn(x: Int) -> Int: x + len(rs[x % len(rs)].name) + rs[0].n\n    var t = 0\n    var i = 0\n    while i < k:\n        set t = t + f(i)\n        set i = i + 1\n    return t\n\nfn main() -> Unit:\n    print(run(12, [Named(\"ab\", 1), Named(\"cde\", 2)]))\n",
+        "108\n",
+    );
+    check(
+        "captured rows",
+        "fn run(k: Int, rows: List[List[Int]]) -> Int:\n    let f = fn(x: Int) -> Int: x + len(rows[x % len(rows)])\n    var t = 0\n    var i = 0\n    while i < k:\n        set t = t + f(i)\n        set i = i + 1\n    return t\n\nfn main() -> Unit:\n    print(run(9, [[1], [2, 3], [4, 5, 6]]))\n",
+        "54\n",
+    );
+}

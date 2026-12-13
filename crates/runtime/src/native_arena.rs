@@ -3518,12 +3518,42 @@ impl NativeListArena {
             (Type::List(item), Value::List(_)) if self.is_scalar_record(item) => {
                 self.store_native_list(value, item, false)
             }
-            // A list of rows is held as the handle list of row descriptors machine code uses.
-            (Type::List(item), Value::List(_)) if matches!(&**item, Type::List(row) if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text)) => {
-                match &**item {
-                    Type::List(row) => self.store_native_rows(value, row),
-                    _ => None,
+            // A list of rows is held as the handle list of row descriptors machine code uses,
+            // not owned: the closure holds it.
+            (Type::List(item), Value::List(_)) if matches!(&**item, Type::List(row) if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text)) =>
+            {
+                let Type::List(row) = &**item else {
+                    return None;
+                };
+                let handle = self.store_native_rows(value, row)?;
+                if let Some(list) = usize::try_from(handle)
+                    .ok()
+                    .and_then(|address| self.handle_lists.find_address_mut(address))
+                {
+                    list.owned = false;
                 }
+                Some(handle)
+            }
+            // Any other list of records is machine code's list of records (records of words
+            // registered in the arena, any other held as its value), as a call into machine code
+            // hands it over; not owned, so the callee copies before it updates it.
+            (Type::List(item), Value::List(_)) if matches!(**item, Type::Record(_)) => {
+                let Type::Record(name) = &**item else {
+                    return None;
+                };
+                let record_index = self
+                    .runtime_context
+                    .as_ref()?
+                    .artifact
+                    .records
+                    .iter()
+                    .position(|record| record.name == *name)?;
+                let handle = self.store_native_record_list(value, record_index)?;
+                // SAFETY: the handle names the descriptor just stored.
+                unsafe {
+                    (*(handle as usize as *mut NativeHandleList)).owned = false;
+                }
+                Some(handle)
             }
             (Type::List(item), Value::List(_) | Value::Float64List(_)) => self
                 .stage_list_argument(value, item)
@@ -3535,16 +3565,11 @@ impl NativeListArena {
             (Type::Array(element), Value::Array(array)) if array.element() == *element => {
                 self.store_value(value.clone())
             }
-            // Options, results and records are encoded as the interpreter's own call into
-            // machine code does; the other kinds the arena holds as values.
-            (Type::Option(_), Value::OptionNone) => self.encode_native_value(Value::OptionNone),
-            (Type::Option(_), Value::OptionSome(payload))
-            | (Type::Result(_, _), Value::ResultOk(payload) | Value::ResultErr(payload))
-                if matches!(
-                    **payload,
-                    Value::Int(_) | Value::Float64(_) | Value::Bool(_) | Value::Text(_)
-                ) || matches!((&**payload, ty), (Value::Record(_, _), Type::Option(inner)) if self.is_scalar_record(inner)) =>
-            {
+            // Options and results (of anything, lists included: machine code adopts a list
+            // payload when it unwraps one) and records are encoded as the interpreter's own call
+            // into machine code encodes them; the other kinds the arena holds as values.
+            (Type::Option(_), Value::OptionNone | Value::OptionSome(_))
+            | (Type::Result(_, _), Value::ResultOk(_) | Value::ResultErr(_)) => {
                 self.encode_native_value(value.clone())
             }
             (Type::Record(name), Value::Record(value_name, _)) if name == value_name => {

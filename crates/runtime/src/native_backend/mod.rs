@@ -959,6 +959,8 @@ pub(crate) struct NativeCode {
     level_stack_bytes: usize,
     /// The largest frame of any compiled function, with its frame record, in bytes.
     max_frame_bytes: usize,
+    /// The most captured values a closure of the program carries (`native_max_captured`).
+    max_captured: usize,
 }
 
 pub(crate) struct NativeOutcome {
@@ -974,6 +976,11 @@ pub(crate) struct NativeOutcome {
 }
 
 impl NativeCode {
+    /// The most captured values a call through a function value has room for.
+    pub(crate) fn max_captured(&self) -> usize {
+        self.max_captured
+    }
+
     pub(crate) fn has_function(&self, function_index: usize) -> bool {
         self.functions
             .get(function_index)
@@ -3741,10 +3748,7 @@ fn infer_native_types(
             }
             Op::MakeClosure(target, captured) => {
                 let callee = functions.get(*target)?;
-                if *captured == 0
-                    || *captured > NATIVE_MAX_CAPTURED
-                    || *captured > callee.parameters.len()
-                {
+                if *captured == 0 || *captured > callee.parameters.len() {
                     return None;
                 }
                 let start = state.stack.len().checked_sub(*captured)?;
@@ -4995,8 +4999,20 @@ fn function_loop_backedge_with_arena_allocation(
     })
 }
 
-/// The most captured values a function value made in machine code carries.
-pub(crate) const NATIVE_MAX_CAPTURED: usize = 8;
+/// The most captured values any closure of `artifact` carries: a call through a function value
+/// in machine code has room for that many before its arguments.
+pub(crate) fn native_max_captured(artifact: &Artifact) -> usize {
+    artifact
+        .functions
+        .iter()
+        .flat_map(|function| &function.code)
+        .filter_map(|instruction| match instruction.op {
+            Op::MakeClosure(_, captured) => Some(captured),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
 /// The most parameters a function value called through machine code takes.
 const NATIVE_MAX_FN_PARAMETERS: usize = 12;
 
