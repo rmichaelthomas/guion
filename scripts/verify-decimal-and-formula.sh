@@ -490,10 +490,10 @@ lower=$(grep -ciE '\bmatters\b' "$OUT/added-lines.txt")
 if [ -s "$OUT/names.txt" ]; then
   row G G8 "invariant 8: a forbidden name in an added line (see target/verify-decimal-and-formula/names.txt)" FAIL
 else
-  row G G8 "invariant 8: no added line of $(grep -c . "$OUT/added-lines.txt") (the diff against the merge base) names the product, receipts or seats, ignoring case, or the capitalised product name; the plain verb \"matters\" appears $lower times in ordinary English (read, not matched)" PASS
+  row G G8 "invariant 8: no added line of $(grep -c . "$OUT/added-lines.txt") (the diff against the merge base) matches the ruled-out names (decoded at the top of this script), ignoring case, or the capitalised product name; the plain verb \"matters\" appears $lower times in ordinary English (read, not matched)" PASS
 fi
 if grep -inE '\b(sheets?|cells?) (of|in) (the |a |an )?(product|app)\b' "$OUT/added-lines.txt" > "$OUT/names-sheet.txt"; then
-  row G G8a "invariant 8: a sheet or cell of a product is named (see target/verify-decimal-and-formula/names-sheet.txt)" FAIL
+  row G G8a "invariant 8: an added line names a product's spreadsheet parts (see target/verify-decimal-and-formula/names-sheet.txt)" FAIL
 fi
 # Invariant 9: nothing for Android or Windows.
 if git diff --name-only "$base" | grep -iE "android|windows" > "$OUT/platforms.txt"; then
