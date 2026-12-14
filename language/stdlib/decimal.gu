@@ -131,9 +131,10 @@ import "std:types"
 # beyond -1 to 1, atan2(0, 0), and a negative base with an exponent that is not whole are
 # R_DECIMAL_DOMAIN. sin, cos and tan of a value whose adjusted exponent is above 6144 (one the caller
 # built beyond the range) are R_DECIMAL_OVERFLOW.
-# Speed on the interpreter of a 2026 Mac, typical arguments: sqrt about 10 us; exp, ln, log10, sin, cos
-# and tan 130 to 250 us; atan, asin, acos, atan2 and pow 300 to 450 us. Arguments that need a wider
-# working precision take a few times longer.
+# Speed under `guion run` on a 2026 Mac, per call, 34-digit arguments near 1.2: sqrt about 40 us;
+# ln, exp, log10, sin, cos and tan 160 to 300 us; asin, acos, pow and atan 330 to 460 us; atan2 about
+# 590 us; log (two logarithms and a search for an exact result) about 790 us. Arguments that need a
+# wider working precision take a few times longer.
 #
 # ---- Errors ---------------------------------------------------------------------------------------
 #
