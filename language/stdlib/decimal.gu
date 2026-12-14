@@ -1,0 +1,2021 @@
+pub import "std:http_types"
+import "std:types"
+
+# std:decimal: exact decimal numbers, written in Guion over Int.
+#
+# ---- Representation ----------------------------------------------------------------------------
+#
+# A Decimal is a coefficient and an exponent: value = coefficient x 10^exponent. Every Decimal that a
+# public function returns is normalized: trailing zeros are stripped from the coefficient (raising the
+# exponent) and zero is Decimal(0, 0), so == on two Decimals is equality of value and a negative zero
+# does not exist. How many places to show is a display concern, not part of the value. A Decimal the
+# caller builds with Decimal(coefficient, exponent) need not be normalized: every function accepts
+# it, and its result is normalized. decimal_neg and decimal_abs, which cannot fail, normalize but
+# never round, so a coefficient of more than 34 digits that the caller built stays as it is.
+#
+# ---- Rules ----------------------------------------------------------------------------------------
+#
+# The rules are those of IEEE 754 decimal128 and of Python's decimal module in the context
+# Context(prec=34, rounding=ROUND_HALF_EVEN, Emin=-6143, Emax=6144), which is the independent oracle
+# the cross-check script uses.
+#
+# Precision: a result is the exact value rounded, once, to at most 34 significant digits, half to
+# even. Range: the adjusted exponent (exponent + number of digits - 1) of a non-zero result lies in
+# -6143 to 6144; above it the result is R_DECIMAL_OVERFLOW. Below it the result is subnormal: it is
+# rounded, once and half to even, to a multiple of 10^-6176 (the smallest exponent a 34-digit
+# coefficient can have), and a result that rounds to zero is Decimal(0, 0). There is no NaN, no
+# infinity and no signed zero. Each operation rounds the exact result once; no operation rounds an
+# intermediate value.
+#
+# ---- Functions ------------------------------------------------------------------------------------
+#
+# decimal_from_int(value) is value, rounded above 34 digits and checked against the range.
+#
+# decimal_parse(text) reads an optional sign (+ or -), digits with an optional point (at least one
+# digit; "5." and ".5" are accepted), and an optional exponent (e or E, an optional sign and digits).
+# Nothing else is accepted: no spaces, no digit separators, no names such as inf or nan; anything else
+# is E_DECIMAL_PARSE. A value with more than 34 digits is rounded, whatever the length of the text
+# (digits beyond the 80th only decide the direction of the rounding); a value out of range is
+# R_DECIMAL_OVERFLOW or rounds to zero as above; an exponent of more than 25 digits counts as
+# 10^25 or -10^25.
+#
+# decimal_to_text(value) writes the normalized value: a minus sign for a negative value, then plain
+# notation when the exponent is from -40 to 40 ("1050", "0.0042", "-12.5", "0"), and scientific
+# notation otherwise: the first digit, a point and the other digits when there are any, then e, a sign
+# and the adjusted exponent ("1.5e+50", "1e-41", "-9.99e+6144"). decimal_parse reads what
+# decimal_to_text writes and returns the same value.
+#
+# decimal_add, decimal_sub and decimal_mul are exact up to the rules above. decimal_div(a, b) is the
+# quotient rounded to 34 digits (so 1 / 3 is 0.3333333333333333333333333333333333); a zero divisor,
+# 0 / 0 included, is R_DIV_ZERO. decimal_div_floor(a, b) is the quotient rounded toward minus infinity,
+# as Guion's // is for Int, and decimal_rem(a, b) is the remainder with the sign of the divisor, as %
+# is, so that a == b x decimal_div_floor(a, b) + decimal_rem(a, b). Both need the integer part of the
+# quotient (rounded toward zero) to have at most 34 digits, as IEEE 754 requires; a larger quotient is
+# R_DECIMAL_OVERFLOW. decimal_rem is exact except that a result of more than 34 digits is rounded as
+# every other result is. A zero divisor is R_DIV_ZERO.
+#
+# decimal_neg and decimal_abs cannot fail. decimal_compare(a, b) is -1, 0 or 1 and compares values
+# exactly, whatever the exponents.
+#
+# decimal_round(value, places, mode) rounds the exact value to a multiple of 10^-places; places may be
+# negative (-1 rounds to tens). The modes are "half_even", "half_up" (half away from zero), "down"
+# (toward zero), "up" (away from zero), "floor" (toward minus infinity) and "ceiling" (toward plus
+# infinity). Any other mode is E_DECIMAL_MODE, checked first. A value that already has no more than
+# `places` places is unchanged. A result out of range (rounding 9.99e6144 up, say) is
+# R_DECIMAL_OVERFLOW.
+#
+# decimal_pow_int(base, exponent) is base^exponent for an Int exponent: the exact power rounded once
+# (never an intermediate), and for a negative exponent the exact reciprocal of the exact power
+# rounded once. 0^0 is R_DIV_ZERO (it is indeterminate, as 0 / 0 is) and 0 to a negative power is
+# R_DIV_ZERO. A power whose exact value does not fit Guion's Int (4,096 digits by default) is not
+# formed: it is bounded from both sides with a working precision of 80 digits, which is doubled until
+# both bounds round to the same result, so the answer is still the correctly rounded one. Only
+# decimal_pow_int takes time that grows with the exponent: about one multiplication per bit.
+#
+# decimal_is_integer(value) is true when the value has no fractional part. decimal_to_int(value)
+# truncates toward zero and is exact; a value with more integer digits than Guion's Int allows (4,096
+# by default, `max_integer_digits` in guion.toml) is the runtime's R_INTEGER_LIMIT, as any Int that
+# large is.
+#
+# decimal_to_float(value) is the nearest Float64 (the text of the value read by Guion's float parser,
+# which rounds correctly); a value beyond the Float64 range is R_FLOAT_NONFINITE, and one too small
+# for Float64 is 0.0. decimal_from_float(value) reads float_to_text(value), the shortest text that
+# reads back as the same Float64, so 0.1 is exactly 0.1, and decimal_to_float(decimal_from_float(x))
+# is x for every finite Float64.
+#
+# ---- Elementary functions -----------------------------------------------------------------------
+#
+# decimal_sqrt, decimal_exp, decimal_ln, decimal_log10, decimal_log, decimal_pow, decimal_sin,
+# decimal_cos, decimal_tan, decimal_asin, decimal_acos, decimal_atan and decimal_atan2 are correctly
+# rounded: the
+# result is the exact mathematical value rounded once, half to even, to the rules above (34 digits,
+# subnormal results, R_DECIMAL_OVERFLOW above the range), exactly as for decimal_div. They are written
+# in Guion over Int alone (no Float64, no library of the host), so a result is the same on every
+# platform and in every release. decimal_pi() is pi to 34 digits, 3.141592653589793238462643383279503.
+# Angles are in radians.
+#
+# How: sqrt is the integer square root of the coefficient scaled to at least 72 digits, exact when the
+# root is exact, with one sticky digit otherwise. The others follow Ziv's strategy: an approximation
+# with w working digits and a proven bound on its error; when both ends of the bound round to the same
+# result, that is the result; otherwise w doubles: 48, 96, 192, 384. A value whose bounds never
+# separate is exact, and is found before the loop: exp(0) = 1, ln(1) = 0, log10(10^k) = k, sin(0) =
+# tan(0) = asin(0) = atan(0) = 0, cos(0) = 1, acos(1) = 0, and for decimal_pow every exact power. Every
+# other result of these functions is irrational, so it lies strictly between two halfway points and the
+# loop ends. The cap is 384 working digits: if the bounds at 384 digits still straddle a halfway point,
+# the centre of the 384-digit approximation is rounded instead (deterministic as well; no case is known
+# that reaches it, and the cross-check met none).
+#   exp: x = k ln 10 + r, |r| <= ln 10 / 2, exp(r) = exp(r / 1024)^1024 by the series and ten squarings;
+#     exp(x) above the range (x > about 14149.7) is R_DECIMAL_OVERFLOW, below it the result is subnormal
+#     or 0.
+#   ln: x = 2^a 10^k m, m within [0.707, 1.415), ln m = 2 atanh((m - 1) / (m + 1)); near 1 the result
+#     keeps its digits relative to its size. log10 x = ln x / ln 10.
+#   log(x, base) = ln x / ln base, rounded once. It is exact when x^q = base^p for a fraction p/q whose
+#     q is 2^a 5^b (log(8, 2) = 3, log(2, 4) = 0.5, log(1000, 100) = 1.5); those are found before the
+#     loop. base 1 is R_DECIMAL_DOMAIN.
+#   pow(x, y): y = 0 gives 1 (0^0 is R_DIV_ZERO); 0^y is 0 for y > 0 and R_DIV_ZERO for y < 0; a whole
+#     y up to 10^9 in size is decimal_pow_int (any sign of x); a negative x with a y that is not whole is
+#     R_DECIMAL_DOMAIN (a whole y beyond 10^9 takes the sign of x^y from its parity). Otherwise x^y is
+#     exp(y ln x), taken with as many more digits as y has whole digits. Exact powers are found first:
+#     with y = p/q in lowest terms, x^y is exact only when x is a q-th power; x = 10^n with n p / q whole
+#     gives 10^(n p / q), and a coefficient that is the q-th power of an Int, with an exponent that q
+#     divides, gives decimal_pow_int(root, p).
+#   sin, cos, tan: x is reduced modulo pi/2 with the digits of 2/pi that matter at its exponent (Payne
+#     and Hanek's method, 6,900 digits of 2/pi kept here), so sin(1e6000) is as exact as sin(1); then
+#     the series for sin and cos. tan is sin / cos.
+#   atan: |x| >= 1 uses pi/2 - atan(1/x); then t / (1 + sqrt(1 + t^2)) halves the angle until |t| <=
+#     1/8, then the series. asin x = atan(x / sqrt(1 - x^2)), acos x = atan(sqrt(1 - x^2) / x) (pi minus
+#     that for x < 0), both from the exact value of 1 - x^2. atan2(y, x) is the angle of the point
+#     (x, y), in -pi to pi: atan(y / x), plus or minus pi when x < 0, plus or minus pi/2 when x = 0.
+# Domain: sqrt of a negative number, ln, log10 and log of a number that is not positive (log also to a
+# base that is not positive, or 1), asin and acos
+# beyond -1 to 1, atan2(0, 0), and a negative base with an exponent that is not whole are
+# R_DECIMAL_DOMAIN. sin, cos and tan of a value whose adjusted exponent is above 6144 (one the caller
+# built beyond the range) are R_DECIMAL_OVERFLOW.
+# Speed under `guion run` on a 2026 Mac, per call, 34-digit arguments near 1.2: sqrt about 40 us;
+# ln, exp, log10, sin, cos and tan 160 to 300 us; asin, acos, pow and atan 330 to 460 us; atan2 about
+# 590 us; log (two logarithms and a search for an exact result) about 790 us. Arguments that need a
+# wider working precision take a few times longer.
+#
+# ---- Errors ---------------------------------------------------------------------------------------
+#
+# E_DECIMAL_PARSE   decimal_parse: the text is not a decimal number in the form above.
+# E_DECIMAL_MODE    decimal_round: the mode is not one of the six names.
+# R_DECIMAL_OVERFLOW  a result outside the range above; a quotient for decimal_div_floor or
+#                   decimal_rem whose integer part has more than 34 digits.
+# R_DIV_ZERO        a zero divisor (0 / 0 included); 0^0; 0 to a negative power (decimal_pow_int
+#                   and decimal_pow).
+# R_DECIMAL_DOMAIN  an elementary function outside its domain: decimal_sqrt of a negative number,
+#                   decimal_ln, decimal_log10 and decimal_log of a number that is not positive,
+#                   decimal_log to a base that is not positive or is 1, decimal_asin and
+#                   decimal_acos beyond -1 to 1, decimal_atan2(0, 0), decimal_pow of a negative base
+#                   with an exponent that is not whole.
+# R_FLOAT_NONFINITE decimal_to_float: the value is beyond the Float64 range.
+# R_INTEGER_LIMIT   raised by the runtime, not by this module: decimal_to_int of a value with more
+#                   integer digits than Int allows, or a Decimal built with a coefficient that large.
+#
+# ---- Speed ----------------------------------------------------------------------------------------
+#
+# Typical values (integers and money with two places) take a short path: coefficients below 10^18
+# are added, multiplied and compared with a handful of Int operations; digits are counted by
+# comparison against powers of ten, never through text; text is used only by decimal_parse,
+# decimal_to_text, decimal_to_float and decimal_from_float. Work proportional to 34 digits is done
+# only when a coefficient has that many.
+
+pub record Decimal:
+    coefficient: Int
+    exponent: Int
+
+record DivParts:
+    quotient: Int
+    remainder: Int
+    exponent: Int
+    far: Bool
+
+fn dec_error(code: Text, message: Text) -> StdError:
+    return std_error(code, message)
+
+fn dec_overflow(what: Text) -> StdError:
+    return std_error("R_DECIMAL_OVERFLOW", what)
+
+fn dec_div_zero() -> StdError:
+    return std_error("R_DIV_ZERO", "division by zero")
+
+# The number of digits of n, for n >= 1, by comparison against powers of ten.
+fn dec_digits(n: Int) -> Int:
+    if n < 1000000000:
+        if n < 100000:
+            if n < 1000:
+                if n < 100:
+                    if n < 10:
+                        return 1
+                    return 2
+                return 3
+            if n < 10000:
+                return 4
+            return 5
+        if n < 10000000:
+            if n < 1000000:
+                return 6
+            return 7
+        if n < 100000000:
+            return 8
+        return 9
+    if n < 10000000000000000000000:
+        if n < 10000000000000000:
+            if n < 10000000000000:
+                if n < 100000000000:
+                    if n < 10000000000:
+                        return 10
+                    return 11
+                if n < 1000000000000:
+                    return 12
+                return 13
+            if n < 1000000000000000:
+                if n < 100000000000000:
+                    return 14
+                return 15
+            return 16
+        if n < 10000000000000000000:
+            if n < 1000000000000000000:
+                if n < 100000000000000000:
+                    return 17
+                return 18
+            return 19
+        if n < 1000000000000000000000:
+            if n < 100000000000000000000:
+                return 20
+            return 21
+        return 22
+    if n < 100000000000000000000000000000:
+        if n < 100000000000000000000000000:
+            if n < 1000000000000000000000000:
+                if n < 100000000000000000000000:
+                    return 23
+                return 24
+            if n < 10000000000000000000000000:
+                return 25
+            return 26
+        if n < 10000000000000000000000000000:
+            if n < 1000000000000000000000000000:
+                return 27
+            return 28
+        return 29
+    if n < 100000000000000000000000000000000:
+        if n < 10000000000000000000000000000000:
+            if n < 1000000000000000000000000000000:
+                return 30
+            return 31
+        return 32
+    if n < 10000000000000000000000000000000000:
+        if n < 1000000000000000000000000000000000:
+            return 33
+        return 34
+    # Beyond 34 digits: 34 at a time in a loop, so the depth does not grow with the digit count.
+    var total = 34
+    var m = n // 10000000000000000000000000000000000
+    while m >= 10000000000000000000000000000000000:
+        set total = total + 34
+        set m = m // 10000000000000000000000000000000000
+    return total + dec_digits(m)
+
+# 10^k for k >= 0.
+fn dec_pow10(k: Int) -> Int:
+    if k <= 4:
+        if k <= 2:
+            if k <= 1:
+                if k <= 0:
+                    return 1
+                return 10
+            return 100
+        if k <= 3:
+            return 1000
+        return 10000
+    if k <= 23:
+        if k <= 14:
+            if k <= 9:
+                if k <= 7:
+                    if k <= 6:
+                        if k <= 5:
+                            return 100000
+                        return 1000000
+                    return 10000000
+                if k <= 8:
+                    return 100000000
+                return 1000000000
+            if k <= 12:
+                if k <= 11:
+                    if k <= 10:
+                        return 10000000000
+                    return 100000000000
+                return 1000000000000
+            if k <= 13:
+                return 10000000000000
+            return 100000000000000
+        if k <= 19:
+            if k <= 17:
+                if k <= 16:
+                    if k <= 15:
+                        return 1000000000000000
+                    return 10000000000000000
+                return 100000000000000000
+            if k <= 18:
+                return 1000000000000000000
+            return 10000000000000000000
+        if k <= 21:
+            if k <= 20:
+                return 100000000000000000000
+            return 1000000000000000000000
+        if k <= 22:
+            return 10000000000000000000000
+        return 100000000000000000000000
+    if k <= 32:
+        if k <= 28:
+            if k <= 26:
+                if k <= 25:
+                    if k <= 24:
+                        return 1000000000000000000000000
+                    return 10000000000000000000000000
+                return 100000000000000000000000000
+            if k <= 27:
+                return 1000000000000000000000000000
+            return 10000000000000000000000000000
+        if k <= 30:
+            if k <= 29:
+                return 100000000000000000000000000000
+            return 1000000000000000000000000000000
+        if k <= 31:
+            return 10000000000000000000000000000000
+        return 100000000000000000000000000000000
+    if k <= 37:
+        if k <= 35:
+            if k <= 34:
+                if k <= 33:
+                    return 1000000000000000000000000000000000
+                return 10000000000000000000000000000000000
+            return 100000000000000000000000000000000000
+        if k <= 36:
+            return 1000000000000000000000000000000000000
+        return 10000000000000000000000000000000000000
+    if k <= 39:
+        if k <= 38:
+            return 100000000000000000000000000000000000000
+        return 1000000000000000000000000000000000000000
+    if k <= 40:
+        return 10000000000000000000000000000000000000000
+    # Past 40 digits: 10^40 at a time in a loop (the depth of a recursion would grow with k). A power
+    # beyond the Int limit of 4096 digits stops the loop at the multiplication that exceeds it, with the
+    # runtime's R_INTEGER_LIMIT.
+    var result = 10000000000000000000000000000000000000000
+    var rest = k - 40
+    while rest > 40:
+        set result = result * 10000000000000000000000000000000000000000
+        set rest = rest - 40
+    return result * dec_pow10(rest)
+
+# The coefficient and exponent with trailing zeros stripped; zero is Decimal(0, 0). No rounding.
+fn dec_strip(c: Int, e: Int) -> Decimal:
+    if c == 0:
+        return Decimal(0, 0)
+    var cc = c
+    var ee = e
+    if cc % 10 == 0:
+        while cc % 10000000000000000 == 0:
+            set cc = cc // 10000000000000000
+            set ee = ee + 16
+        while cc % 10000 == 0:
+            set cc = cc // 10000
+            set ee = ee + 4
+        while cc % 10 == 0:
+            set cc = cc // 10
+            set ee = ee + 1
+    return Decimal(cc, ee)
+
+# The slow part of dec_finish: more than 18 digits, or an exponent near either end of the range.
+fn dec_finish_slow(c: Int, e: Int) -> Result[Decimal, StdError]:
+    var m = c
+    var negative = false
+    if c < 0:
+        set m = -c
+        set negative = true
+    let d = dec_digits(m)
+    # t is the exponent of the last digit kept: 34 digits, and nothing below 10^-6176.
+    var t = e
+    if d > 34:
+        set t = e + d - 34
+    if t < -6176:
+        set t = -6176
+    var q = m
+    var qe = e
+    if t > e:
+        let drop = t - e
+        set qe = t
+        if drop > d:
+            set q = 0
+        else:
+            let p = dec_pow10(drop)
+            set q = m // p
+            let r = m - q * p
+            let twice = r * 2
+            if twice > p:
+                set q = q + 1
+            else:
+                if twice == p and q % 2 == 1:
+                    set q = q + 1
+    if q == 0:
+        return Ok(Decimal(0, 0))
+    let s = dec_strip(q, qe)
+    let adjusted = s.exponent + dec_digits(s.coefficient) - 1
+    if adjusted > 6144:
+        return Err(dec_overflow(f"the result's exponent {adjusted} is above 6144"))
+    if negative:
+        return Ok(Decimal(-s.coefficient, s.exponent))
+    return Ok(s)
+
+# Rounds c x 10^e to 34 digits and the range, and normalizes it.
+fn dec_finish(c: Int, e: Int) -> Result[Decimal, StdError]:
+    if c == 0:
+        return Ok(Decimal(0, 0))
+    if c > -1000000000000000000 and c < 1000000000000000000 and e > -6100 and e < 6100:
+        var cc = c
+        var ee = e
+        if cc % 10 == 0:
+            while cc % 10000000000000000 == 0:
+                set cc = cc // 10000000000000000
+                set ee = ee + 16
+            while cc % 10000 == 0:
+                set cc = cc // 10000
+                set ee = ee + 4
+            while cc % 10 == 0:
+                set cc = cc // 10
+                set ee = ee + 1
+        return Ok(Decimal(cc, ee))
+    return dec_finish_slow(c, e)
+
+fn dec_sign(negative: Bool) -> Int:
+    if negative:
+        return -1
+    return 1
+
+fn dec_abs_int(n: Int) -> Int:
+    if n < 0:
+        return -n
+    return n
+
+# The sum of ac x 10^ae and bc x 10^be, rounded once.
+fn dec_add_parts(ac: Int, ae: Int, bc: Int, be: Int) -> Result[Decimal, StdError]:
+    if ae == be:
+        return dec_finish(ac + bc, ae)
+    if ac == 0:
+        return dec_finish(bc, be)
+    if bc == 0:
+        return dec_finish(ac, ae)
+    let diff = ae - be
+    if diff > 0 and diff <= 400:
+        return dec_finish(ac * dec_pow10(diff) + bc, be)
+    if diff < 0 and diff >= -400:
+        return dec_finish(ac + bc * dec_pow10(-diff), ae)
+    return dec_add_far(dec_strip(ac, ae), dec_strip(bc, be))
+
+# The sum of two normalized operands whose exponents are far apart. When the smaller one lies far
+# below the digits that can matter it only decides the direction of the rounding, so one digit of its
+# sign, far below, stands in for it.
+fn dec_add_far(a: Decimal, b: Decimal) -> Result[Decimal, StdError]:
+    let ac = a.coefficient
+    let ae = a.exponent
+    let bc = b.coefficient
+    let be = b.exponent
+    let adj_a = ae + dec_digits(dec_abs_int(ac))
+    let adj_b = be + dec_digits(dec_abs_int(bc))
+    var gap = adj_a - adj_b
+    if gap < 0:
+        set gap = -gap
+    if gap > 80:
+        if adj_a > adj_b:
+            var target = adj_a - 45
+            if ae < target:
+                set target = ae
+            var sticky = 1
+            if bc < 0:
+                set sticky = -1
+            return dec_finish(ac * dec_pow10(ae - target) + sticky, target)
+        var target = adj_b - 45
+        if be < target:
+            set target = be
+        var sticky = 1
+        if ac < 0:
+            set sticky = -1
+        return dec_finish(bc * dec_pow10(be - target) + sticky, target)
+    if ae > be:
+        return dec_finish(ac * dec_pow10(ae - be) + bc, be)
+    return dec_finish(ac + bc * dec_pow10(be - ae), ae)
+
+# c x 10^e where c has exactly 34 digits (or 35, after a carry) and e is far from both ends of the range,
+# so that nothing is left to round: only the zeros need stripping. One remainder by 10^16 finds whether
+# there are any.
+fn dec_finish_34(c: Int, e: Int) -> Result[Decimal, StdError]:
+    var cc = c
+    var ee = e
+    let low = cc % 10000000000000000
+    if low % 10 == 0:
+        if low == 0:
+            return dec_finish_slow(c, e)
+        var k = 0
+        var rest = low
+        while rest % 10 == 0:
+            set rest = rest // 10
+            set k = k + 1
+        set cc = cc // dec_pow10(k)
+        set ee = ee + k
+    return Ok(Decimal(cc, ee))
+
+# ac x 10^ae divided by bc x 10^be, rounded once.
+fn dec_div_parts(ac: Int, ae: Int, bc: Int, be: Int) -> Result[Decimal, StdError]:
+    if bc == 0:
+        return Err(dec_div_zero())
+    if ac == 0:
+        return Ok(Decimal(0, 0))
+    if ac % bc == 0:
+        return dec_finish(ac // bc, ae - be)
+    var x = ac
+    var y = bc
+    var negative = false
+    if ac < 0:
+        set x = -ac
+        set negative = true
+    if bc < 0:
+        set y = -bc
+        set negative = not negative
+    if x < 1000000000000000000 and y < 1000000000000000000:
+        # A quotient with a short expansion: y without its factors 2 and 5 divides x. Multiply x by
+        # powers of ten until y divides it.
+        var odd = y
+        while odd % 2 == 0:
+            set odd = odd // 2
+        while odd % 5 == 0:
+            set odd = odd // 5
+        if x % odd == 0:
+            var t = ac
+            var k = 0
+            while t % bc != 0:
+                set t = t * 10
+                set k = k + 1
+            return dec_finish(t // bc, ae - be - k)
+        # Not exact: the quotient with exactly 34 digits and the remainder decide the rounding.
+        let da = dec_digits(x)
+        let db = dec_digits(y)
+        var xs = x
+        var ys = y
+        if da < db:
+            set xs = x * dec_pow10(db - da)
+        if db < da:
+            set ys = y * dec_pow10(da - db)
+        var s = 34 - (da - db)
+        if xs >= ys:
+            set s = s - 1
+        if s >= 0 and ae - be - s > -6170 and ae - be - s < 6100:
+            let num = x * dec_pow10(s)
+            var q = num // y
+            let r = num - q * y
+            let twice = r * 2
+            if twice > y or (twice == y and int_and(q, 1) == 1):
+                set q = q + 1
+            if negative:
+                return dec_finish_34(-q, ae - be - s)
+            return dec_finish_34(q, ae - be - s)
+    # Scale the dividend so that the quotient has at least 36 digits; a remainder is kept as one more
+    # non-zero digit, which decides every rounding the same way the exact quotient would.
+    var s = 36 + dec_digits(y) - dec_digits(x)
+    if s < 0:
+        set s = 0
+    let num = x * dec_pow10(s)
+    var q = num // y
+    let r = num - q * y
+    var qe = ae - be - s
+    if r != 0:
+        set q = q * 10 + 1
+        set qe = qe - 1
+    if negative:
+        return dec_finish(-q, qe)
+    return dec_finish(q, qe)
+
+# The quotient and remainder of a divided by b, floor, as exact integers at exponent min(ae, be).
+fn dec_divmod(a: Decimal, b: Decimal) -> Result[DivParts, StdError]:
+    let ac = a.coefficient
+    let bc = b.coefficient
+    if bc == 0:
+        return Err(dec_div_zero())
+    if ac == 0:
+        return Ok(DivParts(0, 0, 0, false))
+    let ae = a.exponent
+    let be = b.exponent
+    let k = ae + dec_digits(dec_abs_int(ac)) - be - dec_digits(dec_abs_int(bc))
+    if k >= 35:
+        return Err(dec_overflow("the integer part of the quotient has more than 34 digits"))
+    if k <= -2:
+        # The quotient is below one in magnitude: zero, or -1 when the signs differ.
+        if (ac < 0) == (bc < 0):
+            return Ok(DivParts(0, 0, 0, true))
+        return Ok(DivParts(-1, 0, 0, true))
+    var e = ae
+    if be < ae:
+        set e = be
+    var x = ac
+    var y = bc
+    if ae > e:
+        set x = ac * dec_pow10(ae - e)
+    if be > e:
+        set y = bc * dec_pow10(be - e)
+    let q = x // y
+    let r = x - q * y
+    # The magnitude of the quotient rounded toward zero must fit 34 digits.
+    var magnitude = q
+    if q < 0:
+        set magnitude = -q
+        if r != 0:
+            set magnitude = magnitude - 1
+    if magnitude >= 10000000000000000000000000000000000:
+        return Err(dec_overflow("the integer part of the quotient has more than 34 digits"))
+    return Ok(DivParts(q, r, e, false))
+
+# The rounding mode as a number, -1 for a name that is not one of the six.
+fn dec_mode_code(mode: Text) -> Int:
+    if mode == "half_even":
+        return 0
+    if mode == "half_up":
+        return 1
+    if mode == "down":
+        return 2
+    if mode == "up":
+        return 3
+    if mode == "floor":
+        return 4
+    if mode == "ceiling":
+        return 5
+    return -1
+
+fn dec_pow_exact(base: Int, n: Int) -> Int:
+    var result = 1
+    var factor = base
+    var left = n
+    while left > 0:
+        if left % 2 == 1:
+            set result = result * factor
+        set left = left // 2
+        if left > 0:
+            set factor = factor * factor
+    return result
+
+# Bounds lo <= x <= hi on a positive number, as coefficients at one exponent.
+record Bounds:
+    lo: Int
+    hi: Int
+    exponent: Int
+
+# Keeps the bounds to p digits, the lower one rounded down and the upper one rounded up.
+fn dec_bounds_reduce(lo: Int, hi: Int, e: Int, p: Int) -> Bounds:
+    let d = dec_digits(hi)
+    if d <= p:
+        return Bounds(lo, hi, e)
+    let s = d - p
+    let f = dec_pow10(s)
+    return Bounds(lo // f, (hi + f - 1) // f, e + s)
+
+fn dec_bounds_mul(a: Bounds, b: Bounds, p: Int) -> Bounds:
+    return dec_bounds_reduce(a.lo * b.lo, a.hi * b.hi, a.exponent + b.exponent, p)
+
+# Bounds on c^m (c >= 1, m >= 1) by repeated squaring with p-digit bounds.
+fn dec_bounds_pow(c: Int, m: Int, p: Int) -> Bounds:
+    var result = Bounds(1, 1, 0)
+    var factor = dec_bounds_reduce(c, c, 0, p)
+    var left = m
+    while left > 0:
+        if left % 2 == 1:
+            set result = dec_bounds_mul(result, factor, p)
+        set left = left // 2
+        if left > 0:
+            set factor = dec_bounds_mul(factor, factor, p)
+    return result
+
+fn dec_same(a: Result[Decimal, StdError], b: Result[Decimal, StdError]) -> Bool:
+    match a:
+        Ok(x):
+            match b:
+                Ok(y):
+                    return x == y
+                Err(_):
+                    return false
+        Err(ex):
+            match b:
+                Ok(_):
+                    return false
+                Err(ey):
+                    return ex.code == ey.code
+
+# sign x c^m x 10^shift, rounded once, for a negative exponent -m the reciprocal of that.
+fn dec_pow_rounded(sign: Int, c: Int, m: Int, shift: Int, reciprocal: Bool) -> Result[Decimal, StdError]:
+    if dec_digits(c) * m <= 60:
+        let power = dec_pow_exact(c, m)
+        if reciprocal:
+            return dec_div_parts(sign, 0, power, shift)
+        return dec_finish(sign * power, shift)
+    # Too large to be exact in an Int (the limit is 4096 digits): bound the power from both sides with
+    # p digits and answer when both bounds round to the same result; otherwise take more digits. A
+    # power that is not a power of ten has no trailing zeros, so it is never exactly halfway between two
+    # results and the bounds always separate in the end.
+    var p = 80
+    while p <= 1500:
+        let b = dec_bounds_pow(c, m, p)
+        let e = b.exponent + shift
+        if not reciprocal:
+            let low = dec_finish(sign * b.lo, e)
+            let high = dec_finish(sign * b.hi, e)
+            if dec_same(low, high):
+                return low
+        else:
+            let k = dec_digits(b.hi) + p
+            let big = dec_pow10(k)
+            let q_low = big // b.hi
+            let q_high = big // b.lo + 1
+            let low = dec_finish(sign * q_low, -k - e)
+            let high = dec_finish(sign * q_high, -k - e)
+            if dec_same(low, high):
+                return low
+        set p = p * 2
+    return Err(dec_overflow("the power could not be rounded within 1500 working digits"))
+
+# ---- Public functions ---------------------------------------------------------------------------
+
+pub fn decimal_zero() -> Decimal:
+    return Decimal(0, 0)
+
+pub fn decimal_from_int(value: Int) -> Result[Decimal, StdError]:
+    return dec_finish(value, 0)
+
+pub fn decimal_parse(text: Text) -> Result[Decimal, StdError]:
+    let bytes = bytes_from_text(text)
+    let n = len(bytes)
+    var i = 0
+    var negative = false
+    if n > 0 and (bytes[0] == 43 or bytes[0] == 45):
+        set negative = bytes[0] == 45
+        set i = 1
+    let int_start = i
+    while i < n and bytes[i] >= 48 and bytes[i] <= 57:
+        set i = i + 1
+    let int_end = i
+    var frac_start = i
+    var frac_end = i
+    if i < n and bytes[i] == 46:
+        set i = i + 1
+        set frac_start = i
+        while i < n and bytes[i] >= 48 and bytes[i] <= 57:
+            set i = i + 1
+        set frac_end = i
+    if int_end == int_start and frac_end == frac_start:
+        return Err(dec_error("E_DECIMAL_PARSE", f"not a decimal number: {text}"))
+    var exp_text = "0"
+    if i < n and (bytes[i] == 101 or bytes[i] == 69):
+        set i = i + 1
+        let exp_start = i
+        if i < n and (bytes[i] == 43 or bytes[i] == 45):
+            set i = i + 1
+        let exp_digits = i
+        while i < n and bytes[i] >= 48 and bytes[i] <= 57:
+            set i = i + 1
+        if i == exp_digits:
+            return Err(dec_error("E_DECIMAL_PARSE", f"not a decimal number: {text}"))
+        set exp_text = text_slice(text, exp_start, i)
+    if i != n:
+        return Err(dec_error("E_DECIMAL_PARSE", f"not a decimal number: {text}"))
+    var digits = text_slice(text, int_start, int_end)
+    if frac_end > frac_start:
+        set digits = digits + text_slice(text, frac_start, frac_end)
+    var shift = 0 - (frac_end - frac_start)
+    if len(digits) > 80:
+        # More digits than any result keeps: the first 80 and one more digit, 1 if any later digit is
+        # not zero, which decides every rounding as the exact digits would.
+        var first = 0
+        while first < len(digits) - 1 and text_slice(digits, first, first + 1) == "0":
+            set first = first + 1
+        set digits = text_slice(digits, first, len(digits))
+        if len(digits) > 80:
+            let tail = text_slice(digits, 80, len(digits))
+            var sticky = "0"
+            if len(text_replace_native(tail, "0", "")) > 0:
+                set sticky = "1"
+            set shift = shift + len(digits) - 81
+            set digits = text_slice(digits, 0, 80) + sticky
+    var coefficient = 0
+    match text_parse_int(digits):
+        Ok(value):
+            set coefficient = value
+        Err(_):
+            return Err(dec_error("E_DECIMAL_PARSE", f"not a decimal number: {text}"))
+    var exponent = 0
+    if len(exp_text) > 25:
+        # An exponent beyond any range: only its sign matters.
+        set exponent = 10000000000000000000000000
+        if text_slice(exp_text, 0, 1) == "-":
+            set exponent = -10000000000000000000000000
+    else:
+        match text_parse_int(exp_text):
+            Ok(value):
+                set exponent = value
+            Err(_):
+                return Err(dec_error("E_DECIMAL_PARSE", f"not a decimal number: {text}"))
+    if negative:
+        set coefficient = -coefficient
+    return dec_finish(coefficient, exponent + shift)
+
+pub fn decimal_to_text(value: Decimal) -> Text:
+    let s = dec_strip(value.coefficient, value.exponent)
+    if s.coefficient == 0:
+        return "0"
+    var sign = ""
+    var m = s.coefficient
+    if m < 0:
+        set sign = "-"
+        set m = -m
+    let digits = int_to_text(m)
+    let count = len(digits)
+    let e = s.exponent
+    if e >= -40 and e <= 40:
+        if e >= 0:
+            return sign + digits + text_slice("0000000000000000000000000000000000000000", 0, e)
+        let places = -e
+        if count > places:
+            return sign + text_slice(digits, 0, count - places) + "." + text_slice(digits, count - places, count)
+        return sign + "0." + text_slice("0000000000000000000000000000000000000000", 0, places - count) + digits
+    let adjusted = e + count - 1
+    var body = text_slice(digits, 0, 1)
+    if count > 1:
+        set body = body + "." + text_slice(digits, 1, count)
+    if adjusted < 0:
+        return sign + body + "e-" + int_to_text(-adjusted)
+    return sign + body + "e+" + int_to_text(adjusted)
+
+pub fn decimal_add(a: Decimal, b: Decimal) -> Result[Decimal, StdError]:
+    let ac = a.coefficient
+    let ae = a.exponent
+    let bc = b.coefficient
+    let be = b.exponent
+    var c = ac + bc
+    var e = ae
+    if ae != be:
+        let diff = ae - be
+        if diff > 0 and diff <= 3:
+            var scale = 10
+            if diff == 2:
+                set scale = 100
+            if diff == 3:
+                set scale = 1000
+            set c = ac * scale + bc
+            set e = be
+        else:
+            if diff < 0 and diff >= -3:
+                var scale = 10
+                if diff == -2:
+                    set scale = 100
+                if diff == -3:
+                    set scale = 1000
+                set c = ac + bc * scale
+            else:
+                return dec_add_parts(ac, ae, bc, be)
+    if c > -1000000000000000000 and c < 1000000000000000000 and e * e < 37000000 and c % 10 != 0:
+        return Ok(Decimal(c, e))
+    return dec_finish(c, e)
+
+pub fn decimal_sub(a: Decimal, b: Decimal) -> Result[Decimal, StdError]:
+    let ac = a.coefficient
+    let ae = a.exponent
+    let bc = -b.coefficient
+    let be = b.exponent
+    var c = ac + bc
+    var e = ae
+    if ae != be:
+        let diff = ae - be
+        if diff > 0 and diff <= 3:
+            var scale = 10
+            if diff == 2:
+                set scale = 100
+            if diff == 3:
+                set scale = 1000
+            set c = ac * scale + bc
+            set e = be
+        else:
+            if diff < 0 and diff >= -3:
+                var scale = 10
+                if diff == -2:
+                    set scale = 100
+                if diff == -3:
+                    set scale = 1000
+                set c = ac + bc * scale
+            else:
+                return dec_add_parts(ac, ae, bc, be)
+    if c > -1000000000000000000 and c < 1000000000000000000 and e * e < 37000000 and c % 10 != 0:
+        return Ok(Decimal(c, e))
+    return dec_finish(c, e)
+
+pub fn decimal_mul(a: Decimal, b: Decimal) -> Result[Decimal, StdError]:
+    let c = a.coefficient * b.coefficient
+    let e = a.exponent + b.exponent
+    if c > -1000000000000000000 and c < 1000000000000000000 and e * e < 37000000 and c % 10 != 0:
+        return Ok(Decimal(c, e))
+    return dec_finish(c, e)
+
+pub fn decimal_div(a: Decimal, b: Decimal) -> Result[Decimal, StdError]:
+    return dec_div_parts(a.coefficient, a.exponent, b.coefficient, b.exponent)
+
+pub fn decimal_div_floor(a: Decimal, b: Decimal) -> Result[Decimal, StdError]:
+    let parts = dec_divmod(a, b)?
+    return dec_finish(parts.quotient, 0)
+
+pub fn decimal_rem(a: Decimal, b: Decimal) -> Result[Decimal, StdError]:
+    let parts = dec_divmod(a, b)?
+    if parts.far:
+        if parts.quotient == 0:
+            return dec_finish(a.coefficient, a.exponent)
+        return dec_add_parts(a.coefficient, a.exponent, b.coefficient, b.exponent)
+    return dec_finish(parts.remainder, parts.exponent)
+
+pub fn decimal_neg(a: Decimal) -> Decimal:
+    return dec_strip(-a.coefficient, a.exponent)
+
+pub fn decimal_abs(a: Decimal) -> Decimal:
+    return dec_strip(dec_abs_int(a.coefficient), a.exponent)
+
+# The order of two non-zero values of one sign whose exponents differ by more than 3.
+fn dec_compare_far(ac: Int, ae: Int, bc: Int, be: Int) -> Int:
+    let diff = ae - be
+    var x = ac
+    var y = bc
+    if diff > 0 and diff <= 40:
+        set x = ac * dec_pow10(diff)
+    if diff < 0 and diff >= -40:
+        set y = bc * dec_pow10(-diff)
+    if diff > 40 or diff < -40:
+        # The greater magnitude decides, found from the adjusted exponents when they differ.
+        let adj_a = ae + dec_digits(dec_abs_int(ac))
+        let adj_b = be + dec_digits(dec_abs_int(bc))
+        if adj_a != adj_b:
+            if adj_a > adj_b:
+                if ac > 0:
+                    return 1
+                return -1
+            if ac > 0:
+                return -1
+            return 1
+        if diff > 0:
+            set x = ac * dec_pow10(diff)
+        else:
+            set y = bc * dec_pow10(-diff)
+    if x < y:
+        return -1
+    if x > y:
+        return 1
+    return 0
+
+pub fn decimal_compare(a: Decimal, b: Decimal) -> Int:
+    let ac = a.coefficient
+    let bc = b.coefficient
+    let ae = a.exponent
+    let be = b.exponent
+    if ae == be:
+        if ac < bc:
+            return -1
+        if ac > bc:
+            return 1
+        return 0
+    if ac == 0:
+        if bc > 0:
+            return -1
+        if bc < 0:
+            return 1
+        return 0
+    if bc == 0:
+        if ac > 0:
+            return 1
+        return -1
+    if ac > 0 and bc < 0:
+        return 1
+    if ac < 0 and bc > 0:
+        return -1
+    let diff = ae - be
+    if diff > 3 or diff < -3:
+        return dec_compare_far(ac, ae, bc, be)
+    var scale = 10
+    if diff == 2 or diff == -2:
+        set scale = 100
+    if diff == 3 or diff == -3:
+        set scale = 1000
+    var x = ac
+    var y = bc
+    if diff > 0:
+        set x = ac * scale
+    else:
+        set y = bc * scale
+    if x < y:
+        return -1
+    if x > y:
+        return 1
+    return 0
+
+pub fn decimal_round(value: Decimal, places: Int, mode: Text) -> Result[Decimal, StdError]:
+    var code = 0
+    if mode != "half_even":
+        set code = dec_mode_code(mode)
+    if code < 0:
+        return Err(dec_error("E_DECIMAL_MODE", f"unknown rounding mode: {mode}"))
+    let c = value.coefficient
+    let e = value.exponent
+    let t = -places
+    if c == 0 or e >= t:
+        return dec_finish(c, e)
+    var m = c
+    var negative = false
+    if c < 0:
+        set m = -c
+        set negative = true
+    let drop = t - e
+    var q = 0
+    var p = 10
+    if drop == 2:
+        set p = 100
+    if drop > 2:
+        if drop > 18:
+            # Below a tenth of the last place kept when there are fewer digits than that: only the
+            # directed modes can round away from zero.
+            if drop > dec_digits(m):
+                if code == 3 or (code == 4 and negative) or (code == 5 and not negative):
+                    return dec_finish(dec_sign(negative), t)
+                return Ok(Decimal(0, 0))
+        set p = dec_pow10(drop)
+    set q = m // p
+    let r = m - q * p
+    if r != 0:
+        var up = false
+        let twice = r * 2
+        if code == 0:
+            set up = twice > p or (twice == p and q % 2 == 1)
+        if code == 1:
+            set up = twice >= p
+        if code == 3:
+            set up = true
+        if code == 4:
+            set up = negative
+        if code == 5:
+            set up = not negative
+        if up:
+            set q = q + 1
+    if negative:
+        set q = -q
+    if q > -1000000000000000000 and q < 1000000000000000000 and t * t < 37000000 and q % 10 != 0:
+        return Ok(Decimal(q, t))
+    return dec_finish(q, t)
+
+pub fn decimal_pow_int(base: Decimal, exponent: Int) -> Result[Decimal, StdError]:
+    let s = dec_strip(base.coefficient, base.exponent)
+    let c = s.coefficient
+    let e = s.exponent
+    if c == 0:
+        if exponent > 0:
+            return Ok(Decimal(0, 0))
+        return Err(dec_div_zero())
+    if exponent == 0:
+        return Ok(Decimal(1, 0))
+    var m = exponent
+    if m < 0:
+        set m = -m
+    var sign = 1
+    if c < 0 and m % 2 == 1:
+        set sign = -1
+    var magnitude = c
+    if c < 0:
+        set magnitude = -c
+    return dec_pow_rounded(sign, magnitude, m, e * m, exponent < 0)
+
+pub fn decimal_is_integer(value: Decimal) -> Bool:
+    let c = value.coefficient
+    let e = value.exponent
+    if c == 0 or e >= 0:
+        return true
+    var m = c
+    if c < 0:
+        set m = -c
+    if -e >= dec_digits(m):
+        return false
+    return m % dec_pow10(-e) == 0
+
+pub fn decimal_to_int(value: Decimal) -> Int:
+    let c = value.coefficient
+    let e = value.exponent
+    if c == 0:
+        return 0
+    if e >= 0:
+        return c * dec_pow10(e)
+    var m = c
+    if c < 0:
+        set m = -c
+    if -e >= dec_digits(m):
+        return 0
+    let q = m // dec_pow10(-e)
+    if c < 0:
+        return -q
+    return q
+
+pub fn decimal_to_float(value: Decimal) -> Result[Float64, StdError]:
+    match text_parse_float(decimal_to_text(value)):
+        Ok(x):
+            return Ok(x)
+        Err(_):
+            return Err(std_error("R_FLOAT_NONFINITE", "the value is beyond the Float64 range"))
+
+pub fn decimal_from_float(value: Float64) -> Result[Decimal, StdError]:
+    return decimal_parse(float_to_text(value))
+
+# ---- Elementary functions -------------------------------------------------------------------------
+#
+# Every function below is pure Int arithmetic: no Float64, no host library. Each result is the exact
+# value rounded once (Ziv's strategy): an approximation is computed with a working precision of w
+# digits and a proven bound on its error; when both ends of the bound round to the same Decimal, that
+# Decimal is the correctly rounded result. Otherwise w doubles (48, 96, 192, 384). At 384 digits the
+# centre of the approximation is rounded instead. Exact results (sqrt of a square, a power with an
+# exact value) are found before the loop, since the bounds of an exact value never separate.
+
+# An approximation: the exact value lies in [(mid - rad) x 10^exponent, (mid + rad) x 10^exponent].
+# A negative rad marks an approximation that decided nothing (a divisor too close to zero).
+record Approx:
+    mid: Int
+    rad: Int
+    exponent: Int
+
+record Decided:
+    done: Bool
+    value: Result[Decimal, StdError]
+
+# The quadrant n (0 to 3) and the reduced argument r = x - n pi/2 - 2 pi k, as r x 10^-scale with
+# error at most rerr units.
+record Reduced:
+    quadrant: Int
+    r: Int
+    rerr: Int
+    scale: Int
+
+# sin r x 10^-scale and cos r x 10^-ws, each with its error in units.
+record SinCos:
+    sin_mid: Int
+    sin_rad: Int
+    cos_mid: Int
+    cos_rad: Int
+    scale: Int
+    ws: Int
+
+fn dx_domain(message: Text) -> StdError:
+    return std_error("R_DECIMAL_DOMAIN", message)
+
+fn dx_int(t: Text) -> Int:
+    match text_parse_int(t):
+        Ok(v):
+            return v
+        Err(_):
+            return 0
+
+fn dx_first() -> Int:
+    return 48
+
+fn dx_cap() -> Int:
+    return 384
+
+# floor(pi x 10^k), floor(ln 10 x 10^k) and floor(ln 2 x 10^k), for 1 <= k <= 1100.
+fn dx_pi(k: Int) -> Int:
+    return dx_int(text_slice(dx_pi_text(), 0, k + 1))
+
+fn dx_ln10(k: Int) -> Int:
+    return dx_int(text_slice(dx_ln10_text(), 0, k + 1))
+
+fn dx_ln2(k: Int) -> Int:
+    return dx_int(text_slice(dx_ln2_text(), 0, k))
+
+fn dx_decide(a: Approx) -> Decided:
+    if a.rad < 0:
+        return Decided(false, Ok(Decimal(0, 0)))
+    let lo = dec_finish(a.mid - a.rad, a.exponent)
+    let hi = dec_finish(a.mid + a.rad, a.exponent)
+    if dec_same(lo, hi):
+        return Decided(true, lo)
+    return Decided(false, lo)
+
+# The last working precision: the result if the bounds decide it, else the centre rounded once.
+fn dx_settle(a: Approx) -> Result[Decimal, StdError]:
+    let d = dx_decide(a)
+    if d.done:
+        return d.value
+    if a.rad < 0:
+        return Ok(Decimal(0, 0))
+    return dec_finish(a.mid, a.exponent)
+
+# floor(sqrt(n)) for n >= 0, by Newton's method from above.
+fn dx_isqrt(n: Int) -> Int:
+    if n < 2:
+        return n
+    let d = dec_digits(n)
+    var x = dec_pow10((d + 1) // 2)
+    if d > 36:
+        let m = (d - 34) // 2
+        set x = (dx_isqrt(n // dec_pow10(2 * m)) + 1) * dec_pow10(m)
+    var going = true
+    while going:
+        let y = (x + n // x) // 2
+        if y >= x:
+            set going = false
+        else:
+            set x = y
+    return x
+
+fn dx_gcd(a: Int, b: Int) -> Int:
+    var x = dec_abs_int(a)
+    var y = dec_abs_int(b)
+    while y != 0:
+        let t = x % y
+        set x = y
+        set y = t
+    return x
+
+# The q-th root of n (n >= 1, q >= 2) when n is a q-th power of an Int, else 0.
+fn dx_exact_root(n: Int, q: Int) -> Int:
+    if q == 2:
+        let r = dx_isqrt(n)
+        if r * r == n:
+            return r
+        return 0
+    let d = dec_digits(n)
+    var lo = dec_pow10((d - 1) // q)
+    var hi = lo * 10
+    while hi - lo > 1:
+        let mid = (lo + hi) // 2
+        if dec_pow_exact(mid, q) <= n:
+            set lo = mid
+        else:
+            set hi = mid
+    if dec_pow_exact(lo, q) == n:
+        return lo
+    return 0
+
+# a + b. When b lies wholly below one unit of a far below (more than 1200 places), it is folded into
+# the radius instead of aligning the two.
+fn dx_add(a: Approx, b: Approx) -> Approx:
+    if a.rad < 0 or b.rad < 0:
+        return Approx(0, -1, 0)
+    if a.exponent == b.exponent:
+        return Approx(a.mid + b.mid, a.rad + b.rad, a.exponent)
+    var hi = a
+    var lo = b
+    if b.exponent > a.exponent:
+        set hi = b
+        set lo = a
+    let gap = hi.exponent - lo.exponent
+    if gap > 1200 and dec_digits(dec_abs_int(lo.mid) + lo.rad) < gap:
+        return Approx(hi.mid, hi.rad + 1, hi.exponent)
+    let f = dec_pow10(gap)
+    return Approx(hi.mid * f + lo.mid, hi.rad * f + lo.rad, lo.exponent)
+
+fn dx_neg(a: Approx) -> Approx:
+    return Approx(-a.mid, a.rad, a.exponent)
+
+# a / b with at least p digits; undecided when b's bounds come near zero.
+fn dx_div(a: Approx, b: Approx, p: Int) -> Approx:
+    if a.rad < 0 or b.rad < 0:
+        return Approx(0, -1, 0)
+    let bm = dec_abs_int(b.mid)
+    if bm <= 2 * b.rad:
+        return Approx(0, -1, 0)
+    let am = dec_abs_int(a.mid)
+    var s = p + dec_digits(bm) - dec_digits(am) + 2
+    if s < 0:
+        set s = 0
+    let q = (am * dec_pow10(s)) // bm
+    let rad = (a.rad * dec_pow10(s) + (q + 1) * b.rad) // (bm - b.rad) + 2
+    if (a.mid < 0) != (b.mid < 0):
+        return Approx(-q, rad, a.exponent - b.exponent - s)
+    return Approx(q, rad, a.exponent - b.exponent - s)
+
+# floor(n / d x 10^q) for n = nm x 10^ne, d = dm x 10^de, nm and dm positive.
+fn dx_scaled_ratio(nm: Int, ne: Int, dm: Int, de: Int, q: Int) -> Int:
+    let k = ne - de + q
+    if k >= 0:
+        return (nm * dec_pow10(k)) // dm
+    if -k > dec_digits(nm) + 1:
+        return 0
+    return nm // (dm * dec_pow10(-k))
+
+# Whether tm = floor(n / d x 10^q) is exact, for the n and d of dx_scaled_ratio.
+fn dx_ratio_is_exact(tm: Int, nm: Int, ne: Int, dm: Int, de: Int, q: Int) -> Bool:
+    let k = ne - de + q
+    if k >= 0:
+        return tm * dm == nm * dec_pow10(k)
+    if -k > dec_digits(nm) + 1:
+        return false
+    return tm * dm * dec_pow10(-k) == nm
+
+# ---- exp and ln -----------------------------------------------------------------------------------
+
+# exp(t) for t = tm x 10^-w, the exact t within terr units of tm, |t| below about 10^6. t = k ln 10 + r
+# with |r| <= ln 10 / 2; exp(r) = exp(r / 1024)^1024, the series for exp(r / 1024), then ten squarings.
+fn dx_exp_fixed(tm: Int, w: Int, terr: Int) -> Approx:
+    let g = w + 8
+    let s = dec_pow10(g)
+    let t = tm * 100000000
+    let l = dx_ln10(g)
+    let k = (2 * t + l) // (2 * l)
+    let r = t - k * l
+    let rerr = terr * 100000000 + dec_abs_int(k) + 1
+    let h = r // 1024
+    var sum = s + h
+    var term = h
+    var i = 2
+    while term != 0:
+        set term = (term * h) // (s * i)
+        set sum = sum + term
+        set i = i + 1
+    var y = sum
+    var j = 0
+    while j < 10:
+        set y = (y * y) // s
+        set j = j + 1
+    # Series and squarings: at most 3300 (i + 5) + 11000 units; the error of r: at most 4 rerr.
+    return Approx(y, 3300 * (i + 5) + 4 * rerr + 11000, k - g)
+
+fn dx_exp_try(c: Int, e: Int, adj: Int, w: Int) -> Approx:
+    if e + w >= 0:
+        return dx_exp_fixed(c * dec_pow10(e + w), w, 0)
+    if adj + w < -2:
+        return dx_exp_fixed(0, w, 1)
+    return dx_exp_fixed(c // dec_pow10(-(e + w)), w, 1)
+
+# ln(x) for x = c x 10^e, c > 0, x != 1. x = 2^a 10^k m with m in [0.707, 1.415), a in 0..3, and
+# ln m = 2 atanh(u), u = (m - 1) / (m + 1), |u| <= 0.172. When a = k = 0 the result is near zero and is
+# kept to w digits relative to its size.
+fn dx_ln_try(c: Int, e: Int, w: Int) -> Approx:
+    let d = dec_digits(c)
+    let adj = e + d - 1
+    var m8 = c
+    if d > 8:
+        set m8 = c // dec_pow10(d - 8)
+    if d < 8:
+        set m8 = c * dec_pow10(8 - d)
+    var k = adj
+    var a = 0
+    var bc = 1
+    if m8 >= 70710678:
+        set k = adj + 1
+    else:
+        if m8 >= 56568542:
+            set a = 3
+            set bc = 8
+        else:
+            if m8 >= 28284271:
+                set a = 2
+                set bc = 4
+            else:
+                if m8 >= 14142136:
+                    set a = 1
+                    set bc = 2
+    let bi = bc * dec_pow10(k - e)
+    let num = c - bi
+    let den = c + bi
+    var zl = 0
+    if a == 0 and k == 0 and num != 0:
+        set zl = dec_digits(den) - dec_digits(dec_abs_int(num)) - 1
+        if zl < 0:
+            set zl = 0
+    let w2 = w + zl
+    let u = (num * dec_pow10(w2)) // den
+    let sw = dec_pow10(w)
+    let v = (u * u) // dec_pow10(2 * w2 - w)
+    var total = sw
+    var p = sw
+    var i = 1
+    while p != 0:
+        set p = (p * v) // sw
+        set total = total + p // (2 * i + 1)
+        set i = i + 1
+    let errm = 4 * i + 13
+    let lnm = (2 * u * total) // sw
+    if a == 0 and k == 0:
+        return Approx(lnm, errm, -w2)
+    let g = w + 6
+    let mid = lnm * 1000000 + a * dx_ln2(g) + k * dx_ln10(g)
+    return Approx(mid, errm * 1000000 + a + dec_abs_int(k) + 2, -g)
+
+fn dx_log10_try(c: Int, e: Int, w: Int) -> Approx:
+    let l = dx_ln_try(c, e, w + 2)
+    let q = w + 8
+    let ln10 = dx_ln10(q)
+    let mid = (l.mid * dec_pow10(q)) // ln10
+    return Approx(mid, l.rad + dec_abs_int(l.mid) // ln10 + 3, l.exponent)
+
+# x^y for x = mx x 10^xe > 0, x != 1: exp(y ln x), ln x taken with as many more digits as y has
+# integer digits, so that the error of y ln x stays below one unit at w + 8 places.
+fn dx_pow_try(mx: Int, xe: Int, yc: Int, ye: Int, yadj: Int, w: Int) -> Approx:
+    var extra = yadj + 1
+    if extra < 0:
+        set extra = 0
+    let l = dx_ln_try(mx, xe, w + 8 + extra)
+    let tm0 = l.mid * yc
+    let trad0 = l.rad * dec_abs_int(yc)
+    let wt = w + 8
+    let shift = l.exponent + ye + wt
+    if shift >= 0:
+        let f = dec_pow10(shift)
+        return dx_exp_fixed(tm0 * f, wt, trad0 * f)
+    if -shift > dec_digits(dec_abs_int(tm0)) + 1 and -shift > dec_digits(trad0) + 1:
+        return dx_exp_fixed(0, wt, 2)
+    let f = dec_pow10(-shift)
+    return dx_exp_fixed(tm0 // f, wt, (trad0 + f - 1) // f + 1)
+
+# ---- Trigonometry -----------------------------------------------------------------------------------
+
+# x = c x 10^e reduced modulo pi/2. Below 1 nothing is reduced. From 1 up, x (2/pi) modulo 4 is formed
+# from the digits of 2/pi that matter at x's exponent (Payne and Hanek's method), so that a huge x
+# loses nothing; when r comes out small its digits are taken again with more places.
+fn dx_reduce(c: Int, e: Int, w: Int) -> Reduced:
+    let m = dec_abs_int(c)
+    let d = dec_digits(m)
+    let adj = e + d - 1
+    if adj < 0:
+        let g0 = w + 8 - adj - 1
+        if e + g0 >= 0:
+            return Reduced(0, c * dec_pow10(e + g0), 0, g0)
+        return Reduced(0, c // dec_pow10(-(e + g0)), 1, g0)
+    var g = w + d + 8
+    var pass = 0
+    var out = Reduced(0, 0, 0, 0)
+    while pass < 3:
+        if g > 1100:
+            set g = 1100
+        if e + g > 6900:
+            set g = 6900 - e
+        var first = e - 1
+        if first < 1:
+            set first = 1
+        let digits = dx_int(text_slice(dx_two_over_pi_text(), first - 1, e + g))
+        let p = m * digits
+        let sg = dec_pow10(g)
+        var n = (p // sg) % 4
+        var f = p % sg
+        if 2 * f >= sg:
+            set f = f - sg
+            set n = n + 1
+        var r = (f * (dx_pi(g) // 2)) // sg
+        if c < 0:
+            set r = -r
+            set n = 4 - n
+        set out = Reduced(n % 4, r, 2 * m + 3, g)
+        let z = g - dec_digits(dec_abs_int(r)) - 1
+        if z <= 4:
+            return out
+        set g = g + z
+        set pass = pass + 1
+    return out
+
+fn dx_sincos(red: Reduced, w: Int) -> SinCos:
+    let g = red.scale
+    let r = red.r
+    let ws = w + 8
+    let sw = dec_pow10(ws)
+    let ar = dec_abs_int(r)
+    let div = dec_pow10(2 * g - ws)
+    let v = (r * r) // div
+    let verr = (2 * ar * red.rerr + red.rerr * red.rerr) // div + 2
+    var ssum = sw
+    var csum = sw
+    var p = sw
+    var i = 1
+    var sign = -1
+    while p != 0:
+        set p = (p * v) // (sw * (2 * i - 1) * (2 * i))
+        set csum = csum + sign * p
+        set ssum = ssum + sign * (p // (2 * i + 1))
+        set sign = -sign
+        set i = i + 1
+    let serr = 2 * i + 3 + verr
+    let sin_mid = (r * ssum) // sw
+    let sin_rad = red.rerr + (ar * serr) // sw + 2
+    return SinCos(sin_mid, sin_rad, csum, serr, g, ws)
+
+# |x| so small that x^2 < 10^-(w + 8): sin x, tan x, atan x and asin x are x within |x| 10^-(w + 8).
+fn dx_tiny(adj: Int, w: Int) -> Bool:
+    return adj < -(w // 2 + 5)
+
+# A tiny t of magnitude M units of 10^ue (M < 10^(w + 8)) whose function value differs from t by less
+# than one unit, toward zero (sin, atan) or away from it (tan, asin). When t is exactly M units the
+# value lies strictly inside the unit next to M on that side, so a t that is itself halfway between
+# two results is still decided; otherwise t lies in [M - terr, M + 1 + terr].
+fn dx_tiny_value(m: Int, exact: Bool, terr: Int, negative: Bool, away: Bool, ue: Int) -> Approx:
+    var a = Approx(10 * m + 5, 10 * terr + 15, ue - 1)
+    if exact:
+        if away:
+            set a = Approx(100 * m + 50, 49, ue - 2)
+        else:
+            set a = Approx(100 * m - 50, 49, ue - 2)
+    if negative:
+        return dx_neg(a)
+    return a
+
+fn dx_near_x(c: Int, e: Int, w: Int, away: Bool) -> Approx:
+    let m = dec_abs_int(c)
+    let d = dec_digits(m)
+    let k = w + 8 - d
+    if k >= 0:
+        return dx_tiny_value(m * dec_pow10(k), true, 0, c < 0, away, e - k)
+    let f = dec_pow10(-k)
+    return dx_tiny_value(m // f, m % f == 0, 0, c < 0, away, e - k)
+
+fn dx_trig_try(which: Int, c: Int, e: Int, w: Int) -> Approx:
+    let adj = e + dec_digits(dec_abs_int(c)) - 1
+    if dx_tiny(adj, w):
+        if which == 1:
+            return Approx(dec_pow10(w + 8), 1, -(w + 8))
+        return dx_near_x(c, e, w, which == 2)
+    let red = dx_reduce(c, e, w)
+    let sc = dx_sincos(red, w)
+    let s = Approx(sc.sin_mid, sc.sin_rad, -sc.scale)
+    let co = Approx(sc.cos_mid, sc.cos_rad, -sc.ws)
+    let n = red.quadrant
+    if which == 0:
+        if n == 0:
+            return s
+        if n == 1:
+            return co
+        if n == 2:
+            return dx_neg(s)
+        return dx_neg(co)
+    if which == 1:
+        if n == 0:
+            return co
+        if n == 1:
+            return dx_neg(s)
+        if n == 2:
+            return dx_neg(co)
+        return s
+    if n % 2 == 0:
+        return dx_div(s, co, w + 8)
+    return dx_neg(dx_div(co, s, w + 8))
+
+# atan(t) for t = tm x 10^-q within terr units (terr = 0: t is exactly tm), |t| <= 1 and q >= w + 8.
+# Halved (t / (1 + sqrt(1 + t^2))) until |t| <= 1/8, then the series t (1 - t^2/3 + t^4/5 - ...).
+fn dx_atan_fixed(tm: Int, terr: Int, q: Int, w: Int) -> Approx:
+    let at0 = dec_abs_int(tm)
+    if at0 == 0:
+        return Approx(0, terr, -q)
+    let d0 = dec_digits(at0)
+    if 2 * (q - d0) >= w + 8:
+        # atan t lies within |t|^3 / 3 < |t| 10^-(w + 8) of t, toward zero.
+        let s = d0 - (w + 8)
+        if s <= 0:
+            return dx_tiny_value(at0, terr == 0, terr, tm < 0, false, -q)
+        let f = dec_pow10(s)
+        return dx_tiny_value(at0 // f, terr == 0 and at0 % f == 0, (terr + f - 1) // f, tm < 0, false, s - q)
+    let sq = dec_pow10(q)
+    var t = tm
+    var err = terr
+    var h = 1
+    while dec_abs_int(t) * 8 > sq:
+        let root = dx_isqrt(sq * sq + t * t)
+        set t = (t * sq) // (sq + root)
+        set err = err + 3
+        set h = h * 2
+    let ws = w + 8
+    let sw = dec_pow10(ws)
+    let at = dec_abs_int(t)
+    let div = dec_pow10(2 * q - ws)
+    let v = (t * t) // div
+    let verr = (2 * at * err + err * err) // div + 2
+    var total = sw
+    var p = sw
+    var i = 1
+    var sign = -1
+    while p != 0:
+        set p = (p * v) // sw
+        set total = total + sign * (p // (2 * i + 1))
+        set sign = -sign
+        set i = i + 1
+    let aerr = 2 * i + 3 + verr
+    let mid = (t * total) // sw
+    let rad = err + (at * aerr) // sw + 2
+    return Approx(mid * h, rad * h, -q)
+
+fn dx_half_pi(q: Int) -> Approx:
+    return Approx(dx_pi(q) // 2, 1, -q)
+
+fn dx_atan_try(c: Int, e: Int, w: Int) -> Approx:
+    let m = dec_abs_int(c)
+    let adj = e + dec_digits(m) - 1
+    if adj < 0:
+        let q = w + 8 - adj - 1
+        if e + q >= 0:
+            return dx_atan_fixed(c * dec_pow10(e + q), 0, q, w)
+        return dx_atan_fixed(c // dec_pow10(-(e + q)), 1, q, w)
+    # |x| >= 1: pi/2 - atan(1/|x|), with the sign of x.
+    let q = w + 8
+    var u = 0
+    if q - e >= 0:
+        set u = dec_pow10(q - e) // m
+    let a = dx_add(dx_half_pi(q), dx_neg(dx_atan_fixed(u, 1, q, w)))
+    if c < 0:
+        return dx_neg(a)
+    return a
+
+fn dx_atan2_try(yc: Int, ye: Int, xc: Int, xe: Int, w: Int) -> Approx:
+    let my = dec_abs_int(yc)
+    let mx = dec_abs_int(xc)
+    let negative_ratio = (yc < 0) != (xc < 0)
+    if decimal_compare(Decimal(my, ye), Decimal(mx, xe)) <= 0:
+        let ady = ye + dec_digits(my) - 1
+        let adx = xe + dec_digits(mx) - 1
+        var z = adx - ady - 1
+        if z < 0:
+            set z = 0
+        let q = w + 8 + z
+        var tm = dx_scaled_ratio(my, ye, mx, xe, q)
+        var terr = 1
+        if dx_ratio_is_exact(tm, my, ye, mx, xe, q):
+            set terr = 0
+        if negative_ratio:
+            set tm = -tm
+        let a = dx_atan_fixed(tm, terr, q, w)
+        if xc > 0:
+            return a
+        let pq = w + 8
+        let pi = Approx(dx_pi(pq), 1, -pq)
+        if yc > 0:
+            return dx_add(pi, a)
+        return dx_add(dx_neg(pi), a)
+    let q = w + 8
+    var um = dx_scaled_ratio(mx, xe, my, ye, q)
+    if negative_ratio:
+        set um = -um
+    let a = dx_neg(dx_atan_fixed(um, 1, q, w))
+    if yc > 0:
+        return dx_add(dx_half_pi(q), a)
+    return dx_add(dx_neg(dx_half_pi(q)), a)
+
+# asin x = atan(x / sqrt(1 - x^2)) for 0 < |x| < 1; t^2 = x^2 / (1 - x^2) is exact.
+fn dx_asin_try(c: Int, e: Int, w: Int) -> Approx:
+    let m = dec_abs_int(c)
+    let adj = e + dec_digits(m) - 1
+    if dx_tiny(adj, w):
+        return dx_near_x(c, e, w, true)
+    let n2 = m * m
+    let d2 = dec_pow10(-2 * e) - n2
+    if n2 <= d2:
+        let q = w + 8 - adj - 1
+        var t = dx_isqrt((n2 * dec_pow10(2 * q)) // d2)
+        if c < 0:
+            set t = -t
+        return dx_atan_fixed(t, 2, q, w)
+    let q = w + 8
+    let u = dx_isqrt((d2 * dec_pow10(2 * q)) // n2)
+    let a = dx_add(dx_half_pi(q), dx_neg(dx_atan_fixed(u, 2, q, w)))
+    if c < 0:
+        return dx_neg(a)
+    return a
+
+# acos |x| = atan(sqrt(1 - x^2) / |x|); acos x = pi - acos |x| for x < 0.
+fn dx_acos_try(c: Int, e: Int, w: Int) -> Approx:
+    let m = dec_abs_int(c)
+    let adj = e + dec_digits(m) - 1
+    let pq = w + 8
+    if dx_tiny(adj, w):
+        return dx_add(dx_half_pi(pq), dx_neg(dx_near_x(c, e, w, true)))
+    let n2 = m * m
+    let d2 = dec_pow10(-2 * e) - n2
+    var a = Approx(0, 0, 0)
+    if d2 <= n2:
+        var z = (dec_digits(n2) - dec_digits(d2)) // 2 - 1
+        if z < 0:
+            set z = 0
+        let q = w + 8 + z
+        set a = dx_atan_fixed(dx_isqrt((d2 * dec_pow10(2 * q)) // n2), 2, q, w)
+    else:
+        let t = dx_isqrt((n2 * dec_pow10(2 * pq)) // d2)
+        set a = dx_add(dx_half_pi(pq), dx_neg(dx_atan_fixed(t, 2, pq, w)))
+    if c > 0:
+        return a
+    return dx_add(Approx(dx_pi(pq), 1, -pq), dx_neg(a))
+
+# ---- Elementary functions: public -----------------------------------------------------------------
+
+pub fn decimal_pi() -> Decimal:
+    match dec_finish(dx_pi(40) * 10 + 1, -41):
+        Ok(d):
+            return d
+        Err(_):
+            return Decimal(0, 0)
+
+fn dx_half_pi_decimal(negative: Bool) -> Decimal:
+    var c = (dx_pi(40) // 2) * 10 + 1
+    if negative:
+        set c = -c
+    match dec_finish(c, -41):
+        Ok(d):
+            return d
+        Err(_):
+            return Decimal(0, 0)
+
+pub fn decimal_sqrt(x: Decimal) -> Result[Decimal, StdError]:
+    let s = dec_strip(x.coefficient, x.exponent)
+    let c = s.coefficient
+    let e = s.exponent
+    if c == 0:
+        return Ok(Decimal(0, 0))
+    if c < 0:
+        return Err(dx_domain("sqrt of a negative number"))
+    let d = dec_digits(c)
+    var shift = 0
+    if d < 72:
+        set shift = 72 - d
+    if (e - shift) % 2 != 0:
+        set shift = shift + 1
+    let n = c * dec_pow10(shift)
+    let r = dx_isqrt(n)
+    let re = (e - shift) // 2
+    if r * r == n:
+        return dec_finish(r, re)
+    return dec_finish(r * 10 + 1, re - 1)
+
+pub fn decimal_exp(x: Decimal) -> Result[Decimal, StdError]:
+    let s = dec_strip(x.coefficient, x.exponent)
+    let c = s.coefficient
+    let e = s.exponent
+    if c == 0:
+        return Ok(Decimal(1, 0))
+    let adj = e + dec_digits(dec_abs_int(c)) - 1
+    if adj >= 5:
+        if c > 0:
+            return Err(dec_overflow("exp: the result is above the range"))
+        return Ok(Decimal(0, 0))
+    var w = dx_first()
+    while w < dx_cap():
+        let d = dx_decide(dx_exp_try(c, e, adj, w))
+        if d.done:
+            return d.value
+        set w = w * 2
+    return dx_settle(dx_exp_try(c, e, adj, w))
+
+pub fn decimal_ln(x: Decimal) -> Result[Decimal, StdError]:
+    let s = dec_strip(x.coefficient, x.exponent)
+    let c = s.coefficient
+    let e = s.exponent
+    if c <= 0:
+        return Err(dx_domain("ln of a number that is not positive"))
+    if c == 1 and e == 0:
+        return Ok(Decimal(0, 0))
+    var w = dx_first()
+    while w < dx_cap():
+        let d = dx_decide(dx_ln_try(c, e, w))
+        if d.done:
+            return d.value
+        set w = w * 2
+    return dx_settle(dx_ln_try(c, e, w))
+
+pub fn decimal_log10(x: Decimal) -> Result[Decimal, StdError]:
+    let s = dec_strip(x.coefficient, x.exponent)
+    let c = s.coefficient
+    let e = s.exponent
+    if c <= 0:
+        return Err(dx_domain("log10 of a number that is not positive"))
+    if c == 1:
+        return dec_finish(e, 0)
+    var w = dx_first()
+    while w < dx_cap():
+        let d = dx_decide(dx_log10_try(c, e, w))
+        if d.done:
+            return d.value
+        set w = w * 2
+    return dx_settle(dx_log10_try(c, e, w))
+
+fn dx_log_try(xc: Int, xe: Int, bc: Int, be: Int, w: Int) -> Approx:
+    return dx_div(dx_ln_try(xc, xe, w + 4), dx_ln_try(bc, be, w + 4), w + 8)
+
+# Whether x^q = b^p exactly, for x = xc 10^xe and b = bc 10^be (coefficients positive), q >= 1.
+fn dx_power_equal(xc: Int, xe: Int, bc: Int, be: Int, p: Int, q: Int) -> Bool:
+    if p >= 0:
+        let l = dec_strip(dec_pow_exact(xc, q), xe * q)
+        let r = dec_strip(dec_pow_exact(bc, p), be * p)
+        return l == r
+    let l = dec_strip(dec_pow_exact(xc, q) * dec_pow_exact(bc, -p), xe * q - be * p)
+    return l == Decimal(1, 0)
+
+pub fn decimal_log(x: Decimal, base: Decimal) -> Result[Decimal, StdError]:
+    let sx = dec_strip(x.coefficient, x.exponent)
+    let sb = dec_strip(base.coefficient, base.exponent)
+    let xc = sx.coefficient
+    let xe = sx.exponent
+    let bc = sb.coefficient
+    let be = sb.exponent
+    if xc <= 0 or bc <= 0:
+        return Err(dx_domain("log of a number that is not positive, or to a base that is not"))
+    if bc == 1 and be == 0:
+        return Err(dx_domain("log to the base 1"))
+    if xc == 1 and xe == 0:
+        return Ok(Decimal(0, 0))
+    if xc == 1 and bc == 1:
+        return dec_div_parts(xe, 0, be, 0)
+    # An exact result p/q needs a q of the form 2^a 5^b with x^q = b^p (q at most 3.33 times the
+    # digits of the coefficients); a candidate p is read from a 40-digit approximation.
+    let rough = dx_log_try(xc, xe, bc, be, 40)
+    if rough.rad >= 0:
+        let dx = dec_digits(xc)
+        let db = dec_digits(bc)
+        for q in [1, 2, 4, 5, 8, 10, 16, 20, 25, 32, 40, 50, 64, 80, 100, 125, 128]:
+            if q * dx <= 3500:
+                # p = the nearest Int to rough x q, when rough x q is within 10^-20 of it
+                let scaled = rough.mid * q
+                let k = -rough.exponent
+                if k > 20:
+                    let unit = dec_pow10(k)
+                    let p = (2 * scaled + unit) // (2 * unit)
+                    let gap = dec_abs_int(scaled - p * unit)
+                    if gap * 100000000000000000000 < unit and dec_abs_int(p) * db <= 3500:
+                        if dx_power_equal(xc, xe, bc, be, p, q):
+                            return dec_div_parts(p, 0, q, 0)
+    var w = dx_first()
+    while w < dx_cap():
+        let d = dx_decide(dx_log_try(xc, xe, bc, be, w))
+        if d.done:
+            return d.value
+        set w = w * 2
+    return dx_settle(dx_log_try(xc, xe, bc, be, w))
+
+pub fn decimal_pow(base: Decimal, exponent: Decimal) -> Result[Decimal, StdError]:
+    let x = dec_strip(base.coefficient, base.exponent)
+    let y = dec_strip(exponent.coefficient, exponent.exponent)
+    let xc = x.coefficient
+    let xe = x.exponent
+    let yc = y.coefficient
+    let ye = y.exponent
+    if yc == 0:
+        if xc == 0:
+            return Err(dec_div_zero())
+        return Ok(Decimal(1, 0))
+    if xc == 0:
+        if yc > 0:
+            return Ok(Decimal(0, 0))
+        return Err(dec_div_zero())
+    let my = dec_abs_int(yc)
+    let dy = dec_digits(my)
+    let yadj = ye + dy - 1
+    let y_int = ye >= 0
+    if y_int and yadj <= 8:
+        return decimal_pow_int(x, yc * dec_pow10(ye))
+    if xc < 0 and not y_int:
+        return Err(dx_domain("pow: a negative base needs a whole exponent"))
+    let negative = xc < 0 and ye == 0 and yc % 2 != 0
+    let mx = dec_abs_int(xc)
+    if mx == 1 and xe == 0:
+        if negative:
+            return Ok(Decimal(-1, 0))
+        return Ok(Decimal(1, 0))
+    if not y_int and -ye <= dy + 12:
+        # y = p / q in lowest terms. x^y is exact only when x is a q-th power: x = 10^n with n p / q
+        # whole, or a coefficient that is the q-th power of an Int (then q is at most 3.33 times its
+        # digit count) and an exponent that q divides.
+        let tens = dec_pow10(-ye)
+        let g = dx_gcd(my, tens)
+        let p = yc // g
+        let q = tens // g
+        if mx == 1:
+            if (xe * p) % q == 0:
+                return dec_finish(1, (xe * p) // q)
+        else:
+            if q <= 4 * dec_digits(mx) + 4 and xe % q == 0:
+                let r = dx_exact_root(mx, q)
+                if r > 0 and dec_abs_int(p) <= 1000000000:
+                    return decimal_pow_int(Decimal(r, xe // q), p)
+    # y ln x beyond 10^6 in size: above the range or below it, whatever the digits.
+    let rough = dx_ln_try(mx, xe, 12)
+    let lmag = rough.exponent + dec_digits(dec_abs_int(rough.mid)) - 1
+    if yadj + lmag >= 6:
+        if (rough.mid > 0) == (yc > 0):
+            return Err(dec_overflow("pow: the result is above the range"))
+        return Ok(Decimal(0, 0))
+    var w = dx_first()
+    while w < dx_cap():
+        var a = dx_pow_try(mx, xe, yc, ye, yadj, w)
+        if negative:
+            set a = dx_neg(a)
+        let d = dx_decide(a)
+        if d.done:
+            return d.value
+        set w = w * 2
+    var a = dx_pow_try(mx, xe, yc, ye, yadj, w)
+    if negative:
+        set a = dx_neg(a)
+    return dx_settle(a)
+
+fn dx_trig(which: Int, x: Decimal) -> Result[Decimal, StdError]:
+    let s = dec_strip(x.coefficient, x.exponent)
+    let c = s.coefficient
+    let e = s.exponent
+    if c == 0:
+        if which == 1:
+            return Ok(Decimal(1, 0))
+        return Ok(Decimal(0, 0))
+    if e + dec_digits(dec_abs_int(c)) - 1 > 6144:
+        return Err(dec_overflow("the argument is beyond the range"))
+    var w = dx_first()
+    while w < dx_cap():
+        let d = dx_decide(dx_trig_try(which, c, e, w))
+        if d.done:
+            return d.value
+        set w = w * 2
+    return dx_settle(dx_trig_try(which, c, e, w))
+
+pub fn decimal_sin(x: Decimal) -> Result[Decimal, StdError]:
+    return dx_trig(0, x)
+
+pub fn decimal_cos(x: Decimal) -> Result[Decimal, StdError]:
+    return dx_trig(1, x)
+
+pub fn decimal_tan(x: Decimal) -> Result[Decimal, StdError]:
+    return dx_trig(2, x)
+
+pub fn decimal_atan(x: Decimal) -> Result[Decimal, StdError]:
+    let s = dec_strip(x.coefficient, x.exponent)
+    let c = s.coefficient
+    let e = s.exponent
+    if c == 0:
+        return Ok(Decimal(0, 0))
+    var w = dx_first()
+    while w < dx_cap():
+        let d = dx_decide(dx_atan_try(c, e, w))
+        if d.done:
+            return d.value
+        set w = w * 2
+    return dx_settle(dx_atan_try(c, e, w))
+
+pub fn decimal_atan2(y: Decimal, x: Decimal) -> Result[Decimal, StdError]:
+    let sy = dec_strip(y.coefficient, y.exponent)
+    let sx = dec_strip(x.coefficient, x.exponent)
+    let yc = sy.coefficient
+    let xc = sx.coefficient
+    if yc == 0 and xc == 0:
+        return Err(dx_domain("atan2(0, 0)"))
+    if yc == 0:
+        if xc > 0:
+            return Ok(Decimal(0, 0))
+        return Ok(decimal_pi())
+    if xc == 0:
+        return Ok(dx_half_pi_decimal(yc < 0))
+    var w = dx_first()
+    while w < dx_cap():
+        let d = dx_decide(dx_atan2_try(yc, sy.exponent, xc, sx.exponent, w))
+        if d.done:
+            return d.value
+        set w = w * 2
+    return dx_settle(dx_atan2_try(yc, sy.exponent, xc, sx.exponent, w))
+
+# -1 when |x| < 1, 0 when |x| = 1, 1 when |x| > 1.
+fn dx_unit_compare(c: Int, e: Int) -> Int:
+    return decimal_compare(Decimal(dec_abs_int(c), e), Decimal(1, 0))
+
+pub fn decimal_asin(x: Decimal) -> Result[Decimal, StdError]:
+    let s = dec_strip(x.coefficient, x.exponent)
+    let c = s.coefficient
+    let e = s.exponent
+    if c == 0:
+        return Ok(Decimal(0, 0))
+    let u = dx_unit_compare(c, e)
+    if u > 0:
+        return Err(dx_domain("asin of a number beyond -1 to 1"))
+    if u == 0:
+        return Ok(dx_half_pi_decimal(c < 0))
+    var w = dx_first()
+    while w < dx_cap():
+        let d = dx_decide(dx_asin_try(c, e, w))
+        if d.done:
+            return d.value
+        set w = w * 2
+    return dx_settle(dx_asin_try(c, e, w))
+
+pub fn decimal_acos(x: Decimal) -> Result[Decimal, StdError]:
+    let s = dec_strip(x.coefficient, x.exponent)
+    let c = s.coefficient
+    let e = s.exponent
+    if c == 0:
+        return Ok(dx_half_pi_decimal(false))
+    let u = dx_unit_compare(c, e)
+    if u > 0:
+        return Err(dx_domain("acos of a number beyond -1 to 1"))
+    if u == 0:
+        if c > 0:
+            return Ok(Decimal(0, 0))
+        return Ok(decimal_pi())
+    var w = dx_first()
+    while w < dx_cap():
+        let d = dx_decide(dx_acos_try(c, e, w))
+        if d.done:
+            return d.value
+        set w = w * 2
+    return dx_settle(dx_acos_try(c, e, w))
+
+# The constants below are digit strings computed by Python (big-integer series: pi by Machin's formula,
+# checked against Stormer's formula and the decimal module's recipe; ln 10 and ln 2 by the decimal
+# module's correctly rounded ln, checked against atanh series; 2/pi from pi), truncated, never rounded.
+
+# floor(pi x 10^1100): "3" and the first 1100 digits after the point.
+fn dx_pi_text() -> Text:
+    return "314159265358979323846264338327950288419716939937510582097494459230781640628620899862803482534211706798214808651328230664709384460955058223172535940812848111745028410270193852110555964462294895493038196442881097566593344612847564823378678316527120190914564856692346034861045432664821339360726024914127372458700660631558817488152092096282925409171536436789259036001133053054882046652138414695194151160943305727036575959195309218611738193261179310511854807446237996274956735188575272489122793818301194912983367336244065664308602139494639522473719070217986094370277053921717629317675238467481846766940513200056812714526356082778577134275778960917363717872146844090122495343014654958537105079227968925892354201995611212902196086403441815981362977477130996051870721134999999837297804995105973173281609631859502445945534690830264252230825334468503526193118817101000313783875288658753320838142061717766914730359825349042875546873115956286388235378759375195778185778053217122680661300192787661119590921642019893809525720106548586327886593615338182796823030195203530185296899577362259941389124972177528347913151"
+
+# floor(ln 10 x 10^1100).
+fn dx_ln10_text() -> Text:
+    return "230258509299404568401799145468436420760110148862877297603332790096757260967735248023599720508959829834196778404228624863340952546508280675666628736909878168948290720832555468084379989482623319852839350530896537773262884616336622228769821988674654366747440424327436515504893431493939147961940440022210510171417480036880840126470806855677432162283552201148046637156591213734507478569476834636167921018064450706480002775026849167465505868569356734206705811364292245544057589257242082413146956890167589402567763113569192920333765871416602301057030896345720754403708474699401682692828084811842893148485249486448719278096762712757753970276686059524967166741834857044225071979650047149510504922147765676369386629769795221107182645497347726624257094293225827985025855097852653832076067263171643095059950878075237103331011978575473315414218084275438635917781170543098274823850456480190956102992918243182375253577097505395651876975103749708886921802051893395072385392051446341972652872869651108625714921988499787488737713456862091670584980782805975119385444500997813114691593466624107184669231010759843831919129"
+
+# floor(ln 2 x 10^1100): the first 1100 digits after the point.
+fn dx_ln2_text() -> Text:
+    return "69314718055994530941723212145817656807550013436025525412068000949339362196969471560586332699641868754200148102057068573368552023575813055703267075163507596193072757082837143519030703862389167347112335011536449795523912047517268157493206515552473413952588295045300709532636664265410423915781495204374043038550080194417064167151864471283996817178454695702627163106454615025720740248163777338963855069526066834113727387372292895649354702576265209885969320196505855476470330679365443254763274495125040606943814710468994650622016772042452452961268794654619316517468139267250410380254625965686914419287160829380317271436778265487756648508567407764845146443994046142260319309673540257444607030809608504748663852313818167675143866747664789088143714198549423151997354880375165861275352916610007105355824987941472950929311389715599820565439287170007218085761025236889213244971389320378439353088774825970171559107088236836275898425891853530243634214367061189236789192372314672321720534016492568727477823445353476481149418642386776774406069562657379600867076257199184734022651462837904883062033061144630073719489"
+
+# The first 6900 digits of 2/pi after the point (2/pi = 0.6366...).
+fn dx_two_over_pi_text() -> Text:
+    return "636619772367581343075535053490057448137838582961825794990669376235587190536906140360455211065012343824291370907031832147571647384458314611511869642926799356916959867749636310292310985587701230754869571584869590646773449560966894516047329520456890799022863761847560347610695824481957643747751376342114892399785773600994689390957838443593292387132299624667945851218797794608751526299146267856964155983496557394439935472396799849771502340684715433724470075068642186190147952038957841459037335072237209977986541221308627102012881299111265588664091786992478392663362424067212143992535647949995331146617741119020280064962710257555398285243520488797504590725511058951562532272185831913927045249709256279843100098001191039428356227611187140526100840065270984083699246424962245824812585936356993836765740846301630224803486106427208868636563029898330890390985141599500621317563255927089637433019188293314876162799903630630831397388157435931234869370256146758046650182823773310525074600104490871884612845039801754671780150502243345268467810390325128997664933372580424494147514252454546768668568278987840517002313344212478434378039358226874839818986041726495262070323357771919883998021017550264517783533227384203141166060564161957195402555264310478797229364155998314767562392374951088247501728908757205465021044955121550155524427256270617363313114107733707198224283161544241410955984980503982997105188094376382337204659318564742310849623017797828087159079169637961309179080866598414261272614176015362759498870766355052763866027857619107882750734627112419119181801413583033207527354751751064499259812239862320876334395004140508516172926321994878747511037862653848841368177634219914015170954777174146477511317149437513738812920948583351694228474545367717840732729167856660035132317325413991163989834597161069802439574756378353220134812215221892492863237727907041291325256759238999289753340697427959390004158002735520159146894398432096010956043499819419151694273044559795613075989708333984459683315615107138972142018273824334685917233826893308141941570224808347357296398248847013273576083883174283099861995234744265443874647868149898168411324877007384899339964644598266224151878704559725131984310433111960403132144009353091951634160955046229781723704047640217351993556186196849931806428291412020908840944070093252692719037244201312620437495654558581223170428720334471819506898583921895909169792436803748503147673331583545135961743474666559026937805638014549308766972455522655322903692110389380242192851112148261351132128683950939866273963201307954026967165858734033126467413257344642923980599412479278935033776839366623816609002573577251457761535534246035190865800682588270075098242366434867431431756904939025326844531994623766387562879402754976920230076790822760152873570248813549694145027233416626069188435246887183747330259540749998994834212466393224405568578178406459538110810045644280994086958980415466945615491440398699572694247248284696191559747554622769231394009222822857625455452809474080429640229943691244628878720159129903812006678340884921385675094601741870585826263887604492339068397238834365134586676767107755165733262266026792528656608403582846914495370428271380704044538032027979073689427958499522063103923813588323419002390145062596137577816823271545742732168001260382378973757010179402699657163459005769213285329827804653978271015757696144362175334211316973688139793746460586529144099106666419812562629374302120563633119523659146773739690950410539991319828072647857284932561903051589936331564696389913055159672679975794999086079592749066517840732215833310083694540274155569138729890398901132030674277503346388916792977189896246552732455833226977394067714389532949570649609738007991239761608758453933709445470579965530861666425369931745496740244904434452847994533851388397673597709718236625133359619215284700046448466688207650317214211716964537612464536449981273543707833961775387231396389593123542118818061221596560395479536353461934660889867449634901605616036471496848818092301338958901525976155367623473692463785290977356264500649572425132781295533568526138225526047008140434983823280449501743907262136074962957736145359121552688401812676731807795183670695816711516974110469628984237566410929131517872774596515798859813730210894366637192289919943224507602932875378107177340182320780997026522481950646453746135968115018083422137657639620519309098186364725288931362046664626028393502297349181945248164486865523662424644662928000333224458424725121305034783806409852866455430645921887973083108526576480637984044253132208303833394012203163823399319287469611593542055329582808323055902017169039390588284065707897538017236663458113441299734417418628950231664546529648183123987886265360886352218317725313112022098452835560749684843697956416402086198723884548830160228438536265725429817596639077743155683173702471132088948045945699700956994914852528087066944302658239309043829662640937514974516528438994358860285229564162905741656718822889061919215260510383164960101378721928810469369196004081932249852135185898712762007247321500615211518093733678200854275908365162245727151516834482297999703159027607396841296825885540764555259025608390422195831751405656165812206063358571293061624082413247566346281088345001079665575006111549442432458227793684128963109090968660545693746797086536123762122992261074037206635685476856572517485364246286148562481591390473706011912314425067879843236736893905340190986876069801805784665531384832963469438040948521161777511763414013781770533652250522983805532124091725877378673314070653129660608407176905775828724868680870259687857797586128888750633952978047637605362017728559434514484332717575843377559207659149559089324114524052594782085048207311225397828474651113026395324021406209266639375763608872252578180848519158937885954965033072895440944108439924766082275293889593432053464273514531547171447892946901442674086742528047795912293583367676266383354714117649674872869119500244157842592783429824802435684913665577495386198359728113924945733864478829297238183436293447514516252740066042507030740486543035478522980799688004310670732378792599024907297391746852433648408780835979276497761950046842367376559631557823100738486476166123738175211235754512292950314461071188457329296787943122255052072353754656242870147328545051868489704377141604438528730510604804680902117171586223784328197536362763042768015818584766560086269344071638527491567994537364347612802318654841251444942795527056145701016334839243259340761248527449889127242033804947607625865289437554898185229490912351593201640757943654694970357672496226916764952013225379992878526321545524216983157380033821312125404753736402949224238261774944995508517051592296941562962471476231377724210970505670713202328859458491574477186771968132186773313752632214259456292737762398198757415092734690645252043449435208515217315737824856191915781693494423402530817599277305436667493677746271356051276488112649180013320489443674350"

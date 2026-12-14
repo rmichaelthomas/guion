@@ -22,6 +22,14 @@ The rules in [VERSIONING.md](../VERSIONING.md) govern bump decisions from 0.3.0.
 
 The one standing exception is the read compatibility for old Veritas project names. It is a migration aid and may be removed before 1.0 without a further deprecation period; see [compatibility and migrations](compatibility-and-migrations.md).
 
+## Formula versions
+
+`std:formula` versions are permanent. Once a version of the formula language ships, no Guion release, major or minor, changes a result its conformance corpus records: `formula_compile(source, 1)` and `formula_eval` on the result give the same answers in every later release, for every case in `language/conformance/formula-1/`, and a test in the default suite fails on any difference. This is the one surface exempt from the rule above that a minor release may change source: a minor release may not change it.
+
+A change to what a formula means is not made in place. It is a new version, `formula_compile(source, 2)`, added beside the old one; `formula_versions()` lists both, and version 1 keeps its behaviour for ever. Cases may be added to a version's corpus, but an expected result in it is never edited. The same holds for the formula text a version accepts and rejects (its error codes and spans are part of the recorded results). Every function is computed in `Decimal` by Guion code, with no `Float64` (the transcendental functions are correctly rounded and `RATE` and `IRR` follow a fixed iteration rule), so a recorded result is the same on every target, digit for digit.
+
+Everything else in `std:formula`, `std:decimal` and `std:currency_data` follows the rules above.
+
 ## Libraries and packages
 
 Library packages are distributed through the package registry (`guion add NAME`, `guion publish`). The registry's rules are in the [registry protocol](registry-protocol.md):

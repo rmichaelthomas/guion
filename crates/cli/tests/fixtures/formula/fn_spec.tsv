@@ -1,0 +1,205 @@
+value("2:00")			n:0.08333333333333333333333333333333333		6.13.34 VALUE: VALUE("2:00") is the same as 2/24
+value("2:00") == 2 / 24			b:true		6.13.34 VALUE: VALUE("2:00") is the same as 2/24
+value("5/21/2006")			n:13289		6.13.34 VALUE Table 20: 5/21/2006 (the table gives the format, the number is days since 1970-01-01)
+value("5/21/06")			n:13289		6.13.34 VALUE Table 20: 5/21/06 (the table gives the format, the number is days since 1970-01-01)
+value("5-21-2006")			n:13289		6.13.34 VALUE Table 20: 5-21-2006 (the table gives the format, the number is days since 1970-01-01)
+value("Oct 29, 2006")			n:13450		6.13.34 VALUE Table 20: Oct 29, 2006 (the table gives the format, the number is days since 1970-01-01)
+value("29 Oct 2006")			n:13450		6.13.34 VALUE Table 20: 29 Oct 2006 (the table gives the format, the number is days since 1970-01-01)
+value("October 29, 2006")			n:13450		6.13.34 VALUE Table 20: October 29, 2006 (the table gives the format, the number is days since 1970-01-01)
+value("29 October 2006")			n:13450		6.13.34 VALUE Table 20: 29 October 2006 (the table gives the format, the number is days since 1970-01-01)
+odd(0)			n:1		6.16.44 ODD: By definition, ODD(0) is 1
+fact(0)			n:1		6.16.32 FACT: F(0) = F(1) = 1
+fact(1)			n:1		6.16.32 FACT: F(0) = F(1) = 1
+t(5)			t:		6.20.22 T: T(5) produces an empty string, not "5"
+varp(5)			n:0		6.18.84 VARP: If only one number is provided, returns 0
+countblank(range(ref("a"), ref("b")))		n:0,e	n:1		6.13.8 COUNTBLANK: A cell with numeric value zero (0) is not blank
+iserr(ref("x"))	x=er:R_FORMULA_NA		b:false		6.13.15 ISERR: returns FALSE if given #N/A
+iserr(ref("x")) == if(isna(ref("x")), false, iserror(ref("x")))	x=er:R_FORMULA_NA		b:true		6.13.15 ISERR( X ) is the same as IF(ISNA(X), FALSE(), ISERROR(X))
+iserror(ref("x"))	x=er:R_FORMULA_NA		b:true		6.13.16 ISERROR: returns TRUE if given #N/A
+isnontext(ref("x")) == not istext(ref("x"))	x=er:R_FORMULA_NA		b:true		6.13.21 ISNONTEXT( X ) is equivalent to NOT(ISTEXT( X ))
+iserr(ref("x"))	x=er:R_DIV_ZERO		b:true		6.13.15 ISERR: returns FALSE if given #N/A
+iserr(ref("x")) == if(isna(ref("x")), false, iserror(ref("x")))	x=er:R_DIV_ZERO		b:true		6.13.15 ISERR( X ) is the same as IF(ISNA(X), FALSE(), ISERROR(X))
+iserror(ref("x"))	x=er:R_DIV_ZERO		b:true		6.13.16 ISERROR: returns TRUE if given #N/A
+isnontext(ref("x")) == not istext(ref("x"))	x=er:R_DIV_ZERO		b:true		6.13.21 ISNONTEXT( X ) is equivalent to NOT(ISTEXT( X ))
+iserr(ref("x"))	x=n:1		b:false		6.13.15 ISERR: returns FALSE if given #N/A
+iserr(ref("x")) == if(isna(ref("x")), false, iserror(ref("x")))	x=n:1		b:true		6.13.15 ISERR( X ) is the same as IF(ISNA(X), FALSE(), ISERROR(X))
+iserror(ref("x"))	x=n:1		b:false		6.13.16 ISERROR: returns TRUE if given #N/A
+isnontext(ref("x")) == not istext(ref("x"))	x=n:1		b:true		6.13.21 ISNONTEXT( X ) is equivalent to NOT(ISTEXT( X ))
+iserr(ref("x"))	x=t:x		b:false		6.13.15 ISERR: returns FALSE if given #N/A
+iserr(ref("x")) == if(isna(ref("x")), false, iserror(ref("x")))	x=t:x		b:true		6.13.15 ISERR( X ) is the same as IF(ISNA(X), FALSE(), ISERROR(X))
+iserror(ref("x"))	x=t:x		b:false		6.13.16 ISERROR: returns TRUE if given #N/A
+isnontext(ref("x")) == not istext(ref("x"))	x=t:x		b:true		6.13.21 ISNONTEXT( X ) is equivalent to NOT(ISTEXT( X ))
+iserr(ref("x"))	x=e		b:false		6.13.15 ISERR: returns FALSE if given #N/A
+iserr(ref("x")) == if(isna(ref("x")), false, iserror(ref("x")))	x=e		b:true		6.13.15 ISERR( X ) is the same as IF(ISNA(X), FALSE(), ISERROR(X))
+iserror(ref("x"))	x=e		b:false		6.13.16 ISERROR: returns TRUE if given #N/A
+isnontext(ref("x")) == not istext(ref("x"))	x=e		b:true		6.13.21 ISNONTEXT( X ) is equivalent to NOT(ISTEXT( X ))
+isnumber(true())			b:false		6.15.9 TRUE: if ISNUMBER(TRUE()) is TRUE then TRUE shall have the value 1; version 1 has a distinct Logical type, so ISNUMBER(TRUE()) is FALSE (6.13.22 allows it)
+and(12, 10)			!E_FORMULA_TYPE:4:6		6.15.1 Logical Functions: AND(12;10) produces TRUE; version 1 takes bools only, so R_FORMULA_TYPE (variance)
+mid("", 1, 0) == left("", 0)			b:true		6.20.15 MID: MID(T;1;Length) produces the same results as LEFT(T;Length)
+mid("", 1, 1) == left("", 1)			b:true		6.20.15 MID: MID(T;1;Length) produces the same results as LEFT(T;Length)
+mid("", 1, 3) == left("", 3)			b:true		6.20.15 MID: MID(T;1;Length) produces the same results as LEFT(T;Length)
+mid("", 1, 20) == left("", 20)			b:true		6.20.15 MID: MID(T;1;Length) produces the same results as LEFT(T;Length)
+left("", 0)			t:		6.20.12 LEFT: if T is empty or Length is 0, LEFT returns the empty string
+mid("hello", 1, 0) == left("hello", 0)			b:true		6.20.15 MID: MID(T;1;Length) produces the same results as LEFT(T;Length)
+mid("hello", 1, 1) == left("hello", 1)			b:true		6.20.15 MID: MID(T;1;Length) produces the same results as LEFT(T;Length)
+mid("hello", 1, 3) == left("hello", 3)			b:true		6.20.15 MID: MID(T;1;Length) produces the same results as LEFT(T;Length)
+mid("hello", 1, 20) == left("hello", 20)			b:true		6.20.15 MID: MID(T;1;Length) produces the same results as LEFT(T;Length)
+left("hello", 0)			t:		6.20.12 LEFT: if T is empty or Length is 0, LEFT returns the empty string
+mid("héllo wörld", 1, 0) == left("héllo wörld", 0)			b:true		6.20.15 MID: MID(T;1;Length) produces the same results as LEFT(T;Length)
+mid("héllo wörld", 1, 1) == left("héllo wörld", 1)			b:true		6.20.15 MID: MID(T;1;Length) produces the same results as LEFT(T;Length)
+mid("héllo wörld", 1, 3) == left("héllo wörld", 3)			b:true		6.20.15 MID: MID(T;1;Length) produces the same results as LEFT(T;Length)
+mid("héllo wörld", 1, 20) == left("héllo wörld", 20)			b:true		6.20.15 MID: MID(T;1;Length) produces the same results as LEFT(T;Length)
+left("héllo wörld", 0)			t:		6.20.12 LEFT: if T is empty or Length is 0, LEFT returns the empty string
+replace("abcdef", 2, 3, "XY") == left("abcdef", 2 - 1) + "XY" + mid("abcdef", 2 + 3, len("abcdef"))			b:true		6.20.17 REPLACE: REPLACE(T;Start;Len;New) is the same as LEFT(T;Start-1) & New & MID(T;Start+Len;LEN(T))
+replace("abcdef", 1, 0, "XY") == left("abcdef", 1 - 1) + "XY" + mid("abcdef", 1 + 0, len("abcdef"))			b:true		6.20.17 REPLACE: REPLACE(T;Start;Len;New) is the same as LEFT(T;Start-1) & New & MID(T;Start+Len;LEN(T))
+replace("abcdef", 7, 2, "XY") == left("abcdef", 7 - 1) + "XY" + mid("abcdef", 7 + 2, len("abcdef"))			b:true		6.20.17 REPLACE: REPLACE(T;Start;Len;New) is the same as LEFT(T;Start-1) & New & MID(T;Start+Len;LEN(T))
+replace("abcdef", 3, 100, "XY") == left("abcdef", 3 - 1) + "XY" + mid("abcdef", 3 + 100, len("abcdef"))			b:true		6.20.17 REPLACE: REPLACE(T;Start;Len;New) is the same as LEFT(T;Start-1) & New & MID(T;Start+Len;LEN(T))
+replace("", 1, 1, "XY") == left("", 1 - 1) + "XY" + mid("", 1 + 1, len(""))			b:true		6.20.17 REPLACE: REPLACE(T;Start;Len;New) is the same as LEFT(T;Start-1) & New & MID(T;Start+Len;LEN(T))
+replace("héllo", 2, 1, "XY") == left("héllo", 2 - 1) + "XY" + mid("héllo", 2 + 1, len("héllo"))			b:true		6.20.17 REPLACE: REPLACE(T;Start;Len;New) is the same as LEFT(T;Start-1) & New & MID(T;Start+Len;LEN(T))
+weekday(ref("d"), 1)	d=d:19729		n:1		6.10.21 WEEKDAY Table 6: type 1, Sunday
+weekday(ref("d"), 1)	d=d:19730		n:2		6.10.21 WEEKDAY Table 6: type 1, Monday
+weekday(ref("d"), 1)	d=d:19731		n:3		6.10.21 WEEKDAY Table 6: type 1, Tuesday
+weekday(ref("d"), 1)	d=d:19732		n:4		6.10.21 WEEKDAY Table 6: type 1, Wednesday
+weekday(ref("d"), 1)	d=d:19733		n:5		6.10.21 WEEKDAY Table 6: type 1, Thursday
+weekday(ref("d"), 1)	d=d:19734		n:6		6.10.21 WEEKDAY Table 6: type 1, Friday
+weekday(ref("d"), 1)	d=d:19735		n:7		6.10.21 WEEKDAY Table 6: type 1, Saturday
+weekday(ref("d"), 2)	d=d:19729		n:7		6.10.21 WEEKDAY Table 6: type 2, Sunday
+weekday(ref("d"), 2)	d=d:19730		n:1		6.10.21 WEEKDAY Table 6: type 2, Monday
+weekday(ref("d"), 2)	d=d:19731		n:2		6.10.21 WEEKDAY Table 6: type 2, Tuesday
+weekday(ref("d"), 2)	d=d:19732		n:3		6.10.21 WEEKDAY Table 6: type 2, Wednesday
+weekday(ref("d"), 2)	d=d:19733		n:4		6.10.21 WEEKDAY Table 6: type 2, Thursday
+weekday(ref("d"), 2)	d=d:19734		n:5		6.10.21 WEEKDAY Table 6: type 2, Friday
+weekday(ref("d"), 2)	d=d:19735		n:6		6.10.21 WEEKDAY Table 6: type 2, Saturday
+weekday(ref("d"), 3)	d=d:19729		n:6		6.10.21 WEEKDAY Table 6: type 3, Sunday
+weekday(ref("d"), 3)	d=d:19730		n:0		6.10.21 WEEKDAY Table 6: type 3, Monday
+weekday(ref("d"), 3)	d=d:19731		n:1		6.10.21 WEEKDAY Table 6: type 3, Tuesday
+weekday(ref("d"), 3)	d=d:19732		n:2		6.10.21 WEEKDAY Table 6: type 3, Wednesday
+weekday(ref("d"), 3)	d=d:19733		n:3		6.10.21 WEEKDAY Table 6: type 3, Thursday
+weekday(ref("d"), 3)	d=d:19734		n:4		6.10.21 WEEKDAY Table 6: type 3, Friday
+weekday(ref("d"), 3)	d=d:19735		n:5		6.10.21 WEEKDAY Table 6: type 3, Saturday
+weekday(ref("d"), 11)	d=d:19729		n:7		6.10.21 WEEKDAY Table 6: type 11, Sunday
+weekday(ref("d"), 11)	d=d:19730		n:1		6.10.21 WEEKDAY Table 6: type 11, Monday
+weekday(ref("d"), 11)	d=d:19731		n:2		6.10.21 WEEKDAY Table 6: type 11, Tuesday
+weekday(ref("d"), 11)	d=d:19732		n:3		6.10.21 WEEKDAY Table 6: type 11, Wednesday
+weekday(ref("d"), 11)	d=d:19733		n:4		6.10.21 WEEKDAY Table 6: type 11, Thursday
+weekday(ref("d"), 11)	d=d:19734		n:5		6.10.21 WEEKDAY Table 6: type 11, Friday
+weekday(ref("d"), 11)	d=d:19735		n:6		6.10.21 WEEKDAY Table 6: type 11, Saturday
+weekday(ref("d"), 12)	d=d:19729		n:6		6.10.21 WEEKDAY Table 6: type 12, Sunday
+weekday(ref("d"), 12)	d=d:19730		n:7		6.10.21 WEEKDAY Table 6: type 12, Monday
+weekday(ref("d"), 12)	d=d:19731		n:1		6.10.21 WEEKDAY Table 6: type 12, Tuesday
+weekday(ref("d"), 12)	d=d:19732		n:2		6.10.21 WEEKDAY Table 6: type 12, Wednesday
+weekday(ref("d"), 12)	d=d:19733		n:3		6.10.21 WEEKDAY Table 6: type 12, Thursday
+weekday(ref("d"), 12)	d=d:19734		n:4		6.10.21 WEEKDAY Table 6: type 12, Friday
+weekday(ref("d"), 12)	d=d:19735		n:5		6.10.21 WEEKDAY Table 6: type 12, Saturday
+weekday(ref("d"), 13)	d=d:19729		n:5		6.10.21 WEEKDAY Table 6: type 13, Sunday
+weekday(ref("d"), 13)	d=d:19730		n:6		6.10.21 WEEKDAY Table 6: type 13, Monday
+weekday(ref("d"), 13)	d=d:19731		n:7		6.10.21 WEEKDAY Table 6: type 13, Tuesday
+weekday(ref("d"), 13)	d=d:19732		n:1		6.10.21 WEEKDAY Table 6: type 13, Wednesday
+weekday(ref("d"), 13)	d=d:19733		n:2		6.10.21 WEEKDAY Table 6: type 13, Thursday
+weekday(ref("d"), 13)	d=d:19734		n:3		6.10.21 WEEKDAY Table 6: type 13, Friday
+weekday(ref("d"), 13)	d=d:19735		n:4		6.10.21 WEEKDAY Table 6: type 13, Saturday
+weekday(ref("d"), 14)	d=d:19729		n:4		6.10.21 WEEKDAY Table 6: type 14, Sunday
+weekday(ref("d"), 14)	d=d:19730		n:5		6.10.21 WEEKDAY Table 6: type 14, Monday
+weekday(ref("d"), 14)	d=d:19731		n:6		6.10.21 WEEKDAY Table 6: type 14, Tuesday
+weekday(ref("d"), 14)	d=d:19732		n:7		6.10.21 WEEKDAY Table 6: type 14, Wednesday
+weekday(ref("d"), 14)	d=d:19733		n:1		6.10.21 WEEKDAY Table 6: type 14, Thursday
+weekday(ref("d"), 14)	d=d:19734		n:2		6.10.21 WEEKDAY Table 6: type 14, Friday
+weekday(ref("d"), 14)	d=d:19735		n:3		6.10.21 WEEKDAY Table 6: type 14, Saturday
+weekday(ref("d"), 15)	d=d:19729		n:3		6.10.21 WEEKDAY Table 6: type 15, Sunday
+weekday(ref("d"), 15)	d=d:19730		n:4		6.10.21 WEEKDAY Table 6: type 15, Monday
+weekday(ref("d"), 15)	d=d:19731		n:5		6.10.21 WEEKDAY Table 6: type 15, Tuesday
+weekday(ref("d"), 15)	d=d:19732		n:6		6.10.21 WEEKDAY Table 6: type 15, Wednesday
+weekday(ref("d"), 15)	d=d:19733		n:7		6.10.21 WEEKDAY Table 6: type 15, Thursday
+weekday(ref("d"), 15)	d=d:19734		n:1		6.10.21 WEEKDAY Table 6: type 15, Friday
+weekday(ref("d"), 15)	d=d:19735		n:2		6.10.21 WEEKDAY Table 6: type 15, Saturday
+weekday(ref("d"), 16)	d=d:19729		n:2		6.10.21 WEEKDAY Table 6: type 16, Sunday
+weekday(ref("d"), 16)	d=d:19730		n:3		6.10.21 WEEKDAY Table 6: type 16, Monday
+weekday(ref("d"), 16)	d=d:19731		n:4		6.10.21 WEEKDAY Table 6: type 16, Tuesday
+weekday(ref("d"), 16)	d=d:19732		n:5		6.10.21 WEEKDAY Table 6: type 16, Wednesday
+weekday(ref("d"), 16)	d=d:19733		n:6		6.10.21 WEEKDAY Table 6: type 16, Thursday
+weekday(ref("d"), 16)	d=d:19734		n:7		6.10.21 WEEKDAY Table 6: type 16, Friday
+weekday(ref("d"), 16)	d=d:19735		n:1		6.10.21 WEEKDAY Table 6: type 16, Saturday
+weekday(ref("d"), 17)	d=d:19729		n:1		6.10.21 WEEKDAY Table 6: type 17, Sunday
+weekday(ref("d"), 17)	d=d:19730		n:2		6.10.21 WEEKDAY Table 6: type 17, Monday
+weekday(ref("d"), 17)	d=d:19731		n:3		6.10.21 WEEKDAY Table 6: type 17, Tuesday
+weekday(ref("d"), 17)	d=d:19732		n:4		6.10.21 WEEKDAY Table 6: type 17, Wednesday
+weekday(ref("d"), 17)	d=d:19733		n:5		6.10.21 WEEKDAY Table 6: type 17, Thursday
+weekday(ref("d"), 17)	d=d:19734		n:6		6.10.21 WEEKDAY Table 6: type 17, Friday
+weekday(ref("d"), 17)	d=d:19735		n:7		6.10.21 WEEKDAY Table 6: type 17, Saturday
+date(2024.9, 1.9, 1.9)			d:19723		6.10.2 DATE: Fractional values are truncated
+date(2024, 14, 1)			d:20120		6.10.2 DATE: Month > 12 rolls over the date
+date(2024, 2, 31)			d:19784		6.10.2 DATE: Day > days of Month rolls over the date
+time(36, 90, 120)			n:1.563888888888888888888888888888889		6.10.18 TIME: Hours, Minutes and Seconds may be any number
+hour(0.75)			n:18		6.10.11 HOUR: Hour = INT(DayFraction * 24)
+minute(0.76)			n:14		6.10.13 MINUTE: Minute = (MOD(ROUND(T * 86400); 3600) - Second) / 60
+second(0.7600001)			n:24		6.10.17 SECOND: Second = MOD(ROUND(T * 86400); 60) (rounds to the nearest second)
+min(range(ref("a"), ref("b")))		t:x,e	n:0		6.18.48 MIN: Returns zero if no numbers are provided in the list
+average(range(ref("a"), ref("b")))		t:x,e	er:R_DIV_ZERO		6.18.3 AVERAGE: Constraints: at least one Number; returns an Error if no Numbers provided
+stdev(1)			er:R_DIV_ZERO		6.18.72 STDEV: Returns an Error if less than two Numbers are provided
+var(1)			er:R_DIV_ZERO		6.18.82 VAR: Returns an Error if less than two Numbers are provided
+stdevp(range(ref("a"), ref("b")))		t:x	er:R_DIV_ZERO		6.18.74 STDEVP: COUNT(N) >= 1
+count(range(ref("a"), ref("b")))		n:1,er:R_FORMULA_NA,t:x,e	n:1		6.13.6 COUNT: Only numbers in references are counted; does not propagate Error values
+counta(range(ref("a"), ref("b")))		n:1,er:R_FORMULA_NA,t:,e	n:3		6.13.7 COUNTA: Errors and the empty string are not blank
+countif(range(ref("a"), ref("b")), "=0")		n:0,e,n:1	n:1		4.11.8 Criterion: Note: "=0" does not match empty cells
+countif(range(ref("a"), ref("b")), "<>1")		n:0,e,n:1	n:2		4.11.8 Criterion: <> with a value matches any cell content except the value, including empty cells
+countif(range(ref("a"), ref("b")), "=")		n:0,e,n:1	n:1		4.11.8 Criterion: = with an empty value matches empty cells
+countif(range(ref("a"), ref("b")), "<>")		n:0,e,n:1	n:2		4.11.8 Criterion: <> with an empty value matches non-empty cells
+countif(range(ref("a"), ref("b")), "apple")		t:apple,t:Apple,t:pineapple	n:1		3.4 HOST settings: case-sensitive, whole cell, no wildcards
+dcount(range(ref("a"), ref("b")), range(ref("c"), ref("d")))		t:k,t:v/t:a,n:1/t:b,t:x/t:a,n:2|t:k/t:a	n:2		6.9.3 DCOUNT: If the Field argument is omitted, DCOUNT returns the count of all records that satisfy the criteria
+index(range(ref("a"), ref("b")), 2, 1)		n:1,n:2/n:3,n:4	n:3		6.14.6 INDEX: the value at the given Row and Column, numbered from 1
+index(range(ref("a"), ref("b")), 3, 1)		n:1,n:2/n:3,n:4	er:R_FORMULA_NUM		6.14.6 INDEX: a Row greater than the dimension is an Error
+match(5, range(ref("a"), ref("b")), 1)		n:1,n:3,n:5,n:5,n:9	n:4		6.14.9 MATCH: MatchType 1: from a sequence of identical values <= Search the last value is taken
+match(5, range(ref("a"), ref("b")), -1)		n:9,n:5,n:5,n:3,n:1	n:3		6.14.9 MATCH: MatchType -1: from a sequence of identical values >= Search the last value is taken
+match(1, range(ref("a"), ref("b")), 0)		t:x,t:1	er:R_FORMULA_NA		6.14.9 MATCH: If Search is of type Number and the value found is of type Text, the #N/A Error is returned
+vlookup("x", range(ref("a"), ref("b")), 2)		n:1,n:2/n:3,n:4	er:R_FORMULA_NA		6.14.12 VLOOKUP: If Lookup is of type Text and the value found is of type Number, the #N/A Error is returned
+vlookup(4, range(ref("a"), ref("b")), 2)		n:1,t:a/n:3,t:b/n:5,t:c	t:b		6.14.12 VLOOKUP: if none is found the largest entry less than Lookup is taken as a match
+vlookup(0, range(ref("a"), ref("b")), 2)		n:1,t:a/n:3,t:b	er:R_FORMULA_NA		6.14.12 VLOOKUP: if there is no data less than or equal to Lookup, #N/A
+hlookup(4, range(ref("a"), ref("b")), 2)		n:1,n:3,n:5/t:a,t:b,t:c	t:b		6.14.5 HLOOKUP: the same rule over the first row
+match("b", range(ref("a"), ref("b")), 0)		t:A,t:B,t:C	n:2		6.14.9 MATCH: For Text the comparison is case-insensitive
+vlookup("b", range(ref("a"), ref("b")), 2, false)		t:A,n:1/t:B,n:2	er:R_FORMULA_NA		6.14.12 VLOOKUP: silent on case; HOST-CASE-SENSITIVE is true (variance from MATCH)
+sln(30000, 7500, 10)			n:2250		6.12.45 SLN: straight-line depreciation; the section gives no equation, (Cost - Salvage) / LifeTime is the definition (not a stated example)
+syd(30000, 7500, 10, 1)			n:4090.909090909090909090909090909091		6.12.46 SYD: (Cost - Salvage) * (LifeTime + 1 - Period) * 2 / ((LifeTime + 1) * LifeTime)
+ddb(2400, 300, 10, 1)			n:480		6.12.14 DDB: the algorithm for non-integer Period, first period: oldValue = Cost, newValue = Cost * (1 - rate), rate = DeclinationFactor / LifeTime
+npv(0.1, 110)			n:100		6.12.30 NPV: sum of Values(i) / (1 + Rate)^i
+fv(0, 10, -100)			n:1000		6.12.20 FV: solves the equation of 6.12.41 PV; with Rate 0 that is Fv = -Pv - Payment * Nper
+pv(0, 10, -100, 50)			n:950		6.12.41 PV: If Rate is 0, PV = -Fv - Payment * Nper
+pmt(0, 10, 1000)			n:-100		6.12.36 PMT: If Rate is 0, Pv = -Fv - PMT * Nper
+nper(0, -100, 1000)			n:10		6.12.29 NPER: If Rate is 0, Pv = -Fv - Payment * NPER
+degrees(pi())			n:180		6.16.25 DEGREES: N * 180 / pi
+radians(180)			n:3.141592653589793238462643383279503		6.16.49 RADIANS: N * PI() / 180
+even(-1.5)			n:-2		6.16.30 EVEN: the even integer whose sign is the same as N and whose absolute value is >= |N|
+odd(-1.5)			n:-3		6.16.44 ODD: the odd integer whose sign is the same as N and whose absolute value is >= |N|
+round(2.5)			n:3		6.17.5 ROUND: If X is halfway between the two nearest values, the result rounds away from zero
+round(-2.5)			n:-3		6.17.5 ROUND: halfway rounds away from zero
+round(1234.5678, -2)			n:1200		6.17.5 ROUND: If Digits is negative, round to the left of the decimal point by -Digits places
+int(-2.5)			n:-3		6.17.2 INT: Rounding is towards negative infinity
+trunc(-2.5)			n:-2		6.17.8 TRUNC: If B is zero, or absent, truncate to an integer
+mod(-7, 3)			n:2		6.16.42 MOD: The remainder has the same sign as B
+mod(7, -3)			n:-2		6.16.42 MOD: The remainder has the same sign as B
+log(100)			n:2		6.16.40 LOG: if the base is not specified, the logarithm base 10 is returned
+proper("hello wORLD")			t:Hello World		6.20.16 PROPER: a letter preceded by a non-letter (or first) is uppercased, a letter preceded by a letter is lowercased
+trim("  a   b  ")			t:a b		6.20.24 TRIM: remove leading and trailing spaces, replace internal multiple spaces with a single space
+upper("abc xyz")			t:ABC XYZ		6.20.27 UPPER: All Evaluators shall convert a-z to A-Z
+lower("ABC XYZ")			t:abc xyz		6.20.14 LOWER: All Evaluators shall convert A-Z to a-z
+exact("a", "A")			b:false		6.20.8 EXACT: equal, including case
+substitute("aXbXc", "X", "-", 2)			t:aXb-c		6.20.21 SUBSTITUTE: only the Which-th occurrence is replaced
+substitute("abc", "", "-")			t:abc		6.20.21 SUBSTITUTE: if Old has length 0, the value of T is returned
+rept("ab", 0)			t:		6.20.18 REPT: if Count is zero, an empty string is returned
+rept("ab", -1)			er:R_FORMULA_NUM		6.20.18 REPT: If Count < 0, the result is Error
+left("abc", -1)			er:R_FORMULA_NUM		6.20.12 LEFT: if Length < 0, an Error is returned
+find("c", "abc")			n:3		6.20.9 FIND: the character position where Search is first found, from 1
+find("C", "abc")			er:R_FORMULA_NA		6.20.9 FIND: case-sensitive; an Error if the text is not found
+len("héllo")			n:5		6.20.13 LEN: the number of characters (not bytes)
+sqrt(-1)			er:R_FORMULA_NUM		6.16.58 SQRT: an Error if given a negative number
+ln(0)			er:R_FORMULA_NUM		6.16.39 LN: X > 0
+mod(5, 0)			er:R_DIV_ZERO		6.16.42 MOD: B != 0
+acos(2)			er:R_FORMULA_NUM		6.16.3 ACOS: -1 <= N <= 1
+fact(-1)			er:R_FORMULA_NUM		6.16.32 FACT: F >= 0
+atan2(0, 0)			er:R_FORMULA_NUM		6.16.10 ATAN2: ATAN2(0;0) is implementation-defined (Error)
+na()			er:R_FORMULA_NA		6.13.27 NA: returns the Error #N/A
+n(true)			n:1		6.13.26 N: If X is of type Logical, 1 is returned if TRUE else 0
+n(false)			n:0		6.13.26 N: If X is of type Logical, 1 is returned if TRUE else 0
+product(range(ref("a"), ref("b")))		n:2,t:x,n:3	n:6		6.16.47 PRODUCT: the product of the Numbers (and only the Numbers, i.e., not Text inside ranges)
+sum(range(ref("a"), ref("b")), 1)		n:2,t:x,n:3	n:6		6.16.61 SUM: Adds Numbers (and only Numbers) together
+columns(range(ref("a"), ref("b")))		n:1,n:2,n:3/n:4,n:5,n:6	n:3		6.13.5 COLUMNS: the number of columns in the range
+rows(range(ref("a"), ref("b")))		n:1,n:2,n:3/n:4,n:5,n:6	n:2		6.13.30 ROWS: the number of rows in the range

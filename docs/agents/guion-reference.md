@@ -28,7 +28,7 @@ Everyday forms: see `docs/reference.md`.
 `map_record_get(map, key, "field")` reads a statically checked field from a `Map[Text, Record]`; `map_record_set(map, key, "field", value)` returns an updated map after replacing that field. For a nested `Map[Text, Map[Text, Record]]`, pass both keys before the field name: `map_record_get(map, outer_key, inner_key, "field")` and `map_record_set(map, outer_key, inner_key, "field", value)`. The field name must be a text literal, and the compiler checks the map's record type, field existence, and value type. Missing keys fail with `R_MAP_KEY`. These expressions preserve map and record value semantics: assigning an update back to the same mutable local may reuse uniquely owned storage; any shared outer map, nested map, or record fields are copied as needed so aliases keep their previous values.
 
 - `Int` is arbitrary precision subject to the configured digit ceiling. Integer `/` truncates toward zero, `//` rounds down, and `%` follows the divisor sign so `a == (a // b) * b + (a % b)`; all report `R_DIV_ZERO` for a zero divisor. `Float64` stores finite IEEE 754 binary64 values. Operations that overflow to infinity or NaN fail with `R_FLOAT_NONFINITE`; division by either signed zero fails with `R_DIV_ZERO`; `sqrt` of a negative value fails with `R_MATH_DOMAIN`. Python interop transports Float64 through round-trippable decimal strings and rejects non-finite values. Lists are homogeneous, immutable value sequences; indexing is zero-based and out-of-range access is a runtime error. `list_push` and `list_set` return immutable lists, and `list_set` requires an existing index. When `set name = list_push(name, value)` or `set name = list_set(name, index, value)` updates a mutable local, the compiler may reuse uniquely owned storage and copies if any alias exists; this is unobservable and preserves immutable value behavior. Maps are immutable `Map[Text, T]` values with unique literal keys, homogeneous values, deterministic key iteration, immutable `map_set` updates, membership checks via `map_has`, and traced errors for missing keys. Map values may be passed between functions, serialized in versioned artifacts, and crossed through the Python bridge as string-keyed dictionaries when `T` is bridge-supported. Empty lists and maps use their expected type from annotations, function results or parameters, enclosing collections, and typed operations; uncontextualized empty literals produce a diagnostic. `Json` is a bounded JSON tree; object keys are text, duplicate keys are rejected, and object encoding sorts keys. JSON values require explicit accessors and do not silently coerce to source types. Records are immutable ordered named fields, constructed positionally (for example, `Point(3, 4)`) and accessed by field name (`point.x`). Construction requires every field with its exact declared type; record and field names are unique; equality is structural for the same record type. Unknown fields/types and malformed schemas are rejected. Records serialize in compiled artifacts, but are not supported through the Python bridge yet. First-class functions remain for subsequent implementation steps. `Option[T]` supports `Some(value)` and `None` inside functions declared to return `Option[T]`; `is_some(option)` tests presence and `unwrap(option)` returns the value or raises `R_OPTION_UNWRAP`. `Result[T, E]` is available for file operations, JSON parsing, and `parallel_map`; inspect results with `is_ok`, `unwrap`, and `error`. `Ok`, `Err`, postfix `?`, and exhaustive `match` statements are available for `Result[T, E]`.
-- Integers compare by mathematical value. Text is Unicode scalar sequence data; `+` concatenates text. Equality requires equal runtime types.
+- Integers compare by mathematical value. Text is Unicode scalar sequence data; `+` concatenates text. Equality requires equal runtime types. `< <= > >=` order two `Int`, two `Float64`, two `Text` or two `Bool` values (artifact format 108); `false` is less than `true`, so `false < true` is `true`, and a mixed pair such as `true < 1` is `E_TYPE_OPERATOR`.
 - Locals are frame-owned values. `let` cannot be assigned; `var` can. Each invocation owns its locals. Calls have a bounded stack depth, instructions consume a configurable budget, and output is captured per instance. A shared cumulative estimated guest-data allocation budget covers input values, collection and record construction, text/byte/JSON values, host results, and output rendering across nested calls and parallel workers; exhaustion reports `R_ALLOCATION_LIMIT`. The default is 256 MiB. Under the `guion` command line the limit bounds memory the program holds rather than memory ever allocated, and there is no instruction limit unless `[runtime] instruction_limit` sets one (see `host-api.md`). Interpreter/JIT frames, operand stacks, and scalar arithmetic temporaries are excluded so changing execution backend does not change this limit. Integer growth is bounded separately by `max_integer_digits`. This is language-level estimate accounting, not an exact process-memory ceiling; limits for output, file bytes, text size, collection size, integer digits, and source/artifact size are separate.
 - `print(value)` writes its display form plus one newline to the instance output buffer; under plain `guion run` (and `HostPolicy::with_streaming_output(true)`) it is instead written to stdout and flushed at once (native code batches its prints in 2 ms steps, at loop back-edges once a held line is 2 ms old and at function end; a fallback to the VM never repeats a line), still counted against `output_limit_bytes`, and a closed pipe is `R_OUTPUT_CLOSED`. `guion run --json` keeps buffering. `args()` returns all CLI arguments as `List[Text]`; `args_from(start)` returns the suffix beginning at a zero-based index and reports `R_ARGUMENT_INDEX` for a negative or past-end index. `env(name) -> Option[Text]` reads one environment variable only when its exact name is granted in `[environment].variables` in `guion.toml` (or by an embedding `HostPolicy`); an ungranted name raises `R_ENV_DENIED`, and an unset granted name returns `None`. `read_text(path) -> Result[Text, FileError]`, `write_text(path, content) -> Result[Unit, FileError]`, `read_bytes(path) -> Result[Bytes, FileError]`, and `write_bytes(path, content) -> Result[Unit, FileError]` are host operations; runtime embedders grant a project root and read/write rights in `HostPolicy`. The CLI grants the source or artifact directory; `guion run --file-root DIRECTORY` adds a further root. Reads search roots in grant order; writes use the last granted root. Relative paths only are accepted, parent traversal is rejected, and canonicalized symlink targets must remain under one granted root. Access/path/filesystem failures return `FileError`; configured size-limit failures remain runtime errors. This is a path policy, not an OS security sandbox. Bytes preserve arbitrary byte sequences and are limited by `max_file_bytes`.
 - `http_get(url) -> Result[Text, HttpError]` performs a bounded GET for HTTP or HTTPS text. Network is denied by default. Embedders explicitly grant exact hostnames through `HostPolicy`; CLI projects list them under `[network].hosts` in `guion.toml`. A redirect is followed only when its destination hostname is also granted. The client sends no `Accept-Encoding`; a response sent with `Content-Encoding` `zstd`, `br`, `gzip`, `x-gzip` or `deflate` is decoded within the byte ceiling, and stacked or other encodings are `R_HTTP_ENCODING`. Timeouts, response byte ceilings, and redirect counts are configurable; non-2xx statuses and transport/encoding failures return `HttpError`, inspectable through `http_error_code` and `http_error_message`. Host allowlists do not prevent DNS rebinding or provide OS-level egress confinement.
@@ -58,6 +58,8 @@ Everyday forms: see `docs/reference.md`.
 - The complete `std:regex` (format 104) adds Python's `re` features on Guion's own engine: backreferences, lookahead and lookbehind, atomic groups, possessive quantifiers and conditionals (these run on a backtracking engine that stops with `E_REGEX_LIMIT` after a step budget; every other pattern runs on automata in time linear in the subject), compiled patterns (`regex_compile`), match records with scalar positions, `regex_sub`, `regex_split_limit`, `regex_replace_count` and `regex_replace_with`, and the error codes `E_REGEX_SYNTAX`, `E_REGEX_SIZE`, `E_REGEX_LIMIT`, `E_REGEX_FLAGS` and `E_REGEX_TEMPLATE`. Unicode classes and case folding are Unicode 18.0.0. See `docs/reference.md`.
 - XML, text encodings and mail (artifact format 105): `std:xml` reads, edits and writes XML 1.0 with namespaces (`xml_parse`, `xml_parse_limits`, `xml_new`, the node readers `xml_root`, `xml_kind`, `xml_name`, `xml_attributes`, `xml_attribute`, `xml_children`, `xml_child_elements`, `xml_parent`, `xml_text`, the editors `xml_set_attribute`, `xml_remove_attribute`, `xml_set_text`, `xml_append_element`, `xml_insert_element_before`, `xml_append_text`, `xml_remove`, `xml_render`, the stream `xml_reader`, `xml_reader_file`, `xml_next`, `xml_skip`, the writer `xml_writer`, `xml_write_declaration`, `xml_write_start`, `xml_write_text`, `xml_write_end`, `xml_writer_finish`, and `xml_escape_text`, `xml_escape_attribute`); a DOCTYPE with an internal subset and every entity declaration are refused, and an unedited UTF-8 document renders back byte for byte. The errors are `E_XML_PARSE`, `E_XML_ENCODING`, `E_XML_DOCTYPE`, `E_XML_NAMESPACE`, `E_XML_LIMIT`, `E_XML_NODE`, `E_XML_EDIT` and `E_XML_WRITE`. `std:encoding` decodes every WHATWG Encoding Standard encoding (`encoding_decode`, `encoding_decode_strict`, `encoding_name`; `E_ENCODING_LABEL`, `E_ENCODING_INVALID`, `E_ENCODING_UNAVAILABLE`) and has `quoted_printable_decode` and `quoted_printable_encode`. `std:mime` parses mail tolerantly (`mime_parse`, with defects named by stable codes), reads headers, addresses, dates, ids, bodies and attachments, and builds messages (`mime_build`); the errors are `E_MIME_PARSE`, `E_MIME_LIMIT` and `E_MIME_DRAFT`. See `docs/reference.md`.
 - Sealing, strict DAG-CBOR decoding, multiformats and merging (artifact format 107): `std:crypto` seals with XChaCha20-Poly1305 (`crypto_seal`, `crypto_seal_with_nonce`, `crypto_open`; `E_SEAL_FORMAT`, `E_SEAL_OPEN`, `E_CRYPTO_INPUT`). `std:encoding` decodes canonical DAG-CBOR strictly (`dagcbor_decode`; `E_DAGCBOR_DECODE`) and has base32 lower (`E_BASE32`), varints (`varint_encode`, `varint_decode`; `E_VARINT`), base58btc (`E_BASE58`), multibase (`E_MULTIBASE`) and Ed25519 `did:key` (`did_key_from_ed25519`, `did_key_ed25519_public_key`; `E_DID_KEY`). `std:merge` has hybrid logical clocks (`hlc_zero`, `hlc_send`, `hlc_receive`, `hlc_compare`, `hlc_to_text`, `hlc_from_text`; `E_HLC`, `E_HLC_DRIFT`, `E_HLC_COUNTER`), last-write-wins values (`lww_merge`) and Fugue sequences (`fugue_new`, `fugue_insert_at`, `fugue_remove_at`, `fugue_apply_insert`, `fugue_apply_remove`, `fugue_length`, `fugue_pending`, `fugue_id_at`, `fugue_index_of`, `fugue_slices`; `E_MERGE_ID`, `E_MERGE_RUN`, `E_MERGE_INDEX`). Only the sealing and decoding functions need format 107; the rest are written in Guion. See `docs/reference.md`.
+- Exact decimals (no format change; written in Guion): `std:decimal` has `record Decimal: coefficient: Int, exponent: Int` (value = coefficient x 10^exponent) and follows IEEE 754 decimal128 and Python's `decimal` in the context `prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144`: a result is the exact value rounded once, half to even, to at most 34 significant digits; the adjusted exponent of a non-zero result lies in -6143 to 6144 (above it is `R_DECIMAL_OVERFLOW`; below it the result is subnormal, rounded to a multiple of 10^-6176, and may be zero); there is no NaN, no infinity and no negative zero. Every Decimal a public function returns is normalized (trailing zeros stripped, zero is `Decimal(0, 0)`), so `==` is equality of value. Functions: `decimal_zero`, `decimal_from_int`, `decimal_parse(text)` (optional sign, digits with an optional point, optional exponent; nothing else, `E_DECIMAL_PARSE`), `decimal_to_text` (plain notation for exponents -40 to 40, scientific otherwise; `decimal_parse` reads it back), `decimal_add`, `decimal_sub`, `decimal_mul`, `decimal_div` (`1 / 3` is 34 threes), `decimal_div_floor` and `decimal_rem` (as `//` and `%` for Int; the integer part of the quotient must have at most 34 digits), `decimal_neg`, `decimal_abs`, `decimal_compare` (-1, 0 or 1), `decimal_round(value, places, mode)` (negative places round to tens; modes `"half_even"`, `"half_up"`, `"down"`, `"up"`, `"floor"`, `"ceiling"`; another mode is `E_DECIMAL_MODE`), `decimal_pow_int(base, exponent)` (the exact power rounded once, for a negative exponent the exact reciprocal rounded once), `decimal_is_integer`, `decimal_to_int` (truncates toward zero), `decimal_to_float` and `decimal_from_float` (`0.1` becomes exactly 0.1, and the round trip of any finite Float64 is exact). The elementary functions are correctly rounded (the exact value rounded once, in the same context) and computed over `Int` alone, so they give the same result on every platform: `decimal_sqrt`, `decimal_exp`, `decimal_ln`, `decimal_log10`, `decimal_log(x, base)`, `decimal_pow(base, exponent)` (any exponent; an exact power is found and returned exactly rounded), `decimal_sin`, `decimal_cos`, `decimal_tan` (radians, any magnitude), `decimal_asin`, `decimal_acos`, `decimal_atan`, `decimal_atan2(y, x)` and `decimal_pi()` (3.141592653589793238462643383279503); an argument outside the domain is `R_DECIMAL_DOMAIN`. The error codes are `E_DECIMAL_PARSE`, `E_DECIMAL_MODE`, `R_DECIMAL_OVERFLOW`, `R_DECIMAL_DOMAIN`, `R_DIV_ZERO` (a zero divisor, `0 / 0`, `0^0`, 0 to a negative power) and `R_FLOAT_NONFINITE`; an Int beyond `max_integer_digits` is the runtime's `R_INTEGER_LIMIT`. Guion's own `Int` and `Float64` rules are unchanged. See `docs/reference.md`. Example: `decimal_add` of the parsed `"0.1"` and `"0.2"` has `decimal_to_text` `"0.3"`.
+- Formulas, version 1 (no format change; written in Guion): `std:formula` compiles spreadsheet-style formulas once and evaluates them many times, with exact Decimal arithmetic and no clock, file, network or random number. `formula_compile(source, version)` returns `Result[Formula, FormulaError]` (`FormulaError(code, message, start, end)`, offsets in Unicode scalars); `formula_versions()` is `[1]`; `formula_refs` and `formula_ranges` list the `ref("key")` and `range(ref("first"), ref("last"))` uses (keys are the caller's own); `formula_eval(f, values, blocks, now_ms, zone)` returns an `FValue` of kind `"empty"`, `"number"`, `"text"`, `"bool"`, `"date"` (whole days since 1970-01-01), `"money"` (a Decimal and an ISO 4217 code) or `"error"`, built with `fv_empty`, `fv_number`, `fv_text`, `fv_bool`, `fv_date`, `fv_money` and `fv_error`; `formula_source` gives the canonical spelling; `formula_error_name(code)` maps an error code to `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#N/A` or `#NUM!`. Every function is computed in Decimal by Guion code, with no Float64, so a formula gives the same result on every platform: `sqrt`, `exp`, `ln`, `log`, `log10`, the trigonometric functions, `power` and the square root, powers and logarithm inside the statistics and finance functions are std:decimal's correctly rounded functions, and `rate` and `irr` are Newton's method in Decimal with a fixed rule. The language has `+ - * / // %`, `== != < <= > >=`, `and`, `or`, `not`, numbers, texts and function calls (`sum`, `if`, `power`, `choose` and 106 more: the 110 functions of the OpenFormula 1.4 "Small Group", in math, information, text, date and time, statistics, database, finance and lookup). There is no implicit conversion between kinds (`"1" + 1` and `1 + true` are errors), comparing different kinds is `R_FORMULA_TYPE`, money arithmetic rounds half-even to the minor units of the currency, text compares by Unicode scalar value, and an error operand propagates (the leftmost wins). The compile-time codes are `E_FORMULA_SYNTAX`, `E_FORMULA_FUNCTION`, `E_FORMULA_ARITY`, `E_FORMULA_RANGE`, `E_FORMULA_TYPE`, `E_FORMULA_LIMIT` (a source over 8,192 bytes, nesting over 64) and `E_FORMULA_VERSION`; the run-time codes are `R_FORMULA_TYPE`, `R_FORMULA_CURRENCY`, `R_FORMULA_NUM`, `R_FORMULA_REF`, `R_FORMULA_NA`, `R_DIV_ZERO` and `R_DECIMAL_OVERFLOW`. Spreadsheet notation both ways: `formula_from_spreadsheet(text, separator, version)` reads `=SUM(A1:A9)` as typed (separator `","` or `";"`), `formula_to_spreadsheet(source, version, names, separator)` writes it back, and `formula_rename_refs(source, version, keys)` renames references, with the codes `E_FORMULA_SEPARATOR`, `E_FORMULA_SHEET_OPERATOR`, `E_FORMULA_SHEET_LITERAL`, `E_FORMULA_SHEET_REF` and `E_FORMULA_SHEET_GROUPING`. Currency minor units come from `std:currency_data` (`currency_minor_units(code) -> Option[Int]`, generated from the ISO 4217 list by `cargo xtask currency-data`). A formula version is permanent: `formula_compile(source, 1)` gives the same answers in every Guion release, as recorded in `language/conformance/formula-1/` (see `docs/stability-policy.md`). Example: `formula_compile("sum(ref(\"a\"), ref(\"b\")) * 2", 1)` with `a` set to `fv_number` of 0.1 and `b` to 0.2 evaluates to the number 0.6. See `docs/reference.md`.
 - Processes and signals (artifact format 56): `std:process` provides `process_run(command, arguments, stdin)` returning `Result[ProcessResult, StdError]` with `exit_code`, `stdout` and `stderr` (a child killed by signal N reports `128 + N`; output is decoded as lossy UTF-8), `process_pid()`, `core_count()` (artifact format 76; the number of processor cores, for sizing `parallel_map` on computing work) and `process_signal_poll()` and `process_stop_requested() -> Bool` (artifact format 90: true once an `INT`, `TERM` or `HUP` has arrived in a program that polls for signals; it stays true, does not clear the pending signal, is the same on every thread and is always false in the browser VM; no grant, effect `process.signals`). Starting a program is denied by default: the command name must be listed exactly in `guion.toml` `[process].commands` or passed with `guion run --allow-command NAME`; a grant for one command never covers another. The command starts without a shell from an argument list, with a cleared environment holding only `PATH` and the variables granted in `[environment]`, the project file root as working directory, and its own process group. `[process].timeout_ms` (default 30,000) and `[process].max_output_bytes` (default 16 MiB per stream) bound each call; exceeding either kills the whole group and returns `E_PROCESS_TIMEOUT` or `E_PROCESS_OUTPUT_LIMIT`. Other error codes are `E_PROCESS_DENIED`, `E_PROCESS_ARGUMENT` and `E_PROCESS_SPAWN`. `process_signal_poll()` installs `INT`, `TERM` and `HUP` handlers on first use, so those signals no longer end the program by themselves; it returns and clears the pending signal name, or `""`. Calls are synchronous: there is no way to leave a child running after the call returns. Static inspection reports `process.spawn` and `process.signals`, with a `process_grant` section.
 - Background work (artifact format 76): `together:` is a block statement; inside it `start(function, argument)` runs `function(argument)` on its own thread and returns a task, `wait(task)` and `wait_within(task, ms)` return `Result[T, TaskError]` (`R_DEADLINE` and the task is stopped when `ms` passes), and when the block ends every task not waited for is stopped. `start` outside a block is `E_START_OUTSIDE_TOGETHER`; `return`, `break`, `continue` and `?` cannot leave a block (`E_TOGETHER_EXIT`); a task or channel cannot be returned, printed or kept in a variable declared outside its block (`E_SCOPE_ESCAPE`). Tasks have exactly the parent's grants and share its budgets. Channels: `let c: Channel[Int] = channel(8)` inside a block, `send(c, value)` (waits while full; `Result[Unit, TaskError]`), `receive(c)` (`Option[T]`; `None` once closed and empty), `close(c)`; a started function can take a `Channel[T]` parameter; `first_ready(tasks)` and `first_value(channels)` (they need `import "std:process"`) return `Ready(index, value)`: the position of the first ready item and its result, taken in the same step. For a task the value is what `wait` gives; for a channel it is what `receive` gives (`None` once the channel is closed and empty). The `_within` forms return `Option[Ready[T]]`. Background commands (`std:process`): `start_process(command, arguments)` returns `Result[Process, StdError]` (the same grant as `process_run`), `process_line(p)` gives `Option[Text]` (the next line of its output), `process_write(p, text)` and `process_close_input(p)` feed its input, and `process_wait(p)` gives `Result[ProcessResult, StdError]`; each command runs in its own process group and is stopped with everything it started when its `together:` block ends, when the program ends, or when `guion` is interrupted; a `Process` cannot be returned from its block (`E_SCOPE_ESCAPE`). `try_parallel_map(list, f, Workers(at_once=50, each_ms=5000, all_ms=30000))` (`Workers` from `std:process`) runs `f` over a list with per-item results and deadlines (`R_DEADLINE`). The `parallel_map` worker limit defaults to 64 and `[runtime] max_parallelism` raises it to 1024.
 - Sockets (artifact format 57): `std:net` provides blocking TCP and UDP over integer-handle records `TcpConn`, `TcpListener`, `UdpSock`: `tcp_connect`, `tcp_listen`, `tcp_listener_port`, `tcp_accept`, `tcp_send`, `tcp_send_text`, `tcp_recv`, `tcp_close`, `tcp_listener_close`, `udp_bind`, `udp_port`, `udp_send_to`, `udp_recv_from` (a `Datagram` with `data`, `host`, `port`) and `udp_close`. `tcp_peer(conn: TcpConn) -> Result[PeerAddress, StdError]` (artifact format 90, `Net` function code 10) returns the other end of a connection as a `PeerAddress` with `host` and `port`: the client on an accepted connection, the server on one from `tcp_connect`, and for a TLS connection the same. An IPv6 host has no brackets and an IPv4-mapped IPv6 address (a dual-stack listener) is reported as the IPv4 address; a handle that is not a connected TCP or TLS socket is `E_NET_HANDLE`. It needs no grant beyond holding the connection, reports `network.socket`, is recorded on tapes like the sibling socket operations and is `R_HOST_UNSUPPORTED` in the browser VM. Everything else here is denied by default. Connecting and sending datagrams need an exact `host:port` (or `host:*`) entry in `guion.toml` `[sockets].connect` or `guion run --allow-connect`; listening and binding need one in `[sockets].bind` or `--allow-bind` (`127.0.0.1:0` allows an ephemeral port on loopback). The host name is matched as written, before resolution, so grant IP literals when the name could resolve elsewhere. Every connect, accept, receive and datagram receive takes a timeout of 1 ms up to `[sockets].timeout_ms` (default 30,000); reads are capped at `[sockets].max_read_bytes` (default 1 MiB) and at most 64 sockets may be open. A zero-length receive on TCP means the peer closed. Error codes: `E_NET_DENIED`, `E_NET_ARGUMENT`, `E_NET_RESOLVE`, `E_NET_REFUSED`, `E_NET_TIMEOUT`, `E_NET_IO`, `E_NET_HANDLE`, `E_NET_LIMIT`. Handles are shared between `parallel_map` workers: a handle opened by the program or by one worker can be used by another, several workers can wait in `tcp_accept` on one listener, and calls on the same socket from two workers take turns; sockets still open when the program ends are closed by it, not by a worker's end. Calls block the calling task until they finish or time out; a cancelled sibling task is noticed at the next call boundary, so cancellation latency is bounded by the timeout. Static inspection reports `network.socket` with a `socket_grant` section. TLS is not part of this module.
@@ -831,6 +833,40 @@ std:crypto — pub fn bytes_xor_key(data: Bytes, key: Bytes) -> Bytes
 std:csv — pub fn csv_open_reader(path: Text) -> Result[FileReader, FileError]
 std:csv — pub fn csv_next_row(reader: FileReader) -> Result[Option[CsvRow], FileError]
 std:csv — pub fn csv_encode_rows(rows: List[List[Text]]) -> Result[Text, FileError]
+std:currency_data — pub fn currency_minor_units(code: Text) -> Option[Int]
+std:decimal — pub fn decimal_zero() -> Decimal
+std:decimal — pub fn decimal_from_int(value: Int) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_parse(text: Text) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_to_text(value: Decimal) -> Text
+std:decimal — pub fn decimal_add(a: Decimal, b: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_sub(a: Decimal, b: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_mul(a: Decimal, b: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_div(a: Decimal, b: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_div_floor(a: Decimal, b: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_rem(a: Decimal, b: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_neg(a: Decimal) -> Decimal
+std:decimal — pub fn decimal_abs(a: Decimal) -> Decimal
+std:decimal — pub fn decimal_compare(a: Decimal, b: Decimal) -> Int
+std:decimal — pub fn decimal_round(value: Decimal, places: Int, mode: Text) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_pow_int(base: Decimal, exponent: Int) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_is_integer(value: Decimal) -> Bool
+std:decimal — pub fn decimal_to_int(value: Decimal) -> Int
+std:decimal — pub fn decimal_to_float(value: Decimal) -> Result[Float64, StdError]
+std:decimal — pub fn decimal_from_float(value: Float64) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_pi() -> Decimal
+std:decimal — pub fn decimal_sqrt(x: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_exp(x: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_ln(x: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_log10(x: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_log(x: Decimal, base: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_pow(base: Decimal, exponent: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_sin(x: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_cos(x: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_tan(x: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_atan(x: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_atan2(y: Decimal, x: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_asin(x: Decimal) -> Result[Decimal, StdError]
+std:decimal — pub fn decimal_acos(x: Decimal) -> Result[Decimal, StdError]
 std:encoding — pub fn base64_encode(data: Bytes) -> Text
 std:encoding — pub fn base64_decode(text: Text) -> Result[Bytes, StdError]
 std:encoding — pub fn base64url_encode(data: Bytes) -> Text
@@ -857,6 +893,68 @@ std:encoding — pub fn multibase_encode(base: Text, data: Bytes) -> Result[Text
 std:encoding — pub fn multibase_decode(text: Text) -> Result[Bytes, StdError]
 std:encoding — pub fn did_key_from_ed25519(public_key: Bytes) -> Result[Text, StdError]
 std:encoding — pub fn did_key_ed25519_public_key(did: Text) -> Result[Bytes, StdError]
+std:formula — pub fn formula_compile(source: Text, version: Int) -> Result[Formula, FormulaError]
+std:formula — pub fn formula_refs(f: Formula) -> List[Text]
+std:formula — pub fn formula_ranges(f: Formula) -> List[FRange]
+std:formula — pub fn formula_source(f: Formula) -> Text
+std:formula — pub fn formula_eval(f: Formula, values: Map[Text, FValue], blocks: List[List[List[FValue]]], now_ms: Int, zone: Text) -> FValue
+std:formula_eval — pub fn fe_binary(op: Int, l: FValue, r: FValue) -> FValue
+std:formula_eval — pub fn fe_neg(v: FValue) -> FValue
+std:formula_eval — pub fn fe_not(v: FValue) -> FValue
+std:formula_eval — pub fn fe_power(l0: FValue, r0: FValue) -> FValue
+std:formula_eval — pub fn fe_sum_slow(regs: List[FValue], argtab: List[Int], a_idx: Int, argc: Int, blocks: List[List[List[FValue]]]) -> FValue
+std:formula_eval — pub fn fe_sum_fast(regs: List[FValue], argtab: List[Int], a_idx: Int, argc: Int, blocks: List[List[List[FValue]]]) -> FValue
+std:formula_fn_date — pub fn fd_call(fid: Int, args: List[FValue], now_ms: Int, zone: Text) -> FValue
+std:formula_fn_finance — pub fn ffin_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue
+std:formula_fn_info — pub fn fi_call(fid: Int, args: List[FValue]) -> FValue
+std:formula_fn_lookup — pub fn fl_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue
+std:formula_fn_math — pub fn fm_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue
+std:formula_fn_stats — pub fn fst_crit(c: FValue) -> Crit
+std:formula_fn_stats — pub fn fst_match(cr: Crit, cell: FValue) -> Bool
+std:formula_fn_stats — pub fn fst_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue
+std:formula_fn_text — pub fn ft_call(fid: Int, args: List[FValue]) -> FValue
+std:formula_fn_util — pub fn fu_zero() -> Decimal
+std:formula_fn_util — pub fn fu_from(r: Result[Decimal, StdError]) -> FValue
+std:formula_fn_util — pub fn fu_minor(code: Text) -> Int
+std:formula_fn_util — pub fn fu_money(r: Result[Decimal, StdError], code: Text) -> FValue
+std:formula_fn_util — pub fn fu_num_of(v: FValue) -> Option[Decimal]
+std:formula_fn_util — pub fn fu_text_of(v: FValue) -> Option[Text]
+std:formula_fn_util — pub fn fu_to_int(d: Decimal) -> Int
+std:formula_fn_util — pub fn fu_floor_int(d: Decimal) -> Int
+std:formula_fn_util — pub fn fu_int_of(v: FValue) -> Option[Int]
+std:formula_fn_util — pub fn fu_int_value(i: Int) -> FValue
+std:formula_fn_util — pub fn fu_elem(r: Result[Decimal, StdError]) -> FValue
+std:formula_fn_util — pub fn fu_seq_fail(code: Text) -> NumSeq
+std:formula_fn_util — pub fn fu_seq_run(groups: List[List[FValue]], ranged: List[Bool], mixed: Bool) -> NumSeq
+std:formula_fn_util — pub fn fu_flatten(rows: List[List[FValue]]) -> List[FValue]
+std:formula_fn_util — pub fn fu_seq(args: List[FValue], blocks: List[List[List[FValue]]], mixed: Bool) -> NumSeq
+std:formula_fn_util — pub fn fu_seq_cells(cells: List[FValue]) -> NumSeq
+std:formula_fn_util — pub fn fu_out(r: Result[Decimal, StdError], seq: NumSeq) -> FValue
+std:formula_fn_util — pub fn fu_sum_items(items: List[Decimal]) -> Result[Decimal, StdError]
+std:formula_fn_util — pub fn fu_variance(items: List[Decimal], sample: Bool) -> Result[Decimal, StdError]
+std:formula_fn_util — pub fn fu_days_from_civil(year: Int, month: Int, day: Int) -> Int
+std:formula_fn_util — pub fn fu_civil_from_days(days: Int) -> List[Int]
+std:formula_fn_util — pub fn fu_is_leap(year: Int) -> Bool
+std:formula_fn_util — pub fn fu_days_in_month(year: Int, month: Int) -> Int
+std:formula_functions — pub fn fx_num(v: FValue) -> Decimal
+std:formula_functions — pub fn ff_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]], now_ms: Int, zone: Text) -> FValue
+std:formula_registry — pub fn ff_lookup(name: Text) -> Option[FnInfo]
+std:formula_sheet — pub fn formula_from_spreadsheet(text: Text, separator: Text, version: Int) -> Result[SheetFormula, FormulaError]
+std:formula_sheet — pub fn formula_rename_refs(source: Text, version: Int, keys: Map[Text, Text]) -> Result[Text, FormulaError]
+std:formula_sheet — pub fn formula_to_spreadsheet(source: Text, version: Int, names: Map[Text, Text], separator: Text) -> Result[Text, FormulaError]
+std:formula_syntax — pub fn fs_lex(bytes: Bytes, ascii: Bool) -> Result[FLex, FormulaError]
+std:formula_syntax — pub fn fs_compile(source: Text, version: Int) -> Result[Formula, FormulaError]
+std:formula_types — pub fn fv_norm(d: Decimal) -> Decimal
+std:formula_types — pub fn fv_empty() -> FValue
+std:formula_types — pub fn fv_number(d: Decimal) -> FValue
+std:formula_types — pub fn fv_text(t: Text) -> FValue
+std:formula_types — pub fn fv_bool(b: Bool) -> FValue
+std:formula_types — pub fn fv_date(days: Int) -> FValue
+std:formula_types — pub fn fv_money(amount: Decimal, code: Text) -> FValue
+std:formula_types — pub fn fv_error(code: Text) -> FValue
+std:formula_types — pub fn fv_equal(a: FValue, b: FValue) -> Bool
+std:formula_types — pub fn formula_error_name(code: Text) -> Text
+std:formula_types — pub fn formula_versions() -> List[Int]
 std:fs — pub fn fs_read_text(path: Text) -> Result[Text, StdError]
 std:fs — pub fn fs_open_lines(path: Text) -> Result[FileReader, FileError]
 std:fs — pub fn fs_next_line(reader: FileReader) -> Result[Option[SourceLine], FileError]
@@ -1534,6 +1632,8 @@ E_DAGCBOR_VALUE
 E_DATE
 E_DATE_FORMAT
 E_DATE_RANGE
+E_DECIMAL_MODE
+E_DECIMAL_PARSE
 E_DEPENDENCY_INSTALL_FAILED
 E_DEPENDENCY_RESOLUTION_FAILED
 E_DID_KEY
@@ -1563,6 +1663,19 @@ E_FLOAT_PARSE
 E_FN_CLOSURE
 E_FN_COMPARE
 E_FN_NOT_SERIALIZABLE
+E_FORMULA_ARITY
+E_FORMULA_FUNCTION
+E_FORMULA_LIMIT
+E_FORMULA_RANGE
+E_FORMULA_SEPARATOR
+E_FORMULA_SHEET_
+E_FORMULA_SHEET_GROUPING
+E_FORMULA_SHEET_LITERAL
+E_FORMULA_SHEET_OPERATOR
+E_FORMULA_SHEET_REF
+E_FORMULA_SYNTAX
+E_FORMULA_TYPE
+E_FORMULA_VERSION
 E_FRAME_COLUMN
 E_FRAME_KIND
 E_FRAME_PARSE
@@ -1907,6 +2020,8 @@ R_CLOCK_UNAVAILABLE
 R_COLLECTION_LIMIT
 R_CSV_MALFORMED
 R_DEADLINE
+R_DECIMAL_DOMAIN
+R_DECIMAL_OVERFLOW
 R_DIV_ZERO
 R_ENV_DENIED
 R_ENV_ENCODING
@@ -1925,6 +2040,12 @@ R_FILE_WRITE
 R_FLOAT_NONFINITE
 R_FN_CLOSURE
 R_FN_INVALID
+R_FORMULA_
+R_FORMULA_CURRENCY
+R_FORMULA_NA
+R_FORMULA_NUM
+R_FORMULA_REF
+R_FORMULA_TYPE
 R_HOST_CALL_DENIED
 R_HOST_CALL_FAILED
 R_HOST_CALL_NESTED
@@ -2103,17 +2224,17 @@ fn run_recipe() -> Result[Text, StdError]:
     let settings_text = fs_read_text("settings.toml")?
 
     let settings = toml_parse(settings_text)?
-    let app_name = toml_get_text(settings,["app", "name"])?
+    let app_name = toml_get_text(settings, ["app", "name"])?
 
     let database = sqlite_open("agent-recipes.sqlite3")?
     let transaction = sqlite_begin(database)?
-    let created = sqlite_execute(transaction, "CREATE TABLE IF NOT EXISTS runs (name TEXT NOT NULL)",[])?
+    let created = sqlite_execute(transaction, "CREATE TABLE IF NOT EXISTS runs (name TEXT NOT NULL)", [])?
     if created != 0:
         return Err(std_error("E_SQLITE_CREATE", "table creation unexpectedly changed rows"))
-    let inserted = sqlite_execute(transaction, "INSERT INTO runs (name) VALUES (?)",[sql_text(app_name)])?
+    let inserted = sqlite_execute(transaction, "INSERT INTO runs (name) VALUES (?)", [sql_text(app_name)])?
     if inserted != 1:
         return Err(std_error("E_SQLITE_INSERT", "expected one settings row to be inserted"))
-    let rows = sqlite_query(transaction, "SELECT name FROM runs ORDER BY rowid DESC LIMIT 1",[])?
+    let rows = sqlite_query(transaction, "SELECT name FROM runs ORDER BY rowid DESC LIMIT 1", [])?
     if len(rows) == 0:
         return Err(std_error("E_SQLITE_EMPTY", "query returned no rows"))
     let row = rows[0]
@@ -2246,4 +2367,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:4204a7fc88634e4ccbbac821b4d219b2e63728cb62f126e20f59a0b1562375d6. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:62b45595127e4e403dd6aa70f10582d0fd98618ab370e3a159b5c09f1c200f42. Validated by `cargo xtask agent-reference --check`. -->

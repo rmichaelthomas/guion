@@ -1,0 +1,27 @@
+versions 1 1
+v2 E_FORMULA_VERSION 0 0
+v0 E_FORMULA_VERSION 0 0
+ref("b")+ref("a")*ref("b") -> ref("b") + ref("a") * ref("b") idem=ref("b") + ref("a") * ref("b") refs=[b|a] ranges=[]
+sum(range(ref("x1"),ref("x9")),range(ref("x1"),ref("x9")),range(ref("y"),ref("z")),ref("q")) -> sum(range(ref("x1"), ref("x9")), range(ref("x1"), ref("x9")), range(ref("y"), ref("z")), ref("q")) idem=sum(range(ref("x1"), ref("x9")), range(ref("x1"), ref("x9")), range(ref("y"), ref("z")), ref("q")) refs=[q] ranges=[x1..x9|y..z]
+  1+2*(3-  4)   -> 1 + 2 * (3 - 4) idem=1 + 2 * (3 - 4) refs=[] ranges=[]
+if(ref( "a" )>1,"yes" ,  2.50) -> if(ref("a") > 1, "yes", 2.50) idem=if(ref("a") > 1, "yes", 2.50) refs=[a] ranges=[]
+-ref("a")- -1 -> -ref("a") - -1 idem=-ref("a") - -1 refs=[a] ranges=[]
+not true and false or  true -> not true and false or true idem=not true and false or true refs=[] ranges=[]
+1e3 + 1_000 + 0.50 -> 1e3 + 1_000 + 0.50 idem=1e3 + 1_000 + 0.50 refs=[] ranges=[]
+choose(2,1,2) -> choose(2, 1, 2) idem=choose(2, 1, 2) refs=[] ranges=[]
+true() -> true() idem=true() refs=[] ranges=[]
+ref("a") + "tab\tq\"x\u{e9}" -> ref("a") + "tab\tq\"x\u{e9}" idem=ref("a") + "tab\tq\"x\u{e9}" refs=[a] ranges=[]
+#VALUE!
+#VALUE!
+#NUM!
+#NUM!
+#NAME?
+#DIV/0!
+#REF!
+#N/A
+#NAME?
+true
+false
+true
+false
+true

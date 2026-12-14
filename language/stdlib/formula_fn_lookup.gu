@@ -1,0 +1,240 @@
+import "std:decimal"
+import "std:types"
+import "std:unicode"
+import "std:formula_types"
+import "std:formula_fn_util"
+
+# std:formula_fn_lookup: the block functions of std:formula (OpenFormula sections 6.13.5, 6.13.30 and
+# 6.14): columns rows hlookup vlookup index match (choose is a core operation). They work over the
+# blocks the caller supplies for range(...) arguments; a block is a list of rows of values. The rules
+# are in formula.gu's header.
+
+# How a cell compares with the search value: -1, 0 or 1, or 2 when they are not of one kind (numbers
+# with numbers, dates with dates, money with money of one currency, texts with texts, bools with
+# bools; empty and error cells compare with nothing). fold: texts compare ignoring case (casefolded).
+fn fl_cmp(search: FValue, cell: FValue, fold: Bool) -> Int:
+    let k = search.kind
+    if k != cell.kind:
+        return 2
+    if k == "number" or k == "date":
+        return decimal_compare(cell.number, search.number)
+    if k == "money":
+        if cell.text != search.text:
+            return 2
+        return decimal_compare(cell.number, search.number)
+    if k == "text":
+        var a = cell.text
+        var b = search.text
+        if fold:
+            set a = unicode_casefold(a)
+            set b = unicode_casefold(b)
+        if a < b:
+            return -1
+        if a > b:
+            return 1
+        return 0
+    if k == "bool":
+        if cell.flag == search.flag:
+            return 0
+        if search.flag:
+            return -1
+        return 1
+    return 2
+
+# The position (0-based) in `cells` found for the search value, or -1. mode 0: the first equal cell;
+# 1: the last cell that is at most the search value (cells sorted ascending); -1: the last cell that is
+# at least the search value (sorted descending).
+fn fl_find(search: FValue, cells: List[FValue], mode: Int, fold: Bool) -> Int:
+    var found = -1
+    var i = 0
+    while i < len(cells):
+        let c = fl_cmp(search, cells[i], fold)
+        if c != 2:
+            if mode == 0:
+                if c == 0:
+                    return i
+            else if mode == 1:
+                if c <= 0:
+                    set found = i
+            else:
+                if c >= 0:
+                    set found = i
+        set i = i + 1
+    return found
+
+# The search value: an empty value is the number 0 (section 4.7).
+fn fl_search(v: FValue) -> FValue:
+    if v.kind == "empty":
+        return fv_number(Decimal(0, 0))
+    return v
+
+fn fl_cols(rows: List[List[FValue]]) -> Int:
+    if len(rows) == 0:
+        return 0
+    return len(rows[0])
+
+fn fl_cell(rows: List[List[FValue]], r: Int, c: Int) -> Option[FValue]:
+    if r >= 0 and r < len(rows) and c >= 0 and c < len(rows[r]):
+        return Some(rows[r][c])
+    return None
+
+# The range-lookup flag of vlookup and hlookup: true, or a number that is not 0; false, 0 and an
+# empty value are an exact search.
+fn fl_ranged(args: List[FValue]) -> Option[Bool]:
+    if len(args) < 4:
+        return Some(true)
+    let v = args[3]
+    if v.kind == "bool":
+        return Some(v.flag)
+    if v.kind == "number":
+        return Some(v.number.coefficient != 0)
+    if v.kind == "empty":
+        return Some(false)
+    return None
+
+# vlookup (first column) and hlookup (first row): the cell at the found line and the column or row n.
+fn fl_lookup(vertical: Bool, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    if args[1].kind != "block":
+        return fv_error("R_FORMULA_TYPE")
+    let rows = blocks[1]
+    match fu_int_of(args[2]):
+        None:
+            return fv_error("R_FORMULA_TYPE")
+        Some(n):
+            match fl_ranged(args):
+                None:
+                    return fv_error("R_FORMULA_TYPE")
+                Some(ranged):
+                    if n < 1:
+                        return fv_error("R_FORMULA_NUM")
+                    var cells: List[FValue] = []
+                    if vertical:
+                        if n > fl_cols(rows):
+                            return fv_error("R_FORMULA_NUM")
+                        for row in rows:
+                            if len(row) > 0:
+                                set cells = list_push(cells, row[0])
+                            else:
+                                set cells = list_push(cells, fv_empty())
+                    else:
+                        if n > len(rows):
+                            return fv_error("R_FORMULA_NUM")
+                        if len(rows) > 0:
+                            set cells = rows[0]
+                    var mode = 0
+                    if ranged:
+                        set mode = 1
+                    let at = fl_find(fl_search(args[0]), cells, mode, false)
+                    if at < 0:
+                        return fv_error("R_FORMULA_NA")
+                    var picked: Option[FValue] = None
+                    if vertical:
+                        set picked = fl_cell(rows, at, n - 1)
+                    else:
+                        set picked = fl_cell(rows, n - 1, at)
+                    match picked:
+                        Some(v):
+                            return v
+                        None:
+                            return fv_empty()
+
+fn fl_match(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    if args[1].kind != "block":
+        return fv_error("R_FORMULA_TYPE")
+    let rows = blocks[1]
+    var mode = 1
+    if len(args) > 2:
+        match fu_int_of(args[2]):
+            None:
+                return fv_error("R_FORMULA_TYPE")
+            Some(m):
+                if m < -1 or m > 1:
+                    return fv_error("R_FORMULA_NUM")
+                set mode = m
+    var cells: List[FValue] = []
+    if len(rows) == 1:
+        set cells = rows[0]
+    else if fl_cols(rows) == 1:
+        for row in rows:
+            set cells = list_push(cells, row[0])
+    else if len(rows) > 0:
+        return fv_error("R_FORMULA_TYPE")
+    let at = fl_find(fl_search(args[0]), cells, mode, true)
+    if at < 0:
+        return fv_error("R_FORMULA_NA")
+    return fu_int_value(at + 1)
+
+# index(block [, row [, column [, area]]]): the cell at row and column (counted from 1); a row or column
+# that is 0 or left out selects the whole line, which must then be one cell (a line of several cells is
+# an array, not a value: R_FORMULA_TYPE). With a single index (a row index only), a block of one
+# column takes it as the row and a block of one row as the column. The area is always 1.
+fn fl_index(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    if args[0].kind != "block":
+        return fv_error("R_FORMULA_TYPE")
+    let rows = blocks[0]
+    let nr = len(rows)
+    let nc = fl_cols(rows)
+    var r = 0
+    var c = 0
+    if len(args) > 1:
+        match fu_int_of(args[1]):
+            None:
+                return fv_error("R_FORMULA_TYPE")
+            Some(k):
+                set r = k
+    if len(args) > 2:
+        match fu_int_of(args[2]):
+            None:
+                return fv_error("R_FORMULA_TYPE")
+            Some(k):
+                set c = k
+    if len(args) > 3:
+        match fu_int_of(args[3]):
+            None:
+                return fv_error("R_FORMULA_TYPE")
+            Some(k):
+                if k != 1:
+                    return fv_error("R_FORMULA_NUM")
+    if r < 0 or c < 0:
+        return fv_error("R_FORMULA_NUM")
+    if len(args) == 2:
+        if nc == 1:
+            set c = 1
+        else if nr == 1:
+            set c = r
+            set r = 1
+    if r > nr or c > nc:
+        return fv_error("R_FORMULA_NUM")
+    var cells = 1
+    if r == 0:
+        set cells = nr
+    if c == 0:
+        set cells = cells * nc
+    if cells != 1:
+        return fv_error("R_FORMULA_TYPE")
+    var rr = r - 1
+    var cc = c - 1
+    if r == 0:
+        set rr = 0
+    if c == 0:
+        set cc = 0
+    match fl_cell(rows, rr, cc):
+        Some(v):
+            return v
+        None:
+            return fv_error("R_FORMULA_NUM")
+
+pub fn fl_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    if fid == 200:
+        return fu_int_value(fl_cols(blocks[0]))
+    if fid == 201:
+        return fu_int_value(len(blocks[0]))
+    if fid == 202:
+        return fl_lookup(false, args, blocks)
+    if fid == 203:
+        return fl_lookup(true, args, blocks)
+    if fid == 204:
+        return fl_index(args, blocks)
+    if fid == 205:
+        return fl_match(args, blocks)
+    return fv_error("E_FORMULA_FUNCTION")

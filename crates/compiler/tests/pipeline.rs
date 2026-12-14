@@ -671,3 +671,26 @@ fn a_nested_function_may_call_itself_and_a_sibling_that_calls_it_back() {
         .expect_err("a sibling after a statement between them is not adjacent");
     assert_eq!(error.code, "E_NAME_UNKNOWN", "{}", error.message);
 }
+
+#[test]
+fn a_text_literal_that_looks_like_punctuation_is_not_punctuation() {
+    // A text token keeps its decoded content in `text`, so `")"`, `"]"`, `"}"` and `"("` used to be
+    // taken for the punctuation they spell: `f(")", 1)` failed with "expected end of line".
+    let source = "fn f(a: Text, b: Int) -> Text:\n    return a\n\nfn g(a: Text) -> Text:\n    return a\n\nfn main() -> Int:\n    let a = f(\")\", 1)\n    let b = g(\")\")\n    let c = [\"]\"]\n    let d = {\"}\": \"}\"}\n    let e = f(\"(\", 1)\n    print(a + b + c[0] + e)\n    return 0\n";
+    compile("punctuation.gu", source).expect("text literals that spell punctuation compile");
+}
+
+#[test]
+fn bool_values_order_with_false_below_true_and_mixed_operands_are_refused() {
+    let source = "fn main() -> Int:\n    let a = false\n    let b = true\n    assert(a < b)\n    assert(a <= b)\n    assert(b > a)\n    assert(b >= a)\n    assert(not (b < a))\n    return 0\n";
+    compile("bool-order.gu", source).expect("two Bool values order");
+
+    for source in [
+        "fn main() -> Int:\n    let x = true < 1\n    return 0\n",
+        "fn main() -> Int:\n    let x = 1 >= false\n    return 0\n",
+        "fn main() -> Int:\n    let x = true <= \"a\"\n    return 0\n",
+    ] {
+        let error = compile("bool-mixed.gu", source).expect_err("a mixed pair is refused");
+        assert_eq!(error.code, "E_TYPE_OPERATOR", "{source}");
+    }
+}

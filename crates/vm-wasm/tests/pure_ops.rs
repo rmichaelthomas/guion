@@ -1493,3 +1493,30 @@ fn main() -> Int:
         &["2NEpo7TZRRrLZSi2U|E_BASE58|bjbswy3dpeblw64tmmqqq|E_MULTIBASE|300,2|did:key:z6Mk"],
     );
 }
+
+#[test]
+fn browser_orders_bool_values_as_native_does() {
+    agree(
+        "bool-order",
+        r#"fn show(a: Bool, b: Bool) -> Text:
+    var out = ""
+    if a < b:
+        set out = out + "<"
+    if a <= b:
+        set out = out + "L"
+    if a > b:
+        set out = out + ">"
+    if a >= b:
+        set out = out + "G"
+    return out + "."
+
+fn transcript() -> Text:
+    return show(false, false) + show(false, true) + show(true, false) + show(true, true)
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["LG.<L.>G.LG."],
+    );
+}

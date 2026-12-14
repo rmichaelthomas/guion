@@ -1551,8 +1551,15 @@ fn verify_stack_recording(
             Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual => {
                 let right = pop_type(&mut state.stack, pc)?;
                 let left = pop_type(&mut state.stack, pc)?;
-                if left != right || !matches!(left, Type::Int | Type::Text | Type::Float64) {
+                if left != right
+                    || !matches!(left, Type::Int | Type::Text | Type::Float64 | Type::Bool)
+                {
                     return Err(format!("invalid comparison operands at instruction {pc}"));
+                }
+                if left == Type::Bool && artifact.format_version < 108 {
+                    return Err(format!(
+                        "ordering Bool values requires artifact format 108 (instruction {pc})"
+                    ));
                 }
                 state.stack.push(Type::Bool);
             }

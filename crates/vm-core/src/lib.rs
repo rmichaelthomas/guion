@@ -3977,6 +3977,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     (Value::Int(x), Value::Int(y)) => Some(x.cmp(y)),
                     (Value::Float64(x), Value::Float64(y)) => x.get().partial_cmp(&y.get()),
                     (Value::Text(x), Value::Text(y)) => Some(x.cmp(y)),
+                    (Value::Bool(x), Value::Bool(y)) => Some(x.cmp(y)),
                     _ => None,
                 }
                 .ok_or_else(|| {

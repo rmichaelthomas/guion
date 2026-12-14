@@ -1,0 +1,444 @@
+import "std:decimal"
+import "std:types"
+import "std:unicode"
+import "std:formula_types"
+import "std:formula_fn_util"
+
+# std:formula_fn_stats: the statistical, counting, criteria and database functions of std:formula
+# (OpenFormula sections 6.9, 6.13.6 to 6.13.9, 6.16.62 and 6.18): average averageif count counta
+# countblank countif max min stdev stdevp sumif var varp, and the database functions daverage dcount
+# dcounta dget dmax dmin dproduct dstdev dstdevp dsum dvar dvarp. A criterion is read as section
+# 4.11.8 says, with the host settings of formula.gu's header. The rules are in that header.
+
+# ---- Criteria (section 4.11.8) ----------------------------------------------------------------------
+
+# A criterion. op is 0 "=", 1 "<>", 2 "<", 3 "<=", 4 ">", 5 ">="; kind is "number", "text", "bool",
+# "date", "money", "blank" (matches the empty cells) or "nonblank" (matches the cells that are not empty).
+pub record Crit:
+    op: Int
+    kind: Text
+    num: Decimal
+    text: Text
+    flag: Bool
+    code: Text
+
+# The criterion a value stands for. A number, date, bool or money is an equality with that value
+# (an empty value is the number 0, section 4.11.8). A text may begin with <=, >=, <>, <, > or =;
+# what follows is a number when it reads as one (decimal_parse), else a text; "=" or "<>" with nothing
+# after them is the empty-cell test. Wildcards and regular expressions are off.
+pub fn fst_crit(c: FValue) -> Crit:
+    let k = c.kind
+    if k == "number" or k == "date" or k == "money":
+        return Crit(0, k, c.number, c.text, false, c.text)
+    if k == "bool":
+        return Crit(0, "bool", Decimal(0, 0), "", c.flag, "")
+    if k != "text":
+        return Crit(0, "number", Decimal(0, 0), "", false, "")
+    let s = c.text
+    var op = 0
+    var skip = 0
+    var prefixed = false
+    if fst_starts2(s, "<="):
+        set op = 3
+        set skip = 2
+    else if fst_starts2(s, ">="):
+        set op = 5
+        set skip = 2
+    else if fst_starts2(s, "<>"):
+        set op = 1
+        set skip = 2
+    else if len(s) > 0 and text_slice(s, 0, 1) == "<":
+        set op = 2
+        set skip = 1
+    else if len(s) > 0 and text_slice(s, 0, 1) == ">":
+        set op = 4
+        set skip = 1
+    else if len(s) > 0 and text_slice(s, 0, 1) == "=":
+        set op = 0
+        set skip = 1
+    set prefixed = skip > 0
+    let rest = text_slice(s, skip, len(s))
+    if prefixed and len(rest) == 0:
+        if op == 0:
+            return Crit(0, "blank", Decimal(0, 0), "", false, "")
+        if op == 1:
+            return Crit(1, "nonblank", Decimal(0, 0), "", false, "")
+    match decimal_parse(rest):
+        Ok(d):
+            return Crit(op, "number", d, "", false, "")
+        Err(e):
+            return Crit(op, "text", Decimal(0, 0), rest, false, "")
+
+fn fst_starts2(s: Text, p: Text) -> Bool:
+    return len(s) >= 2 and text_slice(s, 0, 2) == p
+
+# How a cell compares with the criterion's operand: -1, 0 or 1, or 2 when the two are not of a kind
+# that compares (a number operand compares with numbers and with the amounts of money; a text operand
+# with texts, by Unicode scalar value, case-sensitively; a date with dates; a bool with bools; money
+# with money of the same currency).
+fn fst_cmp(cr: Crit, cell: FValue) -> Int:
+    let k = cell.kind
+    let ck = cr.kind
+    if ck == "number":
+        if k == "number" or k == "money":
+            return decimal_compare(cell.number, cr.num)
+        return 2
+    if ck == "date":
+        if k == "date":
+            return decimal_compare(cell.number, cr.num)
+        return 2
+    if ck == "money":
+        if k == "money" and cell.text == cr.code:
+            return decimal_compare(cell.number, cr.num)
+        return 2
+    if ck == "bool":
+        if k == "bool":
+            if cell.flag == cr.flag:
+                return 0
+            if cr.flag:
+                return -1
+            return 1
+        return 2
+    if ck == "text":
+        if k == "text":
+            if cell.text < cr.text:
+                return -1
+            if cell.text > cr.text:
+                return 1
+            return 0
+        return 2
+    return 2
+
+pub fn fst_match(cr: Crit, cell: FValue) -> Bool:
+    if cr.kind == "blank":
+        return cell.kind == "empty"
+    if cr.kind == "nonblank":
+        return cell.kind != "empty"
+    let c = fst_cmp(cr, cell)
+    let op = cr.op
+    if op == 0:
+        return c == 0
+    if op == 1:
+        return c != 0
+    if c == 2:
+        return false
+    if op == 2:
+        return c < 0
+    if op == 3:
+        return c <= 0
+    if op == 4:
+        return c > 0
+    return c >= 0
+
+# ---- Reductions of a number sequence ----------------------------------------------------------------
+
+# op: 0 sum, 1 average, 2 max, 3 min, 4 product, 5 stdev, 6 stdevp, 7 var, 8 varp.
+fn fst_reduce(op: Int, seq: NumSeq) -> FValue:
+    if seq.err.kind == "error":
+        return seq.err
+    let items = seq.items
+    let n = len(items)
+    if op == 2 or op == 3:
+        if n == 0:
+            return fv_number(Decimal(0, 0))
+        var best = items[0]
+        for x in items:
+            let c = decimal_compare(x, best)
+            if (op == 2 and c > 0) or (op == 3 and c < 0):
+                set best = x
+        return fu_out(Ok(best), seq)
+    if op == 4:
+        if seq.money_n > 1:
+            return fv_error("R_FORMULA_TYPE")
+        if n == 0:
+            return fv_number(Decimal(0, 0))
+        var acc = Decimal(1, 0)
+        for x in items:
+            match decimal_mul(acc, x):
+                Err(e):
+                    return fv_error(e.code)
+                Ok(p):
+                    set acc = p
+        return fu_out(Ok(acc), seq)
+    if op == 0:
+        return fu_out(fu_sum_items(items), seq)
+    if op == 1:
+        if n == 0:
+            return fv_error("R_DIV_ZERO")
+        match fu_sum_items(items):
+            Err(e):
+                return fv_error(e.code)
+            Ok(total):
+                return fu_out(decimal_div(total, Decimal(n, 0)), seq)
+    # the variances and standard deviations
+    let sample = op == 5 or op == 7
+    if (sample and n < 2) or n < 1:
+        return fv_error("R_DIV_ZERO")
+    if (op == 7 or op == 8) and seq.mode == 2:
+        return fv_error("R_FORMULA_TYPE")
+    match fu_variance(items, sample):
+        Err(e):
+            return fv_error(e.code)
+        Ok(v):
+            if op == 7 or op == 8:
+                return fv_number(v)
+            # the standard deviation: the correctly rounded square root of the variance above
+            match decimal_sqrt(v):
+                Err(e):
+                    return fv_error("R_FORMULA_NUM")
+                Ok(s):
+                    return fu_out(Ok(s), seq)
+
+# ---- Counting ----------------------------------------------------------------------------------------
+
+# count (op 0): the numbers; counta (op 1): every value that is not empty, errors included. In a
+# range a number is a number or an amount of money; a bare text, bool or date is not counted by count.
+fn fst_count(op: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    var n = 0
+    var i = 0
+    while i < len(args):
+        let a = args[i]
+        if a.kind == "block":
+            for row in blocks[i]:
+                for x in row:
+                    if op == 0:
+                        if x.kind == "number" or x.kind == "money":
+                            set n = n + 1
+                    else if x.kind != "empty":
+                        set n = n + 1
+        else if a.kind == "error" and a.text == "R_FORMULA_REF":
+            return a
+        else if op == 0:
+            if a.kind == "number" or a.kind == "money":
+                set n = n + 1
+        else if a.kind != "empty":
+            set n = n + 1
+        set i = i + 1
+    return fu_int_value(n)
+
+fn fst_countblank(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    var n = 0
+    var i = 0
+    while i < len(args):
+        if args[i].kind != "block":
+            if args[i].kind == "error":
+                return args[i]
+            return fv_error("R_FORMULA_TYPE")
+        for row in blocks[i]:
+            for x in row:
+                if x.kind == "empty":
+                    set n = n + 1
+        set i = i + 1
+    return fu_int_value(n)
+
+# The cells of the sum range at the positions where the test range matches the criterion, or an error.
+# cells is the matching cells of the range to be summed (the same position in `sums` when given, those
+# of the range itself otherwise; positions outside `sums` are ignored).
+fn fst_matching(rows: List[List[FValue]], cr: Crit, sums: List[List[FValue]], has_sums: Bool) -> List[FValue]:
+    var out: List[FValue] = []
+    var i = 0
+    while i < len(rows):
+        let row = rows[i]
+        var j = 0
+        while j < len(row):
+            if fst_match(cr, row[j]):
+                if has_sums:
+                    if i < len(sums) and j < len(sums[i]):
+                        set out = list_push(out, sums[i][j])
+                else:
+                    set out = list_push(out, row[j])
+            set j = j + 1
+        set i = i + 1
+    return out
+
+fn fst_count_matches(rows: List[List[FValue]], cr: Crit) -> Int:
+    var n = 0
+    for row in rows:
+        for x in row:
+            if fst_match(cr, x):
+                set n = n + 1
+    return n
+
+# ---- Databases (sections 4.11.9 to 4.11.11) ---------------------------------------------------------
+
+# The selection of a database function: err when the arguments are wrong; matched, the number of
+# records that satisfy the criteria; vals, the value of the selected field in each of them (empty when
+# no field was given).
+pub record DSel:
+    err: FValue
+    matched: Int
+    vals: List[FValue]
+
+fn fst_dfail(code: Text) -> DSel:
+    return DSel(fv_error(code), 0, [])
+
+fn fst_cell(row: List[FValue], j: Int) -> FValue:
+    if j < len(row):
+        return row[j]
+    return fv_empty()
+
+# The index of the database field named by a header cell text, or -1: names compare ignoring case.
+fn fst_field_named(header: List[FValue], name: Text) -> Int:
+    let folded = unicode_casefold(name)
+    var j = 0
+    while j < len(header):
+        if header[j].kind == "text" and unicode_casefold(header[j].text) == folded:
+            return j
+        set j = j + 1
+    return -1
+
+# The field a selector names: a text (a field name) or a whole number from 1; -1 when there is none.
+fn fst_field(header: List[FValue], f: FValue) -> Int:
+    if f.kind == "text":
+        return fst_field_named(header, f.text)
+    if f.kind == "number" and decimal_is_integer(f.number):
+        let k = fu_to_int(f.number)
+        if k >= 1 and k <= len(header):
+            return k - 1
+    return -1
+
+fn fst_select(args: List[FValue], blocks: List[List[List[FValue]]]) -> DSel:
+    let na = len(args)
+    if args[0].kind != "block" or args[na - 1].kind != "block":
+        return fst_dfail("R_FORMULA_TYPE")
+    let db = blocks[0]
+    let crit = blocks[na - 1]
+    if len(db) == 0 or len(crit) < 2 or len(crit[0]) == 0:
+        return fst_dfail("R_FORMULA_TYPE")
+    let header = db[0]
+    var field = -1
+    var has_field = false
+    if na == 3:
+        if args[1].kind == "block":
+            return fst_dfail("R_FORMULA_TYPE")
+        set has_field = true
+        set field = fst_field(header, args[1])
+        if field < 0:
+            return fst_dfail("R_FORMULA_NUM")
+    # the field each criteria column constrains (-1: an empty header cell, the column is ignored)
+    var cfields: List[Int] = []
+    for h in crit[0]:
+        if h.kind == "empty":
+            set cfields = list_push(cfields, -1)
+        else if h.kind == "text":
+            let at = fst_field_named(header, h.text)
+            if at < 0:
+                return fst_dfail("R_FORMULA_NUM")
+            set cfields = list_push(cfields, at)
+        else:
+            return fst_dfail("R_FORMULA_NUM")
+    var matched = 0
+    var vals: List[FValue] = []
+    var r = 1
+    while r < len(db):
+        let rec = db[r]
+        var any_row = false
+        var q = 1
+        while q < len(crit) and not any_row:
+            var all = true
+            var c = 0
+            while c < len(cfields) and all:
+                if cfields[c] >= 0:
+                    if not fst_match(fst_crit(fst_cell(crit[q], c)), fst_cell(rec, cfields[c])):
+                        set all = false
+                set c = c + 1
+            if all:
+                set any_row = true
+            set q = q + 1
+        if any_row:
+            set matched = matched + 1
+            if has_field:
+                set vals = list_push(vals, fst_cell(rec, field))
+        set r = r + 1
+    return DSel(fv_empty(), matched, vals)
+
+fn fst_dcall(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    let sel = fst_select(args, blocks)
+    if sel.err.kind == "error":
+        return sel.err
+    let has_field = len(args) == 3
+    if fid == 134 or fid == 135:
+        # dcount counts the numbers of the field, dcounta its values that are not empty; without a
+        # field both count the records
+        if not has_field:
+            return fu_int_value(sel.matched)
+        var n = 0
+        for x in sel.vals:
+            if fid == 134:
+                if x.kind == "number" or x.kind == "money":
+                    set n = n + 1
+            else if x.kind != "empty":
+                set n = n + 1
+        return fu_int_value(n)
+    if fid == 136:
+        # dget: the value of the one record that matches
+        if sel.matched != 1:
+            return fv_error("R_FORMULA_NUM")
+        return sel.vals[0]
+    var op = 0
+    if fid == 133:
+        set op = 1
+    else if fid == 137:
+        set op = 2
+    else if fid == 138:
+        set op = 3
+    else if fid == 139:
+        set op = 4
+    else if fid == 140:
+        set op = 5
+    else if fid == 141:
+        set op = 6
+    else if fid == 142:
+        set op = 0
+    else if fid == 143:
+        set op = 7
+    else if fid == 144:
+        set op = 8
+    return fst_reduce(op, fu_seq_run([sel.vals], [true], op == 4))
+
+pub fn fst_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    if fid >= 133:
+        return fst_dcall(fid, args, blocks)
+    if fid == 122:
+        return fst_count(0, args, blocks)
+    if fid == 123:
+        return fst_count(1, args, blocks)
+    if fid == 124:
+        return fst_countblank(args, blocks)
+    if fid == 125:
+        # countif(range, criterion)
+        if args[0].kind != "block":
+            return fv_error("R_FORMULA_TYPE")
+        return fu_int_value(fst_count_matches(blocks[0], fst_crit(args[1])))
+    if fid == 121 or fid == 130:
+        # averageif / sumif (range, criterion [, range to sum])
+        if args[0].kind != "block":
+            return fv_error("R_FORMULA_TYPE")
+        var has_sums = false
+        var sums: List[List[FValue]] = []
+        if len(args) > 2:
+            if args[2].kind != "block":
+                return fv_error("R_FORMULA_TYPE")
+            set has_sums = true
+            set sums = blocks[2]
+        let cells = fst_matching(blocks[0], fst_crit(args[1]), sums, has_sums)
+        let seq = fu_seq_cells(cells)
+        if fid == 130:
+            return fst_reduce(0, seq)
+        return fst_reduce(1, seq)
+    var op = 0
+    if fid == 120:
+        set op = 1
+    else if fid == 126:
+        set op = 2
+    else if fid == 127:
+        set op = 3
+    else if fid == 128:
+        set op = 5
+    else if fid == 129:
+        set op = 6
+    else if fid == 131:
+        set op = 7
+    else if fid == 132:
+        set op = 8
+    return fst_reduce(op, fu_seq(args, blocks, false))

@@ -1,0 +1,292 @@
+pub import "std:http_types"
+import "std:decimal"
+import "std:types"
+import "std:currency_data"
+import "std:formula_types"
+
+# std:formula_fn_util: the helpers the function modules of std:formula share (formula_fn_math,
+# formula_fn_info, formula_fn_text, formula_fn_date, formula_fn_stats, formula_fn_finance and
+# formula_fn_lookup). The rules they carry are those of formula.gu's header.
+
+pub fn fu_zero() -> Decimal:
+    return Decimal(0, 0)
+
+pub fn fu_from(r: Result[Decimal, StdError]) -> FValue:
+    match r:
+        Ok(d):
+            return fv_number(d)
+        Err(e):
+            return fv_error(e.code)
+
+# The number of decimal places of a currency, or -1 when the code is not an ISO 4217 currency with
+# minor units.
+pub fn fu_minor(code: Text) -> Int:
+    if code == "USD" or code == "EUR" or code == "GBP":
+        return 2
+    if code == "JPY":
+        return 0
+    match currency_minor_units(code):
+        Some(n):
+            return n
+        None:
+            return -1
+
+# An amount of money from a computed Decimal, rounded half to even to the minor units of its
+# currency (the rule the operators use for a division or a product).
+pub fn fu_money(r: Result[Decimal, StdError], code: Text) -> FValue:
+    let minor = fu_minor(code)
+    if minor < 0:
+        return fv_error("R_FORMULA_CURRENCY")
+    match r:
+        Ok(x):
+            if x.exponent >= -minor:
+                return fv_money(x, code)
+            match decimal_round(x, minor, "half_even"):
+                Ok(y):
+                    return fv_money(y, code)
+                Err(e):
+                    return fv_error(e.code)
+        Err(e):
+            return fv_error(e.code)
+
+# A number argument: a number, or an empty value read as 0; none for any other kind.
+pub fn fu_num_of(v: FValue) -> Option[Decimal]:
+    if v.kind == "number":
+        return Some(v.number)
+    if v.kind == "empty":
+        return Some(Decimal(0, 0))
+    return None
+
+# A text argument: a text, or an empty value read as the empty text; none for any other kind.
+pub fn fu_text_of(v: FValue) -> Option[Text]:
+    if v.kind == "text":
+        return Some(v.text)
+    if v.kind == "empty":
+        return Some("")
+    return None
+
+# An integer-valued Decimal as an Int. A magnitude of 10^200 or more cannot be converted (the Int limit is 4096
+# digits, and Decimal's own conversion recurses too deeply), so it becomes plus or minus 10^40: every consumer
+# compares the value against limits far below that (a count, a year, a length), so the outcome is the same.
+pub fn fu_to_int(d: Decimal) -> Int:
+    if d.exponent > 200:
+        if d.coefficient < 0:
+            return -10000000000000000000000000000000000000000
+        return 10000000000000000000000000000000000000000
+    return decimal_to_int(d)
+
+# INT: the integer at or below x (rounding toward minus infinity).
+pub fn fu_floor_int(d: Decimal) -> Int:
+    match decimal_round(d, 0, "floor"):
+        Ok(r):
+            return fu_to_int(r)
+        Err(e):
+            return 0
+
+# An argument for an Integer parameter that the function converts with INT: a number (or an empty
+# value, 0); none for any other kind.
+pub fn fu_int_of(v: FValue) -> Option[Int]:
+    if v.kind == "number":
+        return Some(fu_floor_int(v.number))
+    if v.kind == "empty":
+        return Some(0)
+    return None
+
+pub fn fu_int_value(i: Int) -> FValue:
+    return FValue("number", Decimal(i, 0), "", false)
+
+# The result of an elementary function of std:decimal as a value: a domain error (sqrt of a negative
+# number, ln of zero, asin of 2, ...) is R_FORMULA_NUM, OpenFormula's #NUM!; any other error keeps its code.
+pub fn fu_elem(r: Result[Decimal, StdError]) -> FValue:
+    match r:
+        Ok(d):
+            return fv_number(d)
+        Err(e):
+            if e.code == "R_DECIMAL_DOMAIN":
+                return fv_error("R_FORMULA_NUM")
+            return fv_error(e.code)
+
+# ---- Sequences of numbers (sum, average, min, max, product, the statistics) --------------------------
+
+# The numbers a function takes from its arguments. mode is 0 when there are none, 1 for plain
+# numbers and 2 for money of the currency `code`; money_n counts the money values; err is an error
+# value (kind "error") when an argument was an error value or a wrong kind, else empty.
+pub record NumSeq:
+    items: List[Decimal]
+    mode: Int
+    code: Text
+    money_n: Int
+    err: FValue
+
+pub fn fu_seq_fail(code: Text) -> NumSeq:
+    return NumSeq([], 0, "", 0, fv_error(code))
+
+# groups[i] holds the values of one argument (the cells of a range, or the one value of a scalar);
+# ranged[i] says it was a range. In a range only numbers and money count (text, bool, date and empty
+# cells are skipped); a scalar that is text, bool or date is R_FORMULA_TYPE, a scalar empty is
+# skipped (it reads as zero, which changes no sum); an error value is the result, the leftmost. Money
+# of one currency stays money, money with plain numbers is R_FORMULA_TYPE unless `mixed` (product),
+# two currencies R_FORMULA_CURRENCY.
+pub fn fu_seq_run(groups: List[List[FValue]], ranged: List[Bool], mixed: Bool) -> NumSeq:
+    var items: List[Decimal] = []
+    var has_num = false
+    var has_money = false
+    var code = ""
+    var money_n = 0
+    var gi = 0
+    let ng = len(groups)
+    while gi < ng:
+        let in_range = ranged[gi]
+        for x in groups[gi]:
+            let xk = x.kind
+            if xk == "number":
+                if has_money and not mixed:
+                    return fu_seq_fail("R_FORMULA_TYPE")
+                set has_num = true
+                set items = list_push(items, x.number)
+            else if xk == "money":
+                if has_num and not mixed:
+                    return fu_seq_fail("R_FORMULA_TYPE")
+                if fu_minor(x.text) < 0:
+                    return fu_seq_fail("R_FORMULA_CURRENCY")
+                if has_money and code != x.text:
+                    return fu_seq_fail("R_FORMULA_CURRENCY")
+                set has_money = true
+                set code = x.text
+                set money_n = money_n + 1
+                set items = list_push(items, x.number)
+            else if xk == "error":
+                return NumSeq([], 0, "", 0, x)
+            else if not in_range and xk != "empty":
+                return fu_seq_fail("R_FORMULA_TYPE")
+        set gi = gi + 1
+    var mode = 0
+    if has_money:
+        set mode = 2
+    else if has_num:
+        set mode = 1
+    return NumSeq(items, mode, code, money_n, fv_empty())
+
+# The cells of a block, row by row, as one list.
+pub fn fu_flatten(rows: List[List[FValue]]) -> List[FValue]:
+    var out: List[FValue] = []
+    for row in rows:
+        for x in row:
+            set out = list_push(out, x)
+    return out
+
+# The numbers of the evaluated arguments of a call (args[i].kind == "block" marks a range whose rows
+# are blocks[i]).
+pub fn fu_seq(args: List[FValue], blocks: List[List[List[FValue]]], mixed: Bool) -> NumSeq:
+    var groups: List[List[FValue]] = []
+    var ranged: List[Bool] = []
+    var i = 0
+    while i < len(args):
+        let a = args[i]
+        if a.kind == "block":
+            set groups = list_push(groups, fu_flatten(blocks[i]))
+            set ranged = list_push(ranged, true)
+        else:
+            set groups = list_push(groups, [a])
+            set ranged = list_push(ranged, false)
+        set i = i + 1
+    return fu_seq_run(groups, ranged, mixed)
+
+# The numbers of a list of cells that are all treated as the cells of a range.
+pub fn fu_seq_cells(cells: List[FValue]) -> NumSeq:
+    return fu_seq_run([cells], [true], false)
+
+# The result of a computation over a sequence: a number, or money in the sequence's currency rounded
+# half to even to its minor units.
+pub fn fu_out(r: Result[Decimal, StdError], seq: NumSeq) -> FValue:
+    if seq.mode == 2:
+        return fu_money(r, seq.code)
+    return fu_from(r)
+
+pub fn fu_sum_items(items: List[Decimal]) -> Result[Decimal, StdError]:
+    var acc = Decimal(0, 0)
+    for x in items:
+        match decimal_add(acc, x):
+            Ok(s):
+                set acc = s
+            Err(e):
+                return Err(e)
+    return Ok(acc)
+
+# The variance of at least `n > sample` numbers (the caller has checked the count): the mean, then
+# the sum of the squared differences from it, divided by n - 1 (sample) or n. Every step is rounded
+# to 34 digits as std:decimal does it, so it is exact when the mean is.
+pub fn fu_variance(items: List[Decimal], sample: Bool) -> Result[Decimal, StdError]:
+    let n = len(items)
+    match fu_sum_items(items):
+        Err(e):
+            return Err(e)
+        Ok(total):
+            match decimal_div(total, Decimal(n, 0)):
+                Err(e):
+                    return Err(e)
+                Ok(mean):
+                    var acc = Decimal(0, 0)
+                    for x in items:
+                        match decimal_sub(x, mean):
+                            Err(e):
+                                return Err(e)
+                            Ok(d):
+                                match decimal_mul(d, d):
+                                    Err(e):
+                                        return Err(e)
+                                    Ok(sq):
+                                        match decimal_add(acc, sq):
+                                            Err(e):
+                                                return Err(e)
+                                            Ok(s):
+                                                set acc = s
+                    var denom = n
+                    if sample:
+                        set denom = n - 1
+                    return decimal_div(acc, Decimal(denom, 0))
+
+# ---- Dates ------------------------------------------------------------------------------------------
+
+# The day number (since 1970-01-01, proleptic Gregorian) of a civil date; the month must be 1 to 12.
+pub fn fu_days_from_civil(year: Int, month: Int, day: Int) -> Int:
+    var y = year
+    if month <= 2:
+        set y = year - 1
+    let era = y // 400
+    let yoe = y - era * 400
+    var mp = month + 9
+    if month > 2:
+        set mp = month - 3
+    let doy = (153 * mp + 2) // 5 + day - 1
+    let doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+
+# The civil date [year, month, day] of a day number.
+pub fn fu_civil_from_days(days: Int) -> List[Int]:
+    let z = days + 719468
+    let era = z // 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    let doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    let mp = (5 * doy + 2) // 153
+    let d = doy - (153 * mp + 2) // 5 + 1
+    var m = mp + 3
+    if mp >= 10:
+        set m = mp - 9
+    var y = yoe + era * 400
+    if m <= 2:
+        set y = y + 1
+    return [y, m, d]
+
+pub fn fu_is_leap(year: Int) -> Bool:
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+
+pub fn fu_days_in_month(year: Int, month: Int) -> Int:
+    if month == 2:
+        if fu_is_leap(year):
+            return 29
+        return 28
+    if month == 4 or month == 6 or month == 9 or month == 11:
+        return 30
+    return 31

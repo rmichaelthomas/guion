@@ -1,0 +1,253 @@
+import "std:decimal"
+import "std:types"
+import "std:unicode"
+import "std:formula_types"
+import "std:formula_fn_util"
+
+# std:formula_fn_text: the text functions of std:formula (OpenFormula section 6.20): exact find left
+# len lower mid proper replace rept right substitute trim upper. Positions and lengths count Unicode
+# scalar values. A number, a bool, a date or money where a text is wanted is R_FORMULA_TYPE (no
+# implicit conversion); an empty value reads as the empty text. An Integer parameter is converted
+# with INT (rounding toward minus infinity). The rules are in formula.gu's header.
+
+# The longest text REPT builds, in Unicode scalar values.
+fn ft_rept_limit() -> Int:
+    return 1048576
+
+fn ft_space(c: Text) -> Bool:
+    return c == " " or c == "\t" or c == "\n" or c == "\r"
+
+# The code point of one character, from its UTF-8 bytes.
+fn ft_cp(c: Text) -> Int:
+    let b = bytes_to_ints(bytes_from_text(c))
+    let b0 = b[0]
+    if b0 < 128:
+        return b0
+    if b0 < 224:
+        return (b0 - 192) * 64 + (b[1] - 128)
+    if b0 < 240:
+        return (b0 - 224) * 4096 + (b[1] - 128) * 64 + (b[2] - 128)
+    return (b0 - 240) * 262144 + (b[1] - 128) * 4096 + (b[2] - 128) * 64 + (b[3] - 128)
+
+# Whether a character is a letter: Unicode general category L (Lu, Ll, Lt, Lm, Lo).
+fn ft_letter(c: Text) -> Bool:
+    let cp = ft_cp(c)
+    if cp < 128:
+        return (cp >= 65 and cp <= 90) or (cp >= 97 and cp <= 122)
+    match unicode_property_value(cp, "general_category"):
+        Ok(cat):
+            return len(cat) > 0 and text_slice(cat, 0, 1) == "L"
+        Err(e):
+            return false
+
+fn ft_proper(t: Text) -> Text:
+    var parts: List[Text] = []
+    var prev = false
+    for c in text_chars(t):
+        if ft_letter(c):
+            if prev:
+                set parts = list_push(parts, unicode_lower(c))
+            else:
+                set parts = list_push(parts, unicode_upper(c))
+            set prev = true
+        else:
+            set parts = list_push(parts, c)
+            set prev = false
+    return text_join_native(parts, "")
+
+# TRIM: leading and trailing spaces are removed, every other run of two or more spaces becomes one
+# space (a space is U+0009, U+000A, U+000D or U+0020); a lone space character is kept as it is.
+fn ft_trim(t: Text) -> Text:
+    let cs = text_chars(t)
+    var i = 0
+    var hi = len(cs)
+    while i < hi and ft_space(cs[i]):
+        set i = i + 1
+    while hi > i and ft_space(cs[hi - 1]):
+        set hi = hi - 1
+    var parts: List[Text] = []
+    while i < hi:
+        let c = cs[i]
+        if ft_space(c):
+            var j = i
+            while j < hi and ft_space(cs[j]):
+                set j = j + 1
+            if j - i >= 2:
+                set parts = list_push(parts, " ")
+            else:
+                set parts = list_push(parts, c)
+            set i = j
+        else:
+            set parts = list_push(parts, c)
+            set i = i + 1
+    return text_join_native(parts, "")
+
+fn ft_substitute(t: Text, old: Text, new: Text, which: Int) -> Text:
+    if len(old) == 0:
+        return t
+    if which == 0:
+        return text_replace_native(t, old, new)
+    var count = 0
+    var at = 0
+    while at <= len(t):
+        let p = text_find(t, old, at)
+        if p < 0:
+            return t
+        set count = count + 1
+        if count == which:
+            return text_slice(t, 0, p) + new + text_slice(t, p + len(old), len(t))
+        set at = p + len(old)
+    return t
+
+fn ft_rept(t: Text, count: Int) -> Text:
+    var out = ""
+    var piece = t
+    var k = count
+    while k > 0:
+        if k % 2 == 1:
+            set out = out + piece
+        set k = k // 2
+        if k > 0:
+            set piece = piece + piece
+    return out
+
+# Two text arguments (or one, with the second unused): the texts or the error value of the first one
+# that is not a text.
+fn ft_arg(v: FValue) -> Option[Text]:
+    return fu_text_of(v)
+
+pub fn ft_call(fid: Int, args: List[FValue]) -> FValue:
+    let a0 = args[0]
+    match ft_arg(a0):
+        None:
+            return fv_error("R_FORMULA_TYPE")
+        Some(t):
+            if fid == 74:
+                return fv_text(unicode_lower(t))
+            if fid == 82:
+                return fv_text(unicode_upper(t))
+            if fid == 73:
+                return fu_int_value(len(t))
+            if fid == 81:
+                return fv_text(ft_trim(t))
+            if fid == 76:
+                return fv_text(ft_proper(t))
+            if fid == 70:
+                # exact
+                match ft_arg(args[1]):
+                    None:
+                        return fv_error("R_FORMULA_TYPE")
+                    Some(u):
+                        return fv_bool(t == u)
+            if fid == 71:
+                # find(search, text [, start]): the position of the first match at or after start
+                match ft_arg(args[1]):
+                    None:
+                        return fv_error("R_FORMULA_TYPE")
+                    Some(u):
+                        var start = 1
+                        if len(args) > 2:
+                            match fu_int_of(args[2]):
+                                None:
+                                    return fv_error("R_FORMULA_TYPE")
+                                Some(s):
+                                    set start = s
+                        if start < 1:
+                            return fv_error("R_FORMULA_NUM")
+                        if start - 1 > len(u):
+                            return fv_error("R_FORMULA_NA")
+                        let p = text_find(u, t, start - 1)
+                        if p < 0:
+                            return fv_error("R_FORMULA_NA")
+                        return fu_int_value(p + 1)
+            if fid == 72 or fid == 79:
+                # left, right: INT(length) characters, 1 when omitted
+                var n = 1
+                if len(args) > 1:
+                    match fu_int_of(args[1]):
+                        None:
+                            return fv_error("R_FORMULA_TYPE")
+                        Some(k):
+                            set n = k
+                if n < 0:
+                    return fv_error("R_FORMULA_NUM")
+                if n >= len(t):
+                    return fv_text(t)
+                if fid == 72:
+                    return fv_text(text_slice(t, 0, n))
+                return fv_text(text_slice(t, len(t) - n, len(t)))
+            if fid == 75:
+                # mid(text, start, length)
+                match fu_int_of(args[1]):
+                    None:
+                        return fv_error("R_FORMULA_TYPE")
+                    Some(start):
+                        match fu_int_of(args[2]):
+                            None:
+                                return fv_error("R_FORMULA_TYPE")
+                            Some(n):
+                                if start < 1 or n < 0:
+                                    return fv_error("R_FORMULA_NUM")
+                                if start - 1 >= len(t):
+                                    return fv_text("")
+                                var hi = start - 1 + n
+                                if hi > len(t):
+                                    set hi = len(t)
+                                return fv_text(text_slice(t, start - 1, hi))
+            if fid == 77:
+                # replace(text, start, count, new) = LEFT(text, start - 1) & new & MID(text, start + count, LEN(text))
+                match fu_int_of(args[1]):
+                    None:
+                        return fv_error("R_FORMULA_TYPE")
+                    Some(start):
+                        match fu_int_of(args[2]):
+                            None:
+                                return fv_error("R_FORMULA_TYPE")
+                            Some(n):
+                                match ft_arg(args[3]):
+                                    None:
+                                        return fv_error("R_FORMULA_TYPE")
+                                    Some(new):
+                                        if start < 1 or n < 0:
+                                            return fv_error("R_FORMULA_NUM")
+                                        var lo = start - 1
+                                        if lo > len(t):
+                                            set lo = len(t)
+                                        var hi = start - 1 + n
+                                        if hi > len(t):
+                                            set hi = len(t)
+                                        return fv_text(text_slice(t, 0, lo) + new + text_slice(t, hi, len(t)))
+            if fid == 78:
+                # rept
+                match fu_int_of(args[1]):
+                    None:
+                        return fv_error("R_FORMULA_TYPE")
+                    Some(n):
+                        if n < 0:
+                            return fv_error("R_FORMULA_NUM")
+                        if n == 0 or len(t) == 0:
+                            return fv_text("")
+                        if n > ft_rept_limit() or len(t) * n > ft_rept_limit():
+                            return fv_error("R_FORMULA_NUM")
+                        return fv_text(ft_rept(t, n))
+            if fid == 80:
+                # substitute(text, old, new [, which])
+                match ft_arg(args[1]):
+                    None:
+                        return fv_error("R_FORMULA_TYPE")
+                    Some(old):
+                        match ft_arg(args[2]):
+                            None:
+                                return fv_error("R_FORMULA_TYPE")
+                            Some(new):
+                                var which = 0
+                                if len(args) > 3:
+                                    match fu_int_of(args[3]):
+                                        None:
+                                            return fv_error("R_FORMULA_TYPE")
+                                        Some(w):
+                                            if w < 1:
+                                                return fv_error("R_FORMULA_NUM")
+                                            set which = w
+                                return fv_text(ft_substitute(t, old, new, which))
+    return fv_error("E_FORMULA_FUNCTION")

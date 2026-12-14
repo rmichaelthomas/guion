@@ -1,0 +1,386 @@
+pub import "std:http_types"
+import "std:decimal"
+import "std:types"
+import "std:currency_data"
+import "std:formula_types"
+import "std:formula_registry"
+import "std:formula_functions"
+
+# std:formula_eval: runs a compiled Formula (see formula_syntax.gu for the instruction list). One
+# loop over the instructions; the common case of every operator (two numbers) is written out in the
+# loop, everything else goes to the general functions below, which carry the full rules of
+# formula.gu's header.
+
+fn fe_from(r: Result[Decimal, StdError]) -> FValue:
+    match r:
+        Ok(d):
+            return fv_number(d)
+        Err(e):
+            return fv_error(e.code)
+
+# The number of decimal places of a currency, or -1 when the code is not an ISO 4217 currency with
+# minor units.
+fn fe_minor(code: Text) -> Int:
+    # The table is a long chain of comparisons: the most used currencies are answered first, with the
+    # table's own values (the tests compare them with currency_minor_units).
+    if code == "USD" or code == "EUR" or code == "GBP":
+        return 2
+    if code == "JPY":
+        return 0
+    match currency_minor_units(code):
+        Some(n):
+            return n
+        None:
+            return -1
+
+fn fe_pow10(d: Int) -> Int:
+    var m = 10
+    var q = 1
+    while q < d:
+        set m = m * 10
+        set q = q + 1
+    return m
+
+fn fe_zero() -> FValue:
+    return FValue("number", Decimal(0, 0), "", false)
+
+# An empty value that meets `other` in an arithmetic operator takes the other's kind where that makes
+# a value (text for +, money for + and -), and is the number 0 otherwise (OpenFormula section 4.7 and
+# 6.3.5: an empty cell is 0 where a number is wanted, and 6.3.14: "" where text is wanted).
+fn fe_adopt(v: FValue, other: FValue, op: Int) -> FValue:
+    if v.kind != "empty":
+        return v
+    let ok = other.kind
+    if ok == "text" and op == 1:
+        return fv_text("")
+    if ok == "money" and (op == 1 or op == 2):
+        return FValue("money", Decimal(0, 0), other.text, false)
+    return fe_zero()
+
+# The same for the comparison operators, where an empty value becomes the other's kind in every case.
+fn fe_adopt_cmp(v: FValue, other: FValue) -> FValue:
+    if v.kind != "empty":
+        return v
+    let ok = other.kind
+    if ok == "text":
+        return fv_text("")
+    if ok == "bool":
+        return fv_bool(false)
+    if ok == "money":
+        return FValue("money", Decimal(0, 0), other.text, false)
+    if ok == "date":
+        return FValue("date", Decimal(0, 0), "", false)
+    return fe_zero()
+
+fn fe_num_op(op: Int, a: Decimal, b: Decimal) -> FValue:
+    if op == 1:
+        return fe_from(decimal_add(a, b))
+    if op == 2:
+        return fe_from(decimal_sub(a, b))
+    if op == 3:
+        return fe_from(decimal_mul(a, b))
+    if op == 4:
+        return fe_from(decimal_div(a, b))
+    if op == 5:
+        return fe_from(decimal_div_floor(a, b))
+    return fe_from(decimal_rem(a, b))
+
+# An amount rounded half to even to the minor units of its currency.
+fn fe_round_money(d: Result[Decimal, StdError], minor: Int, code: Text) -> FValue:
+    match d:
+        Ok(x):
+            if x.exponent >= -minor:
+                return fv_money(x, code)
+            match decimal_round(x, minor, "half_even"):
+                Ok(y):
+                    return fv_money(y, code)
+                Err(e):
+                    return fv_error(e.code)
+        Err(e):
+            return fv_error(e.code)
+
+fn fe_money_op(op: Int, l: FValue, r: FValue) -> FValue:
+    var lm = 0
+    var rm = 0
+    if l.kind == "money":
+        set lm = fe_minor(l.text)
+        if lm < 0:
+            return fv_error("R_FORMULA_CURRENCY")
+    if r.kind == "money":
+        set rm = fe_minor(r.text)
+        if rm < 0:
+            return fv_error("R_FORMULA_CURRENCY")
+    if l.kind == "money" and r.kind == "money":
+        if l.text != r.text:
+            return fv_error("R_FORMULA_CURRENCY")
+        if op == 1:
+            match decimal_add(l.number, r.number):
+                Ok(d):
+                    return fv_money(d, l.text)
+                Err(e):
+                    return fv_error(e.code)
+        if op == 2:
+            match decimal_sub(l.number, r.number):
+                Ok(d):
+                    return fv_money(d, l.text)
+                Err(e):
+                    return fv_error(e.code)
+        if op == 4:
+            return fe_from(decimal_div(l.number, r.number))
+        return fv_error("R_FORMULA_TYPE")
+    if l.kind == "money" and r.kind == "number":
+        if op == 3:
+            return fe_round_money(decimal_mul(l.number, r.number), lm, l.text)
+        if op == 4:
+            return fe_round_money(decimal_div(l.number, r.number), lm, l.text)
+        return fv_error("R_FORMULA_TYPE")
+    if l.kind == "number" and r.kind == "money" and op == 3:
+        return fe_round_money(decimal_mul(l.number, r.number), rm, r.text)
+    return fv_error("R_FORMULA_TYPE")
+
+# + - * / // % on values that are not an error (OpenFormula 6.4.2 to 6.4.5; the kind rules are the
+# build's, listed in formula.gu).
+fn fe_arith(op: Int, l0: FValue, r0: FValue) -> FValue:
+    let l = fe_adopt(l0, r0, op)
+    let r = fe_adopt(r0, l0, op)
+    let lk = l.kind
+    let rk = r.kind
+    if lk == "number" and rk == "number":
+        return fe_num_op(op, l.number, r.number)
+    if lk == "text" and rk == "text" and op == 1:
+        return fv_text(l.text + r.text)
+    if lk == "money" or rk == "money":
+        return fe_money_op(op, l, r)
+    if lk == "date" and rk == "number" and (op == 1 or op == 2):
+        if not decimal_is_integer(r.number):
+            return fv_error("R_FORMULA_NUM")
+        let d = fe_num_op(op, l.number, r.number)
+        if d.kind == "number":
+            return FValue("date", d.number, "", false)
+        return d
+    if lk == "date" and rk == "date" and op == 2:
+        return fe_num_op(2, l.number, r.number)
+    return fv_error("R_FORMULA_TYPE")
+
+# == != < <= > >= (OpenFormula 6.4.7 to 6.4.9): the two values are of one kind, an empty value taking
+# the other's kind first; text is compared case-sensitively by Unicode scalar value (HOST-CASE-SENSITIVE
+# is true, section 3.4); a bool orders false before true. Values of different kinds are R_FORMULA_TYPE
+# (the specification leaves the result for different kinds to the implementation), two currencies are
+# R_FORMULA_CURRENCY.
+fn fe_compare(op: Int, l0: FValue, r0: FValue) -> FValue:
+    let l = fe_adopt_cmp(l0, r0)
+    let r = fe_adopt_cmp(r0, l0)
+    if l.kind != r.kind:
+        return fv_error("R_FORMULA_TYPE")
+    let k = l.kind
+    var c = 0
+    if k == "number" or k == "date":
+        set c = decimal_compare(l.number, r.number)
+    else if k == "text":
+        if l.text < r.text:
+            set c = -1
+        else if l.text > r.text:
+            set c = 1
+    else if k == "bool":
+        if l.flag != r.flag:
+            set c = 1
+            if r.flag:
+                set c = -1
+    else if k == "money":
+        if fe_minor(l.text) < 0 or fe_minor(r.text) < 0 or l.text != r.text:
+            return fv_error("R_FORMULA_CURRENCY")
+        set c = decimal_compare(l.number, r.number)
+    var res = false
+    if op == 7:
+        set res = c == 0
+    else if op == 8:
+        set res = c != 0
+    else if op == 9:
+        set res = c < 0
+    else if op == 10:
+        set res = c <= 0
+    else if op == 11:
+        set res = c > 0
+    else:
+        set res = c >= 0
+    return fv_bool(res)
+
+# Any binary operator 1 to 12 on any two values; the leftmost error wins.
+pub fn fe_binary(op: Int, l: FValue, r: FValue) -> FValue:
+    if l.kind == "error":
+        return l
+    if r.kind == "error":
+        return r
+    if op >= 7:
+        return fe_compare(op, l, r)
+    return fe_arith(op, l, r)
+
+pub fn fe_neg(v: FValue) -> FValue:
+    let k = v.kind
+    if k == "error":
+        return v
+    if k == "number":
+        return FValue("number", decimal_neg(v.number), "", false)
+    if k == "empty":
+        return fe_zero()
+    if k == "money":
+        if fe_minor(v.text) < 0:
+            return fv_error("R_FORMULA_CURRENCY")
+        return FValue("money", decimal_neg(v.number), v.text, false)
+    return fv_error("R_FORMULA_TYPE")
+
+# not: an empty value is false (OpenFormula 4.7, 6.3.12).
+pub fn fe_not(v: FValue) -> FValue:
+    let k = v.kind
+    if k == "bool":
+        return fv_bool(not v.flag)
+    if k == "empty":
+        return fv_bool(true)
+    if k == "error":
+        return v
+    return fv_error("R_FORMULA_TYPE")
+
+# power (OpenFormula 6.16.46): decimal_pow, correctly rounded for every exponent (a whole exponent up
+# to 10^9 is the exact power rounded once). POWER(0, 0) and POWER(0, B) for B < 0 are errors
+# (R_DIV_ZERO), a negative base with an exponent that is not whole is R_FORMULA_NUM, a result above
+# the range R_DECIMAL_OVERFLOW.
+pub fn fe_power(l0: FValue, r0: FValue) -> FValue:
+    if l0.kind == "error":
+        return l0
+    if r0.kind == "error":
+        return r0
+    let l = fe_adopt(l0, r0, 3)
+    let r = fe_adopt(r0, l0, 3)
+    if l.kind != "number" or r.kind != "number":
+        return fv_error("R_FORMULA_TYPE")
+    match decimal_pow(l.number, r.number):
+        Ok(d):
+            return fv_number(d)
+        Err(e):
+            if e.code == "R_DECIMAL_DOMAIN":
+                return fv_error("R_FORMULA_NUM")
+            return fv_error(e.code)
+
+# The rows of the block marked by v, or none.
+fn fe_rows(v: FValue, blocks: List[List[List[FValue]]]) -> List[List[FValue]]:
+    let bi = v.number.coefficient
+    if bi >= 0 and bi < len(blocks):
+        return blocks[bi]
+    return []
+
+# sum (OpenFormula 6.16.61): numbers add exactly, left to right, each addition rounded as decimal_add
+# does; in a range only numbers and money count (text, bool, date and empty are skipped, 6.3.7); a bare
+# argument that is empty counts 0, one that is text, bool or date is R_FORMULA_TYPE; an error anywhere
+# is the result (the leftmost); money of one currency sums to money, money with numbers is
+# R_FORMULA_TYPE, two currencies R_FORMULA_CURRENCY. A sum with nothing to add is the number 0.
+pub fn fe_sum_slow(regs: List[FValue], argtab: List[Int], a_idx: Int, argc: Int, blocks: List[List[List[FValue]]]) -> FValue:
+    var mode = 0
+    var acc = Decimal(0, 0)
+    var ccy = ""
+    var k = 0
+    while k < argc:
+        let v = regs[argtab[a_idx + k]]
+        var items: List[FValue] = []
+        var in_range = false
+        if v.kind == "block":
+            set in_range = true
+            if v.number.coefficient < 0 or v.number.coefficient >= len(blocks):
+                return fv_error("R_FORMULA_REF")
+            for row in fe_rows(v, blocks):
+                for x in row:
+                    set items = list_push(items, x)
+        else:
+            set items = [v]
+        for x in items:
+            let xk = x.kind
+            if xk == "error":
+                return x
+            if xk == "number":
+                if mode == 2:
+                    return fv_error("R_FORMULA_TYPE")
+                set mode = 1
+                match decimal_add(acc, x.number):
+                    Ok(d):
+                        set acc = d
+                    Err(e):
+                        return fv_error(e.code)
+            else if xk == "money":
+                if mode == 1:
+                    return fv_error("R_FORMULA_TYPE")
+                if fe_minor(x.text) < 0:
+                    return fv_error("R_FORMULA_CURRENCY")
+                if mode == 2 and ccy != x.text:
+                    return fv_error("R_FORMULA_CURRENCY")
+                set mode = 2
+                set ccy = x.text
+                match decimal_add(acc, x.number):
+                    Ok(d):
+                        set acc = d
+                    Err(e):
+                        return fv_error(e.code)
+            else if not in_range and xk != "empty":
+                return fv_error("R_FORMULA_TYPE")
+        set k = k + 1
+    if mode == 2:
+        return fv_money(acc, ccy)
+    return fv_number(acc)
+
+# The common case of sum: only numbers, kept as one coefficient and exponent while the coefficient has
+# at most 18 digits (no rounding can happen there, so the answer is the one fe_sum_slow gives). Gives
+# an empty-kind value when anything else turns up, and the caller then runs fe_sum_slow.
+pub fn fe_sum_fast(regs: List[FValue], argtab: List[Int], a_idx: Int, argc: Int, blocks: List[List[List[FValue]]]) -> FValue:
+    var c = 0
+    var e = -100000
+    var k = 0
+    while k < argc:
+        let v = regs[argtab[a_idx + k]]
+        if v.kind == "block":
+            let bi = v.number.coefficient
+            if bi < 0 or bi >= len(blocks):
+                return fv_empty()
+            for row in blocks[bi]:
+                for x in row:
+                    if x.kind == "number":
+                        let xn = x.number
+                        let xe = xn.exponent
+                        if xe == e:
+                            set c = c + xn.coefficient
+                        else:
+                            let d = xe - e
+                            if e == -100000:
+                                set c = xn.coefficient
+                                set e = xe
+                            else if d > 0 and d <= 18:
+                                set c = c + xn.coefficient * fe_pow10(d)
+                            else if d < 0 and d >= -18:
+                                set c = c * fe_pow10(-d) + xn.coefficient
+                                set e = xe
+                            else:
+                                return fv_empty()
+                        if c <= -1000000000000000000 or c >= 1000000000000000000:
+                            return fv_empty()
+                    else if x.kind == "error" or x.kind == "money":
+                        return fv_empty()
+        else if v.kind == "number":
+            let xn = v.number
+            let xe = xn.exponent
+            if xe == e:
+                set c = c + xn.coefficient
+            else if e == -100000:
+                set c = xn.coefficient
+                set e = xe
+            else:
+                return fv_empty()
+            if c <= -1000000000000000000 or c >= 1000000000000000000:
+                return fv_empty()
+        else if v.kind != "empty":
+            return fv_empty()
+        set k = k + 1
+    if c == 0:
+        return FValue("number", Decimal(0, 0), "", false)
+    if e > 6000 or e < -6000:
+        return fv_empty()
+    while c % 10 == 0:
+        set c = c // 10
+        set e = e + 1
+    return FValue("number", Decimal(c, e), "", false)

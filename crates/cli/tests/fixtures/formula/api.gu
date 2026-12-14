@@ -1,0 +1,51 @@
+import "std:formula"
+import "std:decimal"
+import "std:types"
+
+fn show_list(xs: List[Text]) -> Text:
+    return "[" + text_join_native(xs, "|") + "]"
+
+fn main() -> Int:
+    print(f"versions {len(formula_versions())} {formula_versions()[0]}")
+    match formula_compile("1", 2):
+        Ok(f):
+            print("ok?")
+        Err(e):
+            print(f"v2 {e.code} {e.start} {e.end}")
+    match formula_compile("1", 0):
+        Ok(f):
+            print("ok?")
+        Err(e):
+            print(f"v0 {e.code} {e.start} {e.end}")
+    let srcs = ["ref(\"b\")+ref(\"a\")*ref(\"b\")", "sum(range(ref(\"x1\"),ref(\"x9\")),range(ref(\"x1\"),ref(\"x9\")),range(ref(\"y\"),ref(\"z\")),ref(\"q\"))", "  1+2*(3-  4)  ", "if(ref( \"a\" )>1,\"yes\" ,  2.50)", "-ref(\"a\")- -1", "not true and false or  true", "1e3 + 1_000 + 0.50", "choose(2,1,2)", "true()", "ref(\"a\") + \"tab\\tq\\\"x\\u{e9}\""]
+    for s in srcs:
+        match formula_compile(s, 1):
+            Ok(f):
+                let again = formula_source(f)
+                var idem = "?"
+                match formula_compile(again, 1):
+                    Ok(g):
+                        set idem = formula_source(g)
+                    Err(e):
+                        set idem = "ERR"
+                var ranges: List[Text] = []
+                for r in formula_ranges(f):
+                    set ranges = list_push(ranges, r.first + ".." + r.last)
+                print(f"{s} -> {again} idem={idem} refs={show_list(formula_refs(f))} ranges={show_list(ranges)}")
+            Err(e):
+                print(f"{s} -> {e.code}")
+    print(formula_error_name("R_FORMULA_CURRENCY"))
+    print(formula_error_name("R_FORMULA_TYPE"))
+    print(formula_error_name("R_DECIMAL_OVERFLOW"))
+    print(formula_error_name("R_FORMULA_NUM"))
+    print(formula_error_name("E_FORMULA_FUNCTION"))
+    print(formula_error_name("R_DIV_ZERO"))
+    print(formula_error_name("R_FORMULA_REF"))
+    print(formula_error_name("R_FORMULA_NA"))
+    print(formula_error_name("SOMETHING"))
+    print(fv_equal(fv_number(unwrap(decimal_from_int(2))), fv_number(unwrap(decimal_from_int(2)))))
+    print(fv_equal(fv_text("a"), fv_text("A")))
+    print(fv_equal(fv_empty(), fv_empty()))
+    print(fv_equal(fv_number(decimal_zero()), fv_empty()))
+    print(fv_equal(fv_error("R_FORMULA_NA"), fv_error("R_FORMULA_NA")))
+    return 0

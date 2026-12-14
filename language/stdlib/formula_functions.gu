@@ -1,0 +1,40 @@
+# std:formula_functions: the implementations of the functions in formula_registry.gu that are not
+# core operations of the evaluator. See the top of formula_registry.gu for how to add one.
+
+import "std:decimal"
+import "std:formula_types"
+import "std:formula_fn_math"
+import "std:formula_fn_info"
+import "std:formula_fn_text"
+import "std:formula_fn_date"
+import "std:formula_fn_stats"
+import "std:formula_fn_finance"
+import "std:formula_fn_lookup"
+
+# A numeric argument as a Decimal: an empty value counts as zero (OpenFormula section 4.7: an empty
+# cell reads as 0 where a number is wanted). Call it only on an argument that is not an error (the
+# evaluator has already returned errors for a function that does not handle them) and not a range.
+pub fn fx_num(v: FValue) -> Decimal:
+    if v.kind == "empty":
+        return Decimal(0, 0)
+    return v.number
+
+# fid is the id of the function in formula_registry.gu; args and blocks are its evaluated arguments
+# (args[i].kind == "block" marks a range, whose rows are blocks[i]); now_ms and zone are what the
+# caller gave formula_eval, for a function that depends on the clock.
+pub fn ff_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]], now_ms: Int, zone: Text) -> FValue:
+    if fid < 50:
+        return fm_call(fid, args, blocks)
+    if fid < 70:
+        return fi_call(fid, args)
+    if fid < 100:
+        return ft_call(fid, args)
+    if fid < 120:
+        return fd_call(fid, args, now_ms, zone)
+    if fid < 170:
+        return fst_call(fid, args, blocks)
+    if fid < 200:
+        return ffin_call(fid, args, blocks)
+    if fid < 220:
+        return fl_call(fid, args, blocks)
+    return fv_error("E_FORMULA_FUNCTION")

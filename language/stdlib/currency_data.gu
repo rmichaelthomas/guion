@@ -1,0 +1,347 @@
+# std:currency_data: GENERATED FILE, do not edit.
+#
+# The minor units (decimal places) of every ISO 4217 currency that has them, from the ISO 4217
+# current-currencies list published by SIX, the ISO 4217 maintenance agency.
+#   source:    https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-one.xml
+#   published: 2026-09-17 (the list's Pblshd attribute)
+#   sha256:    33139b438657d1cee116ba737807ea71d19d6de4b90f799a09c56f0cc6a1b0ff
+#   regenerate: cargo xtask currency-data
+#
+# 165 codes. A code the list gives "N.A." minor units (for example gold, silver and SDR) and a code
+# the list does not have are both None. A code listed for several countries appears once; the
+# generator fails if its listings disagree.
+
+pub fn currency_minor_units(code: Text) -> Option[Int]:
+    match code:
+        "AED":
+            return Some(2)
+        "AFN":
+            return Some(2)
+        "ALL":
+            return Some(2)
+        "AMD":
+            return Some(2)
+        "AOA":
+            return Some(2)
+        "ARS":
+            return Some(2)
+        "AUD":
+            return Some(2)
+        "AWG":
+            return Some(2)
+        "AZN":
+            return Some(2)
+        "BAM":
+            return Some(2)
+        "BBD":
+            return Some(2)
+        "BDT":
+            return Some(2)
+        "BHD":
+            return Some(3)
+        "BIF":
+            return Some(0)
+        "BMD":
+            return Some(2)
+        "BND":
+            return Some(2)
+        "BOB":
+            return Some(2)
+        "BOV":
+            return Some(2)
+        "BRL":
+            return Some(2)
+        "BSD":
+            return Some(2)
+        "BTN":
+            return Some(2)
+        "BWP":
+            return Some(2)
+        "BYN":
+            return Some(2)
+        "BZD":
+            return Some(2)
+        "CAD":
+            return Some(2)
+        "CDF":
+            return Some(2)
+        "CHE":
+            return Some(2)
+        "CHF":
+            return Some(2)
+        "CHW":
+            return Some(2)
+        "CLF":
+            return Some(4)
+        "CLP":
+            return Some(0)
+        "CNY":
+            return Some(2)
+        "COP":
+            return Some(2)
+        "COU":
+            return Some(2)
+        "CRC":
+            return Some(2)
+        "CUP":
+            return Some(2)
+        "CVE":
+            return Some(2)
+        "CZK":
+            return Some(2)
+        "DJF":
+            return Some(0)
+        "DKK":
+            return Some(2)
+        "DOP":
+            return Some(2)
+        "DZD":
+            return Some(2)
+        "EGP":
+            return Some(2)
+        "ERN":
+            return Some(2)
+        "ETB":
+            return Some(2)
+        "EUR":
+            return Some(2)
+        "FJD":
+            return Some(2)
+        "FKP":
+            return Some(2)
+        "GBP":
+            return Some(2)
+        "GEL":
+            return Some(2)
+        "GHS":
+            return Some(2)
+        "GIP":
+            return Some(2)
+        "GMD":
+            return Some(2)
+        "GNF":
+            return Some(0)
+        "GTQ":
+            return Some(2)
+        "GYD":
+            return Some(2)
+        "HKD":
+            return Some(2)
+        "HNL":
+            return Some(2)
+        "HTG":
+            return Some(2)
+        "HUF":
+            return Some(2)
+        "IDR":
+            return Some(2)
+        "ILS":
+            return Some(2)
+        "INR":
+            return Some(2)
+        "IQD":
+            return Some(3)
+        "IRR":
+            return Some(2)
+        "ISK":
+            return Some(0)
+        "JMD":
+            return Some(2)
+        "JOD":
+            return Some(3)
+        "JPY":
+            return Some(0)
+        "KES":
+            return Some(2)
+        "KGS":
+            return Some(2)
+        "KHR":
+            return Some(2)
+        "KMF":
+            return Some(0)
+        "KPW":
+            return Some(2)
+        "KRW":
+            return Some(0)
+        "KWD":
+            return Some(3)
+        "KYD":
+            return Some(2)
+        "KZT":
+            return Some(2)
+        "LAK":
+            return Some(2)
+        "LBP":
+            return Some(2)
+        "LKR":
+            return Some(2)
+        "LRD":
+            return Some(2)
+        "LSL":
+            return Some(2)
+        "LYD":
+            return Some(3)
+        "MAD":
+            return Some(2)
+        "MDL":
+            return Some(2)
+        "MGA":
+            return Some(2)
+        "MKD":
+            return Some(2)
+        "MMK":
+            return Some(2)
+        "MNT":
+            return Some(2)
+        "MOP":
+            return Some(2)
+        "MRU":
+            return Some(2)
+        "MUR":
+            return Some(2)
+        "MVR":
+            return Some(2)
+        "MWK":
+            return Some(2)
+        "MXN":
+            return Some(2)
+        "MXV":
+            return Some(2)
+        "MYR":
+            return Some(2)
+        "MZN":
+            return Some(2)
+        "NAD":
+            return Some(2)
+        "NGN":
+            return Some(2)
+        "NIO":
+            return Some(2)
+        "NOK":
+            return Some(2)
+        "NPR":
+            return Some(2)
+        "NZD":
+            return Some(2)
+        "OMR":
+            return Some(3)
+        "PAB":
+            return Some(2)
+        "PEN":
+            return Some(2)
+        "PGK":
+            return Some(2)
+        "PHP":
+            return Some(2)
+        "PKR":
+            return Some(2)
+        "PLN":
+            return Some(2)
+        "PYG":
+            return Some(0)
+        "QAR":
+            return Some(2)
+        "RON":
+            return Some(2)
+        "RSD":
+            return Some(2)
+        "RUB":
+            return Some(2)
+        "RWF":
+            return Some(0)
+        "SAR":
+            return Some(2)
+        "SBD":
+            return Some(2)
+        "SCR":
+            return Some(2)
+        "SDG":
+            return Some(2)
+        "SEK":
+            return Some(2)
+        "SGD":
+            return Some(2)
+        "SHP":
+            return Some(2)
+        "SLE":
+            return Some(2)
+        "SOS":
+            return Some(2)
+        "SRD":
+            return Some(2)
+        "SSP":
+            return Some(2)
+        "STN":
+            return Some(2)
+        "SVC":
+            return Some(2)
+        "SYP":
+            return Some(2)
+        "SZL":
+            return Some(2)
+        "THB":
+            return Some(2)
+        "TJS":
+            return Some(2)
+        "TMT":
+            return Some(2)
+        "TND":
+            return Some(3)
+        "TOP":
+            return Some(2)
+        "TRY":
+            return Some(2)
+        "TTD":
+            return Some(2)
+        "TWD":
+            return Some(2)
+        "TZS":
+            return Some(2)
+        "UAH":
+            return Some(2)
+        "UGX":
+            return Some(0)
+        "USD":
+            return Some(2)
+        "USN":
+            return Some(2)
+        "UYI":
+            return Some(0)
+        "UYU":
+            return Some(2)
+        "UYW":
+            return Some(4)
+        "UZS":
+            return Some(2)
+        "VED":
+            return Some(2)
+        "VES":
+            return Some(2)
+        "VND":
+            return Some(0)
+        "VUV":
+            return Some(0)
+        "WST":
+            return Some(2)
+        "XAD":
+            return Some(2)
+        "XAF":
+            return Some(0)
+        "XCD":
+            return Some(2)
+        "XCG":
+            return Some(2)
+        "XOF":
+            return Some(0)
+        "XPF":
+            return Some(0)
+        "YER":
+            return Some(2)
+        "ZAR":
+            return Some(2)
+        "ZMW":
+            return Some(2)
+        "ZWG":
+            return Some(2)
+        _:
+            return None

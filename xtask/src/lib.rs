@@ -3,6 +3,7 @@ pub mod artifact_format;
 pub mod browser_docs;
 pub mod builders;
 pub mod completion;
+pub mod currency_data;
 pub mod inventory;
 pub mod outside_check;
 pub mod performance;

@@ -17,6 +17,19 @@
 //! 7. `calendar_parse` with the calendar's own VTIMEZONE and with a named zone.
 //! 8. std:merge: p99 of 1,000 single-character inserts and 1,000 lookups on 100,000 positions.
 //!    The p99 bound (2 ms) is checked on a device; in the simulator the row reports only.
+//! 9. std:decimal: a fixed vector of 1,000 operations (`data/decimal_ops.txt`, every function, edge
+//!    cases included); the `decimal_to_text` answers must be byte-identical to the Mac's
+//!    (`data/decimal_expected.txt`, written by the Mac run). Reports a hash and the first difference.
+//! 10. std:formula's decimal elementary functions (sqrt, ln, exp, sin, atan2, power, the statistics
+//!     and finance functions that use them) over 1,000 fixed cases (`data/float_cases.txt`); computed
+//!     in Decimal by Guion code, the answers must be byte-identical to the Mac's
+//!     (`data/float_expected.txt`); every difference is listed with its inputs.
+//! 11. `formula_compile` of 1,000 fixed formulas of 20 to 200 characters (`data/formulas.txt`, drawn
+//!     from the formula-1 corpus), each
+//!     compile timed by this crate's clock (one `invoke` per formula, so the figure includes the
+//!     cost of an `invoke`, row 1); p99 under 1 ms on a device.
+//! 12. 10,000 compiled formulas evaluated in ONE `invoke` (the formulas and their values are made
+//!     by an earlier `invoke` and passed back in), total under 50 ms on a device.
 
 use guion_model::{Artifact, BigInt, Value};
 use guion_runtime::{HostPolicy, Instance, Runtime};
@@ -31,6 +44,40 @@ pub const MERGE_P99_LIMIT_MS: f64 = 2.0;
 pub struct Report {
     pub rows: Vec<Row>,
     pub native_functions: usize,
+    /// Texts a row produced, by file name, so the Mac run can write the expected files.
+    pub outputs: Vec<(&'static str, String)>,
+}
+
+/// The fixed inputs and the Mac's answers (see `data/gen.py`).
+const DECIMAL_OPS: &str = include_str!("../data/decimal_ops.txt");
+const DECIMAL_EXPECTED: &str = include_str!("../data/decimal_expected.txt");
+const FLOAT_CASES: &str = include_str!("../data/float_cases.txt");
+const FLOAT_EXPECTED: &str = include_str!("../data/float_expected.txt");
+const FORMULAS: &str = include_str!("../data/formulas.txt");
+/// The p99 a compile may take in row 11, and the total of row 12, on a device.
+pub const COMPILE_P99_LIMIT_MS: f64 = 1.0;
+pub const EVAL_TOTAL_LIMIT_MS: f64 = 50.0;
+/// The digest of the 10,000 answers of row 12 (made untimed); the same on every platform.
+const ROW12_DIGEST: &str = include_str!("../data/row12_digest.txt");
+
+/// FNV-1a, 64 bits: a short hash to compare outputs with.
+fn fnv1a(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn text_list(lines: &str) -> Value {
+    Value::List(
+        lines
+            .lines()
+            .map(|line| Value::Text(line.into()))
+            .collect::<Vec<_>>()
+            .into(),
+    )
 }
 
 pub struct Row {
@@ -117,6 +164,7 @@ pub fn run(bundle_dir: &Path, work_dir: &Path) -> Report {
             return Report {
                 rows,
                 native_functions: 0,
+                outputs: Vec::new(),
             };
         }
     };
@@ -143,6 +191,7 @@ pub fn run(bundle_dir: &Path, work_dir: &Path) -> Report {
             return Report {
                 rows,
                 native_functions: 0,
+                outputs: Vec::new(),
             };
         }
     };
@@ -260,10 +309,188 @@ pub fn run(bundle_dir: &Path, work_dir: &Path) -> Report {
             ),
         ))
     });
+    let mut outputs: Vec<(&'static str, String)> = Vec::new();
+    let instance = &mut *instance_ref;
+
+    row(&mut rows, 9, "std:decimal, 1,000 fixed operations", || {
+        let answers = call(instance, "decimal_vector", vec![text_list(DECIMAL_OPS)])?;
+        let Value::List(items) = &answers else {
+            return Ok((false, "decimal_vector did not give a list".to_owned()));
+        };
+        let got: Vec<String> = items.iter().filter_map(as_text).collect();
+        let text = got.join("\n") + "\n";
+        let hash = fnv1a(&text);
+        outputs.push(("decimal_expected.txt", text.clone()));
+        let expected: Vec<&str> = DECIMAL_EXPECTED.lines().collect();
+        let ops: Vec<&str> = DECIMAL_OPS.lines().collect();
+        if got.len() != ops.len() {
+            return Ok((
+                false,
+                format!("{} answers for {} operations", got.len(), ops.len()),
+            ));
+        }
+        if expected.is_empty() {
+            return Ok((false, format!("no expected file yet; hash {hash:016x}")));
+        }
+        for (index, answer) in got.iter().enumerate() {
+            if expected.get(index) != Some(&answer.as_str()) {
+                return Ok((
+                    false,
+                    format!(
+                        "first difference at operation {index}: `{}` gave `{answer}`, the Mac gave `{}`; hash {hash:016x}",
+                        ops[index],
+                        expected.get(index).unwrap_or(&"(none)")
+                    ),
+                ));
+            }
+        }
+        Ok((
+            true,
+            format!(
+                "{} operations byte-identical to the Mac; hash {hash:016x}",
+                got.len()
+            ),
+        ))
+    });
+
+    row(
+        &mut rows,
+        10,
+        "decimal elementary functions, same answers everywhere",
+        || {
+            let answers = call(instance, "float_vector", vec![text_list(FLOAT_CASES)])?;
+            let Value::List(items) = &answers else {
+                return Ok((false, "float_vector did not give a list".to_owned()));
+            };
+            let got: Vec<String> = items.iter().filter_map(as_text).collect();
+            let text = got.join("\n") + "\n";
+            let hash = fnv1a(&text);
+            outputs.push(("float_expected.txt", text));
+            let expected: Vec<&str> = FLOAT_EXPECTED.lines().collect();
+            let cases: Vec<&str> = FLOAT_CASES.lines().collect();
+            if got.len() != cases.len() {
+                return Ok((
+                    false,
+                    format!("{} answers for {} cases", got.len(), cases.len()),
+                ));
+            }
+            if expected.is_empty() {
+                return Ok((false, format!("no expected file yet; hash {hash:016x}")));
+            }
+            let differences: Vec<String> = got
+                .iter()
+                .enumerate()
+                .filter(|(index, answer)| expected.get(*index) != Some(&answer.as_str()))
+                .map(|(index, answer)| {
+                    format!(
+                        "case {index} [{}] gave `{answer}`, the Mac gave `{}`",
+                        cases[index].replace('\t', " | "),
+                        expected.get(index).unwrap_or(&"(none)")
+                    )
+                })
+                .collect();
+            if differences.is_empty() {
+                return Ok((
+                    true,
+                    format!(
+                        "{} cases byte-identical to the Mac; hash {hash:016x}",
+                        got.len()
+                    ),
+                ));
+            }
+            Ok((
+                false,
+                format!(
+                    "{} of {} cases differ from the Mac (hash {hash:016x}); first 20: {}",
+                    differences.len(),
+                    got.len(),
+                    differences
+                        .iter()
+                        .take(20)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+            ))
+        },
+    );
+
+    row(&mut rows, 11, "formula_compile speed", || {
+        let sources: Vec<&str> = FORMULAS.lines().collect();
+        // One pass to warm, one to time.
+        for source in &sources {
+            call(instance, "compile_one", vec![Value::Text((*source).into())])?;
+        }
+        let mut times = Vec::with_capacity(sources.len());
+        let mut failed = 0;
+        let mut chars = 0;
+        for source in &sources {
+            chars += source.chars().count();
+            let started = Instant::now();
+            let value = call(instance, "compile_one", vec![Value::Text((*source).into())])?;
+            times.push(started.elapsed());
+            if as_int(&value).is_none_or(|n| n < 0) {
+                failed += 1;
+            }
+        }
+        let median = millis(percentile(&mut times, 0.5));
+        let p99 = millis(percentile(&mut times, 0.99));
+        let worst = millis(*times.last().unwrap_or(&Duration::ZERO));
+        Ok((
+            failed == 0,
+            format!(
+                "{} formulas, {} characters on average, {failed} did not compile; median {median:.3} ms, \
+                 p99 {p99:.3} ms, worst {worst:.3} ms per formula (one invoke each); P99_MS {p99:.3}",
+                sources.len(),
+                chars / sources.len().max(1)
+            ),
+        ))
+    });
+
+    row(
+        &mut rows,
+        12,
+        "formula_eval speed, 10,000 in one invoke",
+        || {
+            let made = Instant::now();
+            let jobs = call(instance, "make_jobs", vec![int(10_000)])?;
+            let made = millis(made.elapsed());
+            let digest =
+                as_text(&call(instance, "jobs_digest", vec![jobs.clone()])?).unwrap_or_default();
+            let mut runs = Vec::new();
+            for _ in 0..5 {
+                let started = Instant::now();
+                let good = call(instance, "run_jobs", vec![jobs.clone()])?;
+                runs.push(millis(started.elapsed()));
+                if as_int(&good) != Some(10_000) {
+                    return Ok((
+                        false,
+                        format!("{good} of 10,000 answers were a number or money"),
+                    ));
+                }
+            }
+            let first = runs[0];
+            runs.sort_by(f64::total_cmp);
+            let median = runs[runs.len() / 2];
+            let same = digest == ROW12_DIGEST.trim();
+            outputs.push(("row12_digest.txt", format!("{digest}\n")));
+            Ok((
+            same,
+            format!(
+                "10,000 evaluations in one invoke: first {first:.1} ms, median of 5 {median:.1} ms, best {:.1} ms \
+                 (jobs made in {made:.0} ms, a separate invoke); answers digest {}; TOTAL_MS {median:.3}",
+                runs[0],
+                if same { "equals the Mac's".to_owned() } else { format!("{digest} differs from the Mac's {}", ROW12_DIGEST.trim()) }
+            ),
+        ))
+        },
+    );
+
     let native_functions = instance_ref.native_function_count();
     Report {
         rows,
         native_functions,
+        outputs,
     }
 }
 

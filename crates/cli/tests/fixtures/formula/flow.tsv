@@ -1,0 +1,93 @@
+if(ref("c"), ref("t"), ref("f"))	c=b:true;t=n:10;f=n:20		n:10
+if(ref("c"), ref("t"))	c=b:true;t=n:10;f=n:20		n:10
+if(ref("c"))	c=b:true;t=n:10;f=n:20		b:true
+and(ref("c"), true)	c=b:true;t=n:10;f=n:20		b:true
+or(ref("c"), false)	c=b:true;t=n:10;f=n:20		b:true
+and(ref("c"), ref("missing"))	c=b:true;t=n:10;f=n:20		er:R_FORMULA_REF
+or(ref("c"), ref("missing"))	c=b:true;t=n:10;f=n:20		b:true
+iserror(ref("c"))	c=b:true;t=n:10;f=n:20		b:false
+isblank(ref("c"))	c=b:true;t=n:10;f=n:20		b:false
+if(ref("c"), ref("t"), ref("f"))	c=b:false;t=n:10;f=n:20		n:20
+if(ref("c"), ref("t"))	c=b:false;t=n:10;f=n:20		b:false
+if(ref("c"))	c=b:false;t=n:10;f=n:20		b:false
+and(ref("c"), true)	c=b:false;t=n:10;f=n:20		b:false
+or(ref("c"), false)	c=b:false;t=n:10;f=n:20		b:false
+and(ref("c"), ref("missing"))	c=b:false;t=n:10;f=n:20		b:false
+or(ref("c"), ref("missing"))	c=b:false;t=n:10;f=n:20		er:R_FORMULA_REF
+iserror(ref("c"))	c=b:false;t=n:10;f=n:20		b:false
+isblank(ref("c"))	c=b:false;t=n:10;f=n:20		b:false
+if(ref("c"), ref("t"), ref("f"))	c=e;t=n:10;f=n:20		n:20
+if(ref("c"), ref("t"))	c=e;t=n:10;f=n:20		b:false
+if(ref("c"))	c=e;t=n:10;f=n:20		b:false
+and(ref("c"), true)	c=e;t=n:10;f=n:20		b:false
+or(ref("c"), false)	c=e;t=n:10;f=n:20		b:false
+and(ref("c"), ref("missing"))	c=e;t=n:10;f=n:20		b:false
+or(ref("c"), ref("missing"))	c=e;t=n:10;f=n:20		er:R_FORMULA_REF
+iserror(ref("c"))	c=e;t=n:10;f=n:20		b:false
+isblank(ref("c"))	c=e;t=n:10;f=n:20		b:true
+if(ref("c"), ref("t"), ref("f"))	c=n:1;t=n:10;f=n:20		er:R_FORMULA_TYPE
+if(ref("c"), ref("t"))	c=n:1;t=n:10;f=n:20		er:R_FORMULA_TYPE
+if(ref("c"))	c=n:1;t=n:10;f=n:20		er:R_FORMULA_TYPE
+and(ref("c"), true)	c=n:1;t=n:10;f=n:20		er:R_FORMULA_TYPE
+or(ref("c"), false)	c=n:1;t=n:10;f=n:20		er:R_FORMULA_TYPE
+and(ref("c"), ref("missing"))	c=n:1;t=n:10;f=n:20		er:R_FORMULA_TYPE
+or(ref("c"), ref("missing"))	c=n:1;t=n:10;f=n:20		er:R_FORMULA_TYPE
+iserror(ref("c"))	c=n:1;t=n:10;f=n:20		b:false
+isblank(ref("c"))	c=n:1;t=n:10;f=n:20		b:false
+if(ref("c"), ref("t"), ref("f"))	c=t:a;t=n:10;f=n:20		er:R_FORMULA_TYPE
+if(ref("c"), ref("t"))	c=t:a;t=n:10;f=n:20		er:R_FORMULA_TYPE
+if(ref("c"))	c=t:a;t=n:10;f=n:20		er:R_FORMULA_TYPE
+and(ref("c"), true)	c=t:a;t=n:10;f=n:20		er:R_FORMULA_TYPE
+or(ref("c"), false)	c=t:a;t=n:10;f=n:20		er:R_FORMULA_TYPE
+and(ref("c"), ref("missing"))	c=t:a;t=n:10;f=n:20		er:R_FORMULA_TYPE
+or(ref("c"), ref("missing"))	c=t:a;t=n:10;f=n:20		er:R_FORMULA_TYPE
+iserror(ref("c"))	c=t:a;t=n:10;f=n:20		b:false
+isblank(ref("c"))	c=t:a;t=n:10;f=n:20		b:false
+if(ref("c"), ref("t"), ref("f"))	c=er:R_FORMULA_NA;t=n:10;f=n:20		er:R_FORMULA_NA
+if(ref("c"), ref("t"))	c=er:R_FORMULA_NA;t=n:10;f=n:20		er:R_FORMULA_NA
+if(ref("c"))	c=er:R_FORMULA_NA;t=n:10;f=n:20		er:R_FORMULA_NA
+and(ref("c"), true)	c=er:R_FORMULA_NA;t=n:10;f=n:20		er:R_FORMULA_NA
+or(ref("c"), false)	c=er:R_FORMULA_NA;t=n:10;f=n:20		er:R_FORMULA_NA
+and(ref("c"), ref("missing"))	c=er:R_FORMULA_NA;t=n:10;f=n:20		er:R_FORMULA_NA
+or(ref("c"), ref("missing"))	c=er:R_FORMULA_NA;t=n:10;f=n:20		er:R_FORMULA_NA
+iserror(ref("c"))	c=er:R_FORMULA_NA;t=n:10;f=n:20		b:true
+isblank(ref("c"))	c=er:R_FORMULA_NA;t=n:10;f=n:20		b:false
+if(true, 1, ref("nope"))			n:1
+if(false, ref("nope"), 2)			n:2
+true or ref("nope")			b:true
+false and ref("nope")			b:false
+true and ref("nope")			er:R_FORMULA_REF
+false or ref("nope")			er:R_FORMULA_REF
+iserror(ref("nope"))			b:true
+isblank(ref("nope"))			b:false
+choose(ref("i"), "one", "two", 3)	i=n:1		t:one
+choose(ref("i"), "one", "two", 3)	i=n:2		t:two
+choose(ref("i"), "one", "two", 3)	i=n:3		n:3
+choose(ref("i"), "one", "two", 3)	i=n:0		er:R_FORMULA_NUM
+choose(ref("i"), "one", "two", 3)	i=n:4		er:R_FORMULA_NUM
+choose(ref("i"), "one", "two", 3)	i=n:-1		er:R_FORMULA_NUM
+choose(ref("i"), "one", "two", 3)	i=n:1.5		er:R_FORMULA_NUM
+choose(ref("i"), "one", "two", 3)	i=e		er:R_FORMULA_NUM
+choose(ref("i"), "one", "two", 3)	i=t:a		er:R_FORMULA_TYPE
+choose(ref("i"), "one", "two", 3)	i=b:true		er:R_FORMULA_TYPE
+choose(ref("i"), "one", "two", 3)	i=er:R_FORMULA_NA		er:R_FORMULA_NA
+choose(2, ref("nope"), "two")			t:two
+choose(1, "one", ref("nope"))			t:one
+power(ref("a"), ref("b"))	a=n:2;b=n:10		n:1024
+power(ref("a"), ref("b"))	a=n:2;b=n:-2		n:0.25
+power(ref("a"), ref("b"))	a=n:0;b=n:0		er:R_DIV_ZERO
+power(ref("a"), ref("b"))	a=n:0;b=n:-1		er:R_DIV_ZERO
+power(ref("a"), ref("b"))	a=n:0;b=n:3		n:0
+power(ref("a"), ref("b"))	a=n:-2;b=n:3		n:-8
+power(ref("a"), ref("b"))	a=n:-2;b=n:2		n:4
+power(ref("a"), ref("b"))	a=n:1.5;b=n:2		n:2.25
+power(ref("a"), ref("b"))	a=n:10;b=n:34		n:10000000000000000000000000000000000
+power(ref("a"), ref("b"))	a=n:10;b=n:6144		n:1e+6144
+power(ref("a"), ref("b"))	a=n:10;b=n:6145		er:R_DECIMAL_OVERFLOW
+power(ref("a"), ref("b"))	a=n:7;b=n:0		n:1
+power(ref("a"), ref("b"))	a=t:x;b=n:2		er:R_FORMULA_TYPE
+power(ref("a"), ref("b"))	a=e;b=n:2		n:0
+power(ref("a"), ref("b"))	a=er:R_FORMULA_NA;b=er:R_DIV_ZERO		er:R_FORMULA_NA
+power(ref("a"), ref("b"))	a=n:-8;b=n:0.5		er:R_FORMULA_NUM
+power(ref("a"), ref("b"))	a=n:0;b=n:0.5		n:0
+power(ref("a"), ref("b"))	a=n:0;b=n:-0.5		er:R_DIV_ZERO

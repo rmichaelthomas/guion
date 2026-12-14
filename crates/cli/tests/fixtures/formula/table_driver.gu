@@ -1,0 +1,111 @@
+import "std:formula"
+import "std:decimal"
+import "std:fs"
+
+# Runs every case of the tab-separated file named on the first line of cases.txt (source, values,
+# blocks, expected, and optionally now_ms|zone and a citation) and prints one line per mismatch, then the number of cases run.
+
+fn fail(msg: Text) -> Unit:
+    print(msg)
+
+fn parse_num(t: Text) -> Decimal:
+    match decimal_parse(t):
+        Ok(d):
+            return d
+        Err(e):
+            print("BAD NUMBER " + t)
+            return decimal_zero()
+
+fn mk(spec: Text) -> FValue:
+    if spec == "e":
+        return fv_empty()
+    let parts = text_split_native(spec, ":")
+    let k = parts[0]
+    if k == "n":
+        return fv_number(parse_num(parts[1]))
+    if k == "d":
+        return fv_date(decimal_to_int(parse_num(parts[1])))
+    if k == "b":
+        return fv_bool(parts[1] == "true")
+    if k == "t":
+        return fv_text(text_join_native(list_slice(parts, 1, len(parts)), ":"))
+    if k == "m":
+        return fv_money(parse_num(parts[1]), parts[2])
+    if k == "er":
+        return fv_error(parts[1])
+    print("BAD SPEC " + spec)
+    return fv_empty()
+
+fn show(v: FValue) -> Text:
+    if v.kind == "empty":
+        return "e"
+    if v.kind == "number":
+        return "n:" + decimal_to_text(v.number)
+    if v.kind == "date":
+        return "d:" + decimal_to_text(v.number)
+    if v.kind == "money":
+        return "m:" + decimal_to_text(v.number) + ":" + v.text
+    if v.kind == "text":
+        return "t:" + v.text
+    if v.kind == "bool":
+        if v.flag:
+            return "b:true"
+        return "b:false"
+    if v.kind == "error":
+        return "er:" + v.text
+    return "?" + v.kind
+
+fn block_of(spec: Text) -> List[List[FValue]]:
+    var rows: List[List[FValue]] = []
+    if spec == "":
+        return rows
+    for row in text_split_native(spec, "/"):
+        var cells: List[FValue] = []
+        for cell in text_split_native(row, ","):
+            set cells = list_push(cells, mk(cell))
+        set rows = list_push(rows, cells)
+    return rows
+
+fn main() -> Int:
+    var text = ""
+    match fs_read_text("cases.tsv"):
+        Ok(t):
+            set text = t
+        Err(e):
+            print("cannot read cases.tsv")
+            return 1
+    var count = 0
+    var bad = 0
+    for line in text_split_native(text, "\n"):
+        if line == "":
+            continue
+        let cols = text_split_native(line, "\t")
+        let source = cols[0]
+        let expected = cols[3]
+        var values: Map[Text, FValue] = {}
+        if cols[1] != "":
+            for pair in text_split_native(cols[1], ";"):
+                let at = text_find(pair, "=", 0)
+                set values = map_set(values, text_slice(pair, 0, at), mk(text_slice(pair, at + 1, len(pair))))
+        var blocks: List[List[List[FValue]]] = []
+        if cols[2] != "":
+            for b in text_split_native(cols[2], "|"):
+                set blocks = list_push(blocks, block_of(b))
+        var now_ms = 0
+        var zone = "UTC"
+        if len(cols) > 4 and cols[4] != "":
+            let at = text_find(cols[4], "|", 0)
+            set now_ms = decimal_to_int(parse_num(text_slice(cols[4], 0, at)))
+            set zone = text_slice(cols[4], at + 1, len(cols[4]))
+        var got = ""
+        match formula_compile(source, 1):
+            Ok(f):
+                set got = show(formula_eval(f, values, blocks, now_ms, zone))
+            Err(e):
+                set got = f"!{e.code}:{e.start}:{e.end}"
+        set count = count + 1
+        if got != expected:
+            set bad = bad + 1
+            print(f"MISMATCH {source} | {cols[1]} | {cols[2]} | expected {expected} | got {got}")
+    print(f"cases {count} mismatches {bad}")
+    return 0

@@ -1,0 +1,1118 @@
+import "std:formula_types"
+import "std:formula_syntax"
+import "std:formula_registry"
+
+# std:formula_sheet: spreadsheet notation both ways for std:formula, and the renaming of references.
+# formula.gu re-exports the four public names; read formula.gu's header for the module contract.
+#
+#   pub record SheetFormula        source: Text, references: List[Text]
+#   formula_from_spreadsheet(text, separator, version) -> Result[SheetFormula, FormulaError]
+#   formula_rename_refs(source, version, keys) -> Result[Text, FormulaError]
+#   formula_to_spreadsheet(source, version, names, separator) -> Result[Text, FormulaError]
+#
+# ---- Reading (formula_from_spreadsheet) ---------------------------------------------------------------
+#
+# The text starts with "=" (spaces, tabs and line breaks may come before it and between any two tokens;
+# a second "=" is the operator and so an error in operand position). Function names are read in any case
+# and looked up, in lower case, in the function registry; an unknown name (and ref and range, which the
+# registry does not hold) is E_FORMULA_FUNCTION at the name. A reference is an A1 reference as typed: an
+# optional "$", one to three letters, an optional "$", a row number of one to seven digits that does not
+# start with 0 ($A$1, A$1, AB12); it is followed by neither a letter, digit or "_" nor "(" (LOG10(2) is a
+# call). It becomes ref("<as typed>"), and A1:B9 becomes range(ref("A1"), ref("B9")). TRUE and FALSE
+# without parentheses are true and false; TRUE() and FALSE() are the calls true() and false(). Any other
+# name without "(" is E_FORMULA_SYNTAX at the name.
+#
+# Operators, from OpenFormula 1.4 section 5.5, Table 1 and its Note 1, loosest first, all left-associative:
+#   = <> < <= > >=      become  == != < <= > >=
+#   &                   becomes +
+#   + -                 as they are
+#   * /                 as they are
+#   ^                   becomes power(a, b)
+#   postfix %           becomes (x / 100), so x% is x / 100 with x as tight as the operator allows
+#   prefix + and -      tighter than %, so -2^2 is (-2)^2: prefix + is dropped, prefix - stays
+# Guion has other precedences ("^" does not exist, "-" binds the atom only, "&" is "+"). Every typed
+# parenthesis is kept as a parenthesis of the source, and the reading adds the parentheses the grouping
+# needs and no others: ="a"&A1+B1 is "a" + (ref("A1") + ref("B1")), =A1*10% is ref("A1") * (10 / 100),
+# =-2^2 is power(-2, 2), =(A1+B1)*2 is (ref("A1") + ref("B1")) * 2, =(A1) is (ref("A1")), and (x*y)^2 is
+# power((x * y), 2). POWER(a, b) in any case is power(a, b) with the arguments as typed.
+# A text literal in double quotes with "" for a quote becomes a Guion text literal ("\"" and the escapes
+# \\ \n \r \t for a backslash, a line feed, a carriage return and a tab; every other character is as it
+# is). A number is digits, an optional decimal mark and digits (or a mark and digits: .5 is 0.5), an
+# optional e or E, optional sign and digits; it is kept as typed, with "." for the mark.
+#
+# Separators. separator "," means the decimal mark is "." and arguments are separated by ",": a ";" is
+# E_FORMULA_SYNTAX. separator ";" means the decimal mark is "," ("1,5" is 1.5) and arguments are separated
+# by ";": a "." is E_FORMULA_SYNTAX. Any other separator is E_FORMULA_SEPARATOR, span (0, 0).
+#
+# The result source is the canonical spelling of formula_source, the references list holds each reference
+# as typed, distinct, first use first (the two ends of a range count as references).
+#
+# ---- Writing (formula_to_spreadsheet) ----------------------------------------------------------------
+#
+# The source is compiled first (formula_compile's errors, with its spans, are returned as they are). The
+# canonical form: "=" first; upper-case function names; no spaces; the separator between arguments and
+# its decimal mark in numbers; power(a, b) as a^b; x / 100 as x/100 (never %); + as & when either operand
+# is text at compile time (a text literal, a call whose result the registry says is text, or a + of two
+# such), else +; == and != as = and <>; true and false as TRUE and FALSE (true() and false() as TRUE()
+# and FALSE()). The output has exactly the parentheses of the source and never one more; a ref("key") is
+# written names[key] when names holds the key, else key itself; the written name must read as an A1
+# reference (as above, in either case), else E_FORMULA_SHEET_REF spanning the ref(...) call (each end of
+# a range is its own span). The text of ref keys is never otherwise interpreted.
+#
+# Where the notation's own precedence would need a parenthesis the source does not have, the other
+# spelling is written instead. There are two such places. (1) a^b is written POWER(a,b) when an operand
+# is not tight enough for ^ (the left operand must be at least a ^, the right one at least a postfix %,
+# such as an atom, a group, a prefix - or another ^ on the left), and when the power is the operand of a
+# prefix -: power(x * y, 2) is =POWER(x*y,2), -power(2, 2) is =-POWER(2,2), power(2, power(3, 2)) is
+# =2^POWER(3,2) (the inner one is the operand that must be tighter), while power(2, 3) is =2^3 and
+# power(power(2, 3), 2) is =2^3^2. (2) a text + is written + instead of & when its parent binds tighter
+# than &: "s" + a - b is ="s"+A-B, while "s" + a == b is ="s"&A=B. Reading gives the source back in
+# both cases. No other construct needs it: Guion's own parentheses are never fewer than the notation's.
+#
+# Refused, because spreadsheet notation has no spelling that reads back as the same source:
+#   E_FORMULA_SHEET_OPERATOR  the operators and, or, not (as operators) and // and %, spanning the
+#                             operator (and(), or(), not() as calls are written AND(), OR(), NOT())
+#   E_FORMULA_SHEET_LITERAL   a number with a "_" and a text whose spelling is not the canonical one of
+#                             its value (\u{...} escapes, an escaped character that need not be), spanning
+#                             the literal
+#   E_FORMULA_SHEET_REF       see above.
+#   E_FORMULA_SHEET_GROUPING  a defence that no source which compiles reaches: a place that needs a
+#                             tighter spelling than the piece has.
+# Errors are found left to right, so the first one in reading order is the one reported (a source that
+# does not compile reports the compiler's error first).
+# Then formula_from_spreadsheet(formula_to_spreadsheet(s)) == s for every s accepted, in the canonical
+# spelling of s (so parentheses, even redundant ones, survive), and formula_to_spreadsheet(formula_from_spreadsheet(t)) is t in canonical form.
+# Errors of both directions carry offsets in Unicode scalar values into the text as given.
+#
+# ---- Renaming (formula_rename_refs) -----------------------------------------------------------------
+#
+# Returns the source with each ref("k") key k replaced by keys[k] when keys holds k (a key that keys does
+# not hold is left as it is, so a partial map renames part of a formula); everything else is kept
+# character for character. The source is compiled first and the result compiled again.
+#
+# ---- Errors ------------------------------------------------------------------------------------------
+#
+# The core's codes with the core's meanings (E_FORMULA_SYNTAX, E_FORMULA_FUNCTION, E_FORMULA_ARITY,
+# E_FORMULA_RANGE, E_FORMULA_TYPE, E_FORMULA_LIMIT, E_FORMULA_VERSION), plus E_FORMULA_SEPARATOR and the
+# E_FORMULA_SHEET_* codes above. When the Guion source made from a typed text does not compile, its
+# error is reported with the span mapped back to the typed text: an offset in a piece that has a typed
+# source (a literal, a reference, a name, an operator) is that piece's typed span; a piece the reading
+# made up (power(, ", 100", a parenthesis) takes the span of the whole typed expression it stands for.
+# Nesting deeper than 64 is E_FORMULA_LIMIT at the token that opens level 65; a text over 8192 bytes is
+# E_FORMULA_LIMIT from the first scalar that does not fit.
+
+pub record SheetFormula:
+    source: Text
+    references: List[Text]
+
+record ShLex:
+    kinds: List[Int]
+    starts: List[Int]
+    ends: List[Int]
+    texts: List[Text]
+
+# A piece of Guion source being built from typed text: parallel lists of the pieces, the typed span of
+# each, the level of the expression (1 comparison, 2 + -, 3 * /, 4 prefix -, 5 an atom) and the typed
+# span of the whole expression.
+record ShOut:
+    texts: List[Text]
+    tss: List[Int]
+    tes: List[Int]
+    level: Int
+    ns: Int
+    ne: Int
+
+record ShPr:
+    out: ShOut
+    p: Int
+
+# A piece of spreadsheet text being built from Guion source: the text, its level in spreadsheet
+# notation (1 comparison, 2 &, 3 + -, 4 * /, 5 ^, 7 prefix -, 8 an atom: a literal, a reference, a call
+# or a parenthesized group), whether it is text at compile time, and its span in the Guion source. Some
+# pieces have a second spelling, alt, at level altsl, for a place that needs a tighter level than the
+# first: a ^ is also POWER(a,b) (level 8), and a & is also + (level 3). The writer never adds a
+# parenthesis; it picks the spelling whose level fits, and the parentheses of the output are exactly
+# the source's.
+record SpOut:
+    text: Text
+    sl: Int
+    istext: Bool
+    ns: Int
+    ne: Int
+    alt: Text
+    altsl: Int
+
+record SpCtx:
+    lx: FLex
+    bytes: Bytes
+    offs: List[Int]
+    names: Map[Text, Text]
+    mark: Text
+    sep: Text
+
+# ---- shared helpers ----------------------------------------------------------------------------------
+
+# offs[b] is the scalar offset of byte b (the number of scalars that start before it).
+fn sh_offsets(bytes: Bytes) -> List[Int]:
+    var out: List[Int] = []
+    var count = 0
+    let n = len(bytes)
+    var k = 0
+    while k < n:
+        set out = list_push(out, count)
+        if bytes[k] < 128 or bytes[k] >= 192:
+            set count = count + 1
+        set k = k + 1
+    set out = list_push(out, count)
+    return out
+
+fn sh_slice(bytes: Bytes, a: Int, b: Int) -> Text:
+    match text_from_bytes(bytes_slice(bytes, a, b)):
+        Some(t):
+            return t
+        None:
+            return ""
+
+fn sh_err(code: Text, message: Text, offs: List[Int], a: Int, b: Int) -> FormulaError:
+    return FormulaError(code, message, offs[a], offs[b])
+
+fn sh_is_letter(c: Int) -> Bool:
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+
+fn sh_is_digit(c: Int) -> Bool:
+    return c >= 48 and c <= 57
+
+fn sh_is_word(c: Int) -> Bool:
+    return sh_is_letter(c) or sh_is_digit(c) or c == 95
+
+# The end of an A1 reference that starts at i, or -1.
+fn sh_ref_end(bytes: Bytes, i: Int, n: Int) -> Int:
+    var j = i
+    if j < n and bytes[j] == 36:
+        set j = j + 1
+    var letters = 0
+    while j < n and sh_is_letter(bytes[j]):
+        set j = j + 1
+        set letters = letters + 1
+    if letters < 1 or letters > 3:
+        return -1
+    if j < n and bytes[j] == 36:
+        set j = j + 1
+    if j >= n or bytes[j] < 49 or bytes[j] > 57:
+        return -1
+    var digits = 0
+    while j < n and sh_is_digit(bytes[j]):
+        set j = j + 1
+        set digits = digits + 1
+    if digits > 7:
+        return -1
+    return j
+
+fn sh_is_a1(name: Text) -> Bool:
+    let bytes = bytes_from_text(name)
+    let n = len(bytes)
+    if n == 0:
+        return false
+    return sh_ref_end(bytes, 0, n) == n
+
+# A Guion text literal with the canonical escapes.
+fn sh_quote(t: Text) -> Text:
+    var s = text_replace_native(t, "\\", "\\\\")
+    set s = text_replace_native(s, "\"", "\\\"")
+    set s = text_replace_native(s, "\n", "\\n")
+    set s = text_replace_native(s, "\r", "\\r")
+    set s = text_replace_native(s, "\t", "\\t")
+    return "\"" + s + "\""
+
+fn sh_check_version(version: Int) -> Result[Bool, FormulaError]:
+    if version != 1:
+        return Err(FormulaError("E_FORMULA_VERSION", f"formula version {version} is not known; the versions are 1", 0, 0))
+    return Ok(true)
+
+fn sh_check_separator(separator: Text) -> Result[Bool, FormulaError]:
+    if separator != "," and separator != ";":
+        return Err(FormulaError("E_FORMULA_SEPARATOR", "the separator is \",\" (decimal point) or \";\" (decimal comma)", 0, 0))
+    return Ok(true)
+
+# ---- reading: the lexer ------------------------------------------------------------------------------
+#
+# Token kinds: 1 number (its text is the Guion spelling), 2 text (the value), 3 name (lower case),
+# 4 reference (as typed), 10 (, 11 ), 12 argument separator, 13 :, 20 +, 21 -, 22 *, 23 /, 24 ^, 25 %,
+# 26 &, 30 =, 31 <>, 32 <, 33 <=, 34 >, 35 >=, 40 end.
+
+# A lexical error does not stop the reading at once: it becomes a token (kind 90, the message as its
+# text) that the parser reports when it reaches it, so the first error in reading order wins.
+fn sh_lex_fail(kinds: List[Int], starts: List[Int], ends: List[Int], texts: List[Text], message: Text, offs: List[Int], a: Int, b: Int) -> ShLex:
+    var k = list_push(kinds, 90)
+    var s = list_push(starts, offs[a])
+    var e = list_push(ends, offs[b])
+    var t = list_push(texts, message)
+    set k = list_push(k, 40)
+    set s = list_push(s, offs[b])
+    set e = list_push(e, offs[b])
+    set t = list_push(t, "")
+    return ShLex(k, s, e, t)
+
+fn sh_lex(bytes: Bytes, offs: List[Int], decimal_point: Bool) -> Result[ShLex, FormulaError]:
+    let n = len(bytes)
+    var mark = 46
+    var argsep = 44
+    if not decimal_point:
+        set mark = 44
+        set argsep = 59
+    var kinds: List[Int] = []
+    var starts: List[Int] = []
+    var ends: List[Int] = []
+    var texts: List[Text] = []
+    var i = 0
+    while i < n and (bytes[i] == 32 or bytes[i] == 9 or bytes[i] == 10 or bytes[i] == 13):
+        set i = i + 1
+    if i >= n:
+        return Err(sh_err("E_FORMULA_SYNTAX", "a spreadsheet formula starts with =", offs, n, n))
+    if bytes[i] != 61:
+        var stop = i + 1
+        while stop < n and bytes[stop] >= 128 and bytes[stop] < 192:
+            set stop = stop + 1
+        return Err(sh_err("E_FORMULA_SYNTAX", "a spreadsheet formula starts with =", offs, i, stop))
+    set kinds = list_push(kinds, 30)
+    set starts = list_push(starts, offs[i])
+    set ends = list_push(ends, offs[i + 1])
+    set texts = list_push(texts, "")
+    set i = i + 1
+    while i < n:
+        let c = bytes[i]
+        var nextc = 0
+        if i + 1 < n:
+            set nextc = bytes[i + 1]
+        if c == 32 or c == 9 or c == 10 or c == 13:
+            set i = i + 1
+        else if sh_is_letter(c) or c == 36:
+            let e = sh_ref_end(bytes, i, n)
+            var isref = false
+            if e >= 0:
+                set isref = true
+                if e < n and sh_is_word(bytes[e]):
+                    set isref = false
+                else:
+                    var q = e
+                    while q < n and (bytes[q] == 32 or bytes[q] == 9 or bytes[q] == 10 or bytes[q] == 13):
+                        set q = q + 1
+                    if q < n and bytes[q] == 40:
+                        set isref = false
+            if isref:
+                set kinds = list_push(kinds, 4)
+                set starts = list_push(starts, offs[i])
+                set ends = list_push(ends, offs[e])
+                set texts = list_push(texts, sh_slice(bytes, i, e))
+                set i = e
+            else if c == 36:
+                return Ok(sh_lex_fail(kinds, starts, ends, texts, "a $ belongs inside a reference such as $A$1", offs, i, i + 1))
+            else:
+                var j = i + 1
+                while j < n and sh_is_word(bytes[j]):
+                    set j = j + 1
+                set kinds = list_push(kinds, 3)
+                set starts = list_push(starts, offs[i])
+                set ends = list_push(ends, offs[j])
+                set texts = list_push(texts, text_lower_native(sh_slice(bytes, i, j)))
+                set i = j
+        else if sh_is_digit(c) or (c == mark and sh_is_digit(nextc)):
+            var j = i
+            while j < n and sh_is_digit(bytes[j]):
+                set j = j + 1
+            if j < n and bytes[j] == mark:
+                if j + 1 < n and sh_is_digit(bytes[j + 1]):
+                    set j = j + 1
+                    while j < n and sh_is_digit(bytes[j]):
+                        set j = j + 1
+                else:
+                    return Ok(sh_lex_fail(kinds, starts, ends, texts, "a decimal mark must be followed by digits", offs, i, j + 1))
+            if j < n and (bytes[j] == 101 or bytes[j] == 69):
+                var k = j + 1
+                if k < n and (bytes[k] == 43 or bytes[k] == 45):
+                    set k = k + 1
+                if k >= n or not sh_is_digit(bytes[k]):
+                    return Ok(sh_lex_fail(kinds, starts, ends, texts, "an exponent must contain digits", offs, i, k))
+                while k < n and sh_is_digit(bytes[k]):
+                    set k = k + 1
+                set j = k
+            if j < n and sh_is_word(bytes[j]):
+                var stop = j
+                while stop < n and sh_is_word(bytes[stop]):
+                    set stop = stop + 1
+                return Ok(sh_lex_fail(kinds, starts, ends, texts, "malformed number literal", offs, i, stop))
+            var spelled = sh_slice(bytes, i, j)
+            if mark == 44:
+                set spelled = text_replace_native(spelled, ",", ".")
+            if c == mark:
+                set spelled = "0" + spelled
+            set kinds = list_push(kinds, 1)
+            set starts = list_push(starts, offs[i])
+            set ends = list_push(ends, offs[j])
+            set texts = list_push(texts, spelled)
+            set i = j
+        else if c == 34:
+            var k = i + 1
+            var closed = false
+            while k < n and not closed:
+                if bytes[k] == 34:
+                    if k + 1 < n and bytes[k + 1] == 34:
+                        set k = k + 2
+                    else:
+                        set closed = true
+                else:
+                    set k = k + 1
+            if not closed:
+                return Ok(sh_lex_fail(kinds, starts, ends, texts, "a text is missing its closing quote", offs, i, n))
+            let value = text_replace_native(sh_slice(bytes, i + 1, k), "\"\"", "\"")
+            set kinds = list_push(kinds, 2)
+            set starts = list_push(starts, offs[i])
+            set ends = list_push(ends, offs[k + 1])
+            set texts = list_push(texts, value)
+            set i = k + 1
+        else:
+            var kind = 0
+            var width = 1
+            if c == 40:
+                set kind = 10
+            else if c == 41:
+                set kind = 11
+            else if c == argsep:
+                set kind = 12
+            else if c == 58:
+                set kind = 13
+            else if c == 43:
+                set kind = 20
+            else if c == 45:
+                set kind = 21
+            else if c == 42:
+                set kind = 22
+            else if c == 47:
+                set kind = 23
+            else if c == 94:
+                set kind = 24
+            else if c == 37:
+                set kind = 25
+            else if c == 38:
+                set kind = 26
+            else if c == 61:
+                set kind = 30
+            else if c == 60:
+                set kind = 32
+                if nextc == 62:
+                    set kind = 31
+                    set width = 2
+                else if nextc == 61:
+                    set kind = 33
+                    set width = 2
+            else if c == 62:
+                set kind = 34
+                if nextc == 61:
+                    set kind = 35
+                    set width = 2
+            if kind == 0:
+                var stop = i + 1
+                while stop < n and bytes[stop] >= 128 and bytes[stop] < 192:
+                    set stop = stop + 1
+                return Ok(sh_lex_fail(kinds, starts, ends, texts, "this character is not part of a spreadsheet formula in this notation", offs, i, stop))
+            set kinds = list_push(kinds, kind)
+            set starts = list_push(starts, offs[i])
+            set ends = list_push(ends, offs[i + width])
+            set texts = list_push(texts, "")
+            set i = i + width
+    set kinds = list_push(kinds, 40)
+    set starts = list_push(starts, offs[n])
+    set ends = list_push(ends, offs[n])
+    set texts = list_push(texts, "")
+    return Ok(ShLex(kinds, starts, ends, texts))
+
+# ---- reading: building Guion source -----------------------------------------------------------------
+
+fn sh_seg(text: Text, ts: Int, te: Int, level: Int, ns: Int, ne: Int) -> ShOut:
+    return ShOut([text], [ts], [te], level, ns, ne)
+
+fn sh_cat(parts: List[ShOut], level: Int, ns: Int, ne: Int) -> ShOut:
+    var texts: List[Text] = []
+    var tss: List[Int] = []
+    var tes: List[Int] = []
+    for part in parts:
+        let n = len(part.texts)
+        var i = 0
+        while i < n:
+            set texts = list_push(texts, part.texts[i])
+            set tss = list_push(tss, part.tss[i])
+            set tes = list_push(tes, part.tes[i])
+            set i = i + 1
+    return ShOut(texts, tss, tes, level, ns, ne)
+
+fn sh_wrap(o: ShOut) -> ShOut:
+    let open = sh_seg("(", o.ns, o.ne, 5, o.ns, o.ne)
+    let close = sh_seg(")", o.ns, o.ne, 5, o.ns, o.ne)
+    return sh_cat([open, o, close], 5, o.ns, o.ne)
+
+fn sh_fit(o: ShOut, need: Int) -> ShOut:
+    if o.level < need:
+        return sh_wrap(o)
+    return o
+
+fn sh_bin(l: ShOut, op: Text, ots: Int, ote: Int, r: ShOut, level: Int) -> ShOut:
+    let lo = sh_fit(l, level)
+    let ro = sh_fit(r, level + 1)
+    return sh_cat([lo, sh_seg(" " + op + " ", ots, ote, level, ots, ote), ro], level, l.ns, r.ne)
+
+fn sh_syntax(lx: ShLex, p: Int, message: Text) -> FormulaError:
+    return FormulaError("E_FORMULA_SYNTAX", message, lx.starts[p], lx.ends[p])
+
+fn sh_deep(lx: ShLex, p: Int) -> FormulaError:
+    return FormulaError("E_FORMULA_LIMIT", "the formula is nested more than 64 levels deep", lx.starts[p], lx.ends[p])
+
+# The Guion operator and its level for the operator token kind k at binary level lv ("" if none).
+fn sh_op_text(k: Int, lv: Int) -> Text:
+    if lv == 1:
+        match k:
+            30:
+                return "=="
+            31:
+                return "!="
+            32:
+                return "<"
+            33:
+                return "<="
+            34:
+                return ">"
+            35:
+                return ">="
+            _:
+                return ""
+    if lv == 2:
+        if k == 26:
+            return "+"
+        return ""
+    if lv == 3:
+        if k == 20:
+            return "+"
+        if k == 21:
+            return "-"
+        return ""
+    if k == 22:
+        return "*"
+    if k == 23:
+        return "/"
+    return ""
+
+fn sh_guion_level(lv: Int) -> Int:
+    if lv == 1:
+        return 1
+    if lv == 4:
+        return 3
+    return 2
+
+# The parser is a shunting-yard with explicit stacks, not recursion: Guion's call depth is 128, and a
+# formula may nest 64 levels. The operator stack holds binary operators (kind = precedence 1 comparison,
+# 2 &, 3 + -, 4 * /, 5 ^), prefix - (7) and prefix + (8), and the markers of open groups (60) and open
+# calls (61); opt holds the token of each, opa the arguments a call has finished.
+record ShSt:
+    ops: List[ShOut]
+    opk: List[Int]
+    opt: List[Int]
+    opa: List[Int]
+    seps: List[Int]
+    depth: Int
+
+fn sh_binprec(k: Int) -> Int:
+    if k >= 30 and k <= 35:
+        return 1
+    if k == 26:
+        return 2
+    if k == 20 or k == 21:
+        return 3
+    if k == 22 or k == 23:
+        return 4
+    if k == 24:
+        return 5
+    return 0
+
+# Applies the operators on top of the stack whose kind is at least minprec (all of them are left
+# associative, so an equal precedence reduces first).
+fn sh_reduce(lx: ShLex, st: ShSt, minprec: Int) -> ShSt:
+    var ops = st.ops
+    var opk = st.opk
+    var opt = st.opt
+    var opa = st.opa
+    var depth = st.depth
+    while len(opk) > 0:
+        let top = len(opk) - 1
+        let k = opk[top]
+        if k > 8 or k < minprec:
+            break
+        let t = opt[top]
+        set opk = list_slice(opk, 0, top)
+        set opt = list_slice(opt, 0, top)
+        set opa = list_slice(opa, 0, top)
+        let n = len(ops)
+        if k == 7:
+            let inner = sh_fit(ops[n - 1], 4)
+            let s = lx.starts[t]
+            let e = lx.ends[t]
+            set ops = list_push(list_slice(ops, 0, n - 1), sh_cat([sh_seg("-", s, e, 4, s, e), inner], 4, s, inner.ne))
+            set depth = depth - 1
+        else if k == 8:
+            let x = ops[n - 1]
+            set ops = list_push(list_slice(ops, 0, n - 1), ShOut(x.texts, x.tss, x.tes, x.level, lx.starts[t], x.ne))
+            set depth = depth - 1
+        else:
+            let l = ops[n - 2]
+            let r = ops[n - 1]
+            let s = lx.starts[t]
+            let e = lx.ends[t]
+            var out = sh_seg("", s, e, 5, s, e)
+            if k == 5:
+                let ns = l.ns
+                let ne = r.ne
+                let parts = [sh_seg("power(", ns, ne, 5, ns, ne), l, sh_seg(", ", s, e, 5, ns, ne), r, sh_seg(")", ns, ne, 5, ns, ne)]
+                set out = sh_cat(parts, 5, ns, ne)
+            else:
+                set out = sh_bin(l, sh_op_text(lx.kinds[t], k), s, e, r, sh_guion_level(k))
+            set ops = list_push(list_slice(ops, 0, n - 2), out)
+    return ShSt(ops, opk, opt, opa, st.seps, depth)
+
+# Closes the call on top of the stack, which has argc arguments on the operand stack, at the token close.
+fn sh_close_call(lx: ShLex, st: ShSt, close: Int, argc: Int) -> ShSt:
+    let top = len(st.opk) - 1
+    let t = st.opt[top]
+    let n = len(st.ops)
+    let ns = lx.starts[t]
+    let ne = lx.ends[close]
+    var parts: List[ShOut] = [sh_seg(lx.texts[t] + "(", ns, lx.ends[t], 5, ns, ne)]
+    var a = 0
+    let first = n - argc
+    let nseps = len(st.seps)
+    while a < argc:
+        set parts = list_push(parts, st.ops[first + a])
+        if a + 1 < argc:
+            let sp = st.seps[nseps - argc + 1 + a]
+            set parts = list_push(parts, sh_seg(", ", lx.starts[sp], lx.ends[sp], 5, ns, ne))
+        set a = a + 1
+    set parts = list_push(parts, sh_seg(")", lx.starts[close], lx.ends[close], 5, ns, ne))
+    var seps = st.seps
+    if argc > 1:
+        set seps = list_slice(seps, 0, nseps - (argc - 1))
+    return ShSt(list_push(list_slice(st.ops, 0, first), sh_cat(parts, 5, ns, ne)), list_slice(st.opk, 0, top), list_slice(st.opt, 0, top), list_slice(st.opa, 0, top), seps, st.depth - 1)
+
+fn sh_ref_seg(lx: ShLex, p: Int) -> ShOut:
+    return sh_seg("ref(" + sh_quote(lx.texts[p]) + ")", lx.starts[p], lx.ends[p], 5, lx.starts[p], lx.ends[p])
+
+fn sh_push_marker(st: ShSt, kind: Int, t: Int) -> ShSt:
+    return ShSt(st.ops, list_push(st.opk, kind), list_push(st.opt, t), list_push(st.opa, 0), st.seps, st.depth + 1)
+
+fn sh_push_op(st: ShSt, kind: Int, t: Int) -> ShSt:
+    return ShSt(st.ops, list_push(st.opk, kind), list_push(st.opt, t), list_push(st.opa, 0), st.seps, st.depth)
+
+fn sh_push_operand(st: ShSt, o: ShOut) -> ShSt:
+    return ShSt(list_push(st.ops, o), st.opk, st.opt, st.opa, st.seps, st.depth)
+
+# Reads the tokens after the leading = into Guion source pieces.
+fn sh_parse(lx: ShLex) -> Result[ShOut, FormulaError]:
+    var st = ShSt([], [], [], [], [], 0)
+    var i = 1
+    var expect = true
+    while true:
+        let k = lx.kinds[i]
+        let s = lx.starts[i]
+        let e = lx.ends[i]
+        if k == 90:
+            return Err(sh_syntax(lx, i, lx.texts[i]))
+        if expect:
+            if k == 1:
+                set st = sh_push_operand(st, sh_seg(lx.texts[i], s, e, 5, s, e))
+                set i = i + 1
+                set expect = false
+            else if k == 2:
+                set st = sh_push_operand(st, sh_seg(sh_quote(lx.texts[i]), s, e, 5, s, e))
+                set i = i + 1
+                set expect = false
+            else if k == 4:
+                let first = sh_ref_seg(lx, i)
+                if lx.kinds[i + 1] == 13:
+                    let q = i + 2
+                    if lx.kinds[q] == 90:
+                        return Err(sh_syntax(lx, q, lx.texts[q]))
+                    if lx.kinds[q] != 4:
+                        return Err(sh_syntax(lx, q, "a range is two references, such as A1:B9"))
+                    let last = sh_ref_seg(lx, q)
+                    let ne = lx.ends[q]
+                    let parts = [sh_seg("range(", s, ne, 5, s, ne), first, sh_seg(", ", lx.starts[i + 1], lx.ends[i + 1], 5, s, ne), last, sh_seg(")", s, ne, 5, s, ne)]
+                    set st = sh_push_operand(st, sh_cat(parts, 5, s, ne))
+                    set i = q + 1
+                else:
+                    set st = sh_push_operand(st, first)
+                    set i = i + 1
+                set expect = false
+            else if k == 3:
+                let name = lx.texts[i]
+                if lx.kinds[i + 1] == 10:
+                    if st.depth + 1 > 64:
+                        return Err(sh_deep(lx, i))
+                    match ff_lookup(name):
+                        Some(_):
+                            pass
+                        None:
+                            return Err(FormulaError("E_FORMULA_FUNCTION", f"{name} is not a function of this module", s, e))
+                    set st = sh_push_marker(st, 61, i)
+                    set i = i + 2
+                    if lx.kinds[i] == 11:
+                        set st = sh_close_call(lx, st, i, 0)
+                        set i = i + 1
+                        set expect = false
+                else if name == "true" or name == "false":
+                    set st = sh_push_operand(st, sh_seg(name, s, e, 5, s, e))
+                    set i = i + 1
+                    set expect = false
+                else:
+                    return Err(sh_syntax(lx, i, "a name must be a function call, TRUE, FALSE or a reference such as A1"))
+            else if k == 10:
+                if st.depth + 1 > 64:
+                    return Err(sh_deep(lx, i))
+                set st = sh_push_marker(st, 60, i)
+                set i = i + 1
+            else if k == 21 or k == 20:
+                if st.depth + 1 > 64:
+                    return Err(sh_deep(lx, i))
+                var pk = 7
+                if k == 20:
+                    set pk = 8
+                set st = sh_push_marker(st, pk, i)
+                set i = i + 1
+            else if k == 40:
+                return Err(sh_syntax(lx, i, "the formula ends where an operand is expected"))
+            else:
+                return Err(sh_syntax(lx, i, "an operand is expected here"))
+        else:
+            let prec = sh_binprec(k)
+            if prec > 0:
+                set st = sh_reduce(lx, st, prec)
+                set st = sh_push_op(st, prec, i)
+                set i = i + 1
+                set expect = true
+            else if k == 25:
+                set st = sh_reduce(lx, st, 7)
+                let n = len(st.ops)
+                let l = sh_fit(st.ops[n - 1], 3)
+                let o = sh_cat([l, sh_seg(" / ", s, e, 3, s, e), sh_seg("100", s, e, 3, s, e)], 3, l.ns, e)
+                set st = ShSt(list_push(list_slice(st.ops, 0, n - 1), o), st.opk, st.opt, st.opa, st.seps, st.depth)
+                set i = i + 1
+            else if k == 11 or k == 12 or k == 40:
+                set st = sh_reduce(lx, st, 1)
+                let top = len(st.opk) - 1
+                if k == 40:
+                    if top >= 0:
+                        var open = st.opt[top]
+                        if st.opk[top] == 61:
+                            set open = open + 1
+                        return Err(sh_syntax(lx, open, "this ( is never closed"))
+                    break
+                if k == 12:
+                    if top < 0 or st.opk[top] != 61:
+                        return Err(sh_syntax(lx, i, "an argument separator belongs inside a function call"))
+                    set st = ShSt(st.ops, st.opk, st.opt, list_set(st.opa, top, st.opa[top] + 1), list_push(st.seps, i), st.depth)
+                    set i = i + 1
+                    set expect = true
+                else:
+                    if top < 0:
+                        return Err(sh_syntax(lx, i, "a ) with no ( before it"))
+                    if st.opk[top] == 60:
+                        let n = len(st.ops)
+                        let x = st.ops[n - 1]
+                        let open = st.opt[top]
+                        let g = sh_cat([sh_seg("(", lx.starts[open], lx.ends[open], 5, lx.starts[open], e), x, sh_seg(")", s, e, 5, lx.starts[open], e)], 5, lx.starts[open], e)
+                        set st = ShSt(list_push(list_slice(st.ops, 0, n - 1), g), list_slice(st.opk, 0, top), list_slice(st.opt, 0, top), list_slice(st.opa, 0, top), st.seps, st.depth - 1)
+                    else:
+                        set st = sh_close_call(lx, st, i, st.opa[top] + 1)
+                    set i = i + 1
+            else:
+                return Err(sh_syntax(lx, i, "an operator is expected here"))
+    return Ok(st.ops[0])
+
+fn sh_list_has(items: List[Text], x: Text) -> Bool:
+    for item in items:
+        if item == x:
+            return true
+    return false
+
+# Maps an error in the Guion text built from typed text back to the typed text.
+fn sh_map(o: ShOut, e: FormulaError, typed_end: Int) -> FormulaError:
+    var pos = 0
+    var i = 0
+    var ms = typed_end
+    var me = typed_end
+    var found_s = false
+    var found_e = false
+    let n = len(o.texts)
+    while i < n:
+        let b = pos + len(o.texts[i])
+        if not found_s and e.start >= pos and e.start < b:
+            set ms = o.tss[i]
+            set found_s = true
+        if e.end > e.start and not found_e and e.end - 1 >= pos and e.end - 1 < b:
+            set me = o.tes[i]
+            set found_e = true
+        set pos = b
+        set i = i + 1
+    if not found_e or e.end <= e.start:
+        set me = ms
+    if me < ms:
+        set me = ms
+    return FormulaError(e.code, e.message, ms, me)
+
+pub fn formula_from_spreadsheet(text: Text, separator: Text, version: Int) -> Result[SheetFormula, FormulaError]:
+    let v_ok = sh_check_version(version)?
+    let s_ok = sh_check_separator(separator)?
+    let bytes = bytes_from_text(text)
+    let n = len(bytes)
+    let offs = sh_offsets(bytes)
+    if n > 8192:
+        var k = 8192
+        while k > 0 and bytes[k] >= 128 and bytes[k] < 192:
+            set k = k - 1
+        return Err(FormulaError("E_FORMULA_LIMIT", "the source is longer than 8192 bytes", offs[k], offs[n]))
+    let lx = sh_lex(bytes, offs, separator == ",")?
+    let o = sh_parse(lx)?
+    let source = text_join_native(o.texts, "")
+    match fs_compile(source, 1):
+        Ok(f):
+            var refs: List[Text] = []
+            var i = 0
+            while i < len(lx.kinds):
+                if lx.kinds[i] == 4 and not sh_list_has(refs, lx.texts[i]):
+                    set refs = list_push(refs, lx.texts[i])
+                set i = i + 1
+            return Ok(SheetFormula(f.canonical, refs))
+        Err(e):
+            return Err(sh_map(o, e, offs[n]))
+
+# ---- renaming ------------------------------------------------------------------------------------------
+
+pub fn formula_rename_refs(source: Text, version: Int, keys: Map[Text, Text]) -> Result[Text, FormulaError]:
+    let v_ok = sh_check_version(version)?
+    let checked = fs_compile(source, version)?
+    let bytes = bytes_from_text(source)
+    let lx = fs_lex(bytes, len(source) == len(bytes))?
+    var pieces: List[Text] = []
+    var at = 0
+    var i = 0
+    let n = len(lx.kinds)
+    while i + 3 < n:
+        if lx.kinds[i] == 3 and lx.texts[i] == "ref" and lx.kinds[i + 1] == 10 and lx.kinds[i + 2] == 2 and lx.kinds[i + 3] == 11:
+            let key = lx.texts[i + 2]
+            if map_has(keys, key):
+                set pieces = list_push(pieces, sh_slice(bytes, at, lx.starts[i + 2]))
+                set pieces = list_push(pieces, sh_quote(keys[key]))
+                set at = lx.ends[i + 2]
+        set i = i + 1
+    set pieces = list_push(pieces, sh_slice(bytes, at, len(bytes)))
+    let result = text_join_native(pieces, "")
+    let rechecked = fs_compile(result, version)?
+    return Ok(result)
+
+# ---- writing -------------------------------------------------------------------------------------------
+
+fn sp_error(c: SpCtx, code: Text, message: Text, a: Int, b: Int) -> FormulaError:
+    return FormulaError(code, message, c.offs[c.lx.starts[a]], c.offs[c.lx.ends[b]])
+
+fn sp_atomic(text: Text, istext: Bool, ns: Int, ne: Int) -> SpOut:
+    return SpOut(text, 8, istext, ns, ne, "", 0)
+
+# The spelling of o whose level is at least need, if it has one.
+fn sp_pick(o: SpOut, need: Int) -> Option[SpOut]:
+    if o.sl >= need:
+        return Some(SpOut(o.text, o.sl, o.istext, o.ns, o.ne, "", 0))
+    if o.alt != "" and o.altsl >= need:
+        return Some(SpOut(o.alt, o.altsl, o.istext, o.ns, o.ne, "", 0))
+    return None
+
+# As sp_pick, as an error when no spelling fits. A source that compiles never reaches the error: every
+# place that needs a tighter level than a piece has is one the piece has a second spelling for.
+fn sp_fit(o: SpOut, need: Int) -> Result[SpOut, FormulaError]:
+    match sp_pick(o, need):
+        Some(x):
+            return Ok(x)
+        None:
+            return Err(FormulaError("E_FORMULA_SHEET_GROUPING", "this needs a parenthesis that the source does not have, and spreadsheet notation cannot group it without one", o.ns, o.ne))
+
+fn sp_bin(l: SpOut, op: Text, r: SpOut, sl: Int) -> Result[SpOut, FormulaError]:
+    let lo = sp_fit(l, sl)?
+    let ro = sp_fit(r, sl + 1)?
+    return Ok(SpOut(lo.text + op + ro.text, sl, false, l.ns, r.ne, "", 0))
+
+fn sp_resolve(c: SpCtx, key: Text, a: Int, b: Int) -> Result[Text, FormulaError]:
+    var name = key
+    if map_has(c.names, key):
+        set name = c.names[key]
+    if not sh_is_a1(name):
+        return Err(sp_error(c, "E_FORMULA_SHEET_REF", f"the reference {sh_quote(key)} is not written as an A1 reference (A1, $A$1, A$1, AB12); give it one in names", a, b))
+    return Ok(name)
+
+fn sp_number(c: SpCtx, p: Int) -> Result[SpOut, FormulaError]:
+    let t = c.lx.texts[p]
+    if text_find(t, "_", 0) >= 0:
+        return Err(sp_error(c, "E_FORMULA_SHEET_LITERAL", "a number with _ has no spelling in spreadsheet notation", p, p))
+    var s = t
+    if c.mark != ".":
+        set s = text_replace_native(t, ".", c.mark)
+    return Ok(sp_atomic(s, false, c.offs[c.lx.starts[p]], c.offs[c.lx.ends[p]]))
+
+fn sp_text(c: SpCtx, p: Int) -> Result[SpOut, FormulaError]:
+    let value = c.lx.texts[p]
+    let spelled = sh_slice(c.bytes, c.lx.starts[p], c.lx.ends[p])
+    if spelled != sh_quote(value):
+        return Err(sp_error(c, "E_FORMULA_SHEET_LITERAL", "this text is not spelled the canonical way (only \\\\ \\\" \\n \\r \\t are escapes), so spreadsheet notation cannot give it back", p, p))
+    let s = "\"" + text_replace_native(value, "\"", "\"\"") + "\""
+    return Ok(sp_atomic(s, true, c.offs[c.lx.starts[p]], c.offs[c.lx.ends[p]]))
+
+fn sp_is_name(k: Int) -> Bool:
+    return k == 3 or k == 32 or k == 33 or k == 34
+
+fn sp_name_text(c: SpCtx, p: Int) -> Text:
+    let k = c.lx.kinds[p]
+    if k == 32:
+        return "and"
+    if k == 33:
+        return "or"
+    if k == 34:
+        return "not"
+    return c.lx.texts[p]
+
+fn sp_cmp_op(k: Int) -> Text:
+    match k:
+        26:
+            return "="
+        27:
+            return "<>"
+        28:
+            return "<"
+        29:
+            return "<="
+        30:
+            return ">"
+        31:
+            return ">="
+        _:
+            return ""
+
+# The writer is a shunting-yard like the reader's (see sh_parse): operator kinds 1 comparison, 2 + -,
+# 3 * /, 7 prefix -, 60 open group, 61 open call.
+record SpSt:
+    ops: List[SpOut]
+    opk: List[Int]
+    opt: List[Int]
+    opa: List[Int]
+
+fn sp_binprec(k: Int) -> Int:
+    if k >= 26 and k <= 31:
+        return 1
+    if k == 20 or k == 21:
+        return 2
+    if k == 22 or k == 23:
+        return 3
+    return 0
+
+fn sp_reduce(c: SpCtx, st: SpSt, minprec: Int) -> Result[SpSt, FormulaError]:
+    var ops = st.ops
+    var opk = st.opk
+    var opt = st.opt
+    var opa = st.opa
+    while len(opk) > 0:
+        let top = len(opk) - 1
+        let k = opk[top]
+        if k > 7 or k < minprec:
+            break
+        let t = opt[top]
+        set opk = list_slice(opk, 0, top)
+        set opt = list_slice(opt, 0, top)
+        set opa = list_slice(opa, 0, top)
+        let n = len(ops)
+        if k == 7:
+            let operand = sp_fit(ops[n - 1], 7)?
+            let ns = c.offs[c.lx.starts[t]]
+            set ops = list_push(list_slice(ops, 0, n - 1), SpOut("-" + operand.text, 7, false, ns, ops[n - 1].ne, "", 0))
+        else:
+            let l = ops[n - 2]
+            let r = ops[n - 1]
+            let tk = c.lx.kinds[t]
+            var o = sp_atomic("", false, 0, 0)
+            if k == 1:
+                set o = sp_bin(l, sp_cmp_op(tk), r, 1)?
+            else if k == 2:
+                if tk == 21:
+                    set o = sp_bin(l, "-", r, 3)?
+                else if l.istext or r.istext:
+                    set o = sp_bin(l, "&", r, 2)?
+                    var alt = ""
+                    match sp_pick(l, 3):
+                        Some(lo):
+                            match sp_pick(r, 4):
+                                Some(ro):
+                                    set alt = lo.text + "+" + ro.text
+                                None:
+                                    pass
+                        None:
+                            pass
+                    set o = SpOut(o.text, 2, l.istext and r.istext, l.ns, r.ne, alt, 3)
+                else:
+                    set o = sp_bin(l, "+", r, 3)?
+            else:
+                var op = "*"
+                if tk == 23:
+                    set op = "/"
+                set o = sp_bin(l, op, r, 4)?
+            set ops = list_push(list_slice(ops, 0, n - 2), o)
+    return Ok(SpSt(ops, opk, opt, opa))
+
+# Closes the call on top of the stack, which has argc arguments on the operand stack, at the token close.
+fn sp_close_call(c: SpCtx, st: SpSt, close: Int, argc: Int) -> Result[SpSt, FormulaError]:
+    let top = len(st.opk) - 1
+    let t = st.opt[top]
+    let name = sp_name_text(c, t)
+    let n = len(st.ops)
+    let first = n - argc
+    let ns = c.offs[c.lx.starts[t]]
+    let ne = c.offs[c.lx.ends[close]]
+    var istext = false
+    match ff_lookup(name):
+        Some(info):
+            set istext = info.result == "t"
+        None:
+            set istext = false
+    var out = sp_atomic("", false, ns, ne)
+    if name == "power" and argc == 2:
+        let a0 = st.ops[first]
+        let a1 = st.ops[first + 1]
+        let form = "POWER(" + a0.text + c.sep + a1.text + ")"
+        set out = SpOut(form, 8, false, ns, ne, "", 0)
+        match sp_pick(a0, 5):
+            Some(l):
+                match sp_pick(a1, 6):
+                    Some(r):
+                        set out = SpOut(l.text + "^" + r.text, 5, false, ns, ne, form, 8)
+                    None:
+                        pass
+            None:
+                pass
+    else:
+        var texts: List[Text] = []
+        var a = 0
+        while a < argc:
+            set texts = list_push(texts, st.ops[first + a].text)
+            set a = a + 1
+        set out = sp_atomic(text_upper_native(name) + "(" + text_join_native(texts, c.sep) + ")", istext, ns, ne)
+    return Ok(SpSt(list_push(list_slice(st.ops, 0, first), out), list_slice(st.opk, 0, top), list_slice(st.opt, 0, top), list_slice(st.opa, 0, top)))
+
+fn sp_push_operand(st: SpSt, o: SpOut) -> SpSt:
+    return SpSt(list_push(st.ops, o), st.opk, st.opt, st.opa)
+
+fn sp_push_op(st: SpSt, kind: Int, t: Int) -> SpSt:
+    return SpSt(st.ops, list_push(st.opk, kind), list_push(st.opt, t), list_push(st.opa, 0))
+
+fn sp_parse(c: SpCtx) -> Result[SpOut, FormulaError]:
+    var st = SpSt([], [], [], [])
+    var i = 0
+    var expect = true
+    while true:
+        let k = c.lx.kinds[i]
+        if expect:
+            if k == 1:
+                set st = sp_push_operand(st, sp_number(c, i)?)
+                set i = i + 1
+                set expect = false
+            else if k == 2:
+                set st = sp_push_operand(st, sp_text(c, i)?)
+                set i = i + 1
+                set expect = false
+            else if k == 10:
+                set st = sp_push_op(st, 60, i)
+                set i = i + 1
+            else if k == 21:
+                set st = sp_push_op(st, 7, i)
+                set i = i + 1
+            else if k == 34 and c.lx.kinds[i + 1] != 10:
+                return Err(sp_error(c, "E_FORMULA_SHEET_OPERATOR", "the operator not has no spreadsheet notation; write NOT(x) as the call not(x)", i, i))
+            else if sp_is_name(k) and c.lx.kinds[i + 1] == 10:
+                let name = sp_name_text(c, i)
+                if name == "ref":
+                    let written = sp_resolve(c, c.lx.texts[i + 2], i, i + 3)?
+                    set st = sp_push_operand(st, sp_atomic(written, false, c.offs[c.lx.starts[i]], c.offs[c.lx.ends[i + 3]]))
+                    set i = i + 4
+                    set expect = false
+                else if name == "range":
+                    let a = sp_resolve(c, c.lx.texts[i + 4], i + 2, i + 5)?
+                    let b = sp_resolve(c, c.lx.texts[i + 9], i + 7, i + 10)?
+                    set st = sp_push_operand(st, sp_atomic(a + ":" + b, false, c.offs[c.lx.starts[i]], c.offs[c.lx.ends[i + 11]]))
+                    set i = i + 12
+                    set expect = false
+                else:
+                    set st = sp_push_op(st, 61, i)
+                    set i = i + 2
+                    if c.lx.kinds[i] == 11:
+                        set st = sp_close_call(c, st, i, 0)?
+                        set i = i + 1
+                        set expect = false
+            else if sp_is_name(k):
+                var word = "FALSE"
+                if sp_name_text(c, i) == "true":
+                    set word = "TRUE"
+                set st = sp_push_operand(st, sp_atomic(word, false, c.offs[c.lx.starts[i]], c.offs[c.lx.ends[i]]))
+                set i = i + 1
+                set expect = false
+            else:
+                return Err(sp_error(c, "E_FORMULA_SYNTAX", "an operand is expected here", i, i))
+        else:
+            let prec = sp_binprec(k)
+            if prec > 0:
+                set st = sp_reduce(c, st, prec)?
+                set st = sp_push_op(st, prec, i)
+                set i = i + 1
+                set expect = true
+            else if k == 24 or k == 25:
+                set st = sp_reduce(c, st, 1)?
+                return Err(sp_error(c, "E_FORMULA_SHEET_OPERATOR", "the operators // and % have no spreadsheet notation", i, i))
+            else if k == 32 or k == 33:
+                set st = sp_reduce(c, st, 1)?
+                return Err(sp_error(c, "E_FORMULA_SHEET_OPERATOR", "the operators and and or have no spreadsheet notation; write AND(a, b) as the call and(a, b)", i, i))
+            else if k == 11 or k == 12 or k == 40:
+                set st = sp_reduce(c, st, 1)?
+                if k == 40:
+                    break
+                let top = len(st.opk) - 1
+                if k == 12:
+                    set st = SpSt(st.ops, st.opk, st.opt, list_set(st.opa, top, st.opa[top] + 1))
+                    set i = i + 1
+                    set expect = true
+                else if st.opk[top] == 60:
+                    let n = len(st.ops)
+                    let x = st.ops[n - 1]
+                    let open = st.opt[top]
+                    let ns = c.offs[c.lx.starts[open]]
+                    let ne = c.offs[c.lx.ends[i]]
+                    let g = sp_atomic("(" + x.text + ")", x.istext, ns, ne)
+                    set st = SpSt(list_push(list_slice(st.ops, 0, n - 1), g), list_slice(st.opk, 0, top), list_slice(st.opt, 0, top), list_slice(st.opa, 0, top))
+                    set i = i + 1
+                else:
+                    set st = sp_close_call(c, st, i, st.opa[top] + 1)?
+                    set i = i + 1
+            else:
+                return Err(sp_error(c, "E_FORMULA_SYNTAX", "an operator is expected here", i, i))
+    return Ok(st.ops[0])
+
+pub fn formula_to_spreadsheet(source: Text, version: Int, names: Map[Text, Text], separator: Text) -> Result[Text, FormulaError]:
+    let v_ok = sh_check_version(version)?
+    let s_ok = sh_check_separator(separator)?
+    let checked = fs_compile(source, version)?
+    let bytes = bytes_from_text(source)
+    let offs = sh_offsets(bytes)
+    let lx = fs_lex(bytes, len(source) == len(bytes))?
+    var mark = "."
+    if separator == ";":
+        set mark = ","
+    let c = SpCtx(lx, bytes, offs, names, mark, separator)
+    let r = sp_parse(c)?
+    return Ok("=" + r.text)

@@ -1,0 +1,287 @@
+# std:formula_registry: the table of functions std:formula knows by name.
+#
+# HOW TO ADD A FUNCTION (the whole procedure; no other file needs to change):
+#
+#   1. Add an arm to ff_lookup below: the lowercase name and a FnInfo(...) with
+#        id             a number no other function has (never reuse or renumber one; the next free
+#                       number is the largest id in this file plus one);
+#        name           the lowercase name again;
+#        min_args       the fewest arguments (a call with fewer is E_FORMULA_ARITY);
+#        max_args       the most arguments, or -1 for no limit (more is E_FORMULA_ARITY);
+#        params         one letter per parameter, the last one repeating for the extra arguments of a
+#                       variadic function:  n number   t text   b bool   a any value
+#                       N, T, B, A: the same, and the argument may also be range(ref("a"), ref("b"));
+#                       R: a range and nothing else. A text literal given for `n`, a number literal
+#                       for `t` and so on are compile errors (E_FORMULA_TYPE); a range where the
+#                       letter is lower case is E_FORMULA_RANGE. Values that are not literals are
+#                       checked when the formula runs, by your implementation;
+#        result         what the function returns when it is not an error: n, t, b or a (any or
+#                       several kinds); the compiler uses it to catch `"a" * f()` at compile time;
+#        lazy           0 for an ordinary function, whose arguments are all evaluated first. 1 to 4
+#                       are the core's short-circuit forms (1 if, 2 and, 3 or, 4 choose) and are
+#                       already taken; do not use them for a new function;
+#        inline         0: the call goes to ff_call in formula_functions.gu. Other numbers are core
+#                       operations written into the evaluator; do not use them;
+#        handles_errors false: when any argument is an error value the call returns the leftmost one
+#                       and your implementation is not run (OpenFormula section 5.12: functions
+#                       propagate errors unless stated otherwise). true: your implementation is
+#                       called with the error among its arguments (iserror, iferror, count and the
+#                       like).
+#   2. Add an arm for the same id to ff_call in formula_functions.gu. It receives the evaluated
+#      arguments: args[i] is the value of argument i; when the parameter was given a range, args[i] has
+#      kind "block" and blocks[i] holds its rows (a missing block arrives as an error value
+#      R_FORMULA_REF instead). It returns an FValue; a failure is fv_error("R_FORMULA_...").
+#   3. Run the tests in crates/cli/tests/stdlib_formula.rs.
+#
+# Example. A function round_half(x), the number x rounded to an integer, half away from zero:
+#
+#   in ff_lookup:   "round_half":
+#                       return Some(FnInfo(40, "round_half", 1, 1, "n", "n", 0, 0, false))
+#   in ff_call:     if fid == 40:
+#                       match decimal_round(args[0].number, 0, "half_up"):
+#                           Ok(d):
+#                               return fv_number(d)
+#                           Err(e):
+#                               return fv_error(e.code)
+#
+# (An argument of kind "empty" arrives as it is: read a numeric parameter with fx_num below, which
+# gives 0 for empty, so that a blank counts as zero.)
+
+import "std:formula_types"
+
+pub record FnInfo:
+    id: Int
+    name: Text
+    min_args: Int
+    max_args: Int
+    params: Text
+    result: Text
+    lazy: Int
+    inline: Int
+    handles_errors: Bool
+
+# The core functions: ids 1 to 11. Their implementations are in formula_eval.gu.
+pub fn ff_lookup(name: Text) -> Option[FnInfo]:
+    match name:
+        "sum":
+            return Some(FnInfo(1, "sum", 1, -1, "N", "a", 0, 22, false))
+        "if":
+            return Some(FnInfo(2, "if", 1, 3, "baa", "a", 1, 0, false))
+        "power":
+            return Some(FnInfo(3, "power", 2, 2, "nn", "n", 0, 23, false))
+        "and":
+            return Some(FnInfo(4, "and", 1, -1, "b", "b", 2, 0, false))
+        "or":
+            return Some(FnInfo(5, "or", 1, -1, "b", "b", 3, 0, false))
+        "not":
+            return Some(FnInfo(6, "not", 1, 1, "b", "b", 0, 14, false))
+        "true":
+            return Some(FnInfo(7, "true", 0, 0, "", "b", 0, -1, false))
+        "false":
+            return Some(FnInfo(8, "false", 0, 0, "", "b", 0, -2, false))
+        "iserror":
+            return Some(FnInfo(9, "iserror", 1, 1, "a", "b", 0, 24, true))
+        "isblank":
+            return Some(FnInfo(10, "isblank", 1, 1, "a", "b", 0, 25, true))
+        "choose":
+            return Some(FnInfo(11, "choose", 2, -1, "na", "a", 4, 0, false))
+        "abs":
+            return Some(FnInfo(12, "abs", 1, 1, "n", "a", 0, 0, false))
+        "acos":
+            return Some(FnInfo(13, "acos", 1, 1, "n", "n", 0, 0, false))
+        "asin":
+            return Some(FnInfo(14, "asin", 1, 1, "n", "n", 0, 0, false))
+        "atan":
+            return Some(FnInfo(15, "atan", 1, 1, "n", "n", 0, 0, false))
+        "atan2":
+            return Some(FnInfo(16, "atan2", 2, 2, "nn", "n", 0, 0, false))
+        "cos":
+            return Some(FnInfo(17, "cos", 1, 1, "n", "n", 0, 0, false))
+        "sin":
+            return Some(FnInfo(18, "sin", 1, 1, "n", "n", 0, 0, false))
+        "tan":
+            return Some(FnInfo(19, "tan", 1, 1, "n", "n", 0, 0, false))
+        "degrees":
+            return Some(FnInfo(20, "degrees", 1, 1, "n", "n", 0, 0, false))
+        "radians":
+            return Some(FnInfo(21, "radians", 1, 1, "n", "n", 0, 0, false))
+        "even":
+            return Some(FnInfo(22, "even", 1, 1, "n", "n", 0, 0, false))
+        "odd":
+            return Some(FnInfo(23, "odd", 1, 1, "n", "n", 0, 0, false))
+        "exp":
+            return Some(FnInfo(24, "exp", 1, 1, "n", "n", 0, 0, false))
+        "fact":
+            return Some(FnInfo(25, "fact", 1, 1, "n", "n", 0, 0, false))
+        "int":
+            return Some(FnInfo(26, "int", 1, 1, "n", "a", 0, 0, false))
+        "ln":
+            return Some(FnInfo(27, "ln", 1, 1, "n", "n", 0, 0, false))
+        "log":
+            return Some(FnInfo(28, "log", 1, 2, "nn", "n", 0, 0, false))
+        "log10":
+            return Some(FnInfo(29, "log10", 1, 1, "n", "n", 0, 0, false))
+        "mod":
+            return Some(FnInfo(30, "mod", 2, 2, "nn", "n", 0, 0, false))
+        "pi":
+            return Some(FnInfo(31, "pi", 0, 0, "", "n", 0, 0, false))
+        "product":
+            return Some(FnInfo(32, "product", 1, -1, "N", "a", 0, 0, false))
+        "round":
+            return Some(FnInfo(33, "round", 1, 2, "nn", "a", 0, 0, false))
+        "sqrt":
+            return Some(FnInfo(34, "sqrt", 1, 1, "n", "n", 0, 0, false))
+        "trunc":
+            return Some(FnInfo(35, "trunc", 1, 2, "nn", "a", 0, 0, false))
+        "iserr":
+            return Some(FnInfo(50, "iserr", 1, 1, "a", "b", 0, 0, true))
+        "isna":
+            return Some(FnInfo(51, "isna", 1, 1, "a", "b", 0, 0, true))
+        "islogical":
+            return Some(FnInfo(52, "islogical", 1, 1, "a", "b", 0, 0, true))
+        "isnontext":
+            return Some(FnInfo(53, "isnontext", 1, 1, "a", "b", 0, 0, true))
+        "isnumber":
+            return Some(FnInfo(54, "isnumber", 1, 1, "a", "b", 0, 0, true))
+        "istext":
+            return Some(FnInfo(55, "istext", 1, 1, "a", "b", 0, 0, true))
+        "n":
+            return Some(FnInfo(56, "n", 1, 1, "a", "n", 0, 0, false))
+        "na":
+            return Some(FnInfo(57, "na", 0, 0, "", "a", 0, 0, false))
+        "t":
+            return Some(FnInfo(58, "t", 1, 1, "a", "t", 0, 0, false))
+        "value":
+            return Some(FnInfo(59, "value", 1, 1, "t", "n", 0, 0, false))
+        "exact":
+            return Some(FnInfo(70, "exact", 2, 2, "tt", "b", 0, 0, false))
+        "find":
+            return Some(FnInfo(71, "find", 2, 3, "ttn", "n", 0, 0, false))
+        "left":
+            return Some(FnInfo(72, "left", 1, 2, "tn", "t", 0, 0, false))
+        "len":
+            return Some(FnInfo(73, "len", 1, 1, "t", "n", 0, 0, false))
+        "lower":
+            return Some(FnInfo(74, "lower", 1, 1, "t", "t", 0, 0, false))
+        "mid":
+            return Some(FnInfo(75, "mid", 3, 3, "tnn", "t", 0, 0, false))
+        "proper":
+            return Some(FnInfo(76, "proper", 1, 1, "t", "t", 0, 0, false))
+        "replace":
+            return Some(FnInfo(77, "replace", 4, 4, "tnnt", "t", 0, 0, false))
+        "rept":
+            return Some(FnInfo(78, "rept", 2, 2, "tn", "t", 0, 0, false))
+        "right":
+            return Some(FnInfo(79, "right", 1, 2, "tn", "t", 0, 0, false))
+        "substitute":
+            return Some(FnInfo(80, "substitute", 3, 4, "tttn", "t", 0, 0, false))
+        "trim":
+            return Some(FnInfo(81, "trim", 1, 1, "t", "t", 0, 0, false))
+        "upper":
+            return Some(FnInfo(82, "upper", 1, 1, "t", "t", 0, 0, false))
+        "date":
+            return Some(FnInfo(100, "date", 3, 3, "nnn", "a", 0, 0, false))
+        "day":
+            return Some(FnInfo(101, "day", 1, 1, "n", "n", 0, 0, false))
+        "hour":
+            return Some(FnInfo(102, "hour", 1, 1, "n", "n", 0, 0, false))
+        "minute":
+            return Some(FnInfo(103, "minute", 1, 1, "n", "n", 0, 0, false))
+        "month":
+            return Some(FnInfo(104, "month", 1, 1, "n", "n", 0, 0, false))
+        "second":
+            return Some(FnInfo(105, "second", 1, 1, "n", "n", 0, 0, false))
+        "now":
+            return Some(FnInfo(106, "now", 0, 0, "", "n", 0, 0, false))
+        "time":
+            return Some(FnInfo(107, "time", 3, 3, "nnn", "n", 0, 0, false))
+        "today":
+            return Some(FnInfo(108, "today", 0, 0, "", "a", 0, 0, false))
+        "weekday":
+            return Some(FnInfo(109, "weekday", 1, 2, "nn", "n", 0, 0, false))
+        "year":
+            return Some(FnInfo(110, "year", 1, 1, "n", "n", 0, 0, false))
+        "average":
+            return Some(FnInfo(120, "average", 1, -1, "N", "a", 0, 0, false))
+        "averageif":
+            return Some(FnInfo(121, "averageif", 2, 3, "RaR", "a", 0, 0, false))
+        "count":
+            return Some(FnInfo(122, "count", 1, -1, "A", "n", 0, 0, true))
+        "counta":
+            return Some(FnInfo(123, "counta", 1, -1, "A", "n", 0, 0, true))
+        "countblank":
+            return Some(FnInfo(124, "countblank", 1, -1, "R", "n", 0, 0, false))
+        "countif":
+            return Some(FnInfo(125, "countif", 2, 2, "Ra", "n", 0, 0, false))
+        "max":
+            return Some(FnInfo(126, "max", 1, -1, "N", "a", 0, 0, false))
+        "min":
+            return Some(FnInfo(127, "min", 1, -1, "N", "a", 0, 0, false))
+        "stdev":
+            return Some(FnInfo(128, "stdev", 1, -1, "N", "a", 0, 0, false))
+        "stdevp":
+            return Some(FnInfo(129, "stdevp", 1, -1, "N", "a", 0, 0, false))
+        "sumif":
+            return Some(FnInfo(130, "sumif", 2, 3, "RaR", "a", 0, 0, false))
+        "var":
+            return Some(FnInfo(131, "var", 1, -1, "N", "n", 0, 0, false))
+        "varp":
+            return Some(FnInfo(132, "varp", 1, -1, "N", "n", 0, 0, false))
+        "daverage":
+            return Some(FnInfo(133, "daverage", 3, 3, "RaR", "a", 0, 0, false))
+        "dcount":
+            return Some(FnInfo(134, "dcount", 2, 3, "RAR", "n", 0, 0, false))
+        "dcounta":
+            return Some(FnInfo(135, "dcounta", 2, 3, "RAR", "n", 0, 0, false))
+        "dget":
+            return Some(FnInfo(136, "dget", 3, 3, "RaR", "a", 0, 0, false))
+        "dmax":
+            return Some(FnInfo(137, "dmax", 3, 3, "RaR", "a", 0, 0, false))
+        "dmin":
+            return Some(FnInfo(138, "dmin", 3, 3, "RaR", "a", 0, 0, false))
+        "dproduct":
+            return Some(FnInfo(139, "dproduct", 3, 3, "RaR", "a", 0, 0, false))
+        "dstdev":
+            return Some(FnInfo(140, "dstdev", 3, 3, "RaR", "a", 0, 0, false))
+        "dstdevp":
+            return Some(FnInfo(141, "dstdevp", 3, 3, "RaR", "a", 0, 0, false))
+        "dsum":
+            return Some(FnInfo(142, "dsum", 3, 3, "RaR", "a", 0, 0, false))
+        "dvar":
+            return Some(FnInfo(143, "dvar", 3, 3, "RaR", "n", 0, 0, false))
+        "dvarp":
+            return Some(FnInfo(144, "dvarp", 3, 3, "RaR", "n", 0, 0, false))
+        "fv":
+            return Some(FnInfo(170, "fv", 3, 5, "nnnnn", "a", 0, 0, false))
+        "pv":
+            return Some(FnInfo(171, "pv", 3, 5, "nnnnn", "a", 0, 0, false))
+        "pmt":
+            return Some(FnInfo(172, "pmt", 3, 5, "nnnnn", "a", 0, 0, false))
+        "nper":
+            return Some(FnInfo(173, "nper", 3, 5, "nnnnn", "n", 0, 0, false))
+        "rate":
+            return Some(FnInfo(174, "rate", 3, 6, "nnnnnn", "n", 0, 0, false))
+        "npv":
+            return Some(FnInfo(175, "npv", 2, -1, "nN", "a", 0, 0, false))
+        "irr":
+            return Some(FnInfo(176, "irr", 1, 2, "Nn", "n", 0, 0, false))
+        "ddb":
+            return Some(FnInfo(177, "ddb", 4, 5, "nnnnn", "a", 0, 0, false))
+        "sln":
+            return Some(FnInfo(178, "sln", 3, 3, "nnn", "a", 0, 0, false))
+        "syd":
+            return Some(FnInfo(179, "syd", 4, 4, "nnnn", "a", 0, 0, false))
+        "columns":
+            return Some(FnInfo(200, "columns", 1, 1, "R", "n", 0, 0, false))
+        "rows":
+            return Some(FnInfo(201, "rows", 1, 1, "R", "n", 0, 0, false))
+        "hlookup":
+            return Some(FnInfo(202, "hlookup", 3, 4, "aRna", "a", 0, 0, false))
+        "vlookup":
+            return Some(FnInfo(203, "vlookup", 3, 4, "aRna", "a", 0, 0, false))
+        "index":
+            return Some(FnInfo(204, "index", 1, 4, "Rnnn", "a", 0, 0, false))
+        "match":
+            return Some(FnInfo(205, "match", 2, 3, "aRn", "n", 0, 0, false))
+        _:
+            return None

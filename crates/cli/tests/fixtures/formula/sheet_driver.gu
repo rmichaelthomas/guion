@@ -1,0 +1,150 @@
+import "std:formula"
+import "std:fs"
+
+# Runs the spreadsheet-notation tables of the std:formula tests (see gen_sheet.py for the line formats):
+# random.tsv (three printings of one syntax tree; both directions, both separators, the noisy typed
+# texts) and hand.tsv (one case per rule, every error with its span). Prints one line per mismatch and,
+# last, "random N mismatches M" / "hand N mismatches M".
+
+fn unesc(s: Text) -> Text:
+    if text_find(s, "\\", 0) < 0:
+        return s
+    var out: List[Text] = []
+    var esc = false
+    for ch in text_chars(s):
+        if esc:
+            if ch == "n":
+                set out = list_push(out, "\n")
+            else if ch == "t":
+                set out = list_push(out, "\t")
+            else if ch == "r":
+                set out = list_push(out, "\r")
+            else:
+                set out = list_push(out, ch)
+            set esc = false
+        else if ch == "\\":
+            set esc = true
+        else:
+            set out = list_push(out, ch)
+    return text_join_native(out, "")
+
+fn err_text(e: FormulaError) -> Text:
+    return f"!{e.code}:{e.start}:{e.end}"
+
+fn from_text(typed: Text, sep: Text, version: Int) -> Text:
+    match formula_from_spreadsheet(typed, sep, version):
+        Ok(s):
+            return s.source
+        Err(e):
+            return err_text(e)
+
+fn refs_text(typed: Text, sep: Text) -> Text:
+    match formula_from_spreadsheet(typed, sep, 1):
+        Ok(s):
+            return text_join_native(s.references, "|")
+        Err(e):
+            return "!"
+
+fn to_text(source: Text, names: Map[Text, Text], sep: Text, version: Int) -> Text:
+    match formula_to_spreadsheet(source, version, names, sep):
+        Ok(t):
+            return t
+        Err(e):
+            return err_text(e)
+
+fn canonical(source: Text) -> Text:
+    match formula_compile(source, 1):
+        Ok(f):
+            return formula_source(f)
+        Err(e):
+            return "!"
+
+fn pairs(spec: Text) -> Map[Text, Text]:
+    var m: Map[Text, Text] = {}
+    if spec == "":
+        return m
+    for pair in text_split_native(spec, ";"):
+        let at = text_find(pair, "=", 0)
+        set m = map_set(m, text_slice(pair, 0, at), text_slice(pair, at + 1, len(pair)))
+    return m
+
+fn read(name: Text) -> Text:
+    match fs_read_text(name):
+        Ok(t):
+            return t
+        Err(e):
+            print("cannot read " + name)
+            return ""
+
+fn check(label: Text, got: Text, expected: Text, bad: Int) -> Int:
+    if got != expected:
+        print(f"MISMATCH {label} | expected {expected} | got {got}")
+        return bad + 1
+    return bad
+
+fn main() -> Int:
+    var count = 0
+    var bad = 0
+    for line in text_split_native(read("random.tsv"), "\n"):
+        if line == "":
+            continue
+        let c = text_split_native(line, "\t")
+        let comma = unesc(c[0])
+        let semi = unesc(c[1])
+        let source = unesc(c[2])
+        let noisy_comma = unesc(c[3])
+        let noisy_semi = unesc(c[4])
+        set count = count + 1
+        set bad = check("from , " + comma, from_text(comma, ",", 1), source, bad)
+        set bad = check("from ; " + semi, from_text(semi, ";", 1), source, bad)
+        set bad = check("to , " + source, to_text(source, {}, ",", 1), comma, bad)
+        set bad = check("to ; " + source, to_text(source, {}, ";", 1), semi, bad)
+        set bad = check("noisy , " + noisy_comma, from_text(noisy_comma, ",", 1), source, bad)
+        set bad = check("noisy ; " + noisy_semi, from_text(noisy_semi, ";", 1), source, bad)
+        set bad = check("refs " + comma, refs_text(comma, ","), c[5], bad)
+        set bad = check("refs ; " + semi, refs_text(semi, ";"), c[5], bad)
+    print(f"random {count} mismatches {bad}")
+    set count = 0
+    set bad = 0
+    for line in text_split_native(read("hand.tsv"), "\n"):
+        if line == "":
+            continue
+        let c = text_split_native(line, "\t")
+        let kind = c[0]
+        set count = count + 1
+        if kind == "F":
+            let typed = unesc(c[2])
+            let expected = unesc(c[3])
+            let got = from_text(typed, c[1], 1)
+            set bad = check("from " + c[1] + " " + typed, got, expected, bad)
+            if text_slice(expected, 0, 1) != "!":
+                set bad = check("refs " + typed, refs_text(typed, c[1]), c[4], bad)
+                set bad = check("round trip " + typed, from_text(to_text(got, {}, c[1], 1), c[1], 1), got, bad)
+        else if kind == "V":
+            set bad = check("from version " + c[3], from_text(unesc(c[1]), ",", unwrap(text_parse_int(c[3]))), unesc(c[4]), bad)
+        else if kind == "T":
+            let source = unesc(c[2])
+            set bad = check("to " + c[1] + " " + source, to_text(source, pairs(unesc(c[3])), c[1], 1), unesc(c[4]), bad)
+            if text_slice(unesc(c[4]), 0, 1) == "=" and c[3] == "":
+                let written = to_text(source, {}, c[1], 1)
+                set bad = check("round trip " + source, from_text(written, c[1], 1), canonical(source), bad)
+        else if kind == "W":
+            set bad = check("to version " + c[3], to_text(unesc(c[1]), {}, ",", unwrap(text_parse_int(c[3]))), unesc(c[4]), bad)
+        else if kind == "S":
+            set bad = check("to separator " + c[3], to_text(unesc(c[1]), {}, c[3], 1), unesc(c[4]), bad)
+        else if kind == "R" or kind == "RV":
+            var version = 1
+            if kind == "RV":
+                set version = 2
+            var got = ""
+            match formula_rename_refs(unesc(c[1]), version, pairs(unesc(c[2]))):
+                Ok(t):
+                    set got = t
+                Err(e):
+                    set got = err_text(e)
+            set bad = check("rename " + unesc(c[1]), got, unesc(c[3]), bad)
+        else:
+            print("BAD KIND " + kind)
+            set bad = bad + 1
+    print(f"hand {count} mismatches {bad}")
+    return 0

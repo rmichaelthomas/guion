@@ -62,6 +62,14 @@ struct Token {
     span: Span,
 }
 
+impl Token {
+    /// Whether this token is the punctuation or keyword `s`. A text literal holds its decoded
+    /// content in `text`, so `")"` must not be taken for a closing parenthesis.
+    fn is(&self, s: &str) -> bool {
+        self.kind != Kind::Text && self.kind != Kind::FormatText && self.text == s
+    }
+}
+
 /// Suggestion rule for an unknown call name (B9). A candidate qualifies when its Levenshtein
 /// distance over Unicode scalar values is at most `max(2, len(name) / 3)`, or when it is the
 /// name followed by `_list` (the list-taking builtin of that name: `map` finds `map_list`,
@@ -998,7 +1006,7 @@ impl Parser {
         t
     }
     fn eat(&mut self, s: &str) -> Option<Token> {
-        if self.cur().text == s {
+        if self.cur().is(s) {
             Some(self.advance())
         } else {
             None
@@ -1111,7 +1119,7 @@ impl Parser {
                     return Ok(Pattern::Name(head.text, head.span));
                 }
                 let mut parts = Vec::new();
-                if self.cur().text != ")" {
+                if !self.cur().is(")") {
                     loop {
                         parts.push(self.match_pattern()?);
                         if self.eat(",").is_none() {
@@ -1203,7 +1211,7 @@ impl Parser {
             "fn" => {
                 self.expect("(")?;
                 let mut parameters = Vec::new();
-                if self.cur().text != ")" {
+                if !self.cur().is(")") {
                     loop {
                         parameters.push(self.ty()?);
                         if self.eat(",").is_none() {
@@ -1301,7 +1309,7 @@ impl Parser {
                         t.span,
                     ));
                 }
-                if self.cur().text == "[" {
+                if self.cur().is("[") {
                     self.advance();
                     let mut arguments = vec![self.ty()?];
                     while self.eat(",").is_some() {
@@ -1437,7 +1445,7 @@ impl Parser {
                 self.advance();
                 continue;
             }
-            let private = self.cur().text == "priv"
+            let private = self.cur().is("priv")
                 && self
                     .tokens
                     .get(self.at + 1)
@@ -1451,7 +1459,7 @@ impl Parser {
             // `labelled NAME[, NAME]` after the type: contextual, so `labelled` stays an
             // ordinary name everywhere else.
             let mut labels = Vec::new();
-            if self.cur().text == "labelled"
+            if self.cur().is("labelled")
                 && self
                     .tokens
                     .get(self.at + 1)
@@ -1529,12 +1537,12 @@ impl Parser {
             if self.cur().kind == Kind::Eof {
                 break;
             }
-            let reexport = self.cur().text == "pub"
+            let reexport = self.cur().is("pub")
                 && self
                     .tokens
                     .get(self.at + 1)
-                    .is_some_and(|token| token.text == "import");
-            if self.cur().text == "import" || reexport {
+                    .is_some_and(|token| token.is("import"));
+            if self.cur().is("import") || reexport {
                 if reexport {
                     self.advance();
                 }
@@ -1567,7 +1575,7 @@ impl Parser {
             }
             // `label NAME` on a line of its own declares a data label. `label` is contextual: a
             // top-level line cannot otherwise start with a bare name.
-            if self.cur().text == "label"
+            if self.cur().is("label")
                 && self
                     .tokens
                     .get(self.at + 1)
@@ -1591,17 +1599,17 @@ impl Parser {
                 continue;
             }
             let public = self.eat("pub").is_some();
-            if self.cur().text == "record" {
+            if self.cur().is("record") {
                 records.push(self.record(public)?);
                 continue;
             }
-            if self.cur().text == "enum" {
+            if self.cur().is("enum") {
                 let (enum_ast, record) = self.enum_declaration(public)?;
                 enums.push(enum_ast);
                 records.push(record);
                 continue;
             }
-            if self.cur().text == "extern" {
+            if self.cur().is("extern") {
                 if public {
                     return Err(diagnostic(
                         "E_EXTERN_PUBLIC",
@@ -1752,7 +1760,7 @@ impl Parser {
     }
     fn parameters_after_open(&mut self) -> Result<Vec<(String, Type, Span)>, Diagnostic> {
         let mut params = Vec::new();
-        if self.cur().text != ")" {
+        if !self.cur().is(")") {
             loop {
                 let parameter = self.name()?;
                 self.expect(":")?;
@@ -1797,7 +1805,7 @@ impl Parser {
             // `pass` on a line of its own is a statement that does nothing, so a block (a
             // `match` arm most often) can be empty on purpose. It is contextual: `pass` followed
             // by anything else is still an ordinary name.
-            if self.cur().text == "pass"
+            if self.cur().is("pass")
                 && self.cur().kind == Kind::Name
                 && self
                     .tokens
@@ -1884,9 +1892,9 @@ impl Parser {
                 let compound = ["+", "-", "*", "//", "/", "%"]
                     .into_iter()
                     .find(|operator| {
-                        self.cur().text == *operator
+                        self.cur().is(operator)
                             && self.tokens.get(self.at + 1).is_some_and(|next| {
-                                next.text == "=" && next.span.start == self.cur().span.end
+                                next.is("=") && next.span.start == self.cur().span.end
                             })
                     });
                 if let Some(operator) = compound {
@@ -1927,7 +1935,7 @@ impl Parser {
                 self.expect_newline()?;
                 let yes = self.block()?;
                 let no = if self.eat("else").is_some() {
-                    if self.cur().text == "if" {
+                    if self.cur().is("if") {
                         // `else if condition:` is an `if` that is the whole `else` branch; it
                         // reads its own `else if` / `else` chain.
                         vec![self.statement()?]
@@ -1962,7 +1970,7 @@ impl Parser {
                 if self
                     .tokens
                     .get(self.at + 1)
-                    .is_some_and(|next| next.text == ":") =>
+                    .is_some_and(|next| next.is(":")) =>
             {
                 self.advance();
                 self.expect(":")?;
@@ -2124,7 +2132,7 @@ impl Parser {
             }
             Kind::Name => {
                 let mut type_arguments = None;
-                if self.cur().text == "[" {
+                if self.cur().is("[") {
                     // `name[Type, ...](`: only a call can follow a name and a bracket group.
                     let mut depth = 0usize;
                     let mut close = None;
@@ -2142,9 +2150,9 @@ impl Parser {
                             _ => {}
                         }
                     }
-                    if close.is_some_and(|at| {
-                        self.tokens.get(at + 1).is_some_and(|next| next.text == "(")
-                    }) {
+                    if close
+                        .is_some_and(|at| self.tokens.get(at + 1).is_some_and(|next| next.is("(")))
+                    {
                         self.advance();
                         let mut types = Vec::new();
                         loop {
@@ -2161,13 +2169,13 @@ impl Parser {
                     let mut args = Vec::new();
                     let mut keywords = Vec::new();
                     let mut saw_keyword = false;
-                    if self.cur().text != ")" {
+                    if !self.cur().is(")") {
                         loop {
                             let is_keyword = self.cur().kind == Kind::Name
                                 && self
                                     .tokens
                                     .get(self.at + 1)
-                                    .is_some_and(|next| next.text == "=");
+                                    .is_some_and(|next| next.is("="));
                             if is_keyword {
                                 let name = self.advance();
                                 self.expect("=")?;
@@ -2213,7 +2221,7 @@ impl Parser {
             }
             Kind::Symbol if t.text == "[" => {
                 let mut values = Vec::new();
-                if self.cur().text != "]" {
+                if !self.cur().is("]") {
                     loop {
                         values.push(self.expr(0)?);
                         if self.eat(",").is_none() {
@@ -2226,7 +2234,7 @@ impl Parser {
             }
             Kind::Symbol if t.text == "{" => {
                 let mut values = Vec::new();
-                if self.cur().text != "}" {
+                if !self.cur().is("}") {
                     loop {
                         let key = self.expr(0)?;
                         self.expect(":")?;
@@ -5390,16 +5398,16 @@ impl<'a> FnCompiler<'a> {
                     "%" if lt == Type::Int && rt == Type::Int => Some(Op::Remainder),
                     "==" if lt == rt => Some(Op::Equal),
                     "!=" if lt == rt => Some(Op::NotEqual),
-                    "<" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64) => {
+                    "<" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64 | Type::Bool) => {
                         Some(Op::Less)
                     }
-                    "<=" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64) => {
+                    "<=" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64 | Type::Bool) => {
                         Some(Op::LessEqual)
                     }
-                    ">" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64) => {
+                    ">" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64 | Type::Bool) => {
                         Some(Op::Greater)
                     }
-                    ">=" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64) => {
+                    ">=" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64 | Type::Bool) => {
                         Some(Op::GreaterEqual)
                     }
                     _ => None,
