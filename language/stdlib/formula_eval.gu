@@ -1,3 +1,4 @@
+pub import "std:http_types"
 import "std:decimal"
 import "std:types"
 import "std:math"
