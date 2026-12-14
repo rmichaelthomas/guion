@@ -671,3 +671,11 @@ fn a_nested_function_may_call_itself_and_a_sibling_that_calls_it_back() {
         .expect_err("a sibling after a statement between them is not adjacent");
     assert_eq!(error.code, "E_NAME_UNKNOWN", "{}", error.message);
 }
+
+#[test]
+fn a_text_literal_that_looks_like_punctuation_is_not_punctuation() {
+    // A text token keeps its decoded content in `text`, so `")"`, `"]"`, `"}"` and `"("` used to be
+    // taken for the punctuation they spell: `f(")", 1)` failed with "expected end of line".
+    let source = "fn f(a: Text, b: Int) -> Text:\n    return a\n\nfn g(a: Text) -> Text:\n    return a\n\nfn main() -> Int:\n    let a = f(\")\", 1)\n    let b = g(\")\")\n    let c = [\"]\"]\n    let d = {\"}\": \"}\"}\n    let e = f(\"(\", 1)\n    print(a + b + c[0] + e)\n    return 0\n";
+    compile("punctuation.gu", source).expect("text literals that spell punctuation compile");
+}
