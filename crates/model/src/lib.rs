@@ -3408,8 +3408,11 @@ impl std::ops::Deref for SharedText {
 }
 
 impl PartialEq for SharedText {
+    /// Text read from one constant, or copied from one value, shares its allocation, so equal
+    /// pointers settle most comparisons without reading the bytes.
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
-        **self == **other
+        Self::ptr_eq(self, other) || **self == **other
     }
 }
 
@@ -3735,10 +3738,34 @@ impl fmt::Display for SharedJson {
 }
 
 /// A record value's type name: one pointer wide so `Value` stays small, and cheap to clone.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialOrd, Ord)]
 pub struct RecordName(Shared<String>);
 
+/// Names made from a record definition share its allocation, so equal pointers settle most
+/// comparisons without reading the text.
+impl PartialEq for RecordName {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Self::ptr_eq(self, other) || self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for RecordName {}
+
+/// Hashes the text, as equality compares it (equal pointers are equal text).
+impl std::hash::Hash for RecordName {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
 impl RecordName {
+    /// Whether both names are the same allocation (then they are equal).
+    #[inline]
+    pub fn ptr_eq(left: &Self, right: &Self) -> bool {
+        Shared::ptr_eq(&left.0, &right.0)
+    }
+
     /// A name that is never freed and never counted, for process-wide caches.
     pub fn immortal(name: &str) -> Self {
         Self(Shared::immortal(name.to_owned()))

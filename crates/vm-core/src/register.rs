@@ -22,6 +22,8 @@ use std::sync::{
 
 const NO_ENTRY: u32 = u32::MAX;
 const NO_RECIPE: u32 = 0;
+/// A field whose type is not a record.
+const NO_RECORD: u32 = u32::MAX;
 
 /// Where an operand lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +92,8 @@ enum Kind {
     GetField {
         record: u32,
         field: u32,
+        /// The definition of the field's record type, or `NO_RECORD` (see `field_matches`).
+        nested: u32,
     },
     /// `Call` of a function that is exactly `Load 0; MakeSome; Return`.
     CallSome,
@@ -120,6 +124,7 @@ enum Kind {
     UnwrapGetField {
         record: u32,
         field: u32,
+        nested: u32,
     },
     TextTrim,
     TextSplit,
@@ -129,6 +134,11 @@ enum Kind {
     ListPush {
         slot: u32,
     },
+    /// `list_set` assigned back to the list's own local, when the list is held only there.
+    ListSet {
+        slot: u32,
+    },
+    Negate,
     /// A host operation at `op_ip`. Its pending operands go on the stack first.
     Host {
         op_ip: u32,
@@ -171,6 +181,24 @@ pub struct RegisterProgram {
 /// Build the register form of every function of a verified artifact.
 pub fn build_register_programs(artifact: &Artifact) -> RegisterPrograms {
     RegisterPrograms {
+        field_records: artifact
+            .records
+            .iter()
+            .map(|record| {
+                record
+                    .fields
+                    .iter()
+                    .map(|field| match &field.ty {
+                        Type::Record(name) => artifact
+                            .records
+                            .iter()
+                            .position(|definition| definition.name.as_str() == name.as_str())
+                            .map_or(NO_RECORD, |index| index as u32),
+                        _ => NO_RECORD,
+                    })
+                    .collect()
+            })
+            .collect(),
         constructors: artifact
             .functions
             .iter()
@@ -190,6 +218,8 @@ pub fn build_register_programs(artifact: &Artifact) -> RegisterPrograms {
 #[derive(Debug)]
 pub struct RegisterPrograms {
     constructors: Vec<Option<Kind>>,
+    /// For each record and field, the definition of the field's type if it is a record.
+    field_records: Vec<Vec<u32>>,
     programs: Vec<OnceLock<RegisterProgram>>,
     /// Set once other threads may run these programs; constants of programs translated
     /// afterwards are shared as they are made.
@@ -204,7 +234,8 @@ impl RegisterPrograms {
     ) -> Option<&RegisterProgram> {
         self.programs.get(index).map(|program| {
             program.get_or_init(|| {
-                let program = Translator::new(function, &self.constructors).translate();
+                let program =
+                    Translator::new(function, &self.constructors, &self.field_records).translate();
                 if self.shared.load(Ordering::Acquire) {
                     program.consts.share_across_threads();
                 }
@@ -373,6 +404,7 @@ enum Virtual {
 struct Translator<'a> {
     function: &'a guion_model::Function,
     constructors: &'a [Option<Kind>],
+    field_records: &'a [Vec<u32>],
     is_leader: Vec<bool>,
     threaded: Vec<Option<Threaded>>,
     code: Vec<Instr>,
@@ -389,7 +421,11 @@ struct Translator<'a> {
 }
 
 impl<'a> Translator<'a> {
-    fn new(function: &'a guion_model::Function, constructors: &'a [Option<Kind>]) -> Self {
+    fn new(
+        function: &'a guion_model::Function,
+        constructors: &'a [Option<Kind>],
+        field_records: &'a [Vec<u32>],
+    ) -> Self {
         let code = &function.code;
         let mut is_leader = vec![false; code.len() + 1];
         for instruction in code {
@@ -431,6 +467,7 @@ impl<'a> Translator<'a> {
         Self {
             function,
             constructors,
+            field_records,
             is_leader,
             threaded,
             code: Vec::new(),
@@ -443,6 +480,14 @@ impl<'a> Translator<'a> {
             required_integer_digits: 19,
             required_text_bytes: 0,
         }
+    }
+
+    fn nested_record(&self, record: usize, field: usize) -> u32 {
+        self.field_records
+            .get(record)
+            .and_then(|fields| fields.get(field))
+            .copied()
+            .unwrap_or(NO_RECORD)
     }
 
     fn op_at(&self, ip: usize) -> Option<&'a Op> {
@@ -499,12 +544,17 @@ impl<'a> Translator<'a> {
         }
     }
 
-    fn take_pending_charges(&mut self) -> (u32, u32) {
+    /// The pending `Load`s and `Const`s as the instruction's charges. A constant is a scalar or a
+    /// text (see `const_index`), whose clone is charged nothing, so only a `Host`, which also
+    /// pushes its charges as operands, keeps them (`keep_consts`).
+    fn take_pending_charges(&mut self, keep_consts: bool) -> (u32, u32) {
         let charges_start = self.charges.len() as u32;
         let first = self.stack.len() - self.pending;
         for entry in &self.stack[first..] {
             if let Virtual::Deferred(source) = entry {
-                self.charges.push(*source);
+                if keep_consts || !matches!(source, Src::Const(_)) {
+                    self.charges.push(*source);
+                }
             }
         }
         (charges_start, self.charges.len() as u32)
@@ -538,7 +588,7 @@ impl<'a> Translator<'a> {
     fn emit(&mut self, kind: Kind, arguments: usize, ip: usize, dest: Dest, folded: u32) {
         let recipe = self.recipe();
         let start = self.start_at(ip) as u32;
-        let (charges_start, charges_end) = self.take_pending_charges();
+        let (charges_start, charges_end) = self.take_pending_charges(false);
         let fuel = self.pending as u32 + 1 + folded;
         self.pending = 0;
         let mut operands = [Src::Stack(0); 3];
@@ -700,7 +750,11 @@ impl<'a> Translator<'a> {
                 unreachable!("pending entries are always deferred");
             };
             let charges_start = self.charges.len() as u32;
-            self.charges.push(source);
+            // A constant's clone is charged nothing (see `take_pending_charges`).
+            if !matches!(source, Src::Const(_)) {
+                self.charges.push(source);
+            }
+            let charges_end = self.charges.len() as u32;
             self.code.push(Instr {
                 kind: Kind::Move,
                 a: source,
@@ -711,7 +765,7 @@ impl<'a> Translator<'a> {
                 fuel: 1,
                 pops: 0,
                 charges_start,
-                charges_end: charges_start + 1,
+                charges_end,
                 recipe: NO_RECIPE,
             });
         }
@@ -738,7 +792,7 @@ impl<'a> Translator<'a> {
                 recipe,
             });
         }
-        let (charges_start, charges_end) = self.take_pending_charges();
+        let (charges_start, charges_end) = self.take_pending_charges(true);
         let fuel = self.pending as u32 + 1;
         self.pending = 0;
         self.stack.clear();
@@ -975,6 +1029,21 @@ impl<'a> Translator<'a> {
                 self.emit(Kind::ListPush { slot }, 1, ip, Dest::Local(u32::MAX), 0);
                 0
             }
+            Op::ListSetLocal(slot) => {
+                let slot = *slot as u32;
+                let value = self.stack.pop();
+                let index = self.stack.pop();
+                let held_below = self.holds_local(slot);
+                for operand in [index, value].into_iter().flatten() {
+                    self.stack.push(operand);
+                }
+                if held_below {
+                    self.realize_all(ip);
+                }
+                self.emit(Kind::ListSet { slot }, 2, ip, Dest::Local(u32::MAX), 0);
+                0
+            }
+            Op::Negate => self.emit_value(Kind::Negate, 1, ip),
             Op::Unwrap => match self.follower(ip + 1) {
                 Some(Op::JsonTryInt) => self.emit_chain(Kind::UnwrapJsonInt, 1, ip, 1),
                 Some(Op::JsonTryText) => self.emit_chain(Kind::UnwrapJsonText, 1, ip, 1),
@@ -982,6 +1051,7 @@ impl<'a> Translator<'a> {
                     Kind::UnwrapGetField {
                         record: *record as u32,
                         field: *field as u32,
+                        nested: self.nested_record(*record, *field),
                     },
                     1,
                     ip,
@@ -1002,6 +1072,7 @@ impl<'a> Translator<'a> {
                 Kind::GetField {
                     record: *record as u32,
                     field: *field as u32,
+                    nested: self.nested_record(*record, *field),
                 },
                 1,
                 ip,
@@ -1167,6 +1238,50 @@ pub(super) struct RegisterRun<'a, 'fuel, H: VmHost> {
     pub budget: &'a Arc<Budget>,
     pub limits: &'a VmLimits,
     pub depth: usize,
+}
+
+/// `value_matches_shallow(item, ty, records)`, with the common answers inline. `nested` is the
+/// definition named by `ty` when `ty` is a record type: a record value made by the program shares
+/// that definition's name, and record names are unique in a verified artifact, so the same
+/// allocation means the same name and the same definition the full check would find.
+#[inline(always)]
+fn field_matches(
+    item: &Value,
+    ty: &Type,
+    nested: u32,
+    records: &[guion_model::RecordDefinition],
+) -> bool {
+    match item {
+        Value::Record(name, fields) if nested != NO_RECORD => {
+            if let Some(definition) = records.get(nested as usize) {
+                if guion_model::RecordName::ptr_eq(name, &definition.name) {
+                    return fields.len() == definition.fields.len();
+                }
+            }
+        }
+        Value::Int(_) => return matches!(ty, Type::Int),
+        Value::Text(_) => return matches!(ty, Type::Text),
+        Value::Bool(_) => return matches!(ty, Type::Bool),
+        _ => {}
+    }
+    value_matches_shallow(item, ty, records)
+}
+
+/// `left == right`, with the common pairs inline: small integers, and texts, which share an
+/// allocation when both come from one constant or one value.
+#[inline(always)]
+fn values_equal(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Int(l), Value::Int(r)) => match (l.small(), r.small()) {
+            (Some(l), Some(r)) => l == r,
+            _ => l == r,
+        },
+        (Value::Text(l), Value::Text(r)) => {
+            SharedText::ptr_eq(l, r) || (l.len() == r.len() && l.as_bytes() == r.as_bytes())
+        }
+        (Value::Bool(l), Value::Bool(r)) => l == r,
+        _ => left == right,
+    }
 }
 
 /// Run from `pc` until an instruction hands back to the stack interpreter.
@@ -1465,7 +1580,7 @@ pub(super) fn run_registers<H: VmHost>(
                 |_, _| f64::NAN
             ),
             Kind::Equal | Kind::NotEqual => {
-                let equal = read!(instruction.a) == read!(instruction.b);
+                let equal = values_equal(read!(instruction.a), read!(instruction.b));
                 commit!(0);
                 finish_bool!(equal == (instruction.kind == Kind::Equal))
             }
@@ -1704,6 +1819,68 @@ pub(super) fn run_registers<H: VmHost>(
                 Shared::make_mut(items).push(value);
                 pc += 1;
             }
+            // As the stack interpreter's `ListSetLocal` does for a list held only in its local,
+            // which is updated in place and charged nothing; anything else is left to it.
+            Kind::ListSet { slot } => {
+                if instruction.a == Src::Local(slot) || instruction.b == Src::Local(slot) {
+                    exit!();
+                }
+                let Value::Int(index) = read!(instruction.a) else {
+                    exit!()
+                };
+                let Some(index) = index.small().and_then(|index| usize::try_from(index).ok())
+                else {
+                    exit!()
+                };
+                if stored_limit_error(read!(instruction.b), limits, Span::default()).is_some() {
+                    exit!();
+                }
+                let Value::List(items) = &locals[slot as usize] else {
+                    exit!()
+                };
+                if index >= items.len() || Shared::strong_count(items) != 1 {
+                    exit!();
+                }
+                commit!(0);
+                let value = match instruction.b {
+                    Src::Stack(_) => match stack.pop() {
+                        Some(value) => value,
+                        None => unreachable!("the value was read from the stack just above"),
+                    },
+                    Src::Local(source) => clone_value_fast(&locals[source as usize]),
+                    Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
+                };
+                // The index, if it was on the stack, is below the value.
+                if matches!(instruction.a, Src::Stack(_)) {
+                    drop(stack.pop());
+                }
+                let Value::List(items) = &mut locals[slot as usize] else {
+                    unreachable!("the local was checked just above")
+                };
+                budget.record_list_set_operation();
+                drop_value_fast(std::mem::replace(
+                    &mut Shared::make_mut(items)[index],
+                    value,
+                ));
+                budget.record_list_set_in_place_update();
+                pc += 1;
+            }
+            Kind::Negate => {
+                let value = match read!(instruction.a) {
+                    Value::Int(value) => match value.small().and_then(i64::checked_neg) {
+                        Some(value) => Value::Int(BigInt::from_i64(value)),
+                        None => exit!(),
+                    },
+                    Value::Float64(value) => match Float64::new(-value.get()) {
+                        Some(value) => Value::Float64(value),
+                        None => exit!(),
+                    },
+                    _ => exit!(),
+                };
+                commit!(0);
+                drop_operands!();
+                finish_value!(value)
+            }
             Kind::Unwrap => {
                 if !matches!(
                     read!(instruction.a),
@@ -1726,7 +1903,11 @@ pub(super) fn run_registers<H: VmHost>(
                 };
                 finish_value!(value)
             }
-            Kind::GetField { record, field } => {
+            Kind::GetField {
+                record,
+                field,
+                nested,
+            } => {
                 let Value::Record(name, fields) = read!(instruction.a) else {
                     exit!()
                 };
@@ -1739,12 +1920,12 @@ pub(super) fn run_registers<H: VmHost>(
                 ) else {
                     exit!()
                 };
-                if name.as_str() != definition.name.as_str()
-                    || !value_matches_shallow(item, &expected.ty, &artifact.records)
+                if *name != definition.name
+                    || !field_matches(item, &expected.ty, nested, &artifact.records)
                 {
                     exit!();
                 }
-                commit!(cloned_value_allocation(item));
+                commit!(cloned_value_allocation_fast(item));
                 let value = clone_value_fast(item);
                 drop_operands!();
                 finish_value!(value)
@@ -1869,7 +2050,11 @@ pub(super) fn run_registers<H: VmHost>(
                 drop_operands!();
                 finish_value!(Value::ResultOk(Box::new(parsed)))
             }
-            Kind::UnwrapGetField { record, field } => {
+            Kind::UnwrapGetField {
+                record,
+                field,
+                nested,
+            } => {
                 let (Value::ResultOk(payload) | Value::OptionSome(payload)) = read!(instruction.a)
                 else {
                     exit!()
@@ -1886,12 +2071,12 @@ pub(super) fn run_registers<H: VmHost>(
                 ) else {
                     exit!()
                 };
-                if name.as_str() != definition.name.as_str()
-                    || !value_matches_shallow(item, &expected.ty, &artifact.records)
+                if *name != definition.name
+                    || !field_matches(item, &expected.ty, nested, &artifact.records)
                 {
                     exit!();
                 }
-                commit!(cloned_value_allocation(item));
+                commit!(cloned_value_allocation_fast(item));
                 let value = clone_value_fast(item);
                 drop_operands!();
                 finish_value!(value)
