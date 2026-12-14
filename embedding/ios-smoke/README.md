@@ -9,7 +9,7 @@ files, SQLite, cryptography, time zones, calendars and the standard library.
 
 - `src/lib.rs`: the static library. It exports two C functions:
   - `char *guion_smoke_run(const char *bundle_dir, const char *work_dir)` loads `smoke.gub` from
-    `bundle_dir`, runs the eight checks and returns a JSON report;
+    `bundle_dir`, runs the checks and returns a JSON report;
   - `void guion_smoke_free(char *report)` releases the report.
 - `guest/`: the Guion program the checks call (`main.gu`, with its limits in `guion.toml`).
 - `app/`: the SwiftUI app (`project.yml` for XcodeGen, the bridging header, `Info.plist`). It runs
@@ -33,6 +33,30 @@ the workspace's lock, pruned to what this crate uses.
 | 6 | `resolve_local` in America/Los_Angeles, 2026 | exact, gap and fold give the right instants; the data is 2026c |
 | 7 | `calendar_parse` with the calendar's own VTIMEZONE and with a named zone | both give the right instant |
 | 8 | std:merge: 1,000 single-character inserts and 1,000 lookups on 100,000 positions | on a device, p99 under 2 ms for both |
+| 9 | std:decimal: a fixed vector of 1,000 operations (`data/decimal_ops.txt`: every function, edge cases included) | the `decimal_to_text` answers are byte-identical to the Mac's (`data/decimal_expected.txt`); the row gives a hash and the first difference. Blocking everywhere |
+| 10 | Float64-computed formula functions (`sqrt`, `ln`, `exp`, `sin`, the statistics functions) over 1,000 fixed inputs | the results equal the Mac's; every difference is listed with its inputs. Blocking on a device |
+| 11 | `formula_compile` of 1,000 fixed formulas of 20 to 200 characters (`data/formulas.txt`, drawn from `crates/cli/tests/fixtures/formula/`) | on a device, p99 under 1 ms per formula |
+| 12 | 10,000 compiled formulas evaluated in ONE `Instance::invoke`: 40% arithmetic over 4 refs, 30% `sum` over a 10-value block, 20% `if` with a comparison, 10% money times a number | on a device, total under 50 ms (the median of 5 runs; the first run is reported too), and the answers' digest equals the Mac's |
+
+Rows 9 to 12 and their data:
+
+- `data/gen.py` writes `decimal_ops.txt` and `formulas.txt` (seeded: running it again gives the same
+  files; it needs the release `guion` to keep only formulas that compile). `decimal_expected.txt` and
+  `row12_digest.txt` are the Mac's answers: `GUION_SMOKE_WRITE_EXPECTED=$PWD/data build.sh mac`
+  rewrites them. Everything is compiled into the library (`include_str!`), so the app needs no extra
+  file.
+- Row 11 is timed by the Rust crate's clock, one `invoke` of `compile_one` per formula, so each
+  figure includes the cost of one `invoke` (row 1: about 1.4 microseconds on the Mac). Guion has no
+  clock finer than a millisecond.
+- Row 12: `make_jobs` (one `invoke`) builds 10,000 jobs (a compiled formula, its values and its
+  blocks: 25 variants of each of the four kinds, cycled) and returns them as values; `run_jobs`
+  (a second `invoke`, the one that is timed) takes them back and evaluates all of them. `jobs_digest`
+  (untimed) hashes the 10,000 answers so the platforms can be compared.
+- Limits, set in `guest/guion.toml` and again in `HostPolicy` in `src/lib.rs`: `instruction_limit`
+  50,000,000,000 and `allocation_limit_bytes` 68,719,476,736 (64 GiB; the budget is a cumulative
+  estimate). Row 8 needs the same; rows 9, 11 and 12 use a small part of both.
+- In the simulator the speed rows are INFO; on the device rows 11 and 12 are blocking. `nm` of the
+  device binary finds no Cranelift symbol.
 
 The report also gives `native_functions`, the number of functions that ran as machine code. It is
 always 0 here.

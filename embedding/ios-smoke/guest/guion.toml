@@ -6,7 +6,9 @@ entry = "main.gu"
 [runtime]
 # Row 8 builds a 100,000-position sequence in one call, as
 # crates/runtime/examples/merge_seal_speed.rs does; the allocation budget is a
-# cumulative estimate of what the program makes, not memory held at once.
+# cumulative estimate of what the program makes, not memory held at once. Rows 9, 11 and 12
+# (std:decimal, formula_compile, 10,000 formula_eval in one invoke) need far less; the limits stay
+# as row 8 needs them.
 instruction_limit = 50000000000
 allocation_limit_bytes = 68719476736
 

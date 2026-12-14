@@ -9,6 +9,8 @@ import "std:time"
 import "std:calendar"
 import "std:merge"
 import "std:types"
+import "std:decimal"
+import "std:formula"
 
 # 1. A call with nothing to do: the cost of `invoke` itself.
 fn ping(n: Int) -> Int:
@@ -134,6 +136,187 @@ fn index_of(seq: Fugue, id: ElementId) -> Int:
 
 fn length(seq: Fugue) -> Int:
     return fugue_length(seq)
+
+
+# 9. std:decimal: one line of the fixed vector is `op|a|b|c`; the answer is the line's text result.
+fn dec_text(r: Result[Decimal, StdError]) -> Text:
+    match r:
+        Ok(d):
+            return decimal_to_text(d)
+        Err(e):
+            return "ERR " + e.code
+
+fn dec_arg(t: Text) -> Result[Decimal, StdError]:
+    return decimal_parse(t)
+
+fn int_arg(t: Text) -> Int:
+    match text_parse_int(t):
+        Ok(n):
+            return n
+        Err(e):
+            return 0
+
+fn dec_binary(op: Text, a: Decimal, b: Decimal) -> Text:
+    if op == "add":
+        return dec_text(decimal_add(a, b))
+    if op == "sub":
+        return dec_text(decimal_sub(a, b))
+    if op == "mul":
+        return dec_text(decimal_mul(a, b))
+    if op == "div":
+        return dec_text(decimal_div(a, b))
+    if op == "div_floor":
+        return dec_text(decimal_div_floor(a, b))
+    if op == "rem":
+        return dec_text(decimal_rem(a, b))
+    return int_to_text(decimal_compare(a, b))
+
+fn dec_unary(op: Text, a: Decimal) -> Text:
+    if op == "neg":
+        return decimal_to_text(decimal_neg(a))
+    if op == "abs":
+        return decimal_to_text(decimal_abs(a))
+    if op == "is_integer":
+        if decimal_is_integer(a):
+            return "true"
+        return "false"
+    if op == "to_int":
+        if decimal_is_integer(a) or len(decimal_to_text(a)) < 60:
+            return int_to_text(decimal_to_int(a))
+        return "big"
+    if op == "to_float":
+        match decimal_to_float(a):
+            Ok(x):
+                return float_to_text(x)
+            Err(e):
+                return "ERR " + e.code
+    # text_round: to text and back
+    let text = decimal_to_text(a)
+    match decimal_parse(text):
+        Ok(back):
+            if back == a:
+                return text + " same"
+            return text + " differs"
+        Err(e):
+            return "ERR " + e.code
+
+fn decimal_line(line: Text) -> Text:
+    let p = text_split_native(line, "|")
+    let op = p[0]
+    if op == "from_int":
+        return dec_text(decimal_from_int(int_arg(p[1])))
+    if op == "from_float":
+        match text_parse_float(p[1]):
+            Ok(x):
+                return dec_text(decimal_from_float(x))
+            Err(e):
+                return "BADFLOAT"
+    if op == "parse":
+        return dec_text(decimal_parse(p[1]))
+    match decimal_parse(p[1]):
+        Err(e):
+            return "BADARG " + e.code
+        Ok(a):
+            if op == "round":
+                return dec_text(decimal_round(a, int_arg(p[2]), p[3]))
+            if op == "pow":
+                return dec_text(decimal_pow_int(a, int_arg(p[2])))
+            if op == "add" or op == "sub" or op == "mul" or op == "div" or op == "div_floor" or op == "rem" or op == "compare":
+                match decimal_parse(p[2]):
+                    Err(e):
+                        return "BADARG " + e.code
+                    Ok(b):
+                        return dec_binary(op, a, b)
+            return dec_unary(op, a)
+
+fn decimal_vector(lines: List[Text]) -> List[Text]:
+    var out: List[Text] = []
+    for line in lines:
+        set out = list_push(out, decimal_line(line))
+    return out
+
+# 11. One compile, so the host can time each formula with its own clock.
+fn compile_one(source: Text) -> Int:
+    match formula_compile(source, 1):
+        Ok(f):
+            return len(f.ops)
+        Err(e):
+            return -1
+
+# 12. Evaluation speed: the jobs are made in one call and handed back in the next.
+record Job:
+    formula: Formula
+    values: Map[Text, FValue]
+    blocks: List[List[List[FValue]]]
+
+fn num12(s: Text) -> FValue:
+    match decimal_parse(s):
+        Ok(d):
+            return fv_number(d)
+        Err(e):
+            return fv_empty()
+
+fn must12(src: Text) -> Formula:
+    match formula_compile(src, 1):
+        Ok(f):
+            return f
+        Err(e):
+            return unwrap(formula_compile("1", 1))
+
+# The fixed mix: of every ten jobs, four are arithmetic over 4 refs, three are a sum over a block of
+# 10 values, two are an if with a comparison, one is money times a number. 25 variants of each, with
+# different constants and values, are cycled.
+fn make_jobs(count: Int) -> List[Job]:
+    var arithmetic: List[Job] = []
+    var sums: List[Job] = []
+    var ifs: List[Job] = []
+    var moneys: List[Job] = []
+    var v = 0
+    while v < 25:
+        let values: Map[Text, FValue] = {"a": num12(f"{10 + v}.5"), "b": num12(f"{3 + v}"), "c": num12(f"{100 + v}.25"), "d": num12(f"{7 + v}"), "x": num12(f"{50 + v}"), "y": num12(f"{40 + v}.125"), "p": fv_money(unwrap(decimal_parse(f"{19 + v}.99")), "USD")}
+        var rows: List[List[FValue]] = []
+        var i = 0
+        while i < 10:
+            set rows = list_push(rows, [num12(f"{i * 3 + v}.5")])
+            set i = i + 1
+        let blocks = [rows]
+        set arithmetic = list_push(arithmetic, Job(must12(f"ref(\"a\") * ref(\"b\") + ref(\"c\") - ref(\"d\") + {v}"), values, blocks))
+        set sums = list_push(sums, Job(must12(f"sum(range(ref(\"a1\"), ref(\"a10\"))) + {v}"), values, blocks))
+        set ifs = list_push(ifs, Job(must12(f"if(ref(\"x\") > ref(\"y\") + {v}, ref(\"c\"), ref(\"d\"))"), values, blocks))
+        set moneys = list_push(moneys, Job(must12(f"ref(\"p\") * {v + 2}"), values, blocks))
+        set v = v + 1
+    var jobs: List[Job] = []
+    var n = 0
+    while n < count:
+        let k = n % 10
+        let variant = (n // 10) % 25
+        if k < 4:
+            set jobs = list_push(jobs, arithmetic[variant])
+        else if k < 7:
+            set jobs = list_push(jobs, sums[variant])
+        else if k < 9:
+            set jobs = list_push(jobs, ifs[variant])
+        else:
+            set jobs = list_push(jobs, moneys[variant])
+        set n = n + 1
+    return jobs
+
+# The timed call: evaluation only. Returns how many answers are a number or money.
+fn run_jobs(jobs: List[Job]) -> Int:
+    var good = 0
+    for job in jobs:
+        let r = formula_eval(job.formula, job.values, job.blocks, 0, "UTC")
+        if r.kind == "number" or r.kind == "money":
+            set good = good + 1
+    return good
+
+# Untimed: every answer as text, hashed, so Mac, simulator and device can be compared.
+fn jobs_digest(jobs: List[Job]) -> Text:
+    var parts: List[Text] = []
+    for job in jobs:
+        let r = formula_eval(job.formula, job.values, job.blocks, 0, "UTC")
+        set parts = list_push(parts, r.kind + " " + decimal_to_text(r.number) + " " + r.text)
+    return hex_encode(crypto_sha256(bytes_from_text(text_join_native(parts, "|"))))
 
 fn main() -> Int:
     return 0
