@@ -11,7 +11,9 @@ A line of sheet_random.tsv: the canonical spreadsheet text with ",", the canonic
 Guion source in canonical spelling, a noisy typed text with ",", a noisy typed text with ";", the
 references as typed (distinct, first use first, the two ends of a range included) joined by |. The noise
 is spaces, tabs and line breaks between tokens, lower and mixed case names, redundant parentheses, a
-prefix +, x% for x / 100, POWER(a, b) for a^b, & for + and .5 for 0.5.
+prefix +, x% for x / 100, POWER(a, b) for a^b and .5 for 0.5. Parentheses are part of the tree: a
+typed parenthesis is a parenthesis of the Guion source, and the canonical texts show exactly the
+tree's parentheses (autogroup adds the ones Guion's grouping needs and some it does not).
 
 A line of sheet_hand.tsv: F, separator, typed text, expected (the source, or !CODE:start:end), then the
 expected references joined by | for a success; T, separator, source, names (k=v;k=v), expected (the
@@ -39,6 +41,8 @@ def kind(n):
         return 0
     if t == 'bool':
         return 3
+    if t == 'group':
+        return kind(n[1])
     if t == 'neg':
         return 1 if kind(n[1]) == 1 else 0
     if t == 'bin':
@@ -151,38 +155,73 @@ def top(rng, d):
 
 # ---- printers ------------------------------------------------------------------------------------------
 
+GLEVEL_OP = {'==': 1, '!=': 1, '<': 1, '<=': 1, '>': 1, '>=': 1, '+': 2, '-': 2, '*': 3, '/': 3}
+
+
+def glevel(n):
+    """The Guion level of n: 1 comparison, 2 + -, 3 * /, 4 prefix -, 5 an atom, a call or a group."""
+    if n[0] == 'neg':
+        return 4
+    if n[0] == 'bin':
+        return GLEVEL_OP[n[1]]
+    return 5
+
+
+def autogroup(n, rng, extra=0.12):
+    """The same tree with a ('group', x) node wherever Guion's grouping needs parentheses, and at random
+    elsewhere (parentheses a person typed that change nothing)."""
+    t = n[0]
+    if t == 'neg':
+        x = autogroup(n[1], rng, extra)
+        if glevel(x) < 4:
+            x = ('group', x)
+        n = ('neg', x)
+    elif t == 'bin':
+        lv = GLEVEL_OP[n[1]]
+        l, r = autogroup(n[2], rng, extra), autogroup(n[3], rng, extra)
+        if glevel(l) < lv:
+            l = ('group', l)
+        if glevel(r) <= lv:
+            r = ('group', r)
+        n = ('bin', n[1], l, r)
+    elif t == 'call':
+        n = ('call', n[1], [a if a[0] == 'range' else autogroup(a, rng, extra) for a in n[2]])
+    return wrap_random(n, rng, extra)
+
+
+def wrap_random(n, rng, extra):
+    if n[0] not in ('range', 'group') and rng.random() < extra:
+        return ('group', n)
+    return n
+
+
 def gquote(s):
     return '"' + s.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') + '"'
 
 
 def guion(n):
-    """Guion source in canonical spelling; returns (text, level) with levels 1 comparison, 2 + -, 3 * /,
-    4 prefix -, 5 atom."""
+    """Guion source in canonical spelling (a group is its parentheses)."""
     t = n[0]
     if t == 'num':
-        return n[1], 5
+        return n[1]
     if t == 'str':
-        return gquote(n[1]), 5
+        return gquote(n[1])
     if t == 'ref':
-        return 'ref(' + gquote(n[1]) + ')', 5
+        return 'ref(' + gquote(n[1]) + ')'
     if t == 'bool':
-        return n[1], 5
+        return n[1]
     if t == 'range':
-        return 'range(ref(' + gquote(n[1]) + '), ref(' + gquote(n[2]) + '))', 5
+        return 'range(ref(' + gquote(n[1]) + '), ref(' + gquote(n[2]) + '))'
     if t == 'call':
-        return n[1] + '(' + ', '.join(guion(a)[0] for a in n[2]) + ')', 5
+        return n[1] + '(' + ', '.join(guion(a) for a in n[2]) + ')'
+    if t == 'group':
+        return '(' + guion(n[1]) + ')'
     if t == 'neg':
-        x, lv = guion(n[1])
-        return '-' + (x if lv >= 4 else '(' + x + ')'), 4
-    op = n[1]
-    lv = {'==': 1, '!=': 1, '<': 1, '<=': 1, '>': 1, '>=': 1, '+': 2, '-': 2, '*': 3, '/': 3}[op]
-    l, ll = guion(n[2])
-    r, rl = guion(n[3])
-    if ll < lv:
-        l = '(' + l + ')'
-    if rl <= lv:
-        r = '(' + r + ')'
-    return l + ' ' + op + ' ' + r, lv
+        assert glevel(n[1]) >= 4
+        return '-' + guion(n[1])
+    lv = GLEVEL_OP[n[1]]
+    assert glevel(n[2]) >= lv and glevel(n[3]) > lv, n
+    return guion(n[2]) + ' ' + n[1] + ' ' + guion(n[3])
 
 
 def squote(s):
@@ -197,95 +236,124 @@ def num_text(s, sep):
     return s.replace('.', ',') if sep == ';' else s
 
 
+class NoForm(Exception):
+    pass
+
+
+def pick(o, need):
+    """The spelling of o (text, level, alt text, alt level) whose level is at least need, or None."""
+    text, sl, alt, altsl = o
+    if sl >= need:
+        return text
+    if alt is not None and altsl >= need:
+        return alt
+    return None
+
+
+def fit(o, need):
+    r = pick(o, need)
+    if r is None:
+        raise NoForm()
+    return r
+
+
 def sheet(n, sep):
-    """Canonical spreadsheet text; returns (text, level) with levels 1 comparison, 2 &, 3 + -, 4 * /,
-    5 ^, 7 prefix -, 8 atom."""
+    """The canonical spreadsheet text of a Guion tree, as the rules of formula_sheet.gu's header say:
+    exactly the tree's parentheses, ^ and & only where they need no parenthesis the tree lacks.
+    Returns (text, level, alt, alt level); levels 1 comparison, 2 &, 3 + -, 4 * /, 5 ^, 7 prefix -, 8 atom."""
     t = n[0]
     if t == 'num':
-        return num_text(n[1], sep), 8
+        return num_text(n[1], sep), 8, None, 0
     if t == 'str':
-        return squote(n[1]), 8
+        return squote(n[1]), 8, None, 0
     if t == 'ref':
-        return n[1], 8
+        return n[1], 8, None, 0
     if t == 'bool':
-        return n[1].upper(), 8
+        return n[1].upper(), 8, None, 0
     if t == 'range':
-        return n[1] + ':' + n[2], 8
+        return n[1] + ':' + n[2], 8, None, 0
+    if t == 'group':
+        return '(' + sheet(n[1], sep)[0] + ')', 8, None, 0
     if t == 'call':
+        args = [sheet(a, sep) for a in n[2]]
         if n[1] == 'power':
-            l, ll = sheet(n[2][0], sep)
-            r, rl = sheet(n[2][1], sep)
-            if ll < 5:
-                l = '(' + l + ')'
-            if rl < 6:
-                r = '(' + r + ')'
-            return l + '^' + r, 5
-        return n[1].upper() + '(' + sep.join(sheet(a, sep)[0] for a in n[2]) + ')', 8
+            form = 'POWER(' + sep.join(a[0] for a in args) + ')'
+            l, r = pick(args[0], 5), pick(args[1], 6)
+            if l is not None and r is not None:
+                return l + '^' + r, 5, form, 8
+            return form, 8, None, 0
+        return n[1].upper() + '(' + sep.join(a[0] for a in args) + ')', 8, None, 0
     if t == 'neg':
-        x, lv = sheet(n[1], sep)
-        return '-' + (x if lv >= 7 else '(' + x + ')'), 7
-    op = SHEET_OP[n[1]]
+        return '-' + fit(sheet(n[1], sep), 7), 7, None, 0
+    l, r = sheet(n[2], sep), sheet(n[3], sep)
     if n[1] == '+' and (kind(n[2]) == 2 or kind(n[3]) == 2):
-        op = '&'
+        alt = None
+        lo, ro = pick(l, 3), pick(r, 4)
+        if lo is not None and ro is not None:
+            alt = lo + '+' + ro
+        return fit(l, 2) + '&' + fit(r, 3), 2, alt, 3
+    op = SHEET_OP[n[1]]
     lv = SHEET_LV[op]
-    l, ll = sheet(n[2], sep)
-    r, rl = sheet(n[3], sep)
-    if ll < lv:
-        l = '(' + l + ')'
-    if rl <= lv:
-        r = '(' + r + ')'
-    return l + op + r, lv
+    return fit(l, lv) + op + fit(r, lv + 1), lv, None, 0
 
 
 def noisy(n, sep, rng, need=0):
-    """A typed spelling with noise; returns text that stands where a level `need` is accepted."""
-    t = n[0]
+    """A typed spelling with noise (spaces, odd case, a prefix +, x% and POWER(a, b) spellings) that
+    reads back as the same Guion tree; the text stands where a level `need` is accepted."""
     ws = lambda: rng.choice(['', '', '', ' ', ' ', '\t', '\n', '  '])
-    out, lv = noisy_node(n, sep, rng, ws)
-    if lv < need:
-        out, lv = '(' + ws() + out + ws() + ')', 8
-    elif rng.random() < 0.12:
-        out, lv = '(' + ws() + out + ws() + ')', 8
-    if rng.random() < 0.08 and lv >= 7:
-        out = '+' + ws() + out
-    return out
+    forms = noisy_forms(n, sep, rng, ws)
+    rng.shuffle(forms)
+    for sl, make in forms:
+        if sl < need:
+            continue
+        try:
+            out = make()
+        except NoForm:
+            continue
+        if sl >= 7 and need <= 7 and rng.random() < 0.08:
+            out = '+' + ws() + out
+        return out
+    raise NoForm()
 
 
-def noisy_node(n, sep, rng, ws):
+def noisy_forms(n, sep, rng, ws):
     t = n[0]
     if t == 'num':
         s = num_text(n[1], sep)
         if n[1] == '0.25' and rng.random() < 0.5:
             s = s[1:]
-        return s, 8
+        return [(8, lambda: s)]
     if t == 'str':
-        return squote(n[1]), 8
+        return [(8, lambda: squote(n[1]))]
     if t == 'ref':
-        return n[1], 8
+        return [(8, lambda: n[1])]
     if t == 'bool':
-        return rng.choice([n[1].upper(), n[1].capitalize(), n[1]]), 8
+        return [(8, lambda: rng.choice([n[1].upper(), n[1].capitalize(), n[1]]))]
     if t == 'range':
-        return n[1] + ws() + ':' + ws() + n[2], 8
+        return [(8, lambda: n[1] + ws() + ':' + ws() + n[2])]
+    if t == 'group':
+        return [(8, lambda: '(' + ws() + noisy(n[1], sep, rng) + ws() + ')')]
+    if t == 'neg':
+        return [(7, lambda: '-' + ws() + noisy(n[1], sep, rng, 7))]
     if t == 'call':
         name = n[1]
         cased = rng.choice([name.upper(), name, name.capitalize(), name.upper()])
+        args = lambda: (ws() + sep + ws()).join(
+            noisy(a, sep, rng) if a[0] != 'range' else noisy_forms(a, sep, rng, ws)[0][1]() for a in n[2])
+        forms = [(8, lambda: cased + ws() + '(' + ws() + args() + ws() + ')')]
         if name == 'power':
-            if rng.random() < 0.5:
-                return cased + ws() + '(' + ws() + noisy(n[2][0], sep, rng) + ws() + sep + ws() + noisy(n[2][1], sep, rng) + ws() + ')', 8
-            l = noisy(n[2][0], sep, rng, 5)
-            r = noisy(n[2][1], sep, rng, 6)
-            return l + ws() + '^' + ws() + r, 5
-        return cased + ws() + '(' + ws() + (ws() + sep + ws()).join(
-            noisy(a, sep, rng) if a[0] != 'range' else noisy_node(a, sep, rng, ws)[0] for a in n[2]) + ws() + ')', 8
-    if t == 'neg':
-        return '-' + ws() + noisy(n[1], sep, rng, 7), 7
-    if n[1] == '/' and n[3] == ('num', '100') and rng.random() < 0.5:
-        return noisy(n[2], sep, rng, 7) + ws() + '%', 6
-    op = SHEET_OP[n[1]]
-    if n[1] == '+' and (kind(n[2]) == 2 or kind(n[3]) == 2 or rng.random() < 0.3):
-        op = '&'
-    lv = SHEET_LV[op]
-    return noisy(n[2], sep, rng, lv) + ws() + op + ws() + noisy(n[3], sep, rng, lv + 1), lv
+            forms.append((5, lambda: noisy(n[2][0], sep, rng, 5) + ws() + '^' + ws() + noisy(n[2][1], sep, rng, 6)))
+        return forms
+    forms = []
+    ops = [SHEET_OP[n[1]]]
+    if n[1] == '+' and (kind(n[2]) == 2 or kind(n[3]) == 2):
+        ops = ['&', '+']
+    for op in ops:
+        lv = SHEET_LV[op]
+        forms.append((lv, lambda op=op, lv=lv: noisy(n[2], sep, rng, lv) + ws() + op + ws() + noisy(n[3], sep, rng, lv + 1)))
+    if n[1] == '/' and n[3] == ('num', '100'):
+        forms.append((6, lambda: noisy(n[2], sep, rng, 7) + ws() + '%'))
+    return forms
 
 
 def refs_of(n, out):
@@ -297,7 +365,7 @@ def refs_of(n, out):
     elif t == 'call':
         for a in n[2]:
             refs_of(a, out)
-    elif t == 'neg':
+    elif t in ('neg', 'group'):
         refs_of(n[1], out)
     elif t == 'bin':
         refs_of(n[2], out)
@@ -322,8 +390,8 @@ def main():
     lines = []
     seen = set()
     while len(lines) < CASES:
-        n = top(rng, rng.randint(1, 6))
-        g = guion(n)[0]
+        n = autogroup(top(rng, rng.randint(1, 6)), rng)
+        g = guion(n)
         if g in seen:
             continue
         seen.add(g)
@@ -388,12 +456,24 @@ def main():
     F(',', '=A1=(B1=C1)', 'ref("A1") == (ref("B1") == ref("C1"))', 'A1|B1|C1')
     F(',', '=2^3', 'power(2, 3)')
     F(',', '=2^3^2', 'power(power(2, 3), 2)')
-    F(',', '=2^(3^2)', 'power(2, power(3, 2))')
+    F(',', '=2^(3^2)', 'power(2, (power(3, 2)))')
     F(',', '=-2^2', 'power(-2, 2)')
-    F(',', '=-(2^2)', '-power(2, 2)')
+    F(',', '=-(2^2)', '-(power(2, 2))')
+    F(',', '=-POWER(2,2)', '-power(2, 2)')
+    F(',', '=POWER(A1*B1,2)', 'power(ref("A1") * ref("B1"), 2)', 'A1|B1')
+    F(',', '=(A1*B1)^2', 'power((ref("A1") * ref("B1")), 2)', 'A1|B1')
+    F(',', '=(A1*B1)+C1', '(ref("A1") * ref("B1")) + ref("C1")', 'A1|B1|C1')
+    F(',', '=(A1)', '(ref("A1"))', 'A1')
+    F(',', '=SUM((A1),(2))', 'sum((ref("A1")), (2))', 'A1')
+    F(',', '=A1*(B1)', 'ref("A1") * (ref("B1"))', 'A1|B1')
+    F(',', '=((1))', '((1))')
+    F(',', '=-(1)', '-(1)')
+    F(',', '=+(1)', '(1)')
+    F(',', '="a"&(A1+B1)', '"a" + (ref("A1") + ref("B1"))', 'A1|B1')
+    F(',', '=A1*(10/100)', 'ref("A1") * (10 / 100)', 'A1')
     F(',', '=2^-2', 'power(2, -2)')
     F(',', '=2*3^2', '2 * power(3, 2)')
-    F(',', '=(2*3)^2', 'power(2 * 3, 2)')
+    F(',', '=(2*3)^2', 'power((2 * 3), 2)')
     F(',', '=A1^B1^C1', 'power(power(ref("A1"), ref("B1")), ref("C1"))', 'A1|B1|C1')
     F(',', '=POWER(2,3)', 'power(2, 3)')
     F(',', '=50%', '50 / 100')
@@ -412,8 +492,7 @@ def main():
     F(',', '=-(A1+B1)', '-(ref("A1") + ref("B1"))', 'A1|B1')
     F(',', '=A1-(B1-C1)', 'ref("A1") - (ref("B1") - ref("C1"))', 'A1|B1|C1')
     F(',', '=A1-B1-C1', 'ref("A1") - ref("B1") - ref("C1")', 'A1|B1|C1')
-    F(',', '=(A1)', 'ref("A1")', 'A1')
-    F(',', '=((A1+B1))*2', '(ref("A1") + ref("B1")) * 2', 'A1|B1')
+    F(',', '=((A1+B1))*2', '((ref("A1") + ref("B1"))) * 2', 'A1|B1')
     F(',', '=A1*(B1+C1)', 'ref("A1") * (ref("B1") + ref("C1"))', 'A1|B1|C1')
     F(',', '=A1/B1*C1', 'ref("A1") / ref("B1") * ref("C1")', 'A1|B1|C1')
     F(',', '=TRUE', 'true')
@@ -503,7 +582,7 @@ def main():
     big = '=' + '1+' * 4096 + '1'
     hand.append(['F', ',', big, '!E_FORMULA_LIMIT:%d:%d' % (8192, len(big)), ''])
     # the deepest nesting the core allows, 64 levels, in every kind
-    F(',', '=' + '(' * 64 + '1' + ')' * 64, '1')
+    F(',', '=' + '(' * 64 + '1' + ')' * 64, '(' * 64 + '1' + ')' * 64)
     F(',', '=' + 'SUM(' * 64 + '1' + ')' * 64, 'sum(' * 64 + '1' + ')' * 64)
     F(',', '=' + '-' * 64 + '1', '-' * 64 + '1')
     F(',', '=' + '1+(' * 59 + '1+1' + ')' * 59, '1 + (' * 59 + '1 + 1' + ')' * 59)
@@ -534,9 +613,14 @@ def main():
     T(',', 'ref("A1") + "a"', '', '=A1&"a"')
     T(',', 'ref("A1") + ref("B1")', '', '=A1+B1')
     T(',', '"a" + "b" + ref("A1")', '', '="a"&"b"&A1')
-    T(',', '"a" + (ref("A1") + ref("B1"))', '', '="a"&A1+B1')
+    T(',', '"a" + (ref("A1") + ref("B1"))', '', '="a"&(A1+B1)')
     T(',', 'ref("A1") + (ref("B1") + ref("C1"))', '', '=A1+(B1+C1)')
-    T(',', '"a" + ref("A1") - ref("B1")', '', '=("a"&A1)-B1')
+    T(',', '"a" + ref("A1") - ref("B1")', '', '="a"+A1-B1')
+    T(',', 'ref("A1") + "a" + ref("B1")', '', '=A1+"a"+B1')
+    T(',', '"a" + ref("A1") + "b"', '', '="a"&A1&"b"')
+    T(',', '"a" + ref("A1") * ref("B1")', '', '="a"&A1*B1')
+    T(',', '"a" + ref("A1") < ref("B1")', '', '="a"&A1<B1')
+    T(',', 'ref("B1") - ref("C1") + "a" + ref("B1")', '', '=B1-C1+"a"+B1')
     T(',', '("a" + ref("A1")) * 2', '', '=("a"&A1)*2')
     T(',', 'ref("A1") + ref("B1") + "a"', '', '=A1+B1&"a"')
     T(',', 'ref("A1") == ref("B1")', '', '=A1=B1')
@@ -550,14 +634,30 @@ def main():
     T(',', '"a" + ref("A1") == "b"', '', '="a"&A1="b"')
     T(',', 'power(2, 3)', '', '=2^3')
     T(',', 'power(power(2, 3), 2)', '', '=2^3^2')
-    T(',', 'power(2, power(3, 2))', '', '=2^(3^2)')
     T(',', 'power(-2, 2)', '', '=-2^2')
-    T(',', '-power(2, 2)', '', '=-(2^2)')
+    T(',', '-power(2, 2)', '', '=-POWER(2,2)')
+    T(',', '-(power(2, 2))', '', '=-(2^2)')
+    T(',', '--power(2, 2)', '', '=--POWER(2,2)')
+    T(',', 'power(2, 2) * 3', '', '=2^2*3')
+    T(',', 'ref("A1") - power(2, 2)', '', '=A1-2^2')
     T(',', 'power(2, -2)', '', '=2^-2')
     T(',', '2 * power(3, 2)', '', '=2*3^2')
-    T(',', 'power(2 * 3, 2)', '', '=(2*3)^2')
-    T(',', 'power(2, 3 / 100)', '', '=2^(3/100)')
-    T(',', 'power(1 + 2, ref("A1") - 1)', '', '=(1+2)^(A1-1)')
+    T(',', 'power(2 * 3, 2)', '', '=POWER(2*3,2)')
+    T(';', 'power(2 * 3, 2)', '', '=POWER(2*3;2)')
+    T(',', 'power((2 * 3), 2)', '', '=(2*3)^2')
+    T(',', 'power(ref("A1") + 1, 2)', '', '=POWER(A1+1,2)')
+    T(',', 'power(2, ref("A1") * 2)', '', '=POWER(2,A1*2)')
+    T(',', 'power(2, power(3, 2))', '', '=2^POWER(3,2)')
+    T(',', 'power(power(2, 3), power(4, 5))', '', '=2^3^POWER(4,5)')
+    T(',', 'power(2, (power(3, 2)))', '', '=2^(3^2)')
+    T(',', 'power(ref("A1"), -ref("B1"))', '', '=A1^-B1')
+    T(',', 'power(-ref("A1"), 2)', '', '=-A1^2')
+    T(',', 'power("a" + ref("A1"), 2)', '', '=POWER("a"&A1,2)')
+    T(',', 'power(power(2, 3) * 2, 2)', '', '=POWER(2^3*2,2)')
+    T(',', 'power(2, if(true, 1, 2))', '', '=2^IF(TRUE,1,2)')
+    T(',', 'power(2, 3 / 100)', '', '=POWER(2,3/100)')
+    T(',', 'power(2, (3 / 100))', '', '=2^(3/100)')
+    T(',', 'power(1 + 2, ref("A1") - 1)', '', '=POWER(1+2,A1-1)')
     T(',', 'ref("A1") * (10 / 100)', '', '=A1*(10/100)')
     T(',', 'ref("A1") / 100', '', '=A1/100')
     T(',', '-ref("A1") / 100', '', '=-A1/100')
@@ -615,16 +715,27 @@ def main():
     Te(',', 'ref("ABCD1") + 1', '', 'E_FORMULA_SHEET_REF', 'ref("ABCD1")')
     Te(',', 'sum(range(ref("A1"), ref("b")))', '', 'E_FORMULA_SHEET_REF', 'ref("b")')
     Te(',', 'sum(range(ref("a"), ref("B1")))', '', 'E_FORMULA_SHEET_REF', 'ref("a")')
-    Te(',', '(1 + 2) + 3', '', 'E_FORMULA_SHEET_PARENS', '(1 + 2)')
-    Te(',', '((1 + 2)) * 3', '', 'E_FORMULA_SHEET_PARENS', '((1 + 2))')
-    Te(',', '(ref("A1"))', '', 'E_FORMULA_SHEET_PARENS', '(ref("A1"))')
-    Te(',', '1 + (ref("A1"))', '', 'E_FORMULA_SHEET_PARENS', '(ref("A1"))')
-    Te(',', 'sum((1 + 2), 3)', '', 'E_FORMULA_SHEET_PARENS', '(1 + 2)')
-    Te(',', 'power((1 + 2), 3)', '', 'E_FORMULA_SHEET_PARENS', '(1 + 2)')
-    Te(',', '(1 * 2) * 3', '', 'E_FORMULA_SHEET_PARENS', '(1 * 2)')
-    Te(',', '1 - (2 * 3)', '', 'E_FORMULA_SHEET_PARENS', '(2 * 3)')
-    Te(',', '-(ref("A1"))', '', 'E_FORMULA_SHEET_PARENS', '(ref("A1"))')
-    Te(',', '(ref("A1") == ref("B1")) == ref("C1")', '', 'E_FORMULA_SHEET_PARENS', '(ref("A1") == ref("B1"))')
+    T(',', '(1 + 2) + 3', '', '=(1+2)+3')
+    T(',', '((1 + 2)) * 3', '', '=((1+2))*3')
+    T(',', '(ref("A1"))', '', '=(A1)')
+    T(',', '1 + (ref("A1"))', '', '=1+(A1)')
+    T(',', 'sum((1 + 2), 3)', '', '=SUM((1+2),3)')
+    T(',', 'power((1 + 2), 3)', '', '=(1+2)^3')
+    T(',', '(1 * 2) * 3', '', '=(1*2)*3')
+    T(',', '1 - (2 * 3)', '', '=1-(2*3)')
+    T(',', '-(ref("A1"))', '', '=-(A1)')
+    T(',', '(ref("A1") == ref("B1")) == ref("C1")', '', '=(A1=B1)=C1')
+    T(',', '((((ref("A1")))))', '', '=((((A1))))')
+    T(',', '(ref("A1") * ref("B1")) + ref("C1")', '', '=(A1*B1)+C1')
+    # two errors in one source: the leftmost is reported
+    Te(',', 'ref("x") == 1_000 and ref("y")', '', 'E_FORMULA_SHEET_REF', 'ref("x")')
+    Te(',', '1_000 + ref("x") // 2', '', 'E_FORMULA_SHEET_LITERAL', '1_000')
+    Te(',', 'ref("A1") // 2 + 1_000', '', 'E_FORMULA_SHEET_OPERATOR', '//')
+    Te(',', '(ref("A1") + 1) // 2 and ref("x")', '', 'E_FORMULA_SHEET_OPERATOR', '//')
+    Te(',', 'ref("A1") + "\\u{41}" + ref("x")', '', 'E_FORMULA_SHEET_LITERAL', '"\\u{41}"')
+    Te(',', 'sum(range(ref("A1"), ref("b")), ref("x"))', '', 'E_FORMULA_SHEET_REF', 'ref("b")')
+    Te(',', 'ref("A1") + ref("A1") and not ref("x")', '', 'E_FORMULA_SHEET_OPERATOR', 'and')
+    Te(',', 'not ref("A1") == ref("B1") + 1_000', '', 'E_FORMULA_SHEET_OPERATOR', 'not')
     # writing: errors of the core, with the core's spans
     hand.append(['T', ',', 'ref("A1") +', '', '!E_FORMULA_SYNTAX:11:11'])
     hand.append(['T', ',', '"a" + 1', '', '!E_FORMULA_TYPE:0:7'])

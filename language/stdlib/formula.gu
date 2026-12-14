@@ -179,7 +179,7 @@ pub import "std:formula_sheet"
 # with $ anchors, A1:B9 ranges, & = <> ^ and postfix %, TRUE and FALSE, the separators "," and ";") into
 # formula source; formula_to_spreadsheet writes source back in canonical form; formula_rename_refs turns
 # the references as typed into the caller's own keys. The rules, the precedence conversion, the error
-# codes (E_FORMULA_SEPARATOR, E_FORMULA_SHEET_OPERATOR, _LITERAL, _PARENS, _REF) and the round-trip
+# codes (E_FORMULA_SEPARATOR, E_FORMULA_SHEET_OPERATOR, _LITERAL, _REF, _GROUPING) and the round-trip
 # guarantees are the header of formula_sheet.gu. What a reference names is the caller's business.
 #
 # ---- Variances from section 6.4 and the standard ----------------------------------------------------

@@ -30,10 +30,11 @@ import "std:formula_registry"
 #   ^                   becomes power(a, b)
 #   postfix %           becomes (x / 100), so x% is x / 100 with x as tight as the operator allows
 #   prefix + and -      tighter than %, so -2^2 is (-2)^2: prefix + is dropped, prefix - stays
-# Guion has other precedences ("^" does not exist, "-" binds the atom only, "&" is "+"), so the source
-# carries exactly the parentheses its grouping needs and no others: ="a"&1+2 is "a" + (1 + 2), =A1*10% is
-# ref("A1") * (10 / 100), =-2^2 is power(-2, 2), =(A1+B1)*2 is (ref("A1") + ref("B1")) * 2, and
-# =(A1) is ref("A1"): parentheses that the Guion grouping does not need are not kept.
+# Guion has other precedences ("^" does not exist, "-" binds the atom only, "&" is "+"). Every typed
+# parenthesis is kept as a parenthesis of the source, and the reading adds the parentheses the grouping
+# needs and no others: ="a"&A1+B1 is "a" + (ref("A1") + ref("B1")), =A1*10% is ref("A1") * (10 / 100),
+# =-2^2 is power(-2, 2), =(A1+B1)*2 is (ref("A1") + ref("B1")) * 2, =(A1) is (ref("A1")), and (x*y)^2 is
+# power((x * y), 2). POWER(a, b) in any case is power(a, b) with the arguments as typed.
 # A text literal in double quotes with "" for a quote becomes a Guion text literal ("\"" and the escapes
 # \\ \n \r \t for a backslash, a line feed, a carriage return and a tab; every other character is as it
 # is). A number is digits, an optional decimal mark and digits (or a mark and digits: .5 is 0.5), an
@@ -53,11 +54,20 @@ import "std:formula_registry"
 # its decimal mark in numbers; power(a, b) as a^b; x / 100 as x/100 (never %); + as & when either operand
 # is text at compile time (a text literal, a call whose result the registry says is text, or a + of two
 # such), else +; == and != as = and <>; true and false as TRUE and FALSE (true() and false() as TRUE()
-# and FALSE()); parentheses only where the notation's precedence needs them (a^b operands, - operands,
-# and the like), exactly the parentheses formula_from_spreadsheet would read back. A ref("key") is
+# and FALSE()). The output has exactly the parentheses of the source and never one more; a ref("key") is
 # written names[key] when names holds the key, else key itself; the written name must read as an A1
-# reference (as above, in either case), else E_FORMULA_SHEET_REF spanning the ref(...) call (each end of a
-# range is its own span). The text of ref keys is never otherwise interpreted.
+# reference (as above, in either case), else E_FORMULA_SHEET_REF spanning the ref(...) call (each end of
+# a range is its own span). The text of ref keys is never otherwise interpreted.
+#
+# Where the notation's own precedence would need a parenthesis the source does not have, the other
+# spelling is written instead. There are two such places. (1) a^b is written POWER(a,b) when an operand
+# is not tight enough for ^ (the left operand must be at least a ^, the right one at least a postfix %,
+# such as an atom, a group, a prefix - or another ^ on the left), and when the power is the operand of a
+# prefix -: power(x * y, 2) is =POWER(x*y,2), -power(2, 2) is =-POWER(2,2), power(2, power(3, 2)) is
+# =2^POWER(3,2) (the inner one is the operand that must be tighter), while power(2, 3) is =2^3 and
+# power(power(2, 3), 2) is =2^3^2. (2) a text + is written + instead of & when its parent binds tighter
+# than &: "s" + a - b is ="s"+A-B, while "s" + a == b is ="s"&A=B. Reading gives the source back in
+# both cases. No other construct needs it: Guion's own parentheses are never fewer than the notation's.
 #
 # Refused, because spreadsheet notation has no spelling that reads back as the same source:
 #   E_FORMULA_SHEET_OPERATOR  the operators and, or, not (as operators) and // and %, spanning the
@@ -65,13 +75,13 @@ import "std:formula_registry"
 #   E_FORMULA_SHEET_LITERAL   a number with a "_" and a text whose spelling is not the canonical one of
 #                             its value (\u{...} escapes, an escaped character that need not be), spanning
 #                             the literal
-#   E_FORMULA_SHEET_PARENS    a parenthesized group that Guion's own grouping does not need (such as the
-#                             parentheses of (1 + 2) + 3, of ((x)) or of a call argument); the notation
-#                             cannot keep them, so reading its text back would give another source.
-#                             The span is the group, parentheses included.
 #   E_FORMULA_SHEET_REF       see above.
+#   E_FORMULA_SHEET_GROUPING  a defence that no source which compiles reaches: a place that needs a
+#                             tighter spelling than the piece has.
+# Errors are found left to right, so the first one in reading order is the one reported (a source that
+# does not compile reports the compiler's error first).
 # Then formula_from_spreadsheet(formula_to_spreadsheet(s)) == s for every s accepted, in the canonical
-# spelling of s, and formula_to_spreadsheet(formula_from_spreadsheet(t)) is t in canonical form.
+# spelling of s (so parentheses, even redundant ones, survive), and formula_to_spreadsheet(formula_from_spreadsheet(t)) is t in canonical form.
 # Errors of both directions carry offsets in Unicode scalar values into the text as given.
 #
 # ---- Renaming (formula_rename_refs) -----------------------------------------------------------------
@@ -84,7 +94,7 @@ import "std:formula_registry"
 #
 # The core's codes with the core's meanings (E_FORMULA_SYNTAX, E_FORMULA_FUNCTION, E_FORMULA_ARITY,
 # E_FORMULA_RANGE, E_FORMULA_TYPE, E_FORMULA_LIMIT, E_FORMULA_VERSION), plus E_FORMULA_SEPARATOR and the
-# four E_FORMULA_SHEET_* codes above. When the Guion source made from a typed text does not compile, its
+# E_FORMULA_SHEET_* codes above. When the Guion source made from a typed text does not compile, its
 # error is reported with the span mapped back to the typed text: an offset in a piece that has a typed
 # source (a literal, a reference, a name, an operator) is that piece's typed span; a piece the reading
 # made up (power(, ", 100", a parenthesis) takes the span of the whole typed expression it stands for.
@@ -117,17 +127,20 @@ record ShPr:
     p: Int
 
 # A piece of spreadsheet text being built from Guion source: the text, its level in spreadsheet
-# notation (1 comparison, 2 &, 3 + -, 4 * /, 5 ^, 6 postfix %, 7 prefix -, 8 an atom), the Guion level of
-# the expression inside when it came from a parenthesized group (grouped), whether it is text at compile
-# time, and its span in the Guion source.
+# notation (1 comparison, 2 &, 3 + -, 4 * /, 5 ^, 7 prefix -, 8 an atom: a literal, a reference, a call
+# or a parenthesized group), whether it is text at compile time, and its span in the Guion source. Some
+# pieces have a second spelling, alt, at level altsl, for a place that needs a tighter level than the
+# first: a ^ is also POWER(a,b) (level 8), and a & is also + (level 3). The writer never adds a
+# parenthesis; it picks the spelling whose level fits, and the parentheses of the output are exactly
+# the source's.
 record SpOut:
     text: Text
     sl: Int
-    gl: Int
-    grouped: Bool
     istext: Bool
     ns: Int
     ne: Int
+    alt: Text
+    altsl: Int
 
 record SpCtx:
     lx: FLex
@@ -415,11 +428,6 @@ fn sh_lex(bytes: Bytes, offs: List[Int], decimal_point: Bool) -> Result[ShLex, F
 
 # ---- reading: building Guion source -----------------------------------------------------------------
 
-# The closing parenthesis as a text. A literal ")" as the first argument of a call, f(")", x), is a
-# syntax error in this Guion (E_SYNTAX "expected end of line" after the literal), so it is spelled here.
-fn sh_rp() -> Text:
-    return ")"
-
 fn sh_seg(text: Text, ts: Int, te: Int, level: Int, ns: Int, ne: Int) -> ShOut:
     return ShOut([text], [ts], [te], level, ns, ne)
 
@@ -439,7 +447,7 @@ fn sh_cat(parts: List[ShOut], level: Int, ns: Int, ne: Int) -> ShOut:
 
 fn sh_wrap(o: ShOut) -> ShOut:
     let open = sh_seg("(", o.ns, o.ne, 5, o.ns, o.ne)
-    let close = sh_seg(sh_rp(), o.ns, o.ne, 5, o.ns, o.ne)
+    let close = sh_seg(")", o.ns, o.ne, 5, o.ns, o.ne)
     return sh_cat([open, o, close], 5, o.ns, o.ne)
 
 fn sh_fit(o: ShOut, need: Int) -> ShOut:
@@ -561,7 +569,7 @@ fn sh_reduce(lx: ShLex, st: ShSt, minprec: Int) -> ShSt:
             if k == 5:
                 let ns = l.ns
                 let ne = r.ne
-                let parts = [sh_seg("power(", ns, ne, 5, ns, ne), l, sh_seg(", ", s, e, 5, ns, ne), r, sh_seg(sh_rp(), ns, ne, 5, ns, ne)]
+                let parts = [sh_seg("power(", ns, ne, 5, ns, ne), l, sh_seg(", ", s, e, 5, ns, ne), r, sh_seg(")", ns, ne, 5, ns, ne)]
                 set out = sh_cat(parts, 5, ns, ne)
             else:
                 set out = sh_bin(l, sh_op_text(lx.kinds[t], k), s, e, r, sh_guion_level(k))
@@ -585,7 +593,7 @@ fn sh_close_call(lx: ShLex, st: ShSt, close: Int, argc: Int) -> ShSt:
             let sp = st.seps[nseps - argc + 1 + a]
             set parts = list_push(parts, sh_seg(", ", lx.starts[sp], lx.ends[sp], 5, ns, ne))
         set a = a + 1
-    set parts = list_push(parts, sh_seg(sh_rp(), lx.starts[close], lx.ends[close], 5, ns, ne))
+    set parts = list_push(parts, sh_seg(")", lx.starts[close], lx.ends[close], 5, ns, ne))
     var seps = st.seps
     if argc > 1:
         set seps = list_slice(seps, 0, nseps - (argc - 1))
@@ -633,7 +641,7 @@ fn sh_parse(lx: ShLex) -> Result[ShOut, FormulaError]:
                         return Err(sh_syntax(lx, q, "a range is two references, such as A1:B9"))
                     let last = sh_ref_seg(lx, q)
                     let ne = lx.ends[q]
-                    let parts = [sh_seg("range(", s, ne, 5, s, ne), first, sh_seg(", ", lx.starts[i + 1], lx.ends[i + 1], 5, s, ne), last, sh_seg(sh_rp(), s, ne, 5, s, ne)]
+                    let parts = [sh_seg("range(", s, ne, 5, s, ne), first, sh_seg(", ", lx.starts[i + 1], lx.ends[i + 1], 5, s, ne), last, sh_seg(")", s, ne, 5, s, ne)]
                     set st = sh_push_operand(st, sh_cat(parts, 5, s, ne))
                     set i = q + 1
                 else:
@@ -716,7 +724,8 @@ fn sh_parse(lx: ShLex) -> Result[ShOut, FormulaError]:
                         let n = len(st.ops)
                         let x = st.ops[n - 1]
                         let open = st.opt[top]
-                        set st = ShSt(list_push(list_slice(st.ops, 0, n - 1), ShOut(x.texts, x.tss, x.tes, x.level, lx.starts[open], e)), list_slice(st.opk, 0, top), list_slice(st.opt, 0, top), list_slice(st.opa, 0, top), st.seps, st.depth - 1)
+                        let g = sh_cat([sh_seg("(", lx.starts[open], lx.ends[open], 5, lx.starts[open], e), x, sh_seg(")", s, e, 5, lx.starts[open], e)], 5, lx.starts[open], e)
+                        set st = ShSt(list_push(list_slice(st.ops, 0, n - 1), g), list_slice(st.opk, 0, top), list_slice(st.opt, 0, top), list_slice(st.opa, 0, top), st.seps, st.depth - 1)
                     else:
                         set st = sh_close_call(lx, st, i, st.opa[top] + 1)
                     set i = i + 1
@@ -811,21 +820,29 @@ fn sp_error(c: SpCtx, code: Text, message: Text, a: Int, b: Int) -> FormulaError
     return FormulaError(code, message, c.offs[c.lx.starts[a]], c.offs[c.lx.ends[b]])
 
 fn sp_atomic(text: Text, istext: Bool, ns: Int, ne: Int) -> SpOut:
-    return SpOut(text, 8, 5, false, istext, ns, ne)
+    return SpOut(text, 8, istext, ns, ne, "", 0)
 
-# Checks that a parenthesized group is needed by Guion's grouping (gneed is the least Guion level the
-# place accepts without parentheses) and adds the parentheses the spreadsheet notation needs (sneed).
-fn sp_fit(o: SpOut, gneed: Int, sneed: Int) -> Result[SpOut, FormulaError]:
-    if o.grouped and o.gl >= gneed:
-        return Err(FormulaError("E_FORMULA_SHEET_PARENS", "these parentheses are not needed by Guion's grouping, and spreadsheet notation cannot keep them; remove them", o.ns, o.ne))
-    if o.sl < sneed:
-        return Ok(SpOut("(" + o.text + ")", 8, 5, false, o.istext, o.ns, o.ne))
-    return Ok(o)
+# The spelling of o whose level is at least need, if it has one.
+fn sp_pick(o: SpOut, need: Int) -> Option[SpOut]:
+    if o.sl >= need:
+        return Some(SpOut(o.text, o.sl, o.istext, o.ns, o.ne, "", 0))
+    if o.alt != "" and o.altsl >= need:
+        return Some(SpOut(o.alt, o.altsl, o.istext, o.ns, o.ne, "", 0))
+    return None
 
-fn sp_bin(l: SpOut, op: Text, r: SpOut, sl: Int, gl: Int, istext: Bool) -> Result[SpOut, FormulaError]:
-    let lo = sp_fit(l, gl, sl)?
-    let ro = sp_fit(r, gl + 1, sl + 1)?
-    return Ok(SpOut(lo.text + op + ro.text, sl, gl, false, istext, l.ns, r.ne))
+# As sp_pick, as an error when no spelling fits. A source that compiles never reaches the error: every
+# place that needs a tighter level than a piece has is one the piece has a second spelling for.
+fn sp_fit(o: SpOut, need: Int) -> Result[SpOut, FormulaError]:
+    match sp_pick(o, need):
+        Some(x):
+            return Ok(x)
+        None:
+            return Err(FormulaError("E_FORMULA_SHEET_GROUPING", "this needs a parenthesis that the source does not have, and spreadsheet notation cannot group it without one", o.ns, o.ne))
+
+fn sp_bin(l: SpOut, op: Text, r: SpOut, sl: Int) -> Result[SpOut, FormulaError]:
+    let lo = sp_fit(l, sl)?
+    let ro = sp_fit(r, sl + 1)?
+    return Ok(SpOut(lo.text + op + ro.text, sl, false, l.ns, r.ne, "", 0))
 
 fn sp_resolve(c: SpCtx, key: Text, a: Int, b: Int) -> Result[Text, FormulaError]:
     var name = key
@@ -915,28 +932,39 @@ fn sp_reduce(c: SpCtx, st: SpSt, minprec: Int) -> Result[SpSt, FormulaError]:
         set opa = list_slice(opa, 0, top)
         let n = len(ops)
         if k == 7:
-            let operand = sp_fit(ops[n - 1], 4, 7)?
+            let operand = sp_fit(ops[n - 1], 7)?
             let ns = c.offs[c.lx.starts[t]]
-            set ops = list_push(list_slice(ops, 0, n - 1), SpOut("-" + operand.text, 7, 4, false, false, ns, ops[n - 1].ne))
+            set ops = list_push(list_slice(ops, 0, n - 1), SpOut("-" + operand.text, 7, false, ns, ops[n - 1].ne, "", 0))
         else:
             let l = ops[n - 2]
             let r = ops[n - 1]
             let tk = c.lx.kinds[t]
-            var o = SpOut("", 0, 0, false, false, 0, 0)
+            var o = sp_atomic("", false, 0, 0)
             if k == 1:
-                set o = sp_bin(l, sp_cmp_op(tk), r, 1, 1, false)?
+                set o = sp_bin(l, sp_cmp_op(tk), r, 1)?
             else if k == 2:
                 if tk == 21:
-                    set o = sp_bin(l, "-", r, 3, 2, false)?
+                    set o = sp_bin(l, "-", r, 3)?
                 else if l.istext or r.istext:
-                    set o = sp_bin(l, "&", r, 2, 2, l.istext and r.istext)?
+                    set o = sp_bin(l, "&", r, 2)?
+                    var alt = ""
+                    match sp_pick(l, 3):
+                        Some(lo):
+                            match sp_pick(r, 4):
+                                Some(ro):
+                                    set alt = lo.text + "+" + ro.text
+                                None:
+                                    pass
+                        None:
+                            pass
+                    set o = SpOut(o.text, 2, l.istext and r.istext, l.ns, r.ne, alt, 3)
                 else:
-                    set o = sp_bin(l, "+", r, 3, 2, false)?
+                    set o = sp_bin(l, "+", r, 3)?
             else:
                 var op = "*"
                 if tk == 23:
                     set op = "/"
-                set o = sp_bin(l, op, r, 4, 3, false)?
+                set o = sp_bin(l, op, r, 4)?
             set ops = list_push(list_slice(ops, 0, n - 2), o)
     return Ok(SpSt(ops, opk, opt, opa))
 
@@ -957,15 +985,24 @@ fn sp_close_call(c: SpCtx, st: SpSt, close: Int, argc: Int) -> Result[SpSt, Form
             set istext = false
     var out = sp_atomic("", false, ns, ne)
     if name == "power" and argc == 2:
-        let l = sp_fit(st.ops[first], 0, 5)?
-        let r = sp_fit(st.ops[first + 1], 0, 6)?
-        set out = SpOut(l.text + "^" + r.text, 5, 5, false, false, ns, ne)
+        let a0 = st.ops[first]
+        let a1 = st.ops[first + 1]
+        let form = "POWER(" + a0.text + c.sep + a1.text + ")"
+        set out = SpOut(form, 8, false, ns, ne, "", 0)
+        match sp_pick(a0, 5):
+            Some(l):
+                match sp_pick(a1, 6):
+                    Some(r):
+                        set out = SpOut(l.text + "^" + r.text, 5, false, ns, ne, form, 8)
+                    None:
+                        pass
+            None:
+                pass
     else:
         var texts: List[Text] = []
         var a = 0
         while a < argc:
-            let fitted = sp_fit(st.ops[first + a], 0, 0)?
-            set texts = list_push(texts, fitted.text)
+            set texts = list_push(texts, st.ops[first + a].text)
             set a = a + 1
         set out = sp_atomic(text_upper_native(name) + "(" + text_join_native(texts, c.sep) + ")", istext, ns, ne)
     return Ok(SpSt(list_push(list_slice(st.ops, 0, first), out), list_slice(st.opk, 0, top), list_slice(st.opt, 0, top), list_slice(st.opa, 0, top)))
@@ -1056,9 +1093,7 @@ fn sp_parse(c: SpCtx) -> Result[SpOut, FormulaError]:
                     let open = st.opt[top]
                     let ns = c.offs[c.lx.starts[open]]
                     let ne = c.offs[c.lx.ends[i]]
-                    if x.grouped:
-                        return Err(FormulaError("E_FORMULA_SHEET_PARENS", "these parentheses are not needed by Guion's grouping, and spreadsheet notation cannot keep them; remove them", ns, ne))
-                    let g = SpOut(x.text, x.sl, x.gl, true, x.istext, ns, ne)
+                    let g = sp_atomic("(" + x.text + ")", x.istext, ns, ne)
                     set st = SpSt(list_push(list_slice(st.ops, 0, n - 1), g), list_slice(st.opk, 0, top), list_slice(st.opt, 0, top), list_slice(st.opa, 0, top))
                     set i = i + 1
                 else:
@@ -1080,5 +1115,4 @@ pub fn formula_to_spreadsheet(source: Text, version: Int, names: Map[Text, Text]
         set mark = ","
     let c = SpCtx(lx, bytes, offs, names, mark, separator)
     let r = sp_parse(c)?
-    let top = sp_fit(r, 0, 0)?
-    return Ok("=" + top.text)
+    return Ok("=" + r.text)
