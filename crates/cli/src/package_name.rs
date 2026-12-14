@@ -26,6 +26,7 @@ const STDLIB_MODULE_NAMES: &[&str] = &[
     "formula-eval",
     "formula-functions",
     "formula-registry",
+    "formula-sheet",
     "formula-syntax",
     "formula-types",
     "fs",

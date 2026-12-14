@@ -210,6 +210,45 @@ fn main() -> Int:
     assert_eq!(out, "10\n11\n12\nR_FORMULA_REF\n");
 }
 
+/// Runs the spreadsheet-notation tables (`sheet_random.tsv`, `sheet_hand.tsv`, written by
+/// `fixtures/formula/gen_sheet.py`) through `sheet_driver.gu`: zero mismatches over every line.
+#[test]
+fn spreadsheet_notation_both_ways_with_round_trips() {
+    let scratch = Scratch::new("sheet");
+    for (from, to) in [
+        ("sheet_random.tsv", "random.tsv"),
+        ("sheet_hand.tsv", "hand.tsv"),
+        ("sheet_driver.gu", "main.gu"),
+    ] {
+        std::fs::copy(fixtures().join(from), scratch.0.join(to)).unwrap();
+    }
+    let out = run_in(&scratch, &[]);
+    let count = |name: &str| -> usize {
+        std::fs::read_to_string(fixtures().join(name))
+            .unwrap()
+            .lines()
+            .filter(|l| !l.is_empty())
+            .count()
+    };
+    let lines: Vec<&str> = out.lines().collect();
+    let n = lines.len();
+    assert_eq!(
+        &lines[n - 2..],
+        [
+            format!("random {} mismatches 0", count("sheet_random.tsv")),
+            format!("hand {} mismatches 0", count("sheet_hand.tsv")),
+        ],
+        "{}",
+        lines
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(count("sheet_random.tsv") >= 3000);
+}
+
 #[test]
 #[ignore = "timing; run by hand: cargo test -p guion-cli --test stdlib_formula -- --ignored --nocapture"]
 fn speed_gates() {
