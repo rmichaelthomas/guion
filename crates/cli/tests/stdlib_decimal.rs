@@ -4951,7 +4951,12 @@ fn the_header_comment_names_every_error_code_and_function() {
     .unwrap();
     let header: String = source
         .lines()
-        .take_while(|line| line.starts_with('#') || line.is_empty() || line.starts_with("import"))
+        .take_while(|line| {
+            line.starts_with('#')
+                || line.is_empty()
+                || line.starts_with("import")
+                || line.starts_with("pub import")
+        })
         .collect::<Vec<_>>()
         .join("\n");
     for code in [
@@ -5066,4 +5071,29 @@ fn main() -> Int:
 "####
     );
     assert_eq!(run("equality", &source), "true\n0\ntrue\nfalse\ntrue\n");
+}
+
+/// A power of ten or a digit count near the Int limit used to recurse once per 40 (or 34) digits and could
+/// abort with R_CALL_DEPTH; it is now a loop, and a value past the limit is the runtime's R_INTEGER_LIMIT.
+#[test]
+fn huge_exponents_and_digit_counts_do_not_recurse() {
+    check(&[
+        ("decimal_to_int(q(1, 4000)) % 1000000007", "391944154"),
+        ("decimal_to_int(q(7, 4090)) % 1000", "0"),
+    ]);
+    // 10^5200 is beyond the Int limit: the outcome is R_INTEGER_LIMIT, not R_CALL_DEPTH.
+    let source = format!(
+        "{PRELUDE}\nfn main() -> Int:\n    print(decimal_to_int(q(1, 5200)))\n    return 0\n"
+    );
+    let scratch = Scratch::new("limit");
+    std::fs::write(scratch.0.join("main.gu"), source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["run", "main.gu"])
+        .current_dir(&scratch.0)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("R_INTEGER_LIMIT"), "{stderr}");
+    assert!(!stderr.contains("R_CALL_DEPTH"), "{stderr}");
 }

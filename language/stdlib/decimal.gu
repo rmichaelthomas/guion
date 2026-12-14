@@ -1,3 +1,4 @@
+pub import "std:http_types"
 import "std:types"
 
 # std:decimal: exact decimal numbers, written in Guion over Int.
@@ -190,7 +191,13 @@ fn dec_digits(n: Int) -> Int:
         if n < 1000000000000000000000000000000000:
             return 33
         return 34
-    return 34 + dec_digits(n // 10000000000000000000000000000000000)
+    # Beyond 34 digits: 34 at a time in a loop, so the depth does not grow with the digit count.
+    var total = 34
+    var m = n // 10000000000000000000000000000000000
+    while m >= 10000000000000000000000000000000000:
+        set total = total + 34
+        set m = m // 10000000000000000000000000000000000
+    return total + dec_digits(m)
 
 # 10^k for k >= 0.
 fn dec_pow10(k: Int) -> Int:
@@ -276,7 +283,15 @@ fn dec_pow10(k: Int) -> Int:
         return 1000000000000000000000000000000000000000
     if k <= 40:
         return 10000000000000000000000000000000000000000
-    return 10000000000000000000000000000000000000000 * dec_pow10(k - 40)
+    # Past 40 digits: 10^40 at a time in a loop (the depth of a recursion would grow with k). A power
+    # beyond the Int limit of 4096 digits stops the loop at the multiplication that exceeds it, with the
+    # runtime's R_INTEGER_LIMIT.
+    var result = 10000000000000000000000000000000000000000
+    var rest = k - 40
+    while rest > 40:
+        set result = result * 10000000000000000000000000000000000000000
+        set rest = rest - 40
+    return result * dec_pow10(rest)
 
 # The coefficient and exponent with trailing zeros stripped; zero is Decimal(0, 0). No rounding.
 fn dec_strip(c: Int, e: Int) -> Decimal:
