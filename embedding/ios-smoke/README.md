@@ -34,14 +34,15 @@ the workspace's lock, pruned to what this crate uses.
 | 7 | `calendar_parse` with the calendar's own VTIMEZONE and with a named zone | both give the right instant |
 | 8 | std:merge: 1,000 single-character inserts and 1,000 lookups on 100,000 positions | on a device, p99 under 2 ms for both |
 | 9 | std:decimal: a fixed vector of 1,000 operations (`data/decimal_ops.txt`: every function, edge cases included) | the `decimal_to_text` answers are byte-identical to the Mac's (`data/decimal_expected.txt`); the row gives a hash and the first difference. Blocking everywhere |
-| 10 | Float64-computed formula functions (`sqrt`, `ln`, `exp`, `sin`, the statistics functions) over 1,000 fixed inputs | the results equal the Mac's; every difference is listed with its inputs. Blocking on a device |
+| 10 | Decimal elementary functions, same answers everywhere: std:formula's `sqrt`, `ln`, `exp`, `sin`, `atan2`, `power`, the statistics and finance functions that use them, over 1,000 fixed inputs (`data/float_cases.txt`). They are computed in Decimal by Guion code, with no Float64 | the answers are byte-identical to the Mac's (`data/float_expected.txt`); every difference is listed with its inputs. Blocking everywhere |
 | 11 | `formula_compile` of 1,000 fixed formulas of 20 to 200 characters (`data/formulas.txt`, drawn from `crates/cli/tests/fixtures/formula/`) | on a device, p99 under 1 ms per formula |
 | 12 | 10,000 compiled formulas evaluated in ONE `Instance::invoke`: 40% arithmetic over 4 refs, 30% `sum` over a 10-value block, 20% `if` with a comparison, 10% money times a number | on a device, total under 50 ms (the median of 5 runs; the first run is reported too), and the answers' digest equals the Mac's |
 
 Rows 9 to 12 and their data:
 
 - `data/gen.py` writes `decimal_ops.txt` and `formulas.txt` (seeded: running it again gives the same
-  files; it needs the release `guion` to keep only formulas that compile). `decimal_expected.txt` and
+  files; it needs the release `guion` to keep only formulas that compile); `data/gen_float.py` writes
+  `float_cases.txt` (seeded). `decimal_expected.txt`, `float_expected.txt` and
   `row12_digest.txt` are the Mac's answers: `GUION_SMOKE_WRITE_EXPECTED=$PWD/data build.sh mac`
   rewrites them. Everything is compiled into the library (`include_str!`), so the app needs no extra
   file.

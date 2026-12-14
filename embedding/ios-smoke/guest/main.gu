@@ -235,7 +235,7 @@ fn decimal_vector(lines: List[Text]) -> List[Text]:
         set out = list_push(out, decimal_line(line))
     return out
 
-# 10. Float64-computed formula functions: a case is `source<TAB>values<TAB>blocks` (the columns of the
+# 10. Decimal elementary functions of std:formula, the same on every platform: a case is `source<TAB>values<TAB>blocks` (the columns of the
 # fixture tables of std:formula); the answer is the result's text, `n:` and the decimal text.
 fn f10_num(t: Text) -> Decimal:
     match decimal_parse(t):

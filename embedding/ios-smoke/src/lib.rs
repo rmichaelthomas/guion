@@ -20,8 +20,10 @@
 //! 9. std:decimal: a fixed vector of 1,000 operations (`data/decimal_ops.txt`, every function, edge
 //!    cases included); the `decimal_to_text` answers must be byte-identical to the Mac's
 //!    (`data/decimal_expected.txt`, written by the Mac run). Reports a hash and the first difference.
-//! 10. Float64-computed formula functions over 1,000 fixed cases (`data/float_cases.txt`), compared
-//!     with the Mac's (`data/float_expected.txt`); every difference is listed with its inputs.
+//! 10. std:formula's decimal elementary functions (sqrt, ln, exp, sin, atan2, power, the statistics
+//!     and finance functions that use them) over 1,000 fixed cases (`data/float_cases.txt`); computed
+//!     in Decimal by Guion code, the answers must be byte-identical to the Mac's
+//!     (`data/float_expected.txt`); every difference is listed with its inputs.
 //! 11. `formula_compile` of 1,000 fixed formulas of 20 to 200 characters (`data/formulas.txt`), each
 //!     compile timed by this crate's clock (one `invoke` per formula, so the figure includes the
 //!     cost of an `invoke`, row 1); p99 under 1 ms on a device.
@@ -350,62 +352,67 @@ pub fn run(bundle_dir: &Path, work_dir: &Path) -> Report {
         ))
     });
 
-    row(&mut rows, 10, "Float64-computed formula functions", || {
-        let answers = call(instance, "float_vector", vec![text_list(FLOAT_CASES)])?;
-        let Value::List(items) = &answers else {
-            return Ok((false, "float_vector did not give a list".to_owned()));
-        };
-        let got: Vec<String> = items.iter().filter_map(as_text).collect();
-        let text = got.join("\n") + "\n";
-        let hash = fnv1a(&text);
-        outputs.push(("float_expected.txt", text));
-        let expected: Vec<&str> = FLOAT_EXPECTED.lines().collect();
-        let cases: Vec<&str> = FLOAT_CASES.lines().collect();
-        if got.len() != cases.len() {
-            return Ok((
+    row(
+        &mut rows,
+        10,
+        "decimal elementary functions, same answers everywhere",
+        || {
+            let answers = call(instance, "float_vector", vec![text_list(FLOAT_CASES)])?;
+            let Value::List(items) = &answers else {
+                return Ok((false, "float_vector did not give a list".to_owned()));
+            };
+            let got: Vec<String> = items.iter().filter_map(as_text).collect();
+            let text = got.join("\n") + "\n";
+            let hash = fnv1a(&text);
+            outputs.push(("float_expected.txt", text));
+            let expected: Vec<&str> = FLOAT_EXPECTED.lines().collect();
+            let cases: Vec<&str> = FLOAT_CASES.lines().collect();
+            if got.len() != cases.len() {
+                return Ok((
+                    false,
+                    format!("{} answers for {} cases", got.len(), cases.len()),
+                ));
+            }
+            if expected.is_empty() {
+                return Ok((false, format!("no expected file yet; hash {hash:016x}")));
+            }
+            let differences: Vec<String> = got
+                .iter()
+                .enumerate()
+                .filter(|(index, answer)| expected.get(*index) != Some(&answer.as_str()))
+                .map(|(index, answer)| {
+                    format!(
+                        "case {index} [{}] gave `{answer}`, the Mac gave `{}`",
+                        cases[index].replace('\t', " | "),
+                        expected.get(index).unwrap_or(&"(none)")
+                    )
+                })
+                .collect();
+            if differences.is_empty() {
+                return Ok((
+                    true,
+                    format!(
+                        "{} cases byte-identical to the Mac; hash {hash:016x}",
+                        got.len()
+                    ),
+                ));
+            }
+            Ok((
                 false,
-                format!("{} answers for {} cases", got.len(), cases.len()),
-            ));
-        }
-        if expected.is_empty() {
-            return Ok((false, format!("no expected file yet; hash {hash:016x}")));
-        }
-        let differences: Vec<String> = got
-            .iter()
-            .enumerate()
-            .filter(|(index, answer)| expected.get(*index) != Some(&answer.as_str()))
-            .map(|(index, answer)| {
                 format!(
-                    "case {index} [{}] gave `{answer}`, the Mac gave `{}`",
-                    cases[index].replace('\t', " | "),
-                    expected.get(index).unwrap_or(&"(none)")
-                )
-            })
-            .collect();
-        if differences.is_empty() {
-            return Ok((
-                true,
-                format!(
-                    "{} cases byte-identical to the Mac; hash {hash:016x}",
-                    got.len()
+                    "{} of {} cases differ from the Mac (hash {hash:016x}); first 20: {}",
+                    differences.len(),
+                    got.len(),
+                    differences
+                        .iter()
+                        .take(20)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("; ")
                 ),
-            ));
-        }
-        Ok((
-            false,
-            format!(
-                "{} of {} cases differ from the Mac (hash {hash:016x}); first 20: {}",
-                differences.len(),
-                got.len(),
-                differences
-                    .iter()
-                    .take(20)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ),
-        ))
-    });
+            ))
+        },
+    );
 
     row(&mut rows, 11, "formula_compile speed", || {
         let sources: Vec<&str> = FORMULAS.lines().collect();

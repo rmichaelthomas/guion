@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Writes float_cases.txt, the fixed inputs of row 10 of the iOS smoke test (seeded): 1,000 formulas
-with their values and blocks (the columns of the fixture tables) over the Float64-computed functions
-of std:formula: sqrt ln log10 exp sin cos tan atan asin acos atan2 log power (fractional exponent)
-stdev stdevp dstdev dstdevp nper rate irr."""
+with their values and blocks (the columns of the fixture tables) over the std:formula functions that
+use std:decimal's elementary functions or an iteration: sqrt ln log10 exp sin cos tan atan asin acos
+atan2 log power (fractional exponent) stdev stdevp dstdev dstdevp nper rate irr. They are computed in
+Decimal by Guion code, so every platform must give the Mac's answers byte for byte. (The file keeps
+its name from when these functions went through Float64.)"""
 import os, random
 here = os.path.dirname(os.path.abspath(__file__))
-# ---- Float64-computed functions for row 10 ----------------------------------------------------------
+# ---- decimal elementary functions for row 10 ----------------------------------------------------------
 rng = random.Random(10)
 
 def num(lo=-1e6, hi=1e6):
