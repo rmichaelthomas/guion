@@ -32,6 +32,7 @@ pub(crate) struct NativeBackend {
     list_set_bool_local: FuncId,
     list_push: FuncId,
     list_push_value: FuncId,
+    list_push_local_counted: FuncId,
     list_set_value: FuncId,
     array_f64_target: FuncId,
     array_f64_raise: FuncId,
@@ -184,6 +185,10 @@ impl NativeBackend {
         builder.symbol("guion_list_set_bool_local", symbols.list_set_bool_local);
         builder.symbol("guion_list_push", symbols.list_push);
         builder.symbol("guion_list_push_value", symbols.list_push_value);
+        builder.symbol(
+            "guion_list_push_local_counted",
+            symbols.list_push_local_counted,
+        );
         builder.symbol("guion_list_set_value", symbols.list_set_value);
         builder.symbol("guion_array_f64_target", symbols.array_f64_target);
         builder.symbol("guion_array_f64_raise", symbols.array_f64_raise);
@@ -337,6 +342,14 @@ impl NativeBackend {
         let list_push_value_id = module
             .declare_function(
                 "guion_list_push_value",
+                Linkage::Import,
+                &list_push_value_signature,
+            )
+            .ok()?;
+        // The same shape: (arena, list, value, kind, held) -> list.
+        let list_push_local_counted_id = module
+            .declare_function(
+                "guion_list_push_local_counted",
                 Linkage::Import,
                 &list_push_value_signature,
             )
@@ -754,6 +767,7 @@ impl NativeBackend {
             list_set_bool_local: list_set_bool_local_id,
             list_push: list_push_id,
             list_push_value: list_push_value_id,
+            list_push_local_counted: list_push_local_counted_id,
             list_set_value: list_set_value_id,
             array_f64_target: array_f64_target_id,
             array_f64_raise: array_f64_raise_id,
@@ -1089,11 +1103,20 @@ impl NativeBackend {
         let mut blocking_ip = None;
         let type_states = infer_native_types(function, all_functions, records, &mut blocking_ip)
             .ok_or_else(|| "unsupported types or control flow".to_owned())?;
+        // Whether some push to a list local here is decided at run time (`Op::ListPushLocal` on
+        // a list not proven to be held by that local alone).
+        let counted_pushes = function.code.iter().any(|instruction| {
+            matches!(instruction.op, Op::ListPushLocal(slot)
+                if !list_local_is_exclusive_in(function, all_functions, slot))
+        });
         // Which array operands are the last use of a temporary: the arena lets go of those when
         // the instruction has run, so an inline read (`array_size`, `array_get`) of one goes
         // through the bridge instead.
         let array_plan = array_reuse_plan(function, all_functions)
             .map_err(|_| "array holders cannot be proved".to_owned())?;
+        let array_counted_at_run_time = array_plan
+            .iter()
+            .any(|bits| bits & (ARRAY_PLAN_AT_RUN_TIME * 0b111) != 0);
         let release_on_store = if self.owner_sensitive.get(index).copied().unwrap_or(false) {
             array_release_on_store(function, all_functions)
         } else {
@@ -1230,6 +1253,9 @@ impl NativeBackend {
         let list_push_value = self
             .module
             .declare_func_in_func(self.list_push_value, &mut context.func);
+        let list_push_local_counted = self
+            .module
+            .declare_func_in_func(self.list_push_local_counted, &mut context.func);
         let list_set_value = self
             .module
             .declare_func_in_func(self.list_set_value, &mut context.func);
@@ -2644,6 +2670,7 @@ impl NativeBackend {
                             && self.loop_safepoint_functions[index]
                             && loop_backedge_allocates_arena_values(
                                 function,
+                                all_functions,
                                 &self.arena_allocation_sites[index],
                                 &self.reaches_arena_allocation,
                                 ip,
@@ -4159,6 +4186,73 @@ impl NativeBackend {
                         builder.def_var(local_vars[*slot], updated);
                         builder.seal_block(success);
                     }
+                    Op::ListPushLocal(slot)
+                        if !list_local_is_exclusive_in(function, all_functions, *slot) =>
+                    {
+                        // A push whose list may have another holder: decided at run time
+                        // (`counted_list_push_local`) from the list's `owned` mark and the
+                        // function's other names of it, its locals and what is on the stack.
+                        let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let list_handle = builder.use_var(local_vars[*slot]);
+                        let locals = type_states
+                            .locals_at_ip
+                            .get(ip)
+                            .and_then(Option::as_ref)
+                            .ok_or_else(|| "missing local types".to_owned())?;
+                        let list_type = locals
+                            .get(*slot)
+                            .cloned()
+                            .flatten()
+                            .ok_or_else(|| "missing list local type".to_owned())?;
+                        let kind = match &list_type {
+                            Type::List(item) if matches!(**item, Type::Int | Type::Bool) => {
+                                native_list_kind(item)
+                                    .ok_or_else(|| "unsupported native list item".to_owned())?
+                            }
+                            _ => return Err("counted push on an unsupported list".to_owned()),
+                        };
+                        let type_stack = stack_types[ip]
+                            .as_ref()
+                            .ok_or_else(|| "missing list push types".to_owned())?;
+                        let mut holders = Vec::new();
+                        for (other, ty) in locals.iter().enumerate() {
+                            if other != *slot && ty.as_ref() == Some(&list_type) {
+                                holders.push(builder.use_var(local_vars[other]));
+                            }
+                        }
+                        for (below, ty) in stack.iter().zip(type_stack.iter()) {
+                            if *ty == list_type {
+                                holders.push(*below);
+                            }
+                        }
+                        let mut held = builder.ins().iconst(types::I64, 0);
+                        for holder in holders {
+                            let same = builder.ins().icmp(IntCC::Equal, holder, list_handle);
+                            let same = builder.ins().uextend(types::I64, same);
+                            held = builder.ins().bor(held, same);
+                        }
+                        let kind_value = builder.ins().iconst(types::I64, kind);
+                        let result = builder.ins().call(
+                            list_push_local_counted,
+                            &[arena_pointer, list_handle, value, kind_value, held],
+                        );
+                        let updated = builder.inst_results(result)[0];
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        let succeeded = builder.ins().icmp(IntCC::NotEqual, updated, zero);
+                        let success = builder.create_block();
+                        let exit_args = step_exit_args(
+                            &mut builder,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip] + 1,
+                        );
+                        builder
+                            .ins()
+                            .brif(succeeded, success, &[], fallback, &exit_args);
+                        builder.switch_to_block(success);
+                        builder.def_var(local_vars[*slot], updated);
+                        builder.seal_block(success);
+                    }
                     Op::ListPushLocal(slot) => {
                         let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
                         let list_handle = builder.use_var(local_vars[*slot]);
@@ -5330,6 +5424,35 @@ impl NativeBackend {
                         continue;
                     }
                     _ => return Err("unsupported instruction".into()),
+                }
+                // A list or array read out of a record or a list, in a function that decides at
+                // run time whether to update such a value in place: the container holds it, so
+                // it is marked as not owned, and an update copies it, as the interpreter's update
+                // of a value with a second holder does (`counted_list_push_local`,
+                // `ArrayTracking`).
+                if matches!(instruction.op, Op::GetField(_, _) | Op::Index) {
+                    let read_type = stack_types
+                        .get(ip + 1)
+                        .and_then(Option::as_ref)
+                        .and_then(|types| types.last());
+                    let owned_offset = match read_type {
+                        Some(Type::List(item))
+                            if counted_pushes && matches!(**item, Type::Int | Type::Bool) =>
+                        {
+                            Some(NATIVE_LIST_OWNED_OFFSET)
+                        }
+                        Some(Type::Array(_)) if array_counted_at_run_time => {
+                            Some(NATIVE_ARRAY_OWNED_OFFSET)
+                        }
+                        _ => None,
+                    };
+                    if let Some(owned_offset) = owned_offset {
+                        let read = *stack.last().ok_or_else(|| "stack underflow".to_owned())?;
+                        let cleared = builder.ins().iconst(types::I8, 0);
+                        builder
+                            .ins()
+                            .store(MemFlagsData::new(), cleared, read, owned_offset);
+                    }
                 }
                 if ip + 1 >= function.code.len() {
                     return Err("missing function terminator".into());

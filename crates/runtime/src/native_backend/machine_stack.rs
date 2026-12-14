@@ -26,9 +26,12 @@ pub(crate) const FRAME_RECORD_BYTES: usize = 64;
 /// program's main thread has on its own.
 const HOST_MARGIN_BYTES: usize = 8 << 20;
 
-/// Whether this target can run machine code on a stack of its own.
+/// Whether this target can run machine code on a stack of its own: Unix and Windows on 64-bit
+/// ARM and x86. On Windows the stack is a `VirtualAlloc` mapping with a guard page, and the
+/// thread's stack bounds in its TEB are switched with it, so that stack probes and the system's
+/// stack overflow handling see the stack the code runs on.
 pub(crate) const SUPPORTED: bool = cfg!(all(
-    unix,
+    any(unix, windows),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ));
 
@@ -54,6 +57,15 @@ impl Drop for MappedStack {
         // SAFETY: `base` and `length` are the mapping `map` made, and nothing runs on it now.
         unsafe {
             libc::munmap(self.base.cast(), self.length);
+        }
+        #[cfg(windows)]
+        // SAFETY: `base` is the allocation `map` made, and nothing runs on it now.
+        unsafe {
+            windows_sys::Win32::System::Memory::VirtualFree(
+                self.base.cast(),
+                0,
+                windows_sys::Win32::System::Memory::MEM_RELEASE,
+            );
         }
     }
 }
@@ -103,7 +115,51 @@ fn map(usable: usize) -> Option<MappedStack> {
     Some(stack)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn map(usable: usize) -> Option<MappedStack> {
+    use windows_sys::Win32::System::Memory::{
+        VirtualAlloc, VirtualProtect, MEM_COMMIT, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE,
+    };
+    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+    // SAFETY: `info` is a plain structure GetSystemInfo fills in.
+    let page = unsafe {
+        let mut info: SYSTEM_INFO = std::mem::zeroed();
+        GetSystemInfo(&mut info);
+        info.dwPageSize as usize
+    };
+    if page == 0 {
+        return None;
+    }
+    let usable = usable.checked_next_multiple_of(page)?;
+    let length = usable.checked_add(page)?;
+    // SAFETY: a fresh committed allocation at an address the system chooses. Committed in full,
+    // so a stack probe never meets a page that is only reserved.
+    let base = unsafe {
+        VirtualAlloc(
+            std::ptr::null(),
+            length,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        )
+    };
+    if base.is_null() {
+        return None;
+    }
+    let stack = MappedStack {
+        base: base.cast(),
+        length,
+        guard: page,
+    };
+    let mut old = 0;
+    // SAFETY: the first page of the allocation just made becomes the guard: an access to it
+    // faults instead of running into whatever lies below.
+    if unsafe { VirtualProtect(base, page, PAGE_NOACCESS, &mut old) } == 0 {
+        return None;
+    }
+    Some(stack)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn map(_usable: usize) -> Option<MappedStack> {
     None
 }
@@ -150,9 +206,10 @@ pub(crate) fn with_stack<R>(needed: usize, call: impl FnOnce() -> R) -> Option<R
         Some((
             stack.base as usize + stack.length,
             stack.base as usize + stack.guard,
+            stack.base as usize,
         ))
     });
-    let (top, floor) = top?;
+    let (top, floor, base) = top?;
     let mut call = Some(call);
     let mut result = None;
     let mut run = || result = call.take().map(|call| call());
@@ -164,7 +221,7 @@ pub(crate) fn with_stack<R>(needed: usize, call: impl FnOnce() -> R) -> Option<R
     // mapped until the call returns (a nested call never replaces it: it sees `FLOOR`).
     unsafe {
         switch_and_call(
-            top as *mut u8,
+            StackBounds { top, floor, base },
             std::ptr::addr_of_mut!(run).cast(),
             trampoline,
         );
@@ -172,6 +229,15 @@ pub(crate) fn with_stack<R>(needed: usize, call: impl FnOnce() -> R) -> Option<R
     FLOOR.with(|cell| cell.set(0));
     OWN_STACKS.fetch_sub(1, Ordering::Relaxed);
     result
+}
+
+/// The stack a call switches to: its 16-byte-aligned top, its lowest usable address (above the
+/// guard page) and the start of its allocation.
+#[allow(dead_code)]
+struct StackBounds {
+    top: usize,
+    floor: usize,
+    base: usize,
 }
 
 extern "C" fn trampoline(data: *mut std::ffi::c_void) {
@@ -182,7 +248,7 @@ extern "C" fn trampoline(data: *mut std::ffi::c_void) {
 
 #[cfg(all(unix, target_arch = "aarch64"))]
 unsafe fn switch_and_call(
-    top: *mut u8,
+    stack: StackBounds,
     data: *mut std::ffi::c_void,
     function: extern "C" fn(*mut std::ffi::c_void),
 ) {
@@ -193,7 +259,7 @@ unsafe fn switch_and_call(
             "mov sp, {top}",
             "blr {function}",
             "mov sp, x20",
-            top = in(reg) top,
+            top = in(reg) stack.top,
             function = in(reg) function,
             in("x0") data,
             out("x20") _,
@@ -204,7 +270,7 @@ unsafe fn switch_and_call(
 
 #[cfg(all(unix, target_arch = "x86_64"))]
 unsafe fn switch_and_call(
-    top: *mut u8,
+    stack: StackBounds,
     data: *mut std::ffi::c_void,
     function: extern "C" fn(*mut std::ffi::c_void),
 ) {
@@ -215,7 +281,7 @@ unsafe fn switch_and_call(
             "mov rsp, {top}",
             "call {function}",
             "mov rsp, r12",
-            top = in(reg) top,
+            top = in(reg) stack.top,
             function = in(reg) function,
             in("rdi") data,
             out("r12") _,
@@ -224,9 +290,91 @@ unsafe fn switch_and_call(
     }
 }
 
-#[cfg(not(all(unix, any(target_arch = "aarch64", target_arch = "x86_64"))))]
+// On Windows the thread's TEB holds the bounds of its stack (`StackBase` at 0x08, `StackLimit` at
+// 0x10, `DeallocationStack` at 0x1478), which stack probes (`__chkstk`) and the system's stack
+// overflow handling read. They are set to the new stack for the call and put back after it.
+// Untested on Windows: this machine cannot run it; it is checked to compile.
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 unsafe fn switch_and_call(
-    _top: *mut u8,
+    stack: StackBounds,
+    data: *mut std::ffi::c_void,
+    function: extern "C" fn(*mut std::ffi::c_void),
+) {
+    // r12 to r15 are callee-saved: they hold the old stack pointer and TEB bounds across the
+    // call. The call gets the 32 bytes of shadow space the Windows x64 convention gives it.
+    unsafe {
+        std::arch::asm!(
+            "mov r12, rsp",
+            "mov r13, qword ptr gs:[0x08]",
+            "mov r14, qword ptr gs:[0x10]",
+            "mov r15, qword ptr gs:[0x1478]",
+            "mov qword ptr gs:[0x08], {top}",
+            "mov qword ptr gs:[0x10], {floor}",
+            "mov qword ptr gs:[0x1478], {base}",
+            "mov rsp, {top}",
+            "sub rsp, 32",
+            "call {function}",
+            "mov rsp, r12",
+            "mov qword ptr gs:[0x08], r13",
+            "mov qword ptr gs:[0x10], r14",
+            "mov qword ptr gs:[0x1478], r15",
+            top = in(reg) stack.top,
+            floor = in(reg) stack.floor,
+            base = in(reg) stack.base,
+            function = in(reg) function,
+            in("rcx") data,
+            out("r12") _,
+            out("r13") _,
+            out("r14") _,
+            out("r15") _,
+            clobber_abi("C"),
+        );
+    }
+}
+
+#[cfg(all(windows, target_arch = "aarch64"))]
+unsafe fn switch_and_call(
+    stack: StackBounds,
+    data: *mut std::ffi::c_void,
+    function: extern "C" fn(*mut std::ffi::c_void),
+) {
+    // x18 holds the TEB; x20 to x23 are callee-saved and hold the old stack pointer and bounds.
+    unsafe {
+        std::arch::asm!(
+            "mov x20, sp",
+            "ldr x21, [x18, #0x08]",
+            "ldr x22, [x18, #0x10]",
+            "ldr x23, [x18, #0x1478]",
+            "str {top}, [x18, #0x08]",
+            "str {floor}, [x18, #0x10]",
+            "str {base}, [x18, #0x1478]",
+            "mov sp, {top}",
+            "blr {function}",
+            "mov sp, x20",
+            "str x21, [x18, #0x08]",
+            "str x22, [x18, #0x10]",
+            "str x23, [x18, #0x1478]",
+            top = in(reg) stack.top,
+            floor = in(reg) stack.floor,
+            base = in(reg) stack.base,
+            function = in(reg) function,
+            in("x0") data,
+            out("x20") _,
+            out("x21") _,
+            out("x22") _,
+            out("x23") _,
+            clobber_abi("C"),
+        );
+    }
+}
+
+#[cfg(not(all(
+    any(unix, windows),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
+unsafe fn switch_and_call(
+    _stack: StackBounds,
     data: *mut std::ffi::c_void,
     function: extern "C" fn(*mut std::ffi::c_void),
 ) {

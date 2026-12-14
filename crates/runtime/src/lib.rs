@@ -5627,6 +5627,8 @@ impl Instance {
                     list_set_bool_local: native_list_set_bool_local as *const () as *const u8,
                     list_push: native_list_push as *const () as *const u8,
                     list_push_value: native_list_push_value as *const () as *const u8,
+                    list_push_local_counted: native_list_push_local_counted as *const ()
+                        as *const u8,
                     list_set_value: native_list_set_value as *const () as *const u8,
                     array_f64_target: native_array_f64_target as *const () as *const u8,
                     array_f64_raise: native_array_f64_raise as *const () as *const u8,
@@ -11443,6 +11445,59 @@ unsafe extern "C" fn native_list_push_value(
     }
     words.push(value);
     native_store_updated_list(arena, kind, header.value_list, words).unwrap_or(0)
+}
+
+/// `set xs = list_push(xs, v)` on a list local of `Int` or `Bool` (`Op::ListPushLocal`) whose
+/// holders machine code counts at run time (`native_backend::counted_list_push_local`): the
+/// interpreter's push on its local, decided as the interpreter decides it. A list nothing else
+/// holds (`held` is 0 and the list is marked owned) is appended to in place, charged as
+/// `native_list_push` charges; any other is copied first, as `Shared::make_mut` copies a list
+/// with a second holder, charged as the interpreter charges a push to a shared list (a buffer of
+/// twice the old capacity), and the copy is a new list the local then holds. Returns the list
+/// the local holds after the push, or 0 when nothing was changed and the interpreter runs the
+/// function again.
+unsafe extern "C" fn native_list_push_local_counted(
+    arena: *mut NativeListArena,
+    list: i64,
+    value: i64,
+    kind: i64,
+    held: i64,
+) -> i64 {
+    if arena.is_null() || list == 0 || !matches!(kind, NATIVE_LIST_INT_KIND | NATIVE_LIST_BOOL_KIND)
+    {
+        return 0;
+    }
+    // SAFETY: a list local of `Int` or `Bool` holds a live `NativeIntList` descriptor.
+    let owned = unsafe { (*(list as usize as *const NativeIntList)).owned };
+    if held == 0 && owned {
+        // SAFETY: as above; `native_list_push` handles a list a closure also holds.
+        let pushed =
+            unsafe { native_list_push(arena, list as usize as *mut std::ffi::c_void, value, kind) };
+        return if pushed == 1 { list } else { 0 };
+    }
+    let arena = unsafe { &mut *arena };
+    if !native_list_item_fits(arena, kind, value) {
+        return 0;
+    }
+    let Some(header) = (unsafe { native_list_header(arena, list, kind) }) else {
+        return 0;
+    };
+    if header.len >= arena.max_collection_items {
+        return 0;
+    }
+    let grown = header
+        .capacity
+        .saturating_mul(2)
+        .max(header.len.saturating_add(1))
+        .max(4);
+    let bytes = size_of::<Vec<Value>>().saturating_add(grown.saturating_mul(size_of::<Value>()));
+    // The copy holds exactly the items, and the push grows it as the interpreter's copy grows.
+    let mut words = header.words;
+    if words.try_reserve(1).is_err() || !arena.charge(bytes) {
+        return 0;
+    }
+    words.push(value);
+    native_store_updated_list(arena, kind, true, words).unwrap_or(0)
 }
 
 /// `list_set(xs, index, value)` that hands back a list (`Op::ListSet`), decided as the

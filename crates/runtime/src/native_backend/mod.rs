@@ -847,6 +847,7 @@ pub(crate) struct NativeSymbols {
     pub(crate) list_set_bool_local: *const u8,
     pub(crate) list_push: *const u8,
     pub(crate) list_push_value: *const u8,
+    pub(crate) list_push_local_counted: *const u8,
     pub(crate) list_set_value: *const u8,
     pub(crate) array_f64_target: *const u8,
     pub(crate) array_f64_raise: *const u8,
@@ -1533,64 +1534,181 @@ pub(crate) fn text_local_owned(
     Ok(())
 }
 
+/// Which functions can reach themselves through calls: a direct call, or a call through a
+/// function value, which reaches the functions a function value is made from whose value type is
+/// the called value's type (`function_value_call_targets`). Every function on a cycle of the call
+/// graph is recursive (Tarjan's strongly connected components).
 fn recursive_functions(functions: &[Function]) -> Vec<bool> {
-    fn visit(
-        index: usize,
-        functions: &[Function],
-        value_targets: &[usize],
-        states: &mut [u8],
-        path: &mut Vec<usize>,
-        recursive: &mut [bool],
-    ) {
-        states[index] = 1;
-        path.push(index);
-        // A call through a function value can reach any function a function value is made from.
-        let calls: Vec<usize> = functions[index]
-            .code
-            .iter()
-            .flat_map(|instruction| match &instruction.op {
-                Op::Call(target, _) => vec![*target],
-                Op::CallFn(_) => value_targets.to_vec(),
-                _ => Vec::new(),
-            })
-            .collect();
-        for target in calls {
-            if target >= functions.len() {
+    let values = function_value_signatures(functions);
+    let edges: Vec<Vec<usize>> = functions
+        .iter()
+        .map(|function| {
+            let mut targets: Vec<usize> = Vec::new();
+            for (ip, instruction) in function.code.iter().enumerate() {
+                match &instruction.op {
+                    Op::Call(target, _) => targets.push(*target),
+                    Op::CallFn(argc) => targets.extend(function_value_call_targets(
+                        function, functions, &values, ip, *argc,
+                    )),
+                    _ => {}
+                }
+            }
+            targets.retain(|target| *target < functions.len());
+            targets.sort_unstable();
+            targets.dedup();
+            targets
+        })
+        .collect();
+    let count = functions.len();
+    let mut recursive = vec![false; count];
+    let mut index_of = vec![usize::MAX; count];
+    let mut low = vec![0_usize; count];
+    let mut on_stack = vec![false; count];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut next_index = 0_usize;
+    // Iterative, so that a deep call graph does not overflow the compiler's own stack: each frame
+    // is a node and how many of its edges have been looked at.
+    for root in 0..count {
+        if index_of[root] != usize::MAX {
+            continue;
+        }
+        let mut frames: Vec<(usize, usize)> = vec![(root, 0)];
+        index_of[root] = next_index;
+        low[root] = next_index;
+        next_index += 1;
+        stack.push(root);
+        on_stack[root] = true;
+        while let Some(&mut (node, ref mut edge)) = frames.last_mut() {
+            if let Some(&target) = edges[node].get(*edge) {
+                *edge += 1;
+                if index_of[target] == usize::MAX {
+                    index_of[target] = next_index;
+                    low[target] = next_index;
+                    next_index += 1;
+                    stack.push(target);
+                    on_stack[target] = true;
+                    frames.push((target, 0));
+                } else if on_stack[target] {
+                    low[node] = low[node].min(index_of[target]);
+                }
                 continue;
             }
-            match states[target] {
-                0 => visit(target, functions, value_targets, states, path, recursive),
-                1 => {
-                    if let Some(start) = path.iter().position(|candidate| *candidate == target) {
-                        for member in &path[start..] {
-                            recursive[*member] = true;
-                        }
+            frames.pop();
+            if let Some(&(parent, _)) = frames.last() {
+                low[parent] = low[parent].min(low[node]);
+            }
+            if low[node] == index_of[node] {
+                let mut members = Vec::new();
+                while let Some(member) = stack.pop() {
+                    on_stack[member] = false;
+                    members.push(member);
+                    if member == node {
+                        break;
                     }
                 }
-                _ => {}
+                let cycle = members.len() > 1 || edges[node].contains(&node);
+                if cycle {
+                    for member in members {
+                        recursive[member] = true;
+                    }
+                }
             }
-        }
-        path.pop();
-        states[index] = 2;
-    }
-
-    let value_targets = function_value_targets(functions);
-    let mut states = vec![0; functions.len()];
-    let mut recursive = vec![false; functions.len()];
-    let mut path = Vec::new();
-    for index in 0..functions.len() {
-        if states[index] == 0 {
-            visit(
-                index,
-                functions,
-                &value_targets,
-                &mut states,
-                &mut path,
-                &mut recursive,
-            );
         }
     }
     recursive
+}
+
+/// Every function a function value is made from (`MakeFn`, `MakeClosure`), with the type of the
+/// value made: its parameters after the captured ones, and its result.
+fn function_value_signatures(functions: &[Function]) -> Vec<(usize, Type)> {
+    let mut values: Vec<(usize, Type)> = functions
+        .iter()
+        .flat_map(|function| function.code.iter())
+        .filter_map(|instruction| {
+            let (target, captured) = match &instruction.op {
+                Op::MakeFn(target) => (*target, 0),
+                Op::MakeClosure(target, captured) => (*target, *captured),
+                _ => return None,
+            };
+            let made = functions.get(target)?;
+            let parameters = made.parameters.get(captured..)?.to_vec();
+            Some((target, Type::Fn(parameters, Box::new(made.result.clone()))))
+        })
+        .collect();
+    values.sort_by_key(|(target, _)| *target);
+    values.dedup();
+    values
+}
+
+/// The functions the call through a function value at `ip` (`CallFn(argc)`) can reach: those a
+/// function value of the called value's type is made from. The type is read where the value was
+/// made, from a parameter's type or from a call's result, through locals; when it cannot be told,
+/// every function value of `argc` parameters is a target.
+fn function_value_call_targets(
+    function: &Function,
+    functions: &[Function],
+    values: &[(usize, Type)],
+    ip: usize,
+    argc: usize,
+) -> Vec<usize> {
+    let called = ListFlow::new(function, functions).and_then(|flow| {
+        let producer = operand_producer(&flow, ip, 0)?;
+        function_value_type(&flow, producer, &mut Vec::new())
+    });
+    values
+        .iter()
+        .filter(|(_, ty)| match &called {
+            Some(called) => ty == called,
+            None => matches!(ty, Type::Fn(parameters, _) if parameters.len() == argc),
+        })
+        .map(|(target, _)| *target)
+        .collect()
+}
+
+/// The type of the function value the instruction at `producer` leaves, when it can be told.
+fn function_value_type(
+    flow: &ListFlow<'_>,
+    producer: usize,
+    assumed: &mut Vec<usize>,
+) -> Option<Type> {
+    let function = flow.function;
+    let fn_type = |ty: &Type| matches!(ty, Type::Fn(_, _)).then(|| ty.clone());
+    match &function.code.get(producer)?.op {
+        Op::MakeFn(target) => {
+            let made = flow.functions.get(*target)?;
+            Some(Type::Fn(
+                made.parameters.clone(),
+                Box::new(made.result.clone()),
+            ))
+        }
+        Op::MakeClosure(target, captured) => {
+            let made = flow.functions.get(*target)?;
+            Some(Type::Fn(
+                made.parameters.get(*captured..)?.to_vec(),
+                Box::new(made.result.clone()),
+            ))
+        }
+        Op::Call(target, _) => fn_type(&flow.functions.get(*target)?.result),
+        Op::Load(slot) if *slot < function.parameters.len() => fn_type(&function.parameters[*slot]),
+        Op::Load(slot) => {
+            if assumed.contains(slot) {
+                return None;
+            }
+            assumed.push(*slot);
+            // Every value a local holds has the local's type: the first store whose value's
+            // type can be told gives it.
+            function
+                .code
+                .iter()
+                .enumerate()
+                .filter(|(_, instruction)| matches!(instruction.op, Op::Store(stored) if stored == *slot))
+                .find_map(|(store, _)| {
+                    let value = operand_producer(flow, store, 0)?;
+                    function_value_type(flow, value, assumed)
+                })
+        }
+        _ => None,
+    }
 }
 
 /// A function that returns one of its own text parameters with a piece appended
@@ -2066,10 +2184,96 @@ fn list_push_ownership_blocker(function: &Function, functions: &[Function]) -> O
     };
     for (ip, local) in pushed {
         if let Err(blocker) = list_local_is_exclusive(&flow, local, true, &[]) {
-            return Some(if blocker == 0 { ip } else { blocker });
+            if !counted_list_push_local(function, functions, local) {
+                return Some(if blocker == 0 { ip } else { blocker });
+            }
         }
     }
     None
+}
+
+/// Whether the list local `slot` holds a list only it holds wherever it is pushed to
+/// (`list_local_is_exclusive`), so a push appends in place with no look at who holds it.
+pub(crate) fn list_local_is_exclusive_in(
+    function: &Function,
+    functions: &[Function],
+    slot: usize,
+) -> bool {
+    ListFlow::new(function, functions)
+        .is_some_and(|flow| list_local_is_exclusive(&flow, slot, true, &[]).is_ok())
+}
+
+/// Whether a push to the list local `slot` (`set xs = list_push(xs, v)`, `Op::ListPushLocal`)
+/// that is not proven to hold its list alone can be decided at run time as the interpreter
+/// decides it: every list the local holds is one the function follows (`OwnerTracking`, with
+/// such pushes as updates that keep following it), so the list's `owned` mark and a comparison
+/// with the function's other names of the list (its locals, which keep holding a list until a
+/// store replaces it, as the interpreter's slots do, and what is on the stack) tell whether the
+/// interpreter would find a second holder. That needs every handle a local holds to stay the
+/// handle of its list for the whole call: a function whose loops retire dead handles at a
+/// safepoint (where a dead local's list may be let go of and its handle given to a new list)
+/// is not decided this way.
+pub(crate) fn counted_list_push_local(
+    function: &Function,
+    functions: &[Function],
+    slot: usize,
+) -> bool {
+    let Some(flow) = ListFlow::new(function, functions) else {
+        return false;
+    };
+    // A copy a push makes is a new list the arena keeps until the call returns: inside a loop
+    // that would keep one per turn, where the interpreter lets go of each.
+    let in_a_loop = function.code.iter().enumerate().any(|(at, instruction)| {
+        matches!(instruction.op, Op::Jump(target) | Op::JumpIfFalse(target)
+            if target <= at
+                && function.code[target..=at]
+                    .iter()
+                    .any(|inner| matches!(inner.op, Op::ListPushLocal(pushed) if pushed == slot)))
+    });
+    let tracking = OwnerTracking {
+        flow,
+        counted_pushes: true,
+    };
+    !in_a_loop && !function_loops_may_allocate(function) && tracking.local(slot, &mut Vec::new())
+}
+
+/// Whether some loop of `function` makes a call or an operation that may leave a new arena
+/// handle, so that a safepoint there may store lists again under new handles or retire a dead
+/// local's list. Conservative: anything but plain arithmetic, locals, jumps and list reads.
+fn function_loops_may_allocate(function: &Function) -> bool {
+    function.code.iter().enumerate().any(|(ip, instruction)| {
+        let target = match instruction.op {
+            Op::Jump(target) | Op::JumpIfFalse(target) if target <= ip => target,
+            _ => return false,
+        };
+        function.code[target..=ip].iter().any(|inner| {
+            !matches!(
+                inner.op,
+                Op::Const(_)
+                    | Op::Load(_)
+                    | Op::Store(_)
+                    | Op::Pop
+                    | Op::Add
+                    | Op::Subtract
+                    | Op::Multiply
+                    | Op::Divide
+                    | Op::Remainder
+                    | Op::IntegerDivide
+                    | Op::Equal
+                    | Op::NotEqual
+                    | Op::Less
+                    | Op::LessEqual
+                    | Op::Greater
+                    | Op::GreaterEqual
+                    | Op::Not
+                    | Op::Length
+                    | Op::Index
+                    | Op::Jump(_)
+                    | Op::JumpIfFalse(_)
+                    | Op::ListPushLocal(_)
+            )
+        })
+    })
 }
 
 /// The instruction that pushed the value `from_top` places below the top of the stack when
@@ -2188,7 +2392,11 @@ fn list_parameter_keeps_nothing(
         return false;
     };
     PARAMETER_FOLLOW_DEPTH.with(|depth| depth.set(depth.get() + 1));
-    let keeps_nothing = OwnerTracking { flow }.local(parameter, &mut Vec::new());
+    let keeps_nothing = OwnerTracking {
+        flow,
+        counted_pushes: false,
+    }
+    .local(parameter, &mut Vec::new());
     PARAMETER_FOLLOW_DEPTH.with(|depth| depth.set(depth.get() - 1));
     keeps_nothing
 }
@@ -2213,6 +2421,10 @@ fn owner_tracked_item(item: &Type, set: bool) -> bool {
 /// operations that keep nothing of them. This is that test.
 struct OwnerTracking<'a> {
     flow: ListFlow<'a>,
+    /// Whether a push to a local in place (`Op::ListPushLocal`) keeps the local followed: true
+    /// where every such push is decided at run time (`counted_list_push_local`) or proven to
+    /// hold its list alone.
+    counted_pushes: bool,
 }
 
 impl<'a> OwnerTracking<'a> {
@@ -2222,6 +2434,13 @@ impl<'a> OwnerTracking<'a> {
         match &function.code[producer].op {
             Op::MakeList(_) | Op::MakeTypedList(_) => true,
             Op::Load(slot) => self.local(*slot, assumed),
+            // A list read out of a field of a record a parameter the function never replaces
+            // holds: machine code reads it as a list not marked owned, and the record keeps
+            // holding it, so the interpreter finds a second holder at every push and copies, as
+            // machine code does; the copy is the function's own from there.
+            Op::GetField(_, _) if self.counted_pushes => {
+                field_of_a_kept_parameter(&self.flow, producer)
+            }
             Op::ListPush => self.update_site(producer, assumed),
             Op::ListSet => self.update_site(producer, assumed),
             Op::Call(target, argc) => {
@@ -2304,7 +2523,8 @@ impl<'a> OwnerTracking<'a> {
             .all(|(ip, instruction)| match &instruction.op {
                 Op::Store(stored) if *stored == slot => operand_producer(&self.flow, ip, 0)
                     .is_some_and(|producer| self.source(producer, assumed)),
-                Op::ListPushLocal(updated) | Op::ListSetLocal(updated) if *updated == slot => false,
+                Op::ListPushLocal(updated) if *updated == slot => self.counted_pushes,
+                Op::ListSetLocal(updated) if *updated == slot => false,
                 Op::Load(loaded) if *loaded == slot => self.use_keeps_nothing(ip, assumed),
                 _ => true,
             })
@@ -2317,7 +2537,10 @@ fn owner_tracked_update(function: &Function, functions: &[Function], ip: usize) 
     let Some(flow) = ListFlow::new(function, functions) else {
         return false;
     };
-    let tracking = OwnerTracking { flow };
+    let tracking = OwnerTracking {
+        flow,
+        counted_pushes: false,
+    };
     let mut assumed = Vec::new();
     if !tracking.update_site(ip, &mut assumed) {
         return false;
@@ -2361,7 +2584,10 @@ fn owner_tracked_local(function: &Function, functions: &[Function], slot: usize)
     let Some(flow) = ListFlow::new(function, functions) else {
         return false;
     };
-    let tracking = OwnerTracking { flow };
+    let tracking = OwnerTracking {
+        flow,
+        counted_pushes: false,
+    };
     // Only where some update of a list that hands one back reads it.
     function
         .code
@@ -2606,7 +2832,9 @@ impl ArrayTracking<'_> {
             // array at every update and the interpreter finds a second holder. The view machine
             // code reads out of the record is marked as not owned, so the update copies, as the
             // interpreter's does, and the copy it hands back is followed like any kernel result.
-            Op::GetField(_, _) => self.held_by_a_kept_parameter(producer),
+            // The same for an array read out of a list (or a field of a record, or an item of a
+            // list, through any number of such reads) that a local holds for the whole call.
+            Op::GetField(_, _) | Op::Index => self.held_by_a_kept_parameter(producer),
             Op::Call(target, argc) => {
                 let Some(callee) = self.flow.functions.get(*target) else {
                     return false;
@@ -2627,28 +2855,68 @@ impl ArrayTracking<'_> {
     /// Whether the field read at `producer` reads a record that a parameter the function never
     /// stores to holds, through any number of field reads.
     fn held_by_a_kept_parameter(&self, producer: usize) -> bool {
-        let function = self.flow.function;
-        let mut at = producer;
-        loop {
-            let Some(container) = operand_producer(&self.flow, at, 0) else {
-                return false;
-            };
-            match &function.code[container].op {
-                Op::GetField(_, _) => at = container,
-                Op::Load(slot) => {
-                    return *slot < function.parameters.len()
-                        && !function.code.iter().any(|instruction| {
-                            matches!(instruction.op, Op::Store(stored)
-                                | Op::ListSetLocal(stored)
-                                | Op::ListPushLocal(stored)
-                                | Op::ArraySetLocal(stored) if stored == *slot)
-                        });
-                }
-                _ => return false,
-            }
+        field_of_a_kept_parameter(&self.flow, producer)
+    }
+}
+
+/// Whether the field read at `producer` reads a record that a parameter the function never
+/// stores to holds, through any number of field reads: that record holds the field's value for
+/// the whole call.
+fn field_of_a_kept_parameter(flow: &ListFlow<'_>, producer: usize) -> bool {
+    let function = flow.function;
+    let mut at = producer;
+    loop {
+        // A field read takes the record; an item read takes the list under the index.
+        let from_top = match &function.code[at].op {
+            Op::GetField(_, _) => 0,
+            Op::Index => 1,
+            _ => return false,
+        };
+        let Some(container) = operand_producer(flow, at, from_top) else {
+            return false;
+        };
+        match &function.code[container].op {
+            Op::GetField(_, _) | Op::Index => at = container,
+            Op::Load(slot) => return local_kept_for_the_call(flow, *slot),
+            _ => return false,
         }
     }
+}
 
+/// Whether the local `slot` holds one value from where it is first set until the call returns:
+/// a parameter the function never stores to, or a local stored once, outside every loop, and
+/// never updated in place but by appending (which keeps every item it held). What it holds is
+/// then held at every later point of the call.
+fn local_kept_for_the_call(flow: &ListFlow<'_>, slot: usize) -> bool {
+    let function = flow.function;
+    let updated = function.code.iter().any(|instruction| {
+        matches!(instruction.op, Op::ListSetLocal(stored)
+            | Op::ArraySetLocal(stored)
+            | Op::JsonSetLocal(stored) if stored == slot)
+    });
+    if updated {
+        return false;
+    }
+    let stores: Vec<usize> = function
+        .code
+        .iter()
+        .enumerate()
+        .filter(|(_, instruction)| matches!(instruction.op, Op::Store(stored) if stored == slot))
+        .map(|(ip, _)| ip)
+        .collect();
+    if slot < function.parameters.len() {
+        return stores.is_empty();
+    }
+    let [store] = stores[..] else {
+        return false;
+    };
+    !function.code.iter().enumerate().any(|(ip, instruction)| {
+        matches!(instruction.op, Op::Jump(target) | Op::JumpIfFalse(target)
+            if target <= store && store <= ip)
+    })
+}
+
+impl ArrayTracking<'_> {
     fn use_keeps_nothing(&self, producer: usize, assumed: &mut Vec<usize>) -> bool {
         let Some((consumer, operand)) = result_consumer(&self.flow, producer) else {
             return false;
@@ -2767,7 +3035,11 @@ pub(crate) fn call_argument_followed(
     if array {
         ArrayTracking { flow }.source(producer, &mut Vec::new())
     } else {
-        OwnerTracking { flow }.source(producer, &mut Vec::new())
+        OwnerTracking {
+            flow,
+            counted_pushes: false,
+        }
+        .source(producer, &mut Vec::new())
     }
 }
 
@@ -4196,6 +4468,23 @@ fn infer_native_types(
             }
         }
     }
+    // A push to a list local whose holders are counted at run time (`counted_list_push_local`)
+    // is made in machine code for lists of `Int` and `Bool`, whose copies the arena makes as the
+    // interpreter makes them.
+    for (ip, instruction) in function.code.iter().enumerate() {
+        if let Op::ListPushLocal(slot) = instruction.op {
+            let counted = !list_local_is_exclusive_in(function, functions, slot);
+            let item_ok = stack_at_ip
+                .get(ip)
+                .and_then(Option::as_ref)
+                .and_then(|stack| stack.last())
+                .is_some_and(|ty| matches!(ty, Type::Int | Type::Bool));
+            if counted && !item_ok {
+                *blocking_ip = Some(ip);
+                return None;
+            }
+        }
+    }
     *blocking_ip = None;
     Some(NativeTypeStates {
         stack_at_ip,
@@ -4389,12 +4678,12 @@ fn function_requires_native_value_bridge(function: &Function) -> bool {
 }
 
 fn functions_reaching_native_host_callbacks(artifact: &Artifact) -> Vec<bool> {
-    let value_targets = function_value_targets(&artifact.functions);
+    let values = function_value_signatures(&artifact.functions);
     let mut reaches_callback = vec![false; artifact.functions.len()];
     let mut callers = vec![Vec::new(); artifact.functions.len()];
     let mut pending = VecDeque::new();
     for (caller, function) in artifact.functions.iter().enumerate() {
-        for instruction in &function.code {
+        for (ip, instruction) in function.code.iter().enumerate() {
             if matches!(
                 instruction.op,
                 Op::JsonParse
@@ -4413,9 +4702,15 @@ fn functions_reaching_native_host_callbacks(artifact: &Artifact) -> Vec<bool> {
                         target_callers.push(caller);
                     }
                 }
-                Op::CallFn(_) => {
-                    for target in &value_targets {
-                        callers[*target].push(caller);
+                Op::CallFn(argc) => {
+                    for target in function_value_call_targets(
+                        function,
+                        &artifact.functions,
+                        &values,
+                        ip,
+                        *argc,
+                    ) {
+                        callers[target].push(caller);
                     }
                 }
                 _ => {}
@@ -4560,6 +4855,7 @@ fn functions_reaching_native_arena_allocations(
     sites: &[Vec<bool>],
 ) -> Vec<bool> {
     let value_targets = function_value_targets(&artifact.functions);
+    let values = function_value_signatures(&artifact.functions);
     let mut reaches_allocation = vec![false; artifact.functions.len()];
     let mut callers = vec![Vec::new(); artifact.functions.len()];
     let mut pending = VecDeque::new();
@@ -4568,16 +4864,24 @@ fn functions_reaching_native_arena_allocations(
             reaches_allocation[caller] = true;
             pending.push_back(caller);
         }
-        for instruction in &function.code {
+        for (ip, instruction) in function.code.iter().enumerate() {
             match &instruction.op {
                 Op::Call(target, _) => {
                     if let Some(target_callers) = callers.get_mut(*target) {
                         target_callers.push(caller);
                     }
                 }
-                Op::CallFn(_) => {
-                    for target in &value_targets {
-                        callers[*target].push(caller);
+                // A call through a function value reaches the functions a value of its type is
+                // made from.
+                Op::CallFn(argc) => {
+                    for target in function_value_call_targets(
+                        function,
+                        &artifact.functions,
+                        &values,
+                        ip,
+                        *argc,
+                    ) {
+                        callers[target].push(caller);
                     }
                 }
                 _ => {}
@@ -4774,6 +5078,7 @@ fn loop_safepoint_status(artifact: &Artifact) -> Vec<LoopSafepoints> {
         .map(|(index, function)| {
             if function_loop_backedge_with_arena_allocation(
                 function,
+                &artifact.functions,
                 &sites[index],
                 &reaches_allocation,
             )
@@ -4799,6 +5104,7 @@ fn loop_safepoint_status(artifact: &Artifact) -> Vec<LoopSafepoints> {
             for ip in 0..function.code.len() {
                 if !loop_backedge_allocates_arena_values(
                     function,
+                    &artifact.functions,
                     &sites[index],
                     &reaches_allocation,
                     ip,
@@ -4989,6 +5295,7 @@ fn native_eligibility_report(
                 .then(|| {
                     function_loop_backedge_with_arena_allocation(
                         function,
+                        &artifact.functions,
                         &allocation_sites[index],
                         &reaches_native_arena_allocation,
                     )
@@ -5077,6 +5384,7 @@ fn native_eligibility_report(
 
 fn loop_backedge_allocates_arena_values(
     function: &Function,
+    functions: &[Function],
     sites: &[bool],
     reaches_native_arena_allocation: &[bool],
     ip: usize,
@@ -5094,10 +5402,27 @@ fn loop_backedge_allocates_arena_values(
                     .get(*callee)
                     .copied()
                     .unwrap_or(false),
-                Op::CallFn(_) => reaches_native_arena_allocation
-                    .last()
-                    .copied()
-                    .unwrap_or(false),
+                // Only the functions a value of the called value's type is made from.
+                Op::CallFn(argc) => {
+                    reaches_native_arena_allocation
+                        .last()
+                        .copied()
+                        .unwrap_or(false)
+                        && function_value_call_targets(
+                            function,
+                            functions,
+                            &function_value_signatures(functions),
+                            target + offset,
+                            *argc,
+                        )
+                        .iter()
+                        .any(|callee| {
+                            reaches_native_arena_allocation
+                                .get(*callee)
+                                .copied()
+                                .unwrap_or(false)
+                        })
+                }
                 _ => sites.get(target + offset).copied().unwrap_or(false),
             })
     })
@@ -5105,11 +5430,18 @@ fn loop_backedge_allocates_arena_values(
 
 fn function_loop_backedge_with_arena_allocation(
     function: &Function,
+    functions: &[Function],
     sites: &[bool],
     reaches_native_arena_allocation: &[bool],
 ) -> Option<usize> {
     (0..function.code.len()).find(|ip| {
-        loop_backedge_allocates_arena_values(function, sites, reaches_native_arena_allocation, *ip)
+        loop_backedge_allocates_arena_values(
+            function,
+            functions,
+            sites,
+            reaches_native_arena_allocation,
+            *ip,
+        )
     })
 }
 
