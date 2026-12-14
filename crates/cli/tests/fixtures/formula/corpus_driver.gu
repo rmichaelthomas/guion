@@ -1,0 +1,152 @@
+import "std:formula"
+import "std:decimal"
+import "std:json"
+import "std:fs"
+
+# Runs every case of language/conformance/formula-1/cases.jsonl (one JSON object per line, see the README
+# there) through formula_compile and formula_eval and prints one line per difference, naming the case id,
+# then the number of cases run. The expected result is compared as the corpus writes it: the decimal text of
+# a number is the text decimal_to_text gives for the computed value. The file is read a line at a time, so
+# the corpus may grow past max_file_bytes.
+
+fn text_of(j: Json, key: Text) -> Text:
+    return json_as_text(json_get(j, key))
+
+fn parse_num(t: Text) -> Decimal:
+    match decimal_parse(t):
+        Ok(d):
+            return d
+        Err(e):
+            print("BAD NUMBER " + t)
+            return decimal_zero()
+
+fn fvalue(j: Json) -> FValue:
+    let kind = text_of(j, "kind")
+    if kind == "empty":
+        return fv_empty()
+    if kind == "number":
+        return fv_number(parse_num(text_of(j, "number")))
+    if kind == "date":
+        return fv_date(decimal_to_int(parse_num(text_of(j, "number"))))
+    if kind == "text":
+        return fv_text(text_of(j, "text"))
+    if kind == "bool":
+        return fv_bool(json_as_bool(json_get(j, "flag")))
+    if kind == "money":
+        return fv_money(parse_num(text_of(j, "number")), text_of(j, "text"))
+    if kind == "error":
+        return fv_error(text_of(j, "text"))
+    print("BAD KIND " + kind)
+    return fv_empty()
+
+fn same(got: FValue, exp: Json) -> Bool:
+    let kind = text_of(exp, "kind")
+    if got.kind != kind:
+        return false
+    if kind == "empty":
+        return true
+    if kind == "number" or kind == "date":
+        return decimal_to_text(got.number) == text_of(exp, "number")
+    if kind == "money":
+        return decimal_to_text(got.number) == text_of(exp, "number") and got.text == text_of(exp, "text")
+    if kind == "bool":
+        return got.flag == json_as_bool(json_get(exp, "flag"))
+    return got.text == text_of(exp, "text")
+
+fn describe(v: FValue) -> Text:
+    if v.kind == "empty":
+        return "empty"
+    if v.kind == "number" or v.kind == "date":
+        return v.kind + " " + decimal_to_text(v.number)
+    if v.kind == "money":
+        return "money " + decimal_to_text(v.number) + " " + v.text
+    if v.kind == "bool":
+        if v.flag:
+            return "bool true"
+        return "bool false"
+    return v.kind + " " + v.text
+
+fn describe_json(j: Json) -> Text:
+    return json_stringify(j)
+
+fn run_case(line: Text) -> Text:
+    var j = json_null()
+    match json_parse(line):
+        Ok(parsed):
+            set j = parsed
+        Err(e):
+            return "UNREADABLE LINE"
+    let id = text_of(j, "id")
+    var values: Map[Text, FValue] = {}
+    match json_keys_native(json_get(j, "values")):
+        Ok(keys):
+            for key in keys:
+                set values = map_set(values, key, fvalue(json_get(json_get(j, "values"), key)))
+        Err(e):
+            return id + ": values is not an object"
+    var blocks: List[List[List[FValue]]] = []
+    let jb = json_get(j, "blocks")
+    for bi in range(0, json_len(jb)):
+        var rows: List[List[FValue]] = []
+        let jrows = json_index(jb, bi)
+        for ri in range(0, json_len(jrows)):
+            var cells: List[FValue] = []
+            let jrow = json_index(jrows, ri)
+            for ci in range(0, json_len(jrow)):
+                set cells = list_push(cells, fvalue(json_index(jrow, ci)))
+            set rows = list_push(rows, cells)
+        set blocks = list_push(blocks, rows)
+    var version = 1
+    if json_has(j, "version"):
+        set version = json_as_int(json_get(j, "version"))
+    let now_ms = json_as_int(json_get(j, "now_ms"))
+    let zone = text_of(j, "zone")
+    let source = text_of(j, "source")
+    match formula_compile(source, version):
+        Ok(f):
+            let got = formula_eval(f, values, blocks, now_ms, zone)
+            if json_has(j, "expected_error"):
+                return id + ": expected a compile error, got " + describe(got)
+            if same(got, json_get(j, "expected")):
+                return ""
+            return id + ": expected " + describe_json(json_get(j, "expected")) + ", got " + describe(got)
+        Err(e):
+            if not json_has(j, "expected_error"):
+                let shown = describe_json(json_get(j, "expected"))
+                return f"{id}: expected {shown}, got compile error {e.code} {e.start}..{e.end}"
+            let want = json_get(j, "expected_error")
+            if e.code == text_of(want, "code") and e.start == json_as_int(json_get(want, "start")) and e.end == json_as_int(json_get(want, "end")):
+                return ""
+            return f"{id}: expected {describe_json(want)}, got {e.code} {e.start}..{e.end}"
+
+fn main() -> Int:
+    var count = 0
+    var bad = 0
+    match fs_open_lines("cases.jsonl"):
+        Ok(reader):
+            var more = true
+            while more:
+                match fs_next_line(reader):
+                    Ok(Some(line)):
+                        if line.text == "":
+                            continue
+                        set count = count + 1
+                        let result = run_case(line.text)
+                        if result != "":
+                            set bad = bad + 1
+                            print("MISMATCH " + result)
+                    Ok(None):
+                        set more = false
+                    Err(e):
+                        print("cannot read cases.jsonl")
+                        return 1
+            match fs_close_reader(reader):
+                Ok(u):
+                    pass
+                Err(e):
+                    pass
+        Err(e):
+            print("cannot open cases.jsonl")
+            return 1
+    print(f"cases {count} mismatches {bad}")
+    return 0
