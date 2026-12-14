@@ -15,7 +15,14 @@ Sections (later phases add more):
   dectest   Section A, Mike Cowlishaw's General Decimal Arithmetic test cases (speleotrove.com),
             pinned by SHA-256: add, subtract, multiply, divide, divideint, remainder and quantize.
   float     Section A, decimal_to_float(decimal_from_float(x)) == x for 100,000 seeded Float64 values.
-  a         the three sections above.
+  elementary
+            Section A, the correctly rounded elementary functions: sqrt, exp, ln, log10, log, pow, sin,
+            cos, tan, asin, acos, atan and atan2, 100,000 seeded cases each (half near the hard
+            regions: exact squares and powers, ties, the edges of the range, near 1, near multiples of
+            pi/2, huge and tiny arguments), against Python's decimal at 60 to 800 digits (series for
+            the trigonometric functions, computed twice at two ladders of precision), rounded once;
+            and decimal_pi.
+  a         the four sections above.
   guion     Section D, the formula language is Guion: seeded random formulas over numbers, text and
             booleans (operators, parentheses, if, abs, round, trunc, int, power, iserror and the
             function forms of and, or, not) are evaluated by formula_eval and, as the same expression
@@ -203,6 +210,34 @@ fn run_case(line: Text) -> Text:
         return f"int {decimal_to_int(pair(f[1]))}"
     if op == "from_int":
         return show(decimal_from_int(int_of(f[3])))
+    if op == "sqrt":
+        return show(decimal_sqrt(pair(f[1])))
+    if op == "exp":
+        return show(decimal_exp(pair(f[1])))
+    if op == "ln":
+        return show(decimal_ln(pair(f[1])))
+    if op == "log10":
+        return show(decimal_log10(pair(f[1])))
+    if op == "pow":
+        return show(decimal_pow(pair(f[1]), pair(f[2])))
+    if op == "sin":
+        return show(decimal_sin(pair(f[1])))
+    if op == "cos":
+        return show(decimal_cos(pair(f[1])))
+    if op == "tan":
+        return show(decimal_tan(pair(f[1])))
+    if op == "asin":
+        return show(decimal_asin(pair(f[1])))
+    if op == "acos":
+        return show(decimal_acos(pair(f[1])))
+    if op == "atan":
+        return show(decimal_atan(pair(f[1])))
+    if op == "atan2":
+        return show(decimal_atan2(pair(f[1]), pair(f[2])))
+    if op == "log":
+        return show(decimal_log(pair(f[1]), pair(f[2])))
+    if op == "pi":
+        return show(Ok(decimal_pi()))
     return "unknown op " + op
 
 fn main() -> Int:
@@ -1796,12 +1831,578 @@ def section_guion(args, guion, summary):
     return not bad and len(formulas) > 0
 
 
-SECTIONS = {"decimal": section_decimal, "dectest": section_dectest, "float": section_float, "guion": section_guion}
+# ---- Section: elementary -------------------------------------------------------------------------
+#
+# The oracle for sqrt, exp, ln, log10 and power is Python's decimal module at a working precision P
+# (60, then 120, 300, 800 digits) in a context with no exponent limits; the value it gives is within
+# one unit of its last place (correctly rounded for sqrt, exp, ln and log10; for power, which the
+# module computes from exp and ln, a bound of two units is used). The answer is the CTX rounding of
+# both ends of that bound when they agree, so every expected value is the exact value rounded once.
+# Results the module flags exact are rounded directly. For the trigonometric functions there is no
+# function in the module: they are computed here at the same precisions with series (Taylor for sin
+# and cos after reducing x by a multiple of pi/2 taken from 7,400 digits of pi by Machin's formula;
+# Euler's series for atan after one halving; asin x = 2 atan(x / (1 + sqrt(1 - x^2))), acos x =
+# 2 atan(sqrt((1 - x) / (1 + x)))), with a bound of three units, and the whole computation is repeated
+# at a second ladder of precisions (75, 150, 330, 830); the two must give the same answer.
+
+ELEM_OPS = ["sqrt", "exp", "ln", "log10", "log", "pow", "sin", "cos", "tan", "asin", "acos", "atan", "atan2"]
+ELEM_LADDER = (60, 120, 300, 800)
+ELEM_LADDER_2 = (75, 150, 330, 830)
+PI_DIGITS = 7400
+_PI_INT = []
+
+
+def _arctan_inv(x, scale):
+    total = term = scale // x
+    x2 = x * x
+    n = 1
+    sign = -1
+    while term:
+        term //= x2
+        total += sign * (term // (2 * n + 1))
+        sign = -sign
+        n += 1
+    return total
+
+
+def pi_int():
+    """floor(pi x 10^PI_DIGITS), from Machin's formula with 30 guard digits."""
+    if not _PI_INT:
+        scale = 10 ** (PI_DIGITS + 30)
+        _PI_INT.append((4 * (4 * _arctan_inv(5, scale) - _arctan_inv(239, scale))) // 10**30)
+    return _PI_INT[0]
+
+
+def wide(prec):
+    return decimal.Context(prec=prec, rounding=decimal.ROUND_HALF_EVEN, Emin=decimal.MIN_EMIN,
+                           Emax=decimal.MAX_EMAX, traps=[], flags=[], clamp=0)
+
+
+def pi_at(ctx):
+    n = ctx.prec + 10
+    return ctx.plus(dec(pi_int() // 10 ** (PI_DIGITS - n), -n))
+
+
+def settle(compute, ladder, tol, tie=0):
+    """The expected line: compute(ctx) at each precision of the ladder until both ends of the bound round
+    alike in CTX. compute returns a Decimal or an error line.
+
+    tie: when no precision decides, the value is within a few units of the 800th digit of a halfway
+    point. For power that means an exact value (tie=0: rounded as it is). For sin, tan, atan and asin of
+    a tiny argument it means the argument itself is halfway (a 35-digit argument, or the quotient of
+    atan2), and the cubic term of the series, whose sign is known, decides: sin x and atan x lie below x
+    in magnitude (tie=-1), tan x and asin x above it (tie=+1)."""
+    last = None
+    for p in ladder:
+        ctx = wide(p)
+        value = compute(ctx)
+        if isinstance(value, str):
+            return value
+        if value.is_nan():
+            return err_line("R_DECIMAL_DOMAIN")
+        if value.is_infinite():
+            return err_line("R_DECIMAL_OVERFLOW")
+        if not ctx.flags[decimal.Inexact]:
+            return finish(lambda: CTX.plus(value))
+        if value == 0:
+            # Below the context's own exponent limit (about 10^-10^18): far below CTX's range.
+            return ok_line(Decimal(0))
+        unit = dec(tol, value.adjusted() - p + 1)
+        lo = finish(lambda: CTX.plus(BIG.subtract(value, unit)))
+        hi = finish(lambda: CTX.plus(BIG.add(value, unit)))
+        if lo == hi:
+            return lo
+        last = value
+    if tie != 0 and last is not None and last != 0:
+        nudged = BIG.multiply(last, BIG.add(Decimal(1), dec(tie, -1000)))
+        return finish(lambda: CTX.plus(nudged))
+    # Undecided at every precision: an exact value the module flagged inexact shows as a short
+    # coefficient followed by zeros at 800 digits.
+    if last is not None and last != 0:
+        c, e = parts(last)
+        if digits_of(c) <= 120:
+            return finish(lambda: CTX.plus(dec(c, e)))
+    return None
+
+
+def t_series_sin_cos(x, ctx):
+    """(sin x, cos x) at ctx.prec digits (ctx.prec + 20 inside)."""
+    w = wide(ctx.prec + 20)
+    c, e = parts(x)
+    if x.adjusted() < 0:
+        k = 0
+        r = x
+    else:
+        n = x.adjusted() + w.prec + 60
+        big_pi = pi_int() // 10 ** (PI_DIGITS - n)
+        x2 = 2 * c * 10 ** (e + n)
+        k = (2 * x2 + big_pi) // (2 * big_pi)
+        r = w.divide(Decimal(x2 - k * big_pi), dec(2, n))
+    r2 = w.multiply(r, r)
+    s = term = r
+    i = 1
+    while True:
+        term = w.divide(w.multiply(term, w.minus(r2)), Decimal((2 * i) * (2 * i + 1)))
+        if term == 0 or term.adjusted() < s.adjusted() - w.prec - 2:
+            break
+        s = w.add(s, term)
+        i += 1
+    co = term = Decimal(1)
+    i = 1
+    while True:
+        term = w.divide(w.multiply(term, w.minus(r2)), Decimal((2 * i - 1) * (2 * i)))
+        if term == 0 or term.adjusted() < -w.prec - 2:
+            break
+        co = w.add(co, term)
+        i += 1
+    q = k % 4
+    sin_x, cos_x = [(s, co), (co, w.minus(s)), (w.minus(s), w.minus(co)), (w.minus(co), s)][q]
+    ctx.flags[decimal.Inexact] = True
+    return ctx.plus(sin_x), ctx.plus(cos_x)
+
+
+def t_atan(x, ctx):
+    """atan x at ctx.prec digits: pi/2 - atan(1/x) above 1; one halving, then Euler's series."""
+    w = wide(ctx.prec + 20)
+    if x == 0:
+        return Decimal(0)
+    if x.copy_abs() > 1:
+        half = w.divide(pi_at(w), 2)
+        inner = t_atan(w.divide(Decimal(1), x), w)
+        return ctx.plus(w.subtract(half, inner) if x > 0 else w.subtract(w.minus(half), inner))
+    t = w.divide(x, w.add(1, w.sqrt(w.add(1, w.multiply(x, x)))))
+    t2 = w.multiply(t, t)
+    one_t2 = w.add(1, t2)
+    y = w.divide(t2, one_t2)
+    term = w.divide(t, one_t2)
+    total = term
+    n = 0
+    while True:
+        n += 1
+        term = w.divide(w.multiply(w.multiply(term, y), 2 * n), 2 * n + 1)
+        if term == 0 or term.adjusted() < total.adjusted() - w.prec - 2:
+            break
+        total = w.add(total, term)
+    ctx.flags[decimal.Inexact] = True
+    return ctx.plus(w.multiply(2, total))
+
+
+def o_elem(op, a, b, ladder):
+    x = dec(*a)
+    y = dec(*b) if b is not None else None
+    if op == "sqrt":
+        if x < 0:
+            return err_line("R_DECIMAL_DOMAIN")
+        return settle(lambda c: c.sqrt(x), ladder, 1)
+    if op == "exp":
+        return settle(lambda c: c.exp(x), ladder, 1)
+    if op == "ln":
+        if x <= 0:
+            return err_line("R_DECIMAL_DOMAIN")
+        return settle(lambda c: c.ln(x), ladder, 1)
+    if op == "log10":
+        if x <= 0:
+            return err_line("R_DECIMAL_DOMAIN")
+        return settle(lambda c: c.log10(x), ladder, 1)
+    if op == "log":
+        if x <= 0 or y <= 0 or y == 1:
+            return err_line("R_DECIMAL_DOMAIN")
+        if x == 1:
+            return ok_line(Decimal(0))
+        return settle(lambda c: c.divide(c.ln(x), c.ln(y)), ladder, 3)
+    if op == "pow":
+        if y == 0:
+            return err_line("R_DIV_ZERO") if x == 0 else ok_line(Decimal(1))
+        if x == 0:
+            return ok_line(Decimal(0)) if y > 0 else err_line("R_DIV_ZERO")
+        if x < 0 and y != y.to_integral_value(context=BIG):
+            return err_line("R_DECIMAL_DOMAIN")
+        return settle(lambda c: c.power(x, y), ladder, 2)
+    if op in ("sin", "cos", "tan"):
+        if x.adjusted() > EMAX:
+            return err_line("R_DECIMAL_OVERFLOW")
+        if x == 0:
+            return ok_line(Decimal(1 if op == "cos" else 0))
+        def f(c):
+            s, co = t_series_sin_cos(x, c)
+            return {"sin": s, "cos": co, "tan": c.divide(s, co) if op == "tan" else None}[op]
+        return settle(f, ladder, 3, {"sin": -1, "cos": 0, "tan": 1}[op])
+    if op == "atan":
+        if x == 0:
+            return ok_line(Decimal(0))
+        return settle(lambda c: t_atan(x, c), ladder, 3, -1)
+    if op in ("asin", "acos"):
+        if x.copy_abs() > 1:
+            return err_line("R_DECIMAL_DOMAIN")
+        if op == "asin" and x == 0:
+            return ok_line(Decimal(0))
+        if op == "acos" and x == 1:
+            return ok_line(Decimal(0))
+        def f(c):
+            w = wide(c.prec + 20)
+            if op == "asin":
+                if x.copy_abs() == 1:
+                    v = w.divide(pi_at(w), 2 if x > 0 else -2)
+                else:
+                    inner = w.divide(x, w.add(1, w.sqrt(w.multiply(w.subtract(1, x), w.add(1, x)))))
+                    v = w.multiply(2, t_atan(inner, w))
+            else:
+                if x == -1:
+                    v = pi_at(w)
+                else:
+                    v = w.multiply(2, t_atan(w.sqrt(w.divide(w.subtract(1, x), w.add(1, x))), w))
+            c.flags[decimal.Inexact] = True
+            return c.plus(v)
+        return settle(f, ladder, 3, 1 if op == "asin" else 0)
+    if op == "atan2":
+        if x == 0 and y == 0:
+            return err_line("R_DECIMAL_DOMAIN")
+        if x == 0:
+            return ok_line(Decimal(0)) if y > 0 else settle(lambda c: c.plus(pi_at(c)), ladder, 3)
+        def f(c):
+            w = wide(c.prec + 20)
+            pi = pi_at(w)
+            if y == 0:
+                v = w.divide(pi, 2 if x > 0 else -2)
+            else:
+                v = t_atan(w.divide(x, y), w)
+                if y < 0:
+                    v = w.add(v, pi) if x >= 0 else w.subtract(v, pi)
+            c.flags[decimal.Inexact] = True
+            return c.plus(v)
+        return settle(f, ladder, 3, -1 if y > 0 else 0)
+    raise ValueError(op)
+
+
+def o_elem_checked(op, a, b):
+    first = o_elem(op, a, b, ELEM_LADDER)
+    if op in ("sin", "cos", "tan", "asin", "acos", "atan", "atan2"):
+        second = o_elem(op, a, b, ELEM_LADDER_2)
+        if first != second:
+            return None
+    return first
+
+
+def e_num(r, lo, hi, digits=None, sign=None):
+    """A value with the given digit count (random 1 to 34 by default) and adjusted exponent in lo..hi."""
+    d = digits or r.choice([1, 2, 3, 5, 8, 12, 17, 20, 25, 30, 33, 34, 34, 34])
+    c = rnd_digits(r, d)
+    adj = r.randint(lo, hi)
+    if sign is None:
+        sign = r.choice([1, -1])
+    return sign * c, adj - d + 1
+
+
+def e_round34(value, sign=1):
+    """The 34-digit rounding of a positive exact Decimal, as (coefficient, exponent)."""
+    v = CTX.plus(value)
+    c, e = parts(v)
+    return sign * c, e
+
+
+def e_near_one(r):
+    j = r.randint(1, 34)
+    k = rnd_digits(r, r.randint(1, max(1, 34 - j)))
+    v = BIG.add(Decimal(1), dec(r.choice([1, -1]) * k, -j - digits_of(k) + 1))
+    return e_round34(v) if v > 0 else (1, 0)
+
+
+def e_pi_multiple(r):
+    k = r.choice([r.randint(1, 40), r.randint(1, 10**4), r.randint(1, 10**8), r.randint(1, 10**30)])
+    n = 120
+    v = dec(k * (pi_int() // 10 ** (PI_DIGITS - n)), -n - 1)  # k pi / 2, to 120 places
+    v = BIG.multiply(v, Decimal(5))  # k pi/2 = k pi x 5 x 10^-1
+    c, e = e_round34(v)
+    if r.random() < 0.5:
+        c += r.choice([-1, 1, -2, 2, 0])
+    return c * r.choice([1, -1]), e
+
+
+def gen_elem(op, r):
+    hard = r.random() < 0.5
+    if op == "sqrt":
+        if not hard:
+            return (e_num(r, -6176, 6144, sign=1) if r.random() < 0.8 else rnd_dec(r)), None
+        k = r.random()
+        if k < 0.3:
+            root = rnd_digits(r, r.randint(1, 17))
+            return (root * root + r.choice([0, 0, 0, 1, -1]), 2 * r.randint(-3000, 3000) + r.choice([0, 0, 1])), None
+        if k < 0.5:
+            head = rnd_digits(r, 34)
+            return ((10 * head + 5) ** 2, 2 * r.randint(-60, 20)), None  # a 70-digit square: sqrt is a tie
+        if k < 0.6:
+            return (r.choice([1, 4, 9, 2, 10]), r.choice([-6176, -6175, 6144, 0, 1])), None
+        if k < 0.8:
+            return e_num(r, -6176, -6100, sign=1), None
+        return e_num(r, 6100, 6144, digits=34, sign=1), None
+    if op == "exp":
+        if not hard:
+            return e_num(r, -40, 3), None
+        k = r.random()
+        if k < 0.2:
+            return e_num(r, 4, 4, digits=r.choice([5, 10, 34]), sign=r.choice([1, -1])), None
+        if k < 0.35:
+            v = BIG.add(Decimal("14149.72"), dec(r.randint(-30000, 30000), -5))  # near the overflow edge
+            return e_round34(v), None
+        if k < 0.5:
+            v = BIG.add(Decimal("-14220"), dec(r.randint(-150000, 150000), -4))  # subnormal results
+            return e_round34(v, 1) if v > 0 else (lambda p: (-p[0], p[1]))(e_round34(-v)), None
+        if k < 0.65:
+            return e_num(r, -6176, -35), None
+        if k < 0.75:
+            return e_num(r, 5, 6144), None
+        if k < 0.85:
+            return (r.randint(-300, 300), 0), None
+        # near k ln 10: results near a power of ten
+        kk = r.randint(-6000, 6000)
+        v = BIG.multiply(Decimal(kk), wide(80).ln(Decimal(10)))
+        c, e = e_round34(abs(v))
+        return ((c if v > 0 else -c) + r.choice([0, 1, -1]), e), None
+    if op in ("ln", "log10"):
+        if not hard:
+            return (e_num(r, -6176, 6144, sign=1) if r.random() < 0.9 else rnd_dec(r)), None
+        k = r.random()
+        if k < 0.4:
+            return e_near_one(r), None
+        if k < 0.55:
+            return (r.choice([1, 1, 1, 2, 5]) * (1 if r.random() < 0.7 else 10**r.randint(0, 3)), r.randint(-6176, 6144)), None
+        if k < 0.7:
+            # 10^k (1 +- tiny): log10 near a whole number
+            return (10**33 + r.choice([1, -1]) * rnd_digits(r, r.randint(1, 5)), r.randint(-6000, 6000)), None
+        if k < 0.8:
+            return r.choice([(14142136, -7), (1414213562373095048801688724209698, -33),
+                             (7071067811865475244008443621048490, -34), (28284271, -7), (56568542, -7),
+                             (70710678, -8), (70710678, -7)]), None
+        if k < 0.9:
+            return e_num(r, -6176, -6143, sign=1), None
+        return (r.choice([0, -1, -5]) * rnd_digits(r, 3), 0), None
+    if op == "log":
+        if not hard:
+            return e_num(r, -6176, 6144, sign=1), e_num(r, -40, 40, sign=1)
+        k = r.random()
+        if k < 0.35:
+            g = r.choice([2, 3, 5, 7, 2, 4, 6, 12])
+            s_, t_ = r.randint(-40, 40), r.choice([1, 2, 3, 4, 5, 8, 10, 16, 20, 25])
+            t_ *= r.choice([1, -1])
+            def gpow(n):  # g^n exactly; a negative n only for g of the form 2^a 5^b
+                if n >= 0:
+                    return parts(dec(g**n, 0))
+                inv = {2: (5, 1), 4: (25, 2), 5: (2, 1)}.get(g)
+                if inv is None:
+                    return parts(dec(g ** (-n), 0))
+                return parts(dec(inv[0] ** (-n), -inv[1] * (-n)))
+            xv = gpow(s_)
+            bv = gpow(t_)
+            if digits_of(xv[0]) > 34 or digits_of(bv[0]) > 34 or bv == (1, 0):
+                return (8, 0), (2, 0)
+            return xv, bv
+        if k < 0.5:
+            return (1, r.randint(-6176, 6144)), (1, r.choice([1, -1]) * r.randint(1, 200))
+        if k < 0.65:
+            return e_num(r, -6176, 6144, sign=1), e_near_one(r)
+        if k < 0.8:
+            return e_near_one(r), e_num(r, -10, 10, sign=1)
+        if k < 0.9:
+            return (r.choice([0, 1, -3, 5]), r.randint(-3, 3)), (r.choice([0, 1, -2, 10, 2]), r.choice([0, 0, -1]))
+        return e_num(r, -6176, 6144, sign=1), e_num(r, -6176, 6144, sign=1)
+    if op == "pow":
+        return gen_pow_elem(r, hard)
+    if op in ("sin", "cos", "tan"):
+        if not hard:
+            return e_num(r, -12, 3), None
+        k = r.random()
+        if k < 0.45:
+            return e_pi_multiple(r), None
+        if k < 0.7:
+            return e_num(r, 4, 6144), None
+        if k < 0.8:
+            return e_num(r, -6176, -13), None
+        if k < 0.85:
+            # a 35-digit argument ending in 5 (built directly; a tie if the function were the identity)
+            return ((10 * rnd_digits(r, 34) + 5) * r.choice([1, -1]), r.randint(-6000, -100)), None
+        return (r.randint(-1000, 1000), 0), None
+    if op in ("asin", "acos"):
+        if not hard:
+            return e_num(r, -12, -1), None
+        k = r.random()
+        if k < 0.4:
+            c, e = e_near_one(r)
+            if BIG.compare(dec(c, e), Decimal(1)) > 0:
+                c, e = parts(BIG.subtract(Decimal(2), dec(c, e)))
+            return (c * r.choice([1, -1]), e), None
+        if k < 0.55:
+            return e_num(r, -6176, -13), None
+        if k < 0.6:
+            return ((10 * rnd_digits(r, 34) + 5) * r.choice([1, -1]), r.randint(-6000, -100)), None
+        if k < 0.75:
+            return (r.choice([1, -1, 5, -5, 0, 7071067811865475244008443621048490]), r.choice([0, -1, -34])), None
+        if k < 0.85:
+            return e_num(r, 0, 3), None  # beyond 1 (or exactly 1)
+        return (r.choice([1, -1]) * (10**34 - r.randint(1, 1000)), -34), None
+    if op == "atan":
+        if not hard:
+            return e_num(r, -12, 12), None
+        k = r.random()
+        if k < 0.3:
+            c, e = e_near_one(r)
+            return (c * r.choice([1, -1]), e), None
+        if k < 0.6:
+            return e_num(r, 13, 6144), None
+        if k < 0.85:
+            return e_num(r, -6176, -13), None
+        if k < 0.9:
+            return ((10 * rnd_digits(r, 34) + 5) * r.choice([1, -1]), r.randint(-6000, -100)), None
+        return (r.choice([1, -1]) * r.choice([1, 2, 3, 10, 999]), 0), None
+    if op == "atan2":
+        if not hard:
+            return e_num(r, -12, 12), e_num(r, -12, 12)
+        k = r.random()
+        if k < 0.25:
+            return e_num(r, -6176, 6144), e_num(r, -6176, 6144)
+        if k < 0.35:
+            # y / x a 35-digit number ending in 5, tiny: a tie if atan were the identity
+            e2 = r.randint(-3000, 3000)
+            return ((2 * rnd_digits(r, 34) + 1) * r.choice([1, -1]), e2 - r.randint(100, 3000)), (2 * r.choice([1, -1]), e2)
+        if k < 0.5:
+            y = e_num(r, -6176, -40)
+            return y, e_num(r, -5, 5, sign=-1)  # near +-pi
+        if k < 0.65:
+            c = rnd_digits(r, r.randint(1, 34))
+            e = r.randint(-50, 50)
+            return (c * r.choice([1, -1]), e), (c * r.choice([1, -1]) + r.choice([0, 0, 1, -1]), e)
+        if k < 0.8:
+            return (r.choice([0, 0, 1, -1]) * rnd_digits(r, 3), r.randint(-10, 10)), (r.choice([0, 1, -1]) * rnd_digits(r, 3), r.randint(-10, 10))
+        return e_num(r, -40, 40), e_num(r, -40, 40)
+    raise ValueError(op)
+
+
+def gen_pow_elem(r, hard):
+    if not hard:
+        return e_num(r, -30, 30, sign=1), e_num(r, -8, 1)
+    k = r.random()
+    if k < 0.2:
+        # exact: x = root^q x 10^(q k), y = p / q
+        q = r.choice([2, 2, 2, 4, 5, 8, 10, 16, 20, 25, 40, 50])
+        root = r.randint(2, 10 ** max(1, 34 // q))
+        while root % 10 == 0:
+            root += 1
+        xc = root**q
+        if digits_of(xc) > 34:
+            xc = root * root
+            q = 2
+        xe = q * r.randint(-200 // q, 200 // q)
+        p = r.choice([1, -1]) * r.randint(1, 3 * q)
+        yv = BIG.divide(Decimal(p), Decimal(q))
+        return (xc, xe), parts(yv)
+    if k < 0.3:
+        n = r.randint(-6000, 6000)
+        yv = BIG.divide(Decimal(r.randint(-40, 40)), Decimal(r.choice([2, 4, 5, 8, 16, 3125])))
+        if yv == 0:
+            yv = Decimal("0.5")
+        return (1, n), parts(yv)
+    if k < 0.4:
+        # negative base: integer exponents (small, huge) and fractional ones
+        x = e_num(r, -5, 5, sign=-1)
+        y = r.choice([(r.randint(-50, 50) or 3, 0), (rnd_digits(r, r.randint(10, 20)), 0),
+                      (rnd_digits(r, 3), r.randint(1, 5)), e_num(r, -3, 2)])
+        return x, y
+    if k < 0.5:
+        return e_near_one(r), e_num(r, 10, 40)
+    if k < 0.6:
+        # near the range's edges
+        return (r.choice([10, 2, 3, 7, 9999]), r.choice([0, -1, -2, 0])), e_num(r, 3, 4, digits=34)
+    if k < 0.7:
+        return ((r.choice([0, 0, 1, 5]) * rnd_digits(r, 2)), r.randint(-3, 3)), (r.choice([0, 1, -1]) * rnd_digits(r, 2), r.randint(-2, 1))
+    if k < 0.8:
+        head = rnd_digits(r, 34)
+        return ((10 * head + 5) ** 2, 2 * r.randint(-60, 0)), (r.choice([5, 15, 25]), -1)  # a tie at 0.5
+    if k < 0.9:
+        return e_num(r, -6176, 6144, sign=1), e_num(r, -40, 0)
+    return e_num(r, -30, 30, sign=1), (r.choice([1, -1]) * rnd_digits(r, r.randint(1, 12)), 0)
+
+
+def elem_chunk(job):
+    op, seed, count = job
+    r = random.Random(seed)
+    out = []
+    undecided = 0
+    while len(out) < count:
+        a, b = gen_elem(op, r)
+        expected = o_elem_checked(op, a, b)
+        if expected is None:
+            undecided += 1
+            continue
+        bpart = fmt(b) if b is not None else ""
+        out.append((f"{op}\t{fmt(a)}\t{bpart}\t", expected))
+    return out, undecided
+
+
+def section_elementary(args, guion, summary):
+    started = time.time()
+    results = {}
+    total_cases = 0
+    total_bad = 0
+    total_undecided = 0
+    chunk = 1000
+    for index, op in enumerate(ELEM_OPS):
+        op_started = time.time()
+        jobs = []
+        left = args.cases
+        n = 0
+        while left > 0:
+            jobs.append((op, args.seed * 1000003 + index * 10007 + n, min(chunk, left)))
+            left -= chunk
+            n += 1
+        with concurrent.futures.ProcessPoolExecutor(max_workers=args.jobs) as pool:
+            parts_ = list(pool.map(elem_chunk, jobs))
+        cases = [c for p, _ in parts_ for c in p]
+        undecided = sum(u for _, u in parts_)
+        oracle_seconds = time.time() - op_started
+        lines = [c[0] for c in cases]
+        guion_started = time.time()
+        got = guion.run(DRIVER, lines, chunk=2000)
+        guion_seconds = time.time() - guion_started
+        bad = [(lines[i], cases[i][1], got[i]) for i in range(len(lines)) if got[i] != cases[i][1]]
+        histogram = {}
+        for _, expected in cases:
+            key = expected.split(" ")[0] + (":" + expected.split(" ")[1] if expected.startswith("err") else "")
+            histogram[key] = histogram.get(key, 0) + 1
+        results[op] = {"cases": len(cases), "disagreements": len(bad), "results": histogram,
+                       "oracle_undecided_skipped": undecided, "oracle_seconds": round(oracle_seconds, 1),
+                       "guion_seconds": round(guion_seconds, 1)}
+        total_cases += len(cases)
+        total_bad += len(bad)
+        total_undecided += undecided
+        print(f"  {op:<6} {len(cases):>7} cases  {len(bad)} disagreements  ({undecided} oracle-undecided redrawn; "
+              f"oracle {oracle_seconds:.0f} s, guion {guion_seconds:.0f} s)  {histogram}")
+        for line, expected, actual in bad[:8]:
+            print(f"    DISAGREE {line!r}\n      python: {expected}\n      guion:  {actual}")
+    pi_got = guion.run(DRIVER, ["pi\t\t\t"])[0]
+    pi_expected = finish(lambda: CTX.plus(dec(pi_int() // 10 ** (PI_DIGITS - 60), -60)))
+    pi_ok = pi_got == pi_expected
+    print(f"  pi     {pi_got} ({'agrees' if pi_ok else 'DISAGREES: ' + pi_expected})")
+    out = {
+        "seed": args.seed,
+        "cases_per_function": args.cases,
+        "functions": results,
+        "cases": total_cases,
+        "disagreements": total_bad + (0 if pi_ok else 1),
+        "oracle_undecided_redrawn": total_undecided,
+        "pi": {"guion": pi_got, "python": pi_expected},
+        "ladders": {"first": list(ELEM_LADDER), "second_for_trigonometry": list(ELEM_LADDER_2)},
+        "seconds": round(time.time() - started, 1),
+    }
+    summary["elementary"] = out
+    print(f"elementary oracle: {total_cases} cases, {out['disagreements']} disagreements ({out['seconds']} s)")
+    return out["disagreements"] == 0 and total_cases > 0
+
+
+SECTIONS = {"decimal": section_decimal, "elementary": section_elementary, "dectest": section_dectest, "float": section_float, "guion": section_guion}
 
 
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("section", choices=["decimal", "dectest", "float", "a", "guion"])
+    p.add_argument("section", choices=["decimal", "dectest", "float", "elementary", "a", "guion"])
     p.add_argument("--guion", default=os.path.join(REPO, "target", "release", "guion"))
     p.add_argument("--out", default=os.path.join(REPO, "target", "verify-decimal-and-formula", "crosscheck.json"))
     p.add_argument("--cases", type=int, default=100000)
@@ -1830,7 +2431,7 @@ def main(argv):
     summary["guion_version"] = guion.version()
     print(f"python {sys.version.split()[0]} ({sys.implementation.name}), "
           f"libmpdec {getattr(decimal, '__libmpdec_version__', 'n/a')}; guion {summary['guion_version']}")
-    names = ["decimal", "dectest", "float"] if args.section == "a" else [args.section]
+    names = ["decimal", "dectest", "float", "elementary"] if args.section == "a" else [args.section]
     ok = True
     for name in names:
         print(f"== {name}")

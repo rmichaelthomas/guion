@@ -4965,6 +4965,7 @@ fn the_header_comment_names_every_error_code_and_function() {
         "R_DECIMAL_OVERFLOW",
         "R_DIV_ZERO",
         "R_FLOAT_NONFINITE",
+        "R_DECIMAL_DOMAIN",
     ] {
         assert!(header.contains(code), "the header does not name {code}");
     }
@@ -4987,6 +4988,20 @@ fn the_header_comment_names_every_error_code_and_function() {
         "decimal_to_int",
         "decimal_to_float",
         "decimal_from_float",
+        "decimal_sqrt",
+        "decimal_exp",
+        "decimal_ln",
+        "decimal_log10",
+        "decimal_pow",
+        "decimal_sin",
+        "decimal_cos",
+        "decimal_tan",
+        "decimal_asin",
+        "decimal_acos",
+        "decimal_atan",
+        "decimal_atan2",
+        "decimal_pi",
+        "decimal_log",
     ] {
         assert!(header.contains(name), "the header does not describe {name}");
         assert!(
@@ -5096,4 +5111,602 @@ fn huge_exponents_and_digit_counts_do_not_recurse() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("R_INTEGER_LIMIT"), "{stderr}");
     assert!(!stderr.contains("R_CALL_DEPTH"), "{stderr}");
+}
+
+#[test]
+fn elementary_sqrt() {
+    // Expected values: Python decimal sqrt in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144), rounded once from a bound at 60+ digits
+    check(&[
+        (
+            r####"show(decimal_sqrt(p("2")))"####,
+            r####"1.414213562373095048801688724209698"####,
+        ),
+        (r####"show(decimal_sqrt(p("4")))"####, r####"2"####),
+        (r####"show(decimal_sqrt(p("0.0001")))"####, r####"0.01"####),
+        (
+            r####"show(decimal_sqrt(p("1e-6176")))"####,
+            r####"1e-3088"####,
+        ),
+        (
+            r####"show(decimal_sqrt(p("9.99e6144")))"####,
+            r####"3.1606961258558216545204213985699e+3072"####,
+        ),
+        (r####"show(decimal_sqrt(p("0")))"####, r####"0"####),
+        (
+            r####"show(decimal_sqrt(p("-1")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+        (r####"show(decimal_sqrt(p("1.21")))"####, r####"1.1"####),
+        (
+            r####"show(decimal_sqrt(p("1e1")))"####,
+            r####"3.162277660168379331998893544432719"####,
+        ),
+        (
+            r####"show(decimal_sqrt(p("12345678901234567890123456789012.34")))"####,
+            r####"3513641828820144.253111222381699882"####,
+        ),
+    ]);
+}
+
+#[test]
+fn elementary_exp() {
+    // Expected values: Python decimal exp in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144), rounded once from a bound at 60+ digits
+    check(&[
+        (
+            r####"show(decimal_exp(p("1")))"####,
+            r####"2.718281828459045235360287471352662"####,
+        ),
+        (r####"show(decimal_exp(p("0")))"####, r####"1"####),
+        (
+            r####"show(decimal_exp(p("-1")))"####,
+            r####"0.3678794411714423215955237701614609"####,
+        ),
+        (
+            r####"show(decimal_exp(p("0.5")))"####,
+            r####"1.648721270700128146848650787814164"####,
+        ),
+        (r####"show(decimal_exp(p("1e-40")))"####, r####"1"####),
+        (r####"show(decimal_exp(p("-1e-40")))"####, r####"1"####),
+        (
+            r####"show(decimal_exp(p("14149.72")))"####,
+            r####"R_DECIMAL_OVERFLOW"####,
+        ),
+        (
+            r####"show(decimal_exp(p("14150")))"####,
+            r####"R_DECIMAL_OVERFLOW"####,
+        ),
+        (
+            r####"show(decimal_exp(p("-14220")))"####,
+            r####"2e-6176"####,
+        ),
+        (r####"show(decimal_exp(p("-14250")))"####, r####"0"####),
+        (
+            r####"show(decimal_exp(p("100000")))"####,
+            r####"R_DECIMAL_OVERFLOW"####,
+        ),
+        (r####"show(decimal_exp(p("-100000")))"####, r####"0"####),
+        (
+            r####"show(decimal_exp(p("2.302585092994045684017991454684364")))"####,
+            r####"9.999999999999999999999999999999998"####,
+        ),
+        (r####"show(decimal_exp(p("1e-6000")))"####, r####"1"####),
+    ]);
+}
+
+#[test]
+fn elementary_ln() {
+    // Expected values: Python decimal ln in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144), rounded once from a bound at 60+ digits
+    check(&[
+        (
+            r####"show(decimal_ln(p("10")))"####,
+            r####"2.302585092994045684017991454684364"####,
+        ),
+        (
+            r####"show(decimal_ln(p("2")))"####,
+            r####"0.6931471805599453094172321214581766"####,
+        ),
+        (
+            r####"show(decimal_ln(p("0.5")))"####,
+            r####"-0.6931471805599453094172321214581766"####,
+        ),
+        (
+            r####"show(decimal_ln(p("1.000000000000000000000000000000001")))"####,
+            r####"9.999999999999999999999999999999995e-34"####,
+        ),
+        (
+            r####"show(decimal_ln(p("0.9999999999999999999999999999999999")))"####,
+            r####"-0.0000000000000000000000000000000001"####,
+        ),
+        (
+            r####"show(decimal_ln(p("1e-6176")))"####,
+            r####"-14220.76553433122614449511522413063"####,
+        ),
+        (
+            r####"show(decimal_ln(p("9.999999999999999999999999999999999e6144")))"####,
+            r####"14149.38539644841072829055748903542"####,
+        ),
+        (
+            r####"show(decimal_ln(p("0")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+        (
+            r####"show(decimal_ln(p("-2")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+        (r####"show(decimal_ln(p("1")))"####, r####"0"####),
+    ]);
+}
+
+#[test]
+fn elementary_log10() {
+    // Expected values: Python decimal log10 in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144), rounded once from a bound at 60+ digits
+    check(&[
+        (r####"show(decimal_log10(p("1000")))"####, r####"3"####),
+        (
+            r####"show(decimal_log10(p("1e-6176")))"####,
+            r####"-6176"####,
+        ),
+        (
+            r####"show(decimal_log10(p("2")))"####,
+            r####"0.301029995663981195213738894724493"####,
+        ),
+        (
+            r####"show(decimal_log10(p("0.5")))"####,
+            r####"-0.301029995663981195213738894724493"####,
+        ),
+        (
+            r####"show(decimal_log10(p("1.000000000000000000000000000000001")))"####,
+            r####"4.342944819032518276511289189166049e-34"####,
+        ),
+        (
+            r####"show(decimal_log10(p("0")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+        (
+            r####"show(decimal_log10(p("-10")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+        (r####"show(decimal_log10(p("1")))"####, r####"0"####),
+    ]);
+}
+
+#[test]
+fn elementary_sin() {
+    // Expected values: the cross-check script's oracle (Python decimal series at 60 and 75 digits, pi from Machin's formula), rounded once in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144)
+    check(&[
+        (
+            r####"show(decimal_sin(p("1")))"####,
+            r####"0.841470984807896506652502321630299"####,
+        ),
+        (
+            r####"show(decimal_sin(p("-1")))"####,
+            r####"-0.841470984807896506652502321630299"####,
+        ),
+        (
+            r####"show(decimal_sin(p("3.141592653589793238462643383279503")))"####,
+            r####"-1.158028306006248941790250554076922e-34"####,
+        ),
+        (
+            r####"show(decimal_sin(p("1e22")))"####,
+            r####"-0.8522008497671888017727058937530294"####,
+        ),
+        (
+            r####"show(decimal_sin(p("1e6000")))"####,
+            r####"-0.7249266534376325863453460198136025"####,
+        ),
+        (
+            r####"show(decimal_sin(p("1e-20")))"####,
+            r####"0.00000000000000000001"####,
+        ),
+        (r####"show(decimal_sin(p("0")))"####, r####"0"####),
+        (
+            r####"show(decimal_sin(p("0.5")))"####,
+            r####"0.4794255386042030002732879352155714"####,
+        ),
+        (
+            r####"show(decimal_sin(p("100")))"####,
+            r####"-0.5063656411097587936565576104597854"####,
+        ),
+        (
+            r####"show(decimal_sin(p("1.570796326794896619231321691639751")))"####,
+            r####"1"####,
+        ),
+    ]);
+}
+
+#[test]
+fn elementary_cos() {
+    // Expected values: the cross-check script's oracle (Python decimal series at 60 and 75 digits, pi from Machin's formula), rounded once in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144)
+    check(&[
+        (
+            r####"show(decimal_cos(p("1")))"####,
+            r####"0.5403023058681397174009366074429766"####,
+        ),
+        (r####"show(decimal_cos(p("0")))"####, r####"1"####),
+        (
+            r####"show(decimal_cos(p("3.141592653589793238462643383279503")))"####,
+            r####"-1"####,
+        ),
+        (
+            r####"show(decimal_cos(p("1.570796326794896619231321691639751")))"####,
+            r####"4.420985846996875529104874722961539e-34"####,
+        ),
+        (
+            r####"show(decimal_cos(p("1e22")))"####,
+            r####"0.5232147853951389454975944733847095"####,
+        ),
+        (
+            r####"show(decimal_cos(p("-0.5")))"####,
+            r####"0.8775825618903727161162815826038297"####,
+        ),
+        (r####"show(decimal_cos(p("1e-20")))"####, r####"1"####),
+    ]);
+}
+
+#[test]
+fn elementary_tan() {
+    // Expected values: the cross-check script's oracle (Python decimal series at 60 and 75 digits, pi from Machin's formula), rounded once in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144)
+    check(&[
+        (
+            r####"show(decimal_tan(p("1")))"####,
+            r####"1.55740772465490223050697480745836"####,
+        ),
+        (
+            r####"show(decimal_tan(p("0.5")))"####,
+            r####"0.5463024898437905132551794657802854"####,
+        ),
+        (
+            r####"show(decimal_tan(p("1.570796326794896619231321691639751")))"####,
+            r####"2261938930836633226244288822199802"####,
+        ),
+        (
+            r####"show(decimal_tan(p("-1e-30")))"####,
+            r####"-0.000000000000000000000000000001"####,
+        ),
+        (r####"show(decimal_tan(p("0")))"####, r####"0"####),
+        (
+            r####"show(decimal_tan(p("100")))"####,
+            r####"-0.5872139151569290766778096356445879"####,
+        ),
+    ]);
+}
+
+#[test]
+fn elementary_asin() {
+    // Expected values: the cross-check script's oracle (Python decimal series at 60 and 75 digits, pi from Machin's formula), rounded once in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144)
+    check(&[
+        (
+            r####"show(decimal_asin(p("0.5")))"####,
+            r####"0.5235987755982988730771072305465838"####,
+        ),
+        (
+            r####"show(decimal_asin(p("-0.5")))"####,
+            r####"-0.5235987755982988730771072305465838"####,
+        ),
+        (
+            r####"show(decimal_asin(p("1")))"####,
+            r####"1.570796326794896619231321691639751"####,
+        ),
+        (
+            r####"show(decimal_asin(p("-1")))"####,
+            r####"-1.570796326794896619231321691639751"####,
+        ),
+        (r####"show(decimal_asin(p("0")))"####, r####"0"####),
+        (
+            r####"show(decimal_asin(p("0.9999999999999999999999999999999999")))"####,
+            r####"1.570796326794896605089186067908801"####,
+        ),
+        (
+            r####"show(decimal_asin(p("1.5")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+        (
+            r####"show(decimal_asin(p("1e-30")))"####,
+            r####"0.000000000000000000000000000001"####,
+        ),
+    ]);
+}
+
+#[test]
+fn elementary_acos() {
+    // Expected values: the cross-check script's oracle (Python decimal series at 60 and 75 digits, pi from Machin's formula), rounded once in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144)
+    check(&[
+        (
+            r####"show(decimal_acos(p("0.5")))"####,
+            r####"1.047197551196597746154214461093168"####,
+        ),
+        (
+            r####"show(decimal_acos(p("-0.5")))"####,
+            r####"2.094395102393195492308428922186335"####,
+        ),
+        (r####"show(decimal_acos(p("1")))"####, r####"0"####),
+        (
+            r####"show(decimal_acos(p("-1")))"####,
+            r####"3.141592653589793238462643383279503"####,
+        ),
+        (
+            r####"show(decimal_acos(p("0")))"####,
+            r####"1.570796326794896619231321691639751"####,
+        ),
+        (
+            r####"show(decimal_acos(p("0.9999999999999999999999999999999999")))"####,
+            r####"1.414213562373095048801688724209698e-17"####,
+        ),
+        (
+            r####"show(decimal_acos(p("-1.0000001")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+    ]);
+}
+
+#[test]
+fn elementary_atan() {
+    // Expected values: the cross-check script's oracle (Python decimal series at 60 and 75 digits, pi from Machin's formula), rounded once in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144)
+    check(&[
+        (
+            r####"show(decimal_atan(p("1")))"####,
+            r####"0.7853981633974483096156608458198757"####,
+        ),
+        (
+            r####"show(decimal_atan(p("-1")))"####,
+            r####"-0.7853981633974483096156608458198757"####,
+        ),
+        (
+            r####"show(decimal_atan(p("0.5")))"####,
+            r####"0.4636476090008061162142562314612144"####,
+        ),
+        (
+            r####"show(decimal_atan(p("1e30")))"####,
+            r####"1.570796326794896619231321691638751"####,
+        ),
+        (
+            r####"show(decimal_atan(p("-1e-30")))"####,
+            r####"-0.000000000000000000000000000001"####,
+        ),
+        (
+            r####"show(decimal_atan(p("1e6000")))"####,
+            r####"1.570796326794896619231321691639751"####,
+        ),
+        (r####"show(decimal_atan(p("0")))"####, r####"0"####),
+        (
+            r####"show(decimal_atan(p("2")))"####,
+            r####"1.107148717794090503017065460178537"####,
+        ),
+    ]);
+}
+
+#[test]
+fn elementary_pow() {
+    // Expected values: Python decimal power at 60+ digits (exact results flagged exact), rounded once in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144); 0^0 and 0 to a negative power are R_DIV_ZERO, a negative base with a fractional exponent R_DECIMAL_DOMAIN
+    check(&[
+        (
+            r####"show(decimal_pow(p("2"), p("0.5")))"####,
+            r####"1.414213562373095048801688724209698"####,
+        ),
+        (r####"show(decimal_pow(p("4"), p("0.5")))"####, r####"2"####),
+        (
+            r####"show(decimal_pow(p("8"), p("0.3333333333333333333333333333333333")))"####,
+            r####"2"####,
+        ),
+        (
+            r####"show(decimal_pow(p("100"), p("1.5")))"####,
+            r####"1000"####,
+        ),
+        (
+            r####"show(decimal_pow(p("1e-6"), p("0.5")))"####,
+            r####"0.001"####,
+        ),
+        (
+            r####"show(decimal_pow(p("2"), p("10")))"####,
+            r####"1024"####,
+        ),
+        (r####"show(decimal_pow(p("-2"), p("3")))"####, r####"-8"####),
+        (
+            r####"show(decimal_pow(p("-2"), p("0.5")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+        (r####"show(decimal_pow(p("0"), p("0.5")))"####, r####"0"####),
+        (
+            r####"show(decimal_pow(p("0"), p("-0.5")))"####,
+            r####"R_DIV_ZERO"####,
+        ),
+        (
+            r####"show(decimal_pow(p("0"), p("0")))"####,
+            r####"R_DIV_ZERO"####,
+        ),
+        (r####"show(decimal_pow(p("5"), p("0")))"####, r####"1"####),
+        (
+            r####"show(decimal_pow(p("1.0000000000000001"), p("1e20")))"####,
+            r####"8.806818225658518178148665647996769e+4342"####,
+        ),
+        (
+            r####"show(decimal_pow(p("10"), p("6145")))"####,
+            r####"R_DECIMAL_OVERFLOW"####,
+        ),
+        (
+            r####"show(decimal_pow(p("10"), p("-6177")))"####,
+            r####"0"####,
+        ),
+        (
+            r####"show(decimal_pow(p("1.5"), p("-2.5")))"####,
+            r####"0.3628873693012115701033013444008728"####,
+        ),
+        (
+            r####"show(decimal_pow(p("-1"), p("1e30")))"####,
+            r####"1"####,
+        ),
+        (
+            r####"show(decimal_pow(p("-1"), p("1000000000001")))"####,
+            r####"-1"####,
+        ),
+        (
+            r####"show(decimal_pow(p("16"), p("0.25")))"####,
+            r####"2"####,
+        ),
+        (
+            r####"show(decimal_pow(p("1e10"), p("0.1")))"####,
+            r####"10"####,
+        ),
+        (
+            r####"show(decimal_pow(p("2"), p("-1074.5")))"####,
+            r####"3.49357168525656604003256723284954e-324"####,
+        ),
+        (
+            r####"show(decimal_pow(p("2.5"), p("3.5")))"####,
+            r####"24.70529422006546353124135581588061"####,
+        ),
+    ]);
+}
+
+#[test]
+fn elementary_atan2() {
+    // Expected values: the cross-check script's oracle (atan by Euler's series at 60 and 75 digits), rounded once in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144); atan2(y, x), (0, 0) is R_DECIMAL_DOMAIN
+    check(&[
+        (
+            r####"show(decimal_atan2(p("1"), p("1")))"####,
+            r####"0.7853981633974483096156608458198757"####,
+        ),
+        (
+            r####"show(decimal_atan2(p("1"), p("-1")))"####,
+            r####"2.356194490192344928846982537459627"####,
+        ),
+        (
+            r####"show(decimal_atan2(p("-1"), p("-1")))"####,
+            r####"-2.356194490192344928846982537459627"####,
+        ),
+        (
+            r####"show(decimal_atan2(p("0"), p("-1")))"####,
+            r####"3.141592653589793238462643383279503"####,
+        ),
+        (r####"show(decimal_atan2(p("0"), p("1")))"####, r####"0"####),
+        (
+            r####"show(decimal_atan2(p("1"), p("0")))"####,
+            r####"1.570796326794896619231321691639751"####,
+        ),
+        (
+            r####"show(decimal_atan2(p("-1"), p("0")))"####,
+            r####"-1.570796326794896619231321691639751"####,
+        ),
+        (
+            r####"show(decimal_atan2(p("0"), p("0")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+        (
+            r####"show(decimal_atan2(p("1e-6000"), p("-1")))"####,
+            r####"3.141592653589793238462643383279503"####,
+        ),
+        (
+            r####"show(decimal_atan2(p("1e6000"), p("1e-6000")))"####,
+            r####"1.570796326794896619231321691639751"####,
+        ),
+        (
+            r####"show(decimal_atan2(p("3"), p("4")))"####,
+            r####"0.6435011087932843868028092287173226"####,
+        ),
+    ]);
+}
+
+#[test]
+fn elementary_pi_and_exact_cases() {
+    // pi: floor(pi x 10^60) from Machin's formula, rounded once to 34 digits (Python). The square roots
+    // and the power below are exactly halfway between two 34-digit results ((10^34 + 5)^2 and
+    // (10^34 + 15)^2 have 70 digits; their roots have 35), so they round half to even; Python's decimal
+    // sqrt and power at 80 digits give the exact roots.
+    check(&[
+        (
+            r####"decimal_to_text(decimal_pi())"####,
+            r####"3.141592653589793238462643383279503"####,
+        ),
+        (
+            r####"show(decimal_sqrt(q(100000000000000000000000000000000100000000000000000000000000000000025, 0)))"####,
+            r####"10000000000000000000000000000000000"####,
+        ),
+        (
+            r####"show(decimal_sqrt(q(100000000000000000000000000000000300000000000000000000000000000000225, 0)))"####,
+            r####"10000000000000000000000000000000020"####,
+        ),
+        (
+            r####"show(decimal_pow(q(100000000000000000000000000000000100000000000000000000000000000000025, 0), p("0.5")))"####,
+            r####"10000000000000000000000000000000000"####,
+        ),
+    ]);
+}
+
+#[test]
+fn elementary_log() {
+    // Expected values: Python decimal ln(x) / ln(base) at 60+ digits within three units of the last place,
+    // rounded once in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144); exact quotients (log(8, 2))
+    // round to themselves. A base or value that is not positive, or the base 1, is R_DECIMAL_DOMAIN.
+    check(&[
+        (r####"show(decimal_log(p("8"), p("2")))"####, r####"3"####),
+        (r####"show(decimal_log(p("2"), p("4")))"####, r####"0.5"####),
+        (
+            r####"show(decimal_log(p("1000"), p("100")))"####,
+            r####"1.5"####,
+        ),
+        (
+            r####"show(decimal_log(p("0.5"), p("2")))"####,
+            r####"-1"####,
+        ),
+        (
+            r####"show(decimal_log(p("10"), p("3")))"####,
+            r####"2.095903274289384604296567522021401"####,
+        ),
+        (
+            r####"show(decimal_log(p("1e-30"), p("1e3")))"####,
+            r####"-10"####,
+        ),
+        (
+            r####"show(decimal_log(p("1e-30"), p("1e7")))"####,
+            r####"-4.285714285714285714285714285714286"####,
+        ),
+        (
+            r####"show(decimal_log(p("5"), p("1")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+        (
+            r####"show(decimal_log(p("0"), p("2")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+        (
+            r####"show(decimal_log(p("2"), p("0")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+        (
+            r####"show(decimal_log(p("-8"), p("2")))"####,
+            r####"R_DECIMAL_DOMAIN"####,
+        ),
+        (r####"show(decimal_log(p("1"), p("7")))"####, r####"0"####),
+        (
+            r####"show(decimal_log(p("100"), p("1.000000000000000000000000000000001")))"####,
+            r####"4605170185988091368035982909368731"####,
+        ),
+        (
+            r####"show(decimal_log(p("1.000000000000000000000000000000001"), p("10")))"####,
+            r####"4.342944819032518276511289189166049e-34"####,
+        ),
+    ]);
+}
+
+#[test]
+fn elementary_tiny_halfway_arguments() {
+    // A 35-digit argument ending in 5 (built directly) is halfway between two results; sin x lies below
+    // x and tan x above it (the cubic term of the series), which decides the rounding. The atan2 quotient
+    // -5796210876818978450781534933027607e-2101 / 2e-1815 is also halfway; atan lies toward zero.
+    // Expected values: the cross-check script's oracle (series at 60 to 830 digits, then the sign of the
+    // cubic term), rounded once in Context(prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144).
+    check(&[
+        (
+            r####"show(decimal_sin(q(10000000000000000000000000000000005, -3000)))"####,
+            r####"1e-2966"####,
+        ),
+        (
+            r####"show(decimal_tan(q(10000000000000000000000000000000005, -3000)))"####,
+            r####"1.000000000000000000000000000000001e-2966"####,
+        ),
+        (
+            r####"show(decimal_atan2(q(-5796210876818978450781534933027607, -2101), q(2, -1815)))"####,
+            r####"-2.898105438409489225390767466513803e-253"####,
+        ),
+    ]);
 }
