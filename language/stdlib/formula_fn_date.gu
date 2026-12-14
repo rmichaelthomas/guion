@@ -1,0 +1,225 @@
+import "std:decimal"
+import "std:types"
+import "std:time"
+import "std:formula_types"
+import "std:formula_fn_util"
+
+# std:formula_fn_date: the date and time functions of std:formula (OpenFormula section 6.10): date
+# day hour minute month now second time today weekday year. A date is a whole number of days since
+# 1970-01-01 in the proleptic Gregorian calendar; a time is a fraction of a day. now() and today()
+# use the instant now_ms (milliseconds since 1970-01-01T00:00:00Z) and the IANA zone the caller gave
+# formula_eval; nothing reads a clock. The rules are in formula.gu's header.
+
+# The largest day number a function accepts or makes, in either direction (about 1,095,000 years).
+fn fd_limit() -> Int:
+    return 400000000
+
+# A date or a number argument as a whole number of days (a number is rounded down); empty is day 0.
+fn fd_days(v: FValue) -> Result[Int, Text]:
+    var d = Decimal(0, 0)
+    if v.kind == "date" or v.kind == "number":
+        set d = v.number
+    else if v.kind != "empty":
+        return Err("R_FORMULA_TYPE")
+    let n = fu_floor_int(d)
+    if n > fd_limit() or n < -fd_limit():
+        return Err("R_FORMULA_NUM")
+    return Ok(n)
+
+# A date or number argument as a time value (days with a fraction).
+fn fd_time_of(v: FValue) -> Option[Decimal]:
+    if v.kind == "date" or v.kind == "number":
+        return Some(v.number)
+    if v.kind == "empty":
+        return Some(Decimal(0, 0))
+    return None
+
+# 1 when the instant u (microseconds) is among the instants of the local reading u + o (microseconds
+# o); 0 when the reading exists but is not that instant; -1 when it does not exist or the zone is
+# unknown.
+fn fd_check(u: Int, o: Int, zone: Text) -> Int:
+    let local = utc_datetime(Instant(u + o))
+    match resolve_local(local, zone):
+        Err(e):
+            return -1
+        Ok(res):
+            if len(res.instants) == 0:
+                return -1
+            for ins in res.instants:
+                if ins.unix_microseconds == u:
+                    return 1
+            return 0
+
+# The offset of the zone from UTC at the instant now_ms, in milliseconds: the local reading is
+# now_ms + offset. It is found from the zone rules of std:time (which maps a local reading to the
+# instants it can mean): a reading shifted by a guessed offset names an instant whose own offset is
+# the next guess, and a reading inside a gap or a fold tries the neighbouring offsets.
+fn fd_offset_ms(now_ms: Int, zone: Text) -> Result[Int, Text]:
+    if zone == "UTC" or zone == "Etc/UTC":
+        return Ok(0)
+    let u = now_ms * 1000
+    var o = 0
+    var tries = 0
+    while tries < 6:
+        let local = utc_datetime(Instant(u + o * 1000))
+        match resolve_local(local, zone):
+            Err(e):
+                return Err("R_FORMULA_NUM")
+            Ok(res):
+                for ins in res.instants:
+                    if ins.unix_microseconds == u:
+                        return Ok(o)
+                var next: List[Int] = []
+                for ins in res.instants:
+                    set next = list_push(next, (u + o * 1000 - ins.unix_microseconds) // 1000)
+                if len(next) == 0:
+                    set next = [o - 3600000, o + 3600000, o - 1800000, o + 1800000]
+                for c in next:
+                    if fd_check(u, c * 1000, zone) == 1:
+                        return Ok(c)
+                set o = next[0]
+        set tries = tries + 1
+    return Err("R_FORMULA_NUM")
+
+fn fd_trunc(v: FValue) -> Option[Int]:
+    match fu_num_of(v):
+        None:
+            return None
+        Some(d):
+            return Some(fu_to_int(d))
+
+pub fn fd_call(fid: Int, args: List[FValue], now_ms: Int, zone: Text) -> FValue:
+    if fid == 106 or fid == 108:
+        # now: days since 1970-01-01T00:00 local time, with the fraction of the day; today: the date
+        match fd_offset_ms(now_ms, zone):
+            Err(c):
+                return fv_error(c)
+            Ok(off):
+                let local = now_ms + off
+                if fid == 108:
+                    return fv_date(local // 86400000)
+                return fu_from(decimal_div(Decimal(local, 0), Decimal(86400000, 0)))
+    if fid == 100:
+        # date(year, month, day): fractions are truncated; months and days roll over
+        match fd_trunc(args[0]):
+            None:
+                return fv_error("R_FORMULA_TYPE")
+            Some(y):
+                match fd_trunc(args[1]):
+                    None:
+                        return fv_error("R_FORMULA_TYPE")
+                    Some(m):
+                        match fd_trunc(args[2]):
+                            None:
+                                return fv_error("R_FORMULA_TYPE")
+                            Some(d):
+                                let big = 10000000000
+                                if y > big or y < -big or m > big or m < -big or d > big or d < -big:
+                                    return fv_error("R_FORMULA_NUM")
+                                let months = y * 12 + (m - 1)
+                                let days = fu_days_from_civil(months // 12, months % 12 + 1, 1) + d - 1
+                                if days > fd_limit() or days < -fd_limit():
+                                    return fv_error("R_FORMULA_NUM")
+                                return fv_date(days)
+    if fid == 107:
+        # time(hours, minutes, seconds) = (hours * 3600 + minutes * 60 + seconds) / 86400
+        match fu_num_of(args[0]):
+            None:
+                return fv_error("R_FORMULA_TYPE")
+            Some(h):
+                match fu_num_of(args[1]):
+                    None:
+                        return fv_error("R_FORMULA_TYPE")
+                    Some(m):
+                        match fu_num_of(args[2]):
+                            None:
+                                return fv_error("R_FORMULA_TYPE")
+                            Some(s):
+                                match decimal_mul(h, Decimal(3600, 0)):
+                                    Err(e):
+                                        return fv_error(e.code)
+                                    Ok(a):
+                                        match decimal_mul(m, Decimal(60, 0)):
+                                            Err(e):
+                                                return fv_error(e.code)
+                                            Ok(b):
+                                                match decimal_add(a, b):
+                                                    Err(e):
+                                                        return fv_error(e.code)
+                                                    Ok(ab):
+                                                        match decimal_add(ab, s):
+                                                            Err(e):
+                                                                return fv_error(e.code)
+                                                            Ok(total):
+                                                                return fu_from(decimal_div(total, Decimal(86400, 0)))
+    if fid == 102 or fid == 103 or fid == 105:
+        # hour, minute, second of a time value (days with a fraction)
+        match fd_time_of(args[0]):
+            None:
+                return fv_error("R_FORMULA_TYPE")
+            Some(t):
+                if fid == 102:
+                    # INT((T - INT(T)) * 24)
+                    match decimal_round(t, 0, "floor"):
+                        Err(e):
+                            return fv_error(e.code)
+                        Ok(whole):
+                            match decimal_sub(t, whole):
+                                Err(e):
+                                    return fv_error(e.code)
+                                Ok(frac):
+                                    match decimal_mul(frac, Decimal(24, 0)):
+                                        Err(e):
+                                            return fv_error(e.code)
+                                        Ok(h):
+                                            return fu_int_value(fu_floor_int(h))
+                # seconds = ROUND(T * 86400); second = seconds mod 60; minute = (seconds mod 3600 - second) / 60
+                match decimal_mul(t, Decimal(86400, 0)):
+                    Err(e):
+                        return fv_error(e.code)
+                    Ok(scaled):
+                        match decimal_round(scaled, 0, "half_up"):
+                            Err(e):
+                                return fv_error(e.code)
+                            Ok(rounded):
+                                var secs = 0
+                                if rounded.exponent <= 200:
+                                    # a whole number of days this large has no seconds in the day
+                                    set secs = decimal_to_int(rounded)
+                                let second = secs % 60
+                                if fid == 105:
+                                    return fu_int_value(second)
+                                return fu_int_value((secs % 3600 - second) // 60)
+    # day, month, weekday, year of a date or a number of days
+    match fd_days(args[0]):
+        Err(c):
+            return fv_error(c)
+        Ok(days):
+            if fid == 101 or fid == 104 or fid == 110:
+                let ymd = fu_civil_from_days(days)
+                if fid == 110:
+                    return fu_int_value(ymd[0])
+                if fid == 104:
+                    return fu_int_value(ymd[1])
+                return fu_int_value(ymd[2])
+            if fid == 109:
+                # weekday(date [, type]); dow counts from Sunday = 0 (1970-01-01 was a Thursday)
+                var kind = 1
+                if len(args) > 1:
+                    match fu_int_of(args[1]):
+                        None:
+                            return fv_error("R_FORMULA_TYPE")
+                        Some(k):
+                            set kind = k
+                let dow = (days + 4) % 7
+                if kind == 1:
+                    return fu_int_value(dow + 1)
+                if kind == 2:
+                    return fu_int_value((dow + 6) % 7 + 1)
+                if kind == 3:
+                    return fu_int_value((dow + 6) % 7)
+                if kind >= 11 and kind <= 17:
+                    let first = (kind - 10) % 7
+                    return fu_int_value((dow - first + 7) % 7 + 1)
+                return fv_error("R_FORMULA_NUM")
+    return fv_error("E_FORMULA_FUNCTION")

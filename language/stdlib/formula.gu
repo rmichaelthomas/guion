@@ -182,6 +182,129 @@ pub import "std:formula_sheet"
 # codes (E_FORMULA_SEPARATOR, E_FORMULA_SHEET_OPERATOR, _LITERAL, _REF, _GROUPING) and the round-trip
 # guarantees are the header of formula_sheet.gu. What a reference names is the caller's business.
 #
+# ---- The function set (OpenFormula 1.4 "Small Group", part 4 section 6) -----------------------------
+#
+# 110 functions: the 11 of the core (SUM IF POWER AND OR NOT TRUE FALSE ISERROR ISBLANK CHOOSE) and 99
+# more, in the modules formula_fn_math, _info, _text, _date, _stats, _finance and _lookup (formula_fn_util
+# holds what they share). Every one is a registry entry (formula_registry), so a name, its arity and the
+# kind of each argument are checked when the formula is compiled: a literal of the wrong kind is
+# E_FORMULA_TYPE, a range where a single value is needed is E_FORMULA_RANGE, a wrong count is
+# E_FORMULA_ARITY. Section numbers are those of part 4 of OpenFormula 1.4 (errata 01 changes none).
+#
+#   math 6.16/6.17   ABS ACOS ASIN ATAN ATAN2 COS DEGREES EVEN EXP FACT INT LN LOG LOG10 MOD ODD PI
+#                    PRODUCT RADIANS ROUND SIN SQRT TAN TRUNC
+#   information 6.13 ISERR ISLOGICAL ISNA ISNONTEXT ISNUMBER ISTEXT N NA T VALUE
+#   text 6.20        EXACT FIND LEFT LEN LOWER MID PROPER REPLACE REPT RIGHT SUBSTITUTE TRIM UPPER
+#   date and time    DATE DAY HOUR MINUTE MONTH NOW SECOND TIME TODAY WEEKDAY YEAR            (6.10)
+#   statistics 6.18, AVERAGE AVERAGEIF COUNT COUNTA COUNTBLANK COUNTIF MAX MIN STDEV STDEVP SUMIF VAR VARP
+#   6.13, 6.16       and the database functions (6.9) DAVERAGE DCOUNT DCOUNTA DGET DMAX DMIN DPRODUCT
+#                    DSTDEV DSTDEVP DSUM DVAR DVARP
+#   finance 6.12     DDB FV IRR NPER NPV PMT PV RATE SLN SYD
+#   lookup 6.13/6.14 COLUMNS HLOOKUP INDEX MATCH ROWS VLOOKUP
+#
+# Nothing in the Small Group is left out. A function that would need something the host owns (a clock,
+# a zone) takes it as an input: NOW and TODAY read the now_ms and zone given to formula_eval.
+#
+# Exact and Float64. Everything is exact in Decimal (34 digits, half-even) except these, which go
+# through Float64 (the correctly rounded libm of the host, shortest decimal text back) and are
+# therefore the only results that may differ in the last digit between targets: ACOS ASIN ATAN ATAN2
+# COS SIN TAN EXP LN LOG LOG10 SQRT, STDEV STDEVP DSTDEV DSTDEVP (the square root only), NPER, RATE
+# and IRR (all of the iteration), POWER with a non-whole exponent, and FV PV PMT DDB NPV with a
+# non-whole Nper or period (a whole one is an exact power). PI is the 34-digit constant
+# 3.141592653589793238462643383279503; DEGREES and RADIANS are exact Decimal arithmetic on it. A
+# Float64 input that does not exist (a Decimal beyond 1e308, a result that is not finite) is
+# R_FORMULA_NUM, never an abort. EXP above 709.78 is R_FORMULA_NUM. FACT is exact (the product is kept
+# whole up to 3000 digits, then truncated 100 digits at a time: 1e-2900 relative error, far below the
+# one rounding to 34 digits) and is R_DECIMAL_OVERFLOW from 2124 (the largest Decimal is below 10^6145).
+#
+# Host settings (section 3.4) fixed for version 1: HOST-CASE-SENSITIVE true (the comparison operators,
+# VLOOKUP, HLOOKUP, COUNTIF, SUMIF, AVERAGEIF and the database functions compare text by scalar,
+# case-sensitively; MATCH is case-insensitive because its own section says so, by Unicode case folding;
+# a database field name and a criteria header are matched without case); HOST-SEARCH-CRITERIA-MUST-APPLY-
+# TO-WHOLE-CELL true; no wildcards and no regular expressions (HOST-USE-WILDCARDS and
+# HOST-USE-REGULAR-EXPRESSIONS false: "a*" matches the text a*); HOST-NULL-YEAR 1930 for the two-digit
+# years of VALUE (29 is 2029, 30 is 1930); the locale of VALUE is en_US; the epoch is 1970-01-01 and a
+# date is a whole number of days (so WEEKDAY needs no epoch table); time is a fraction of a day.
+#
+# Rules shared by the functions (the values of section 4.x as this version has them):
+#  - Errors. A function propagates the leftmost error among its single-value arguments; only ISERR ISNA
+#    ISLOGICAL ISNONTEXT ISNUMBER ISTEXT COUNT COUNTA take an error as a value (COUNT and COUNTA still
+#    return R_FORMULA_REF for a missing reference). Error cells inside a range are errors of the call
+#    for the sequence functions, except COUNT (skipped), COUNTA (counted), COUNTBLANK, and the criteria
+#    functions (an error cell matches no criterion except "<>x").
+#  - Empty reads as 0 for a number, "" for text; no other conversion exists: text where a number is
+#    needed is R_FORMULA_TYPE (so LEN(5) and N-like conversions are not implicit; N, T and VALUE are the
+#    conversions). A whole-number parameter takes INT of the argument (3.9 is 3, -0.5 is -1).
+#  - Sequences (AVERAGE MAX MIN PRODUCT STDEV STDEVP VAR VARP, SUMIF, the D functions, NPV, IRR): in a
+#    range only number and money cells count (text, bool, date and empty cells are skipped, 6.3.5); a
+#    single value that is text, bool or date is R_FORMULA_TYPE and a single empty value is skipped. Money
+#    and a plain number together are R_FORMULA_TYPE (PRODUCT alone allows one money factor), money of two
+#    currencies or an unknown code is R_FORMULA_CURRENCY; a result in money is rounded half-even to the
+#    minor units of its currency. AVERAGE of nothing is R_DIV_ZERO (the section's Error); MIN and MAX of
+#    nothing are 0 (6.18.48); PRODUCT of nothing is 0; STDEV and VAR need two values and STDEVP and VARP
+#    one (VARP of one is 0), else R_DIV_ZERO. Variance is two-pass (the mean first), exact in Decimal; a
+#    variance of money is R_FORMULA_TYPE (it is not an amount) and a standard deviation of money is money.
+#  - COUNT counts number and money cells (a date does not count). COUNTA counts every cell that is not
+#    empty, an error and the empty text included. COUNTBLANK counts empty cells only.
+#  - Criteria (4.11.8): a number, a bool, a date or money matches a cell of that kind by value (a number
+#    matches number and money cells by amount, a money criterion only its own currency); a text starts
+#    with an optional comparator (<= >= <> < > =); the rest is a number when it reads as one, else text
+#    compared whole and case-sensitively. A bare "=" matches empty cells, a bare "<>" non-empty ones,
+#    "<>x" everything not equal to x including empty cells, and "=0" does not match an empty cell. An
+#    empty criterion value is the number 0. Different kinds never compare (the criterion matches none),
+#    except under "<>".
+#  - Database functions (4.11.9 to 4.11.11): the first row of the database is the field names; the field
+#    is a name or a whole number from 1 (else R_FORMULA_NUM); the criteria block has headers in its first
+#    row, rows are alternatives and cells in a row are all required; a header must name a field (else
+#    R_FORMULA_NUM), an empty header is skipped, an empty criteria cell is the number 0 (as 4.11.8
+#    says). DGET needs exactly one record (else R_FORMULA_NUM). DCOUNT counts numbers, DCOUNTA non-empty
+#    values, and without a field both count the records.
+#  - Text counts Unicode scalars. FIND not found, or a start beyond the end, is R_FORMULA_NA; a negative
+#    length or count, a start below 1 are R_FORMULA_NUM. REPLACE is LEFT & New & MID as the section
+#    writes it. REPT is limited to 1,048,576 scalars (R_FORMULA_NUM). TRIM removes leading and trailing
+#    space characters (space, tab, line feed, carriage return) and turns any run of two or more into one
+#    space; a single tab or line feed between words stays. PROPER follows the section's letter rule
+#    literally (a letter is a Unicode letter, so "it's" is "It'S"). LOWER and UPPER use the full Unicode
+#    mappings ("straße" upper is "STRASSE").
+#  - Dates. DATE truncates toward zero, carries months into years and days into months, and refuses a
+#    year, month or day beyond 1e10 or a result beyond 400,000,000 days (R_FORMULA_NUM). YEAR MONTH DAY
+#    WEEKDAY take a date or a number of days (floored); text is R_FORMULA_TYPE. HOUR, MINUTE and SECOND
+#    use the section's equations literally (SECOND is MOD(ROUND(T*86400);60) with ROUND half away from
+#    zero, MINUTE is (MOD(ROUND(T*86400);3600) - SECOND)/60), so a time within half a second of a minute
+#    boundary reads as the next minute. WEEKDAY types are 1, 2, 3 and 11 to 17 (Table 6), others
+#    R_FORMULA_NUM. TIME is (h*3600 + m*60 + s)/86400 without wrapping. NOW is the day count with its
+#    fraction and TODAY the whole day, both at the wall clock of the zone; a zone name that is not in the
+#    host's time zone data is R_FORMULA_NUM, and a time in a gap or fold of the zone uses the offset in
+#    force at that instant.
+#  - VALUE reads a trimmed text as a number, a percentage ("50%"), a currency-prefixed number ("$1,234.5"),
+#    a mixed fraction ("1 1/2"), a time (H:MM[:SS[.s]], a fraction of a day), an ISO date or datetime, M/D/YYYY,
+#    M/D/YY, M-D-YYYY or a named-month date (Table 20); the result is a number (days since 1970-01-01 for
+#    a date), anything else is R_FORMULA_TYPE. N gives 0 for text and empty, 1 or 0 for a bool; T gives
+#    the empty text for anything but text; ISNUMBER is TRUE for a number, a date and money (all are
+#    Numbers in 4.3.1) and FALSE for a bool (the version has a Logical type, which 6.13.22 allows).
+#  - Finance (6.12). Rate, Nper and the type are plain numbers; Payment, Pv and Fv, Cost and Salvage are
+#    plain numbers or money of one currency, and then the result is money rounded to the minor units (a
+#    plain nonzero number beside money is R_FORMULA_TYPE; a plain zero or an empty value is neutral).
+#    NPER, RATE and IRR are plain numbers. The type is exactly 0 or 1 (else R_FORMULA_NUM). PMT needs
+#    Nper > 0. The closed forms are the equations the sections give, with the Rate = 0 forms. NPER is
+#    ln((pmt*k - fv*r)/(pmt*k + pv*r)) / ln(1+r) with k = 1 + r*type (no solution, or a ratio not above 0, is
+#    R_FORMULA_NUM). RATE and IRR are Newton's method in Float64, at most 100 steps, stopping when a step
+#    is at most 1e-12, a rate within 1e-9 of 0 taken as 1e-9, a rate kept above -0.999999999; RATE starts
+#    at the guess (default 0.1) and IRR needs at least one positive and one negative cash flow. No
+#    convergence is R_FORMULA_NUM. NPV is the exact sum of Values(i)/(1+Rate)^i with i from 1. DDB uses the
+#    section's algorithm (it accepts a non-whole period) and its constraints; SLN and SYD are the
+#    equations of their sections.
+#  - Lookup (6.14). A comparison between different kinds never matches. MATCH type 1 takes the last cell
+#    not above the search, -1 the last not below, 0 an exact match, over a one-row or one-column range
+#    (any other shape is R_FORMULA_TYPE); the match type must be -1, 0 or 1 (else R_FORMULA_NUM); not
+#    found is R_FORMULA_NA, as for VLOOKUP and HLOOKUP, whose range flag is a bool or a number (non-zero
+#    is true; omitted is true) and whose index must be 1 up to the width or height (else
+#    R_FORMULA_NUM). An empty search value is the number 0. INDEX returns one value: a row or column
+#    number beyond the range, or negative, is R_FORMULA_NUM; with a single index a one-column range
+#    uses it as the row and a one-row range as the column; the area number must be 1; a row or column
+#    index of 0 or omitted that would return more than one cell is R_FORMULA_TYPE (a formula yields one
+#    value, not an array: the one variance from 6.14.6).
+#
 # ---- Variances from section 6.4 and the standard ----------------------------------------------------
 #
 # Names, not operators, are used for "^" (power) and "&" (use +); "==" and "!=" stand for "=" and

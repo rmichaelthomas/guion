@@ -1,0 +1,393 @@
+import "std:decimal"
+import "std:types"
+import "std:formula_types"
+import "std:formula_fn_util"
+
+# std:formula_fn_info: the information and conversion functions of std:formula (OpenFormula sections
+# 6.13 and 6.20.22): iserr isna islogical isnontext isnumber istext n na t value. (iserror and
+# isblank are core operations of the evaluator.) The rules are in formula.gu's header.
+
+fn fi_digit(c: Text) -> Bool:
+    return c >= "0" and c <= "9"
+
+# The number of digits that begin at i of the characters cs.
+fn fi_run(cs: List[Text], i: Int) -> Int:
+    var j = i
+    while j < len(cs) and fi_digit(cs[j]):
+        set j = j + 1
+    return j - i
+
+fn fi_at(cs: List[Text], i: Int) -> Text:
+    if i < len(cs):
+        return cs[i]
+    return ""
+
+fn fi_digits(cs: List[Text], from: Int, to: Int) -> Text:
+    var s = ""
+    var i = from
+    while i < to:
+        set s = s + cs[i]
+        set i = i + 1
+    return s
+
+fn fi_int(cs: List[Text], from: Int, to: Int) -> Int:
+    var v = 0
+    var i = from
+    while i < to:
+        set v = v * 10 + (bytes_to_ints(bytes_from_text(cs[i]))[0] - 48)
+        set i = i + 1
+    return v
+
+fn fi_dec(d: Result[Decimal, StdError]) -> Option[Decimal]:
+    match d:
+        Ok(x):
+            return Some(x)
+        Err(e):
+            return None
+
+# A number as the regular expression of section 6.13.34 for the en_US locale writes it:
+# [+-]?\$?([0-9]+(,[0-9]{3})*)?(\.[0-9]+)?(([eE][+-]?[0-9]+)|%)?  with at least one digit; a trailing
+# % divides by 100.
+fn fi_number(cs: List[Text]) -> Option[Decimal]:
+    let n = len(cs)
+    var i = 0
+    var text = ""
+    if fi_at(cs, 0) == "+" or fi_at(cs, 0) == "-":
+        if cs[0] == "-":
+            set text = "-"
+        set i = 1
+    if fi_at(cs, i) == "$":
+        set i = i + 1
+    let first = fi_run(cs, i)
+    var int_digits = ""
+    if first > 0:
+        set int_digits = fi_digits(cs, i, i + first)
+        set i = i + first
+        while fi_at(cs, i) == ",":
+            if fi_run(cs, i + 1) == 3:
+                set int_digits = int_digits + fi_digits(cs, i + 1, i + 4)
+                set i = i + 4
+            else:
+                return None
+    var frac = ""
+    if fi_at(cs, i) == ".":
+        let k = fi_run(cs, i + 1)
+        if k == 0:
+            return None
+        set frac = fi_digits(cs, i + 1, i + 1 + k)
+        set i = i + 1 + k
+    if len(int_digits) == 0 and len(frac) == 0:
+        return None
+    var body = int_digits
+    if len(body) == 0:
+        set body = "0"
+    if len(frac) > 0:
+        set body = body + "." + frac
+    var exp_text = ""
+    var percent = false
+    if fi_at(cs, i) == "e" or fi_at(cs, i) == "E":
+        var j = i + 1
+        var sign = ""
+        if fi_at(cs, j) == "+" or fi_at(cs, j) == "-":
+            set sign = cs[j]
+            set j = j + 1
+        let k = fi_run(cs, j)
+        if k == 0:
+            return None
+        set exp_text = "e" + sign + fi_digits(cs, j, j + k)
+        set i = j + k
+    else if fi_at(cs, i) == "%":
+        set percent = true
+        set i = i + 1
+    if i != n:
+        return None
+    match fi_dec(decimal_parse(text + body + exp_text)):
+        None:
+            return None
+        Some(d):
+            if percent:
+                return fi_dec(decimal_div(d, Decimal(100, 0)))
+            return Some(d)
+
+# [+-]? [0-9]+ " " [0-9]+/[1-9][0-9]?  : a whole number and a fraction, "1 1/2"; the sign applies to
+# the whole value.
+fn fi_fraction(cs: List[Text]) -> Option[Decimal]:
+    let n = len(cs)
+    var i = 0
+    var neg = false
+    if fi_at(cs, 0) == "+" or fi_at(cs, 0) == "-":
+        set neg = cs[0] == "-"
+        set i = 1
+    let w = fi_run(cs, i)
+    if w == 0:
+        return None
+    let whole = fi_digits(cs, i, i + w)
+    set i = i + w
+    if fi_at(cs, i) != " ":
+        return None
+    set i = i + 1
+    let a = fi_run(cs, i)
+    if a == 0:
+        return None
+    let num = fi_digits(cs, i, i + a)
+    set i = i + a
+    if fi_at(cs, i) != "/":
+        return None
+    set i = i + 1
+    let b = fi_run(cs, i)
+    if b == 0 or b > 2 or cs[i] == "0":
+        return None
+    let den = fi_digits(cs, i, i + b)
+    if i + b != n:
+        return None
+    match fi_dec(decimal_parse(whole)):
+        None:
+            return None
+        Some(wd):
+            match fi_dec(decimal_parse(num)):
+                None:
+                    return None
+                Some(nd):
+                    match fi_dec(decimal_div(nd, Decimal(fi_int(cs, i, i + b), 0))):
+                        None:
+                            return None
+                        Some(q):
+                            match fi_dec(decimal_add(wd, q)):
+                                None:
+                                    return None
+                                Some(total):
+                                    if neg:
+                                        return Some(decimal_neg(total))
+                                    return Some(total)
+
+# A time H:MM, HH:MM:SS or HH:MM:SS.ssss as a fraction of a day; the characters are cs[from..to).
+fn fi_time(cs: List[Text], from: Int, to: Int) -> Option[Decimal]:
+    var i = from
+    let h = fi_run(cs, i)
+    if h == 0 or h > 2:
+        return None
+    let hour = fi_int(cs, i, i + h)
+    set i = i + h
+    if i >= to or cs[i] != ":":
+        return None
+    set i = i + 1
+    let m = fi_run(cs, i)
+    if m == 0 or m > 2:
+        return None
+    let minute = fi_int(cs, i, i + m)
+    set i = i + m
+    var seconds = Decimal(0, 0)
+    if i < to:
+        if cs[i] != ":":
+            return None
+        set i = i + 1
+        let s = fi_run(cs, i)
+        if s == 0 or s > 2:
+            return None
+        let whole = fi_int(cs, i, i + s)
+        if whole > 59:
+            return None
+        set i = i + s
+        var text = fi_digits(cs, i - s, i)
+        if i < to:
+            if cs[i] != ".":
+                return None
+            let f = fi_run(cs, i + 1)
+            if f == 0 or i + 1 + f != to:
+                return None
+            set text = text + "." + fi_digits(cs, i + 1, i + 1 + f)
+            set i = to
+        match fi_dec(decimal_parse(text)):
+            None:
+                return None
+            Some(sd):
+                set seconds = sd
+    if hour > 23 or minute > 59:
+        return None
+    match fi_dec(decimal_add(Decimal(hour * 3600 + minute * 60, 0), seconds)):
+        None:
+            return None
+        Some(total):
+            return fi_dec(decimal_div(total, Decimal(86400, 0)))
+
+# A valid civil date as its day number, or none.
+fn fi_days(year: Int, month: Int, day: Int) -> Option[Int]:
+    if month < 1 or month > 12 or day < 1 or day > fu_days_in_month(year, month):
+        return None
+    return Some(fu_days_from_civil(year, month, day))
+
+# YYYY-MM-DD, optionally followed by a space or T and a time (a datetime); the number of days since
+# 1970-01-01 with the fraction of the day.
+fn fi_iso(cs: List[Text]) -> Option[Decimal]:
+    let n = len(cs)
+    if n < 10:
+        return None
+    if fi_run(cs, 0) != 4 or cs[4] != "-" or fi_run(cs, 5) != 2 or cs[7] != "-" or fi_run(cs, 8) != 2:
+        return None
+    match fi_days(fi_int(cs, 0, 4), fi_int(cs, 5, 7), fi_int(cs, 8, 10)):
+        None:
+            return None
+        Some(days):
+            if n == 10:
+                return Some(Decimal(days, 0))
+            if cs[10] != " " and cs[10] != "T":
+                return None
+            match fi_time(cs, 11, n):
+                None:
+                    return None
+                Some(frac):
+                    return fi_dec(decimal_add(Decimal(days, 0), frac))
+
+# M/D/YYYY, M/D/YY (a two-digit year of 30 to 99 is 19xx, of 0 to 29 is 20xx) and M-D-YYYY.
+fn fi_us_date(cs: List[Text]) -> Option[Decimal]:
+    let n = len(cs)
+    let m = fi_run(cs, 0)
+    if m == 0 or m > 2:
+        return None
+    let sep = fi_at(cs, m)
+    if sep != "/" and sep != "-":
+        return None
+    let d = fi_run(cs, m + 1)
+    if d == 0 or d > 2 or fi_at(cs, m + 1 + d) != sep:
+        return None
+    let ys = m + d + 2
+    let y = fi_run(cs, ys)
+    if ys + y != n:
+        return None
+    var year = fi_int(cs, ys, ys + y)
+    if y == 2 and sep == "/":
+        if year < 30:
+            set year = year + 2000
+        else:
+            set year = year + 1900
+    else if y != 4:
+        return None
+    match fi_days(year, fi_int(cs, 0, m), fi_int(cs, m + 1, m + 1 + d)):
+        None:
+            return None
+        Some(days):
+            return Some(Decimal(days, 0))
+
+fn fi_month(name: Text) -> Int:
+    let k = text_lower_native(name)
+    var names = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+    var i = 0
+    while i < 12:
+        if k == names[i] or (len(k) == 3 and text_slice(names[i], 0, 3) == k):
+            return i + 1
+        set i = i + 1
+    return 0
+
+# "Oct 29, 2006", "October 29 2006" and "29 Oct 2006", "29 October 2006": English month names, full
+# or the first three letters, in any case.
+fn fi_named_date(t: Text) -> Option[Decimal]:
+    var parts: List[Text] = []
+    for p in text_split_native(t, " "):
+        if len(p) > 0:
+            set parts = list_push(parts, p)
+    if len(parts) != 3:
+        return None
+    var month = 0
+    var day_text = ""
+    var year_text = parts[2]
+    if fi_digit(parts[0][0]):
+        set month = fi_month(parts[1])
+        set day_text = parts[0]
+    else:
+        set month = fi_month(parts[0])
+        set day_text = parts[1]
+        if len(day_text) > 0 and day_text[len(day_text) - 1] == ",":
+            set day_text = text_slice(day_text, 0, len(day_text) - 1)
+    if month == 0:
+        return None
+    let dc = text_chars(day_text)
+    let yc = text_chars(year_text)
+    if fi_run(dc, 0) != len(dc) or len(dc) == 0 or len(dc) > 2 or fi_run(yc, 0) != 4 or len(yc) != 4:
+        return None
+    match fi_days(fi_int(yc, 0, 4), month, fi_int(dc, 0, len(dc))):
+        None:
+            return None
+        Some(days):
+            return Some(Decimal(days, 0))
+
+# VALUE (section 6.13.34): the text as a number under en_US conventions with HOST-NULL-YEAR 1930: a
+# number, a fraction "1 1/2", a time (fraction of a day), a date or datetime (days since 1970-01-01
+# with the fraction of the day). The text is trimmed of spaces, tabs and line breaks at its ends.
+fn fi_value(source: Text) -> FValue:
+    var cs = text_chars(source)
+    var lo = 0
+    var hi = len(cs)
+    while lo < hi and (cs[lo] == " " or cs[lo] == "\t" or cs[lo] == "\n" or cs[lo] == "\r"):
+        set lo = lo + 1
+    while hi > lo and (cs[hi - 1] == " " or cs[hi - 1] == "\t" or cs[hi - 1] == "\n" or cs[hi - 1] == "\r"):
+        set hi = hi - 1
+    set cs = list_slice(cs, lo, hi)
+    if len(cs) == 0:
+        return fv_error("R_FORMULA_TYPE")
+    match fi_number(cs):
+        Some(d):
+            return fv_number(d)
+        None:
+            pass
+    match fi_fraction(cs):
+        Some(d):
+            return fv_number(d)
+        None:
+            pass
+    match fi_time(cs, 0, len(cs)):
+        Some(d):
+            return fv_number(d)
+        None:
+            pass
+    match fi_iso(cs):
+        Some(d):
+            return fv_number(d)
+        None:
+            pass
+    match fi_us_date(cs):
+        Some(d):
+            return fv_number(d)
+        None:
+            pass
+    match fi_named_date(text_join_native(cs, "")):
+        Some(d):
+            return fv_number(d)
+        None:
+            pass
+    return fv_error("R_FORMULA_TYPE")
+
+pub fn fi_call(fid: Int, args: List[FValue]) -> FValue:
+    if fid == 57:
+        return fv_error("R_FORMULA_NA")
+    let v = args[0]
+    let k = v.kind
+    if fid == 50:
+        return fv_bool(k == "error" and v.text != "R_FORMULA_NA")
+    if fid == 51:
+        return fv_bool(k == "error" and v.text == "R_FORMULA_NA")
+    if fid == 52:
+        return fv_bool(k == "bool")
+    if fid == 53:
+        return fv_bool(k != "text")
+    if fid == 54:
+        return fv_bool(k == "number" or k == "date" or k == "money")
+    if fid == 55:
+        return fv_bool(k == "text")
+    if fid == 56:
+        # n: a number, a date or an amount as its number; true is 1, false and empty 0; a text is 0
+        if k == "number" or k == "date" or k == "money":
+            return fv_number(v.number)
+        if k == "bool":
+            if v.flag:
+                return fu_int_value(1)
+            return fu_int_value(0)
+        return fu_int_value(0)
+    if fid == 58:
+        if k == "text":
+            return v
+        return fv_text("")
+    if fid == 59:
+        if k == "text":
+            return fi_value(v.text)
+        return fv_error("R_FORMULA_TYPE")
+    return fv_error("E_FORMULA_FUNCTION")
