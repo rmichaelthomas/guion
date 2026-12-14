@@ -49,3 +49,4 @@ __pycache__/
 /crates/tz/inputs/
 /embedding/ios-smoke/build/
 /embedding/ios-smoke/app/GuionSmoke.xcodeproj/
+/xtask/inputs/
