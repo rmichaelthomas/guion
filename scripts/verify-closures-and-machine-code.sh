@@ -108,7 +108,7 @@ check B B5 "the Windows stack switch compiles for x86_64-pc-windows-gnu (built, 
 
 # ---- C. Kits -------------------------------------------------------------------------------------
 check C C1 "machine-code coverage kit, every pattern on both tiers" coverage-kit.txt \
-  python3 evaluation/development/machine-code-coverage/run.py --no-build --stage S7 --output "$OUT/coverage.json"
+  python3 evaluation/development/machine-code-coverage/run.py --no-build --stage S7 --output target/verify-cmc/coverage.json
 python3 - "$OUT/coverage.json" > "$OUT/coverage-rows.txt" 2>&1 <<'EOF'
 import json, sys
 data = json.load(open(sys.argv[1]))
@@ -125,9 +125,9 @@ else
   row C C2 "a function of the coverage kit has no machine code: $(cat "$OUT/coverage-rows.txt")" FAIL
 fi
 check C C3 "records kit, both tiers agree" records-kit.txt \
-  python3 evaluation/development/records/run.py 1 "$OUT/records.json"
+  python3 evaluation/development/records/run.py 1 target/verify-cmc/records.json
 check C C4 "closures kit, every lane's output equals CPython's on every trial" closures-kit.txt \
-  python3 evaluation/development/closures/run.py 1 "$OUT/closures.json"
+  python3 evaluation/development/closures/run.py 1 target/verify-cmc/closures.json
 
 # ---- D. Documents and invariants -----------------------------------------------------------------
 if grep -q "^| 22 |" docs/known-issues.md || grep -q "^| 49 |" docs/known-issues.md; then
