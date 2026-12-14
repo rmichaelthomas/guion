@@ -6353,6 +6353,8 @@ fn cloned_value_allocation_fast(value: &Value) -> usize {
     match value {
         Value::Int(_) | Value::Bool(_) | Value::Float64(_) | Value::Unit | Value::OptionNone => 0,
         Value::Json(_) | Value::Map(_) | Value::List(_) | Value::Text(_) => 0,
+        // As `cloned_payload_allocation` charges a record.
+        Value::Record(name, _) => size_of::<String>().saturating_add(name.len()),
         _ => cloned_value_allocation(value),
     }
 }
@@ -6371,6 +6373,7 @@ fn clone_value_fast(value: &Value) -> Value {
         Value::Json(json) => Value::Json(Shared::clone(json)),
         Value::Map(map) => Value::Map(Shared::clone(map)),
         Value::List(items) => Value::List(Shared::clone(items)),
+        Value::Record(name, fields) => Value::Record(name.clone(), Shared::clone(fields)),
         _ => value.clone(),
     }
 }
