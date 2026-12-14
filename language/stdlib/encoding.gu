@@ -133,6 +133,13 @@ pub fn quoted_printable_encode(data: Bytes) -> Bytes:
 # are exactly 0xed 0x01 followed by 32 bytes, so another multicodec, another length, a fragment ("#...")
 # or another multibase is E_DID_KEY. It does not check that the bytes are a point on the curve:
 # crypto_ed25519_verify refuses a key that is not.
+#
+# CIDv1 (multiformats CID). cid_v1(codec, multihash_code, digest) gives the multibase text "b" +
+# base32(version, codec, multihash code, digest length, digest); cid_v1_bytes gives the same bytes
+# without the multibase prefix, the binary CID that DAG-CBOR tag 42 carries after its 0x00. cid_parse
+# reads the text back into CidParts and cid_from_bytes reads the binary form. Both accept only CIDv1
+# (with multibase "b" for the text), a canonical varint for each field, and a digest whose length
+# matches the length field exactly. Failures are E_CID.
 
 fn base32_alphabet() -> Text:
     return "abcdefghijklmnopqrstuvwxyz234567"
@@ -336,3 +343,46 @@ pub fn did_key_ed25519_public_key(did: Text) -> Result[Bytes, StdError]:
     if len(decoded) != 34 or decoded[0] != 237 or decoded[1] != 1:
         return Err(did_key_error("the did:key is not an Ed25519 public key (multicodec 0xed01 and 32 bytes)"))
     return Ok(bytes_slice(decoded, 2, 34))
+
+pub record CidParts:
+    version: Int
+    codec: Int
+    hash_code: Int
+    digest: Bytes
+
+fn cid_error(message: Text) -> StdError:
+    return std_error("E_CID", message)
+
+pub fn cid_v1_bytes(codec: Int, multihash_code: Int, digest: Bytes) -> Bytes:
+    return bytes_join([varint_encode(1), varint_encode(codec), varint_encode(multihash_code), varint_encode(len(digest)), digest])
+
+pub fn cid_v1(codec: Int, multihash_code: Int, digest: Bytes) -> Text:
+    return "b" + base32_lower_encode(cid_v1_bytes(codec, multihash_code, digest))
+
+# One varint of a CID, from the strict reader above, as an E_CID error.
+fn cid_varint(data: Bytes, at: Int) -> Result[List[Int], StdError]:
+    match varint_decode(data, at):
+        Ok(read):
+            return Ok(read)
+        Err(problem):
+            return Err(cid_error("CID has a bad varint: " + problem.message))
+
+pub fn cid_from_bytes(data: Bytes) -> Result[CidParts, StdError]:
+    let version = cid_varint(data, 0)?
+    if version[0] != 1:
+        return Err(cid_error(f"only CIDv1 is supported, this is version {version[0]}"))
+    let codec = cid_varint(data, version[1])?
+    let hash_code = cid_varint(data, codec[1])?
+    let size = cid_varint(data, hash_code[1])?
+    if len(data) - size[1] != size[0]:
+        return Err(cid_error("CID digest length does not match its length field"))
+    return Ok(CidParts(1, codec[0], hash_code[0], bytes_slice(data, size[1], len(data))))
+
+pub fn cid_parse(text: Text) -> Result[CidParts, StdError]:
+    if len(text) < 2 or text[0] != "b":
+        return Err(cid_error("CID text must start with the multibase prefix b"))
+    match base32_lower_decode(text_slice(text, 1, len(text))):
+        Ok(data):
+            return cid_from_bytes(data)
+        Err(problem):
+            return Err(cid_error("CID text is not base32: " + problem.message))

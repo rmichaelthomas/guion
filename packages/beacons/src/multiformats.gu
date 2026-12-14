@@ -3,51 +3,17 @@ import "std:text"
 pub import "std:encoding"
 
 # CIDv1 text for beacons. CURBy and Twine name records by CIDv1 (codec 0x71 DAG-CBOR, multihash
-# 0x14 SHA3-512), so these are the pieces to build and take apart those names. Lower-case base32
-# (base32_lower_encode, base32_lower_decode) and varints (varint_encode, varint_decode) come from
-# std:encoding and are re-exported here.
+# 0x14 SHA3-512), so these are the pieces to build and take apart those names. CidParts, cid_v1 and
+# cid_parse, with lower-case base32 (base32_lower_encode, base32_lower_decode) and varints
+# (varint_encode, varint_decode), come from std:encoding and are re-exported here.
 #
 # cid_v1(codec, multihash_code, digest) gives the multibase text "b" + base32(version, codec,
 # multihash code, digest length, digest). cid_parse reads that text back into CidParts; it accepts
 # only CIDv1 with multibase "b", a canonical varint for each field, and a digest whose length
 # matches the length field exactly. Failures are E_CID.
 
-pub record CidParts:
-    version: Int
-    codec: Int
-    hash_code: Int
-    digest: Bytes
-
-fn cid_error(message: Text) -> StdError:
-    return std_error("E_CID", message)
-
-pub fn cid_v1(codec: Int, multihash_code: Int, digest: Bytes) -> Text:
-    let header = bytes_join([varint_encode(1), varint_encode(codec), varint_encode(multihash_code), varint_encode(len(digest))])
-    return "b" + base32_lower_encode(bytes_join([header, digest]))
-
-# One varint of a CID, from std:encoding's strict reader, as an E_CID error.
-fn cid_varint(data: Bytes, at: Int) -> Result[List[Int], StdError]:
-    match varint_decode(data, at):
-        Ok(read):
-            return Ok(read)
-        Err(problem):
-            return Err(cid_error("CID has a bad varint: " + problem.message))
-
-pub fn cid_parse(text: Text) -> Result[CidParts, StdError]:
-    if len(text) < 2 or text[0] != "b":
-        return Err(cid_error("CID text must start with the multibase prefix b"))
-    var decoded = bytes_from_ints([])
-    match base32_lower_decode(text_slice(text, 1, len(text))):
-        Ok(data):
-            set decoded = data
-        Err(problem):
-            return Err(cid_error("CID text is not base32: " + problem.message))
-    let version = cid_varint(decoded, 0)?
-    if version[0] != 1:
-        return Err(cid_error(f"only CIDv1 is supported, this is version {version[0]}"))
-    let codec = cid_varint(decoded, version[1])?
-    let hash_code = cid_varint(decoded, codec[1])?
-    let size = cid_varint(decoded, hash_code[1])?
-    if len(decoded) - size[1] != size[0]:
-        return Err(cid_error("CID digest length does not match its length field"))
-    return Ok(CidParts(1, codec[0], hash_code[0], bytes_slice(decoded, size[1], len(decoded))))
+# The module keeps its own path in the package's exports, and a module must define something
+# (E_MODULE_EMPTY): this private function is that definition. It is the multihash code beacons'
+# CIDs use, SHA3-512.
+fn beacon_multihash_sha3_512() -> Int:
+    return 20
