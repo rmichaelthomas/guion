@@ -24,7 +24,8 @@
 //!     and finance functions that use them) over 1,000 fixed cases (`data/float_cases.txt`); computed
 //!     in Decimal by Guion code, the answers must be byte-identical to the Mac's
 //!     (`data/float_expected.txt`); every difference is listed with its inputs.
-//! 11. `formula_compile` of 1,000 fixed formulas of 20 to 200 characters (`data/formulas.txt`), each
+//! 11. `formula_compile` of 1,000 fixed formulas of 20 to 200 characters (`data/formulas.txt`, drawn
+//!     from the formula-1 corpus), each
 //!     compile timed by this crate's clock (one `invoke` per formula, so the figure includes the
 //!     cost of an `invoke`, row 1); p99 under 1 ms on a device.
 //! 12. 10,000 compiled formulas evaluated in ONE `invoke` (the formulas and their values are made

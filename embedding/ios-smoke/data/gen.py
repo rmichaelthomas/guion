@@ -2,13 +2,12 @@
 """Writes the fixed inputs of rows 9 and 11 of the iOS smoke test (seeded; rerun gives identical files).
 
 decimal_ops.txt: 1,000 lines `op|a|b|c`, every std:decimal function, edge cases first.
-formulas.txt: 1,000 formulas of 20 to 200 characters, built from the sources of
-crates/cli/tests/fixtures/formula/*.tsv (joined with the formula language's own operators).
+formulas.txt: 1,000 formulas of 20 to 200 characters drawn, with a fixed seed, from the sources of the
+formula-1 conformance corpus (language/conformance/formula-1/cases.jsonl); the rule is above the code.
 """
-import glob, os, random
+import os, random
 
 here = os.path.dirname(os.path.abspath(__file__))
-fixtures = os.path.join(here, "../../../crates/cli/tests/fixtures/formula")
 
 # ---- decimal operations ----------------------------------------------------------------------
 rng = random.Random(20261213)
@@ -88,39 +87,58 @@ with open(os.path.join(here, "decimal_ops.txt"), "w") as f:
         f.write("|".join(o) + "\n")
 
 # ---- formulas for row 11 ------------------------------------------------------------------------
-sources = set()
-for path in sorted(glob.glob(os.path.join(fixtures, "*.tsv"))):
-    for line in open(path, encoding="utf-8"):
-        cols = line.rstrip("\n").split("\t")
-        s = cols[0].strip()
-        if s and not cols[-1].startswith("!"):
-            sources.add(s)
-sources = sorted(sources)
-glue = [" + ", " - ", " * ", " and ", " or ", " == ", " < "]
-rng = random.Random(11)
-cands = []
-while len(cands) < 3000:
-    target = rng.randint(20, 200)
-    parts = [rng.choice(sources)]
-    while len("".join(parts)) < target - 40:
-        parts.append(rng.choice(glue)); parts.append("(" + rng.choice(sources) + ")")
-    text = parts[0] + "".join(parts[1:])
-    if 20 <= len(text) <= 200:
-        cands.append(text)
+# Drawn from the formula-1 conformance corpus (language/conformance/formula-1/cases.jsonl), never edited here.
+# Eligible: version 1 (no `version` field), has an `expected` (so it compiles under version 1; compile_error
+# cases carry `expected_error` and are not drawn), source of 20 to 200 characters, each distinct source once.
+# Selection, fixed seed 20261213 (random.Random): shuffle every group's eligible sources;
+#   1. take every eligible source of the groups spec, core, limit and operator (operator sources are short,
+#      so few reach 20 characters);
+#   2. take 250 from group `random`;
+#   3. fill the rest of the 1,000 round-robin across the `function:*` groups (one source per group per round,
+#      groups in shuffled order, a group dropping out when it has no source left).
+# The chosen sources are then written in corpus order. All of them are compiled once with the release guion
+# built from this tree and the script stops if any fails, so a timing row only ever times successes.
+import json, subprocess, tempfile
+corpus = os.path.join(here, "../../../language/conformance/formula-1/cases.jsonl")
+by_group = {}
+seen = set()
+for line in open(corpus, encoding="utf-8"):
+    case = json.loads(line)
+    src = case["source"]
+    if "version" in case or "expected" not in case or not (20 <= len(src) <= 200) or src in seen:
+        continue
+    seen.add(src)
+    by_group.setdefault(case["group"], []).append(src)
+rng = random.Random(20261213)
+for g in sorted(by_group):
+    rng.shuffle(by_group[g])
+chosen = []
+for g in ("spec", "core", "limit", "operator"):
+    chosen += [(g, x) for x in by_group.get(g, [])]
+chosen += [("random", x) for x in by_group["random"][:250]]
+fn_groups = sorted(g for g in by_group if g.startswith("function:"))
+rng.shuffle(fn_groups)
+queues = {g: list(by_group[g]) for g in fn_groups}
+while len(chosen) < 1000:
+    for g in fn_groups:
+        if len(chosen) < 1000 and queues[g]:
+            chosen.append((g, queues[g].pop()))
+assert len(chosen) == 1000 and len({x for _, x in chosen}) == 1000
+order = {}
+for n, line in enumerate(open(corpus, encoding="utf-8")):
+    order.setdefault(json.loads(line)["source"], n)
+out = [x for _, x in sorted(chosen, key=lambda t: order[t[1]])]
 
-# Keep the ones that compile (the guion built from this tree decides); a timing row must time successes.
-import subprocess, tempfile, json
-program = 'import "std:formula"\n\nfn main() -> Int:\n    let srcs = [' + ", ".join(json.dumps(c) for c in cands) + ']\n' + \
-    '    var i = 0\n    while i < len(srcs):\n        match formula_compile(srcs[i], 1):\n            Ok(f):\n                print(i)\n            Err(e):\n                set i = i\n        set i = i + 1\n    return 0\n'
+program = 'import "std:formula"\n\nfn main() -> Int:\n    let srcs = [' + ", ".join(json.dumps(c, ensure_ascii=False) for c in out) + ']\n' + \
+    '    var bad = 0\n    var i = 0\n    while i < len(srcs):\n        match formula_compile(srcs[i], 1):\n            Ok(f):\n                set bad = bad\n            Err(e):\n                print(i)\n                set bad = bad + 1\n        set i = i + 1\n    return 0\n'
 with tempfile.TemporaryDirectory() as d:
     path = os.path.join(d, "check.gu")
-    open(path, "w").write(program)
+    open(path, "w", encoding="utf-8").write(program)
     guion = os.path.join(here, "../../../target/release/guion")
-    result = subprocess.run([guion, "run", path], capture_output=True, text=True, check=True)
-good = [cands[int(x)] for x in result.stdout.split()]
-out = good[:1000]
-assert len(out) == 1000, len(good)
-with open(os.path.join(here, "formulas.txt"), "w") as f:
+    result = subprocess.run([guion, "run", path], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr[:2000]
+assert result.stdout.split() == [], "formulas that do not compile: " + result.stdout
+with open(os.path.join(here, "formulas.txt"), "w", encoding="utf-8") as f:
     for t in out:
         assert "\n" not in t
         f.write(t + "\n")

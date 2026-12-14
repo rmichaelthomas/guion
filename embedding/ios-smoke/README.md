@@ -35,17 +35,25 @@ the workspace's lock, pruned to what this crate uses.
 | 8 | std:merge: 1,000 single-character inserts and 1,000 lookups on 100,000 positions | on a device, p99 under 2 ms for both |
 | 9 | std:decimal: a fixed vector of 1,000 operations (`data/decimal_ops.txt`: every function, edge cases included) | the `decimal_to_text` answers are byte-identical to the Mac's (`data/decimal_expected.txt`); the row gives a hash and the first difference. Blocking everywhere |
 | 10 | Decimal elementary functions, same answers everywhere: std:formula's `sqrt`, `ln`, `exp`, `sin`, `atan2`, `power`, the statistics and finance functions that use them, over 1,000 fixed inputs (`data/float_cases.txt`). They are computed in Decimal by Guion code, with no Float64 | the answers are byte-identical to the Mac's (`data/float_expected.txt`); every difference is listed with its inputs. Blocking everywhere |
-| 11 | `formula_compile` of 1,000 fixed formulas of 20 to 200 characters (`data/formulas.txt`, drawn from `crates/cli/tests/fixtures/formula/`) | on a device, p99 under 1 ms per formula |
+| 11 | `formula_compile` of 1,000 fixed formulas of 20 to 200 characters (`data/formulas.txt`, drawn from the formula-1 conformance corpus, `language/conformance/formula-1/cases.jsonl`) | on a device, p99 under 1 ms per formula |
 | 12 | 10,000 compiled formulas evaluated in ONE `Instance::invoke`: 40% arithmetic over 4 refs, 30% `sum` over a 10-value block, 20% `if` with a comparison, 10% money times a number | on a device, total under 50 ms (the median of 5 runs; the first run is reported too), and the answers' digest equals the Mac's |
 
 Rows 9 to 12 and their data:
 
 - `data/gen.py` writes `decimal_ops.txt` and `formulas.txt` (seeded: running it again gives the same
-  files; it needs the release `guion` to keep only formulas that compile); `data/gen_float.py` writes
+  files; it needs the release `guion`, with which it checks that every chosen formula compiles); `data/gen_float.py` writes
   `float_cases.txt` (seeded). `decimal_expected.txt`, `float_expected.txt` and
   `row12_digest.txt` are the Mac's answers: `GUION_SMOKE_WRITE_EXPECTED=$PWD/data build.sh mac`
   rewrites them. Everything is compiled into the library (`include_str!`), so the app needs no extra
   file.
+- Row 11's formulas are real corpus sources, chosen by a fixed rule (seed 20261213). Eligible: a case
+  of formula-1 with an `expected` result (so it compiles under version 1; the compile-error cases are
+  left out), no `version` field, a source of 20 to 200 characters, each distinct source once. The 1,000
+  are: every eligible source of the groups `spec` (71), `core` (3), `limit` (2) and `operator` (7;
+  operator sources are mostly shorter than 20 characters), 250 of `random`, and 667 spread round-robin
+  over the 81 `function:*` groups that have an eligible source (1 to 80 per group). They are 20 to 193
+  characters, 47.6 on average (530 under 40, 242 of 40 to 59, 228 of 60 or more). Compiling needs only
+  the source and the version, so no values or blocks are involved.
 - Row 11 is timed by the Rust crate's clock, one `invoke` of `compile_one` per formula, so each
   figure includes the cost of one `invoke` (row 1: about 1.4 microseconds on the Mac). Guion has no
   clock finer than a millisecond.
