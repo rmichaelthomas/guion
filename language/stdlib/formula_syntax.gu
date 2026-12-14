@@ -1,0 +1,1094 @@
+import "std:decimal"
+import "std:types"
+import "std:formula_types"
+import "std:formula_registry"
+
+# std:formula_syntax: reads formula source and compiles it to the flat instruction list that
+# formula_eval runs. formula.gu is the contract; this file is its implementation.
+#
+# Token kinds (Ints, so the compiler never compares text): 1 number, 2 text, 3 name, 10 (, 11 ), 12 ,
+# and the operators 20 +, 21 -, 22 *, 23 /, 24 //, 25 %, 26 ==, 27 !=, 28 <, 29 <=, 30 >, 31 >=,
+# 32 and, 33 or, 34 not, 40 end of source. Offsets inside this file are UTF-8 byte offsets; an
+# error converts them to Unicode scalar offsets.
+#
+# Operations (five Ints per instruction: operation, destination, a, b, c): 1 + 2 - 3 * 4 / 5 // 6 %
+# 7 == 8 != 9 < 10 <= 11 > 12 >= (destination, left, right); 13 negate and 14 not (destination,
+# operand); 15 move (destination, source); 16 jump (a: target); 17 if-jump (destination, condition,
+# b: the else target, c: the end target); 18 and-jump and 19 or-jump (destination, operand, b: the
+# end target); 20 choose-index (destination, index, b: end target, c: the number of choices); 21
+# choose-skip (a: the index, b: this choice, c: the next target); 22 sum (destination, a: first
+# argument in args, b: how many); 23 power (destination, base, exponent); 24 iserror and 25 isblank
+# (destination, operand); 100 + id: a call through ff_call (destination, a: first argument in args,
+# b: how many, c: 1 when the function handles error values itself).
+#
+# Slots while compiling: 0 and 1 are the constants true and false, 2 and up the other constants;
+# 100000 and up the reference keys; 200000 and up the temporaries (the operand stack position). At
+# the end they are renumbered into one register file: constants, references, temporaries.
+
+pub record FLex:
+    kinds: List[Int]
+    starts: List[Int]
+    ends: List[Int]
+    texts: List[Text]
+
+record FNum:
+    end: Int
+    problem: Text
+
+fn fs_off(bytes: Bytes, ascii: Bool, off: Int) -> Int:
+    if ascii:
+        return off
+    var count = 0
+    var k = 0
+    let n = len(bytes)
+    while k < off and k < n:
+        if bytes[k] < 128 or bytes[k] >= 192:
+            set count = count + 1
+        set k = k + 1
+    return count
+
+fn fs_err(code: Text, message: Text, bytes: Bytes, ascii: Bool, start: Int, end: Int) -> FormulaError:
+    return FormulaError(code, message, fs_off(bytes, ascii, start), fs_off(bytes, ascii, end))
+
+fn fs_slice(bytes: Bytes, a: Int, b: Int) -> Text:
+    match text_from_bytes(bytes_slice(bytes, a, b)):
+        Some(t):
+            return t
+        None:
+            return ""
+
+# The first scalar that does not fit within 8192 bytes, to the end of the source.
+fn fs_size_error(source: Text, bytes: Bytes) -> FormulaError:
+    var count = 0
+    var k = 0
+    while k <= 8192:
+        if bytes[k] < 128 or bytes[k] >= 192:
+            set count = count + 1
+        set k = k + 1
+    return FormulaError("E_FORMULA_LIMIT", "the source is longer than 8192 bytes", count - 1, len(source))
+
+fn fs_is_digit(c: Int) -> Bool:
+    return c >= 48 and c <= 57
+
+fn fs_is_word(c: Int) -> Bool:
+    return (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95 or (c >= 48 and c <= 57)
+
+# The end of the run of digits and underscores that starts at i.
+fn fs_digits(bytes: Bytes, i: Int, n: Int) -> Int:
+    var j = i
+    while j < n and (fs_is_digit(bytes[j]) or bytes[j] == 95):
+        set j = j + 1
+    return j
+
+# Whether every underscore in bytes[a..b] sits between two digits.
+fn fs_run_ok(bytes: Bytes, a: Int, b: Int) -> Bool:
+    var k = a
+    while k < b:
+        if bytes[k] == 95:
+            if k == a or k + 1 == b or bytes[k - 1] == 95 or bytes[k + 1] == 95:
+                return false
+        set k = k + 1
+    return true
+
+# The end of the run of letters, digits, underscores and points that starts at i.
+fn fs_bad_end(bytes: Bytes, i: Int, n: Int) -> Int:
+    var j = i
+    while j < n and (fs_is_word(bytes[j]) or bytes[j] == 46):
+        set j = j + 1
+    return j
+
+# Guion's decimal literals: digits with single underscores between digits, an optional point and
+# digits, an optional e or E, sign and digits. A prefix 0x, 0o or 0b, a misplaced underscore, a point
+# without digits, an exponent without digits or a literal that runs into a letter, digit, underscore or
+# point is refused: the problem text is not empty and `end` ends the offending span.
+fn fs_scan_number(bytes: Bytes, i: Int, n: Int) -> FNum:
+    if bytes[i] == 48 and i + 1 < n:
+        let x = bytes[i + 1]
+        if x == 120 or x == 88 or x == 111 or x == 79 or x == 98 or x == 66:
+            return FNum(fs_bad_end(bytes, i, n), "hexadecimal, octal and binary literals are not allowed")
+    var j = fs_digits(bytes, i, n)
+    if not fs_run_ok(bytes, i, j):
+        return FNum(fs_bad_end(bytes, i, n), "a digit separator _ must sit between two digits")
+    if j < n and bytes[j] == 46:
+        let k = j + 1
+        if k >= n or not fs_is_digit(bytes[k]):
+            return FNum(k, "a decimal point must be followed by digits")
+        let f = fs_digits(bytes, k, n)
+        if not fs_run_ok(bytes, k, f):
+            return FNum(fs_bad_end(bytes, i, n), "a digit separator _ must sit between two digits")
+        set j = f
+    if j < n and (bytes[j] == 101 or bytes[j] == 69):
+        var k = j + 1
+        if k < n and (bytes[k] == 43 or bytes[k] == 45):
+            set k = k + 1
+        if k >= n or not fs_is_digit(bytes[k]):
+            return FNum(k, "an exponent must contain digits")
+        let f = fs_digits(bytes, k, n)
+        if not fs_run_ok(bytes, k, f):
+            return FNum(fs_bad_end(bytes, i, n), "a digit separator _ must sit between two digits")
+        set j = f
+    if j < n and (fs_is_word(bytes[j]) or bytes[j] == 46):
+        return FNum(fs_bad_end(bytes, i, n), "malformed number literal")
+    return FNum(j, "")
+
+fn fs_hex_value(c: Int) -> Int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 97 and c <= 102:
+        return c - 87
+    if c >= 65 and c <= 70:
+        return c - 55
+    return -1
+
+fn fs_utf8(out: List[Int], cp: Int) -> List[Int]:
+    var r = out
+    if cp < 128:
+        set r = list_push(r, cp)
+    else if cp < 2048:
+        set r = list_push(r, 192 + cp // 64)
+        set r = list_push(r, 128 + cp % 64)
+    else if cp < 65536:
+        set r = list_push(r, 224 + cp // 4096)
+        set r = list_push(r, 128 + (cp // 64) % 64)
+        set r = list_push(r, 128 + cp % 64)
+    else:
+        set r = list_push(r, 240 + cp // 262144)
+        set r = list_push(r, 128 + (cp // 4096) % 64)
+        set r = list_push(r, 128 + (cp // 64) % 64)
+        set r = list_push(r, 128 + cp % 64)
+    return r
+
+# The text a string literal means, from bytes[a..b] (the part between the quotes, escapes still in
+# it): \n \r \t \" \\ and \u{H...} with one to six hexadecimal digits that name a Unicode scalar.
+fn fs_decode(bytes: Bytes, ascii: Bool, a: Int, b: Int) -> Result[Text, FormulaError]:
+    var out: List[Int] = []
+    var p = a
+    while p < b:
+        let c = bytes[p]
+        if c != 92:
+            set out = list_push(out, c)
+            set p = p + 1
+        else:
+            let e = bytes[p + 1]
+            if e == 110:
+                set out = list_push(out, 10)
+                set p = p + 2
+            else if e == 114:
+                set out = list_push(out, 13)
+                set p = p + 2
+            else if e == 116:
+                set out = list_push(out, 9)
+                set p = p + 2
+            else if e == 34:
+                set out = list_push(out, 34)
+                set p = p + 2
+            else if e == 92:
+                set out = list_push(out, 92)
+                set p = p + 2
+            else if e == 117:
+                var q = p + 3
+                var value = 0
+                var digits = 0
+                var good = p + 2 < b and bytes[p + 2] == 123
+                if good:
+                    while q < b and fs_hex_value(bytes[q]) >= 0 and digits < 7:
+                        set value = value * 16 + fs_hex_value(bytes[q])
+                        set digits = digits + 1
+                        set q = q + 1
+                    set good = q < b and bytes[q] == 125 and digits >= 1 and digits <= 6
+                if good and (value > 1114111 or (value >= 55296 and value <= 57343)):
+                    set good = false
+                if not good:
+                    var stop = q + 1
+                    if stop > b:
+                        set stop = b
+                    return Err(fs_err("E_FORMULA_SYNTAX", "a Unicode escape is \\u{ one to six hexadecimal digits naming a Unicode scalar }", bytes, ascii, p, stop))
+                set out = fs_utf8(out, value)
+                set p = q + 1
+            else:
+                return Err(fs_err("E_FORMULA_SYNTAX", "unsupported string escape", bytes, ascii, p, p + 2))
+    match text_from_bytes(bytes_from_ints(out)):
+        Some(t):
+            return Ok(t)
+        None:
+            return Ok("")
+
+pub fn fs_lex(bytes: Bytes, ascii: Bool) -> Result[FLex, FormulaError]:
+    let n = len(bytes)
+    var kinds: List[Int] = []
+    var starts: List[Int] = []
+    var ends: List[Int] = []
+    var texts: List[Text] = []
+    var i = 0
+    while i < n:
+        let c = bytes[i]
+        if c == 32 or c == 10 or c == 9 or c == 13:
+            set i = i + 1
+        else if (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95:
+            var j = i + 1
+            while j < n and fs_is_word(bytes[j]):
+                set j = j + 1
+            let name = fs_slice(bytes, i, j)
+            var kind = 3
+            if name == "and":
+                set kind = 32
+            else if name == "or":
+                set kind = 33
+            else if name == "not":
+                set kind = 34
+            set kinds = list_push(kinds, kind)
+            set starts = list_push(starts, i)
+            set ends = list_push(ends, j)
+            set texts = list_push(texts, name)
+            set i = j
+        else if c >= 48 and c <= 57:
+            let scanned = fs_scan_number(bytes, i, n)
+            if scanned.problem != "":
+                return Err(fs_err("E_FORMULA_SYNTAX", scanned.problem, bytes, ascii, i, scanned.end))
+            set kinds = list_push(kinds, 1)
+            set starts = list_push(starts, i)
+            set ends = list_push(ends, scanned.end)
+            set texts = list_push(texts, fs_slice(bytes, i, scanned.end))
+            set i = scanned.end
+        else if c == 34:
+            var k = i + 1
+            var escaped = false
+            while k < n and bytes[k] != 34 and bytes[k] != 10:
+                if bytes[k] == 92:
+                    set escaped = true
+                    set k = k + 2
+                else:
+                    set k = k + 1
+            if k >= n or bytes[k] != 34:
+                var stop = k
+                if stop > n:
+                    set stop = n
+                return Err(fs_err("E_FORMULA_SYNTAX", "a text literal is missing its closing quote", bytes, ascii, i, stop))
+            var value = ""
+            if escaped:
+                set value = fs_decode(bytes, ascii, i + 1, k)?
+            else:
+                set value = fs_slice(bytes, i + 1, k)
+            set kinds = list_push(kinds, 2)
+            set starts = list_push(starts, i)
+            set ends = list_push(ends, k + 1)
+            set texts = list_push(texts, value)
+            set i = k + 1
+        else:
+            var kind = 0
+            var width = 1
+            var nextc = 0
+            if i + 1 < n:
+                set nextc = bytes[i + 1]
+            if c == 40:
+                set kind = 10
+            else if c == 41:
+                set kind = 11
+            else if c == 44:
+                set kind = 12
+            else if c == 43:
+                set kind = 20
+            else if c == 45:
+                set kind = 21
+            else if c == 42:
+                set kind = 22
+            else if c == 47:
+                set kind = 23
+                if nextc == 47:
+                    set kind = 24
+                    set width = 2
+            else if c == 37:
+                set kind = 25
+            else if c == 61 and nextc == 61:
+                set kind = 26
+                set width = 2
+            else if c == 33 and nextc == 61:
+                set kind = 27
+                set width = 2
+            else if c == 60:
+                set kind = 28
+                if nextc == 61:
+                    set kind = 29
+                    set width = 2
+            else if c == 62:
+                set kind = 30
+                if nextc == 61:
+                    set kind = 31
+                    set width = 2
+            if kind == 0:
+                var stop = i + 1
+                while stop < n and bytes[stop] >= 128 and bytes[stop] < 192:
+                    set stop = stop + 1
+                return Err(fs_err("E_FORMULA_SYNTAX", "this character is not part of the formula language", bytes, ascii, i, stop))
+            set kinds = list_push(kinds, kind)
+            set starts = list_push(starts, i)
+            set ends = list_push(ends, i + width)
+            set texts = list_push(texts, "")
+            set i = i + width
+    set kinds = list_push(kinds, 40)
+    set starts = list_push(starts, n)
+    set ends = list_push(ends, n)
+    set texts = list_push(texts, "")
+    return Ok(FLex(kinds, starts, ends, texts))
+
+# The token index of the ) that matches the ( at open, or -1.
+fn fs_match_close(kinds: List[Int], open: Int) -> Int:
+    var depth = 0
+    var k = open
+    let n = len(kinds)
+    while k < n:
+        if kinds[k] == 10:
+            set depth = depth + 1
+        else if kinds[k] == 11:
+            set depth = depth - 1
+            if depth == 0:
+                return k
+        set k = k + 1
+    return -1
+
+fn fs_prec(k: Int) -> Int:
+    if k == 33:
+        return 1
+    if k == 32:
+        return 2
+    if k >= 26:
+        return 3
+    if k <= 21:
+        return 4
+    return 5
+
+fn fs_op_text(k: Int) -> Text:
+    match k:
+        20:
+            return "+"
+        21:
+            return "-"
+        22:
+            return "*"
+        23:
+            return "/"
+        24:
+            return "//"
+        25:
+            return "%"
+        26:
+            return "=="
+        27:
+            return "!="
+        28:
+            return "<"
+        29:
+            return "<="
+        30:
+            return ">"
+        31:
+            return ">="
+        32:
+            return "and"
+        33:
+            return "or"
+        _:
+            return "not"
+
+# Whether the static kinds (0 unknown, 1 number, 2 text, 3 bool) of the two operands of the
+# operator token kind tk can be combined.
+fn fs_binary_ok(tk: Int, lk: Int, rk: Int) -> Bool:
+    if tk >= 26:
+        return lk == 0 or rk == 0 or lk == rk
+    if tk == 20:
+        if lk == 3 or rk == 3:
+            return false
+        if lk == 2 and rk == 1:
+            return false
+        if lk == 1 and rk == 2:
+            return false
+        return true
+    return lk != 2 and lk != 3 and rk != 2 and rk != 3
+
+fn fs_binary_kind(tk: Int, lk: Int, rk: Int) -> Int:
+    if tk >= 26:
+        return 3
+    if lk == 1 and rk == 1:
+        return 1
+    if tk == 20 and lk == 2 and rk == 2:
+        return 2
+    return 0
+
+fn fs_plural(n: Int) -> Text:
+    if n == 1:
+        return "argument"
+    return "arguments"
+
+fn fs_kind_of(c: Text) -> Int:
+    if c == "n":
+        return 1
+    if c == "t":
+        return 2
+    if c == "b":
+        return 3
+    return 0
+
+# The error for a ref( that is not ref("key").
+fn fs_ref_error(kinds: List[Int], starts: List[Int], ends: List[Int], i: Int, bytes: Bytes, ascii: Bool) -> FormulaError:
+    if kinds[i + 1] != 10:
+        return fs_err("E_FORMULA_SYNTAX", "ref is written ref(\"key\")", bytes, ascii, starts[i], ends[i])
+    let close = fs_match_close(kinds, i + 1)
+    if close < 0:
+        return fs_err("E_FORMULA_SYNTAX", "this ( is never closed", bytes, ascii, starts[i + 1], ends[i + 1])
+    var argc = 0
+    if close > i + 2:
+        set argc = 1
+        var depth = 0
+        var k = i + 2
+        while k < close:
+            if kinds[k] == 10:
+                set depth = depth + 1
+            else if kinds[k] == 11:
+                set depth = depth - 1
+            else if kinds[k] == 12 and depth == 0:
+                set argc = argc + 1
+            set k = k + 1
+    if argc != 1:
+        return fs_err("E_FORMULA_ARITY", "ref takes one argument, the key", bytes, ascii, starts[i], ends[close])
+    return fs_err("E_FORMULA_SYNTAX", "the key of ref must be a text literal", bytes, ascii, starts[i + 2], ends[close - 1])
+
+# The error for a range( that is not a well-formed range(ref("a"), ref("b")) in an argument position.
+fn fs_range_error(kinds: List[Int], starts: List[Int], ends: List[Int], i: Int, bytes: Bytes, ascii: Bool) -> FormulaError:
+    if kinds[i + 1] != 10:
+        return fs_err("E_FORMULA_SYNTAX", "range is written range(ref(\"a\"), ref(\"b\"))", bytes, ascii, starts[i], ends[i])
+    let close = fs_match_close(kinds, i + 1)
+    if close < 0:
+        return fs_err("E_FORMULA_SYNTAX", "this ( is never closed", bytes, ascii, starts[i + 1], ends[i + 1])
+    return fs_err("E_FORMULA_RANGE", "a range is range(ref(\"a\"), ref(\"b\")), given directly as an argument of a function that takes a range", bytes, ascii, starts[i], ends[close])
+
+# Whether the tokens at i are range ( ref ( text ) , ref ( text ) ) followed by , or ).
+fn fs_range_shape(kinds: List[Int], texts: List[Text], i: Int) -> Bool:
+    if i + 12 >= len(kinds):
+        return false
+    if kinds[i + 1] != 10 or kinds[i + 2] != 3 or kinds[i + 3] != 10 or kinds[i + 4] != 2:
+        return false
+    if kinds[i + 5] != 11 or kinds[i + 6] != 12 or kinds[i + 7] != 3 or kinds[i + 8] != 10:
+        return false
+    if kinds[i + 9] != 2 or kinds[i + 10] != 11 or kinds[i + 11] != 11:
+        return false
+    if texts[i + 2] != "ref" or texts[i + 7] != "ref":
+        return false
+    return kinds[i + 12] == 12 or kinds[i + 12] == 11
+
+# A number literal as a Decimal. Err(true) when it does not fit: an exponent beyond the Decimal range,
+# or a non-zero literal so small that it would round to zero (never silently turned into 0).
+fn fs_number_const(text: Text) -> Result[FValue, Bool]:
+    var t = text
+    if text_find(text, "_", 0) >= 0:
+        set t = text_replace_native(text, "_", "")
+    match decimal_parse(t):
+        Ok(d):
+            if d.coefficient == 0:
+                var mantissa = t
+                let ex = text_find(t, "e", 0)
+                let ex2 = text_find(t, "E", 0)
+                if ex >= 0:
+                    set mantissa = text_slice(t, 0, ex)
+                else if ex2 >= 0:
+                    set mantissa = text_slice(t, 0, ex2)
+                for ch in text_chars(mantissa):
+                    if ch != "0" and ch != ".":
+                        return Err(true)
+            return Ok(fv_number(d))
+        Err(e):
+            return Err(true)
+
+# The canonical spelling: one space around binary operators, ", " between arguments, nothing
+# inside parentheses; literals and names as typed.
+fn fs_canonical(bytes: Bytes, kinds: List[Int], starts: List[Int], ends: List[Int], texts: List[Text]) -> Text:
+    var pieces: List[Text] = []
+    let n = len(kinds) - 1
+    var k = 0
+    while k < n:
+        let t = kinds[k]
+        if t == 1 or t == 2:
+            set pieces = list_push(pieces, fs_slice(bytes, starts[k], ends[k]))
+        else if t == 3:
+            set pieces = list_push(pieces, texts[k])
+        else if t == 10:
+            set pieces = list_push(pieces, "(")
+        else if t == 11:
+            set pieces = list_push(pieces, ")")
+        else if t == 12:
+            set pieces = list_push(pieces, ", ")
+        else if t == 34:
+            if kinds[k + 1] == 10:
+                set pieces = list_push(pieces, "not")
+            else:
+                set pieces = list_push(pieces, "not ")
+        else:
+            var binary = true
+            if t == 21 or t == 32 or t == 33:
+                set binary = false
+                if k > 0:
+                    let p = kinds[k - 1]
+                    set binary = p == 1 or p == 2 or p == 3 or p == 11
+            if binary:
+                set pieces = list_push(pieces, " " + fs_op_text(t) + " ")
+            else if t == 21:
+                set pieces = list_push(pieces, "-")
+            else:
+                set pieces = list_push(pieces, texts[k])
+        set k = k + 1
+    return text_join_native(pieces, "")
+
+fn fs_slot(s: Int, nconst: Int, nref: Int) -> Int:
+    if s < 100000:
+        return s
+    if s < 200000:
+        return nconst + s - 100000
+    return nconst + nref + s - 200000
+
+# Renumbers the slots of the instructions from the compile-time numbering to the register file's,
+# turns jump targets from positions in the interleaved code into instruction numbers, and splits the
+# code into one list per field.
+fn fs_split(code: List[Int], nconst: Int, nref: Int) -> List[List[Int]]:
+    var ops: List[Int] = []
+    var dsts: List[Int] = []
+    var as_: List[Int] = []
+    var bs: List[Int] = []
+    var cs: List[Int] = []
+    let n = len(code)
+    var pc = 0
+    while pc < n:
+        let op = code[pc]
+        var d = code[pc + 1]
+        var a = code[pc + 2]
+        var b = code[pc + 3]
+        var c = code[pc + 4]
+        if op == 16:
+            set a = a // 5
+        else if op == 21:
+            set a = fs_slot(a, nconst, nref)
+            set c = c // 5
+        else:
+            set d = fs_slot(d, nconst, nref)
+            if op == 17:
+                set a = fs_slot(a, nconst, nref)
+                set b = b // 5
+                set c = c // 5
+            else if op == 18 or op == 19 or op == 20:
+                set a = fs_slot(a, nconst, nref)
+                set b = b // 5
+            else if op != 22 and op < 100:
+                set a = fs_slot(a, nconst, nref)
+                if op <= 12 or op == 23:
+                    set b = fs_slot(b, nconst, nref)
+        set ops = list_push(ops, op)
+        set dsts = list_push(dsts, d)
+        set as_ = list_push(as_, a)
+        set bs = list_push(bs, b)
+        set cs = list_push(cs, c)
+        set pc = pc + 5
+    return [ops, dsts, as_, bs, cs]
+
+fn fs_registers(consts: List[FValue], count: Int) -> List[FValue]:
+    var out = consts
+    let blank = fv_empty()
+    var j = 0
+    while j < count:
+        set out = list_push(out, blank)
+        set j = j + 1
+    return out
+
+# Appends one instruction of five Ints.
+fn fs_push5(code: List[Int], op: Int, dst: Int, a: Int, b: Int, c: Int) -> List[Int]:
+    var out = code
+    set out = list_push(out, op)
+    set out = list_push(out, dst)
+    set out = list_push(out, a)
+    set out = list_push(out, b)
+    set out = list_push(out, c)
+    return out
+
+pub fn fs_compile(source: Text, version: Int) -> Result[Formula, FormulaError]:
+    if version != 1:
+        return Err(FormulaError("E_FORMULA_VERSION", f"formula version {version} is not known; the versions are 1", 0, 0))
+    let bytes = bytes_from_text(source)
+    let nbytes = len(bytes)
+    if nbytes > 8192:
+        return Err(fs_size_error(source, bytes))
+    let ascii = len(source) == nbytes
+    let lexed = fs_lex(bytes, ascii)?
+    let kinds = lexed.kinds
+    let starts = lexed.starts
+    let ends = lexed.ends
+    let texts = lexed.texts
+    let ntok = len(kinds)
+    let cap = ntok + 2
+
+    var consts: List[FValue] = [fv_bool(true), fv_bool(false)]
+    var code: List[Int] = []
+    var argtab: List[Int] = []
+    var ref_keys: List[Text] = []
+    var refmap: Map[Text, Int] = {}
+    var ranges: List[FRange] = []
+    var rangemap: Map[Text, Int] = {}
+    var patches: List[Int] = []
+    var infos: List[FnInfo] = []
+    # The operand stack, packed: ((slot * 8 + kind) * 16384 + start) * 16384 + end, where kind is the
+    # static kind (0 any, 1 number, 2 text, 3 bool, 4 range) and start and end are byte offsets.
+    var os = list_range(0, cap)
+    var osp = 0
+    # The operator stack: kind (20 to 33 binary, 50 negate, 51 not, 60 group, 61 call), the token
+    # index of the operator or of the ( that opens the group or call, and for a pending and/or the
+    # jump's position * 16384 + the left operand's start.
+    var opk = list_range(0, cap)
+    var opt = list_range(0, cap)
+    var opa = list_range(0, cap)
+    var opsp = 0
+    # One entry per open call: its index in infos, arguments finished, operand stack height at the
+    # opening, where its patch list starts, the position of the jump to patch next (if: the
+    # if-jump; choose: the latest choose-skip), the position of a choose-index, and the kind the
+    # branches share (-1 none yet, 0 several kinds).
+    var fr_ser = list_range(0, cap)
+    var fr_argc = list_range(0, cap)
+    var fr_base = list_range(0, cap)
+    var fr_patch = list_range(0, cap)
+    var fr_extra = list_range(0, cap)
+    var fr_aux = list_range(0, cap)
+    var fr_ukind = list_range(0, cap)
+    var fsp = 0
+    var uses = 0
+    var depth = 0
+    var maxh = 0
+    var i = 0
+    var expect = true
+    var completed = false
+    var do_close = false
+
+    while true:
+        let kind = kinds[i]
+        set completed = false
+        set do_close = false
+        if expect:
+            if kind == 1:
+                match fs_number_const(texts[i]):
+                    Ok(v):
+                        set consts = list_push(consts, v)
+                    Err(e):
+                        return Err(fs_err("E_FORMULA_LIMIT", "this number is outside the range of a Decimal", bytes, ascii, starts[i], ends[i]))
+                set os = list_set(os, osp, (((len(consts) - 1) * 8 + 1) * 16384 + starts[i]) * 16384 + ends[i])
+                set osp = osp + 1
+                set i = i + 1
+                set expect = false
+                set completed = true
+            else if kind == 2:
+                set consts = list_push(consts, fv_text(texts[i]))
+                set os = list_set(os, osp, (((len(consts) - 1) * 8 + 2) * 16384 + starts[i]) * 16384 + ends[i])
+                set osp = osp + 1
+                set i = i + 1
+                set expect = false
+                set completed = true
+            else if kind == 21 or (kind == 34 and kinds[i + 1] != 10):
+                set depth = depth + 1
+                if depth > 64:
+                    return Err(fs_err("E_FORMULA_LIMIT", "the formula is nested more than 64 levels deep", bytes, ascii, starts[i], ends[i]))
+                var pk = 50
+                if kind == 34:
+                    set pk = 51
+                set opk = list_set(opk, opsp, pk)
+                set opt = list_set(opt, opsp, i)
+                set opsp = opsp + 1
+                set i = i + 1
+            else if kind == 10:
+                set depth = depth + 1
+                if depth > 64:
+                    return Err(fs_err("E_FORMULA_LIMIT", "the formula is nested more than 64 levels deep", bytes, ascii, starts[i], ends[i]))
+                set opk = list_set(opk, opsp, 60)
+                set opt = list_set(opt, opsp, i)
+                set opsp = opsp + 1
+                set i = i + 1
+            else if kind == 3 or kind == 34 or ((kind == 32 or kind == 33) and kinds[i + 1] == 10):
+                let name = texts[i]
+                let nk = kinds[i + 1]
+                if name == "ref":
+                    if nk == 10 and kinds[i + 2] == 2 and kinds[i + 3] == 11:
+                        set uses = uses + 1
+                        if uses > 1024:
+                            return Err(fs_err("E_FORMULA_LIMIT", "a formula may use ref and range at most 1024 times", bytes, ascii, starts[i], ends[i + 3]))
+                        let key = texts[i + 2]
+                        var r = len(ref_keys)
+                        if map_has(refmap, key):
+                            set r = refmap[key]
+                        else:
+                            set refmap = map_set(refmap, key, r)
+                            set ref_keys = list_push(ref_keys, key)
+                        set os = list_set(os, osp, (((100000 + r) * 8) * 16384 + starts[i]) * 16384 + ends[i + 3])
+                        set osp = osp + 1
+                        set i = i + 4
+                        set expect = false
+                        set completed = true
+                    else:
+                        return Err(fs_ref_error(kinds, starts, ends, i, bytes, ascii))
+                else if name == "range":
+                    var in_call = false
+                    if i > 0 and opsp > 0 and (kinds[i - 1] == 10 or kinds[i - 1] == 12):
+                        set in_call = opk[opsp - 1] == 61
+                    if in_call and fs_range_shape(kinds, texts, i):
+                        set uses = uses + 1
+                        if uses > 1024:
+                            return Err(fs_err("E_FORMULA_LIMIT", "a formula may use ref and range at most 1024 times", bytes, ascii, starts[i], ends[i + 11]))
+                        let first = texts[i + 4]
+                        let last = texts[i + 9]
+                        let rkey = int_to_text(len(first)) + ":" + first + last
+                        var slot = 0
+                        if map_has(rangemap, rkey):
+                            set slot = rangemap[rkey]
+                        else:
+                            set consts = list_push(consts, FValue("block", Decimal(len(ranges), 0), "", false))
+                            set slot = len(consts) - 1
+                            set rangemap = map_set(rangemap, rkey, slot)
+                            set ranges = list_push(ranges, FRange(first, last))
+                        set os = list_set(os, osp, ((slot * 8 + 4) * 16384 + starts[i]) * 16384 + ends[i + 11])
+                        set osp = osp + 1
+                        set i = i + 12
+                        set expect = false
+                    else:
+                        return Err(fs_range_error(kinds, starts, ends, i, bytes, ascii))
+                else if (name == "true" or name == "false") and nk != 10:
+                    var slot = 0
+                    if name == "false":
+                        set slot = 1
+                    set os = list_set(os, osp, ((slot * 8 + 3) * 16384 + starts[i]) * 16384 + ends[i])
+                    set osp = osp + 1
+                    set i = i + 1
+                    set expect = false
+                    set completed = true
+                else:
+                    if nk != 10:
+                        return Err(fs_err("E_FORMULA_SYNTAX", "a name that is not a call is not part of the formula language; a value from the caller is ref(\"key\")", bytes, ascii, starts[i], ends[i]))
+                    match ff_lookup(name):
+                        None:
+                            return Err(fs_err("E_FORMULA_FUNCTION", f"there is no function named {name}", bytes, ascii, starts[i], ends[i]))
+                        Some(info):
+                            set depth = depth + 1
+                            if depth > 64:
+                                return Err(fs_err("E_FORMULA_LIMIT", "the formula is nested more than 64 levels deep", bytes, ascii, starts[i], ends[i]))
+                            set infos = list_push(infos, info)
+                            set opk = list_set(opk, opsp, 61)
+                            set opt = list_set(opt, opsp, i + 1)
+                            set opsp = opsp + 1
+                            set fr_ser = list_set(fr_ser, fsp, len(infos) - 1)
+                            set fr_argc = list_set(fr_argc, fsp, 0)
+                            set fr_base = list_set(fr_base, fsp, osp)
+                            set fr_patch = list_set(fr_patch, fsp, len(patches))
+                            set fr_extra = list_set(fr_extra, fsp, -1)
+                            set fr_aux = list_set(fr_aux, fsp, -1)
+                            set fr_ukind = list_set(fr_ukind, fsp, -1)
+                            set fsp = fsp + 1
+                            set i = i + 2
+            else if kind == 11 and opsp > 0 and i > 0 and kinds[i - 1] == 10 and opk[opsp - 1] == 61:
+                set do_close = true
+            else:
+                var message = "an expression is expected here"
+                if kind == 40:
+                    set message = "the formula ends where an expression is expected"
+                return Err(fs_err("E_FORMULA_SYNTAX", message, bytes, ascii, starts[i], ends[i]))
+        else:
+            # After an operand: a binary operator, a comma, a closing parenthesis or the end.
+            var rp = 0
+            if kind >= 20 and kind <= 33:
+                set rp = fs_prec(kind)
+            else if kind != 12 and kind != 11 and kind != 40:
+                return Err(fs_err("E_FORMULA_SYNTAX", "an operator, a comma or a closing parenthesis is expected here", bytes, ascii, starts[i], ends[i]))
+            # Reduce the operators that bind at least as tightly.
+            while opsp > 0 and opk[opsp - 1] >= 20 and opk[opsp - 1] <= 33 and fs_prec(opk[opsp - 1]) >= rp:
+                let tk = opk[opsp - 1]
+                let oa = opa[opsp - 1]
+                set opsp = opsp - 1
+                let rv = os[osp - 1]
+                let rslot = rv // 268435456 // 8
+                let rkind = rv // 268435456 % 8
+                let rend = rv % 16384
+                if tk >= 32:
+                    # The right operand of a pending and/or: it takes the left operand's position.
+                    let rstart = rv // 16384 % 16384
+                    if rkind != 0 and rkind != 3:
+                        return Err(fs_err("E_FORMULA_TYPE", f"{fs_op_text(tk)} needs a bool on both sides", bytes, ascii, rstart, rend))
+                    let p = osp - 1
+                    let left_jump = oa // 16384
+                    let lstart = oa % 16384
+                    var jop = 18
+                    var cidx = 0
+                    if tk == 33:
+                        set jop = 19
+                        set cidx = 1
+                    let here = len(code)
+                    set code = fs_push5(code, jop, 200000 + p, rslot, 0, 0)
+                    set code = fs_push5(code, 15, 200000 + p, cidx, 0, 0)
+                    let target = len(code)
+                    set code = list_set(code, here + 3, target)
+                    set code = list_set(code, left_jump + 3, target)
+                    set os = list_set(os, p, (((200000 + p) * 8 + 3) * 16384 + lstart) * 16384 + rend)
+                else:
+                    let lv = os[osp - 2]
+                    let lslot = lv // 268435456 // 8
+                    let lkind = lv // 268435456 % 8
+                    let lstart = lv // 16384 % 16384
+                    if not fs_binary_ok(tk, lkind, rkind):
+                        return Err(fs_err("E_FORMULA_TYPE", f"these operands cannot be used with {fs_op_text(tk)}", bytes, ascii, lstart, rend))
+                    set osp = osp - 2
+                    let p = osp
+                    set code = fs_push5(code, tk - 19, 200000 + p, lslot, rslot, 0)
+                    set os = list_set(os, p, (((200000 + p) * 8 + fs_binary_kind(tk, lkind, rkind)) * 16384 + lstart) * 16384 + rend)
+                    set osp = osp + 1
+            if kind >= 20 and kind <= 33:
+                if kind >= 32:
+                    # and / or: the left operand decides whether the right one is read at all.
+                    let lv = os[osp - 1]
+                    let lslot = lv // 268435456 // 8
+                    let lkind = lv // 268435456 % 8
+                    let lstart = lv // 16384 % 16384
+                    let lend = lv % 16384
+                    if lkind != 0 and lkind != 3:
+                        return Err(fs_err("E_FORMULA_TYPE", f"{fs_op_text(kind)} needs a bool on both sides", bytes, ascii, lstart, lend))
+                    set osp = osp - 1
+                    var jop = 18
+                    if kind == 33:
+                        set jop = 19
+                    set opa = list_set(opa, opsp, len(code) * 16384 + lstart)
+                    set code = fs_push5(code, jop, 200000 + osp, lslot, 0, 0)
+                set opk = list_set(opk, opsp, kind)
+                set opt = list_set(opt, opsp, i)
+                set opsp = opsp + 1
+                set i = i + 1
+                set expect = true
+            else if kind == 40:
+                if opsp > 0:
+                    let open = opt[opsp - 1]
+                    return Err(fs_err("E_FORMULA_SYNTAX", "this ( is never closed", bytes, ascii, starts[open], ends[open]))
+                break
+            else:
+                # , or ): the operand on top is a finished argument or the end of a group.
+                if opsp == 0:
+                    return Err(fs_err("E_FORMULA_SYNTAX", "this character has nothing to close or separate", bytes, ascii, starts[i], ends[i]))
+                if opk[opsp - 1] == 60:
+                    if kind == 12:
+                        return Err(fs_err("E_FORMULA_SYNTAX", "a comma is only used between the arguments of a call", bytes, ascii, starts[i], ends[i]))
+                    let open = opt[opsp - 1]
+                    set opsp = opsp - 1
+                    set depth = depth - 1
+                    let gv = os[osp - 1]
+                    set os = list_set(os, osp - 1, gv // 268435456 * 268435456 + starts[open] * 16384 + ends[i])
+                    set i = i + 1
+                    set completed = true
+                else:
+                    # An argument of a call is finished.
+                    let fr = fsp - 1
+                    let info = infos[fr_ser[fr]]
+                    let k = fr_argc[fr]
+                    let open = opt[opsp - 1]
+                    let b0 = fr_base[fr]
+                    if info.max_args >= 0 and k >= info.max_args:
+                        let close = fs_match_close(kinds, open)
+                        var cend = ends[ntok - 1]
+                        if close >= 0:
+                            set cend = ends[close]
+                        return Err(fs_err("E_FORMULA_ARITY", f"{info.name} takes at most {info.max_args} {fs_plural(info.max_args)}", bytes, ascii, starts[open - 1], cend))
+                    let av = os[osp - 1]
+                    let aslot = av // 268435456 // 8
+                    let akind = av // 268435456 % 8
+                    let astart = av // 16384 % 16384
+                    let aend = av % 16384
+                    var idx = k
+                    if idx >= len(info.params):
+                        set idx = len(info.params) - 1
+                    let pch = info.params[idx]
+                    var allow_range = false
+                    var want = 0
+                    if pch == "N" or pch == "T" or pch == "B" or pch == "A" or pch == "R":
+                        set allow_range = true
+                    if pch == "n" or pch == "N":
+                        set want = 1
+                    else if pch == "t" or pch == "T":
+                        set want = 2
+                    else if pch == "b" or pch == "B":
+                        set want = 3
+                    if akind == 4:
+                        if not allow_range:
+                            return Err(fs_err("E_FORMULA_RANGE", f"argument {k + 1} of {info.name} cannot be a range", bytes, ascii, astart, aend))
+                    else:
+                        if pch == "R":
+                            return Err(fs_err("E_FORMULA_RANGE", f"argument {k + 1} of {info.name} must be a range", bytes, ascii, astart, aend))
+                        if want != 0 and akind != 0 and akind != want:
+                            return Err(fs_err("E_FORMULA_TYPE", f"argument {k + 1} of {info.name} has the wrong type", bytes, ascii, astart, aend))
+                    let dst = 200000 + b0
+                    if info.lazy == 1:
+                        if k == 0:
+                            set fr_extra = list_set(fr_extra, fr, len(code))
+                            set patches = list_push(patches, len(code) * 8 + 4)
+                            set code = fs_push5(code, 17, dst, aslot, 0, 0)
+                        else:
+                            if aslot != dst:
+                                set code = fs_push5(code, 15, dst, aslot, 0, 0)
+                            if k == 1:
+                                set patches = list_push(patches, len(code) * 8 + 2)
+                                set code = fs_push5(code, 16, 0, 0, 0, 0)
+                                set code = list_set(code, fr_extra[fr] + 3, len(code))
+                                set fr_ukind = list_set(fr_ukind, fr, akind)
+                            else if fr_ukind[fr] != akind:
+                                set fr_ukind = list_set(fr_ukind, fr, 0)
+                        set osp = osp - 1
+                    else if info.lazy == 2 or info.lazy == 3:
+                        if akind != 0 and akind != 3:
+                            return Err(fs_err("E_FORMULA_TYPE", f"{info.name} needs bool arguments", bytes, ascii, astart, aend))
+                        set patches = list_push(patches, len(code) * 8 + 3)
+                        set code = fs_push5(code, 16 + info.lazy, dst, aslot, 0, 0)
+                        set osp = osp - 1
+                    else if info.lazy == 4:
+                        if k == 0:
+                            if akind == 2 or akind == 3:
+                                return Err(fs_err("E_FORMULA_TYPE", "the index of choose must be a number", bytes, ascii, astart, aend))
+                            set patches = list_push(patches, len(code) * 8 + 3)
+                            set fr_aux = list_set(fr_aux, fr, len(code))
+                            set code = fs_push5(code, 20, dst, aslot, 0, 0)
+                        else:
+                            if aslot != dst:
+                                set code = fs_push5(code, 15, dst, aslot, 0, 0)
+                            set patches = list_push(patches, len(code) * 8 + 2)
+                            set code = fs_push5(code, 16, 0, 0, 0, 0)
+                            set code = list_set(code, fr_extra[fr] + 4, len(code))
+                            if k == 1:
+                                set fr_ukind = list_set(fr_ukind, fr, akind)
+                            else if fr_ukind[fr] != akind:
+                                set fr_ukind = list_set(fr_ukind, fr, 0)
+                        set osp = osp - 1
+                    set fr_argc = list_set(fr_argc, fr, k + 1)
+                    if kind == 12:
+                        if info.lazy == 4:
+                            # The next choice is skipped unless the index picks it.
+                            set fr_extra = list_set(fr_extra, fr, len(code))
+                            set code = fs_push5(code, 21, 0, dst, k + 1, 0)
+                        set i = i + 1
+                        set expect = true
+                    else:
+                        set do_close = true
+        if do_close:
+            # The ) of a call: check the arity and put the result on the operand stack.
+            let fr = fsp - 1
+            let info = infos[fr_ser[fr]]
+            let argc = fr_argc[fr]
+            let b0 = fr_base[fr]
+            let open = opt[opsp - 1]
+            if argc < info.min_args:
+                return Err(fs_err("E_FORMULA_ARITY", f"{info.name} takes at least {info.min_args} {fs_plural(info.min_args)}", bytes, ascii, starts[open - 1], ends[i]))
+            let dst = 200000 + b0
+            var rkind = fs_kind_of(info.result)
+            let first_patch = fr_patch[fr]
+            if info.lazy == 1:
+                var kind_if = 3
+                if argc == 1:
+                    set code = fs_push5(code, 15, dst, 0, 0, 0)
+                    set patches = list_push(patches, len(code) * 8 + 2)
+                    set code = fs_push5(code, 16, 0, 0, 0, 0)
+                    set code = list_set(code, fr_extra[fr] + 3, len(code))
+                if argc <= 2:
+                    set code = fs_push5(code, 15, dst, 1, 0, 0)
+                if argc == 3:
+                    set kind_if = fr_ukind[fr]
+                    if kind_if < 0:
+                        set kind_if = 0
+                else if argc == 2 and fr_ukind[fr] != 3:
+                    set kind_if = 0
+                set rkind = kind_if
+            else if info.lazy == 2 or info.lazy == 3:
+                set code = fs_push5(code, 15, dst, info.lazy - 2, 0, 0)
+            else if info.lazy == 4:
+                set code = list_set(code, fr_aux[fr] + 4, argc - 1)
+                set rkind = fr_ukind[fr]
+                if rkind < 0:
+                    set rkind = 0
+            if info.lazy != 0:
+                var q = first_patch
+                let end = len(code)
+                while q < len(patches):
+                    set code = list_set(code, patches[q] // 8 + patches[q] % 8, end)
+                    set q = q + 1
+                set patches = list_slice(patches, 0, first_patch)
+                set os = list_set(os, b0, (((dst * 8) + rkind) * 16384 + starts[open - 1]) * 16384 + ends[i])
+                set osp = b0 + 1
+            else if info.inline < 0:
+                var slot = 0
+                if info.inline == -2:
+                    set slot = 1
+                set os = list_set(os, b0, ((slot * 8 + 3) * 16384 + starts[open - 1]) * 16384 + ends[i])
+                set osp = b0 + 1
+            else:
+                let a_idx = len(argtab)
+                var j = 0
+                while j < argc:
+                    set argtab = list_push(argtab, os[b0 + j] // 268435456 // 8)
+                    set j = j + 1
+                if info.inline == 14 or info.inline == 24 or info.inline == 25:
+                    set code = fs_push5(code, info.inline, dst, argtab[a_idx], 0, 0)
+                else if info.inline == 23:
+                    set code = fs_push5(code, 23, dst, argtab[a_idx], argtab[a_idx + 1], 0)
+                else:
+                    var op = 100 + info.id
+                    var flags = 0
+                    if info.inline == 22:
+                        set op = 22
+                    if info.handles_errors:
+                        set flags = 1
+                    set code = fs_push5(code, op, dst, a_idx, argc, flags)
+                set os = list_set(os, b0, (((dst * 8) + rkind) * 16384 + starts[open - 1]) * 16384 + ends[i])
+                set osp = b0 + 1
+            set opsp = opsp - 1
+            set fsp = fsp - 1
+            set depth = depth - 1
+            set i = i + 1
+            set expect = false
+            set completed = true
+        if completed:
+            # A prefix operator applies as soon as its operand is complete.
+            while opsp > 0 and (opk[opsp - 1] == 50 or opk[opsp - 1] == 51):
+                let pk = opk[opsp - 1]
+                let ot = opt[opsp - 1]
+                let ov = os[osp - 1]
+                let oslot = ov // 268435456 // 8
+                let okind = ov // 268435456 % 8
+                let oend = ov % 16384
+                var bad = false
+                var rk = 0
+                var pop = 13
+                if pk == 50:
+                    set bad = okind == 2 or okind == 3
+                    if okind == 1:
+                        set rk = 1
+                else:
+                    set pop = 14
+                    set bad = okind == 1 or okind == 2
+                    set rk = 3
+                if bad:
+                    var opname = "-"
+                    if pk == 51:
+                        set opname = "not"
+                    return Err(fs_err("E_FORMULA_TYPE", f"this operand cannot be used with {opname}", bytes, ascii, starts[ot], oend))
+                let p = osp - 1
+                set code = fs_push5(code, pop, 200000 + p, oslot, 0, 0)
+                set opsp = opsp - 1
+                set depth = depth - 1
+                set os = list_set(os, p, (((200000 + p) * 8 + rk) * 16384 + starts[ot]) * 16384 + oend)
+        if osp > maxh:
+            set maxh = osp
+
+    let fv = os[0]
+    if fv // 268435456 % 8 == 4:
+        return Err(fs_err("E_FORMULA_RANGE", "a range is only an argument of a function that takes a range", bytes, ascii, fv // 16384 % 16384, fv % 16384))
+    let nconst = len(consts)
+    let nref = len(ref_keys)
+    var m = 0
+    while m < len(argtab):
+        set argtab = list_set(argtab, m, fs_slot(argtab[m], nconst, nref))
+        set m = m + 1
+    let split = fs_split(code, nconst, nref)
+    let result = fs_slot(fv // 268435456 // 8, nconst, nref)
+    let base = fs_registers(consts, nref + maxh)
+    let canonical = fs_canonical(bytes, kinds, starts, ends, texts)
+    return Ok(Formula(version, source, canonical, split[0], split[1], split[2], split[3], split[4], argtab, base, ref_keys, ranges, result, nconst))

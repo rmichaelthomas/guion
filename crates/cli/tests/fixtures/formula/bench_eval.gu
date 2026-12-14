@@ -1,0 +1,68 @@
+import "std:formula"
+import "std:decimal"
+
+fn num(s: Text) -> FValue:
+    match decimal_parse(s):
+        Ok(d):
+            return fv_number(d)
+        Err(e):
+            return fv_empty()
+
+fn must(src: Text) -> Formula:
+    match formula_compile(src, 1):
+        Ok(f):
+            return f
+        Err(e):
+            print(f"compile error {e.code} {e.message}")
+            return unwrap(formula_compile("1", 1))
+
+fn main() -> Int:
+    let values: Map[Text, FValue] = {"a": num("12.5"), "b": num("3"), "c": num("100.25"), "d": num("7"), "a1": num("1"), "a10": num("10"), "p": fv_money(unwrap(decimal_parse("19.99")), "USD")}
+    var rows: List[List[FValue]] = []
+    var i = 0
+    while i < 10:
+        set rows = list_push(rows, [num("15.5")])
+        set i = i + 1
+    let blocks = [rows]
+    let f1 = must("ref(\"a\") * ref(\"b\") + ref(\"c\") - ref(\"d\")")
+    let f2 = must("sum(range(ref(\"a1\"), ref(\"a10\")))")
+    let f3 = must("if(ref(\"a\") > ref(\"b\"), ref(\"c\"), ref(\"d\"))")
+    let f4 = must("ref(\"p\") * 3")
+    var mix: List[Formula] = []
+    var k = 0
+    while k < 10:
+        if k < 4:
+            set mix = list_push(mix, f1)
+        else if k < 7:
+            set mix = list_push(mix, f2)
+        else if k < 9:
+            set mix = list_push(mix, f3)
+        else:
+            set mix = list_push(mix, f4)
+        set k = k + 1
+    let zone = "UTC"
+    # warm and check
+    for f in [f1, f2, f3, f4]:
+        let v = formula_eval(f, values, blocks, 0, zone)
+        print(f"{formula_source(f)} -> {v.kind} {decimal_to_text(v.number)}")
+    var fi = 0
+    for f in [f1, f2, f3, f4]:
+        let t0 = unix_time_ms()
+        var n = 0
+        var sink = 0
+        while n < 10000:
+            let v = formula_eval(f, values, blocks, 0, zone)
+            set sink = sink + len(v.kind)
+            set n = n + 1
+        print(f"type {fi}: {unix_time_ms() - t0} ms per 10000")
+        set fi = fi + 1
+    let t0 = unix_time_ms()
+    var n = 0
+    var sink = 0
+    while n < 10000:
+        let v = formula_eval(mix[n % 10], values, blocks, 0, zone)
+        set sink = sink + len(v.kind)
+        set n = n + 1
+    let t1 = unix_time_ms()
+    print(f"10000 mix evals: {t1 - t0} ms (sink {sink})")
+    return 0

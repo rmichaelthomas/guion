@@ -1,0 +1,32 @@
+import "std:formula"
+
+fn one(s: Text) -> Int:
+    match formula_compile(s, 1):
+        Ok(f):
+            return len(f.ops)
+        Err(e):
+            print(e.message)
+            return 0
+
+fn main() -> Int:
+    var srcs: List[Text] = []
+    set srcs = list_push(srcs, "ref(\"a\") * ref(\"b\") + ref(\"c\") - ref(\"d\")")
+    set srcs = list_push(srcs, "sum(range(ref(\"a1\"), ref(\"a10\")))")
+    set srcs = list_push(srcs, "if(ref(\"a\") > ref(\"b\"), ref(\"c\"), ref(\"d\"))")
+    set srcs = list_push(srcs, "ref(\"price\") * 3 + 2.5 * (ref(\"qty\") - 1) / 4")
+    set srcs = list_push(srcs, "if(ref(\"x\") > 100 and ref(\"y\") < 5 or not ref(\"z\"), power(ref(\"x\"), 2) + sum(1, 2, 3, 4), -ref(\"y\") * 12.75)")
+    set srcs = list_push(srcs, "choose(ref(\"i\"), \"one\", \"two\", \"three\") + \"!\"")
+    set srcs = list_push(srcs, "((ref(\"alpha\") + ref(\"beta\")) * (ref(\"gamma\") - ref(\"delta\"))) // 7 % 3 + sum(range(ref(\"r1\"), ref(\"r9\")), 100)")
+    set srcs = list_push(srcs, "1 + 2 * 3 - 4 / 5 + 6 % 7 + 8 // 9 + ref(\"long_reference_key_name_one\") * ref(\"long_reference_key_name_two\")")
+    var total = 0
+    var si = 0
+    while si < 8:
+        let s = srcs[si]
+        let t0 = unix_time_ms()
+        var k = 0
+        while k < 1000:
+            set total = total + one(s)
+            set k = k + 1
+        print(f"{len(s)} chars: {unix_time_ms() - t0} us per compile")
+        set si = si + 1
+    return total

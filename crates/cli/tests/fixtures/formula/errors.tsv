@@ -1,0 +1,45 @@
+1 +			!E_FORMULA_SYNTAX:3:3
+			!E_FORMULA_SYNTAX:0:0
+   			!E_FORMULA_SYNTAX:3:3
+a			!E_FORMULA_SYNTAX:0:1
+foo(1)			!E_FORMULA_FUNCTION:0:3
+0xFF			!E_FORMULA_SYNTAX:0:4
+"abc			!E_FORMULA_SYNTAX:0:4
+"\q"			!E_FORMULA_SYNTAX:1:3
+(1 + 2			!E_FORMULA_SYNTAX:0:1
+1 2			!E_FORMULA_SYNTAX:2:3
+é			!E_FORMULA_SYNTAX:0:1
+"é" * 2			!E_FORMULA_TYPE:0:7
+"é" + foo(1)			!E_FORMULA_FUNCTION:6:9
+"éé" + 1 $			!E_FORMULA_SYNTAX:9:10
+ref()			!E_FORMULA_ARITY:0:5
+ref("a", "b")			!E_FORMULA_ARITY:0:13
+if()			!E_FORMULA_ARITY:0:4
+if(true, 1, 2, 3)			!E_FORMULA_ARITY:0:17
+power(1)			!E_FORMULA_ARITY:0:8
+true(1)			!E_FORMULA_ARITY:0:7
+range(ref("a"), ref("b"))			!E_FORMULA_RANGE:0:25
+power(range(ref("a"), ref("b")), 2)			!E_FORMULA_RANGE:6:31
+sum(range(ref("a")))			!E_FORMULA_RANGE:4:19
+sum(range(1, 2))			!E_FORMULA_RANGE:4:15
+1 and 2			!E_FORMULA_TYPE:0:1
+not 1			!E_FORMULA_TYPE:0:5
+-"a"			!E_FORMULA_TYPE:0:4
+sum("a")			!E_FORMULA_TYPE:4:7
+sum(1, true)			!E_FORMULA_TYPE:7:11
+1 < "a"			!E_FORMULA_TYPE:0:7
+choose("x", 1)			!E_FORMULA_TYPE:7:10
+or(false, true, 1)			!E_FORMULA_TYPE:16:17
+ref(1)			!E_FORMULA_SYNTAX:4:5
+ref			!E_FORMULA_SYNTAX:0:3
+1_			!E_FORMULA_SYNTAX:0:2
+1__0			!E_FORMULA_SYNTAX:0:4
+1.			!E_FORMULA_SYNTAX:0:2
+1e			!E_FORMULA_SYNTAX:0:2
+12ab			!E_FORMULA_SYNTAX:0:4
+1 = 2			!E_FORMULA_SYNTAX:2:3
+[1]			!E_FORMULA_SYNTAX:0:1
+-			!E_FORMULA_SYNTAX:1:1
+1_000 + 2e3			n:3000
+"a\u{e9}" + "b"			t:aéb
+SUM(1)			!E_FORMULA_FUNCTION:0:3

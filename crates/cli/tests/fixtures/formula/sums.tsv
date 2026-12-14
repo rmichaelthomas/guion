@@ -1,0 +1,21 @@
+sum(range(ref("a"), ref("b")))		n:1,n:2.5/n:3,n:4	n:10.5
+sum(range(ref("a"), ref("b")))		n:1,e/t:x,b:true/d:5	n:1
+sum(range(ref("a"), ref("b")))			er:R_FORMULA_REF
+sum(range(ref("a"), ref("b")))		e,e	n:0
+sum(range(ref("a"), ref("b")))		n:1,er:R_FORMULA_NA/er:R_DIV_ZERO	er:R_FORMULA_NA
+sum(range(ref("a"), ref("b")))		m:1.5:USD,m:2.25:USD	m:3.75:USD
+sum(range(ref("a"), ref("b")))		m:1.5:USD,n:2	er:R_FORMULA_TYPE
+sum(range(ref("a"), ref("b")))		m:1.5:USD,m:2:EUR	er:R_FORMULA_CURRENCY
+sum(range(ref("a"), ref("b")))		m:1.5:XXX	er:R_FORMULA_CURRENCY
+sum(1, 2, 3.5)			n:6.5
+sum(ref("x"), ref("y"))	x=n:1;y=e		n:1
+sum(ref("x"), ref("y"))	x=n:1;y=t:a		er:R_FORMULA_TYPE
+sum(ref("x"), ref("y"))	x=n:1;y=b:true		er:R_FORMULA_TYPE
+sum(ref("x"), ref("y"))	x=n:1;y=d:5		er:R_FORMULA_TYPE
+sum(ref("x"), ref("y"))	x=er:R_FORMULA_NA;y=er:R_DIV_ZERO		er:R_FORMULA_NA
+sum(ref("x"), ref("y"))	x=n:1		er:R_FORMULA_REF
+sum(range(ref("a"), ref("b")), ref("x"))	x=n:100	n:1,n:2	n:103
+sum(range(ref("a"), ref("b")), range(ref("c"), ref("d")))		n:1,n:2|n:10,n:20	n:33
+sum(range(ref("a"), ref("b")), range(ref("a"), ref("b")))		n:1,n:2	n:6
+sum(ref("x"), ref("y"))	x=n:9999999999999999999999999999999999;y=n:1		n:10000000000000000000000000000000000
+sum(ref("x"), ref("y"), ref("z"))	x=n:9999999999999999999999999999999999;y=n:1;z=n:-9999999999999999999999999999999999		n:1

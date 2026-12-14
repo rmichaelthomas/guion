@@ -1,0 +1,126 @@
+import "std:decimal"
+import "std:types"
+
+# std:formula_types: the values, records and error names of std:formula. formula.gu re-exports this
+# module; read formula.gu's header for the contract.
+
+pub record FValue:
+    kind: Text
+    number: Decimal
+    text: Text
+    flag: Bool
+
+pub record FormulaError:
+    code: Text
+    message: Text
+    start: Int
+    end: Int
+
+pub record FRange:
+    first: Text
+    last: Text
+
+# The compiled form. Callers treat it as opaque: formula_refs, formula_ranges, formula_source and
+# formula_eval are the interface. The instruction i is ops[i], dsts[i], as_[i], bs[i], cs[i]
+# (operation, destination, a, b, c); `args` holds the argument slots of calls; `base` is the register
+# file a run starts from:
+# the constants, then one slot per reference key (the first at ref_base), then the temporaries;
+# `result` is the slot of the answer.
+pub record Formula:
+    version: Int
+    source: Text
+    canonical: Text
+    ops: List[Int]
+    dsts: List[Int]
+    as_: List[Int]
+    bs: List[Int]
+    cs: List[Int]
+    args: List[Int]
+    base: List[FValue]
+    ref_keys: List[Text]
+    ranges: List[FRange]
+    result: Int
+    ref_base: Int
+
+# A Decimal with its trailing zeros stripped (zero is Decimal(0, 0)); no rounding.
+pub fn fv_norm(d: Decimal) -> Decimal:
+    var c = d.coefficient
+    if c == 0:
+        return Decimal(0, 0)
+    if c % 10 != 0:
+        return d
+    var e = d.exponent
+    while c % 10 == 0:
+        set c = c // 10
+        set e = e + 1
+    return Decimal(c, e)
+
+pub fn fv_empty() -> FValue:
+    return FValue("empty", Decimal(0, 0), "", false)
+
+pub fn fv_number(d: Decimal) -> FValue:
+    return FValue("number", fv_norm(d), "", false)
+
+pub fn fv_text(t: Text) -> FValue:
+    return FValue("text", Decimal(0, 0), t, false)
+
+pub fn fv_bool(b: Bool) -> FValue:
+    return FValue("bool", Decimal(0, 0), "", b)
+
+# A date is a whole number of days since 1970-01-01.
+pub fn fv_date(days: Int) -> FValue:
+    return FValue("date", fv_norm(Decimal(days, 0)), "", false)
+
+# An amount of money in the currency with the ISO 4217 alphabetic code `code`.
+pub fn fv_money(amount: Decimal, code: Text) -> FValue:
+    return FValue("money", fv_norm(amount), code, false)
+
+# An error value; `code` is one of the run-time codes in formula.gu's header.
+pub fn fv_error(code: Text) -> FValue:
+    return FValue("error", Decimal(0, 0), code, false)
+
+# Whether two values are the same value: the same kind and the same content (numbers, dates and
+# amounts equal as numbers whatever their exponents; a bool's flag; a text, a currency code or an
+# error code equal as text).
+pub fn fv_equal(a: FValue, b: FValue) -> Bool:
+    if a.kind != b.kind:
+        return false
+    let k = a.kind
+    if k == "empty":
+        return true
+    if k == "number" or k == "date":
+        return decimal_compare(a.number, b.number) == 0
+    if k == "text" or k == "error":
+        return a.text == b.text
+    if k == "bool":
+        return a.flag == b.flag
+    if k == "money":
+        return a.text == b.text and decimal_compare(a.number, b.number) == 0
+    return false
+
+# The OpenFormula name of an error code (section 5.12): #DIV/0!, #VALUE!, #REF!, #NAME?, #N/A, #NUM!.
+# An error code not listed in formula.gu's header is #NAME? (section 5.12: an unknown error is
+# mapped to the evaluator's equivalent of #NAME?).
+pub fn formula_error_name(code: Text) -> Text:
+    match code:
+        "R_DIV_ZERO":
+            return "#DIV/0!"
+        "R_FORMULA_TYPE":
+            return "#VALUE!"
+        "R_FORMULA_CURRENCY":
+            return "#VALUE!"
+        "R_FORMULA_REF":
+            return "#REF!"
+        "E_FORMULA_FUNCTION":
+            return "#NAME?"
+        "R_FORMULA_NA":
+            return "#N/A"
+        "R_FORMULA_NUM":
+            return "#NUM!"
+        "R_DECIMAL_OVERFLOW":
+            return "#NUM!"
+        _:
+            return "#NAME?"
+
+pub fn formula_versions() -> List[Int]:
+    return [1]

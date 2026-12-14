@@ -1,0 +1,412 @@
+pub import "std:formula_types"
+import "std:formula_syntax"
+import "std:decimal"
+import "std:formula_eval"
+import "std:formula_functions"
+
+# std:formula: spreadsheet-style formulas, compiled once and evaluated many times. Version 1 of the
+# language, written in Guion; no clock, no random numbers, no files and no network are used. The same
+# formula text and the same values always give the same answer.
+#
+# Specification: OpenFormula, Part 4 of OpenDocument Version 1.4 (OASIS Standard, 2025-10-06, with
+# Errata 01 of 2026-12-07, which changes no semantics). Where this module differs from it the
+# difference is listed under "Variances" below (section 2.4 of the standard asks for exactly that).
+#
+# ---- The API --------------------------------------------------------------------------------------
+#
+#   formula_versions() -> List[Int]                     [1]
+#   formula_compile(source, version) -> Result[Formula, FormulaError]
+#   formula_refs(f) -> List[Text]                       keys of ref("key") uses, distinct, first use first
+#   formula_ranges(f) -> List[FRange]                   distinct range(...) uses, first use first
+#   formula_eval(f, values, blocks, now_ms, zone) -> FValue
+#   formula_source(f) -> Text                           the canonical spelling
+#   formula_error_name(code) -> Text                    #DIV/0! #VALUE! #REF! #NAME? #N/A #NUM!
+#   fv_empty() fv_number(d) fv_text(t) fv_bool(b) fv_date(days) fv_money(amount, code) fv_error(code)
+#   fv_equal(a, b) -> Bool
+#
+# Formula is opaque: read it only through the functions above. It is the compiled program (a flat
+# instruction list run by one loop), so a Formula compiled once is evaluated any number of times.
+# formula_compile is deterministic: the same text and version give an equal Formula.
+#
+# values maps each key of formula_refs to an FValue; a key that is missing evaluates as an error value
+# R_FORMULA_REF. blocks holds, for the k-th entry of formula_ranges, the rows of cells (a list of
+# rows, each a list of FValue) the range stands for; a missing block is R_FORMULA_REF. now_ms and zone
+# (an IANA zone name) are handed to functions that need the time; the version 1 core has none, so they
+# change no answer, and the evaluator reads no clock of its own.
+#
+# ---- Values ---------------------------------------------------------------------------------------
+#
+# An FValue has a kind: "empty", "number" (a Decimal, section 4.3), "text", "bool", "date" (a whole
+# number of days since 1970-01-01, kept as a Decimal), "money" (a Decimal amount and an ISO 4217
+# alphabetic currency code from std:currency_data) or "error" (an error code). fv_number and fv_money
+# strip trailing zeros; fv_equal compares kind then content, numbers by value, text exactly.
+# Empty is the empty value of section 4.7: neither zero nor the empty text; it takes the kind of what
+# it meets (see Empty below).
+#
+# ---- The formula language -------------------------------------------------------------------------
+#
+#   formula  = or
+#   or       = and { "or" and }          and = compare { "and" compare }
+#   compare  = sum { ("==" | "!=" | "<" | "<=" | ">" | ">=") sum }
+#   sum      = product { ("+" | "-") product }
+#   product  = unary { ("*" | "/" | "//" | "%") unary }
+#   unary    = "-" unary | "not" unary | atom          (a prefix operator binds the atom only:
+#                                                       "not a == b" is "(not a) == b")
+#   atom     = number | text | "true" | "false" | call | "(" formula ")"
+#   call     = name "(" [ formula { "," formula } ] ")"
+#
+# Every binary operator groups to the left. A number is digits with single "_" between digits, an
+# optional "." and digits, and an optional e or E exponent with an optional sign; hexadecimal, octal
+# and binary spellings are refused. A text is in double quotes with the escapes \n \r \t \" \\ and
+# \u{H..H} (one to six hex digits, a Unicode scalar). Whitespace is space, tab, line feed and carriage
+# return. A name is lowercase letters, digits and "_"; names are case-sensitive. "true" and "false"
+# are the literals; "true()" and "false()" are calls. The values of the caller come in only through
+# ref("key") (the key is a text literal); a range is range(ref("first"), ref("last")) and may stand
+# only as an argument of a function that takes one (sum). A bare name is a syntax error.
+#
+# Functions of version 1 core: sum, if, power, and, or, not, true, false, iserror, isblank, choose
+# (the library of OpenFormula functions is added by further modules over the same registry).
+#
+#   if(c, t, e)   the lazy branch: only the chosen branch is evaluated. if(c, t) has else false; if(c)
+#                 is the condition as a bool. choose(i, v1, ..., vn) evaluates only the chosen value;
+#                 the index must be a whole number 1..n, else R_FORMULA_NUM (text or bool, R_FORMULA_TYPE).
+#   and, or       "a and b", "a or b" and and(...), or(...) (one or more arguments) are lazy: the right
+#                 side is not evaluated once the left decides it. Scalars only; a range is E_FORMULA_RANGE.
+#   not(x), not x the negation (section 6.15.7).
+#   sum(...)      section 6.16.61, left to right and exact: in a range only numbers and money count
+#                 (text, bool, date and empty cells are skipped); a direct empty counts 0; a direct
+#                 text, bool or date is R_FORMULA_TYPE; money of one currency sums to money; money
+#                 with a number is R_FORMULA_TYPE, two currencies R_FORMULA_CURRENCY; no element gives
+#                 the number 0; the leftmost error wins.
+#   power(x, y)   section 6.16.46: an integer y is exact (Decimal powers; 0^0 and 0^negative are
+#                 R_DIV_ZERO); a fractional y goes through Float64 (math_pow) and a negative base with
+#                 a fractional y is R_FORMULA_NUM.
+#   true(), false(), iserror(x) (true for an error value, which it does not propagate), isblank(x)
+#                 (true for empty only).
+#
+# ---- Operators, kinds and money -------------------------------------------------------------------
+#
+# Arithmetic is Decimal arithmetic at 34 digits, rounded half-even, as std:decimal does it.
+#   number (+ - * / // %) number     "/" is true division; "//" is floor division and "%" the floor
+#                                    remainder (the sign of the divisor); a zero divisor is R_DIV_ZERO;
+#                                    a result beyond the Decimal range is R_DECIMAL_OVERFLOW.
+#   text + text                      the concatenation.
+#   date + number, date - number     a date; the number must be whole, else R_FORMULA_NUM.
+#   date - date                      a number of days.
+#   money + money, money - money     money of the same currency; two currencies are R_FORMULA_CURRENCY.
+#   money * number, number * money   money, rounded half-even to the minor units of the currency
+#   money / number                   (std:currency_data: 2 for USD, 0 for JPY, 3 for BHD, ...).
+#   money / money                    a number.
+#   -money                           money. -number is a number; -empty is the number 0.
+# Any other pairing of kinds, and every money operation on a code that is not an ISO 4217 code of
+# std:currency_data (R_FORMULA_CURRENCY), is R_FORMULA_TYPE: no implicit conversion between kinds
+# (section 6.3 is not followed: "1" + 1 and 1 + true are errors, not 2). "//" and "%" take numbers only.
+#
+# Empty. In arithmetic an empty operand becomes the empty text beside a text with "+", zero money of
+# the other operand's currency beside money with "+" or "-", and the number 0 otherwise. In a
+# comparison it takes the other operand's kind: "" beside text, false beside bool, zero money beside
+# money, date 0 beside a date, 0 beside a number. Empty beside empty is a number 0 in arithmetic and
+# equal in a comparison. In a condition (if, and, or, not) empty is false (section 4.7).
+#
+# Comparison (== != < <= > >=) gives a bool and compares two operands of the same kind only; a
+# different kind (after empty adopts the kind of the other) is R_FORMULA_TYPE, a variance from
+# section 6.4.7, which returns FALSE. Numbers, dates and money by value; bool with false < true;
+# money in two currencies is R_FORMULA_CURRENCY. Text is compared case-sensitively by Unicode scalar
+# value (code point order), with no collation, no normalization and no locale: HOST-CASE-SENSITIVE is
+# true, the host-defined behavior of sections 3.4 and 6.4.7 to 6.4.9, so "a" < "b", "B" < "a",
+# "Z" < "a" and "\u{e9}" > "z".
+#
+# Conditions. not, and, or and the condition of if accept a bool or empty (false); a number or text is
+# R_FORMULA_TYPE (a variance from section 6.3.12, which converts). An error operand is returned
+# unchanged, except where a lazy form has already decided without reading it.
+#
+# Errors propagate: an operation with an error operand returns the leftmost one. The run-time codes:
+#   R_FORMULA_TYPE       an operand of a kind the operation does not take
+#   R_FORMULA_CURRENCY   two currencies, or a code that is not an ISO 4217 code
+#   R_FORMULA_NUM        a number out of the domain (a fractional date offset, a choose index, power)
+#   R_FORMULA_REF        a ref key or a range block the caller did not supply
+#   R_FORMULA_NA         a value the caller marks as not available (the caller creates it)
+#   R_DIV_ZERO           division by zero, 0^0, 0^negative
+#   R_DECIMAL_OVERFLOW   a result beyond the 34-digit, exponent -6143..6144 range
+# formula_error_name maps R_FORMULA_CURRENCY and R_FORMULA_TYPE to #VALUE!, R_DECIMAL_OVERFLOW and
+# R_FORMULA_NUM to #NUM!, R_DIV_ZERO to #DIV/0!, R_FORMULA_REF to #REF!, R_FORMULA_NA to #N/A, and
+# E_FORMULA_FUNCTION and every other code to #NAME? (section 5.12: an unknown error is #NAME?).
+#
+# ---- Compile errors -------------------------------------------------------------------------------
+#
+# formula_compile returns Err(FormulaError(code, message, start, end)). start and end are offsets in
+# Unicode scalar values from the start of the source, start inclusive, end exclusive; the first error
+# in reading order is reported.
+#   E_FORMULA_SYNTAX    the offending token or character (the end of the source is the empty span at
+#                       the end; an unclosed text spans from its opening quote to the end of the line
+#                       or source; an unclosed "(" is the "("; a stray ")" is the ")"; a bad number
+#                       or escape is the number or the escape).
+#   E_FORMULA_FUNCTION  the function name. E_FORMULA_ARITY: the whole call name(...) (for too many
+#                       arguments the call up to its closing parenthesis).
+#   E_FORMULA_RANGE     the range(...) call, or the argument that cannot be a range.
+#   E_FORMULA_TYPE      an operand or argument whose kind is known at compile time and can never be
+#                       valid: a binary operator, the whole expression from the start of the left
+#                       operand to the end of the right; a prefix operator, from the operator to the
+#                       operand; "and"/"or", the operand; a function argument, the argument. (A kind
+#                       that depends on a ref is only known at run time and gives R_FORMULA_TYPE.)
+#   E_FORMULA_LIMIT     see Limits.
+#   E_FORMULA_VERSION   a version that formula_versions does not list: span (0, 0).
+#
+# ---- Limits ---------------------------------------------------------------------------------------
+#
+# A source of more than 8192 UTF-8 bytes is E_FORMULA_LIMIT, spanning from the first scalar that does
+# not fit to the end. Nesting deeper than 64 (open parentheses, open calls and pending prefix
+# operators together) is E_FORMULA_LIMIT at the token that opens level 65. More than 1024 ref and
+# range uses is E_FORMULA_LIMIT at the use that exceeds it (a source of 8192 bytes cannot hold more
+# than 910, so this limit never fires today). A number literal that does not fit a Decimal (an
+# exponent beyond the range, or a non-zero literal that would round to zero) is E_FORMULA_LIMIT.
+#
+# ---- formula_source -------------------------------------------------------------------------------
+#
+# The canonical spelling keeps every number and text literal as typed (including parentheses and the
+# spelling of 1e3 or 2.50) and normalizes only spacing: one space around a binary operator, ", "
+# between arguments, none inside parentheses, none after a prefix "-" and one after "not". Compiling
+# the canonical text gives the same canonical text.
+#
+# ---- Variances from section 6.4 and the standard ----------------------------------------------------
+#
+# Names, not operators, are used for "^" (power) and "&" (use +); "==" and "!=" stand for "=" and
+# "<>"; "//" and "%" are additions; there are no references to sheets, no implicit intersection, no
+# arrays, no implicit conversion between kinds, and no locale. Comparisons across kinds are errors, not
+# FALSE. A non-ASCII letter is not part of a name.
+
+
+pub fn formula_compile(source: Text, version: Int) -> Result[Formula, FormulaError]:
+    return fs_compile(source, version)
+
+pub fn formula_refs(f: Formula) -> List[Text]:
+    return f.ref_keys
+
+pub fn formula_ranges(f: Formula) -> List[FRange]:
+    return f.ranges
+
+
+pub fn formula_source(f: Formula) -> Text:
+    return f.canonical
+
+pub fn formula_eval(f: Formula, values: Map[Text, FValue], blocks: List[List[List[FValue]]], now_ms: Int, zone: Text) -> FValue:
+    var regs = f.base
+    let keys = f.ref_keys
+    let nk = len(keys)
+    if nk > 0:
+        let rb = f.ref_base
+        var j = 0
+        while j < nk:
+            let key = keys[j]
+            if map_has(values, key):
+                set regs = list_set(regs, rb + j, values[key])
+            else:
+                set regs = list_set(regs, rb + j, fv_error("R_FORMULA_REF"))
+            set j = j + 1
+    let ops = f.ops
+    let dsts = f.dsts
+    let as_ = f.as_
+    let bs = f.bs
+    let n = len(ops)
+    var ip = 0
+    while ip < n:
+        let op = ops[ip]
+        let dst = dsts[ip]
+        let a = as_[ip]
+        let b = bs[ip]
+        set ip = ip + 1
+        if op <= 3:
+            let l = regs[a]
+            let r = regs[b]
+            if l.kind == "number" and r.kind == "number":
+                let ln = l.number
+                let rn = r.number
+                let le = ln.exponent
+                let re = rn.exponent
+                var c = 0
+                var e = le
+                var ok = true
+                if op == 3:
+                    set c = ln.coefficient * rn.coefficient
+                    set e = le + re
+                    set ok = e > -6000 and e < 6000
+                else:
+                    var rc = rn.coefficient
+                    if op == 2:
+                        set rc = -rc
+                    if le == re:
+                        set c = ln.coefficient + rc
+                    else if le > re and le - re <= 3:
+                        let d = le - re
+                        var m = 10
+                        if d == 2:
+                            set m = 100
+                        else if d == 3:
+                            set m = 1000
+                        set c = ln.coefficient * m + rc
+                        set e = re
+                    else if re > le and re - le <= 3:
+                        let d = re - le
+                        var m = 10
+                        if d == 2:
+                            set m = 100
+                        else if d == 3:
+                            set m = 1000
+                        set c = ln.coefficient + rc * m
+                    else:
+                        set ok = false
+                if ok and c > -1000000000000000000 and c < 1000000000000000000:
+                    if c % 10 == 0:
+                        if c == 0:
+                            set e = 0
+                        else:
+                            while c % 10 == 0:
+                                set c = c // 10
+                                set e = e + 1
+                    set regs = list_set(regs, dst, FValue("number", Decimal(c, e), "", false))
+                else:
+                    set regs = list_set(regs, dst, fe_binary(op, l, r))
+            else:
+                set regs = list_set(regs, dst, fe_binary(op, l, r))
+        else if op <= 6:
+            set regs = list_set(regs, dst, fe_binary(op, regs[a], regs[b]))
+        else if op <= 12:
+            let l = regs[a]
+            let r = regs[b]
+            if l.kind == "number" and r.kind == "number":
+                let ln = l.number
+                let rn = r.number
+                var cmp = 0
+                if ln.exponent == rn.exponent:
+                    if ln.coefficient < rn.coefficient:
+                        set cmp = -1
+                    else if ln.coefficient > rn.coefficient:
+                        set cmp = 1
+                else:
+                    set cmp = decimal_compare(ln, rn)
+                var truth = false
+                if op == 11:
+                    set truth = cmp > 0
+                else if op == 9:
+                    set truth = cmp < 0
+                else if op == 7:
+                    set truth = cmp == 0
+                else if op == 8:
+                    set truth = cmp != 0
+                else if op == 10:
+                    set truth = cmp <= 0
+                else:
+                    set truth = cmp >= 0
+                if truth:
+                    set regs = list_set(regs, dst, regs[0])
+                else:
+                    set regs = list_set(regs, dst, regs[1])
+            else:
+                set regs = list_set(regs, dst, fe_binary(op, l, r))
+        else if op == 17:
+            let v = regs[a]
+            if v.kind == "bool":
+                if not v.flag:
+                    set ip = bs[ip - 1]
+            else if v.kind == "empty":
+                set ip = bs[ip - 1]
+            else if v.kind == "error":
+                set regs = list_set(regs, dst, v)
+                set ip = f.cs[ip - 1]
+            else:
+                set regs = list_set(regs, dst, fv_error("R_FORMULA_TYPE"))
+                set ip = f.cs[ip - 1]
+        else if op == 15:
+            set regs = list_set(regs, dst, regs[a])
+        else if op == 16:
+            set ip = a
+        else if op == 18 or op == 19:
+            let v = regs[a]
+            let k = v.kind
+            if k == "bool":
+                if op == 18 and not v.flag:
+                    set regs = list_set(regs, dst, regs[1])
+                    set ip = b
+                else if op == 19 and v.flag:
+                    set regs = list_set(regs, dst, regs[0])
+                    set ip = b
+            else if k == "empty":
+                if op == 18:
+                    set regs = list_set(regs, dst, regs[1])
+                    set ip = b
+            else if k == "error":
+                set regs = list_set(regs, dst, v)
+                set ip = b
+            else:
+                set regs = list_set(regs, dst, fv_error("R_FORMULA_TYPE"))
+                set ip = b
+        else if op == 22:
+            var res = fe_sum_fast(regs, f.args, a, b, blocks)
+            if res.kind == "empty":
+                set res = fe_sum_slow(regs, f.args, a, b, blocks)
+            set regs = list_set(regs, dst, res)
+        else if op == 13:
+            set regs = list_set(regs, dst, fe_neg(regs[a]))
+        else if op == 14:
+            set regs = list_set(regs, dst, fe_not(regs[a]))
+        else if op == 23:
+            set regs = list_set(regs, dst, fe_power(regs[a], regs[b]))
+        else if op == 24:
+            if regs[a].kind == "error":
+                set regs = list_set(regs, dst, regs[0])
+            else:
+                set regs = list_set(regs, dst, regs[1])
+        else if op == 25:
+            if regs[a].kind == "empty":
+                set regs = list_set(regs, dst, regs[0])
+            else:
+                set regs = list_set(regs, dst, regs[1])
+        else if op == 20:
+            let v = regs[a]
+            if v.kind == "error":
+                set regs = list_set(regs, dst, v)
+                set ip = b
+            else if v.kind != "number" and v.kind != "empty":
+                set regs = list_set(regs, dst, fv_error("R_FORMULA_TYPE"))
+                set ip = b
+            else if not decimal_is_integer(v.number):
+                set regs = list_set(regs, dst, fv_error("R_FORMULA_NUM"))
+                set ip = b
+            else:
+                let index = decimal_to_int(v.number)
+                if index < 1 or index > f.cs[ip - 1]:
+                    set regs = list_set(regs, dst, fv_error("R_FORMULA_NUM"))
+                    set ip = b
+                else:
+                    set regs = list_set(regs, dst, FValue("number", Decimal(index, 0), "", false))
+        else if op == 21:
+            if regs[a].number.coefficient != b:
+                set ip = f.cs[ip - 1]
+        else:
+            let argtab = f.args
+            var cargs: List[FValue] = []
+            var cblocks: List[List[List[FValue]]] = []
+            var failed = fv_empty()
+            var has_error = false
+            let handles = f.cs[ip - 1]
+            var k = 0
+            while k < b:
+                var v = regs[argtab[a + k]]
+                var rows: List[List[FValue]] = []
+                if v.kind == "block":
+                    let bi = v.number.coefficient
+                    if bi >= 0 and bi < len(blocks):
+                        set rows = blocks[bi]
+                    else:
+                        set v = fv_error("R_FORMULA_REF")
+                if v.kind == "error" and handles == 0 and not has_error:
+                    set has_error = true
+                    set failed = v
+                set cargs = list_push(cargs, v)
+                set cblocks = list_push(cblocks, rows)
+                set k = k + 1
+            if has_error:
+                set regs = list_set(regs, dst, failed)
+            else:
+                set regs = list_set(regs, dst, ff_call(op - 100, cargs, cblocks, now_ms, zone))
+    return regs[f.result]
