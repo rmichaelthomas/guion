@@ -102,7 +102,7 @@ struct TextScalarIndex {
 
 const TEXT_INDEX_STRIDE: usize = 64;
 /// Room reserved when appending to a text local first makes it growable.
-const TEXT_APPEND_MIN_CAPACITY: usize = 32;
+pub const TEXT_APPEND_MIN_CAPACITY: usize = 32;
 /// Texts shorter than this are scanned directly; indexing them would cost more than it saves.
 const TEXT_INDEX_MIN_BYTES: usize = 4096;
 
@@ -5889,6 +5889,11 @@ impl AllocationPool {
         let left = self.remaining.load(Ordering::Relaxed);
         self.remaining
             .store(left.saturating_sub(net), Ordering::Relaxed);
+        // What the workers used is charged here, on the thread that made the call, so a tally
+        // that thread holds (machine code's count of what a function charged) counts it.
+        if self.tallies.load(Ordering::Relaxed) != 0 {
+            tally_add(net.min(i64::MAX as usize) as i64);
+        }
         self.low
             .fetch_min(started_at.saturating_sub(peak), Ordering::Relaxed);
         if refused {

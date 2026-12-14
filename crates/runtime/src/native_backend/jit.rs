@@ -31,6 +31,16 @@ pub(crate) struct NativeBackend {
     list_set_int_local: FuncId,
     list_set_bool_local: FuncId,
     list_push: FuncId,
+    list_push_value: FuncId,
+    list_push_local_counted: FuncId,
+    list_set_value: FuncId,
+    array_f64_target: FuncId,
+    array_f64_raise: FuncId,
+    array_release: FuncId,
+    array_sum_f64: FuncId,
+    /// Functions whose list updates depend on who holds the list (`owner_sensitive_functions`):
+    /// a call to one marks the list arguments the caller still holds.
+    owner_sensitive: Vec<bool>,
     list_argsort: FuncId,
     charge_record: FuncId,
     charge_value_clone: FuncId,
@@ -66,6 +76,14 @@ pub(crate) struct NativeBackend {
     result_words: Vec<usize>,
     max_result_words: usize,
     vm_call_stays_in_vm: Vec<bool>,
+    /// The largest machine-stack frame of any compiled function, in bytes, from Cranelift's
+    /// frame layout: what one level of native calls can take of the machine stack.
+    max_frame_bytes: usize,
+    /// The most captured values a closure of the program carries (`native_max_captured`).
+    max_captured: usize,
+    /// Whether a compiled function can reach itself: its native calls can then go as deep as the
+    /// call depth limit, and the machine stack is sized from that limit (see `machine_stack`).
+    recursion_compiled: bool,
     bytecode_instructions: usize,
     bytecode_blocks: usize,
     cranelift_ir_blocks: usize,
@@ -166,6 +184,16 @@ impl NativeBackend {
         builder.symbol("guion_list_set_int_local", symbols.list_set_int_local);
         builder.symbol("guion_list_set_bool_local", symbols.list_set_bool_local);
         builder.symbol("guion_list_push", symbols.list_push);
+        builder.symbol("guion_list_push_value", symbols.list_push_value);
+        builder.symbol(
+            "guion_list_push_local_counted",
+            symbols.list_push_local_counted,
+        );
+        builder.symbol("guion_list_set_value", symbols.list_set_value);
+        builder.symbol("guion_array_f64_target", symbols.array_f64_target);
+        builder.symbol("guion_array_f64_raise", symbols.array_f64_raise);
+        builder.symbol("guion_array_release", symbols.array_release);
+        builder.symbol("guion_array_sum_f64", symbols.array_sum_f64);
         builder.symbol("guion_list_argsort", symbols.list_argsort);
         builder.symbol("guion_charge_record", symbols.charge_record);
         builder.symbol("guion_charge_value_clone", symbols.charge_value_clone);
@@ -296,6 +324,104 @@ impl NativeBackend {
         list_push_signature.returns.push(AbiParam::new(types::I64));
         let list_push_id = module
             .declare_function("guion_list_push", Linkage::Import, &list_push_signature)
+            .ok()?;
+        // (arena, list, value, kind, held) -> list, and (arena, list, index, value, kind, held).
+        let mut list_push_value_signature =
+            Signature::new(module.target_config().default_call_conv);
+        list_push_value_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        for _ in 0..4 {
+            list_push_value_signature
+                .params
+                .push(AbiParam::new(types::I64));
+        }
+        list_push_value_signature
+            .returns
+            .push(AbiParam::new(types::I64));
+        let list_push_value_id = module
+            .declare_function(
+                "guion_list_push_value",
+                Linkage::Import,
+                &list_push_value_signature,
+            )
+            .ok()?;
+        // The same shape: (arena, list, value, kind, held) -> list.
+        let list_push_local_counted_id = module
+            .declare_function(
+                "guion_list_push_local_counted",
+                Linkage::Import,
+                &list_push_value_signature,
+            )
+            .ok()?;
+        let mut list_set_value_signature = Signature::new(module.target_config().default_call_conv);
+        list_set_value_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        for _ in 0..5 {
+            list_set_value_signature
+                .params
+                .push(AbiParam::new(types::I64));
+        }
+        list_set_value_signature
+            .returns
+            .push(AbiParam::new(types::I64));
+        let list_set_value_id = module
+            .declare_function(
+                "guion_list_set_value",
+                Linkage::Import,
+                &list_set_value_signature,
+            )
+            .ok()?;
+        // (arena, i64 x count) -> i64, for the array helpers of machine code's own kernel loops.
+        let arena_words_signature = |count: usize| {
+            let mut signature = Signature::new(module.target_config().default_call_conv);
+            signature.params.push(AbiParam::new(pointer_type));
+            for _ in 0..count {
+                signature.params.push(AbiParam::new(types::I64));
+            }
+            signature.returns.push(AbiParam::new(types::I64));
+            signature
+        };
+        let array_f64_target_signature = arena_words_signature(3);
+        let array_release_signature = arena_words_signature(2);
+        let array_f64_target_id = module
+            .declare_function(
+                "guion_array_f64_target",
+                Linkage::Import,
+                &array_f64_target_signature,
+            )
+            .ok()?;
+        let array_f64_raise_id = module
+            .declare_function(
+                "guion_array_f64_raise",
+                Linkage::Import,
+                &array_f64_target_signature,
+            )
+            .ok()?;
+        let array_release_id = module
+            .declare_function(
+                "guion_array_release",
+                Linkage::Import,
+                &array_release_signature,
+            )
+            .ok()?;
+        let mut array_sum_f64_signature = Signature::new(module.target_config().default_call_conv);
+        array_sum_f64_signature
+            .params
+            .push(AbiParam::new(pointer_type));
+        array_sum_f64_signature
+            .params
+            .push(AbiParam::new(types::I64));
+        array_sum_f64_signature
+            .returns
+            .push(AbiParam::new(types::F64));
+        let array_sum_f64_id = module
+            .declare_function(
+                "guion_array_sum_f64",
+                Linkage::Import,
+                &array_sum_f64_signature,
+            )
             .ok()?;
         let mut list_argsort_signature = Signature::new(module.target_config().default_call_conv);
         list_argsort_signature
@@ -640,6 +766,14 @@ impl NativeBackend {
             list_set_int_local: list_set_int_local_id,
             list_set_bool_local: list_set_bool_local_id,
             list_push: list_push_id,
+            list_push_value: list_push_value_id,
+            list_push_local_counted: list_push_local_counted_id,
+            list_set_value: list_set_value_id,
+            array_f64_target: array_f64_target_id,
+            array_f64_raise: array_f64_raise_id,
+            array_release: array_release_id,
+            array_sum_f64: array_sum_f64_id,
+            owner_sensitive: owner_sensitive_functions(&artifact.functions),
             list_argsort: list_argsort_id,
             charge_record: charge_record_id,
             charge_value_clone: charge_value_clone_id,
@@ -690,6 +824,9 @@ impl NativeBackend {
                 .unwrap_or(1)
                 .max(1),
             vm_call_stays_in_vm: functions_reaching_native_host_callbacks(artifact),
+            max_frame_bytes: 0,
+            max_captured: native_max_captured(artifact),
+            recursion_compiled: false,
             bytecode_instructions: 0,
             bytecode_blocks: 0,
             cranelift_ir_blocks: 0,
@@ -798,14 +935,18 @@ impl NativeBackend {
         backend.module.finalize_definitions().ok()?;
         backend.finalize_nanoseconds =
             finalize_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let recursive = recursive_functions(&artifact.functions);
         for (index, function_id) in function_ids.into_iter().enumerate() {
             if let Some(function_id) = function_id {
                 backend.functions[index] = Some(backend.module.get_finalized_function(function_id));
+                backend.recursion_compiled |= recursive[index];
             }
         }
-        // A function value enters a function through a table lookup, which cannot see whether the
-        // function updates a list in place; direct calls to functions that set an item in place
-        // stay in the VM, and so do these. A function that appends to a list local of its own has
+        // A function value enters a function through a table lookup. A function that decides
+        // by who holds a list it was handed (`owner_sensitive`) is entered that way too: a call
+        // through a function value marks the list arguments its caller still holds, as a direct
+        // call does. Direct calls to functions that set an item in place stay in the VM, and so
+        // do these. A function that appends to a list local of its own has
         // machine code only when it is proven to own that list (see `list_local_is_exclusive`),
         // and that proof does not depend on who calls it, so it is entered the same way.
         for (index, function) in artifact.functions.iter().enumerate() {
@@ -928,6 +1069,19 @@ impl NativeBackend {
             result_words: self.result_words.clone(),
             max_result_words: self.max_result_words,
             vm_call_stays_in_vm: self.vm_call_stays_in_vm.clone(),
+            owner_sensitive: self.owner_sensitive.clone(),
+            level_stack_bytes: if self.recursion_compiled {
+                self.max_frame_bytes
+            } else {
+                0
+            },
+            own_stack_above_limit: if self.recursion_compiled {
+                MAX_NATIVE_RECURSION_DEPTH
+            } else {
+                usize::MAX
+            },
+            max_frame_bytes: self.max_frame_bytes,
+            max_captured: self.max_captured,
         })
     }
 }
@@ -949,6 +1103,25 @@ impl NativeBackend {
         let mut blocking_ip = None;
         let type_states = infer_native_types(function, all_functions, records, &mut blocking_ip)
             .ok_or_else(|| "unsupported types or control flow".to_owned())?;
+        // Whether some push to a list local here is decided at run time (`Op::ListPushLocal` on
+        // a list not proven to be held by that local alone).
+        let counted_pushes = function.code.iter().any(|instruction| {
+            matches!(instruction.op, Op::ListPushLocal(slot)
+                if !list_local_is_exclusive_in(function, all_functions, slot))
+        });
+        // Which array operands are the last use of a temporary: the arena lets go of those when
+        // the instruction has run, so an inline read (`array_size`, `array_get`) of one goes
+        // through the bridge instead.
+        let array_plan = array_reuse_plan(function, all_functions)
+            .map_err(|_| "array holders cannot be proved".to_owned())?;
+        let array_counted_at_run_time = array_plan
+            .iter()
+            .any(|bits| bits & (ARRAY_PLAN_AT_RUN_TIME * 0b111) != 0);
+        let release_on_store = if self.owner_sensitive.get(index).copied().unwrap_or(false) {
+            array_release_on_store(function, all_functions)
+        } else {
+            vec![false; function.code.len()]
+        };
         let live_locals_at_ip = live_local_slots_at_ip(function);
         let depths = stack_depths(function).ok_or_else(|| "invalid stack graph".to_owned())?;
         let (leader_indices, block_for_ip) = bytecode_block_layout(function, &depths)
@@ -1077,6 +1250,27 @@ impl NativeBackend {
         let list_push = self
             .module
             .declare_func_in_func(self.list_push, &mut context.func);
+        let list_push_value = self
+            .module
+            .declare_func_in_func(self.list_push_value, &mut context.func);
+        let list_push_local_counted = self
+            .module
+            .declare_func_in_func(self.list_push_local_counted, &mut context.func);
+        let list_set_value = self
+            .module
+            .declare_func_in_func(self.list_set_value, &mut context.func);
+        let array_f64_target = self
+            .module
+            .declare_func_in_func(self.array_f64_target, &mut context.func);
+        let array_f64_raise = self
+            .module
+            .declare_func_in_func(self.array_f64_raise, &mut context.func);
+        let array_release = self
+            .module
+            .declare_func_in_func(self.array_release, &mut context.func);
+        let array_sum_f64 = self
+            .module
+            .declare_func_in_func(self.array_sum_f64, &mut context.func);
         let list_argsort = self
             .module
             .declare_func_in_func(self.list_argsort, &mut context.func);
@@ -1523,7 +1717,7 @@ impl NativeBackend {
                         // list holds handles and not the addresses of this frame's words.
                         let not_typed_empty = builder.ins().iconst(
                             types::I64,
-                            match scalar_record_index(first, records) {
+                            match layout_record_index(first, records) {
                                 Some(record_index) => i64::try_from(record_index)
                                     .map_err(|_| "record index overflow".to_owned())?
                                     .saturating_add(2),
@@ -2064,6 +2258,46 @@ impl NativeBackend {
                         let Some(value) = stack.pop() else {
                             return Err("stack underflow".into());
                         };
+                        let array_type = type_states
+                            .locals_at_ip
+                            .get(ip)
+                            .and_then(Option::as_ref)
+                            .and_then(|locals| locals.get(*slot))
+                            .and_then(Option::as_ref)
+                            .filter(|ty| matches!(ty, Type::Array(_)))
+                            .cloned();
+                        if let Some(array_type) = array_type.filter(|_| release_on_store[ip]) {
+                            // The array the local held is let go of as the store replaces it,
+                            // as the interpreter frees it, unless another name in the function
+                            // holds it (or, for a view not marked owned, a caller might).
+                            let old = builder.use_var(local_vars[*slot]);
+                            let mut held = builder.ins().icmp(IntCC::Equal, old, value);
+                            let locals = type_states
+                                .locals_at_ip
+                                .get(ip)
+                                .and_then(Option::as_ref)
+                                .ok_or_else(|| "missing local types".to_owned())?;
+                            for (other, ty) in locals.iter().enumerate() {
+                                if other != *slot && ty.as_ref() == Some(&array_type) {
+                                    let other = builder.use_var(local_vars[other]);
+                                    let same = builder.ins().icmp(IntCC::Equal, other, old);
+                                    held = builder.ins().bor(held, same);
+                                }
+                            }
+                            let below_types = stack_types[ip]
+                                .as_ref()
+                                .ok_or_else(|| "missing stack types".to_owned())?;
+                            for (below, ty) in stack.iter().zip(below_types.iter()) {
+                                if *ty == array_type {
+                                    let same = builder.ins().icmp(IntCC::Equal, *below, old);
+                                    held = builder.ins().bor(held, same);
+                                }
+                            }
+                            let held = builder.ins().uextend(types::I64, held);
+                            builder
+                                .ins()
+                                .call(array_release, &[arena_pointer, old, held]);
+                        }
                         let stored_record = stack_types[ip]
                             .as_ref()
                             .and_then(|types| types.last())
@@ -2352,6 +2586,49 @@ impl NativeBackend {
                                 builder.ins().bxor(equal, one)
                             };
                             stack.push(builder.ins().uextend(types::I64, result));
+                        } else if matches!(instruction.op, Op::Equal | Op::NotEqual)
+                            && matches!(operand_types.last(), Some(Type::Record(_)))
+                        {
+                            // A record that is not a block of scalar words: both records go to
+                            // the interpreter's own equality, as the values the arena holds.
+                            let argument_start = operand_types.len() - 2;
+                            let operation_index = native_direct_operation_index(&instruction.op)
+                                .ok_or_else(|| "missing record equality operation".to_owned())?;
+                            let tag = operand_types.last().and_then(|ty| match ty {
+                                Type::Record(name) => records
+                                    .iter()
+                                    .position(|record| {
+                                        record.name == *name
+                                            && native_record_has_native_layout(record, records)
+                                    })
+                                    .and_then(native_record_bridge_tag),
+                                _ => None,
+                            });
+                            let local_tags =
+                                continuation_local_tags(function, &type_states, ip, records);
+                            let stack_tags = continuation_stack_tags(
+                                &type_states,
+                                ip,
+                                instruction_stack.len(),
+                                records,
+                            );
+                            let result =
+                                emit_native_direct_operation_call_with_argument_tag_overrides(
+                                    &mut builder,
+                                    ptr,
+                                    direct_operations[operation_index],
+                                    continuation_codegen,
+                                    ip,
+                                    block_instruction_offsets[ip],
+                                    &[left, right],
+                                    &operand_types[argument_start..],
+                                    &[tag, tag],
+                                    &Type::Bool,
+                                    &local_tags,
+                                    &instruction_stack,
+                                    &stack_tags,
+                                )?;
+                            stack.push(result);
                         } else {
                             let float_operands = operand_types.len() >= 2
                                 && operand_types[operand_types.len() - 2] == Type::Float64;
@@ -2393,6 +2670,7 @@ impl NativeBackend {
                             && self.loop_safepoint_functions[index]
                             && loop_backedge_allocates_arena_values(
                                 function,
+                                all_functions,
                                 &self.arena_allocation_sites[index],
                                 &self.reaches_arena_allocation,
                                 ip,
@@ -2420,9 +2698,40 @@ impl NativeBackend {
                                             tags[*slot] = crate::NATIVE_SAFEPOINT_FLOAT_LIST_TAG;
                                         }
                                         Some(Type::List(item))
+                                            if scalar_record_index(item, records).is_some() =>
+                                        {
+                                            tags[*slot] =
+                                                crate::NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG;
+                                        }
+                                        Some(Type::List(item))
+                                            if matches!(&**item, Type::Record(_)) =>
+                                        {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_RECORD_LIST_TAG;
+                                        }
+                                        Some(Type::List(item))
                                             if matches!(**item, Type::Int | Type::Bool) =>
                                         {
                                             tags[*slot] = crate::NATIVE_SAFEPOINT_INT_LIST_TAG;
+                                        }
+                                        Some(Type::List(item))
+                                            if matches!(&**item, Type::List(row)
+                                                if matches!(**row, Type::Int | Type::Bool)) =>
+                                        {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_INT_ROWS_TAG;
+                                        }
+                                        Some(Type::List(item))
+                                            if matches!(&**item, Type::List(row)
+                                                if **row == Type::Float64) =>
+                                        {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_FLOAT_ROWS_TAG;
+                                        }
+                                        // An `Option` or `Result` that holds a list is stored
+                                        // again from its value, by its type.
+                                        Some(ty @ (Type::Option(_) | Type::Result(_, _)))
+                                            if type_holds_list(ty) =>
+                                        {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_TYPED_BASE
+                                                + crate::intern_type(ty);
                                         }
                                         _ => {}
                                     }
@@ -2508,7 +2817,7 @@ impl NativeBackend {
                             .ok_or_else(|| "missing closure capture types".to_owned())?;
                         let words_slot = builder.create_sized_stack_slot(StackSlotData::new(
                             StackSlotKind::ExplicitSlot,
-                            (NATIVE_MAX_CAPTURED * 16) as u32,
+                            (captured * 16) as u32,
                             3,
                         ));
                         let words_address = builder.ins().stack_addr(ptr, words_slot, 0);
@@ -2520,17 +2829,31 @@ impl NativeBackend {
                                 words_address,
                                 (position * 8) as i32,
                             );
-                            let tag = builder.ins().iconst(types::I64, native_bridge_tag(ty));
+                            // A record of native layout is a pointer to its words, not a handle.
+                            let record_tag = match ty {
+                                Type::Record(name) => records
+                                    .iter()
+                                    .position(|record| {
+                                        record.name == *name
+                                            && native_record_has_native_layout(record, records)
+                                    })
+                                    .and_then(native_record_bridge_tag),
+                                _ => None,
+                            };
+                            let tag = builder.ins().iconst(
+                                types::I64,
+                                record_tag.unwrap_or_else(|| native_bridge_tag(ty)),
+                            );
                             builder.ins().store(
                                 MemFlagsData::new(),
                                 tag,
                                 words_address,
-                                (NATIVE_MAX_CAPTURED * 8 + position * 8) as i32,
+                                (captured * 8 + position * 8) as i32,
                             );
                         }
                         let tags_address = builder
                             .ins()
-                            .iadd_imm_s(words_address, (NATIVE_MAX_CAPTURED * 8) as i64);
+                            .iadd_imm_s(words_address, (captured * 8) as i64);
                         let target_value = builder.ins().iconst(types::I64, target as i64);
                         let count_value = builder.ins().iconst(types::I64, captured as i64);
                         let made = builder.ins().call(
@@ -2685,16 +3008,25 @@ impl NativeBackend {
                             _ => HigherOrderKind::MapList,
                         };
                         let fold = kind == HigherOrderKind::FoldList;
-                        let function_value = if host_list_op
-                            .as_ref()
-                            .is_some_and(|host| host.static_target.is_some())
-                        {
+                        // A parallel operation's worker limit (or `Workers` record) is on top; it
+                        // goes to the host where a fold's initial value goes.
+                        let parallel = native_parallel_list_op(code);
+                        let limit = if parallel {
+                            Some(stack.pop().ok_or_else(|| "stack underflow".to_owned())?)
+                        } else {
+                            None
+                        };
+                        let function_value = if host_list_op.as_ref().is_some_and(|host| {
+                            host.static_target.is_some() || !host.takes_function
+                        }) {
                             builder.ins().iconst(types::I64, 0)
                         } else {
                             stack.pop().ok_or_else(|| "stack underflow".to_owned())?
                         };
                         let initial = if fold {
                             stack.pop().ok_or_else(|| "stack underflow".to_owned())?
+                        } else if let Some(limit) = limit {
+                            limit
                         } else {
                             builder.ins().iconst(types::I64, 0)
                         };
@@ -2716,7 +3048,20 @@ impl NativeBackend {
                             .ok_or_else(|| "missing higher-order result type".to_owned())?;
                         // The element type, and what the result carries: the accumulator, the
                         // elements a map produces, or a Bool.
-                        let carried = if code >= NATIVE_LIST_OP_SORT_BY {
+                        let carried = if parallel {
+                            // What each worker returns.
+                            match result_type {
+                                Type::Result(ok, _) => match &**ok {
+                                    Type::List(item) => (**item).clone(),
+                                    _ => return Err("unexpected parallel result".to_owned()),
+                                },
+                                Type::List(item) => match &**item {
+                                    Type::Result(ok, _) => (**ok).clone(),
+                                    _ => return Err("unexpected parallel result".to_owned()),
+                                },
+                                _ => return Err("unexpected parallel result".to_owned()),
+                            }
+                        } else if code >= NATIVE_LIST_OP_SORT_BY {
                             (**item_type).clone()
                         } else {
                             match (&kind, result_type) {
@@ -2729,8 +3074,8 @@ impl NativeBackend {
                                 (_, other) => other.clone(),
                             }
                         };
-                        let types_word = native_higher_order_tag(item_type, records)
-                            | (native_higher_order_tag(&carried, records) << 8);
+                        let types_word =
+                            native_higher_order_types_word(item_type, &carried, records);
                         let out_slot = builder.create_sized_stack_slot(StackSlotData::new(
                             StackSlotKind::ExplicitSlot,
                             16,
@@ -2945,7 +3290,7 @@ impl NativeBackend {
                                 let args_slot =
                                     builder.create_sized_stack_slot(StackSlotData::new(
                                         StackSlotKind::ExplicitSlot,
-                                        ((NATIVE_MAX_CAPTURED + *argc).max(1) * 8) as u32,
+                                        ((self.max_captured + *argc).max(1) * 8) as u32,
                                         3,
                                     ));
                                 let meta_slot = builder.create_sized_stack_slot(
@@ -3114,6 +3459,103 @@ impl NativeBackend {
                             trace_pointer,
                             arena_pointer,
                         ];
+                        // A callee that decides by who holds a list it was handed (see
+                        // `owner_tracked_update`) reads the list's `owned` mark as "nothing outside
+                        // the callee holds it". A list this function still holds (in a local, on
+                        // its stack, or as another argument) is marked as not owned for the call,
+                        // and the mark is put back after it.
+                        // A call through a function value may reach such a callee too: its list
+                        // arguments are marked the same way, by the value's parameter types (the
+                        // function value is on top of the stack, above them).
+                        let mut owner_marks = Vec::new();
+                        let marked_call = match static_target {
+                            Some(target) if self.owner_sensitive[target] => {
+                                Some((all_functions[target].parameters.clone(), call_args.len()))
+                            }
+                            Some(_) => None,
+                            None => match stack_types[ip].as_ref().and_then(|types| types.last()) {
+                                Some(Type::Fn(parameters, _)) => {
+                                    Some((parameters.clone(), call_args.len() + 1))
+                                }
+                                _ => None,
+                            },
+                        };
+                        if let Some((parameters, followed_argc)) = marked_call {
+                            let locals = type_states
+                                .locals_at_ip
+                                .get(ip)
+                                .and_then(Option::as_ref)
+                                .ok_or_else(|| "missing local types".to_owned())?;
+                            let caller_stack_types = stack_types[ip]
+                                .as_ref()
+                                .ok_or_else(|| "missing stack types".to_owned())?;
+                            for (argument_index, argument) in call_args.iter().enumerate() {
+                                let Some(list_type) =
+                                    parameters.get(argument_index).filter(|ty| {
+                                        matches!(ty, Type::Array(_))
+                                            || matches!(ty, Type::List(item) if owner_tracked_item(item, false))
+                                    })
+                                else {
+                                    continue;
+                                };
+                                let owned_offset = if matches!(list_type, Type::Array(_)) {
+                                    NATIVE_ARRAY_OWNED_OFFSET
+                                } else {
+                                    NATIVE_LIST_OWNED_OFFSET
+                                };
+                                let mut holders = Vec::new();
+                                for (slot, ty) in locals.iter().enumerate() {
+                                    if ty.as_ref() == Some(list_type) {
+                                        holders.push(builder.use_var(local_vars[slot]));
+                                    }
+                                }
+                                for (below, ty) in stack.iter().zip(caller_stack_types.iter()) {
+                                    if ty == list_type {
+                                        holders.push(*below);
+                                    }
+                                }
+                                for (other_index, other) in call_args.iter().enumerate() {
+                                    if other_index != argument_index
+                                        && parameters.get(other_index) == Some(list_type)
+                                    {
+                                        holders.push(*other);
+                                    }
+                                }
+                                let mut held = builder.ins().iconst(types::I8, 0);
+                                for holder in holders {
+                                    let same = builder.ins().icmp(IntCC::Equal, holder, *argument);
+                                    held = builder.ins().bor(held, same);
+                                }
+                                let saved = builder.ins().load(
+                                    types::I8,
+                                    MemFlagsData::new(),
+                                    *argument,
+                                    owned_offset,
+                                );
+                                let cleared = builder.ins().iconst(types::I8, 0);
+                                // An argument this function does not follow (read out of a list
+                                // or a record, say) may be held where the marks do not look.
+                                let marked = if call_argument_followed(
+                                    function,
+                                    all_functions,
+                                    ip,
+                                    argument_index,
+                                    followed_argc,
+                                    matches!(list_type, Type::Array(_)),
+                                ) {
+                                    builder.ins().select(held, cleared, saved)
+                                } else {
+                                    cleared
+                                };
+                                builder.ins().store(
+                                    MemFlagsData::new(),
+                                    marked,
+                                    *argument,
+                                    owned_offset,
+                                );
+                                owner_marks.push((*argument, saved, owned_offset));
+                            }
+                        }
                         let result = match (static_target, value_call) {
                             (Some(target), _) => {
                                 let callee = direct_function_refs[target]
@@ -3205,6 +3647,11 @@ impl NativeBackend {
                         builder.ins().return_(&[status]);
 
                         builder.switch_to_block(success);
+                        for (argument, saved, owned_offset) in owner_marks {
+                            builder
+                                .ins()
+                                .store(MemFlagsData::new(), saved, argument, owned_offset);
+                        }
                         builder.ins().store(
                             MemFlagsData::new(),
                             depth_value,
@@ -3378,6 +3825,86 @@ impl NativeBackend {
                             &arguments,
                             &argument_types,
                             &Type::Json,
+                            &local_tags,
+                            &instruction_stack,
+                            &stack_tags,
+                        )?;
+                        builder.def_var(local_vars[*slot], updated);
+                    }
+                    Op::ArraySetLocal(slot) => {
+                        // `set a = array_set(a, i, v)`: the array kernel on the local's array,
+                        // whose handle the local then holds. The bridge takes the array out of
+                        // its handle (the holder plan proves the local is its only holder).
+                        let input_types = stack_types[ip]
+                            .as_ref()
+                            .ok_or_else(|| "missing array set local input types".to_owned())?;
+                        let value_type = input_types
+                            .last()
+                            .ok_or_else(|| "missing array set local value type".to_owned())?
+                            .clone();
+                        let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let index = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let array = builder.use_var(local_vars[*slot]);
+                        let array_type = type_states
+                            .locals_at_ip
+                            .get(ip)
+                            .and_then(Option::as_ref)
+                            .and_then(|locals| locals.get(*slot))
+                            .and_then(Option::as_ref)
+                            .ok_or_else(|| "missing array set local type".to_owned())?
+                            .clone();
+                        if array_plan[ip] & ARRAY_PLAN_AT_RUN_TIME != 0 {
+                            let locals = type_states
+                                .locals_at_ip
+                                .get(ip)
+                                .and_then(Option::as_ref)
+                                .ok_or_else(|| "missing local types".to_owned())?;
+                            let mut holders = Vec::new();
+                            for (other, ty) in locals.iter().enumerate() {
+                                if other != *slot && ty.as_ref() == Some(&array_type) {
+                                    holders.push(builder.use_var(local_vars[other]));
+                                }
+                            }
+                            for (below, ty) in stack.iter().zip(input_types.iter()) {
+                                if *ty == array_type {
+                                    holders.push(*below);
+                                }
+                            }
+                            let sole = emit_sole_holder(
+                                &mut builder,
+                                array,
+                                &holders,
+                                NATIVE_ARRAY_OWNED_OFFSET,
+                            );
+                            builder.ins().store(
+                                MemFlagsData::new(),
+                                sole,
+                                arena_pointer,
+                                std::mem::offset_of!(NativeListArena, array_sole_operands) as i32,
+                            );
+                        }
+                        let arguments = [array, index, value];
+                        let argument_types = [array_type.clone(), Type::Int, value_type];
+                        let local_tags =
+                            continuation_local_tags(function, &type_states, ip, records);
+                        let stack_tags = continuation_stack_tags(
+                            &type_states,
+                            ip,
+                            instruction_stack.len(),
+                            records,
+                        );
+                        let operation_index = native_direct_operation_index(&instruction.op)
+                            .ok_or_else(|| "missing native array set local operation".to_owned())?;
+                        let updated = emit_native_direct_operation_call(
+                            &mut builder,
+                            ptr,
+                            direct_operations[operation_index],
+                            continuation_codegen,
+                            ip,
+                            block_instruction_offsets[ip],
+                            &arguments,
+                            &argument_types,
+                            &array_type,
                             &local_tags,
                             &instruction_stack,
                             &stack_tags,
@@ -3565,7 +4092,16 @@ impl NativeBackend {
                             let unique_target =
                                 builder.ins().band(target_matches, exactly_one_reference);
                             if safe_alias_analysis {
-                                builder.ins().uextend(types::I64, unique_target)
+                                let unique = builder.ins().uextend(types::I64, unique_target);
+                                // Bit 1 says the map was made in this function, so no caller
+                                // holds it, whatever the call depth.
+                                if store_slot
+                                    .is_some_and(|slot| map_local_made_here(function, slot))
+                                {
+                                    builder.ins().imul_imm_s(unique, 3)
+                                } else {
+                                    unique
+                                }
                             } else {
                                 builder.ins().iconst(types::I64, 0)
                             }
@@ -3650,6 +4186,73 @@ impl NativeBackend {
                         builder.def_var(local_vars[*slot], updated);
                         builder.seal_block(success);
                     }
+                    Op::ListPushLocal(slot)
+                        if !list_local_is_exclusive_in(function, all_functions, *slot) =>
+                    {
+                        // A push whose list may have another holder: decided at run time
+                        // (`counted_list_push_local`) from the list's `owned` mark and the
+                        // function's other names of it, its locals and what is on the stack.
+                        let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let list_handle = builder.use_var(local_vars[*slot]);
+                        let locals = type_states
+                            .locals_at_ip
+                            .get(ip)
+                            .and_then(Option::as_ref)
+                            .ok_or_else(|| "missing local types".to_owned())?;
+                        let list_type = locals
+                            .get(*slot)
+                            .cloned()
+                            .flatten()
+                            .ok_or_else(|| "missing list local type".to_owned())?;
+                        let kind = match &list_type {
+                            Type::List(item) if matches!(**item, Type::Int | Type::Bool) => {
+                                native_list_kind(item)
+                                    .ok_or_else(|| "unsupported native list item".to_owned())?
+                            }
+                            _ => return Err("counted push on an unsupported list".to_owned()),
+                        };
+                        let type_stack = stack_types[ip]
+                            .as_ref()
+                            .ok_or_else(|| "missing list push types".to_owned())?;
+                        let mut holders = Vec::new();
+                        for (other, ty) in locals.iter().enumerate() {
+                            if other != *slot && ty.as_ref() == Some(&list_type) {
+                                holders.push(builder.use_var(local_vars[other]));
+                            }
+                        }
+                        for (below, ty) in stack.iter().zip(type_stack.iter()) {
+                            if *ty == list_type {
+                                holders.push(*below);
+                            }
+                        }
+                        let mut held = builder.ins().iconst(types::I64, 0);
+                        for holder in holders {
+                            let same = builder.ins().icmp(IntCC::Equal, holder, list_handle);
+                            let same = builder.ins().uextend(types::I64, same);
+                            held = builder.ins().bor(held, same);
+                        }
+                        let kind_value = builder.ins().iconst(types::I64, kind);
+                        let result = builder.ins().call(
+                            list_push_local_counted,
+                            &[arena_pointer, list_handle, value, kind_value, held],
+                        );
+                        let updated = builder.inst_results(result)[0];
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        let succeeded = builder.ins().icmp(IntCC::NotEqual, updated, zero);
+                        let success = builder.create_block();
+                        let exit_args = step_exit_args(
+                            &mut builder,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip] + 1,
+                        );
+                        builder
+                            .ins()
+                            .brif(succeeded, success, &[], fallback, &exit_args);
+                        builder.switch_to_block(success);
+                        builder.def_var(local_vars[*slot], updated);
+                        builder.seal_block(success);
+                    }
                     Op::ListPushLocal(slot) => {
                         let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
                         let list_handle = builder.use_var(local_vars[*slot]);
@@ -3657,7 +4260,7 @@ impl NativeBackend {
                             .as_ref()
                             .and_then(|types| types.last())
                             .ok_or_else(|| "missing list push item type".to_owned())?;
-                        let kind = match scalar_record_index(item_type, records) {
+                        let kind = match layout_record_index(item_type, records) {
                             // 5 and up: a record of scalars, copied into the arena by the push.
                             Some(record_index) => i64::try_from(record_index)
                                 .map_err(|_| "record index overflow".to_owned())?
@@ -3685,25 +4288,100 @@ impl NativeBackend {
                         builder.switch_to_block(success);
                         builder.seal_block(success);
                     }
-                    Op::ListSet => {
-                        let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
-                        let list_index = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
-                        let list = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                    Op::ListPush | Op::ListSet => {
+                        // `list_push(xs, v)` and `list_set(xs, i, v)` that hand back a list.
+                        let set = matches!(instruction.op, Op::ListSet);
+                        let operands = if set { 3 } else { 2 };
                         let type_stack = stack_types[ip]
                             .as_ref()
                             .ok_or_else(|| "missing list update types".to_owned())?;
-                        let item_type = type_stack
-                            .get(type_stack.len().checked_sub(1).ok_or("stack underflow")?)
-                            .ok_or_else(|| "missing list item type".to_owned())?;
-                        let list_set =
-                            native_list_set_function(item_type, true, list_set_functions)
-                                .ok_or_else(|| "unsupported native list item".to_owned())?;
-                        let result = builder
-                            .ins()
-                            .call(list_set, &[arena_pointer, list, list_index, value]);
+                        let list_type = type_stack
+                            .len()
+                            .checked_sub(operands)
+                            .and_then(|at| type_stack.get(at))
+                            .cloned()
+                            .ok_or_else(|| "stack underflow".to_owned())?;
+                        let Type::List(item_type) = &list_type else {
+                            return Err("list update on a value that is not a list".to_owned());
+                        };
+                        let kind = native_list_kind(item_type)
+                            .ok_or_else(|| "unsupported native list item".to_owned())?;
+                        let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let list_index = if set {
+                            Some(stack.pop().ok_or_else(|| "stack underflow".to_owned())?)
+                        } else {
+                            None
+                        };
+                        let list = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        // Whether the interpreter would find another holder of the list in this
+                        // function: a local or a value under it on the stack. Where the update
+                        // is returned the interpreter lets go of the locals first. A list whose
+                        // holders cannot be followed (`owner_tracked_update`) is always copied.
+                        let tracked = owner_tracked_update(function, all_functions, ip);
+                        let returned = matches!(
+                            function.code.get(ip + 1).map(|next| &next.op),
+                            Some(Op::Return)
+                        );
+                        let loaded =
+                            !returned && update_operand_is_loaded(function, all_functions, ip);
+                        let always_copy = !tracked || loaded;
+                        let typed_copy = set && always_copy;
+                        let mut held = if typed_copy {
+                            list
+                        } else {
+                            builder.ins().iconst(types::I64, i64::from(always_copy))
+                        };
+                        if tracked && !returned && !loaded {
+                            let locals = type_states
+                                .locals_at_ip
+                                .get(ip)
+                                .and_then(Option::as_ref)
+                                .ok_or_else(|| "missing local types".to_owned())?;
+                            let mut holders = Vec::new();
+                            for (slot, ty) in locals.iter().enumerate() {
+                                if ty.as_ref() == Some(&list_type) {
+                                    holders.push(builder.use_var(local_vars[slot]));
+                                }
+                            }
+                            for (below, ty) in stack.iter().zip(type_stack.iter()) {
+                                if *ty == list_type {
+                                    holders.push(*below);
+                                }
+                            }
+                            for holder in holders {
+                                let same = builder.ins().icmp(IntCC::Equal, holder, list);
+                                let same = builder.ins().uextend(types::I64, same);
+                                held = builder.ins().bor(held, same);
+                            }
+                        }
+                        let result = match list_index {
+                            // A list something else holds is always copied: the typed copy.
+                            Some(list_index) if typed_copy => {
+                                let list_set =
+                                    native_list_set_function(item_type, true, list_set_functions)
+                                        .ok_or_else(|| "unsupported native list item".to_owned())?;
+                                builder
+                                    .ins()
+                                    .call(list_set, &[arena_pointer, list, list_index, value])
+                            }
+                            Some(list_index) => {
+                                let kind_value = builder.ins().iconst(types::I64, kind);
+                                builder.ins().call(
+                                    list_set_value,
+                                    &[arena_pointer, list, list_index, value, kind_value, held],
+                                )
+                            }
+                            None => {
+                                let kind_value = builder.ins().iconst(types::I64, kind);
+                                builder.ins().call(
+                                    list_push_value,
+                                    &[arena_pointer, list, value, kind_value, held],
+                                )
+                            }
+                        };
                         let updated = builder.inst_results(result)[0];
-                        let null = builder.ins().iconst(ptr, 0);
-                        let succeeded = builder.ins().icmp(IntCC::NotEqual, updated, null);
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        let succeeded = builder.ins().icmp(IntCC::NotEqual, updated, zero);
                         let success = builder.create_block();
                         let exit_args = step_exit_args(
                             &mut builder,
@@ -4208,7 +4886,7 @@ impl NativeBackend {
                             .ok_or_else(|| "missing printed value type".to_owned())?;
                         let kind = builder.ins().iconst(
                             types::I64,
-                            native_print_kind(value_type)
+                            native_print_kind(value_type, records)
                                 .ok_or_else(|| "unsupported native print value".to_owned())?,
                         );
                         let printed = builder.ins().call(print, &[arena_pointer, value, kind]);
@@ -4287,6 +4965,39 @@ impl NativeBackend {
                             &instruction_stack,
                             &stack_tags,
                         )?;
+                        // A list the value holds is read as a native list: the interpreter's
+                        // own list is adopted as one, and a list machine code made is as it is.
+                        let value = if matches!(output_type, Type::List(_)) {
+                            let adopt = builder.ins().iconst(types::I64, crate::NATIVE_ADOPT_LIST);
+                            let type_id = builder
+                                .ins()
+                                .iconst(types::I64, crate::intern_type(output_type));
+                            let call = builder
+                                .ins()
+                                .call(make_tagged_value, &[arena_pointer, adopt, type_id, value]);
+                            let adopted = builder.inst_results(call)[0];
+                            let zero = builder.ins().iconst(types::I64, 0);
+                            let succeeded = builder.ins().icmp(IntCC::NotEqual, adopted, zero);
+                            let success = builder.create_block();
+                            let failure = builder.create_block();
+                            builder.ins().brif(succeeded, success, &[], failure, &[]);
+                            builder.switch_to_block(failure);
+                            emit_native_capture_exit(
+                                &mut builder,
+                                continuation_codegen,
+                                ip,
+                                block_instruction_offsets[ip],
+                                &local_tags,
+                                &instruction_stack,
+                                &stack_tags,
+                            );
+                            builder.seal_block(failure);
+                            builder.switch_to_block(success);
+                            builder.seal_block(success);
+                            adopted
+                        } else {
+                            value
+                        };
                         stack.push(value);
                     }
                     Op::MakeOk | Op::MakeErr | Op::MakeSome | Op::MakeNone => {
@@ -4370,7 +5081,7 @@ impl NativeBackend {
                         stack.push(tagged_value);
                         builder.seal_block(success);
                     }
-                    Op::Array(guion_model::ArrayFunction::Size, _) => {
+                    Op::Array(guion_model::ArrayFunction::Size, _) if array_plan[ip] & 1 == 0 => {
                         // The number of elements is the view's own length.
                         let array = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
                         let length = builder.ins().load(
@@ -4386,7 +5097,7 @@ impl NativeBackend {
                         guion_model::ElementType::F64
                         | guion_model::ElementType::I64
                         | guion_model::ElementType::Bool,
-                    ) => {
+                    ) if array_plan[ip] & 1 == 0 => {
                         // One bounds check, then a load from the array's own buffer. An
                         // index outside the array leaves machine code, and the interpreter
                         // raises the error, so its code and message are the interpreter's.
@@ -4481,6 +5192,70 @@ impl NativeBackend {
                             .checked_sub(argument_count)
                             .ok_or_else(|| "native bridge stack underflow".to_owned())?;
                         let arguments = stack.split_off(argument_start);
+                        if matches!(instruction.op, Op::Array(_, _))
+                            && array_plan[ip] & (ARRAY_PLAN_AT_RUN_TIME * 0b111) != 0
+                        {
+                            let released = match function.code.get(ip + 1).map(|next| &next.op) {
+                                Some(Op::Store(target)) => Some(*target),
+                                _ => None,
+                            };
+                            let locals = type_states
+                                .locals_at_ip
+                                .get(ip)
+                                .and_then(Option::as_ref)
+                                .ok_or_else(|| "missing local types".to_owned())?;
+                            let mut sole_bits = builder.ins().iconst(types::I8, 0);
+                            for (operand, argument) in arguments.iter().enumerate() {
+                                if array_plan[ip] & (ARRAY_PLAN_AT_RUN_TIME << operand) == 0 {
+                                    continue;
+                                }
+                                let array_type = &input_types[argument_start + operand];
+                                let mut holders = Vec::new();
+                                for (slot, ty) in locals.iter().enumerate() {
+                                    if ty.as_ref() != Some(array_type) {
+                                        continue;
+                                    }
+                                    let local = builder.use_var(local_vars[slot]);
+                                    if Some(slot) == released {
+                                        // The interpreter empties the local the result is
+                                        // stored back to when it holds the first operand.
+                                        let first =
+                                            builder.ins().icmp(IntCC::Equal, local, arguments[0]);
+                                        let zero = builder.ins().iconst(ptr, 0);
+                                        let kept = builder.ins().select(first, zero, local);
+                                        holders.push(kept);
+                                    } else {
+                                        holders.push(local);
+                                    }
+                                }
+                                for (below, ty) in stack.iter().zip(input_types.iter()) {
+                                    if ty == array_type {
+                                        holders.push(*below);
+                                    }
+                                }
+                                for (other, other_value) in arguments.iter().enumerate() {
+                                    if other != operand
+                                        && &input_types[argument_start + other] == array_type
+                                    {
+                                        holders.push(*other_value);
+                                    }
+                                }
+                                let sole = emit_sole_holder(
+                                    &mut builder,
+                                    *argument,
+                                    &holders,
+                                    NATIVE_ARRAY_OWNED_OFFSET,
+                                );
+                                let shifted = builder.ins().ishl_imm_u(sole, operand as i64);
+                                sole_bits = builder.ins().bor(sole_bits, shifted);
+                            }
+                            builder.ins().store(
+                                MemFlagsData::new(),
+                                sole_bits,
+                                arena_pointer,
+                                std::mem::offset_of!(NativeListArena, array_sole_operands) as i32,
+                            );
+                        }
                         let result_type = stack_types
                             .get(ip + 1)
                             .and_then(Option::as_ref)
@@ -4496,6 +5271,56 @@ impl NativeBackend {
                             instruction_stack.len(),
                             records,
                         );
+                        // `array_sum` and the element-wise kernels with a scalar over an
+                        // `Array[f64]` run as machine code's own loops, with the kernel's
+                        // results, errors and charges; anything else they meet (another element
+                        // type, an array the kernel splits over threads, a division by zero, a
+                        // sum that is not finite) goes to the kernel below.
+                        let fast = array_f64_fast_kernel(&instruction.op, array_plan[ip]);
+                        let done = fast.map(|_| {
+                            let done = builder.create_block();
+                            builder.append_block_param(done, types::I64);
+                            done
+                        });
+                        if let (Some(fast), Some(done)) = (fast, done) {
+                            let kernel = builder.create_block();
+                            let raised = builder.create_block();
+                            let site = builder.ins().iconst(
+                                types::I64,
+                                ((continuation_codegen.function_index as i64) << 32)
+                                    | (ip as i64 & 0xFFFF_FFFF),
+                            );
+                            emit_array_f64_fast_kernel(
+                                &mut builder,
+                                ptr,
+                                fast,
+                                &arguments,
+                                ArrayKernelHelpers {
+                                    arena: arena_pointer,
+                                    site,
+                                    target: array_f64_target,
+                                    raise: array_f64_raise,
+                                    release: array_release,
+                                    sum: array_sum_f64,
+                                },
+                                kernel,
+                                raised,
+                                done,
+                            );
+                            builder.switch_to_block(raised);
+                            builder.seal_block(raised);
+                            emit_native_capture_exit(
+                                &mut builder,
+                                continuation_codegen,
+                                ip,
+                                block_instruction_offsets[ip],
+                                &local_tags,
+                                &instruction_stack,
+                                &stack_tags,
+                            );
+                            builder.switch_to_block(kernel);
+                            builder.seal_block(kernel);
+                        }
                         let result = emit_native_direct_operation_call(
                             &mut builder,
                             ptr,
@@ -4510,7 +5335,15 @@ impl NativeBackend {
                             &instruction_stack,
                             &stack_tags,
                         )?;
-                        stack.push(result);
+                        match done {
+                            Some(done) => {
+                                builder.ins().jump(done, &[BlockArg::Value(result)]);
+                                builder.switch_to_block(done);
+                                builder.seal_block(done);
+                                stack.push(builder.block_params(done)[0]);
+                            }
+                            None => stack.push(result),
+                        }
                     }
                     Op::PrintErr => {
                         let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
@@ -4591,6 +5424,35 @@ impl NativeBackend {
                         continue;
                     }
                     _ => return Err("unsupported instruction".into()),
+                }
+                // A list or array read out of a record or a list, in a function that decides at
+                // run time whether to update such a value in place: the container holds it, so
+                // it is marked as not owned, and an update copies it, as the interpreter's update
+                // of a value with a second holder does (`counted_list_push_local`,
+                // `ArrayTracking`).
+                if matches!(instruction.op, Op::GetField(_, _) | Op::Index) {
+                    let read_type = stack_types
+                        .get(ip + 1)
+                        .and_then(Option::as_ref)
+                        .and_then(|types| types.last());
+                    let owned_offset = match read_type {
+                        Some(Type::List(item))
+                            if counted_pushes && matches!(**item, Type::Int | Type::Bool) =>
+                        {
+                            Some(NATIVE_LIST_OWNED_OFFSET)
+                        }
+                        Some(Type::Array(_)) if array_counted_at_run_time => {
+                            Some(NATIVE_ARRAY_OWNED_OFFSET)
+                        }
+                        _ => None,
+                    };
+                    if let Some(owned_offset) = owned_offset {
+                        let read = *stack.last().ok_or_else(|| "stack underflow".to_owned())?;
+                        let cleared = builder.ins().iconst(types::I8, 0);
+                        builder
+                            .ins()
+                            .store(MemFlagsData::new(), cleared, read, owned_offset);
+                    }
                 }
                 if ip + 1 >= function.code.len() {
                     return Err("missing function terminator".into());
@@ -4715,6 +5577,16 @@ impl NativeBackend {
         self.module
             .define_function(function_id, &mut context)
             .map_err(|error| error.to_string())?;
+        // The frame below the frame pointer (spills, stack slots, saved registers, outgoing
+        // arguments) and the frame record and return address above it.
+        let frame_bytes = context
+            .compiled_code()
+            .and_then(|code| code.buffer.frame_layout())
+            .map(|layout| layout.frame_to_fp_offset as usize)
+            .ok_or_else(|| "compiled code has no frame layout".to_owned())?;
+        self.max_frame_bytes = self
+            .max_frame_bytes
+            .max(frame_bytes.saturating_add(machine_stack::FRAME_RECORD_BYTES));
         let define_nanoseconds = define_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         self.module.clear_context(&mut context);
         Ok(NativeFunctionCompileProfile {
@@ -4856,6 +5728,16 @@ fn native_tagged_value_pointer(
         address
     } else {
         builder.ins().ireduce(pointer_type, address)
+    }
+}
+
+/// Whether a value of this type holds a list.
+fn type_holds_list(ty: &Type) -> bool {
+    match ty {
+        Type::List(_) => true,
+        Type::Option(inner) => type_holds_list(inner),
+        Type::Result(ok, error) => type_holds_list(ok) || type_holds_list(error),
+        _ => false,
     }
 }
 
@@ -5574,6 +6456,308 @@ struct NativeListSetFunctions {
     float_local: FuncRef,
     int_local: FuncRef,
     bool_local: FuncRef,
+}
+
+/// Which of machine code's own `Array[f64]` loops an `Op::Array` runs (see
+/// `array_f64_fast_kernel`).
+#[derive(Clone, Copy)]
+enum ArrayFastKernel {
+    /// An element-wise kernel with a scalar: the operation, the kernel's index in
+    /// `ArrayFunction::ALL` (for its errors) and the flags `array_f64_target` takes.
+    Scalar {
+        operation: ScalarOperation,
+        function: i64,
+        flags: i64,
+    },
+    /// `array_sum`, and whether the array is a temporary to let go of after it.
+    Sum { release: bool },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ScalarOperation {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+}
+
+/// The loop machine code runs for `op` itself, given the instruction's holder plan, or `None`
+/// for the kernel.
+fn array_f64_fast_kernel(op: &Op, plan: u8) -> Option<ArrayFastKernel> {
+    use guion_model::{ArrayFunction, ElementType};
+    let Op::Array(function, ElementType::F64) = op else {
+        return None;
+    };
+    let operation = match function {
+        ArrayFunction::Sum => {
+            return Some(ArrayFastKernel::Sum {
+                release: plan & 1 != 0,
+            })
+        }
+        ArrayFunction::AddScalar => ScalarOperation::Add,
+        ArrayFunction::SubScalar => ScalarOperation::Subtract,
+        ArrayFunction::MulScalar => ScalarOperation::Multiply,
+        ArrayFunction::DivScalar => ScalarOperation::Divide,
+        _ => return None,
+    };
+    let index = ArrayFunction::ALL
+        .iter()
+        .position(|candidate| candidate == function)?;
+    Some(ArrayFastKernel::Scalar {
+        operation,
+        function: index as i64,
+        flags: i64::from(plan & 1 != 0) | (i64::from(plan & ARRAY_PLAN_AT_RUN_TIME != 0) << 1),
+    })
+}
+
+/// The arena helpers of machine code's own `Array[f64]` loops.
+struct ArrayKernelHelpers {
+    arena: cranelift_codegen::ir::Value,
+    site: cranelift_codegen::ir::Value,
+    target: FuncRef,
+    raise: FuncRef,
+    release: FuncRef,
+    sum: FuncRef,
+}
+
+/// Emits machine code's own loop for `fast` over `arguments` (the view, and the scalar's bits
+/// for a kernel with a scalar). It jumps to `done` with the result, to `raised` when the
+/// arena raised the kernel's error, and to `kernel` when the kernel itself must run (nothing
+/// has changed then).
+#[allow(clippy::too_many_arguments)]
+fn emit_array_f64_fast_kernel(
+    builder: &mut FunctionBuilder<'_>,
+    pointer_type: cranelift_codegen::ir::Type,
+    fast: ArrayFastKernel,
+    arguments: &[cranelift_codegen::ir::Value],
+    helpers: ArrayKernelHelpers,
+    kernel: cranelift_codegen::ir::Block,
+    raised: cranelift_codegen::ir::Block,
+    done: cranelift_codegen::ir::Block,
+) {
+    let flags = MemFlagsData::new();
+    let view = arguments[0];
+    let data_offset = std::mem::offset_of!(NativeArrayView, data) as i32;
+    let len_offset = std::mem::offset_of!(NativeArrayView, len) as i32;
+    let data = builder.ins().load(pointer_type, flags, view, data_offset);
+    let len = builder.ins().load(types::I64, flags, view, len_offset);
+    let not_finite = |builder: &mut FunctionBuilder<'_>, value| {
+        let difference = builder.ins().fsub(value, value);
+        builder
+            .ins()
+            .fcmp(FloatCC::Unordered, difference, difference)
+    };
+    match fast {
+        ArrayFastKernel::Scalar {
+            operation,
+            function,
+            flags: target_flags,
+        } => {
+            let scalar = builder.ins().bitcast(types::F64, flags, arguments[1]);
+            if operation == ScalarOperation::Divide {
+                // The kernel raises a division by zero itself.
+                let zero = builder.ins().f64const(0.0);
+                let by_zero = builder.ins().fcmp(FloatCC::Equal, scalar, zero);
+                let divides = builder.create_block();
+                builder.ins().brif(by_zero, kernel, &[], divides, &[]);
+                builder.switch_to_block(divides);
+                builder.seal_block(divides);
+            }
+            let target_flags = builder.ins().iconst(types::I64, target_flags);
+            let call = builder.ins().call(
+                helpers.target,
+                &[helpers.arena, view, target_flags, helpers.site],
+            );
+            let target = builder.inst_results(call)[0];
+            let decided = builder.create_block();
+            let ready = builder.create_block();
+            let kernel_runs = builder.ins().icmp_imm_s(IntCC::Equal, target, -1);
+            builder.ins().brif(kernel_runs, kernel, &[], decided, &[]);
+            builder.switch_to_block(decided);
+            builder.seal_block(decided);
+            builder.ins().brif(target, ready, &[], raised, &[]);
+            builder.switch_to_block(ready);
+            builder.seal_block(ready);
+            let destination = builder.ins().load(pointer_type, flags, target, data_offset);
+            let header = builder.create_block();
+            let body = builder.create_block();
+            let exit = builder.create_block();
+            let index = builder.append_block_param(header, types::I64);
+            let bad = builder.append_block_param(header, types::I8);
+            let start = builder.ins().iconst(types::I64, 0);
+            let clean = builder.ins().iconst(types::I8, 0);
+            builder
+                .ins()
+                .jump(header, &[BlockArg::Value(start), BlockArg::Value(clean)]);
+            builder.switch_to_block(header);
+            let more = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+            builder.ins().brif(more, body, &[], exit, &[]);
+            builder.switch_to_block(body);
+            builder.seal_block(body);
+            let offset = builder.ins().ishl_imm_u(index, 3);
+            let from = builder.ins().iadd(data, offset);
+            let item = builder.ins().load(types::F64, flags, from, 0);
+            let result = match operation {
+                ScalarOperation::Add => builder.ins().fadd(item, scalar),
+                ScalarOperation::Subtract => builder.ins().fsub(item, scalar),
+                ScalarOperation::Multiply => builder.ins().fmul(item, scalar),
+                ScalarOperation::Divide => builder.ins().fdiv(item, scalar),
+            };
+            let to = builder.ins().iadd(destination, offset);
+            builder.ins().store(flags, result, to, 0);
+            let failed = not_finite(builder, result);
+            let bad_after = builder.ins().bor(bad, failed);
+            let next = builder.ins().iadd_imm_u(index, 1);
+            builder
+                .ins()
+                .jump(header, &[BlockArg::Value(next), BlockArg::Value(bad_after)]);
+            builder.seal_block(header);
+            builder.switch_to_block(exit);
+            builder.seal_block(exit);
+            let raise = builder.create_block();
+            builder
+                .ins()
+                .brif(bad, raise, &[], done, &[BlockArg::Value(target)]);
+            builder.switch_to_block(raise);
+            builder.seal_block(raise);
+            let function = builder.ins().iconst(types::I64, function);
+            builder.ins().call(
+                helpers.raise,
+                &[helpers.arena, target, function, helpers.site],
+            );
+            builder.ins().jump(raised, &[]);
+        }
+        ArrayFastKernel::Sum { release } => {
+            // The kernel's order of additions (`pairwise_sum`): one running sum under 8
+            // elements, eight running sums combined in a fixed order up to 128, and halves
+            // added recursively beyond (by the host).
+            let large = builder.create_block();
+            let small = builder.create_block();
+            let lanes_header = builder.create_block();
+            let lanes_body = builder.create_block();
+            let combine = builder.create_block();
+            let rest_header = builder.create_block();
+            let rest_body = builder.create_block();
+            let finish = builder.create_block();
+            let total = builder.append_block_param(finish, types::F64);
+            let is_large = builder
+                .ins()
+                .icmp_imm_u(IntCC::UnsignedGreaterThan, len, 128);
+            builder.ins().brif(is_large, large, &[], small, &[]);
+            builder.switch_to_block(large);
+            builder.seal_block(large);
+            let call = builder.ins().call(helpers.sum, &[data, len]);
+            let large_total = builder.inst_results(call)[0];
+            builder.ins().jump(finish, &[BlockArg::Value(large_total)]);
+            builder.switch_to_block(small);
+            builder.seal_block(small);
+            let zero = builder.ins().f64const(0.0);
+            let start = builder.ins().iconst(types::I64, 0);
+            let few = builder.ins().icmp_imm_u(IntCC::UnsignedLessThan, len, 8);
+            let lane_start: Vec<BlockArg> = std::iter::once(BlockArg::Value(start))
+                .chain((0..8).map(|_| BlockArg::Value(zero)))
+                .collect();
+            builder.ins().brif(
+                few,
+                rest_header,
+                &[BlockArg::Value(start), BlockArg::Value(zero)],
+                lanes_header,
+                &lane_start,
+            );
+            // Eight running sums over whole chunks of eight.
+            let chunk = builder.append_block_param(lanes_header, types::I64);
+            let lanes: Vec<_> = (0..8)
+                .map(|_| builder.append_block_param(lanes_header, types::F64))
+                .collect();
+            builder.switch_to_block(lanes_header);
+            let chunk_end = builder.ins().iadd_imm_u(chunk, 8);
+            let whole = builder
+                .ins()
+                .icmp(IntCC::UnsignedLessThanOrEqual, chunk_end, len);
+            builder.ins().brif(whole, lanes_body, &[], combine, &[]);
+            builder.switch_to_block(lanes_body);
+            builder.seal_block(lanes_body);
+            let offset = builder.ins().ishl_imm_u(chunk, 3);
+            let at = builder.ins().iadd(data, offset);
+            let mut next_lanes = vec![BlockArg::Value(chunk_end)];
+            for (lane, sum) in lanes.iter().enumerate() {
+                let item = builder.ins().load(types::F64, flags, at, (lane * 8) as i32);
+                next_lanes.push(BlockArg::Value(builder.ins().fadd(*sum, item)));
+            }
+            builder.ins().jump(lanes_header, &next_lanes);
+            builder.seal_block(lanes_header);
+            builder.switch_to_block(combine);
+            builder.seal_block(combine);
+            let first = builder.ins().fadd(lanes[0], lanes[1]);
+            let second = builder.ins().fadd(lanes[2], lanes[3]);
+            let third = builder.ins().fadd(lanes[4], lanes[5]);
+            let fourth = builder.ins().fadd(lanes[6], lanes[7]);
+            let left = builder.ins().fadd(first, second);
+            let right = builder.ins().fadd(third, fourth);
+            let combined = builder.ins().fadd(left, right);
+            builder.ins().jump(
+                rest_header,
+                &[BlockArg::Value(chunk), BlockArg::Value(combined)],
+            );
+            // One running sum over what is left.
+            let index = builder.append_block_param(rest_header, types::I64);
+            let running = builder.append_block_param(rest_header, types::F64);
+            builder.switch_to_block(rest_header);
+            let more = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+            builder
+                .ins()
+                .brif(more, rest_body, &[], finish, &[BlockArg::Value(running)]);
+            builder.switch_to_block(rest_body);
+            builder.seal_block(rest_body);
+            let offset = builder.ins().ishl_imm_u(index, 3);
+            let at = builder.ins().iadd(data, offset);
+            let item = builder.ins().load(types::F64, flags, at, 0);
+            let added = builder.ins().fadd(running, item);
+            let next = builder.ins().iadd_imm_u(index, 1);
+            builder.ins().jump(
+                rest_header,
+                &[BlockArg::Value(next), BlockArg::Value(added)],
+            );
+            builder.seal_block(rest_header);
+            builder.switch_to_block(finish);
+            builder.seal_block(finish);
+            // A sum that is not finite is the kernel's error to raise.
+            let failed = not_finite(builder, total);
+            let finite = builder.create_block();
+            builder.ins().brif(failed, kernel, &[], finite, &[]);
+            builder.switch_to_block(finite);
+            builder.seal_block(finite);
+            if release {
+                let held = builder.ins().iconst(types::I64, -1);
+                builder
+                    .ins()
+                    .call(helpers.release, &[helpers.arena, view, held]);
+            }
+            let bits = builder.ins().bitcast(types::I64, flags, total);
+            builder.ins().jump(done, &[BlockArg::Value(bits)]);
+        }
+    }
+}
+
+/// 1 (as an `i8`) when the descriptor or view `value` is marked owned (its mark at `owned_offset`)
+/// and none of `holders` is the same handle; 0 otherwise.
+fn emit_sole_holder(
+    builder: &mut FunctionBuilder<'_>,
+    value: cranelift_codegen::ir::Value,
+    holders: &[cranelift_codegen::ir::Value],
+    owned_offset: i32,
+) -> cranelift_codegen::ir::Value {
+    let owned = builder
+        .ins()
+        .load(types::I8, MemFlagsData::new(), value, owned_offset);
+    let mut held = builder.ins().iconst(types::I8, 0);
+    for holder in holders {
+        let same = builder.ins().icmp(IntCC::Equal, *holder, value);
+        held = builder.ins().bor(held, same);
+    }
+    let one = builder.ins().iconst(types::I8, 1);
+    let not_held = builder.ins().bxor(held, one);
+    builder.ins().band(owned, not_held)
 }
 
 fn native_list_set_function(

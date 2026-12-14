@@ -171,6 +171,33 @@ fn function_values_and_higher_order_builtins_run_in_the_browser_vm() {
 }
 
 #[test]
+fn nested_functions_call_themselves_and_each_other_in_the_browser_vm() {
+    let run = |source: &str| -> guion_json::Value {
+        let artifact = compile("fixture.gu", source).unwrap().to_bytes().unwrap();
+        guion_json::from_slice(&execute_artifact_request(
+            &artifact,
+            br#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":[]}"#,
+        ))
+        .unwrap()
+    };
+    let recursive = run(
+        "fn main() -> Int:\n    let base = 100\n    fn total(n: Int) -> Int:\n        if n == 0:\n            return base\n        return n + total(n - 1)\n    return total(5)\n",
+    );
+    assert_eq!(recursive["ok"], true, "{recursive}");
+    assert_eq!(recursive["value"]["value"], "115");
+    let mutual = run(
+        "fn main() -> Int:\n    let step = 2\n    fn is_even(n: Int) -> Bool:\n        if n == 0:\n            return true\n        return is_odd(n - 1)\n    fn is_odd(n: Int) -> Bool:\n        if n == 0:\n            return false\n        return is_even(n - 1)\n    if is_even(10) and is_odd(7):\n        return step\n    return 0\n",
+    );
+    assert_eq!(mutual["ok"], true, "{mutual}");
+    assert_eq!(mutual["value"]["value"], "2");
+    let forward = run(
+        "fn main() -> Int:\n    let k = 10\n    fn first(n: Int) -> Int:\n        return second(n) + k\n    fn second(n: Int) -> Int:\n        return n + k\n    return first(1)\n",
+    );
+    assert_eq!(forward["ok"], true, "{forward}");
+    assert_eq!(forward["value"]["value"], "21");
+}
+
+#[test]
 fn agent_index_lists_browser_page() {
     let index: guion_json::Value =
         guion_json::from_slice(&fs::read(repository().join("docs/agents/index.json")).unwrap())

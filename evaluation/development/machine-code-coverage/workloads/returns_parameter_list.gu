@@ -1,0 +1,14 @@
+fn same(xs: List[Int]) -> List[Int]:
+    return xs
+
+fn work(xs: List[Int], n: Int) -> Int:
+    var t = 0
+    var i = 0
+    while i < n:
+        let ys = same(xs)
+        set t = t + ys[i % 10]
+        set i = i + 1
+    return t
+
+fn main() -> Unit:
+    print(work(list_range(0, 10), 5000000))

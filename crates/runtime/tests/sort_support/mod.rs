@@ -31,8 +31,12 @@ pub fn build_artifact(source: &str) -> Artifact {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // Threads of one test process can read the same clock value: a counter keeps their
+        // folders apart.
+        static FOLDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let folder = FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "guion-sort-parallel-{}-{nonce}",
+            "guion-sort-parallel-{}-{nonce}-{folder}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();

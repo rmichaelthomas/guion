@@ -1,0 +1,179 @@
+# Known issue 50: lists and function values in machine code.
+
+record Row:
+    id: Int
+    tags: List[Int]
+
+fn returns_a_parameter_list(xs: List[Int]) -> List[Int]:
+    return xs
+
+fn returns_a_captured_list(xs: List[Int]) -> Int:
+    fn get(i: Int) -> List[Int]:
+        return xs
+    return len(get(0))
+
+fn identity_list(xs: List[Int]) -> List[Int]:
+    return xs
+
+fn pushes_to_a_list_a_function_returned(xs: List[Int]) -> List[Int]:
+    let ys = identity_list(xs)
+    return list_push(ys, 9)
+
+fn sets_in_a_list_a_function_returned(xs: List[Int]) -> List[Int]:
+    let ys = identity_list(xs)
+    return list_set(ys, 0, 9)
+
+fn makes_a_closure_that_captures_text(s: Text) -> Int:
+    let f = fn(x: Int) -> Int: x + len(s)
+    return f(1)
+
+fn makes_a_closure_that_captures_a_list(xs: List[Int]) -> Int:
+    let f = fn(x: Int) -> Int: x + len(xs)
+    return f(1)
+
+fn updates_a_list_a_closure_captured(n: Int) -> Int:
+    var xs: List[Int] = [1, 2]
+    let f = fn(k: Int) -> Int: k + len(xs)
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, i)
+        set i = i + 1
+    return f(0) + len(xs)
+
+fn builds_list_of_text_with_list_push(n: Int) -> List[Text]:
+    var xs: List[Text] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, f"item{i}")
+        set i = i + 1
+    return xs
+
+fn for_loop_pushes_to_a_list(xs: List[Int]) -> List[Int]:
+    var ys: List[Int] = []
+    for x in xs:
+        set ys = list_push(ys, x * 2)
+    return ys
+
+fn try_map_list_over_list_of_lists(xs: List[List[Int]]) -> Int:
+    return len(try_map_list(xs, fn(r: List[Int]) -> Int: 100 / len(r)))
+
+fn sort_by_int_key_over_list_of_lists(xs: List[List[Int]]) -> List[List[Int]]:
+    return sort_by_int_key(xs, fn(r: List[Int]) -> Int: len(r))
+
+fn loop_keeps_int_rows_live(n: Int) -> Int:
+    var rows: List[List[Int]] = []
+    var total = 0
+    var i = 0
+    while i < n:
+        set rows = list_push(rows, [i, i + 1])
+        set total = total + len(rows)
+        set i = i + 1
+    return total + len(rows[0])
+
+fn loop_keeps_float_rows_live(n: Int) -> Int:
+    var rows: List[List[Float64]] = []
+    var total = 0
+    var i = 0
+    while i < n:
+        set rows = list_push(rows, [int_to_float(i), 0.5])
+        set total = total + len(rows)
+        set i = i + 1
+    return total + len(rows[0])
+
+fn loop_keeps_bool_rows_live(n: Int) -> Int:
+    var rows: List[List[Bool]] = []
+    var total = 0
+    var i = 0
+    while i < n:
+        set rows = list_push(rows, [i % 2 == 0, true])
+        set total = total + len(rows)
+        set i = i + 1
+    return total + len(rows[0])
+
+fn rows_inside_an_option_kept_live(n: Int) -> Int:
+    var total = 0
+    var i = 0
+    let found: Option[List[List[Int]]] = Some([[1, 2], [3]])
+    while i < n:
+        set total = total + len(unwrap(found))
+        set i = i + 1
+    return total
+
+# Not called from main: building the argument with Ok([[1, 2], [3]]) fails at run time on the
+# machine-code tier (R_NATIVE_RESULT), see bugs/result_ok_list_of_lists.gu.
+fn rows_inside_a_result_kept_live(found: Result[List[List[Int]], Text], n: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < n:
+        set total = total + len(unwrap(found))
+        set i = i + 1
+    return total
+
+fn calls_a_function_that_builds_text_list(n: Int) -> Int:
+    return len(builds_list_of_text_with_list_push(n))
+
+fn calls_a_function_that_returns_a_parameter_list(xs: List[Int]) -> Int:
+    return len(returns_a_parameter_list(xs))
+
+# Controls: the known issue says these have machine code.
+fn control_map_list_over_list_of_lists(xs: List[List[Int]]) -> List[Int]:
+    return map_list(xs, fn(r: List[Int]) -> Int: len(r))
+
+fn control_filter_list_over_list_of_lists(xs: List[List[Int]]) -> List[List[Int]]:
+    return filter_list(xs, fn(r: List[Int]) -> Bool: len(r) > 1)
+
+fn control_fold_list_over_list_of_lists(xs: List[List[Int]]) -> Int:
+    return fold_list(xs, 0, fn(a: Int, r: List[Int]) -> Int: a + len(r))
+
+fn control_any_list_over_list_of_lists(xs: List[List[Int]]) -> Bool:
+    return any_list(xs, fn(r: List[Int]) -> Bool: len(r) > 1)
+
+fn control_all_list_over_list_of_lists(xs: List[List[Int]]) -> Bool:
+    return all_list(xs, fn(r: List[Int]) -> Bool: len(r) > 0)
+
+# Added in S7: a push after handing the list to a call that returns it, the result kept; a push
+# to a list read from a record field.
+record Holder:
+    points: List[Int]
+    n: Int
+
+fn control_hands_back(xs: List[Int]) -> List[Int]:
+    return xs
+
+fn pushes_after_handing_to_a_call_that_returns_it(k: Int) -> Int:
+    var ys: List[Int] = [1, 2, 3]
+    let zs = control_hands_back(ys)
+    set ys = list_push(ys, k)
+    return len(ys) * 10 + len(zs)
+
+fn pushes_to_a_list_read_from_a_record_field(h: Holder) -> Int:
+    var ps = h.points
+    set ps = list_push(ps, h.n)
+    return len(ps) * 10 + len(h.points)
+
+fn main() -> Unit:
+    let rows = [[1, 2], [3]]
+    print(returns_a_parameter_list([1, 2]))
+    print(returns_a_captured_list([1, 2]))
+    print(pushes_to_a_list_a_function_returned([1, 2]))
+    print(sets_in_a_list_a_function_returned([1, 2]))
+    print(makes_a_closure_that_captures_text("abc"))
+    print(makes_a_closure_that_captures_a_list([1, 2]))
+    print(updates_a_list_a_closure_captured(5))
+    print(len(builds_list_of_text_with_list_push(5)))
+    print(for_loop_pushes_to_a_list([1, 2, 3]))
+    print(try_map_list_over_list_of_lists(rows))
+    print(sort_by_int_key_over_list_of_lists(rows))
+    print(loop_keeps_int_rows_live(5))
+    print(loop_keeps_float_rows_live(5))
+    print(loop_keeps_bool_rows_live(5))
+    print(rows_inside_an_option_kept_live(3))
+    print(calls_a_function_that_builds_text_list(4))
+    print(calls_a_function_that_returns_a_parameter_list([1]))
+    print(control_map_list_over_list_of_lists(rows))
+    print(control_filter_list_over_list_of_lists(rows))
+    print(control_fold_list_over_list_of_lists(rows))
+    print(control_any_list_over_list_of_lists(rows))
+    print(control_all_list_over_list_of_lists(rows))
+    print(pushes_after_handing_to_a_call_that_returns_it(4))
+    print(pushes_to_a_list_read_from_a_record_field(Holder([1, 2], 3)))

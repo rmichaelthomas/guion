@@ -1,0 +1,10 @@
+# The recursion workload in a project whose guion.toml sets call_depth_limit = 1000, above the
+# 256 that machine code takes: `inspect --speed` on the built artifact names fib as
+# recursive_function. The same program at the default limit is ../workloads/recursive_function.gu.
+fn fib(n: Int) -> Int:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+fn main() -> Unit:
+    print(fib(32))

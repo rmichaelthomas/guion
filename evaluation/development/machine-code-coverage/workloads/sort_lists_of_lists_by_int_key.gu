@@ -1,0 +1,16 @@
+fn work(xs: List[List[Int]]) -> Int:
+    let ys = sort_by_int_key(xs, fn(r: List[Int]) -> Int: r[0] % 1000 * 10 + len(r))
+    return ys[0][0] + ys[len(ys) - 1][0]
+
+fn main() -> Unit:
+    var xs: List[List[Int]] = []
+    var i = 0
+    while i < 100000:
+        set xs = list_push(xs, [(i * 7919) % 100003, i % 5])
+        set i = i + 1
+    var total = 0
+    var r = 0
+    while r < 10:
+        set total = total + work(xs)
+        set r = r + 1
+    print(total)

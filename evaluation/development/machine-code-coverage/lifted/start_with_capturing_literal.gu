@@ -1,0 +1,5 @@
+fn main() -> Unit:
+    let k = 2
+    together:
+        let t = start(fn(x: Int) -> Int: x * k, 21)
+        print(wait(t))

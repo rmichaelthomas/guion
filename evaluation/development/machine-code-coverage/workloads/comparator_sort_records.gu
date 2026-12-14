@@ -1,0 +1,20 @@
+record Pt:
+    x: Int
+    y: Int
+
+fn work(xs: List[Pt]) -> Int:
+    let ys = sort_by(xs, fn(a: Pt, b: Pt) -> Int: a.y - b.y)
+    return ys[0].x + ys[len(ys) - 1].x
+
+fn main() -> Unit:
+    var xs: List[Pt] = []
+    var i = 0
+    while i < 100000:
+        set xs = list_push(xs, Pt(i, (i * 7919) % 100003))
+        set i = i + 1
+    var total = 0
+    var r = 0
+    while r < 3:
+        set total = total + work(xs)
+        set r = r + 1
+    print(total)

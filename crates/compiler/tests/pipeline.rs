@@ -644,9 +644,30 @@ fn sorts_and_parallel_map_accept_a_capturing_function_literal() {
 }
 
 #[test]
-fn start_still_refuses_a_capturing_function_literal_at_check_time() {
+fn start_takes_a_capturing_function_literal_and_refuses_an_unsendable_capture() {
     let source = "fn main() -> Int:\n    let k = 2\n    together:\n        let t = start(fn(x: Int) -> Int: x * k, 1)\n        print(wait(t))\n    return 0\n";
-    let error = compile("capture.gu", source).expect_err("a capturing literal is refused");
+    compile("capture.gu", source).expect("a capturing literal is accepted");
+    let source = "fn work(n: Int) -> Int:\n    return n\n\nfn main() -> Int:\n    together:\n        let t = start(work, 1)\n        let u = start(fn(x: Int) -> Int: x + len([t]), 1)\n        print(wait(u))\n    return 0\n";
+    let error = compile("capture.gu", source).expect_err("a captured task is refused");
     assert_eq!(error.code, "E_FN_CLOSURE", "{}", error.message);
-    assert!(error.message.contains("`k`"), "{}", error.message);
+    assert!(error.message.contains("`t`"), "{}", error.message);
+    assert!(error.message.contains("start"), "{}", error.message);
+}
+
+#[test]
+fn a_nested_function_may_call_itself_and_a_sibling_that_calls_it_back() {
+    let direct = "fn main() -> Int:\n    fn fact(n: Int) -> Int:\n        if n < 2:\n            return 1\n        return n * fact(n - 1)\n    return fact(5)\n";
+    compile("nested.gu", direct).expect("a nested function calls itself");
+    let mutual = "fn main() -> Int:\n    let k = 1\n    fn even(n: Int) -> Bool:\n        if n == 0:\n            return true\n        return odd(n - k)\n    fn odd(n: Int) -> Bool:\n        if n == 0:\n            return false\n        return even(n - k)\n    if even(4):\n        return 1\n    return 0\n";
+    compile("nested.gu", mutual).expect("nested functions call each other");
+    let wrong_type =
+        "fn main() -> Int:\n    fn f(n: Int) -> Int:\n        return f(\"x\")\n    return f(1)\n";
+    let error = compile("nested.gu", wrong_type).expect_err("the argument type is checked");
+    assert_eq!(error.code, "E_TYPE_ARGUMENT", "{}", error.message);
+    let forward = "fn main() -> Int:\n    fn first(n: Int) -> Int:\n        return second(n)\n    fn second(n: Int) -> Int:\n        return n\n    return first(1)\n";
+    compile("nested.gu", forward).expect("a later sibling that does not call back is seen");
+    let apart = "fn main() -> Int:\n    fn first(n: Int) -> Int:\n        return second(n)\n    let k = 5\n    fn second(n: Int) -> Int:\n        return n + k\n    return first(1)\n";
+    let error = compile("nested.gu", apart)
+        .expect_err("a sibling after a statement between them is not adjacent");
+    assert_eq!(error.code, "E_NAME_UNKNOWN", "{}", error.message);
 }

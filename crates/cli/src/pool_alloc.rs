@@ -54,6 +54,8 @@ const MAX_SMALL: usize = 512;
 const CLASSES: usize = MAX_SMALL / GRANULE;
 const CHUNK_BYTES: usize = 256 * 1024;
 const SPILL_LIMIT: usize = 16 * 1024;
+/// The most blocks a refill takes from a shared list at once (what a spill leaves behind).
+const ADOPT_LIMIT: usize = SPILL_LIMIT / 2;
 /// The smallest unused region worth handing on: it must hold its two-word header.
 const MIN_REGION: usize = 2 * GRANULE;
 /// The free-list length a thread reports once its lists have been handed on. Every later free
@@ -228,7 +230,8 @@ impl Shared {
 }
 
 /// How many attempts a thread makes to take the shared lock before it gives up on that one
-/// call. Every holder keeps the lock for a few instructions, so this is practically never
+/// call. Every holder keeps the lock for a few instructions (a refill walks at most
+/// `ADOPT_LIMIT` blocks), so this is practically never
 /// reached; where a process exit runs thread-local destructors after the other threads were
 /// killed, the lock may be held forever by a dead thread. The outcome of giving up depends on
 /// the path: a retiring thread leaks its block or lists (already counted in `HELD_BYTES`), a live
@@ -448,18 +451,33 @@ unsafe fn refill_from(local: &mut Local, class: usize, shared: &Shared, spins: u
     if local.retired {
         return unsafe { shared_alloc_from(class, shared, spins) };
     }
+    // At most `ADOPT_LIMIT` blocks are taken, the rest stay shared. Taking the whole list would
+    // make the next free spill nearly all of it back, and every refill and spill after that walk
+    // it again: a program that freed a million blocks at once would walk a million blocks every
+    // few thousand allocations.
     let adopted = shared
         .try_with(spins, |state| {
-            std::mem::replace(&mut state.heads[class], ptr::null_mut())
+            let head = state.heads[class];
+            if head.is_null() {
+                return (head, 0);
+            }
+            let mut last = head;
+            let mut count = 1usize;
+            while count < ADOPT_LIMIT {
+                let next = unsafe { last.cast::<*mut u8>().read() };
+                if next.is_null() {
+                    break;
+                }
+                last = next;
+                count += 1;
+            }
+            state.heads[class] = unsafe { last.cast::<*mut u8>().read() };
+            unsafe { last.cast::<*mut u8>().write(ptr::null_mut()) };
+            (head, count)
         })
-        .unwrap_or(ptr::null_mut());
-    if !adopted.is_null() {
-        let mut count = 0usize;
-        let mut cursor = adopted;
-        while !cursor.is_null() {
-            count += 1;
-            cursor = unsafe { cursor.cast::<*mut u8>().read() };
-        }
+        .unwrap_or((ptr::null_mut(), 0));
+    if !adopted.0.is_null() {
+        let (adopted, count) = adopted;
         local.heads[class] = unsafe { adopted.cast::<*mut u8>().read() };
         local.counts[class] = count - 1;
         return adopted;
@@ -562,8 +580,8 @@ unsafe impl GlobalAlloc for PoolAllocator {
 mod tests {
     use super::{
         held_bytes, pop_region, push_in, push_region, refill_from, retire, retire_into,
-        shared_alloc_from, spill_from, spill_retired, Local, Shared, SharedState, CHUNK_BYTES,
-        CLASSES, LOCAL, SPILL_LIMIT,
+        shared_alloc_from, spill_from, spill_retired, Local, Shared, SharedState, ADOPT_LIMIT,
+        CHUNK_BYTES, CLASSES, LOCAL, SPILL_LIMIT,
     };
 
     /// A private shared state whose lock is `locked`.
@@ -829,6 +847,44 @@ mod tests {
             local.heads[0] = block;
             local.counts[0] += 1;
         }
+    }
+
+    #[test]
+    fn a_refill_takes_a_bounded_part_of_a_long_shared_list() {
+        // A long shared list (as a program that freed a great many blocks at once leaves) is
+        // taken a part at a time, so neither the refill nor the next spill walks all of it.
+        let shared: &'static Shared = Box::leak(Box::new(private_shared(false)));
+        let total = 5 * ADOPT_LIMIT + 3;
+        let mut giver = Local::EMPTY;
+        fill(&mut giver, total);
+        // SAFETY: `shared` is private and unlocked; `giver`'s list is `total` valid blocks.
+        unsafe {
+            let state = &mut *shared.state.get();
+            state.heads[0] = giver.heads[0];
+        }
+        let mut local = Local::EMPTY;
+        let mut taken = 0;
+        while taken < total {
+            // SAFETY: `local` is private.
+            let block = unsafe { refill_from(&mut local, 0, shared, 1_000) };
+            assert!(!block.is_null());
+            let got = local.counts[0] + 1;
+            assert!(got <= ADOPT_LIMIT, "a refill took {got} blocks");
+            let mut length = 0;
+            let mut cursor = local.heads[0];
+            while !cursor.is_null() {
+                length += 1;
+                // SAFETY: the list is made of valid blocks.
+                cursor = unsafe { cursor.cast::<*mut u8>().read() };
+            }
+            assert_eq!(length, local.counts[0], "the count matches the list");
+            taken += got;
+            local.heads[0] = std::ptr::null_mut();
+            local.counts[0] = 0;
+        }
+        assert_eq!(taken, total, "every shared block is taken once");
+        // SAFETY: nobody else touches the private state.
+        assert!(unsafe { &*shared.state.get() }.heads[0].is_null());
     }
 
     #[test]

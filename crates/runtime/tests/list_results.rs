@@ -1,6 +1,7 @@
 //! Functions that return a list in machine code: the callee hands the list it made to its caller,
-//! which holds it alone and can update it in place. A function that returns a list it does not
-//! hold alone (a parameter, an alias) stays in the interpreter. Every program gives the same
+//! which holds it alone and can update it in place. A function that returns a list it
+//! did not make has machine code when it only reads it (a parameter); one that returns an alias
+//! stays in the interpreter. Every program gives the same
 //! output, error, message and trace, and stops at the same step and allocation limit, with
 //! machine code on and off.
 
@@ -108,15 +109,17 @@ fn the_caller_updates_a_returned_list_in_place_with_the_interpreters_charges() {
 }
 
 #[test]
-fn a_function_that_returns_its_parameter_or_an_alias_stays_in_the_interpreter() {
-    // The caller then updates what it got and the original must not change.
+fn a_function_that_returns_its_parameter_has_machine_code_and_an_alias_stays_in_the_interpreter() {
+    // The caller then updates what it got and the original must not change: the interpreter
+    // that called `pass` gets its own argument back, and copies it on the update.
     let source = "fn pass(xs: List[Int]) -> List[Int]:\n    return xs\n\nfn alias(xs: List[Int]) -> List[Int]:\n    let ys = xs\n    return ys\n\nfn pick(xs: List[Int], ys: List[Int], first: Bool) -> List[Int]:\n    if first:\n        return xs\n    return ys\n\nfn main() -> Unit:\n    var original: List[Int] = [1, 2, 3]\n    var other: List[Int] = [7, 8]\n    var a = pass(original)\n    set a = list_push(a, 4)\n    var b = alias(original)\n    set b = list_push(b, 5)\n    set b = list_set(b, 0, 9)\n    var c = pick(original, other, false)\n    set c = list_push(c, 6)\n    print(original)\n    print(a)\n    print(b)\n    print(c)\n    print(other)\n";
     let (out, names) = same_compiled(source);
     assert_eq!(
         out,
         "[1, 2, 3]\n[1, 2, 3, 4]\n[9, 2, 3, 5]\n[7, 8, 6]\n[7, 8]\n"
     );
-    assert_not_compiled(&names, &["pass", "alias", "pick"]);
+    assert_compiled(&names, &["pass", "pick"]);
+    assert_not_compiled(&names, &["alias"]);
 }
 
 #[cfg(feature = "jit")]

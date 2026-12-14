@@ -314,3 +314,13 @@ fn main() -> Unit:
 "#;
     let _ = same_tiers("p19", source, false);
 }
+
+#[cfg(feature = "jit")]
+#[test]
+fn json_built_in_machine_code_is_handed_back_with_the_rest_when_a_run_leaves_it() {
+    // A Json value made natively was charged to the budget but not counted with the arena's own
+    // charges, so a run that fell back to the interpreter on its last allocation started over
+    // with it still paid for and failed too soon.
+    let source = "fn churn(n: Int) -> Int:\n    let doc = json_text(\"kept-json\")\n    let obj = json_object()\n    var total = 0\n    var i = 0\n    while i < n:\n        set total = total + len(json_stringify(doc)) + len(json_stringify(obj)) + len(json_stringify(json_int(i)))\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(churn(300))\n";
+    check("json-charges", source, "churn", false);
+}

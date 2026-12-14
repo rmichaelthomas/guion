@@ -3249,6 +3249,13 @@ impl SharedText {
         true
     }
 
+    /// Whether `try_append` would extend this text in place: it is growable and held in only
+    /// one place.
+    pub fn appends_in_place(&self) -> bool {
+        let header = self.header();
+        header.capacity & TEXT_GROWABLE != 0 && header.count.get() == 1
+    }
+
     /// Bytes reserved for this text, which can exceed its length after appends.
     pub fn capacity(&self) -> usize {
         self.header().capacity & !TEXT_GROWABLE

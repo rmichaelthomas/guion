@@ -1,6 +1,6 @@
 //! The programs of the function-value benchmark kit (`evaluation/development/closures`) run in
-//! machine code: every lane's `main`, closure and loop, has machine code, except the
-//! `parallel_map` closure lane, whose `main` calls `parallel_map` (see `native_sorts.rs`).
+//! machine code: every lane's `main`, closure and loop, has machine code, the `parallel_map`
+//! closure lane's (whose `main` calls `parallel_map` from machine code) included.
 
 // Machine code only: these tests check what the `jit` feature compiles.
 #![cfg(feature = "jit")]
@@ -10,7 +10,7 @@ use guion_runtime::{HostPolicy, Runtime};
 use std::path::Path;
 
 #[test]
-fn every_kit_main_has_machine_code_except_the_parallel_map_closure_lane() {
+fn every_kit_main_has_machine_code() {
     let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evaluation/development/closures");
     let workloads = [
         "map_fold",
@@ -39,10 +39,8 @@ fn every_kit_main_has_machine_code_except_the_parallel_map_closure_lane() {
                 .native_function_names()
                 .iter()
                 .any(|name| name == "main");
-            let expected = !(workload == "parallel_map" && lane == "closure");
-            assert_eq!(
+            assert!(
                 compiled,
-                expected,
                 "{workload}/{lane}: {}",
                 instance.native_compile_profile()
             );

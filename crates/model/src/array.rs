@@ -341,6 +341,16 @@ macro_rules! array_functions {
                 name
             }
 
+            /// `guest_name`, built once per function, for the kernels that name it in a message
+            /// they may never raise.
+            pub fn static_guest_name(self) -> &'static str {
+                static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+                let names = NAMES.get_or_init(|| {
+                    ArrayFunction::ALL.iter().map(|function| function.guest_name()).collect()
+                });
+                names[usize::from(self.code())].as_str()
+            }
+
             /// The guest builtin name for a function applied to an element type. A constructor
             /// has one builtin per element (`array_i8_full`, `array_to_f32`), so its name takes
             /// the element; any other function is named as by `guest_name`.

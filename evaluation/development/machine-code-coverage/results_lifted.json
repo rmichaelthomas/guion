@@ -1,0 +1,66 @@
+{
+  "schema": "guion-machine-code-coverage/lifted/v1",
+  "guion": "guion 0.13.0 (artifact format 107, timezone data 2026c)",
+  "programs": [
+    {
+      "program": "lifted/mutual_nested_recursion.gu",
+      "tier_default_code": null,
+      "tier_default_exit": 0,
+      "interpreter_code": null,
+      "interpreter_exit": 0,
+      "same_output": true,
+      "output": "true\n",
+      "message": ""
+    },
+    {
+      "program": "lifted/nested_fn_calls_itself.gu",
+      "tier_default_code": null,
+      "tier_default_exit": 0,
+      "interpreter_code": null,
+      "interpreter_exit": 0,
+      "same_output": true,
+      "output": "120\n",
+      "message": ""
+    },
+    {
+      "program": "lifted/nested_fn_captures_and_recurses.gu",
+      "tier_default_code": null,
+      "tier_default_exit": 0,
+      "interpreter_code": null,
+      "interpreter_exit": 0,
+      "same_output": true,
+      "output": "118\n",
+      "message": ""
+    },
+    {
+      "program": "lifted/start_with_capturing_literal.gu",
+      "tier_default_code": null,
+      "tier_default_exit": 0,
+      "interpreter_code": null,
+      "interpreter_exit": 0,
+      "same_output": true,
+      "output": "Ok(42)\n",
+      "message": ""
+    },
+    {
+      "program": "lifted/start_with_closure_through_variable.gu",
+      "tier_default_code": null,
+      "tier_default_exit": 0,
+      "interpreter_code": null,
+      "interpreter_exit": 0,
+      "same_output": true,
+      "output": "Ok(42)\n",
+      "message": ""
+    },
+    {
+      "program": "bugs/result_ok_list_of_lists.gu",
+      "tier_default_code": null,
+      "tier_default_exit": 0,
+      "interpreter_code": null,
+      "interpreter_exit": 0,
+      "same_output": true,
+      "output": "2\n",
+      "message": ""
+    }
+  ]
+}

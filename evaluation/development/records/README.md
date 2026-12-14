@@ -7,9 +7,11 @@ kinds of caller, with CPython's `datetime` for reference. Run with
 
 ## Lanes
 
-- `vm_caller.gu`: the loop is in `main`, which stays on the interpreter (it pushes onto a list), so
-  every call crosses from the interpreter into machine code. This is the cost of the boundary:
-  building the argument record, entering machine code, reading the result record back.
+- `vm_caller.gu`: the loop is in `main`, which stayed on the interpreter (it pushes onto a list), so
+  every call crossed from the interpreter into machine code. This is the cost of the boundary:
+  building the argument record, entering machine code, reading the result record back. Since
+  `results_s6b.json`, `main` has machine code too (a push onto a list does), so the lane no longer
+  crosses the boundary; see the results below.
 - `native_caller.gu`: the loop and the call are both machine code. No boundary is crossed.
 - `python_caller.py`: CPython `datetime(1970, 1, 1) + timedelta(microseconds=...)` and the same
   seven fields. It builds no record of its own, so it is a reference, not a like-for-like lane.
@@ -33,6 +35,14 @@ ns per call, median of 9 trials. The stage files hold the full samples.
 | Before (`results_stage0.json`) | 726 | 87 | 642 |
 | 1: fast boundary for records of scalars (`results_stage1.json`) | 535 | 86 | 662 |
 | 3: records inside Option and Result (`results_stage3.json`) | 534 | 86 | 638 |
+| Pushes onto a list in machine code (`results_s6b.json`) | 135 | 87 | 669 |
+| Remaining machine-code rows (`results_s6c.json`), no change to this kit's path | 134 | 88 | 660 |
+| Remaining edges (`results_s7.json`), no change to this kit's path | 137 | 89 | 658 |
+
+In `results_s6b.json` the VM-caller lane's `main` runs in machine code (`guion inspect --speed`
+named it `unsupported_types_or_control_flow` at its `list_push` before), so it no longer measures
+the boundary: its 135 ns is the loop, the call and one `list_push` per iteration, all in machine
+code. The rows above it are the boundary's cost.
 
 `utc_datetime` neither makes nor reads an Option or Result, so stage 3 leaves its numbers where
 stage 1 put them. What stage 3 changes is a function that returns `Some(record)` or `Ok(record)`:

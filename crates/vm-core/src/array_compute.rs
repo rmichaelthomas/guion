@@ -178,8 +178,8 @@ trait Numeric: Element {
 }
 
 const OVERFLOW: &str = "R_ARRAY_OVERFLOW";
-const DIV_ZERO: &str = "R_DIV_ZERO";
-const NONFINITE: &str = "R_FLOAT_NONFINITE";
+pub(crate) const DIV_ZERO: &str = "R_DIV_ZERO";
+pub(crate) const NONFINITE: &str = "R_FLOAT_NONFINITE";
 
 macro_rules! integer_numeric {
     ($($ty:ty),*) => {$(
@@ -304,7 +304,12 @@ fn finite<T: Into<f64> + Copy>(value: T) -> Result<T, &'static str> {
     }
 }
 
-fn element_error(code: &'static str, what: &str, element: ElementType, index: usize) -> ArrayError {
+pub(crate) fn element_error(
+    code: &'static str,
+    what: &str,
+    element: ElementType,
+    index: usize,
+) -> ArrayError {
     let message = match code {
         OVERFLOW => format!("{what} overflows {} at element {index}", element.name()),
         DIV_ZERO => format!("{what} divides by zero at element {index}"),
@@ -700,7 +705,7 @@ fn arithmetic<T: Numeric>(
         AddScalar | SubScalar | MulScalar | DivScalar => Some(scalar_array::<T>(&args[1])?),
         _ => None,
     };
-    let name = &function.guest_name();
+    let name = function.static_guest_name();
     match function {
         Add | AddScalar => zip_numeric(args, scalar, charge, name, true, T::add_raw),
         Sub | SubScalar => zip_numeric(args, scalar, charge, name, true, T::sub_raw),
@@ -731,7 +736,7 @@ fn compare<T: Element>(
         }
         _ => array_arg(args, 1)?,
     };
-    let name = &function.guest_name();
+    let name = function.static_guest_name();
     let test: fn(&T, &T) -> bool = match function {
         Eq | EqScalar => |x, y| x == y,
         Ne | NeScalar => |x, y| x != y,
@@ -780,7 +785,7 @@ fn float_math<T: Element>(
         0.0
     };
     let math = math_function(function);
-    let name = &function.guest_name();
+    let name = function.static_guest_name();
     map_owned(args, charge, name, |x: T| {
         let x = x.to_f64();
         let result = match math {
@@ -922,7 +927,7 @@ impl ExactSum {
 }
 
 /// Pairwise summation in f64, for accuracy on long arrays.
-fn pairwise_sum<T: Element>(items: &[T]) -> f64 {
+pub(crate) fn pairwise_sum<T: Element>(items: &[T]) -> f64 {
     if items.len() < 8 {
         return items.iter().fold(0.0, |total, item| total + item.to_f64());
     }
@@ -955,7 +960,7 @@ fn reduce<T: Element>(function: ArrayFunction, args: &[Value]) -> Result<Value, 
     use ArrayFunction::*;
     let array = array_arg(args, 0)?;
     let items = T::items(&array.data);
-    let name = &function.guest_name();
+    let name = function.static_guest_name();
     match function {
         Sum if T::TYPE.is_integer() => {
             let mut sum = ExactSum::default();
@@ -1063,7 +1068,7 @@ fn reduce_axis<T: Numeric>(
     let (outer, extent, inner, shape) = axis_parts(array, int_arg(args, 1)?)?;
     let items = T::items(&array.data);
     let size = outer * inner;
-    let name = &function.guest_name();
+    let name = function.static_guest_name();
     if extent == 0 && size > 0 && function != SumAxis {
         return Err(empty_error(name));
     }
@@ -1262,7 +1267,7 @@ fn order<T: Numeric>(
     use ArrayFunction::*;
     let array = array_arg(args, 0)?;
     let items = T::items(&array.data);
-    let name = &function.guest_name();
+    let name = function.static_guest_name();
     if function == Cumsum {
         charge(array_bytes(T::TYPE, 1, items.len()))?;
         let mut out = Vec::with_capacity(items.len());

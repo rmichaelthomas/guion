@@ -183,13 +183,16 @@ fn a_callee_that_updates_its_own_copy_leaves_the_callers_list_alone() {
 }
 
 #[test]
-fn a_list_stored_or_captured_is_not_owned() {
+fn a_list_stored_is_not_owned_and_a_captured_one_is_copied_at_its_next_push() {
     let source = "record Box:\n    items: List[Int]\n    n: Int\n\nfn boxed(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    let b = Box(xs, n)\n    set xs = list_push(xs, 77)\n    return len(b.items) * 100 + len(xs)\n\nfn captured(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    let f = fn(x: Int) -> Int: x + len(xs)\n    set xs = list_push(xs, 5)\n    return f(1) * 100 + len(xs)\n\nfn nested(n: Int) -> Int:\n    var xs: List[Int] = []\n    var rows: List[List[Int]] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set rows = list_push(rows, xs)\n        set i = i + 1\n    return len(rows) * 1000 + len(rows[n - 1])\n\nfn main() -> Unit:\n    print(boxed(4))\n    print(captured(6))\n    print(nested(5))\n";
     let (out, names) = same_compiled(source);
     assert_eq!(out, "405\n707\n5005\n");
-    for name in ["boxed", "captured", "nested"] {
+    for name in ["boxed", "nested"] {
         assert!(!names.iter().any(|candidate| candidate == name), "{name}");
     }
+    // A closure holding the list is one more holder until the next push, which copies the list
+    // in machine code as in the interpreter.
+    assert!(names.iter().any(|name| name == "captured"), "{names:?}");
     sweep_limits(source, 100..2_000, 97, &[100_000, 3_000, 1_500, 800, 400]);
 }
 

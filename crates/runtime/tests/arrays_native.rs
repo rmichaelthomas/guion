@@ -1,6 +1,5 @@
-//! Array code and machine code interoperate: functions that use arrays stay in the VM with a
-//! stated reason, the functions around them may still compile to machine code, and the output
-//! is the VM's either way.
+//! Array code and machine code interoperate: functions that build and update arrays compile to
+//! machine code along with the functions around them, and the output is the VM's either way.
 
 // Machine code only: these tests check what the `jit` feature compiles.
 #![cfg(feature = "jit")]
@@ -43,7 +42,7 @@ fn main() -> Int:
 "#;
 
 #[test]
-fn array_functions_run_in_the_vm_and_match_with_machine_code_on_and_off() {
+fn array_functions_run_in_machine_code_and_match_with_machine_code_on_and_off() {
     let artifact = compile("arrays-native.gu", SOURCE).expect("program compiles");
     let policy = HostPolicy {
         instruction_limit: 1_000_000_000,
@@ -66,25 +65,11 @@ fn array_functions_run_in_the_vm_and_match_with_machine_code_on_and_off() {
         compiled.iter().any(|name| name == "count"),
         "the integer loop should compile to machine code; compiled: {compiled:?}"
     );
-    assert!(
-        !compiled
-            .iter()
-            .any(|name| name == "fill" || name == "scale"),
-        "array functions must stay in the VM; compiled: {compiled:?}"
-    );
-    let profile = native.native_compile_profile();
-    let rejected = profile["rejected_functions"]
-        .as_array()
-        .expect("native compile profile lists rejected functions");
-    let fill = rejected
-        .iter()
-        .find(|function| function["name"] == "fill")
-        .unwrap_or_else(|| panic!("fill should be listed as VM-run: {profile}"));
-    assert!(
-        fill["reason_code"]
-            .as_str()
-            .is_some_and(|code| !code.is_empty()),
-        "{fill}"
-    );
+    for name in ["fill", "scale", "driver"] {
+        assert!(
+            compiled.iter().any(|compiled| compiled == name),
+            "{name} should compile to machine code; compiled: {compiled:?}"
+        );
+    }
     assert_eq!(native.native_deoptimizations(), 0);
 }

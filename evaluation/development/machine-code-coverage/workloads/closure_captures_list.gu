@@ -1,0 +1,12 @@
+fn work(xs: List[Int], n: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < n:
+        let f = fn(x: Int) -> Int: x + len(xs) + i
+        set total = (total + f(i)) % 1000003
+        set i = i + 1
+    return total
+
+fn main() -> Unit:
+    let xs = list_range(0, 10)
+    print(work(xs, 1000000))

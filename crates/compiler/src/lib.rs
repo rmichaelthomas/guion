@@ -8,6 +8,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Component, Path, PathBuf},
+    rc::Rc,
     time::Instant,
 };
 
@@ -860,7 +861,7 @@ enum Expr {
     Binary(String, Box<Expr>, Box<Expr>, Span),
     Call(String, Vec<Expr>, Vec<(String, Expr, Span)>, Span),
     /// `fn(a: Int) -> Int: expression`: a function value that may capture variables in scope.
-    Lambda(Vec<(String, Type, Span)>, Type, Vec<Stmt>, Span),
+    Lambda(Vec<(String, Type, Span)>, Type, Vec<Stmt>, Span, LambdaKind),
     /// `name[Type, ...](args)`: a call to a generic function with its type arguments written.
     GenericCall(String, Vec<Type>, Vec<Expr>, Span),
     Try(Box<Expr>, Span),
@@ -871,6 +872,52 @@ enum Expr {
     /// `f"text {expression} text"`.
     Interpolated(Vec<FormatPart>, Span),
 }
+/// Where a function literal came from.
+#[derive(Clone, Debug)]
+enum LambdaKind {
+    /// Written as an expression: `fn(x: Int) -> Int: x + 1`.
+    Plain,
+    /// A nested `fn name(...) -> T:` declaration. When the function it declares calls itself, or
+    /// is called by a sibling that it calls, the checker finds the group it belongs to.
+    Nested,
+    /// One member of a group of nested functions that call each other, made inside another
+    /// member of the group (or at its declaration): the group, which member this is, the
+    /// outside values every member takes before its own parameters, and the function that
+    /// held the declarations.
+    Member(Rc<LocalFnGroup>, usize, Rc<Vec<GroupCapture>>, String),
+}
+
+/// A nested function of a group, with the names its body mentions.
+#[derive(Clone, Debug)]
+struct LocalFnDef {
+    name: String,
+    params: Vec<(String, Type, Span)>,
+    result: Type,
+    body: Vec<Stmt>,
+    span: Span,
+    /// The names the body mentions, and the names it binds itself (parameters, `let`, loop
+    /// variables, match bindings).
+    mentioned: Vec<String>,
+    bound: Vec<String>,
+}
+
+/// Nested functions that reach each other by name: each one is lifted with the same outside values
+/// in front of its parameters, so a call from one to another passes them along.
+#[derive(Clone, Debug)]
+struct LocalFnGroup {
+    defs: Vec<LocalFnDef>,
+}
+
+/// An outside value a group of nested functions holds: its name where the group is declared, its
+/// type, and the name of the parameter that carries it inside the lifted functions (the same name
+/// unless some member binds that name itself).
+#[derive(Clone, Debug)]
+struct GroupCapture {
+    name: String,
+    ty: Type,
+    param: String,
+}
+
 #[derive(Clone, Debug)]
 enum FormatPart {
     Literal(String),
@@ -888,7 +935,7 @@ impl Expr {
             | Expr::Binary(_, _, _, s)
             | Expr::Call(_, _, _, s)
             | Expr::GenericCall(_, _, _, s)
-            | Expr::Lambda(_, _, _, s) => *s,
+            | Expr::Lambda(_, _, _, s, _) => *s,
             Expr::Try(_, s) => *s,
             Expr::List(_, s) | Expr::Map(_, s) | Expr::Index(_, _, s) | Expr::Field(_, _, s) => *s,
             Expr::Interpolated(_, s) => *s,
@@ -1804,7 +1851,7 @@ impl Parser {
                     name.text,
                     false,
                     None,
-                    Expr::Lambda(params, result, body, t.span),
+                    Expr::Lambda(params, result, body, t.span, LambdaKind::Nested),
                     t.span,
                 ))
             }
@@ -2064,7 +2111,13 @@ impl Parser {
                 let result = self.ty()?;
                 self.expect(":")?;
                 let body = self.expr(0)?;
-                Expr::Lambda(params, result, vec![Stmt::Return(body, t.span)], t.span)
+                Expr::Lambda(
+                    params,
+                    result,
+                    vec![Stmt::Return(body, t.span)],
+                    t.span,
+                    LambdaKind::Plain,
+                )
             }
             Kind::Name if t.text == "not" || t.text == "-" => {
                 Expr::Unary(t.text, Box::new(self.expr(6)?), t.span)
@@ -2462,7 +2515,7 @@ fn desugar_expr(
                 desugar_expr(arg, enums, variants, counter)?;
             }
         }
-        Expr::Lambda(_, _, body, _) => desugar_block(body, enums, variants, counter)?,
+        Expr::Lambda(_, _, body, _, _) => desugar_block(body, enums, variants, counter)?,
         Expr::Call(name, args, keywords, span) => {
             for arg in args.iter_mut() {
                 desugar_expr(arg, enums, variants, counter)?;
@@ -3364,7 +3417,7 @@ fn mentioned_names(expression: &Expr, out: &mut Vec<String>) {
                 }
             }
         }
-        Expr::Lambda(params, _, body, _) => {
+        Expr::Lambda(params, _, body, _, _) => {
             let mut inner = Vec::new();
             let mut bound: Vec<String> = params.iter().map(|(name, _, _)| name.clone()).collect();
             mentioned_in_block(body, &mut inner, &mut bound);
@@ -3833,7 +3886,7 @@ impl RecordResolver<'_> {
                     }
                 }
             }
-            Expr::Lambda(params, result, body, span) => {
+            Expr::Lambda(params, result, body, span, _) => {
                 for (_, ty, param_span) in params.iter_mut() {
                     *ty = self.ty(ty, *param_span);
                 }
@@ -3919,6 +3972,9 @@ struct FnCompiler<'a> {
     /// Dotted names (`record`, `record.inner`) that some `set` statement assigns a field of; a
     /// record variable with such a name is split into one hidden local per field.
     split_targets: HashSet<String>,
+    /// Nested functions that call each other, by the place each is declared: the group, and which
+    /// member the declaration is.
+    local_groups: HashMap<(usize, usize), (Rc<LocalFnGroup>, usize)>,
 }
 /// Jumps emitted by `break` and `continue` inside one loop, patched when the loop ends.
 #[derive(Default)]
@@ -4252,6 +4308,7 @@ impl<'a> FnCompiler<'a> {
                 span,
             )],
             span,
+            LambdaKind::Plain,
         );
         let sorted = Expr::Call(
             "sort".to_owned(),
@@ -4272,7 +4329,7 @@ impl<'a> FnCompiler<'a> {
     /// The outside variables a function literal written in the argument uses, with the literal's
     /// span; empty for anything else.
     fn literal_captures(&self, arg: &Expr) -> (Vec<String>, Span) {
-        let Expr::Lambda(params, _, body, span) = arg else {
+        let Expr::Lambda(params, _, body, span, _) = arg else {
             return (Vec::new(), arg.span());
         };
         let mut mentioned = Vec::new();
@@ -4285,26 +4342,9 @@ impl<'a> FnCompiler<'a> {
         (captured, *span)
     }
 
-    /// `start` takes a named function or a function value that captures nothing. A function
-    /// literal written in the argument that uses a local variable is visible in the source, so
-    /// it is refused here at check time instead of as `R_FN_CLOSURE` when the call runs.
-    fn reject_capturing_literal(&self, arg: &Expr, operation: &str) -> Result<(), Diagnostic> {
-        let (captured, span) = self.literal_captures(arg);
-        if let Some(name) = captured.first() {
-            return Err(diagnostic(
-                "E_FN_CLOSURE",
-                format!(
-                    "{operation} takes a named function or a function literal that uses no outside variables; this one uses `{name}`"
-                ),
-                span,
-            ));
-        }
-        Ok(())
-    }
-
-    /// `parallel_map` and `try_parallel_map` send what a function literal captures to worker
-    /// threads, so a captured native resource, task or channel is refused here. (A closure
-    /// passed through a variable is checked when the call runs.)
+    /// `parallel_map`, `try_parallel_map` and `start` send what a function literal captures to
+    /// another thread, so a captured native resource, task or channel is refused here. (A
+    /// closure passed through a variable is checked when the call runs.)
     fn reject_unsendable_captures(&self, arg: &Expr, operation: &str) -> Result<(), Diagnostic> {
         let (captured, span) = self.literal_captures(arg);
         for name in &captured {
@@ -4313,7 +4353,7 @@ impl<'a> FnCompiler<'a> {
                 return Err(diagnostic(
                     "E_FN_CLOSURE",
                     format!(
-                        "{operation} sends what its function captures to worker threads; `{name}` has type {ty:?}, which cannot be sent"
+                        "{operation} sends what its function captures to another thread; `{name}` has type {ty:?}, which cannot be sent"
                     ),
                     span,
                 ));
@@ -5427,8 +5467,26 @@ impl<'a> FnCompiler<'a> {
                     *s,
                 ))
             }
-            Expr::Lambda(params, result, body, s) => {
-                let mut mentioned = Vec::new();
+            Expr::Lambda(params, result, body, s, kind) => {
+                if let LambdaKind::Member(group, member, captures, owner) = kind {
+                    return self.group_member_value(group, *member, captures, owner, true, *s);
+                }
+                if matches!(kind, LambdaKind::Nested) {
+                    if let Some((group, member)) = self.local_groups.get(&(s.line, s.column)).cloned()
+                    {
+                        let captures = self.group_captures(&group)?;
+                        let owner = self.ast.name.clone();
+                        return self.group_member_value(
+                            &group,
+                            member,
+                            &Rc::new(captures),
+                            &owner,
+                            false,
+                            *s,
+                        );
+                    }
+                }
+          let mut mentioned = Vec::new();
                 let mut bound: Vec<String> =
                     params.iter().map(|(name, _, _)| name.clone()).collect();
                 mentioned_in_block(body, &mut mentioned, &mut bound);
@@ -5438,6 +5496,19 @@ impl<'a> FnCompiler<'a> {
                         continue;
                     }
                     if let Some(local) = self.locals.get(&name) {
+                        // A task belongs to the `together:` block that started it; a function
+                        // that held one would carry it out of the block (and a function
+                        // parameter of task type is not a valid artifact).
+                        if self.type_has_task(&local.ty) {
+                            return Err(diagnostic(
+                                "E_FN_CLOSURE",
+                                format!(
+                                    "a function value cannot capture a task; `{name}` has type {:?}",
+                                    local.ty
+                                ),
+                                *s,
+                            ));
+                        }
                         captured.push((name, local.ty.clone()));
                     }
                 }
@@ -5847,7 +5918,7 @@ impl<'a> FnCompiler<'a> {
                             ));
                         }
                         let argument_type = self.expr(&args[1])?;
-                        self.reject_capturing_literal(&args[0], "start")?;
+                        self.reject_unsendable_captures(&args[0], "start")?;
                         let worker = self.function_argument(
                             &args[0],
                             (
@@ -7066,7 +7137,259 @@ impl<'a> FnCompiler<'a> {
         (instance, index)
     }
 
+    /// Finds the nested functions of one block that reach themselves by name: a function that
+    /// mentions its own name, or functions declared next to each other that mention one another.
+    /// Each such set is a group (see `LambdaKind::Member`); a nested function that does not
+    /// is an ordinary closure.
+    fn register_local_groups(&mut self, body: &[Stmt]) {
+        let definition = |statement: &Stmt| match statement {
+            Stmt::Let(
+                name,
+                _,
+                None,
+                Expr::Lambda(params, result, fn_body, span, LambdaKind::Nested),
+                _,
+            ) => {
+                let mut mentioned = Vec::new();
+                let mut bound: Vec<String> =
+                    params.iter().map(|(name, _, _)| name.clone()).collect();
+                mentioned_in_block(fn_body, &mut mentioned, &mut bound);
+                Some(LocalFnDef {
+                    name: name.clone(),
+                    params: params.clone(),
+                    result: result.clone(),
+                    body: fn_body.clone(),
+                    span: *span,
+                    mentioned,
+                    bound,
+                })
+            }
+            _ => None,
+        };
+        let mut at = 0;
+        while at < body.len() {
+            let mut run: Vec<LocalFnDef> = Vec::new();
+            while let Some(def) = body.get(at).and_then(definition) {
+                run.push(def);
+                at += 1;
+            }
+            if run.is_empty() {
+                at += 1;
+                continue;
+            }
+            let count = run.len();
+            let mut reach = vec![vec![false; count]; count];
+            for (from, def) in run.iter().enumerate() {
+                for (to, other) in run.iter().enumerate() {
+                    reach[from][to] =
+                        def.mentioned.contains(&other.name) && !def.bound.contains(&other.name);
+                }
+            }
+            for through in 0..count {
+                for from in 0..count {
+                    for to in 0..count {
+                        if reach[from][through] && reach[through][to] {
+                            reach[from][to] = true;
+                        }
+                    }
+                }
+            }
+            // A function that mentions itself or a sibling declared after it needs the group, as
+            // does every function on a cycle; a call back to an earlier sibling that does not
+            // come back is an ordinary closure capture.
+            let mut component: Vec<usize> = (0..count).collect();
+            fn root(component: &mut [usize], mut at: usize) -> usize {
+                while component[at] != at {
+                    component[at] = component[component[at]];
+                    at = component[at];
+                }
+                at
+            }
+            let mut in_group = vec![false; count];
+            for from in 0..count {
+                for to in 0..count {
+                    let forward = from <= to
+                        && run[from].mentioned.contains(&run[to].name)
+                        && !run[from].bound.contains(&run[to].name);
+                    if forward || (reach[from][to] && reach[to][from]) {
+                        in_group[from] = true;
+                        in_group[to] = true;
+                        let (a, b) = (root(&mut component, from), root(&mut component, to));
+                        component[a.max(b)] = a.min(b);
+                    }
+                }
+            }
+            for first in 0..count {
+                if !in_group[first] || root(&mut component, first) != first {
+                    continue;
+                }
+                let members: Vec<usize> = (first..count)
+                    .filter(|other| in_group[*other] && root(&mut component, *other) == first)
+                    .collect();
+                let group = Rc::new(LocalFnGroup {
+                    defs: members.iter().map(|member| run[*member].clone()).collect(),
+                });
+                for (position, member) in members.iter().enumerate() {
+                    let span = run[*member].span;
+                    self.local_groups
+                        .insert((span.line, span.column), (group.clone(), position));
+                }
+            }
+        }
+    }
+
+    /// The outside variables a group of nested functions holds, in the order they are first
+    /// mentioned: every member takes all of them before its own parameters.
+    fn group_captures(&self, group: &LocalFnGroup) -> Result<Vec<GroupCapture>, Diagnostic> {
+        let names: Vec<&String> = group.defs.iter().map(|def| &def.name).collect();
+        let mut captures: Vec<GroupCapture> = Vec::new();
+        for def in &group.defs {
+            for name in &def.mentioned {
+                if def.bound.contains(name)
+                    || names.contains(&name)
+                    || captures.iter().any(|capture| capture.name == *name)
+                {
+                    continue;
+                }
+                let Some(local) = self.locals.get(name) else {
+                    continue;
+                };
+                if self.type_has_task(&local.ty) {
+                    return Err(diagnostic(
+                        "E_FN_CLOSURE",
+                        format!(
+                            "a function value cannot capture a task; `{name}` has type {:?}",
+                            local.ty
+                        ),
+                        def.span,
+                    ));
+                }
+                let param = if group.defs.iter().any(|other| other.bound.contains(name)) {
+                    format!("$cap:{name}")
+                } else {
+                    name.clone()
+                };
+                captures.push(GroupCapture {
+                    name: name.clone(),
+                    ty: local.ty.clone(),
+                    param,
+                });
+            }
+        }
+        Ok(captures)
+    }
+
+    /// The value of one member of a group of nested functions: its lifted function, with the
+    /// group's outside values. `inside` is whether the code runs in a member (which holds the
+    /// values as parameters) or where the group is declared.
+    fn group_member_value(
+        &mut self,
+        group: &Rc<LocalFnGroup>,
+        member: usize,
+        captures: &Rc<Vec<GroupCapture>>,
+        owner: &str,
+        inside: bool,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        let def = &group.defs[member];
+        let key = format!(
+            "lambda|{}|{}:{}|{}|{:?}",
+            self.ast.module_id,
+            def.span.line,
+            def.span.column,
+            owner,
+            captures
+                .iter()
+                .map(|capture| (&capture.name, &capture.ty))
+                .collect::<Vec<_>>()
+        );
+        let index = match self.instance_index.get(&key) {
+            Some(index) => *index,
+            None => {
+                let mut pending = self.pending_instances.borrow_mut();
+                if !pending.iter().any(|instance| instance.key == key) {
+                    let mut params: Vec<(String, Type, Span)> = captures
+                        .iter()
+                        .map(|capture| (capture.param.clone(), capture.ty.clone(), def.span))
+                        .collect();
+                    params.extend(def.params.iter().cloned());
+                    let mut body = Vec::new();
+                    for capture in captures.iter() {
+                        if capture.param != capture.name
+                            && def.mentioned.contains(&capture.name)
+                            && !def.bound.contains(&capture.name)
+                        {
+                            body.push(Stmt::Let(
+                                capture.name.clone(),
+                                false,
+                                None,
+                                Expr::Name(capture.param.clone(), def.span),
+                                def.span,
+                            ));
+                        }
+                    }
+                    for (position, other) in group.defs.iter().enumerate() {
+                        if def.mentioned.contains(&other.name) && !def.bound.contains(&other.name) {
+                            body.push(Stmt::Let(
+                                other.name.clone(),
+                                false,
+                                None,
+                                Expr::Lambda(
+                                    other.params.clone(),
+                                    other.result.clone(),
+                                    other.body.clone(),
+                                    other.span,
+                                    LambdaKind::Member(
+                                        group.clone(),
+                                        position,
+                                        captures.clone(),
+                                        owner.to_owned(),
+                                    ),
+                                ),
+                                def.span,
+                            ));
+                        }
+                    }
+                    body.extend(def.body.iter().cloned());
+                    pending.push(PendingInstance {
+                        key,
+                        symbol: String::new(),
+                        types: Vec::new(),
+                        lambda: Some(FunctionAst {
+                            name: format!("lambda@{}:{}", def.span.line, def.span.column),
+                            type_params: Vec::new(),
+                            params,
+                            result: def.result.clone(),
+                            body,
+                            span: def.span,
+                            public: false,
+                            module_id: self.ast.module_id,
+                        }),
+                    });
+                }
+                0
+            }
+        };
+        let parameters: Vec<Type> = def.params.iter().map(|(_, ty, _)| ty.clone()).collect();
+        let result = def.result.clone();
+        for capture in captures.iter() {
+            let load = if inside {
+                &capture.param
+            } else {
+                &capture.name
+            };
+            self.expr(&Expr::Name(load.clone(), span))?;
+        }
+        if captures.is_empty() {
+            self.emit(Op::MakeFn(index), span);
+        } else {
+            self.emit(Op::MakeClosure(index, captures.len()), span);
+        }
+        Ok(Type::Fn(parameters, Box::new(result)))
+    }
+
     fn stmts(&mut self, body: &[Stmt]) -> Result<(), Diagnostic> {
+        self.register_local_groups(body);
         for s in body {
             match s {
                 Stmt::Let(name, mutable, annotation, value, span) => {
@@ -9233,6 +9556,7 @@ fn compile_program_pass(
             boundary_args: Vec::new(),
             together_floors: Vec::new(),
             split_targets: split_targets_of(&f.body),
+            local_groups: HashMap::new(),
         };
         for (name, ty, span) in &f.params {
             let slot = compiler.next_local;

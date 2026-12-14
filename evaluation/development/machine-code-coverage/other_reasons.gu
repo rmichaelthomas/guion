@@ -1,0 +1,52 @@
+# The other reasons the machine-code tier gives up on a function today (reason_code in
+# `guion inspect --speed`): text_append_to_local, record_list_field_read,
+# native_loop_value_arena_retention and recursive_function.
+
+record Point:
+    x: Int
+    y: Int
+
+record Cloud:
+    points: List[Point]
+    label: Text
+
+fn text_append_to_local(count: Int) -> Int:
+    var s = ""
+    var i = 0
+    while i < count:
+        set s = s + "ab"
+        set i = i + 1
+    return len(s)
+
+fn record_list_field_read(c: Cloud) -> Int:
+    var total = 0
+    var i = 0
+    while i < len(c.points):
+        set total = total + c.points[i].x
+        set i = i + 1
+    return total
+
+fn native_loop_value_arena_retention(n: Int) -> List[Point]:
+    var xs: List[Point] = []
+    var names: List[Text] = []
+    var i = 0
+    while i < n:
+        set names = list_push(names, f"p{i}")
+        set xs = list_push(xs, Point(i, len(names)))
+        set i = i + 1
+    return xs
+
+# At the default call depth limit (128) this has machine code. The reason_code
+# recursive_function appears when the project sets call_depth_limit above 256: see
+# deep_recursion/, whose guion.toml sets 1000 (the artifact must be built; `inspect --speed`
+# on the source does not read the project limit).
+fn recursive_function(n: Int) -> Int:
+    if n < 2:
+        return n
+    return recursive_function(n - 1) + recursive_function(n - 2)
+
+fn main() -> Unit:
+    print(text_append_to_local(10))
+    print(record_list_field_read(Cloud([Point(1, 2), Point(3, 4)], "c")))
+    print(len(native_loop_value_arena_retention(10)))
+    print(recursive_function(15))

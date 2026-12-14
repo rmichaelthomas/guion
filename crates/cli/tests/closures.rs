@@ -170,12 +170,97 @@ fn main() -> Int:
 }
 
 #[test]
-fn start_still_refuses_a_capturing_function_literal() {
-    let (ok, _, err) = run(r##"fn main() -> Int:
-    let k = 2
+fn start_takes_a_function_literal_that_captures_values() {
+    let (ok, out, err) = run(r##"fn work(n: Int) -> Int:
+    return n + 1
+
+fn main() -> Int:
+    let k = 10
+    let names = ["a", "b"]
     together:
-        let t = start(fn(x: Int) -> Int: x * k, 1)
+        let t = start(fn(x: Int) -> Int: x * k + len(names), 4)
+        let v = start(work, 6)
         print(wait(t))
+        print(wait(v))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "Ok(42)\nOk(7)\n");
+}
+
+#[test]
+fn start_takes_a_closure_held_in_a_variable() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let k = 10
+    let add = fn(x: Int) -> Int: x + k
+    together:
+        let a = start(add, 1)
+        let b = start(add, 2)
+        print(wait(a))
+        print(wait(b))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "Ok(11)\nOk(12)\n");
+}
+
+#[test]
+fn a_started_closure_sees_the_values_it_captured_not_later_changes() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    var k = 1
+    let f = fn(x: Int) -> Int: x + k
+    set k = 100
+    together:
+        let t = start(f, 1)
+        print(wait(t))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "Ok(2)\n");
+}
+
+#[test]
+fn a_started_closure_that_faults_is_a_task_error_and_the_others_still_finish() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let items = [1, 2, 3]
+    together:
+        let bad = start(fn(i: Int) -> Int: items[i], 9)
+        let good = start(fn(i: Int) -> Int: items[i], 1)
+        print(wait(good))
+        print(is_ok(wait(bad)))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "Ok(2)\nfalse\n");
+}
+
+#[test]
+fn start_refuses_a_literal_that_captures_a_task_and_names_the_type() {
+    let (ok, _, err) = run(r##"fn work(n: Int) -> Int:
+    return n + 1
+
+fn main() -> Int:
+    together:
+        let t = start(work, 1)
+        let u = start(fn(x: Int) -> Int: x + len([t]), 2)
+        print(wait(u))
+    return 0
+"##);
+    assert!(!ok);
+    assert!(err.contains("E_FN_CLOSURE"), "{err}");
+    assert!(err.contains("`t`") && err.contains("Task"), "{err}");
+}
+
+#[test]
+fn a_function_value_cannot_capture_a_task_at_all() {
+    let (ok, _, err) = run(r##"fn work(n: Int) -> Int:
+    return n + 1
+
+fn main() -> Int:
+    together:
+        let t = start(work, 1)
+        let f = fn(x: Int) -> Int: x + len([t])
+        print(f(2))
     return 0
 "##);
     assert!(!ok);
@@ -203,4 +288,118 @@ fn an_unimported_std_function_names_its_module_instead_of_a_lexical_neighbour() 
     assert!(err.contains("E_NAME_UNKNOWN"), "{err}");
     assert!(err.contains("import \"std:text\""), "{err}");
     assert!(!err.contains("text_find"), "{err}");
+}
+
+#[test]
+fn a_nested_function_calls_itself_by_name() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    fn fact(n: Int) -> Int:
+        if n < 2:
+            return 1
+        return n * fact(n - 1)
+    print(fact(10))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "3628800\n");
+}
+
+#[test]
+fn a_recursive_nested_function_sees_its_captures_on_every_call() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let base = 100
+    let names = ["a", "bb", "ccc"]
+    fn total(n: Int) -> Int:
+        if n == 0:
+            return base + len(names)
+        return n + total(n - 1)
+    print(total(5))
+    print(map_list([0, 1, 2], total))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "118\n[103, 104, 106]\n");
+}
+
+#[test]
+fn nested_functions_declared_together_call_each_other() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let step = 1
+    fn is_even(n: Int) -> Bool:
+        if n == 0:
+            return true
+        return is_odd(n - step)
+    fn is_odd(n: Int) -> Bool:
+        if n == 0:
+            return false
+        return is_even(n - step)
+    print(is_even(10))
+    print(is_odd(10))
+    print(is_odd(7))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "true\nfalse\ntrue\n");
+}
+
+#[test]
+fn a_recursive_nested_function_is_held_in_a_closure_and_used_by_a_literal() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let scale = 2
+    fn fibs(n: Int) -> Int:
+        if n < 2:
+            return n * scale
+        return fibs(n - 1) + fibs(n - 2)
+    let squares = map_list([1, 2, 3], fn(x: Int) -> Int: fibs(x + 5) + x)
+    print(squares)
+    let again = fibs
+    print(again(6))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "[17, 28, 45]\n16\n");
+}
+
+#[test]
+fn a_recursive_nested_function_stops_at_the_call_depth_limit() {
+    let (ok, _, err) = run(r##"fn main() -> Int:
+    fn down(k: Int) -> Int:
+        if k == 0:
+            return 0
+        return 1 + down(k - 1)
+    print(down(100000))
+    return 0
+"##);
+    assert!(!ok);
+    assert!(err.contains("R_CALL_DEPTH"), "{err}");
+}
+
+#[test]
+fn a_nested_function_can_call_a_later_sibling_that_does_not_call_back() {
+    let (ok, out, err) = run(r##"fn main() -> Int:
+    let k = 10
+    fn first(n: Int) -> Int:
+        return second(n) + k
+    fn second(n: Int) -> Int:
+        return n + k
+    print(first(1))
+    return 0
+"##);
+    assert!(ok, "{err}");
+    assert_eq!(out, "21\n");
+}
+
+#[test]
+fn a_nested_function_cannot_see_a_sibling_declared_after_a_statement_between_them() {
+    let (ok, _, err) = run(r##"fn main() -> Int:
+    fn first(n: Int) -> Int:
+        return second(n)
+    let k = 5
+    fn second(n: Int) -> Int:
+        return n + k
+    print(first(1))
+    return 0
+"##);
+    assert!(!ok);
+    assert!(err.contains("E_NAME_UNKNOWN"), "{err}");
 }
