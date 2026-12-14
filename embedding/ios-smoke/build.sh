@@ -26,7 +26,7 @@ export IPHONEOS_DEPLOYMENT_TARGET=17.0
 mkdir -p "$BUILD/bundle" "$BUILD/lib/iphoneos" "$BUILD/lib/iphonesimulator"
 
 cargo build --release --locked -p guion-cli --manifest-path "$REPO/Cargo.toml" >/dev/null
-"$REPO/target/release/guion" build "$SMOKE/guest" -o "$BUILD/bundle/smoke.gub" >/dev/null
+"$CARGO_TARGET_DIR/release/guion" build "$SMOKE/guest" -o "$BUILD/bundle/smoke.gub" >/dev/null
 
 report() {
   # The JSON line between the markers.
