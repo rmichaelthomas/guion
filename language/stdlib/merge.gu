@@ -67,6 +67,34 @@ import "std:json"
 # touches a few hundred values instead of 100,000. The tree is kept as each run's parent and side plus
 # each element's explicit children; a run's own chain is implicit, and each run lists the offsets that
 # have explicit children so walks along a run skip straight to them.
+#
+# ---- Snapshots -----------------------------------------------------------------------------------
+#
+# fugue_encode(seq) gives a sequence's whole state as canonical DAG-CBOR, so it can be saved and read
+# back without replaying its ops. The value is a map; runs and removed elements are stored as columns
+# (one list per field, one item per run or range) so that reading them back is cheap:
+#   "fugue": 1, the format version;
+#   "origins": every origin a run uses, ascending, each once; the columns name origins by index;
+#   "run_origin", "run_counter", "run_length", "run_content": each run's id, length and content;
+#   "run_parent" (the index in these columns of the run holding the parent, or -1 for the root),
+#     "run_parent_offset" (the parent's place in that run, 0 for the root) and "run_side" (1 for "R",
+#     0 for "L"); runs are listed in traversal order of their first elements;
+#   "removed_origin", "removed_counter", "removed_length": the removed elements, taken in traversal
+#     order and joined while the next removed element has the same origin and the next counter;
+#   "held_inserts": every held insert as [origin, counter, parent, side, length, content], the parent
+#     null or [origin, counter], ascending by id;
+#   "held_removes": every held remove as [origin, counter, length], ascending by origin, counter, then
+#     length (a remove held twice is listed twice).
+# The encoding depends only on what the sequence holds, not on how its blocks happen to be split.
+# fugue_decode(data) rebuilds the sequence directly from the runs, walking the tree once, and never
+# replays an insert. It is strict: input that fugue_encode would not produce is E_MERGE_SNAPSHOT,
+# including bytes that are not canonical DAG-CBOR, another key or version, columns of different
+# lengths, a run that breaks a rule of fugue_apply_insert, overlapping ids, a parent no run holds,
+# runs that do not hang from the root, runs or removed elements in another order or split, a held
+# insert whose parent is known or a held remove whose range is (either would have been applied), and
+# held ops out of order. For any snapshot b, fugue_encode(fugue_decode(b)) is b, and the decoded
+# sequence has the same fugue_slices, fugue_length and fugue_pending and answers every later op as the
+# original would.
 
 pub record Hlc:
     wall_ms: Int
@@ -966,3 +994,886 @@ pub fn fugue_slices(seq: Fugue) -> List[FugueSlice]:
                 if not merged:
                     set out = list_push(out, FugueSlice(ElementId(piece.origin, piece.start), piece.length, piece.content))
     return out
+
+
+# ---- Snapshots -----------------------------------------------------------------------------------
+
+fn snapshot_error(message: Text) -> StdError:
+    return std_error("E_MERGE_SNAPSHOT", message)
+
+fn id_json(id: ElementId) -> Json:
+    return json_push(json_push(json_array(), json_text(id.origin)), json_int(id.counter))
+
+fn insert_json(op: FugueInsert) -> Json:
+    var parent = json_null()
+    match op.parent:
+        Some(id):
+            set parent = id_json(id)
+        None:
+            pass
+    var out = json_array()
+    set out = json_push(out, json_text(op.id.origin))
+    set out = json_push(out, json_int(op.id.counter))
+    set out = json_push(out, parent)
+    set out = json_push(out, json_text(op.side))
+    set out = json_push(out, json_int(op.length))
+    set out = json_push(out, json_text(op.content))
+    return out
+
+fn range_json(origin: Text, counter: Int, length: Int) -> Json:
+    return json_push(json_push(json_push(json_array(), json_text(origin)), json_int(counter)), json_int(length))
+
+fn remove_compare(a: FugueRemove, b: FugueRemove) -> Int:
+    let order = id_compare(a.start, b.start)
+    if order != 0:
+        return order
+    if a.length < b.length:
+        return -1
+    if a.length > b.length:
+        return 1
+    return 0
+
+fn held_inserts_sorted(items: List[FugueInsert]) -> List[FugueInsert]:
+    var out: List[FugueInsert] = []
+    for item in items:
+        var at = len(out)
+        while at > 0 and id_compare(out[at - 1].id, item.id) > 0:
+            set at = at - 1
+        set out = list_concat(list_push(list_slice(out, 0, at), item), list_slice(out, at, len(out)))
+    return out
+
+fn held_removes_sorted(items: List[FugueRemove]) -> List[FugueRemove]:
+    var out: List[FugueRemove] = []
+    for item in items:
+        var at = len(out)
+        while at > 0 and remove_compare(out[at - 1], item) > 0:
+            set at = at - 1
+        set out = list_concat(list_push(list_slice(out, 0, at), item), list_slice(out, at, len(out)))
+    return out
+
+fn int_column(values: List[Int]) -> Json:
+    var out = json_array()
+    for value in values:
+        set out = json_push(out, json_int(value))
+    return out
+
+pub fn fugue_encode(seq: Fugue) -> Result[Bytes, StdError]:
+    # The runs in traversal order of their first elements, with their origins as text for now.
+    var run_ops: List[FugueInsert] = []
+    var origin_seen: Map[Text, Int] = {}
+    var gone_origins: List[Text] = []
+    var gone_counters: List[Int] = []
+    var gone_lengths: List[Int] = []
+    var gone_origin = ""
+    var gone_start = 0
+    var gone_length = 0
+    for block in seq.blocks:
+        for piece in block.pieces:
+            if piece.start == piece.run:
+                match run_get(seq, piece.origin, piece.run):
+                    Some(run):
+                        set run_ops = list_push(run_ops, run.op)
+                        set origin_seen = map_set(origin_seen, piece.origin, 0)
+                    None:
+                        return Err(snapshot_error(f"the sequence has no run for its piece at {id_text(ElementId(piece.origin, piece.start))}"))
+            if not piece.visible:
+                if gone_length > 0 and gone_origin == piece.origin and gone_start + gone_length == piece.start:
+                    set gone_length = gone_length + piece.length
+                else:
+                    if gone_length > 0:
+                        set gone_origins = list_push(gone_origins, gone_origin)
+                        set gone_counters = list_push(gone_counters, gone_start)
+                        set gone_lengths = list_push(gone_lengths, gone_length)
+                    set gone_origin = piece.origin
+                    set gone_start = piece.start
+                    set gone_length = piece.length
+    if gone_length > 0:
+        set gone_origins = list_push(gone_origins, gone_origin)
+        set gone_counters = list_push(gone_counters, gone_start)
+        set gone_lengths = list_push(gone_lengths, gone_length)
+    # Origins ascending (map keys iterate in that order), as indexes.
+    var origins = json_array()
+    var rank = 0
+    for name in origin_seen:
+        set origins = json_push(origins, json_text(name))
+        set origin_seen = map_set(origin_seen, name, rank)
+        set rank = rank + 1
+    # Each run's place among the runs in id order, to find the run holding each parent by binary
+    # search on origin rank * span + counter.
+    var span = 1
+    for op in run_ops:
+        if op.id.counter + op.length + 1 > span:
+            set span = op.id.counter + op.length + 1
+        match op.parent:
+            Some(parent):
+                if parent.counter + 1 > span:
+                    set span = parent.counter + 1
+            None:
+                pass
+    var id_keys: List[Int] = []
+    for op in run_ops:
+        set id_keys = list_push(id_keys, origin_seen[op.id.origin] * span + op.id.counter)
+    let by_id = list_argsort(id_keys)
+    var sorted_keys: List[Int] = []
+    for at in by_id:
+        set sorted_keys = list_push(sorted_keys, id_keys[at])
+    var run_origin = json_array()
+    var run_counter = json_array()
+    var run_length = json_array()
+    var run_parent = json_array()
+    var run_parent_counter = json_array()
+    var run_side = json_array()
+    var run_content = json_array()
+    for op in run_ops:
+        set run_origin = json_push(run_origin, json_int(origin_seen[op.id.origin]))
+        set run_counter = json_push(run_counter, json_int(op.id.counter))
+        set run_length = json_push(run_length, json_int(op.length))
+        match op.parent:
+            None:
+                set run_parent = json_push(run_parent, json_int(-1))
+                set run_parent_counter = json_push(run_parent_counter, json_int(0))
+            Some(parent):
+                match map_get(origin_seen, parent.origin):
+                    Some(parent_rank):
+                        let wanted = parent_rank * span + parent.counter
+                        var low = 0
+                        var high = len(sorted_keys) - 1
+                        while low < high:
+                            let middle = (low + high + 1) // 2
+                            if sorted_keys[middle] <= wanted:
+                                set low = middle
+                            else:
+                                set high = middle - 1
+                        let holder = by_id[low]
+                        let offset = wanted - sorted_keys[low]
+                        if sorted_keys[low] > wanted or offset >= run_ops[holder].length:
+                            return Err(snapshot_error(f"the sequence has no run holding {id_text(parent)}"))
+                        set run_parent = json_push(run_parent, json_int(holder))
+                        set run_parent_counter = json_push(run_parent_counter, json_int(offset))
+                    None:
+                        return Err(snapshot_error(f"the sequence has no run holding {id_text(parent)}"))
+        if op.side == "R":
+            set run_side = json_push(run_side, json_int(1))
+        else:
+            set run_side = json_push(run_side, json_int(0))
+        set run_content = json_push(run_content, json_text(op.content))
+    var removed_origin = json_array()
+    for name in gone_origins:
+        set removed_origin = json_push(removed_origin, json_int(origin_seen[name]))
+    var held_inserts = json_array()
+    for op in held_inserts_sorted(seq.held_inserts):
+        set held_inserts = json_push(held_inserts, insert_json(op))
+    var held_removes = json_array()
+    for op in held_removes_sorted(seq.held_removes):
+        set held_removes = json_push(held_removes, range_json(op.start.origin, op.start.counter, op.length))
+    var root = json_object()
+    set root = json_set(root, "fugue", json_int(1))
+    set root = json_set(root, "origins", origins)
+    set root = json_set(root, "run_origin", run_origin)
+    set root = json_set(root, "run_counter", run_counter)
+    set root = json_set(root, "run_length", run_length)
+    set root = json_set(root, "run_parent", run_parent)
+    set root = json_set(root, "run_parent_offset", run_parent_counter)
+    set root = json_set(root, "run_side", run_side)
+    set root = json_set(root, "run_content", run_content)
+    set root = json_set(root, "removed_origin", removed_origin)
+    set root = json_set(root, "removed_counter", int_column(gone_counters))
+    set root = json_set(root, "removed_length", int_column(gone_lengths))
+    set root = json_set(root, "held_inserts", held_inserts)
+    set root = json_set(root, "held_removes", held_removes)
+    return dagcbor_encode(root)
+
+# ---- reading a snapshot ----
+
+fn snapshot_array(value: Json, what: Text) -> Result[Int, StdError]:
+    if json_is_null(value):
+        return Err(snapshot_error(f"{what} must be a list"))
+    match json_keys(value):
+        Ok(keys):
+            return Err(snapshot_error(f"{what} must be a list, not a map"))
+        Err(problem):
+            pass
+    match json_try_index(value, 0):
+        Ok(first):
+            return Ok(json_len(value))
+        Err(problem):
+            if json_error_code(problem) == "E_JSON_INDEX":
+                return Ok(0)
+            return Err(snapshot_error(f"{what} must be a list"))
+
+fn snapshot_column(root: Json, key: Text, size: Int) -> Result[List[Int], StdError]:
+    let value = json_get(root, key)
+    let found = snapshot_array(value, key)?
+    if found != size:
+        return Err(snapshot_error(f"{key} has {found} items, not {size}"))
+    # Every item must be an integer: in the JSON text of a list of integers there is no point,
+    # exponent, quote, nested bracket or brace, and no letter of null, true or false.
+    let text = json_stringify(value)
+    for mark in [".", "e", "E", "\"", "{", "n", "t", "f"]:
+        if text_find(text, mark, 0) >= 0:
+            return Err(snapshot_error(f"{key} must hold integers"))
+    if text_find(text, "[", 1) >= 0:
+        return Err(snapshot_error(f"{key} must hold integers"))
+    return Ok(json_as_int_list(value))
+
+fn snapshot_tuple(value: Json, size: Int, what: Text) -> Result[Int, StdError]:
+    let found = snapshot_array(value, what)?
+    if found != size:
+        return Err(snapshot_error(f"{what} must have {size} items, not {found}"))
+    return Ok(found)
+
+fn snapshot_text(value: Json, what: Text) -> Result[Text, StdError]:
+    match json_try_text(value):
+        Ok(text):
+            return Ok(text)
+        Err(problem):
+            return Err(snapshot_error(f"{what} must be text"))
+
+fn snapshot_int(value: Json, what: Text) -> Result[Int, StdError]:
+    match json_try_int(value):
+        Ok(number):
+            return Ok(number)
+        Err(problem):
+            return Err(snapshot_error(f"{what} must be an integer"))
+
+fn snapshot_checked_id(id: ElementId) -> Result[ElementId, StdError]:
+    match check_id(id):
+        Ok(found):
+            return Ok(found)
+        Err(problem):
+            return Err(snapshot_error(problem.message))
+
+fn snapshot_id(value: Json, what: Text) -> Result[ElementId, StdError]:
+    let size = snapshot_tuple(value, 2, what)?
+    let origin = snapshot_text(json_index(value, 0), what + " origin")?
+    let counter = snapshot_int(json_index(value, 1), what + " counter")?
+    return snapshot_checked_id(ElementId(origin, counter))
+
+fn snapshot_insert(value: Json, what: Text) -> Result[FugueInsert, StdError]:
+    let size = snapshot_tuple(value, 6, what)?
+    let origin = snapshot_text(json_index(value, 0), what + " origin")?
+    let counter = snapshot_int(json_index(value, 1), what + " counter")?
+    var parent: Option[ElementId] = None
+    let parent_json = json_index(value, 2)
+    if not json_is_null(parent_json):
+        let found = snapshot_id(parent_json, what + " parent")?
+        set parent = Some(found)
+    let side = snapshot_text(json_index(value, 3), what + " side")?
+    let length = snapshot_int(json_index(value, 4), what + " length")?
+    let content = snapshot_text(json_index(value, 5), what + " content")?
+    let op = FugueInsert(ElementId(origin, counter), parent, side, length, content)
+    match check_insert(op):
+        Ok(checked):
+            return Ok(checked)
+        Err(problem):
+            return Err(snapshot_error(problem.message))
+
+fn snapshot_range(value: Json, what: Text) -> Result[FugueRemove, StdError]:
+    let size = snapshot_tuple(value, 3, what)?
+    let origin = snapshot_text(json_index(value, 0), what + " origin")?
+    let counter = snapshot_int(json_index(value, 1), what + " counter")?
+    let length = snapshot_int(json_index(value, 2), what + " length")?
+    let start = snapshot_checked_id(ElementId(origin, counter))?
+    if length < 1:
+        return Err(snapshot_error(f"{what} covers at least one element, not {length}"))
+    return Ok(FugueRemove(start, length))
+
+fn snapshot_keys() -> List[Text]:
+    return ["fugue", "held_inserts", "held_removes", "origins", "removed_counter", "removed_length", "removed_origin", "run_content", "run_counter", "run_length", "run_origin", "run_parent", "run_parent_offset", "run_side"]
+
+pub fn fugue_decode(data: Bytes) -> Result[Fugue, StdError]:
+    var root = json_null()
+    match dagcbor_decode(data):
+        Ok(value):
+            set root = value
+        Err(problem):
+            return Err(snapshot_error("a snapshot is canonical DAG-CBOR: " + problem.message))
+    match json_keys(root):
+        Ok(keys):
+            if sort(keys) != snapshot_keys():
+                return Err(snapshot_error("a snapshot is a map of fugue, origins, the run and removed columns, held_inserts and held_removes"))
+        Err(problem):
+            return Err(snapshot_error("a snapshot is a map"))
+    let version = snapshot_int(json_get(root, "fugue"), "the snapshot version")?
+    if version != 1:
+        return Err(snapshot_error(f"snapshot version {version} is not supported (1)"))
+
+    # Origins, ascending and each once.
+    let origins_json = json_get(root, "origins")
+    let origin_count = snapshot_array(origins_json, "origins")?
+    var names: List[Text] = []
+    var index = 0
+    while index < origin_count:
+        let name = snapshot_text(json_index(origins_json, index), "an origin")?
+        if text_find(name, "\u{0}", 0) >= 0:
+            return Err(snapshot_error("an origin cannot contain U+0000"))
+        if index > 0 and not (names[index - 1] < name):
+            return Err(snapshot_error("origins are listed ascending, each once"))
+        set names = list_push(names, name)
+        set index = index + 1
+
+    # The run columns.
+    let contents_json = json_get(root, "run_content")
+    let count = snapshot_array(contents_json, "run_content")?
+    let run_origin = snapshot_column(root, "run_origin", count)?
+    let run_counter = snapshot_column(root, "run_counter", count)?
+    let run_length = snapshot_column(root, "run_length", count)?
+    let run_parent = snapshot_column(root, "run_parent", count)?
+    let run_parent_offset = snapshot_column(root, "run_parent_offset", count)?
+    let run_side = snapshot_column(root, "run_side", count)?
+    var contents: List[Text] = []
+    var used: List[Bool] = []
+    set index = 0
+    while index < origin_count:
+        set used = list_push(used, false)
+        set index = index + 1
+    var top = 0
+    set index = 0
+    while index < count:
+        let content = snapshot_text(json_index(contents_json, index), "a run's content")?
+        set contents = list_push(contents, content)
+        let origin = run_origin[index]
+        let counter = run_counter[index]
+        let length = run_length[index]
+        let parent = run_parent[index]
+        let side = run_side[index]
+        if origin < 0 or origin >= origin_count:
+            return Err(snapshot_error("a run names an origin the snapshot does not list"))
+        if parent < -1 or parent >= count:
+            return Err(snapshot_error("a run's parent names a run the snapshot does not list"))
+        if counter < 0 or run_parent_offset[index] < 0:
+            return Err(snapshot_error("counters and offsets are not negative"))
+        if length < 1:
+            return Err(snapshot_error(f"a run has at least one element, not {length}"))
+        if len(content) != length:
+            return Err(snapshot_error(f"a run has length {length} but its content has {len(content)} characters"))
+        if side != 0 and side != 1:
+            return Err(snapshot_error("a run's side is 0 (L) or 1 (R)"))
+        if parent == -1 and (side != 1 or run_parent_offset[index] != 0):
+            return Err(snapshot_error("children of the root are on side R, with parent offset 0"))
+        set used = list_set(used, origin, true)
+        if counter + length > top:
+            set top = counter + length
+        set index = index + 1
+    # Every parent lies inside the run it names.
+    var widest = 0
+    set index = 0
+    while index < count:
+        let parent = run_parent[index]
+        if parent >= 0 and run_parent_offset[index] >= run_length[parent]:
+            return Err(snapshot_error("a run's parent offset lies past the end of the run it names"))
+        if run_length[index] > widest:
+            set widest = run_length[index]
+        set index = index + 1
+    for flag in used:
+        if not flag:
+            return Err(snapshot_error("every listed origin is used by a run"))
+    let span = top + 1
+
+    # Runs in id order (origins are ranked by their order in the list); ids may not overlap.
+    var keys: List[Int] = []
+    set index = 0
+    while index < count:
+        set keys = list_push(keys, run_origin[index] * span + run_counter[index])
+        set index = index + 1
+    let order = list_argsort(keys)
+    var position = 1
+    while position < count:
+        let before = order[position - 1]
+        let after = order[position]
+        if run_origin[before] == run_origin[after] and run_counter[before] + run_length[before] > run_counter[after]:
+            return Err(snapshot_error(f"the runs {id_text(ElementId(names[run_origin[before]], run_counter[before]))} and {id_text(ElementId(names[run_origin[after]], run_counter[after]))} overlap"))
+        set position = position + 1
+
+    # Children: every run under its parent element and side, ascending by id within a group.
+    var group_keys: List[Int] = []
+    var parent_runs: List[Int] = []
+    set position = 0
+    while position < count:
+        let at = order[position]
+        var group = 0
+        var parent_run = -1
+        let parent = run_parent[at]
+        if parent >= 0:
+            set parent_run = parent
+            set group = 1 + (parent * widest + run_parent_offset[at]) * 2 + run_side[at]
+        set group_keys = list_push(group_keys, group * count + position)
+        set parent_runs = list_push(parent_runs, parent_run)
+        set position = position + 1
+    let grouped = list_argsort(group_keys)
+    var kids: Map[Text, List[Int]] = {}
+    var child_shards: List[Map[Text, List[ElementId]]] = []
+    var run_shards: List[Map[Text, FugueRun]] = []
+    var place_shards: List[Map[Text, Int]] = []
+    var branches: List[List[Int]] = []
+    let no_children: Map[Text, List[ElementId]] = {}
+    let no_runs: Map[Text, FugueRun] = {}
+    let no_places: Map[Text, Int] = {}
+    let no_ints: List[Int] = []
+    set index = 0
+    while index < shards():
+        set child_shards = list_push(child_shards, no_children)
+        set run_shards = list_push(run_shards, no_runs)
+        set place_shards = list_push(place_shards, no_places)
+        set index = index + 1
+    set index = 0
+    while index < count:
+        set branches = list_push(branches, no_ints)
+        set index = index + 1
+    var start = 0
+    while start < count:
+        let first = grouped[start]
+        let group = group_keys[first] / count
+        var stop = start
+        var members: List[Int] = []
+        var ids: List[ElementId] = []
+        while stop < count and group_keys[grouped[stop]] / count == group:
+            let member = order[grouped[stop]]
+            set members = list_push(members, member)
+            set ids = list_push(ids, ElementId(names[run_origin[member]], run_counter[member]))
+            set stop = stop + 1
+        let head = order[first]
+        var parent: Option[ElementId] = None
+        var side = "R"
+        if run_parent[head] >= 0:
+            let holder = run_parent[head]
+            set parent = Some(ElementId(names[run_origin[holder]], run_counter[holder] + run_parent_offset[head]))
+            if run_side[head] == 0:
+                set side = "L"
+        let key = child_key(parent, side)
+        set kids = map_set(kids, key, members)
+        let shard = child_shard(parent)
+        var shard_map = child_shards[shard]
+        set child_shards = list_set(child_shards, shard, no_children)
+        set shard_map = map_set(shard_map, key, ids)
+        set child_shards = list_set(child_shards, shard, shard_map)
+        let parent_run = parent_runs[first]
+        if parent_run >= 0:
+            let offset = run_parent_offset[head]
+            var offsets = branches[parent_run]
+            set branches = list_set(branches, parent_run, no_ints)
+            if len(offsets) == 0 or offsets[len(offsets) - 1] != offset:
+                set offsets = list_push(offsets, offset)
+            set branches = list_set(branches, parent_run, offsets)
+        set start = stop
+
+    # Walk the tree once. A task is (run, offset, emit): visit the subtree of that element, or emit
+    # just the element. Along a run, elements with no explicit children are emitted as one stretch.
+    var piece_runs: List[Int] = []
+    var piece_starts: List[Int] = []
+    var piece_lengths: List[Int] = []
+    var firsts_seen = 0
+    var task_runs: List[Int] = []
+    var task_offsets: List[Int] = []
+    var task_emits: List[Bool] = []
+    var tasks = 0
+    match map_get(kids, child_key(None, "R")):
+        Some(roots):
+            var back = len(roots) - 1
+            while back >= 0:
+                set task_runs = list_push(task_runs, roots[back])
+                set task_offsets = list_push(task_offsets, 0)
+                set task_emits = list_push(task_emits, false)
+                set tasks = tasks + 1
+                set back = back - 1
+        None:
+            pass
+    # The task being worked on; when `has_current` is false the next one is popped.
+    var has_current = false
+    var run = 0
+    var offset = 0
+    var emit_only = false
+    while has_current or tasks > 0:
+        if not has_current:
+            set tasks = tasks - 1
+            set run = task_runs[tasks]
+            set offset = task_offsets[tasks]
+            set emit_only = task_emits[tasks]
+        set has_current = false
+        let length = run_length[run]
+        var emit_end = offset + 1
+        var expand = false
+        if not emit_only:
+            # The first offset at or after this one with explicit children.
+            let found = branches[run]
+            var low = 0
+            var high = len(found) - 1
+            var branch = length
+            while low <= high:
+                let middle = (low + high) / 2
+                if found[middle] >= offset:
+                    set branch = found[middle]
+                    set high = middle - 1
+                else:
+                    set low = middle + 1
+            if branch == offset:
+                set expand = true
+            else:
+                set emit_end = branch
+        if expand:
+            let origin = names[run_origin[run]]
+            let counter = run_counter[run] + offset
+            let element = Some(ElementId(origin, counter))
+            let no_kids: List[Int] = []
+            var rights = no_kids
+            match map_get(kids, child_key(element, "R")):
+                Some(found):
+                    set rights = found
+                None:
+                    pass
+            var lefts = no_kids
+            match map_get(kids, child_key(element, "L")):
+                Some(found):
+                    set lefts = found
+                None:
+                    pass
+            var implicit_pending = offset + 1 < length
+            var right_count = len(rights)
+            if implicit_pending:
+                set right_count = right_count + 1
+            if len(lefts) == 0 and right_count == 1:
+                # One child, on the right, and nothing on the left: emit the element and go on to
+                # that child without touching the stack (a run typed after another is this case).
+                if offset == 0:
+                    if run != firsts_seen:
+                        return Err(snapshot_error("the runs are not listed in traversal order of their first elements"))
+                    set firsts_seen = firsts_seen + 1
+                let pieces = len(piece_runs)
+                if pieces > 0 and piece_runs[pieces - 1] == run and piece_starts[pieces - 1] + piece_lengths[pieces - 1] == offset:
+                    set piece_lengths = list_set(piece_lengths, pieces - 1, piece_lengths[pieces - 1] + 1)
+                else:
+                    set piece_runs = list_push(piece_runs, run)
+                    set piece_starts = list_push(piece_starts, offset)
+                    set piece_lengths = list_push(piece_lengths, 1)
+                set has_current = true
+                set emit_only = false
+                if implicit_pending:
+                    set offset = offset + 1
+                else:
+                    set run = rights[0]
+                    set offset = 0
+            else:
+                # Push the right children (the run's next element among them, by id) from last to
+                # first, then the element itself, then the left children from last to first.
+                # Pushing overwrites the slot above the top, so the lists never shrink.
+                var back = len(rights) - 1
+                while back >= -1:
+                    var push_run = -1
+                    var push_offset = 0
+                    var push_emit = false
+                    if back >= 0:
+                        let child = rights[back]
+                        if implicit_pending and (names[run_origin[child]] < origin or (names[run_origin[child]] == origin and run_counter[child] < counter + 1)):
+                            set push_run = run
+                            set push_offset = offset + 1
+                            set implicit_pending = false
+                        else:
+                            set push_run = child
+                            set back = back - 1
+                    else:
+                        if implicit_pending:
+                            set push_run = run
+                            set push_offset = offset + 1
+                            set implicit_pending = false
+                        else:
+                            set push_run = run
+                            set push_offset = offset
+                            set push_emit = true
+                            set back = back - 1
+                    if tasks < len(task_runs):
+                        set task_runs = list_set(task_runs, tasks, push_run)
+                        set task_offsets = list_set(task_offsets, tasks, push_offset)
+                        set task_emits = list_set(task_emits, tasks, push_emit)
+                    else:
+                        set task_runs = list_push(task_runs, push_run)
+                        set task_offsets = list_push(task_offsets, push_offset)
+                        set task_emits = list_push(task_emits, push_emit)
+                    set tasks = tasks + 1
+                set back = len(lefts) - 1
+                while back >= 0:
+                    if tasks < len(task_runs):
+                        set task_runs = list_set(task_runs, tasks, lefts[back])
+                        set task_offsets = list_set(task_offsets, tasks, 0)
+                        set task_emits = list_set(task_emits, tasks, false)
+                    else:
+                        set task_runs = list_push(task_runs, lefts[back])
+                        set task_offsets = list_push(task_offsets, 0)
+                        set task_emits = list_push(task_emits, false)
+                    set tasks = tasks + 1
+                    set back = back - 1
+        else:
+            # Emit [offset, emit_end) of the run, then go on along the run.
+            if offset == 0:
+                if run != firsts_seen:
+                    return Err(snapshot_error("the runs are not listed in traversal order of their first elements"))
+                set firsts_seen = firsts_seen + 1
+            let pieces = len(piece_runs)
+            if pieces > 0 and piece_runs[pieces - 1] == run and piece_starts[pieces - 1] + piece_lengths[pieces - 1] == offset:
+                set piece_lengths = list_set(piece_lengths, pieces - 1, piece_lengths[pieces - 1] + emit_end - offset)
+            else:
+                set piece_runs = list_push(piece_runs, run)
+                set piece_starts = list_push(piece_starts, offset)
+                set piece_lengths = list_push(piece_lengths, emit_end - offset)
+            if not emit_only and emit_end < length:
+                set has_current = true
+                set offset = emit_end
+    if firsts_seen != count:
+        return Err(snapshot_error("some runs do not hang from the root"))
+    return snapshot_finish(root, names, run_origin, run_counter, run_length, run_parent, run_parent_offset, run_side, contents, span, branches, child_shards, run_shards, place_shards, piece_runs, piece_starts, piece_lengths)
+
+fn int_min(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+fn int_max(a: Int, b: Int) -> Int:
+    if a > b:
+        return a
+    return b
+
+fn run_insert(names: List[Text], run_origin: List[Int], run_counter: List[Int], run_length: List[Int], run_parent: List[Int], run_parent_offset: List[Int], run_side: List[Int], contents: List[Text], run: Int) -> FugueInsert:
+    var parent: Option[ElementId] = None
+    var side = "R"
+    if run_parent[run] >= 0:
+        let holder = run_parent[run]
+        set parent = Some(ElementId(names[run_origin[holder]], run_counter[holder] + run_parent_offset[run]))
+    if run_side[run] == 0:
+        set side = "L"
+    return FugueInsert(ElementId(names[run_origin[run]], run_counter[run]), parent, side, run_length[run], contents[run])
+
+# The rest of fugue_decode: removed elements, pieces, blocks and the lookup tables, then held ops.
+fn snapshot_finish(root: Json, names: List[Text], run_origin: List[Int], run_counter: List[Int], run_length: List[Int], run_parent: List[Int], run_parent_offset: List[Int], run_side: List[Int], contents: List[Text], span: Int, branches: List[List[Int]], child_shards: List[Map[Text, List[ElementId]]], run_shards_in: List[Map[Text, FugueRun]], place_shards_in: List[Map[Text, Int]], piece_runs: List[Int], piece_starts: List[Int], piece_lengths: List[Int]) -> Result[Fugue, StdError]:
+    let count = len(run_origin)
+    let origin_count = len(names)
+    let removed_count = snapshot_array(json_get(root, "removed_counter"), "removed_counter")?
+    let gone_origin = snapshot_column(root, "removed_origin", removed_count)?
+    let gone_counter = snapshot_column(root, "removed_counter", removed_count)?
+    let gone_length = snapshot_column(root, "removed_length", removed_count)?
+    var gone_keys: List[Int] = []
+    var index = 0
+    while index < removed_count:
+        if gone_origin[index] < 0 or gone_origin[index] >= origin_count:
+            return Err(snapshot_error("a removed range names an origin the snapshot does not list"))
+        if gone_counter[index] < 0 or gone_length[index] < 1:
+            return Err(snapshot_error("a removed range starts at a counter of 0 or more and covers at least one element"))
+        if gone_counter[index] + gone_length[index] >= span:
+            return Err(snapshot_error("no run holds a removed range"))
+        set gone_keys = list_push(gone_keys, gone_origin[index] * span + gone_counter[index])
+        set index = index + 1
+    let gone_order = list_argsort(gone_keys)
+    var gone_sorted: List[Int] = []
+    for at in gone_order:
+        set gone_sorted = list_push(gone_sorted, gone_keys[at])
+    set index = 1
+    while index < removed_count:
+        let before = gone_order[index - 1]
+        let after = gone_order[index]
+        if gone_origin[before] == gone_origin[after] and gone_counter[before] + gone_length[before] > gone_counter[after]:
+            return Err(snapshot_error("removed ranges overlap"))
+        set index = index + 1
+
+    # Split the walked stretches by visibility. Counters below are absolute.
+    var out_runs: List[Int] = []
+    var out_starts: List[Int] = []
+    var out_lengths: List[Int] = []
+    var out_visible: List[Bool] = []
+    var at_piece = 0
+    while at_piece < len(piece_runs):
+        let run = piece_runs[at_piece]
+        let origin = run_origin[run]
+        let first = run_counter[run] + piece_starts[at_piece]
+        let end = first + piece_lengths[at_piece]
+        var g = removed_count
+        if removed_count > 0:
+            let key = origin * span + first
+            var low = 0
+            var high = removed_count - 1
+            var floor = -1
+            while low <= high:
+                let middle = (low + high) / 2
+                if gone_sorted[middle] <= key:
+                    set floor = middle
+                    set low = middle + 1
+                else:
+                    set high = middle - 1
+            if floor < 0:
+                set g = 0
+            else:
+                let candidate = gone_order[floor]
+                if gone_origin[candidate] != origin or gone_counter[candidate] + gone_length[candidate] <= first:
+                    set g = floor + 1
+                else:
+                    set g = floor
+        var cursor = first
+        while cursor < end:
+            var hidden_from = end
+            var hidden_to = end
+            var range_ends_inside = false
+            if g < removed_count:
+                let range = gone_order[g]
+                if gone_origin[range] == origin and gone_counter[range] < end:
+                    set hidden_from = int_max(gone_counter[range], cursor)
+                    set hidden_to = int_min(gone_counter[range] + gone_length[range], end)
+                    set range_ends_inside = gone_counter[range] + gone_length[range] <= end
+            var stretch_start = cursor
+            var stretch_stop = hidden_from
+            var visible = true
+            var pass_number = 0
+            while pass_number < 2:
+                if stretch_stop > stretch_start:
+                    let size = len(out_runs)
+                    if size > 0 and out_runs[size - 1] == run and out_visible[size - 1] == visible and out_starts[size - 1] + out_lengths[size - 1] == stretch_start:
+                        set out_lengths = list_set(out_lengths, size - 1, out_lengths[size - 1] + stretch_stop - stretch_start)
+                    else:
+                        set out_runs = list_push(out_runs, run)
+                        set out_starts = list_push(out_starts, stretch_start)
+                        set out_lengths = list_push(out_lengths, stretch_stop - stretch_start)
+                        set out_visible = list_push(out_visible, visible)
+                set stretch_start = hidden_from
+                set stretch_stop = hidden_to
+                set visible = false
+                set pass_number = pass_number + 1
+            if range_ends_inside:
+                set g = g + 1
+            set cursor = hidden_to
+        set at_piece = at_piece + 1
+
+    # The removed columns fugue_encode would write for these pieces must be the ones given.
+    var listed = 0
+    var current_origin = -1
+    var current_start = 0
+    var current_length = 0
+    var mismatch = false
+    set index = 0
+    while index <= len(out_runs):
+        var flush = index == len(out_runs)
+        var origin = -1
+        if not flush:
+            set origin = run_origin[out_runs[index]]
+        if not flush and not out_visible[index]:
+            if current_length > 0 and current_origin == origin and current_start + current_length == out_starts[index]:
+                set current_length = current_length + out_lengths[index]
+            else:
+                set flush = true
+        if flush and current_length > 0:
+            if listed >= removed_count:
+                set mismatch = true
+            else:
+                if gone_origin[listed] != current_origin or gone_counter[listed] != current_start or gone_length[listed] != current_length:
+                    set mismatch = true
+            set listed = listed + 1
+            set current_length = 0
+        if index < len(out_runs) and not out_visible[index] and current_length == 0:
+            set current_origin = origin
+            set current_start = out_starts[index]
+            set current_length = out_lengths[index]
+        set index = index + 1
+    if mismatch or listed != removed_count:
+        return Err(snapshot_error("the removed ranges are not the ones the sequence's encoding lists"))
+
+    # Blocks of 64 pieces (half the limit, so the next inserts do not split them at once), and where
+    # each piece is.
+    var place_shards = place_shards_in
+    let no_places: Map[Text, Int] = {}
+    var blocks: List[FugueBlock] = []
+    var current: List[FuguePiece] = []
+    var current_visible = 0
+    var total_visible = 0
+    let fill = block_limit() / 2
+    set index = 0
+    while index < len(out_runs):
+        if len(current) == fill:
+            set blocks = list_push(blocks, FugueBlock(len(blocks), current_visible, current))
+            let fresh: List[FuguePiece] = []
+            set current = fresh
+            set current_visible = 0
+        let run = out_runs[index]
+        let origin = names[run_origin[run]]
+        let start = out_starts[index]
+        let length = out_lengths[index]
+        let from = start - run_counter[run]
+        var content = contents[run]
+        if from != 0 or length != run_length[run]:
+            set content = text_slice(content, from, from + length)
+        set current = list_push(current, FuguePiece(origin, run_counter[run], start, length, out_visible[index], content))
+        if out_visible[index]:
+            set current_visible = current_visible + length
+            set total_visible = total_visible + length
+        let shard = shard_of(start)
+        var shard_map = place_shards[shard]
+        set place_shards = list_set(place_shards, shard, no_places)
+        set shard_map = map_set(shard_map, element_key(origin, start), len(blocks))
+        set place_shards = list_set(place_shards, shard, shard_map)
+        set index = index + 1
+    if len(current) > 0:
+        set blocks = list_push(blocks, FugueBlock(len(blocks), current_visible, current))
+
+    # Each origin's piece starts, ascending, in chunks.
+    var start_keys: List[Int] = []
+    set index = 0
+    while index < len(out_runs):
+        set start_keys = list_push(start_keys, run_origin[out_runs[index]] * span + out_starts[index])
+        set index = index + 1
+    let start_order = list_argsort(start_keys)
+    var starts: Map[Text, FugueStarts] = {}
+    set index = 0
+    while index < len(start_order):
+        let origin = run_origin[out_runs[start_order[index]]]
+        var firsts: List[Int] = []
+        var chunks: List[List[Int]] = []
+        var chunk: List[Int] = []
+        while index < len(start_order) and run_origin[out_runs[start_order[index]]] == origin:
+            if len(chunk) == fill:
+                set firsts = list_push(firsts, chunk[0])
+                set chunks = list_push(chunks, chunk)
+                let fresh: List[Int] = []
+                set chunk = fresh
+            set chunk = list_push(chunk, out_starts[start_order[index]])
+            set index = index + 1
+        set firsts = list_push(firsts, chunk[0])
+        set chunks = list_push(chunks, chunk)
+        set starts = map_set(starts, names[origin], FugueStarts(firsts, chunks))
+
+    var run_shards = run_shards_in
+    let no_runs: Map[Text, FugueRun] = {}
+    set index = 0
+    while index < count:
+        let op = run_insert(names, run_origin, run_counter, run_length, run_parent, run_parent_offset, run_side, contents, index)
+        let shard = shard_of(op.id.counter)
+        var shard_map = run_shards[shard]
+        set run_shards = list_set(run_shards, shard, no_runs)
+        set shard_map = map_set(shard_map, element_key(op.id.origin, op.id.counter), FugueRun(op, branches[index]))
+        set run_shards = list_set(run_shards, shard, shard_map)
+        set index = index + 1
+    var seq = Fugue(blocks, len(blocks), total_visible, run_shards, starts, place_shards, child_shards, [], [])
+
+    # Held ops: each must still be waiting, and they are listed in order.
+    let inserts_json = json_get(root, "held_inserts")
+    let insert_count = snapshot_array(inserts_json, "held_inserts")?
+    set index = 0
+    while index < insert_count:
+        let op = snapshot_insert(json_index(inserts_json, index), "a held insert")?
+        if index > 0 and id_compare(seq.held_inserts[index - 1].id, op.id) >= 0:
+            return Err(snapshot_error("held inserts are listed ascending by id"))
+        if parent_known(seq, op):
+            return Err(snapshot_error(f"the held insert {id_text(op.id)} has a known parent, so it would have been applied"))
+        match insert_seen(seq, op):
+            Ok(seen):
+                if seen:
+                    return Err(snapshot_error(f"the held insert {id_text(op.id)} is already applied"))
+            Err(problem):
+                return Err(snapshot_error(problem.message))
+        set seq = with_held(seq, list_push(seq.held_inserts, op), seq.held_removes)
+        set index = index + 1
+    let removes_json = json_get(root, "held_removes")
+    let remove_count = snapshot_array(removes_json, "held_removes")?
+    set index = 0
+    while index < remove_count:
+        let op = snapshot_range(json_index(removes_json, index), "a held remove")?
+        if index > 0 and remove_compare(seq.held_removes[index - 1], op) > 0:
+            return Err(snapshot_error("held removes are listed ascending by origin, counter and length"))
+        if remove_known(seq, op):
+            return Err(snapshot_error(f"the held remove at {id_text(op.start)} covers known elements, so it would have been applied"))
+        set seq = with_held(seq, seq.held_inserts, list_push(seq.held_removes, op))
+        set index = index + 1
+    return Ok(seq)

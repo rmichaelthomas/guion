@@ -804,3 +804,353 @@ fn main() -> Int:
     );
     run("lww", &source, &[]);
 }
+
+// ---- snapshots -----------------------------------------------------------------------------------
+
+/// The seeded three-writer scripts again, but every delivery and every local edit starts from
+/// `fugue_decode(fugue_encode(seq))` instead of `seq`. Each round trip must give back the same bytes,
+/// slices, length and pending count; the transcript is then replayed on the reference, so every later
+/// local insert's parent and side, every local remove's ids and every final list must still be
+/// Algorithm 1's.
+#[test]
+fn five_hundred_scripts_run_through_snapshots_and_match_algorithm_1() {
+    let mut source = fixture("scripts.gu");
+    for (from, to) in [
+        (
+            "fn deliver(seq: Fugue, op: Op) -> Fugue:\n    if op.kind",
+            "fn deliver(given: Fugue, op: Op) -> Fugue:\n    let seq = roundtrip(given)\n    if op.kind",
+        ),
+        (
+            "fugue_insert_at(seqs[w],",
+            "fugue_insert_at(roundtrip(seqs[w]),",
+        ),
+        (
+            "fugue_remove_at(seqs[w],",
+            "fugue_remove_at(roundtrip(seqs[w]),",
+        ),
+    ] {
+        assert!(source.contains(from), "the fixture still has {from:?}");
+        source = source.replace(from, to);
+    }
+    source.push_str(
+        r#"
+fn roundtrip(seq: Fugue) -> Fugue:
+    let bytes = unwrap(fugue_encode(seq))
+    let back = unwrap(fugue_decode(bytes))
+    assert(unwrap(fugue_encode(back)) == bytes)
+    assert(slices_text(back) == slices_text(seq))
+    assert(fugue_length(back) == fugue_length(seq))
+    assert(fugue_pending(back) == fugue_pending(seq))
+    return back
+"#,
+    );
+    let transcript = run("snapshot-scripts", &source, &["0", "500"]);
+    assert_eq!(replay(&transcript), 500);
+}
+
+/// The laws on larger sequences: two writers edit apart with removes and held ops; at random points
+/// a snapshot is taken, and the same later ops are applied to the original and to the decoded copy.
+/// The two must end with the same encoding (so the same state), slices, length and pending count.
+#[test]
+fn snapshots_answer_later_ops_as_the_original_does() {
+    let out = run(
+        "snapshot-laws",
+        &format!(
+            "{PRELUDE}{}",
+            r#"
+record Edit:
+    kind: Text
+    insert: FugueInsert
+    remove: FugueRemove
+
+fn apply(seq: Fugue, edit: Edit) -> Fugue:
+    if edit.kind == "I":
+        return unwrap(fugue_apply_insert(seq, edit.insert))
+    return unwrap(fugue_apply_remove(seq, edit.remove))
+
+fn main() -> Int:
+    var trial = 0
+    var checked = 0
+    while trial < 20:
+        var rng = random_new(1000 + trial)
+        # Writer b's edits, made on its own copy, then delivered to a in a shuffled order.
+        var a = fugue_new()
+        var b = fugue_new()
+        var edits: List[Edit] = []
+        var step = 0
+        while step < 300:
+            let pick = random_next_range(rng, 0, 10)
+            set rng = pick.rng
+            if pick.value < 7 or fugue_length(b) == 0:
+                let at = random_next_range(rng, 0, fugue_length(b) + 1)
+                set rng = at.rng
+                let size = random_next_range(rng, 1, 6)
+                set rng = size.rng
+                let r = unwrap(fugue_insert_at(b, at.value, ElementId("b", step * 10), size.value, text_slice("vwxyz", 0, size.value)))
+                set b = r.seq
+                set edits = list_push(edits, Edit("I", r.inserts[0], FugueRemove(ElementId("", 0), 1)))
+            else:
+                let at = random_next_range(rng, 0, fugue_length(b))
+                set rng = at.rng
+                let r = unwrap(fugue_remove_at(b, at.value, 1))
+                set b = r.seq
+                for op in r.removes:
+                    set edits = list_push(edits, Edit("X", FugueInsert(ElementId("", 0), None, "R", 1, "x"), op))
+            # a types too.
+            let mine = random_next_range(rng, 0, fugue_length(a) + 1)
+            set rng = mine.rng
+            set a = unwrap(fugue_insert_at(a, mine.value, ElementId("a", step), 1, "a")).seq
+            set step = step + 1
+        # Deliver b's edits to a in reverse, so many are held for a while, taking snapshots on the way.
+        var copy = a
+        var index = len(edits) - 1
+        while index >= 0:
+            set a = apply(a, edits[index])
+            set copy = apply(copy, edits[index])
+            let roll = random_next_range(rng, 0, 25)
+            set rng = roll.rng
+            if roll.value == 0:
+                let bytes = unwrap(fugue_encode(copy))
+                set copy = unwrap(fugue_decode(bytes))
+                assert(unwrap(fugue_encode(copy)) == bytes)
+                assert(text_of(copy) == text_of(a))
+                assert(fugue_pending(copy) == fugue_pending(a))
+                set checked = checked + 1
+            set index = index - 1
+        # Local edits after the last snapshot land in the same places.
+        var more = 0
+        while more < 50:
+            let at = random_next_range(rng, 0, fugue_length(a) + 1)
+            set rng = at.rng
+            set a = unwrap(fugue_insert_at(a, at.value, ElementId("c", more * 2), 2, "cc")).seq
+            set copy = unwrap(fugue_insert_at(copy, at.value, ElementId("c", more * 2), 2, "cc")).seq
+            set more = more + 1
+        assert(unwrap(fugue_encode(copy)) == unwrap(fugue_encode(a)))
+        assert(text_of(copy) == text_of(a))
+        assert(fugue_pending(a) == 0)
+        set trial = trial + 1
+    print(f"checked {checked}")
+    return 0
+"#
+        ),
+        &[],
+    );
+    let checked: usize = out
+        .trim()
+        .strip_prefix("checked ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(checked >= 100, "{out}");
+}
+
+/// fugue_decode refuses whatever fugue_encode would not write, with E_MERGE_SNAPSHOT: every edit of a
+/// valid snapshot below, and 3,000 random one-byte changes and truncations, are either refused or
+/// decode to a sequence that encodes back to exactly the changed bytes.
+#[test]
+fn snapshot_decoding_is_strict() {
+    let out = run(
+        "snapshot-strict",
+        r#"import "std:merge"
+import "std:types"
+import "std:random"
+import "std:json"
+import "std:encoding"
+
+fn code(data: Bytes) -> Text:
+    match fugue_decode(data):
+        Ok(seq):
+            if unwrap(fugue_encode(seq)) == data:
+                return "same"
+            return "DIFFERENT"
+        Err(problem):
+            return problem.code
+
+fn with_item(list: Json, at: Int, value: Json) -> Json:
+    var out = json_array()
+    var index = 0
+    while index < json_len(list):
+        if index == at:
+            set out = json_push(out, value)
+        else:
+            set out = json_push(out, json_index(list, index))
+        set index = index + 1
+    return out
+
+fn swapped(list: Json, a: Int, b: Int) -> Json:
+    return with_item(with_item(list, a, json_index(list, b)), b, json_index(list, a))
+
+fn edited(root: Json, key: Text, value: Json) -> Text:
+    return code(unwrap(dagcbor_encode(json_set(root, key, value))))
+
+fn set_item(root: Json, key: Text, at: Int, value: Json) -> Text:
+    return edited(root, key, with_item(json_get(root, key), at, value))
+
+fn id(origin: Text, counter: Int) -> Json:
+    return json_push(json_push(json_array(), json_text(origin)), json_int(counter))
+
+fn row(origin: Text, counter: Int, parent: Json, side: Text, length: Int, content: Text) -> Json:
+    var out = json_array()
+    set out = json_push(out, json_text(origin))
+    set out = json_push(out, json_int(counter))
+    set out = json_push(out, parent)
+    set out = json_push(out, json_text(side))
+    set out = json_push(out, json_int(length))
+    set out = json_push(out, json_text(content))
+    return out
+
+fn range(origin: Text, counter: Int, length: Int) -> Json:
+    return json_push(json_push(json_push(json_array(), json_text(origin)), json_int(counter)), json_int(length))
+
+fn run_keys() -> List[Text]:
+    return ["run_origin", "run_counter", "run_length", "run_parent", "run_parent_offset", "run_side", "run_content"]
+
+fn main() -> Int:
+    var seq = fugue_new()
+    set seq = unwrap(fugue_insert_at(seq, 0, ElementId("a", 0), 6, "abcdef")).seq
+    set seq = unwrap(fugue_insert_at(seq, 3, ElementId("b", 0), 4, "WXYZ")).seq
+    set seq = unwrap(fugue_insert_at(seq, 10, ElementId("a", 10), 2, "!!")).seq
+    set seq = unwrap(fugue_remove_at(seq, 1, 1)).seq
+    set seq = unwrap(fugue_remove_at(seq, 5, 2)).seq
+    set seq = unwrap(fugue_remove_at(seq, fugue_length(seq) - 2, 2)).seq
+    set seq = unwrap(fugue_apply_insert(seq, FugueInsert(ElementId("h", 4), Some(ElementId("q", 1)), "R", 1, "?")))
+    set seq = unwrap(fugue_apply_insert(seq, FugueInsert(ElementId("h", 0), Some(ElementId("q", 0)), "L", 2, "??")))
+    set seq = unwrap(fugue_apply_remove(seq, FugueRemove(ElementId("q", 0), 2)))
+    set seq = unwrap(fugue_apply_remove(seq, FugueRemove(ElementId("p", 0), 1)))
+    let good = unwrap(fugue_encode(seq))
+    let root = unwrap(dagcbor_decode(good))
+    print(json_stringify(root))
+    print(code(good))
+    print("version " + edited(root, "fugue", json_int(2)))
+    print("extra key " + edited(root, "more", json_int(1)))
+    var missing = json_object()
+    set missing = json_set(missing, "fugue", json_int(1))
+    set missing = json_set(missing, "run_content", json_get(root, "run_content"))
+    print("missing keys " + code(unwrap(dagcbor_encode(missing))))
+    print("a column that is a map " + edited(root, "run_length", json_object()))
+    print("a column one item short " + edited(root, "run_side", with_item(json_array(), 0, json_int(1))))
+    print("a column one item long " + edited(root, "run_side", json_push(json_get(root, "run_side"), json_int(1))))
+    print("a float in a column " + set_item(root, "run_counter", 0, json_float(0.0)))
+    print("text in a column " + set_item(root, "run_counter", 0, json_text("0")))
+    print("null in a column " + set_item(root, "run_counter", 0, json_null()))
+    print("a list in a column " + set_item(root, "run_counter", 0, json_array()))
+    print("origins out of order " + edited(root, "origins", swapped(json_get(root, "origins"), 0, 1)))
+    print("an origin no run uses " + edited(root, "origins", json_push(json_get(root, "origins"), json_text("zzz"))))
+    print("an origin index past the list " + set_item(root, "run_origin", 1, json_int(7)))
+    # Runs swapped in every column (so the parents no longer match either).
+    var swapped_root = root
+    for key in run_keys():
+        set swapped_root = json_set(swapped_root, key, swapped(json_get(root, key), 1, 2))
+    print("runs reordered " + code(unwrap(dagcbor_encode(swapped_root))))
+    print("runs overlap " + set_item(root, "run_counter", 2, json_int(3)))
+    print("a parent past the runs " + set_item(root, "run_parent", 1, json_int(9)))
+    print("a parent offset past its run " + set_item(root, "run_parent_offset", 1, json_int(6)))
+    print("a negative parent offset " + set_item(root, "run_parent_offset", 1, json_int(-1)))
+    print("wrong content length " + set_item(root, "run_content", 1, json_text("WXY")))
+    print("a side that is not 0 or 1 " + set_item(root, "run_side", 1, json_int(2)))
+    print("a left child of the root " + set_item(root, "run_side", 0, json_int(0)))
+    print("a root child with an offset " + set_item(root, "run_parent_offset", 0, json_int(1)))
+    print("a zero-length run " + set_item(root, "run_length", 1, json_int(0)))
+    print("a negative counter " + set_item(root, "run_counter", 0, json_int(-1)))
+    # Two runs that hang from each other and not from the root.
+    var cycle = json_set(root, "run_parent", with_item(with_item(json_get(root, "run_parent"), 1, json_int(2)), 2, json_int(1)))
+    print("cycle " + code(unwrap(dagcbor_encode(cycle))))
+    print(json_stringify(json_get(root, "removed_length")))
+    print("removed split " + code(unwrap(dagcbor_encode(edited_removed(root, 3, 1, 1)))))
+    print("removed reordered " + code(unwrap(dagcbor_encode(swap_removed(root, 0, 1)))))
+    print("removed unknown " + code(unwrap(dagcbor_encode(add_removed(root, 0, 20, 1)))))
+    print("removed past a run " + code(unwrap(dagcbor_encode(add_removed(root, 1, 3, 2)))))
+    print("removed twice " + code(unwrap(dagcbor_encode(add_removed(root, 0, 1, 1)))))
+    print("removed zero length " + set_item(root, "removed_length", 0, json_int(0)))
+    let held = json_get(root, "held_inserts")
+    let held_removes = json_get(root, "held_removes")
+    print("held reordered " + edited(root, "held_inserts", swapped(held, 0, 1)))
+    print("held with a known parent " + edited(root, "held_inserts", with_item(held, 0, row("h", 0, id("a", 0), "L", 2, "??"))))
+    print("held overlapping a run " + edited(root, "held_inserts", with_item(held, 0, row("a", 3, id("q", 0), "L", 2, "??"))))
+    print("held removes reordered " + edited(root, "held_removes", swapped(held_removes, 0, 1)))
+    print("held remove known " + edited(root, "held_removes", json_push(held_removes, range("a", 0, 1))))
+    print("truncated " + code(bytes_slice(good, 0, len(good) - 1)))
+    print("trailing " + code(bytes_join([good, bytes_from_ints([0])])))
+    print("empty " + code(bytes_from_ints([])))
+    # Random one-byte changes and truncations.
+    var rng = random_new(99)
+    var same = 0
+    var refused = 0
+    var other = 0
+    var trial = 0
+    let octets = bytes_to_ints(good)
+    while trial < 3000:
+        let at = random_next_range(rng, 0, len(octets))
+        set rng = at.rng
+        let value = random_next_range(rng, 0, 256)
+        set rng = value.rng
+        var changed = bytes_from_ints(list_set(octets, at.value, value.value))
+        if trial % 10 == 0:
+            set changed = bytes_slice(good, 0, at.value)
+        let result = code(changed)
+        if result == "same":
+            set same = same + 1
+        else:
+            if result == "E_MERGE_SNAPSHOT":
+                set refused = refused + 1
+            else:
+                set other = other + 1
+                print("unexpected " + result)
+        set trial = trial + 1
+    print(f"mutations same {same} refused {refused} other {other}")
+    return 0
+
+# The removed range at `at` cut in two at `cut`.
+fn edited_removed(root: Json, at: Int, cut: Int, unused: Int) -> Json:
+    let origins = json_get(root, "removed_origin")
+    let counters = json_get(root, "removed_counter")
+    let lengths = json_get(root, "removed_length")
+    var o = json_array()
+    var c = json_array()
+    var l = json_array()
+    var index = 0
+    while index < json_len(counters):
+        if index == at:
+            set o = json_push(json_push(o, json_index(origins, index)), json_index(origins, index))
+            set c = json_push(json_push(c, json_index(counters, index)), json_int(json_as_int(json_index(counters, index)) + cut))
+            set l = json_push(json_push(l, json_int(cut)), json_int(json_as_int(json_index(lengths, index)) - cut))
+        else:
+            set o = json_push(o, json_index(origins, index))
+            set c = json_push(c, json_index(counters, index))
+            set l = json_push(l, json_index(lengths, index))
+        set index = index + 1
+    return json_set(json_set(json_set(root, "removed_origin", o), "removed_counter", c), "removed_length", l)
+
+fn swap_removed(root: Json, a: Int, b: Int) -> Json:
+    var out = root
+    for key in ["removed_origin", "removed_counter", "removed_length"]:
+        set out = json_set(out, key, swapped(json_get(root, key), a, b))
+    return out
+
+fn add_removed(root: Json, origin: Int, counter: Int, length: Int) -> Json:
+    var out = json_set(root, "removed_origin", json_push(json_get(root, "removed_origin"), json_int(origin)))
+    set out = json_set(out, "removed_counter", json_push(json_get(root, "removed_counter"), json_int(counter)))
+    return json_set(out, "removed_length", json_push(json_get(root, "removed_length"), json_int(length)))
+"#,
+        &[],
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[1], "same", "{out}");
+    assert!(
+        out.contains("\n[1,1,1,2]\n"),
+        "the sample has a removed range of two: {out}"
+    );
+    for line in lines[2..lines.len() - 1]
+        .iter()
+        .filter(|line| !line.starts_with('['))
+    {
+        assert!(
+            line.ends_with(" E_MERGE_SNAPSHOT"),
+            "every edited snapshot is refused: {line}\n{out}"
+        );
+    }
+    let last = lines[lines.len() - 1];
+    assert!(last.ends_with(" other 0"), "{out}");
+    let refused: usize = last.split(' ').nth(4).unwrap().parse().unwrap();
+    assert!(refused > 2500, "{out}");
+}
