@@ -394,7 +394,7 @@ pub fn formula_eval(f: Formula, values: Map[Text, FValue], blocks: List[List[Lis
                         set c = ln.coefficient + rc * m
                     else:
                         set ok = false
-                if ok and c > -1000000000000000000 and c < 1000000000000000000:
+                if ok and e > -6000 and e < 6000 and c > -1000000000000000000 and c < 1000000000000000000:
                     if c % 10 == 0:
                         if c == 0:
                             set e = 0

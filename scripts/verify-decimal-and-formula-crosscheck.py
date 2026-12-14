@@ -27,7 +27,7 @@ Sections (later phases add more):
             booleans (operators, parentheses, if, abs, round, trunc, int, power, iserror and the
             function forms of and, or, not) are evaluated by formula_eval and, as the same expression
             written as an ordinary Guion program, by the compiled Guion (decimal_* calls for numbers;
-            Guion's own +, comparisons, and, or, not for text and booleans; `?` for errors). Results
+            Guion's own +, comparisons (Bool ordering included: false < true), and, or, not for text and booleans; `?` for errors). Results
             (value or error code) must agree. Ill-typed formulas must be refused by formula_compile
             (E_FORMULA_TYPE) and by `guion check`; literals beyond the Decimal range (E_FORMULA_LIMIT)
             must be overflow or underflow for decimal_parse. --formulas N sets the well-typed count
@@ -1419,10 +1419,10 @@ def gen(r, kind, depth, size):
         return {"k": "bool", "op": "bin", "sym": r.choice(CMP_OPS), "a": [gen(r, sub, 0, size), gen(r, sub, 0, size)]}
     t = r.random()
     if t < 0.22:
-        sub = r.choice(["num", "num", "text"])
+        sub = r.choice(["num", "num", "text", "bool"])
         return {"k": "bool", "op": "bin", "sym": r.choice(CMP_OPS), "a": [gen(r, sub, depth - 1, size), gen(r, sub, depth - 1, size)]}
     if t < 0.28:
-        return {"k": "bool", "op": "bin", "sym": r.choice(["==", "!="]), "a": [gen(r, "bool", depth - 1, size), gen(r, "bool", depth - 1, size)]}
+        return {"k": "bool", "op": "bin", "sym": r.choice(CMP_OPS), "a": [gen(r, "bool", depth - 1, size), gen(r, "bool", depth - 1, size)]}
     if t < 0.52:
         return {"k": "bool", "op": "bin", "sym": r.choice(["and", "or"]), "a": [gen(r, "bool", depth - 1, size), gen(r, "bool", depth - 1, size)]}
     if t < 0.60:
@@ -1813,8 +1813,7 @@ def section_guion(args, guion, summary):
         "refused": len(ill) + limit_counts["formula_limit"],
         "formulas_per_program": per_program,
         "guion_programs": len(programs),
-        "excluded": ["Bool ordering (false < true): Guion's < <= > >= take no Bool operands (E_TYPE_OPERATOR)",
-                     "if with branches of different kinds: formula_compile accepts it (the untaken branch is not read), Guion's types do not"],
+        "excluded": ["if with branches of different kinds: formula_compile accepts it (the untaken branch is not read), Guion's types do not"],
         "disagreements": len(bad),
         "seconds": round(time.time() - started, 1),
         "guion_run_seconds": round(guion_seconds, 1),
