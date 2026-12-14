@@ -308,3 +308,104 @@ fn speed_gates() {
         .unwrap();
     assert!(ms < 50, "10,000 mixed evaluations took {ms} ms");
 }
+
+// ---- the formula-1 conformance corpus ----------------------------------------------------------------
+//
+// `language/conformance/formula-1/cases.jsonl` is the frozen record of version 1: a case's expected
+// result never changes (see the README there). The corpus is written by `gen_corpus.py` beside it from
+// the independent Python models; this test only reads it.
+
+fn corpus() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../language/conformance/formula-1")
+}
+
+/// Runs every case of the corpus through `formula_compile(source, version)` and `formula_eval` (the
+/// driver reads the file a line at a time with std:json) and fails on any difference, naming the case id.
+#[test]
+fn formula_1_corpus_passes_every_case() {
+    let scratch = Scratch::new("corpus");
+    std::fs::copy(
+        fixtures().join("corpus_driver.gu"),
+        scratch.0.join("main.gu"),
+    )
+    .unwrap();
+    let root = corpus().canonicalize().unwrap();
+    let out = run_in(&scratch, &["--file-root", root.to_str().unwrap()]);
+    let expected = std::fs::read_to_string(corpus().join("cases.jsonl"))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .count();
+    assert!(
+        expected >= 33_000,
+        "the corpus only ever grows; cases.jsonl has {expected} cases"
+    );
+    assert_eq!(
+        out.lines().last().unwrap(),
+        format!("cases {expected} mismatches 0"),
+        "differences from the formula-1 corpus (first 25 lines):\n{}",
+        out.lines().take(25).collect::<Vec<_>>().join("\n")
+    );
+}
+
+/// functions.txt is the version 1 function list: sorted, lowercase, one per line, and exactly the names
+/// of the registry (`formula_registry.gu`); every name also resolves through `ff_lookup`.
+#[test]
+fn formula_1_function_list_is_the_registry() {
+    let registry = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../language/stdlib/formula_registry.gu"),
+    )
+    .unwrap();
+    let mut from_registry: Vec<String> = registry
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("return Some(FnInfo("))
+        .map(|rest| {
+            let after_id = rest.split_once(", \"").unwrap().1;
+            after_id.split_once('"').unwrap().0.to_string()
+        })
+        .collect();
+    from_registry.sort();
+    let listed = std::fs::read_to_string(corpus().join("functions.txt")).unwrap();
+    let from_file: Vec<String> = listed.lines().map(str::to_string).collect();
+    assert!(listed.ends_with('\n') && !listed.contains("\n\n"));
+    assert_eq!(from_file.len(), 110);
+    assert!(
+        from_file.windows(2).all(|w| w[0] < w[1]),
+        "functions.txt must be sorted, without repeats"
+    );
+    assert!(from_file.iter().all(|n| n
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')));
+    assert_eq!(
+        from_file, from_registry,
+        "functions.txt and the registry differ: a new function is a new version"
+    );
+    let source = r#"import "std:formula_registry"
+import "std:fs"
+
+fn main() -> Int:
+    var missing = 0
+    var total = 0
+    match fs_read_text("functions.txt"):
+        Ok(text):
+            for name in text_split_native(text, "\n"):
+                if name == "":
+                    continue
+                set total = total + 1
+                match ff_lookup(name):
+                    Some(info):
+                        if info.name != name:
+                            set missing = missing + 1
+                    None:
+                        set missing = missing + 1
+        Err(e):
+            return 1
+    print(f"names {total} unresolved {missing}")
+    return 0
+"#;
+    let scratch = Scratch::new("functions");
+    std::fs::write(scratch.0.join("main.gu"), source).unwrap();
+    let root = corpus().canonicalize().unwrap();
+    let out = run_in(&scratch, &["--file-root", root.to_str().unwrap()]);
+    assert_eq!(out.trim(), "names 110 unresolved 0");
+}
