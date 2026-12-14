@@ -235,6 +235,69 @@ fn decimal_vector(lines: List[Text]) -> List[Text]:
         set out = list_push(out, decimal_line(line))
     return out
 
+# 10. Float64-computed formula functions: a case is `source<TAB>values<TAB>blocks` (the columns of the
+# fixture tables of std:formula); the answer is the result's text, `n:` and the decimal text.
+fn f10_num(t: Text) -> Decimal:
+    match decimal_parse(t):
+        Ok(d):
+            return d
+        Err(e):
+            return decimal_zero()
+
+fn f10_value(spec: Text) -> FValue:
+    if spec == "e":
+        return fv_empty()
+    let parts = text_split_native(spec, ":")
+    let k = parts[0]
+    if k == "n":
+        return fv_number(f10_num(parts[1]))
+    if k == "d":
+        return fv_date(decimal_to_int(f10_num(parts[1])))
+    if k == "t":
+        return fv_text(text_join_native(list_slice(parts, 1, len(parts)), ":"))
+    if k == "m":
+        return fv_money(f10_num(parts[1]), parts[2])
+    return fv_empty()
+
+fn f10_block(spec: Text) -> List[List[FValue]]:
+    var rows: List[List[FValue]] = []
+    for row in text_split_native(spec, "/"):
+        var cells: List[FValue] = []
+        for cell in text_split_native(row, ","):
+            set cells = list_push(cells, f10_value(cell))
+        set rows = list_push(rows, cells)
+    return rows
+
+fn f10_show(v: FValue) -> Text:
+    if v.kind == "number":
+        return "n:" + decimal_to_text(v.number)
+    if v.kind == "error":
+        return "er:" + v.text
+    return "?" + v.kind
+
+fn f10_case(line: Text) -> Text:
+    let cols = text_split_native(line, "\t")
+    var values: Map[Text, FValue] = {}
+    if cols[1] != "":
+        for pair in text_split_native(cols[1], ";"):
+            let at = text_find(pair, "=", 0)
+            set values = map_set(values, text_slice(pair, 0, at), f10_value(text_slice(pair, at + 1, len(pair))))
+    var blocks: List[List[List[FValue]]] = []
+    if cols[2] != "":
+        for b in text_split_native(cols[2], "|"):
+            set blocks = list_push(blocks, f10_block(b))
+    match formula_compile(cols[0], 1):
+        Ok(f):
+            return f10_show(formula_eval(f, values, blocks, 0, "UTC"))
+        Err(e):
+            return "!" + e.code
+
+fn float_vector(lines: List[Text]) -> List[Text]:
+    var out: List[Text] = []
+    for line in lines:
+        set out = list_push(out, f10_case(line))
+    return out
+
 # 11. One compile, so the host can time each formula with its own clock.
 fn compile_one(source: Text) -> Int:
     match formula_compile(source, 1):
