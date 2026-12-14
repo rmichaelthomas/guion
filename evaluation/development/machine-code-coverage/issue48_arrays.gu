@@ -96,6 +96,19 @@ fn makes_a_closure_that_captures_an_array(a: Array[f64]) -> Float64:
     let f = fn(i: Int) -> Float64: array_get(a, i)
     return f(2)
 
+# Added in S7: an in-place kernel on an array read from a list item, and from a field of a record
+# a local holds for the whole call.
+fn kernel_on_an_array_read_from_a_list_item(rows: List[Array[f64]]) -> Float64:
+    var b = rows[0]
+    set b = array_neg(b)
+    return array_sum(b) + array_sum(rows[0])
+
+fn kernel_on_an_array_read_from_a_local_record_field(a: Array[f64]) -> Float64:
+    let r = Box(array_add_scalar(a, 1.0), 2)
+    var b = r.a
+    set b = array_mul_scalar(b, 2.0)
+    return array_sum(b) + array_sum(r.a)
+
 fn main() -> Unit:
     let a = array_f64([1.0, 2.0, 3.0, 4.0])
     print(array_sum(builds_add_scalar(a)))
@@ -107,3 +120,5 @@ fn main() -> Unit:
     print(control_takes_an_array_parameter(a))
     print(array_sum(control_reads_an_array_field(Box(a, 1))))
     print(makes_a_closure_that_captures_an_array(a))
+    print(kernel_on_an_array_read_from_a_list_item([a]))
+    print(kernel_on_an_array_read_from_a_local_record_field(a))

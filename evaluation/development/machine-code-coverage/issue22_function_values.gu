@@ -68,6 +68,22 @@ fn control_makes_a_closure_that_captures_an_int(k: Int) -> Int:
     let f = fn(x: Int) -> Int: x + k
     return f(1)
 
+# Added in S7: a call through a function value reaches only functions of the value's type, so a
+# loop that allocates beside a function value of another type is not counted as recursion.
+fn control_doubles(x: Int) -> Int:
+    return x * 2
+
+fn calls_a_function_value_in_a_loop_that_allocates(f: fn(Int) -> Int, n: Int) -> List[Text]:
+    var out: List[Text] = []
+    var i = 0
+    while i < n:
+        set out = list_push(out, int_to_text(f(i)))
+        set i = i + 1
+    return out
+
+fn control_counts_through_a_value(t: Text) -> Int:
+    return len(calls_a_function_value_in_a_loop_that_allocates(control_doubles, len(t)))
+
 fn main() -> Unit:
     let items = [Item(1, 30), Item(2, 10), Item(3, 20)]
     print(calls_parallel_map([1, 2, 3]))
@@ -84,3 +100,6 @@ fn main() -> Unit:
     print(unwraps_a_result_that_holds_a_list(Ok([1, 2])))
     print(unwraps_an_option_that_holds_a_list(Some([1, 2])))
     print(control_makes_a_closure_that_captures_an_int(4))
+    let counted = control_counts_through_a_value
+    print(calls_a_function_value_in_a_loop_that_allocates(control_doubles, 3))
+    print(counted("abcd"))

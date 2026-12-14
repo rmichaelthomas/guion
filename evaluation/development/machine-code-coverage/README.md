@@ -303,6 +303,51 @@ What remains:
 - A function that updates a list in place after handing it to a call that may return that same list, which it keeps, and a function that pushes to or sets in a list read from a record field stay on the interpreter (issue 50).
 - A call through a function value counts as reaching every function the program makes into a value, so a function that makes such a call and is also called from one of those functions counts as recursive, and stays on the interpreter (`native_loop_value_arena_retention`) when it loops while allocating, as before.
 
+## The remaining edges after S7 (issues 22, 48 and 50), and before and after for the batch
+
+`results.json` (`python3 run.py --stage "S7" --output results.json`) is the final file of the batch. All 126 rows have machine code: the 113 clauses (12 had machine code at the baseline, of 107 then) and the 13 controls. New rows in S7, each machine code: `kernel_on_an_array_read_from_a_list_item` and `kernel_on_an_array_read_from_a_local_record_field` (issue 48), `pushes_after_handing_to_a_call_that_returns_it`, `pushes_to_a_list_read_from_a_record_field` and the control `control_hands_back` (issue 50), and `calls_a_function_value_in_a_loop_that_allocates` with the controls `control_doubles` and `control_counts_through_a_value` (issue 22). The patterns are covered on both tiers, with error cases and allocation and step limit sweeps, by `crates/runtime/tests/remaining_machine_code.rs`.
+
+What changed:
+
+- S6c's check for a stack of its own on every native call kept the per-element call's arguments in memory (the closure that switched stacks took their addresses), which cost the closures kit's `map_fold` closure lane 5 to 9%. The common call is straight again and the switch is out of line: paired against the build before that check (efc73bdc), 15 runs each, `map_fold` closure 0.0912 s against 0.0910 s and `sort_by` closure 0.404 s against 0.408 s, and `list of Int rows kept live across a loop` 0.128 s against 0.129 s (the machine was loaded during that pairing; the table below has it at 0.110 s).
+- A push to a list of `Int` or `Bool` that another local may hold (after `let zs = same(ys)`, or on `var ps = c.points`) is decided at run time from the list's `owned` mark and the function's other names of it, and a copy is charged as the interpreter charges its push to a shared list. A list or array read out of a record or a list is marked as not owned.
+- An in-place array kernel on an array read out of a list item or a record field copies it, as the interpreter does, when a parameter or a local holds the container for the whole call.
+- A call through a function value reaches only the functions made into values of its type; recursion is found with strongly connected components over those edges.
+- Windows gets the deep-recursion stack (`VirtualAlloc`, a guard page, the TEB's stack bounds switched for the call). It is built for Windows here (`x86_64-pc-windows-gnu`; the msvc target is not installed), not run there.
+
+Seconds, median of 5 runs, whole program, machine-code tier / interpreter lane; "Before" is `results_baseline.json` (or the stage that added the workload). Every row prints the same output on both lanes.
+
+| Workload | Before (baseline) | S6c | S7 | Interpreter / machine code (S7) |
+| --- | --- | --- | --- | --- |
+| sort_by_int_key over records with a Text field | 0.187 / 0.168 (no machine code) | 0.121 / 0.167 | 0.119 / 0.164 | 1.37 |
+| filter/map/fold over records with a Text field | 0.592 / 0.584 (no machine code) | 0.227 / 0.578 | 0.216 / 0.577 | 2.67 |
+| == on records with a Text field | 0.512 / 0.512 (no machine code) | 0.431 / 0.518 | 0.436 / 0.513 | 1.18 |
+| map whose function returns records | 0.702 / 0.852 | 0.142 / 0.697 | 0.137 / 0.695 | 5.05 |
+| comparator sort_by over records | 0.762 / 0.912 | 0.156 / 0.916 | 0.148 / 0.872 | 5.88 |
+| fold with a record accumulator | 0.550 / 0.865 (no machine code) | 0.137 / 0.874 | 0.135 / 0.872 | 6.48 |
+| closure that captures a list | 0.330 / 0.229 (no machine code) | 0.195 / 0.233 | 0.194 / 0.231 | 1.19 |
+| 200,000 array_add_scalar + array_sum on a 16-element array | 0.061 / 0.054, first measured in S3 | 0.022 / 0.043 | 0.023 / 0.043 | 1.87 |
+| 200,000 in-place array_add_scalar/array_mul_scalar updates of a 16-element array | 0.076 / 0.064, first measured in S3 | 0.024 / 0.048 | 0.025 / 0.048 | 1.93 |
+| function that returns a parameter list | 0.709 / 0.704 (no machine code) | 0.049 / 0.699 | 0.048 / 0.694 | 14.42 |
+| for x in xs loop that pushes to a list | 0.568 / 0.567 (no machine code) | 0.152 / 0.567 | 0.151 / 0.561 | 3.70 |
+| sort_by_int_key over a list of lists | 0.253 / 0.262 (no machine code) | 0.122 / 0.257 | 0.120 / 0.255 | 2.12 |
+| list of Int rows kept live across a loop | 0.151 / 0.151 (no machine code) | 0.118 / 0.149 | 0.110 / 0.150 | 1.36 |
+| unwrap of an Option that holds a list | 0.501 / 0.502 (no machine code) | 0.245 / 0.505 | 0.248 / 0.500 | 2.01 |
+| sort_by over List[Text] | 0.270 / 0.229 (no machine code) | 0.075 / 0.227 | 0.071 / 0.226 | 3.18 |
+| text_append_to_local | 0.331 / 0.331 (no machine code) | 0.204 / 0.330 | 0.204 / 0.330 | 1.62 |
+| record_list_field_read | 0.392 / 0.394 (no machine code) | 0.324 / 0.385 | 0.327 / 0.389 | 1.19 |
+| native_loop_value_arena_retention | 0.193 / 0.192 (no machine code) | 0.160 / 0.189 | 0.157 / 0.194 | 1.24 |
+| List[Text] built with list_push (control: machine code) | 0.199 / 0.111 | 0.107 / 0.109 | 0.109 / 0.110 | 1.01 |
+| recursive_function at call depth limit 128 (control: machine code) | 0.049 / 0.839 | 0.049 / 0.832 | 0.049 / 0.831 | 17.05 |
+| `fib(32)` under `call_depth_limit = 1000` | 0.838 (no machine code) | 0.048 | 0.048 | 17.6 |
+
+Every workload is now faster in machine code than on the interpreter lane, except `List[Text] built with list_push`, which is level (1.01). The S7 column is within 5% of S6c's on every row, and faster on most; `list of Int rows kept live across a loop` is 7% faster (0.110 s against 0.118 s, near S6b's 0.107 s). The slowest change is `200,000 array_add_scalar + array_sum` (0.023 s against 0.022 s). Paired against the S7 regression fix alone, 41 runs each, it takes 0.0220 s against 0.0213 s, and the same program with 1,000,000 iterations 0.0747 s against 0.0740 s: about 0.6 ms more per run, not per call.
+
+What remains (known issues 48 and 50):
+
+- Issue 48: an in-place update of an array read out of a list or record that may let go of it before the update: one held by a local stored more than once, stored inside a loop, or updated with `list_set`, or a temporary (`array_neg(make_rows()[0])`). The interpreter's holder count then depends on what the container did since the read, which machine code does not follow.
+- Issue 50: a push to a list another name may hold, when it is inside a loop or a loop of the function allocates (machine code would keep every copy until the call returns, and a loop safepoint stores lists again under new handles, so comparing names would not be exact); such a push to a list of `Float64`, `Text`, records or rows; and `list_set` assignment on a list read from a record field or held by another name.
+
 ## Lifted in S1 (language limits of issue 22, and one defect)
 
 At the baseline (`results_baseline.json`, `refused_today`) these were refused with the code shown;

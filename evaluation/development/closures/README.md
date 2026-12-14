@@ -103,6 +103,23 @@ Readings:
 - `results_s6c.json` (the same lanes after S6c): the loop, CPython and `parallel_map` lanes are
   within 8% of the table above, which comes from an earlier build; the `map_fold`, `filter`,
   `any_all` and `sort_by` closure lanes take 10 to 13% longer than it.
+- `results_s7.json` (7 trials, after S7). S6c's per-call own-stack check made the
+  per-element call keep its arguments in memory; the common call is straight again, so the
+  closure lanes are back to the build before that check (efc73bdc): paired over 15 runs on the same
+  machine, `map_fold` closure 0.0912 s against 0.0910 s and `sort_by` closure 0.404 s against
+  0.408 s. The table above came from an earlier build still; against it the `map_fold`, `filter`,
+  `any_all` and `sort_by` closure lanes take 6 to 9% longer. This run shared the machine with
+  other programs (load average about 4).
+
+  | workload | closure (s) | loop (s) | CPython (s) | closure / loop | closure / CPython |
+  |---|---|---|---|---|---|
+  | map_fold | 0.092 | 0.050 | 0.260 | 1.85 (1.82-1.90) | 0.35 (0.35-0.36) |
+  | filter | 0.088 | 0.050 | 0.205 | 1.77 (1.74-1.79) | 0.43 (0.43-0.43) |
+  | any_all | 0.167 | 0.062 | 0.372 | 2.69 (2.67-2.75) | 0.45 (0.45-0.46) |
+  | call_fn | 0.070 | 0.032 | 0.279 | 2.22 (2.13-2.31) | 0.25 (0.25-0.26) |
+  | sort_by_key | 0.258 | 0.129 | 0.414 | 2.01 (1.89-2.12) | 0.64 (0.62-0.66) |
+  | sort_by | 0.398 | 0.065 | 0.679 | 6.21 (6.05-6.46) | 0.59 (0.58-0.60) |
+  | parallel_map | 0.068 | 0.402 | 2.627 | 0.17 (0.16-0.24) | 0.03 (0.03-0.04) |
 - The measurements were taken with nothing else heavy running; CPython lanes match the earlier
   run to within 3%.
 

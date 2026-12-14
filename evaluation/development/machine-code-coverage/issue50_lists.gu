@@ -131,6 +131,26 @@ fn control_any_list_over_list_of_lists(xs: List[List[Int]]) -> Bool:
 fn control_all_list_over_list_of_lists(xs: List[List[Int]]) -> Bool:
     return all_list(xs, fn(r: List[Int]) -> Bool: len(r) > 0)
 
+# Added in S7: a push after handing the list to a call that returns it, the result kept; a push
+# to a list read from a record field.
+record Holder:
+    points: List[Int]
+    n: Int
+
+fn control_hands_back(xs: List[Int]) -> List[Int]:
+    return xs
+
+fn pushes_after_handing_to_a_call_that_returns_it(k: Int) -> Int:
+    var ys: List[Int] = [1, 2, 3]
+    let zs = control_hands_back(ys)
+    set ys = list_push(ys, k)
+    return len(ys) * 10 + len(zs)
+
+fn pushes_to_a_list_read_from_a_record_field(h: Holder) -> Int:
+    var ps = h.points
+    set ps = list_push(ps, h.n)
+    return len(ps) * 10 + len(h.points)
+
 fn main() -> Unit:
     let rows = [[1, 2], [3]]
     print(returns_a_parameter_list([1, 2]))
@@ -155,3 +175,5 @@ fn main() -> Unit:
     print(control_fold_list_over_list_of_lists(rows))
     print(control_any_list_over_list_of_lists(rows))
     print(control_all_list_over_list_of_lists(rows))
+    print(pushes_after_handing_to_a_call_that_returns_it(4))
+    print(pushes_to_a_list_read_from_a_record_field(Holder([1, 2], 3)))
