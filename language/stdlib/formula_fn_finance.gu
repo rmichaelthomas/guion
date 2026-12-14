@@ -1,14 +1,13 @@
 import "std:decimal"
 import "std:types"
-import "std:math"
 import "std:formula_types"
 import "std:formula_fn_util"
 
 # std:formula_fn_finance: the financial functions of std:formula (OpenFormula section 6.12): ddb fv
-# irr nper npv pmt pv rate sln syd. They are exact in Decimal (34 digits, each operation rounded half
-# to even as std:decimal does it, in the order the code below writes them), except where an exponent
-# is not a whole number (fv, pv, pmt, ddb: the power goes through Float64) and in nper (a logarithm),
-# rate and irr (a Newton iteration in Float64). Amounts (payments, present and future values, costs,
+# irr nper npv pmt pv rate sln syd. They are computed in Decimal (34 digits, each operation rounded
+# half to even as std:decimal does it, in the order the code below writes them); a power is
+# decimal_pow (correctly rounded for any exponent), nper's logarithm is decimal_log, and rate and irr
+# are Newton's method in Decimal with the fixed rule written above ff_rate. Amounts (payments, present and future values, costs,
 # salvage values, cash flows) may be plain numbers or money of one currency; any money among them
 # makes the result money, rounded half to even to the minor units (nper, rate and irr give plain
 # numbers); a plain number other than zero beside money is R_FORMULA_TYPE, a plain zero counts as a
@@ -57,28 +56,16 @@ fn fo_neg(a: FValue) -> FValue:
         return a
     return fv_number(decimal_neg(a.number))
 
-# base to the power expo: a whole exponent is exact (decimal_pow_int); any other goes through Float64
-# and needs a positive base (R_FORMULA_NUM otherwise, and when the result is beyond the Float64 range).
+# base to the power expo: decimal_pow, correctly rounded (a whole exponent up to 10^9 is the exact power
+# rounded once); an exponent that is not whole needs a positive base (R_FORMULA_NUM otherwise).
 fn fo_pow(base: FValue, expo: FValue) -> FValue:
     if base.kind == "error":
         return base
     if expo.kind == "error":
         return expo
-    if decimal_is_integer(expo.number):
-        return fu_from(decimal_pow_int(base.number, fu_to_int(expo.number)))
-    if base.number.coefficient <= 0:
+    if not decimal_is_integer(expo.number) and base.number.coefficient <= 0:
         return fv_error("R_FORMULA_NUM")
-    match fu_to_f(base.number):
-        None:
-            return fv_error("R_FORMULA_NUM")
-        Some(b):
-            match fu_to_f(expo.number):
-                None:
-                    return fv_error("R_FORMULA_NUM")
-                Some(e):
-                    if math_ln(b) * e > 700.0:
-                        return fv_error("R_FORMULA_NUM")
-                    return fu_from_f(math_pow(b, e))
+    return fu_elem(decimal_pow(base.number, expo.number))
 
 # The result as money of `code` (rounded to the minor units), or as the plain number when code is "".
 fn ff_out(code: Text, r: FValue) -> FValue:
@@ -143,92 +130,100 @@ fn ff_type(args: List[FValue], i: Int) -> Result[Decimal, Text]:
                 return Ok(t)
             return Err("R_FORMULA_NUM")
 
-# ---- Float64 iterations (rate, irr) -----------------------------------------------------------------
+# ---- Newton's method in Decimal (rate, irr) ---------------------------------------------------------
+#
+# The rule, fixed so that every platform and release takes the same steps and gives the same digits:
+# start from the guess (0.1 when it is absent); take at most 100 steps; before each step a rate of
+# magnitude below 10^-9 is replaced by 10^-9 (rate only: it divides by the rate), and a rate at or below
+# -0.999999999 or above 10^9 is R_FORMULA_NUM; a step is r - f(r) / f'(r), every operation a
+# std:decimal operation in the order written below; a step that lands at or below -0.999999999 is
+# replaced by the midpoint of r and -0.999999999; a derivative of zero, or a Decimal error (an
+# overflow, say), is R_FORMULA_NUM. The iteration stops when a step changes the rate by at most
+# 10^-24, and the rate after that step is the result (34 digits, from the rounding of each operation;
+# not a correctly rounded root). No stop within 100 steps is R_FORMULA_NUM.
 
-fn ff_big(x: Float64) -> Bool:
-    return x > 1.0e100 or x < -1.0e100
+fn ff_limit_low() -> Decimal:
+    return Decimal(-999999999, -9)
 
-# One Newton step, as rate and irr take it: from r with f and its derivative df; none when the step
-# cannot be taken. The new rate is kept above -1 (+ 1e-9 by halving toward that bound).
-fn ff_step(r: Float64, f: Float64, df: Float64) -> Option[Float64]:
-    if df == 0.0 or math_abs(df) < 1.0e-200 or math_abs(f) > 1.0e250 or math_abs(df) > 1.0e250:
-        return None
-    var rn = r - f / df
-    if rn < -0.999999999:
-        set rn = (r + -0.999999999) / 2.0
-    return Some(rn)
+fn ff_tolerance() -> Decimal:
+    return Decimal(1, -24)
 
-# RATE: Newton's method on f(r) = fv + pv (1+r)^n + pmt (1 + r t) ((1+r)^n - 1) / r, at most 100 steps
-# from the guess, stopping when a step is at most 1e-12; |r| below 1e-9 is taken as 1e-9.
-fn ff_rate(n: Float64, pmt: Float64, pv: Float64, fv: Float64, t: Float64, guess: Float64) -> Result[Float64, Text]:
-    if ff_big(n) or ff_big(pmt) or ff_big(pv) or ff_big(fv) or ff_big(guess) or n > 1000000.0:
-        return Err("R_FORMULA_NUM")
+# The next rate from r, f and its derivative df, under the rule above.
+fn ff_step(r: Decimal, f: Decimal, df: Decimal) -> Result[Decimal, StdError]:
+    if df.coefficient == 0:
+        return Err(std_error("R_FORMULA_NUM", "the derivative is zero"))
+    var rn = decimal_sub(r, decimal_div(f, df)?)?
+    if decimal_compare(rn, ff_limit_low()) <= 0:
+        set rn = decimal_div(decimal_add(r, ff_limit_low())?, Decimal(2, 0))?
+    return Ok(rn)
+
+fn ff_out_of_range(r: Decimal) -> Bool:
+    return decimal_compare(r, ff_limit_low()) <= 0 or decimal_compare(r, Decimal(1, 9)) > 0
+
+fn ff_close(a: Decimal, b: Decimal) -> Result[Bool, StdError]:
+    return Ok(decimal_compare(decimal_abs(decimal_sub(a, b)?), ff_tolerance()) <= 0)
+
+# RATE: Newton's method on f(r) = fv + pv y + pmt (1 + r t) (y - 1) / r, y = (1+r)^n.
+fn ff_rate(n: Decimal, pmt: Decimal, pv: Decimal, fv: Decimal, t: Decimal, guess: Decimal) -> Result[Decimal, StdError]:
+    let one = Decimal(1, 0)
+    let tiny = Decimal(1, -9)
     var r = guess
     var iter = 0
     while iter < 100:
-        if r > -1.0e-9 and r < 1.0e-9:
-            set r = 1.0e-9
-        if r < -0.999999999 or r > 1.0e9:
-            return Err("R_FORMULA_NUM")
-        let e = n * math_ln(1.0 + r)
-        if e > 150.0 or e < -150.0:
-            return Err("R_FORMULA_NUM")
-        let y = math_pow(1.0 + r, n)
-        let s = (y - 1.0) / r
-        let g = (1.0 + r * t) * s
-        let f = fv + pv * y + pmt * g
-        let dy = n * y / (1.0 + r)
-        let ds = (dy - s) / r
-        let dg = t * s + (1.0 + r * t) * ds
-        let df = pv * dy + pmt * dg
-        match ff_step(r, f, df):
-            None:
-                return Err("R_FORMULA_NUM")
-            Some(rn):
-                if math_abs(rn - r) <= 1.0e-12:
-                    return Ok(rn)
-                set r = rn
+        if decimal_compare(decimal_abs(r), tiny) < 0:
+            set r = tiny
+        if ff_out_of_range(r):
+            return Err(std_error("R_FORMULA_NUM", "the rate left the range"))
+        let r1 = decimal_add(one, r)?
+        let y = decimal_pow(r1, n)?
+        let s = decimal_div(decimal_sub(y, one)?, r)?
+        let k = decimal_add(one, decimal_mul(r, t)?)?
+        let g = decimal_mul(k, s)?
+        let f = decimal_add(decimal_add(fv, decimal_mul(pv, y)?)?, decimal_mul(pmt, g)?)?
+        let dy = decimal_div(decimal_mul(n, y)?, r1)?
+        let ds = decimal_div(decimal_sub(dy, s)?, r)?
+        let dg = decimal_add(decimal_mul(t, s)?, decimal_mul(k, ds)?)?
+        let df = decimal_add(decimal_mul(pv, dy)?, decimal_mul(pmt, dg)?)?
+        let rn = ff_step(r, f, df)?
+        if ff_close(rn, r)?:
+            return Ok(rn)
+        set r = rn
         set iter = iter + 1
-    return Err("R_FORMULA_NUM")
+    return Err(std_error("R_FORMULA_NUM", "no convergence in 100 steps"))
 
-# IRR: Newton's method on f(r) = sum of v_i / (1+r)^i (i from 0), the same stopping rule as RATE.
-fn ff_irr(vs: List[Float64], guess: Float64) -> Result[Float64, Text]:
-    if ff_big(guess) or len(vs) > 100000:
-        return Err("R_FORMULA_NUM")
+# IRR: Newton's method on f(r) = the sum of v_i d^i, d = 1 / (1+r), i from 0; f'(r) = -the sum of
+# i v_i d^(i+1).
+fn ff_irr(vs: List[Decimal], guess: Decimal) -> Result[Decimal, StdError]:
+    let one = Decimal(1, 0)
     var r = guess
     var iter = 0
     while iter < 100:
-        if r < -0.999999999 or r > 1.0e9:
-            return Err("R_FORMULA_NUM")
-        let d = 1.0 / (1.0 + r)
-        var p = 1.0
-        var f = 0.0
-        var df = 0.0
+        if ff_out_of_range(r):
+            return Err(std_error("R_FORMULA_NUM", "the rate left the range"))
+        let d = decimal_div(one, decimal_add(one, r)?)?
+        var p = one
+        var f = Decimal(0, 0)
+        var df = Decimal(0, 0)
         var i = 0
         while i < len(vs):
-            if p > 1.0e150 or p < -1.0e150:
-                return Err("R_FORMULA_NUM")
-            let term = vs[i] * p
-            set f = f + term
-            set df = df - (int_to_float(i) * term) * d
-            set p = p * d
+            let term = decimal_mul(vs[i], p)?
+            set f = decimal_add(f, term)?
+            set df = decimal_sub(df, decimal_mul(decimal_mul(Decimal(i, 0), term)?, d)?)?
+            set p = decimal_mul(p, d)?
             set i = i + 1
-        match ff_step(r, f, df):
-            None:
-                return Err("R_FORMULA_NUM")
-            Some(rn):
-                if math_abs(rn - r) <= 1.0e-12:
-                    return Ok(rn)
-                set r = rn
+        let rn = ff_step(r, f, df)?
+        if ff_close(rn, r)?:
+            return Ok(rn)
+        set r = rn
         set iter = iter + 1
-    return Err("R_FORMULA_NUM")
+    return Err(std_error("R_FORMULA_NUM", "no convergence in 100 steps"))
 
-fn ff_f(d: Decimal) -> Float64:
-    match fu_to_f(d):
-        Some(x):
-            return x
-        None:
-            return 1.0e300
+fn ff_num(r: Result[Decimal, StdError]) -> FValue:
+    match r:
+        Ok(d):
+            return fv_number(d)
+        Err(e):
+            return fv_error("R_FORMULA_NUM")
 
 # ---- The functions -------------------------------------------------------------------------------------
 
@@ -320,7 +315,8 @@ fn ff_closed(fid: Int, rate: FValue, n: FValue, x: FValue, y: FValue, t: FValue)
     return fo_neg(fo_div(fo_add(y, annuity), q))
 
 # nper(rate, pmt, pv, fv, type): with rate 0, -(pv + fv) / pmt; else the logarithm of
-# (pmt k - fv rate) / (pmt k + pv rate) in base 1 + rate, k = 1 + rate type, through Float64.
+# (pmt k - fv rate) / (pmt k + pv rate) in base 1 + rate, k = 1 + rate type (decimal_log, correctly
+# rounded; a base of 1 is R_FORMULA_NUM).
 fn ff_nper(rate: FValue, am: Amts, t: Decimal) -> FValue:
     let pmt = fo_d(am.vals[0])
     let pv = fo_d(am.vals[1])
@@ -337,18 +333,7 @@ fn ff_nper(rate: FValue, am: Amts, t: Decimal) -> FValue:
         return base
     if ratio.number.coefficient <= 0 or base.number.coefficient <= 0:
         return fv_error("R_FORMULA_NUM")
-    match fu_to_f(ratio.number):
-        None:
-            return fv_error("R_FORMULA_NUM")
-        Some(rf):
-            match fu_to_f(base.number):
-                None:
-                    return fv_error("R_FORMULA_NUM")
-                Some(bf):
-                    let lb = math_ln(bf)
-                    if lb == 0.0:
-                        return fv_error("R_FORMULA_NUM")
-                    return fu_from_f(math_ln(rf) / lb)
+    return fu_elem(decimal_log(ratio.number, base.number))
 
 # rate(n, pmt, pv, fv, type, guess)
 fn ff_rate_call(args: List[FValue], n: Decimal) -> FValue:
@@ -365,14 +350,10 @@ fn ff_rate_call(args: List[FValue], n: Decimal) -> FValue:
                 Some(g):
                     if n.coefficient <= 0:
                         return fv_error("R_FORMULA_NUM")
-                    var guess = 0.1
+                    var guess = Decimal(1, -1)
                     if len(args) > 5:
-                        set guess = ff_f(g)
-                    match ff_rate(ff_f(n), ff_f(am.vals[0]), ff_f(am.vals[1]), ff_f(am.vals[2]), ff_f(t), guess):
-                        Err(c):
-                            return fv_error(c)
-                        Ok(r):
-                            return fu_from_f(r)
+                        set guess = g
+                    return ff_num(ff_rate(n, am.vals[0], am.vals[1], am.vals[2], t, guess))
 
 # npv(rate, values...) = the sum of value_i / (1 + rate)^i, i from 1, each power rounded once.
 fn ff_npv(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
@@ -394,9 +375,9 @@ fn ff_npv(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
             return acc
 
 # irr(values [, guess]): the rate at which the values' net present value is zero, by Newton's method
-# in Float64; the values need at least one positive and one negative.
+# in Decimal (the rule above ff_rate); the values need at least one positive and one negative.
 fn ff_irr_call(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
-    var guess = 0.1
+    var guess = Decimal(1, -1)
     var count = len(args)
     if len(args) > 1:
         set count = 1
@@ -404,11 +385,10 @@ fn ff_irr_call(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
             None:
                 return fv_error("R_FORMULA_TYPE")
             Some(g):
-                set guess = ff_f(g)
+                set guess = g
     let seq = fu_seq(list_slice(args, 0, count), list_slice(blocks, 0, count), false)
     if seq.err.kind == "error":
         return seq.err
-    var vs: List[Float64] = []
     var pos = false
     var neg = false
     for v in seq.items:
@@ -416,18 +396,9 @@ fn ff_irr_call(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
             set pos = true
         if v.coefficient < 0:
             set neg = true
-        match fu_to_f(v):
-            None:
-                return fv_error("R_FORMULA_NUM")
-            Some(x):
-                set vs = list_push(vs, x)
     if not pos or not neg:
         return fv_error("R_FORMULA_NUM")
-    match ff_irr(vs, guess):
-        Err(c):
-            return fv_error(c)
-        Ok(r):
-            return fu_from_f(r)
+    return ff_num(ff_irr(seq.items, guess))
 
 # ddb(cost, salvage, life, period [, factor = 2]), by the algorithm of section 6.12.14 that also takes
 # a period that is not whole.

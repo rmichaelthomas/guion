@@ -1,7 +1,6 @@
 pub import "std:http_types"
 import "std:decimal"
 import "std:types"
-import "std:math"
 import "std:currency_data"
 import "std:formula_types"
 
@@ -96,28 +95,16 @@ pub fn fu_int_of(v: FValue) -> Option[Int]:
 pub fn fu_int_value(i: Int) -> FValue:
     return FValue("number", Decimal(i, 0), "", false)
 
-# A Decimal as a Float64 for the functions that are computed through Float64; none beyond the range.
-pub fn fu_to_f(d: Decimal) -> Option[Float64]:
-    match decimal_to_float(d):
-        Ok(x):
-            return Some(x)
-        Err(e):
-            return None
-
-# A Float64 result as a number value; a result that does not fit a Decimal is R_FORMULA_NUM.
-pub fn fu_from_f(x: Float64) -> FValue:
-    match decimal_from_float(x):
+# The result of an elementary function of std:decimal as a value: a domain error (sqrt of a negative
+# number, ln of zero, asin of 2, ...) is R_FORMULA_NUM, OpenFormula's #NUM!; any other error keeps its code.
+pub fn fu_elem(r: Result[Decimal, StdError]) -> FValue:
+    match r:
         Ok(d):
             return fv_number(d)
         Err(e):
-            return fv_error("R_FORMULA_NUM")
-
-pub fn fu_f_value(d: Decimal) -> Float64:
-    match decimal_to_float(d):
-        Ok(x):
-            return x
-        Err(e):
-            return 0.0
+            if e.code == "R_DECIMAL_DOMAIN":
+                return fv_error("R_FORMULA_NUM")
+            return fv_error(e.code)
 
 # ---- Sequences of numbers (sum, average, min, max, product, the statistics) --------------------------
 
@@ -258,16 +245,6 @@ pub fn fu_variance(items: List[Decimal], sample: Bool) -> Result[Decimal, StdErr
                     if sample:
                         set denom = n - 1
                     return decimal_div(acc, Decimal(denom, 0))
-
-# The square root of a non-negative Decimal through Float64 (sqrt of the Float64, back to a Decimal).
-pub fn fu_sqrt(d: Decimal) -> Result[Decimal, StdError]:
-    if d.coefficient == 0:
-        return Ok(Decimal(0, 0))
-    match decimal_to_float(d):
-        Err(e):
-            return Err(e)
-        Ok(x):
-            return decimal_from_float(sqrt(x))
 
 # ---- Dates ------------------------------------------------------------------------------------------
 

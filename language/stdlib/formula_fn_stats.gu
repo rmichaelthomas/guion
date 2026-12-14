@@ -182,7 +182,8 @@ fn fst_reduce(op: Int, seq: NumSeq) -> FValue:
         Ok(v):
             if op == 7 or op == 8:
                 return fv_number(v)
-            match fu_sqrt(v):
+            # the standard deviation: the correctly rounded square root of the variance above
+            match decimal_sqrt(v):
                 Err(e):
                     return fv_error("R_FORMULA_NUM")
                 Ok(s):

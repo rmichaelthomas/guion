@@ -1,7 +1,6 @@
 pub import "std:http_types"
 import "std:decimal"
 import "std:types"
-import "std:math"
 import "std:formula_types"
 import "std:formula_fn_util"
 
@@ -9,22 +8,13 @@ import "std:formula_fn_util"
 # 6.16 and 6.17): abs acos asin atan atan2 cos degrees even exp fact int ln log log10 mod odd pi
 # product radians round sin sqrt tan trunc. The rules are in formula.gu's header.
 
-# pi to 34 significant digits, rounded half to even from 3.14159265358979323846264338327950288...
-fn fm_pi() -> Decimal:
-    return Decimal(3141592653589793238462643383279503, -33)
-
-# A number argument as a Float64: Err with the error code of the value (a kind that is not a number,
-# or a number beyond the Float64 range).
-fn fm_farg(v: FValue) -> Result[Float64, Text]:
+# A number argument: Err with R_FORMULA_TYPE for a kind that is not a number.
+fn fm_arg(v: FValue) -> Result[Decimal, Text]:
     match fu_num_of(v):
         None:
             return Err("R_FORMULA_TYPE")
         Some(d):
-            match fu_to_f(d):
-                None:
-                    return Err("R_FORMULA_NUM")
-                Some(x):
-                    return Ok(x)
+            return Ok(d)
 
 # 10 to the k, by repeated squaring.
 fn fm_pow10(k: Int) -> Int:
@@ -155,41 +145,37 @@ pub fn fm_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -
             Some(d):
                 return fv_number(decimal_abs(d))
     if fid == 13 or fid == 14 or fid == 15 or fid == 17 or fid == 18 or fid == 19:
-        # acos asin atan cos sin tan
-        match fm_farg(v):
+        # acos asin atan cos sin tan, correctly rounded by std:decimal; acos and asin beyond -1 to 1
+        # are R_FORMULA_NUM
+        match fm_arg(v):
             Err(c):
                 return fv_error(c)
             Ok(x):
                 if fid == 13:
-                    if x < -1.0 or x > 1.0:
-                        return fv_error("R_FORMULA_NUM")
-                    return fu_from_f(math_acos(x))
+                    return fu_elem(decimal_acos(x))
                 if fid == 14:
-                    if x < -1.0 or x > 1.0:
-                        return fv_error("R_FORMULA_NUM")
-                    return fu_from_f(math_asin(x))
+                    return fu_elem(decimal_asin(x))
                 if fid == 15:
-                    return fu_from_f(math_atan(x))
+                    return fu_elem(decimal_atan(x))
                 if fid == 17:
-                    return fu_from_f(math_cos(x))
+                    return fu_elem(decimal_cos(x))
                 if fid == 18:
-                    return fu_from_f(math_sin(x))
-                return fu_from_f(math_tan(x))
+                    return fu_elem(decimal_sin(x))
+                return fu_elem(decimal_tan(x))
     if fid == 16:
         # atan2(x, y): the angle of the point (x, y), the arc tangent of y / x with the signs taken in
-        match fm_farg(v):
+        # account (decimal_atan2(y, x)); atan2(0, 0) is R_FORMULA_NUM
+        match fm_arg(v):
             Err(c):
                 return fv_error(c)
             Ok(x):
-                match fm_farg(args[1]):
+                match fm_arg(args[1]):
                     Err(c):
                         return fv_error(c)
                     Ok(y):
-                        if x == 0.0 and y == 0.0:
-                            return fv_error("R_FORMULA_NUM")
-                        return fu_from_f(math_atan2(y, x))
+                        return fu_elem(decimal_atan2(y, x))
     if fid == 20 or fid == 21:
-        # degrees: N * 180 / pi, radians: N * pi / 180, in Decimal with pi to 34 digits
+        # degrees: N * 180 / pi, radians: N * pi / 180, in Decimal with pi to 34 digits (decimal_pi)
         match fu_num_of(v):
             None:
                 return fv_error("R_FORMULA_TYPE")
@@ -199,8 +185,8 @@ pub fn fm_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -
                         Err(e):
                             return fv_error(e.code)
                         Ok(p):
-                            return fu_from(decimal_div(p, fm_pi()))
-                match decimal_mul(d, fm_pi()):
+                            return fu_from(decimal_div(p, decimal_pi()))
+                match decimal_mul(d, decimal_pi()):
                     Err(e):
                         return fv_error(e.code)
                     Ok(p):
@@ -213,14 +199,12 @@ pub fn fm_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -
             Some(d):
                 return fm_parity(d, fid == 23)
     if fid == 24:
-        # exp: e to the x; beyond 709.78 the Float64 result does not exist
-        match fm_farg(v):
+        # exp: e to the x, correctly rounded; above the Decimal range R_DECIMAL_OVERFLOW
+        match fm_arg(v):
             Err(c):
                 return fv_error(c)
             Ok(x):
-                if x > 709.78:
-                    return fv_error("R_FORMULA_NUM")
-                return fu_from_f(math_exp(x))
+                return fu_elem(decimal_exp(x))
     if fid == 25:
         # fact: F! for the integer F (INT of the argument); the product is exact, then rounded once
         match fu_int_of(v):
@@ -237,33 +221,30 @@ pub fn fm_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -
         # int
         return fm_round(v, 0, "floor")
     if fid == 27 or fid == 29:
-        # ln, log10: the argument must be positive
-        match fm_farg(v):
+        # ln, log10: the argument must be positive (R_FORMULA_NUM otherwise)
+        match fm_arg(v):
             Err(c):
                 return fv_error(c)
             Ok(x):
-                if x <= 0.0:
-                    return fv_error("R_FORMULA_NUM")
                 if fid == 27:
-                    return fu_from_f(math_ln(x))
-                return fu_from_f(math_log10(x))
+                    return fu_elem(decimal_ln(x))
+                return fu_elem(decimal_log10(x))
     if fid == 28:
-        # log(n [, base]): base 10 when omitted, else ln(n) / ln(base); both must be positive, the base not 1
-        match fm_farg(v):
+        # log(n [, base]): base 10 when omitted, else log of n to the base, correctly rounded
+        # (decimal_log); n and the base must be positive, the base not 1 (R_FORMULA_NUM otherwise)
+        match fm_arg(v):
             Err(c):
                 return fv_error(c)
             Ok(x):
-                if x <= 0.0:
+                if x.coefficient <= 0:
                     return fv_error("R_FORMULA_NUM")
                 if len(args) == 1:
-                    return fu_from_f(math_log10(x))
-                match fm_farg(args[1]):
+                    return fu_elem(decimal_log10(x))
+                match fm_arg(args[1]):
                     Err(c):
                         return fv_error(c)
                     Ok(b):
-                        if b <= 0.0 or b == 1.0:
-                            return fv_error("R_FORMULA_NUM")
-                        return fu_from_f(math_ln(x) / math_ln(b))
+                        return fu_elem(decimal_log(x, b))
     if fid == 30:
         # mod(a, b): the remainder with the sign of b
         match fu_num_of(v):
@@ -276,7 +257,7 @@ pub fn fm_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -
                     Some(b):
                         return fu_from(decimal_rem(a, b))
     if fid == 31:
-        return fv_number(fm_pi())
+        return fv_number(decimal_pi())
     if fid == 32:
         # product: left to right, each product rounded to 34 digits as the operator does; one money
         # value among plain numbers gives money rounded to the minor units; two money values are
@@ -306,18 +287,12 @@ pub fn fm_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -
             Some(p):
                 return fm_round(v, p, "half_up")
     if fid == 34:
-        # sqrt
-        match fu_num_of(v):
-            None:
-                return fv_error("R_FORMULA_TYPE")
-            Some(d):
-                if d.coefficient < 0:
-                    return fv_error("R_FORMULA_NUM")
-                match fu_sqrt(d):
-                    Ok(r):
-                        return fv_number(r)
-                    Err(e):
-                        return fv_error("R_FORMULA_NUM")
+        # sqrt, correctly rounded; a negative argument is R_FORMULA_NUM
+        match fm_arg(v):
+            Err(c):
+                return fv_error(c)
+            Ok(d):
+                return fu_elem(decimal_sqrt(d))
     if fid == 35:
         # trunc(x [, digits]): toward zero
         match fm_digits(args, 1):

@@ -83,9 +83,9 @@ pub import "std:formula_sheet"
 #                 text, bool or date is R_FORMULA_TYPE; money of one currency sums to money; money
 #                 with a number is R_FORMULA_TYPE, two currencies R_FORMULA_CURRENCY; no element gives
 #                 the number 0; the leftmost error wins.
-#   power(x, y)   section 6.16.46: an integer y is exact (Decimal powers; 0^0 and 0^negative are
-#                 R_DIV_ZERO); a fractional y goes through Float64 (math_pow) and a negative base with
-#                 a fractional y is R_FORMULA_NUM.
+#   power(x, y)   section 6.16.46: decimal_pow, correctly rounded for every y (a whole y is the exact
+#                 power rounded once; 0^0 and 0^negative are R_DIV_ZERO); a negative base with a y that
+#                 is not whole is R_FORMULA_NUM; a result above the range is R_DECIMAL_OVERFLOW.
 #   true(), false(), iserror(x) (true for an error value, which it does not propagate), isblank(x)
 #                 (true for empty only).
 #
@@ -205,15 +205,18 @@ pub import "std:formula_sheet"
 # Nothing in the Small Group is left out. A function that would need something the host owns (a clock,
 # a zone) takes it as an input: NOW and TODAY read the now_ms and zone given to formula_eval.
 #
-# Exact and Float64. Everything is exact in Decimal (34 digits, half-even) except these, which go
-# through Float64 (the correctly rounded libm of the host, shortest decimal text back) and are
-# therefore the only results that may differ in the last digit between targets: ACOS ASIN ATAN ATAN2
-# COS SIN TAN EXP LN LOG LOG10 SQRT, STDEV STDEVP DSTDEV DSTDEVP (the square root only), NPER, RATE
-# and IRR (all of the iteration), POWER with a non-whole exponent, and FV PV PMT DDB NPV with a
-# non-whole Nper or period (a whole one is an exact power). PI is the 34-digit constant
-# 3.141592653589793238462643383279503; DEGREES and RADIANS are exact Decimal arithmetic on it. A
-# Float64 input that does not exist (a Decimal beyond 1e308, a result that is not finite) is
-# R_FORMULA_NUM, never an abort. EXP above 709.78 is R_FORMULA_NUM. FACT is exact (the product is bounded from both
+# Computed in Decimal, the same everywhere. Every function is computed in Decimal by Guion code
+# (std:decimal over Int): no Float64, no library of the host, so a formula gives the same result on
+# every platform and in every Guion release. Arithmetic is exact up to the 34-digit, half-even rounding
+# of each operation. These are correctly rounded (the exact value rounded once, by std:decimal's
+# elementary functions, which find exact results and otherwise widen their working precision until the
+# rounding is decided): ACOS ASIN ATAN ATAN2 COS SIN TAN EXP LN LOG LOG10 SQRT, POWER for every
+# exponent, the square root in STDEV STDEVP DSTDEV DSTDEVP (of the variance as VAR computes it), the
+# logarithm in NPER, and the power in FV PV PMT DDB NPV. PI is decimal_pi(), 3.141592653589793238462643383279503;
+# DEGREES and RADIANS are Decimal arithmetic on it. A domain error (SQRT of a negative number, LN of 0,
+# ASIN of 2, ATAN2(0; 0), LOG to the base 1) is R_FORMULA_NUM; EXP or POWER above the range is
+# R_DECIMAL_OVERFLOW. RATE and IRR are Newton's method in Decimal with a fixed rule (below, Finance), so
+# their digits are the same everywhere too. FACT is exact (the product is bounded from both
 # sides while it is built and the bounds are rounded to 34 digits, widening until they agree) and is
 # R_DECIMAL_OVERFLOW from 2124 (the largest Decimal is below 10^6145). An integer parameter of 10^200 or more (a count, a
 # year, a length) is taken as 10^40 in its sign: every function compares it with limits far below that, so
@@ -290,10 +293,14 @@ pub import "std:formula_sheet"
 #    NPER, RATE and IRR are plain numbers. The type is exactly 0 or 1 (else R_FORMULA_NUM). PMT needs
 #    Nper > 0. The closed forms are the equations the sections give, with the Rate = 0 forms. NPER is
 #    ln((pmt*k - fv*r)/(pmt*k + pv*r)) / ln(1+r) with k = 1 + r*type (no solution, or a ratio not above 0, is
-#    R_FORMULA_NUM). RATE and IRR are Newton's method in Float64, at most 100 steps, stopping when a step
-#    is at most 1e-12, a rate within 1e-9 of 0 taken as 1e-9, a rate kept above -0.999999999; RATE starts
-#    at the guess (default 0.1) and IRR needs at least one positive and one negative cash flow. No
-#    convergence is R_FORMULA_NUM. NPV is the exact sum of Values(i)/(1+Rate)^i with i from 1. DDB uses the
+#    R_FORMULA_NUM); the logarithm is decimal_log. RATE and IRR are Newton's method in Decimal (each
+#    operation a std:decimal operation in a fixed order): start at the guess (default 0.1); at most 100
+#    steps; before each step RATE takes a rate of magnitude below 1e-9 as 1e-9, and a rate at or below
+#    -0.999999999 or above 1e9 is R_FORMULA_NUM; a step is r - f(r)/f'(r), and one that lands at or
+#    below -0.999999999 is replaced by the midpoint of r and -0.999999999; the iteration stops when a
+#    step changes the rate by at most 1e-24 and that rate is the result; a zero derivative, a Decimal
+#    error or no stop within 100 steps is R_FORMULA_NUM. IRR needs at least one positive and one
+#    negative cash flow. NPV is the exact sum of Values(i)/(1+Rate)^i with i from 1. DDB uses the
 #    section's algorithm (it accepts a non-whole period) and its constraints; SLN and SYD are the
 #    equations of their sections.
 #  - Lookup (6.14). A comparison between different kinds never matches. MATCH type 1 takes the last cell

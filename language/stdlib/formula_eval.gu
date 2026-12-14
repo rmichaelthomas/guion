@@ -1,7 +1,6 @@
 pub import "std:http_types"
 import "std:decimal"
 import "std:types"
-import "std:math"
 import "std:currency_data"
 import "std:formula_types"
 import "std:formula_registry"
@@ -241,9 +240,10 @@ pub fn fe_not(v: FValue) -> FValue:
         return v
     return fv_error("R_FORMULA_TYPE")
 
-# power (OpenFormula 6.16.46): an integer exponent is exact (decimal_pow_int); any other is computed
-# through Float64. POWER(0, 0) and POWER(0, B) for B < 0 are errors (R_DIV_ZERO), a negative base with
-# a fractional exponent is R_FORMULA_NUM.
+# power (OpenFormula 6.16.46): decimal_pow, correctly rounded for every exponent (a whole exponent up
+# to 10^9 is the exact power rounded once). POWER(0, 0) and POWER(0, B) for B < 0 are errors
+# (R_DIV_ZERO), a negative base with an exponent that is not whole is R_FORMULA_NUM, a result above
+# the range R_DECIMAL_OVERFLOW.
 pub fn fe_power(l0: FValue, r0: FValue) -> FValue:
     if l0.kind == "error":
         return l0
@@ -253,28 +253,13 @@ pub fn fe_power(l0: FValue, r0: FValue) -> FValue:
     let r = fe_adopt(r0, l0, 3)
     if l.kind != "number" or r.kind != "number":
         return fv_error("R_FORMULA_TYPE")
-    if decimal_is_integer(r.number):
-        return fe_from(decimal_pow_int(l.number, decimal_to_int(r.number)))
-    if l.number.coefficient < 0:
-        return fv_error("R_FORMULA_NUM")
-    if l.number.coefficient == 0:
-        if r.number.coefficient < 0:
-            return fv_error("R_DIV_ZERO")
-        return fe_zero()
-    match decimal_to_float(l.number):
+    match decimal_pow(l.number, r.number):
+        Ok(d):
+            return fv_number(d)
         Err(e):
+            if e.code == "R_DECIMAL_DOMAIN":
+                return fv_error("R_FORMULA_NUM")
             return fv_error(e.code)
-        Ok(x):
-            match decimal_to_float(r.number):
-                Err(e):
-                    return fv_error(e.code)
-                Ok(y):
-                    let z = math_pow(x, y)
-                    match decimal_from_float(z):
-                        Ok(d):
-                            return fv_number(d)
-                        Err(e):
-                            return fv_error("R_FORMULA_NUM")
 
 # The rows of the block marked by v, or none.
 fn fe_rows(v: FValue, blocks: List[List[List[FValue]]]) -> List[List[FValue]]:

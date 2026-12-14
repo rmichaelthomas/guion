@@ -3,15 +3,20 @@
 fn_text.tsv, fn_date.tsv, fn_stats.tsv, fn_finance.tsv, fn_lookup.tsv, fn_spec.tsv) from an
 independent Python model of the rules in the header of language/stdlib/formula.gu ("The function set"):
 Python's decimal module at the section 3 context (Context(prec=34, rounding=ROUND_HALF_EVEN,
-Emin=-6143, Emax=6144)) for every exact function, and Python's math module for the Float64-computed
-ones, through the same conversion path as the Guion code (Decimal -> float -> math -> repr -> Decimal).
+Emin=-6143, Emax=6144)) for every function. The elementary functions (sqrt, exp, ln, log10, log,
+power, sin, cos, tan, asin, acos, atan, atan2) are correctly rounded, as std:decimal computes them; their
+values come from the oracle of scripts/verify-decimal-and-formula-crosscheck.py (section elementary:
+Python's decimal at 60 to 800 digits, and series for the trigonometric functions, rounded once).
+RATE and IRR follow the Newton rule of formula.gu's header in Decimal.
 The specification is OpenFormula 1.4 (OASIS Standard 2025-10-06, Errata 01); the section of each
 function is cited in the header of formula.gu and in fn_spec.tsv. Run: python3 -I gen_functions.py
 (from this directory). A case line is
     source TAB values TAB blocks TAB expected [TAB now_ms|zone [TAB citation]]
 with the value notation of gen_cases.py.
 """
+import importlib.util
 import math
+import os
 import random
 import re
 import sys
@@ -33,6 +38,13 @@ MINOR = {m.group(1): int(m.group(2)) for m in re.finditer(r'"([A-Z]{3})":\s*retu
 assert len(MINOR) == 165, len(MINOR)
 
 PI = Decimal('3.141592653589793238462643383279503')
+
+_XC_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..', '..', 'scripts',
+                        'verify-decimal-and-formula-crosscheck.py')
+_xc_spec = importlib.util.spec_from_file_location('decimal_crosscheck', _XC_PATH)
+XC = importlib.util.module_from_spec(_xc_spec)
+_xc_spec.loader.exec_module(XC)
+decimal.setcontext(CTX)
 EPOCH = pydate(1970, 1, 1).toordinal()
 
 
@@ -194,17 +206,16 @@ def quant(d, places, rounding):
     return d.quantize(Decimal(1).scaleb(-places), rounding=rounding, context=BIG)
 
 
-def from_float(x):
-    if math.isinf(x) or math.isnan(x):
-        raise Fail(NUM)
-    return Decimal(repr(x))
-
-
-def to_float(d):
-    x = float(d)
-    if math.isinf(x):
-        return None
-    return x
+def elem(op, a, b=None):
+    """A correctly rounded elementary function of std:decimal, from the cross-check script's oracle: a
+    Decimal; a domain error is R_FORMULA_NUM, a result above the range R_DECIMAL_OVERFLOW."""
+    line = XC.o_elem_checked(op, XC.parts(a), XC.parts(b) if b is not None else None)
+    if line is None:
+        raise RuntimeError(f'the oracle cannot decide {op}({a}, {b})')
+    f = line.split(' ')
+    if f[0] == 'err':
+        raise Fail({'R_DECIMAL_DOMAIN': NUM, 'R_DECIMAL_OVERFLOW': OVF, 'R_DIV_ZERO': DIVZ}[f[1]])
+    return XC.dec(int(f[1]), int(f[2]))
 
 
 def numarg(v):
@@ -302,12 +313,7 @@ def variance(items, sample):
 
 
 def fsqrt(d):
-    if d == 0:
-        return Decimal(0)
-    x = to_float(d)
-    if x is None:
-        raise Fail(NUM)
-    return from_float(math.sqrt(x))
+    return elem('sqrt', d)
 
 
 def reduce_seq(op, s):
@@ -448,27 +454,14 @@ def fcall(name, args):
         return f.v
 
 
-def float_fn(name, f, domain=None):
+def elem_fn(name):
     def m(args):
-        v = numarg(args[0])
-        x = to_float(v)
-        if x is None:
-            return NUM
-        if domain and not domain(x):
-            return NUM
-        return N(from_float(f(x)))
+        return N(elem(name, numarg(args[0])))
     M[name] = m
 
 
-float_fn('acos', math.acos, lambda x: -1.0 <= x <= 1.0)
-float_fn('asin', math.asin, lambda x: -1.0 <= x <= 1.0)
-float_fn('atan', math.atan)
-float_fn('cos', math.cos)
-float_fn('sin', math.sin)
-float_fn('tan', math.tan)
-float_fn('exp', math.exp, lambda x: x <= 709.78)
-float_fn('ln', math.log, lambda x: x > 0.0)
-float_fn('log10', math.log10, lambda x: x > 0.0)
+for _name in ('acos', 'asin', 'atan', 'cos', 'sin', 'tan', 'exp', 'ln', 'log10'):
+    elem_fn(_name)
 
 
 @fn('abs')
@@ -481,25 +474,18 @@ def _abs(a):
 
 @fn('atan2')
 def _atan2(a):
-    x, y = to_float(numarg(a[0])), to_float(numarg(a[1]))
-    if x is None or y is None:
-        return NUM
-    if x == 0.0 and y == 0.0:
-        return NUM
-    return N(from_float(math.atan2(y, x)))
+    x, y = numarg(a[0]), numarg(a[1])
+    return N(elem('atan2', y, x))
 
 
 @fn('log')
 def _log(a):
-    x = to_float(numarg(a[0]))
-    if x is None or x <= 0.0:
+    x = numarg(a[0])
+    if x <= 0:
         return NUM
     if len(a) == 1:
-        return N(from_float(math.log10(x)))
-    b = to_float(numarg(a[1]))
-    if b is None or b <= 0.0 or b == 1.0:
-        return NUM
-    return N(from_float(math.log(x) / math.log(b)))
+        return N(elem('log10', x))
+    return N(elem('log', x, numarg(a[1])))
 
 
 @fn('degrees')
@@ -1100,16 +1086,9 @@ def _dget(a):
 
 # finance
 def fo_pow(base, n):
-    if isint(n):
-        return pw(base, int(n))
-    if base <= 0:
+    if not isint(n) and base <= 0:
         raise Fail(NUM)
-    b, e = to_float(base), to_float(n)
-    if b is None or e is None:
-        raise Fail(NUM)
-    if math.log(b) * e > 700.0:
-        raise Fail(NUM)
-    return from_float(math.pow(b, e))
+    return elem('pow', base, n)
 
 
 def amts(args, idxs):
@@ -1213,57 +1192,55 @@ def _nper(a):
     base = add(Decimal(1), rate)
     if ratio <= 0 or base <= 0:
         return NUM
-    rf, bf = to_float(ratio), to_float(base)
-    if rf is None or bf is None:
-        return NUM
-    lb = math.log(bf)
-    if lb == 0.0:
-        return NUM
-    return N(from_float(math.log(rf) / lb))
+    return N(elem('log', ratio, base))
+
+
+LOW = Decimal('-0.999999999')
+TOL = Decimal('1e-24')
 
 
 def step(r, f, df):
-    if df == 0.0 or abs(df) < 1.0e-200 or abs(f) > 1.0e250 or abs(df) > 1.0e250:
-        return None
-    rn = r - f / df
-    if rn < -0.999999999:
-        rn = (r + -0.999999999) / 2.0
+    """r - f / df under the Newton rule of formula.gu's header."""
+    if df == 0:
+        raise Fail(NUM)
+    rn = sub(r, div(f, df))
+    if rn <= LOW:
+        rn = div(add(r, LOW), Decimal(2))
     return rn
 
 
-def fbig(x):
-    return x > 1.0e100 or x < -1.0e100
+def out_of_range(r):
+    return r <= LOW or r > Decimal('1e9')
 
 
-def ffl(d):
-    x = to_float(d)
-    return 1.0e300 if x is None else x
+def newton(fn):
+    """Runs the Newton rule; any Decimal error inside is R_FORMULA_NUM."""
+    try:
+        return N(fn())
+    except Fail:
+        return NUM
 
 
 def rate_iter(n, pmt, pv, fv, t, guess):
-    if any(fbig(x) for x in (n, pmt, pv, fv, guess)) or n > 1000000.0:
-        raise Fail(NUM)
+    one, tiny = Decimal(1), Decimal('1e-9')
     r = guess
     for _ in range(100):
-        if -1.0e-9 < r < 1.0e-9:
-            r = 1.0e-9
-        if r < -0.999999999 or r > 1.0e9:
+        if abs(r) < tiny:
+            r = tiny
+        if out_of_range(r):
             raise Fail(NUM)
-        e = n * math.log(1.0 + r)
-        if e > 150.0 or e < -150.0:
-            raise Fail(NUM)
-        y = math.pow(1.0 + r, n)
-        s = (y - 1.0) / r
-        g = (1.0 + r * t) * s
-        f = fv + pv * y + pmt * g
-        dy = n * y / (1.0 + r)
-        ds = (dy - s) / r
-        dg = t * s + (1.0 + r * t) * ds
-        df = pv * dy + pmt * dg
+        r1 = add(one, r)
+        y = elem('pow', r1, n)
+        s = div(sub(y, one), r)
+        k = add(one, mul(r, t))
+        g = mul(k, s)
+        f = add(add(fv, mul(pv, y)), mul(pmt, g))
+        dy = div(mul(n, y), r1)
+        ds = div(sub(dy, s), r)
+        dg = add(mul(t, s), mul(k, ds))
+        df = add(mul(pv, dy), mul(pmt, dg))
         rn = step(r, f, df)
-        if rn is None:
-            raise Fail(NUM)
-        if abs(rn - r) <= 1.0e-12:
+        if abs(sub(rn, r)) <= TOL:
             return rn
         r = rn
     raise Fail(NUM)
@@ -1277,8 +1254,8 @@ def _rate(a):
     g = plain(a, 5, 0)
     if n <= 0:
         return NUM
-    guess = ffl(g) if len(a) > 5 else 0.1
-    return N(from_float(rate_iter(ffl(n), ffl(pmt), ffl(pv), ffl(fv), ffl(t), guess)))
+    guess = g if len(a) > 5 else Decimal('0.1')
+    return newton(lambda: rate_iter(n, pmt, pv, fv, t, guess))
 
 
 @fn('npv')
@@ -1294,49 +1271,40 @@ def _npv(a):
     return money_round(acc, s[3]) if s[2] == 2 else N(acc)
 
 
+def irr_iter(vs, guess):
+    one = Decimal(1)
+    r = guess
+    for _ in range(100):
+        if out_of_range(r):
+            raise Fail(NUM)
+        d = div(one, add(one, r))
+        p, f, df = one, Decimal(0), Decimal(0)
+        for i, v in enumerate(vs):
+            term = mul(v, p)
+            f = add(f, term)
+            df = sub(df, mul(mul(Decimal(i), term), d))
+            p = mul(p, d)
+        rn = step(r, f, df)
+        if abs(sub(rn, r)) <= TOL:
+            return rn
+        r = rn
+    raise Fail(NUM)
+
+
 @fn('irr')
 def _irr(a):
-    guess = 0.1
+    guess = Decimal('0.1')
     vals = a
     if len(a) > 1:
-        guess = ffl(numarg(a[1]))
+        guess = numarg(a[1])
         vals = a[:1]
     s = seq(vals)
     if s[0] is not None:
         return s[0]
-    vs = []
-    pos = neg = False
-    for v in s[1]:
-        pos = pos or v > 0
-        neg = neg or v < 0
-        x = to_float(v)
-        if x is None:
-            return NUM
-        vs.append(x)
-    if not pos or not neg:
+    vs = s[1]
+    if not any(v > 0 for v in vs) or not any(v < 0 for v in vs):
         return NUM
-    if fbig(guess) or len(vs) > 100000:
-        return NUM
-    r = guess
-    for _ in range(100):
-        if r < -0.999999999 or r > 1.0e9:
-            return NUM
-        d = 1.0 / (1.0 + r)
-        p, f, df = 1.0, 0.0, 0.0
-        for i, v in enumerate(vs):
-            if p > 1.0e150 or p < -1.0e150:
-                return NUM
-            term = v * p
-            f = f + term
-            df = df - (float(i) * term) * d
-            p = p * d
-        rn = step(r, f, df)
-        if rn is None:
-            return NUM
-        if abs(rn - r) <= 1.0e-12:
-            return N(from_float(rn))
-        r = rn
-    return NUM
+    return newton(lambda: irr_iter(vs, guess))
 
 
 @fn('ddb')
