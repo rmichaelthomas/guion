@@ -88,6 +88,15 @@ fn fd_trunc(v: FValue) -> Option[Int]:
         Some(d):
             return Some(fu_to_int(d))
 
+# coefficient * 10^exponent modulo m (m > 0), for an exponent too large to form the integer.
+fn fd_scaled_mod(coefficient: Int, exponent: Int, m: Int) -> Int:
+    var r = coefficient % m
+    var k = 0
+    while k < exponent:
+        set r = (r * 10) % m
+        set k = k + 1
+    return r
+
 pub fn fd_call(fid: Int, args: List[FValue], now_ms: Int, zone: Text) -> FValue:
     if fid == 106 or fid == 108:
         # now: days since 1970-01-01T00:00 local time, with the fraction of the day; today: the date
@@ -182,14 +191,19 @@ pub fn fd_call(fid: Int, args: List[FValue], now_ms: Int, zone: Text) -> FValue:
                             Err(e):
                                 return fv_error(e.code)
                             Ok(rounded):
-                                var secs = 0
+                                var mod60 = 0
+                                var mod3600 = 0
                                 if rounded.exponent <= 200:
-                                    # a whole number of days this large has no seconds in the day
-                                    set secs = decimal_to_int(rounded)
-                                let second = secs % 60
+                                    let secs = decimal_to_int(rounded)
+                                    set mod60 = secs % 60
+                                    set mod3600 = secs % 3600
+                                else:
+                                    # coefficient * 10^exponent reduced step by step: no integer that large is formed
+                                    set mod60 = fd_scaled_mod(rounded.coefficient, rounded.exponent, 60)
+                                    set mod3600 = fd_scaled_mod(rounded.coefficient, rounded.exponent, 3600)
                                 if fid == 105:
-                                    return fu_int_value(second)
-                                return fu_int_value((secs % 3600 - second) // 60)
+                                    return fu_int_value(mod60)
+                                return fu_int_value((mod3600 - mod60) // 60)
     # day, month, weekday, year of a date or a number of days
     match fd_days(args[0]):
         Err(c):
