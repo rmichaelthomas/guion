@@ -213,9 +213,11 @@ pub import "std:formula_sheet"
 # non-whole Nper or period (a whole one is an exact power). PI is the 34-digit constant
 # 3.141592653589793238462643383279503; DEGREES and RADIANS are exact Decimal arithmetic on it. A
 # Float64 input that does not exist (a Decimal beyond 1e308, a result that is not finite) is
-# R_FORMULA_NUM, never an abort. EXP above 709.78 is R_FORMULA_NUM. FACT is exact (the product is kept
-# whole up to 3000 digits, then truncated 100 digits at a time: 1e-2900 relative error, far below the
-# one rounding to 34 digits) and is R_DECIMAL_OVERFLOW from 2124 (the largest Decimal is below 10^6145).
+# R_FORMULA_NUM, never an abort. EXP above 709.78 is R_FORMULA_NUM. FACT is exact (the product is bounded from both
+# sides while it is built and the bounds are rounded to 34 digits, widening until they agree) and is
+# R_DECIMAL_OVERFLOW from 2124 (the largest Decimal is below 10^6145). An integer parameter of 10^200 or more (a count, a
+# year, a length) is taken as 10^40 in its sign: every function compares it with limits far below that, so
+# the outcome is the same as for the true value, and none of them can abort at the Int limit.
 #
 # Host settings (section 3.4) fixed for version 1: HOST-CASE-SENSITIVE true (the comparison operators,
 # VLOOKUP, HLOOKUP, COUNTIF, SUMIF, AVERAGEIF and the database functions compare text by scalar,

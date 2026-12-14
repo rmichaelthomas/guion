@@ -1,3 +1,4 @@
+pub import "std:http_types"
 import "std:decimal"
 import "std:types"
 import "std:math"
@@ -37,6 +38,72 @@ fn fm_pow10(k: Int) -> Int:
         if e > 0:
             set base = base * base
     return result
+
+# n! rounded once to 34 digits, exactly as the product would round. The product is kept to at most `p`
+# digits (the low digits dropped half a word at a time, each drop adding at most one unit to a bound E on
+# what was lost), so the true n! lies between r*10^shifted and (r+E)*10^shifted. Both ends are rounded to 34
+# digits; when they agree that is the answer, otherwise p doubles and the product is redone. No rounding
+# is decided by a guess, and the work stays on numbers of a few hundred digits.
+record FactBounds:
+    low: Int
+    high: Int
+    shifted: Int
+
+fn fm_fact_bounds(n: Int, p: Int) -> FactBounds:
+    let cap = fm_pow10(p)
+    let step = fm_pow10(p // 2)
+    var r = 1
+    var e = 0
+    var shifted = 0
+    var i = 2
+    # the factors go in fives (no five factors up to 2123 multiply to 10^18 or more)
+    while i + 4 <= n:
+        let w = i * (i + 1) * (i + 2) * (i + 3) * (i + 4)
+        set r = r * w
+        set e = e * w
+        set i = i + 5
+        if r > cap:
+            set r = r // step
+            set e = e // step + 1
+            set shifted = shifted + p // 2
+    while i <= n:
+        set r = r * i
+        set e = e * i
+        set i = i + 1
+    return FactBounds(r, r + e, shifted)
+
+fn fm_fact_end(top: Int, shifted: Int) -> Result[Decimal, StdError]:
+    match decimal_from_int(top):
+        Err(err):
+            return Err(err)
+        Ok(d):
+            if shifted == 0:
+                return Ok(d)
+            return decimal_mul(d, Decimal(1, shifted))
+
+fn fm_fact(n: Int) -> FValue:
+    var p = 120
+    while p <= 3840:
+        let b = fm_fact_bounds(n, p)
+        let low = fm_fact_end(b.low, b.shifted)
+        let high = fm_fact_end(b.high, b.shifted)
+        match low:
+            Err(a):
+                match high:
+                    Err(c):
+                        if a.code == c.code:
+                            return fv_error(a.code)
+                    Ok(d):
+                        pass
+            Ok(x):
+                match high:
+                    Ok(y):
+                        if decimal_compare(x, y) == 0:
+                            return fv_number(x)
+                    Err(c):
+                        pass
+        set p = p * 2
+    return fv_error("R_DECIMAL_OVERFLOW")
 
 # The even (or odd, by `want_odd`) integer at or beyond x, rounding away from zero; ODD(0) is 1.
 fn fm_parity(x: Decimal, want_odd: Bool) -> FValue:
@@ -162,37 +229,10 @@ pub fn fm_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -
             Some(n):
                 if n < 0:
                     return fv_error("R_FORMULA_NUM")
-                if n > 4000:
+                if n >= 2124:
+                    # 2123! is the last factorial below the largest Decimal (about 10^6145)
                     return fv_error("R_DECIMAL_OVERFLOW")
-                # The product is kept exactly while it has at most 3000 digits (n up to about 1100); past that the
-                # low digits are dropped 100 at a time, which moves the result by less than 10^-2900 of itself,
-                # so the one rounding to 34 digits is the same as for the exact product unless digits 35 to 2900
-                # are exactly 5000...0 (gen_functions.py checks every n from 1000 to 1129, every 13th above, and 2118 to 2130).
-                if n <= 1000:
-                    var exact = 1
-                    var k = 2
-                    while k <= n:
-                        set exact = exact * k
-                        set k = k + 1
-                    return fu_from(decimal_from_int(exact))
-                let cap = fm_pow10(3000)
-                let step = fm_pow10(100)
-                var r = 1
-                var shifted = 0
-                var i = 2
-                while i <= n:
-                    set r = r * i
-                    if r > cap:
-                        set r = r // step
-                        set shifted = shifted + 100
-                    set i = i + 1
-                if shifted == 0:
-                    return fu_from(decimal_from_int(r))
-                match decimal_from_int(r):
-                    Err(e):
-                        return fu_from(Err(e))
-                    Ok(top):
-                        return fu_from(decimal_mul(top, Decimal(1, shifted)))
+                return fm_fact(n)
     if fid == 26:
         # int
         return fm_round(v, 0, "floor")
