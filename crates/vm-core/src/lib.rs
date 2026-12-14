@@ -6862,14 +6862,29 @@ pub fn value_matches_shallow(
         (Value::Record(name, fields), Type::Record(expected))
             if name.as_str() == expected.as_str() =>
         {
-            records
-                .iter()
-                .find(|record| record.name.as_str() == name.as_str())
-                .is_some_and(|record| fields.len() == record.fields.len())
+            find_record(records, name).is_some_and(|record| fields.len() == record.fields.len())
         }
         (Value::Record(..), _) => false,
         _ => value_matches(value, ty, records),
     }
+}
+
+/// The definition of the record named `name`. A record value made by the program shares its
+/// name with its definition, so the pointer scan finds it without reading names; record names are
+/// unique in a verified artifact, so the first match either way is the same definition.
+#[inline]
+fn find_record<'a>(
+    records: &'a [guion_model::RecordDefinition],
+    name: &guion_model::RecordName,
+) -> Option<&'a guion_model::RecordDefinition> {
+    records
+        .iter()
+        .find(|record| guion_model::RecordName::ptr_eq(&record.name, name))
+        .or_else(|| {
+            records
+                .iter()
+                .find(|record| record.name.as_str() == name.as_str())
+        })
 }
 
 /// A record, or an option or result around one.
@@ -6905,16 +6920,13 @@ pub fn value_matches(value: &Value, ty: &Type, records: &[guion_model::RecordDef
         (Value::Record(name, fields), Type::Record(expected))
             if name.as_str() == expected.as_str() =>
         {
-            records
-                .iter()
-                .find(|record| record.name.as_str() == name.as_str())
-                .is_some_and(|record| {
-                    fields.len() == record.fields.len()
-                        && fields
-                            .iter()
-                            .zip(&record.fields)
-                            .all(|(value, field)| value_matches(value, &field.ty, records))
-                })
+            find_record(records, name).is_some_and(|record| {
+                fields.len() == record.fields.len()
+                    && fields
+                        .iter()
+                        .zip(&record.fields)
+                        .all(|(value, field)| value_matches(value, &field.ty, records))
+            })
         }
         (Value::Array(array), Type::Array(element)) => array.element() == *element,
         (Value::TaskError(_), Type::TaskError) => true,
@@ -6983,11 +6995,12 @@ pub fn stored_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Optio
 fn stored_value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option<RuntimeError> {
     match value {
         Value::List(_) | Value::Map(_) => collection_size_error(value, limits, span),
+        // Through `stored_limit_error`, so scalar fields are answered inline.
         Value::Record(_, fields) => fields
             .iter()
-            .find_map(|field| stored_value_limit_error(field, limits, span)),
+            .find_map(|field| stored_limit_error(field, limits, span)),
         Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
-            stored_value_limit_error(inner, limits, span)
+            stored_limit_error(inner, limits, span)
         }
         _ => value_limit_error_with_json(value, limits, span, false),
     }
