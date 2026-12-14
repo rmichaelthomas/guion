@@ -1061,6 +1061,11 @@ impl NativeBackend {
             } else {
                 0
             },
+            own_stack_above_limit: if self.recursion_compiled {
+                MAX_NATIVE_RECURSION_DEPTH
+            } else {
+                usize::MAX
+            },
             max_frame_bytes: self.max_frame_bytes,
             max_captured: self.max_captured,
         })

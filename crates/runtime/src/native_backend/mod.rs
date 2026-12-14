@@ -812,6 +812,18 @@ fn may_hide_json_handle_in_native_value(ty: &Type) -> bool {
     }
 }
 
+/// The arguments of a native call, as `invoke_raw` passes them to `call_on_own_stack`.
+#[derive(Clone, Copy)]
+struct NativeCallWords {
+    args: *const i64,
+    output: *mut i64,
+    budget: *const std::ffi::c_void,
+    depth: i64,
+    depth_limit: i64,
+    trace: *mut i64,
+    arena: *mut std::ffi::c_void,
+}
+
 type NativeFunction = unsafe extern "C" fn(
     *const i64,
     *mut i64,
@@ -957,6 +969,9 @@ pub(crate) struct NativeCode {
     /// The machine stack one level of native calls can take when a compiled function is
     /// recursive, in bytes; 0 when none is.
     level_stack_bytes: usize,
+    /// The call depth limit above which a native call runs on a stack of its own:
+    /// `MAX_NATIVE_RECURSION_DEPTH` when a compiled function is recursive, and never otherwise.
+    own_stack_above_limit: usize,
     /// The largest frame of any compiled function, with its frame record, in bytes.
     max_frame_bytes: usize,
     /// The most captured values a closure of the program carries (`native_max_captured`).
@@ -1071,26 +1086,41 @@ impl NativeCode {
         let output_pointer = scratch.output.as_mut_ptr();
         let trace_pointer = scratch.trace.as_mut_ptr();
         let arena_pointer = arena as *mut NativeListArena as *mut std::ffi::c_void;
-        // `args` and `output` are live, properly aligned arrays for this call.
-        let call = || unsafe {
-            function(
-                args.as_ptr(),
-                output_pointer,
-                budget,
-                depth.min(i64::MAX as usize) as i64,
-                depth_limit.min(i64::MAX as usize) as i64,
-                trace_pointer,
-                arena_pointer,
-            )
-        };
+        let depth_word = depth.min(i64::MAX as usize) as i64;
+        let limit_word = depth_limit.min(i64::MAX as usize) as i64;
         // Recursion under a limit deeper than the thread's stack is sure to hold runs on a stack
         // sized from the limit; a call made from inside one checks that its levels still fit.
-        let status = if (self.level_stack_bytes > 0 && depth_limit > MAX_NATIVE_RECURSION_DEPTH)
-            || machine_stack::on_own_stack()
-        {
-            self.call_on_own_stack(depth, depth_limit, &call)?
+        // The common call is made straight from here, and the other is out of line with every
+        // argument passed by value: batches make this call once per element, and a closure over
+        // these locals would make the common call keep them in memory.
+        let status = if depth_limit > self.own_stack_above_limit || machine_stack::on_own_stack() {
+            self.call_on_own_stack(
+                function,
+                NativeCallWords {
+                    args: args.as_ptr(),
+                    output: output_pointer,
+                    budget,
+                    depth: depth_word,
+                    depth_limit: limit_word,
+                    trace: trace_pointer,
+                    arena: arena_pointer,
+                },
+                depth,
+                depth_limit,
+            )?
         } else {
-            call()
+            // SAFETY: `args` and `output` are live, properly aligned arrays for this call.
+            unsafe {
+                function(
+                    args.as_ptr(),
+                    output_pointer,
+                    budget,
+                    depth_word,
+                    limit_word,
+                    trace_pointer,
+                    arena_pointer,
+                )
+            }
         };
         let output = &scratch.output;
         let unused_fuel = output[metadata_start + 4].max(0) as u64;
@@ -1125,11 +1155,24 @@ impl NativeCode {
     #[inline(never)]
     fn call_on_own_stack(
         &self,
+        function: NativeFunction,
+        words: NativeCallWords,
         depth: usize,
         depth_limit: usize,
-        call: &dyn Fn() -> i32,
     ) -> Option<i32> {
         let level = self.level_stack_bytes.max(self.max_frame_bytes);
+        // SAFETY: the pointers are the live arrays and state `invoke_raw` passes for this call.
+        let call = || unsafe {
+            function(
+                words.args,
+                words.output,
+                words.budget,
+                words.depth,
+                words.depth_limit,
+                words.trace,
+                words.arena,
+            )
+        };
         machine_stack::with_stack(
             machine_stack::bytes_needed(depth, depth_limit, level)?,
             call,
