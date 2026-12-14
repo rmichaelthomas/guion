@@ -16,6 +16,15 @@ Sections (later phases add more):
             pinned by SHA-256: add, subtract, multiply, divide, divideint, remainder and quantize.
   float     Section A, decimal_to_float(decimal_from_float(x)) == x for 100,000 seeded Float64 values.
   a         the three sections above.
+  guion     Section D, the formula language is Guion: seeded random formulas over numbers, text and
+            booleans (operators, parentheses, if, abs, round, trunc, int, power, iserror and the
+            function forms of and, or, not) are evaluated by formula_eval and, as the same expression
+            written as an ordinary Guion program, by the compiled Guion (decimal_* calls for numbers;
+            Guion's own +, comparisons, and, or, not for text and booleans; `?` for errors). Results
+            (value or error code) must agree. Ill-typed formulas must be refused by formula_compile
+            (E_FORMULA_TYPE) and by `guion check`; literals beyond the Decimal range (E_FORMULA_LIMIT)
+            must be overflow or underflow for decimal_parse. --formulas N sets the well-typed count
+            (default 20000), --ill-typed N the refused count (default 1000).
 
 Options: --guion PATH, --out summary.json (default target/verify-decimal-and-formula/crosscheck.json;
 the section's results are merged into it), --cases N (cases per operation, default 100000),
@@ -1168,15 +1177,637 @@ def section_float(args, guion, summary):
     return not bad and values
 
 
-SECTIONS = {"decimal": section_decimal, "dectest": section_dectest, "float": section_float}
+# ---- Section: guion (formulas against compiled Guion) --------------------------------------------
+
+FORMULA_DRIVER = r'''import "std:types"
+import "std:decimal"
+import "std:text"
+import "std:encoding"
+import "std:formula"
+
+fn show(v: FValue) -> Text:
+    if v.kind == "number":
+        return f"num {v.number.coefficient} {v.number.exponent}"
+    if v.kind == "text":
+        return "text " + hex_encode(encoding_utf8_encode(v.text))
+    if v.kind == "bool":
+        if v.flag:
+            return "bool true"
+        return "bool false"
+    if v.kind == "error":
+        return "err " + v.text
+    return "other " + v.kind
+
+fn run_case(line: Text) -> Text:
+    match formula_compile(line, 1):
+        Ok(f):
+            return show(formula_eval(f, {}, [], 0, "UTC"))
+        Err(e):
+            return "refused " + e.code
+
+fn main() -> Int:
+    match read_text("cases.txt"):
+        Ok(text):
+            for line in text_split(text, "\n"):
+                if len(line) > 0:
+                    print(run_case(line))
+        Err(e):
+            print("cannot read cases.txt")
+    return 0
+'''
+
+GUION_HEADER = 'import "std:types"\nimport "std:decimal"\nimport "std:encoding"\n\n'
+GUION_TYPES = {"num": "Decimal", "text": "Text", "bool": "Bool"}
+
+# Operators by precedence level: or 1, and 2, comparison 3, sum 4, product 5, prefix 6, atom 7.
+CMP_OPS = ["==", "!=", "<", "<=", ">", ">="]
+TEXT_POOL = ["", "a", "b", "A", "B", "ab", "abc", "Z", "z", "\u00e9", "e", "\u00fc", "\U0001F600", "\uffff", "\U00010000",
+             "a b", "x\ty", "q\"q", "back\\slash", "line\nbreak", "cr\rr", "{}", "\u007f", "0", "10", "9", "~", " "]
+TEXT_CHARS = list("abBzZ019 !#{}~_") + ["\n", "\t", "\r", '"', "\\", "\u00e9", "\u00fc", "\u4e2d", "\U0001F600",
+                                         "\uffff", "\U00010000", "\u007f", "\u0001"]
+
+
+class Ctx:
+    """Helper functions (lazy forms, iserror) of one formula's Guion translation."""
+
+    def __init__(self, index):
+        self.index = index
+        self.helpers = []
+
+    def helper(self, kind, body_lines):
+        name = f"h{self.index}_{len(self.helpers)}"
+        self.helpers.append(f"fn {name}() -> Result[{GUION_TYPES[kind]}, StdError]:\n" + "\n".join("    " + l for l in body_lines) + "\n")
+        return name
+
+
+def lit_digits(r, n, underscore):
+    ds = "".join(r.choice("0123456789") for _ in range(n))
+    if underscore and n > 1:
+        out = ds[0]
+        for ch in ds[1:]:
+            out += ("_" if r.random() < 0.25 else "") + ch
+        return out
+    return ds
+
+
+def gen_number_text(r):
+    """A number literal as written in a formula (in range; underscores allowed)."""
+    u = r.random() < 0.3
+    t = r.random()
+    if t < 0.28:
+        return str(r.choice([0, 0, 0, 1, 1, 2, 2, 3, 5, 7, 10, 12, 100, 255]))
+    if t < 0.40:
+        return lit_digits(r, r.randint(1, 8), u).lstrip("_") if r.random() < 0.5 else lit_digits(r, r.randint(2, 6), u)
+    if t < 0.60:
+        return f"{lit_digits(r, r.randint(1, 4), u)}.{lit_digits(r, r.randint(1, 5), u)}"
+    if t < 0.74:
+        mant = lit_digits(r, r.randint(1, 3), u)
+        if r.random() < 0.5:
+            mant += "." + lit_digits(r, r.randint(1, 3), u)
+        sign = r.choice(["", "+", "-"])
+        return f"{mant}{r.choice('eE')}{sign}{lit_digits(r, r.randint(1, 3), u)}"
+    if t < 0.80:
+        return lit_digits(r, r.randint(30, 44), u)
+    if t < 0.84:
+        return f"{lit_digits(r, r.randint(1, 20), u)}.{lit_digits(r, r.randint(20, 40), u)}"
+    return r.choice(["1e6144", "9.99e6144", "5e6140", "1e3000", "1e-3000", "1e-6176", "1.5e-6176", "6e-6177",
+                     "9_999_999_999_999_999_999_999_999_999_999_999e6111", "1e6143", "1e-6143", "4e6000", "3e-6000",
+                     "0.000001", "0e999", "00.5", "007", "1.0", "2.50", "1_000_000_000"])
+
+
+def gen_text_value(r):
+    if r.random() < 0.55:
+        return r.choice(TEXT_POOL)
+    return "".join(r.choice(TEXT_CHARS) for _ in range(r.randint(0, 5)))
+
+
+def sp(r):
+    return r.choice(["", "", " ", " ", "  ", "\t"])
+
+
+def formula_text_literal(r, s):
+    out = ['"']
+    for ch in s:
+        if ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif 0x20 <= ord(ch) < 0x7F and r.random() < 0.95:
+            out.append(ch)
+        elif ord(ch) >= 0x80 and r.random() < 0.5:
+            out.append(ch)
+        else:
+            h = format(ord(ch), r.choice(["x", "X", "06x", "04x", "X"]))
+            out.append("\\u{" + h + "}")
+    out.append('"')
+    return "".join(out)
+
+
+def guion_text_literal(s):
+    out = ['"']
+    for ch in s:
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif 0x20 <= ord(ch) < 0x7F and ch not in "{}":
+            out.append(ch)
+        else:
+            out.append("\\u{%x}" % ord(ch))
+    out.append('"')
+    return "".join(out)
+
+
+# A tree node is a dict: k (result kind), op, and children in "a".
+def lit_num(r):
+    return {"k": "num", "op": "numlit", "text": gen_number_text(r)}
+
+
+# While true, gen leaves out abs, round, trunc and int: the registry gives them the result kind "any" (money
+# passes through them), so formula_compile cannot see a misuse of their result, and it is found when the
+# formula runs (R_FORMULA_TYPE), or never when a lazy form skips it. Guion's types always know. Ill-typed
+# formulas are built without them so that both compilers must refuse the formula as written.
+NOFN = [False]
+
+
+def gen(r, kind, depth, size):
+    """A well-typed expression of the kind. `size` is a mutable budget."""
+    size[0] -= 1
+    leaf = depth <= 0 or size[0] <= 0 or r.random() < 0.18
+    if kind == "num":
+        if leaf:
+            return lit_num(r)
+        t = r.random()
+        if NOFN[0] and 0.72 <= t < 0.92:
+            t = 0.5
+        if t < 0.10:
+            return {"k": "num", "op": "neg", "a": [gen(r, "num", depth - 1, size)]}
+        if t < 0.62:
+            op = r.choice(["*", "/", "//", "%", "+", "-", "+", "-", "*", "/"])
+            return {"k": "num", "op": "bin", "sym": op, "a": [gen(r, "num", depth - 1, size), gen(r, "num", depth - 1, size)]}
+        if t < 0.72:
+            return {"k": "num", "op": "if", "a": [gen(r, "bool", depth - 1, size), gen(r, "num", depth - 1, size), gen(r, "num", depth - 1, size)]}
+        if t < 0.78:
+            return {"k": "num", "op": "fn", "name": "abs", "a": [gen(r, "num", depth - 1, size)]}
+        if t < 0.88:
+            name = r.choice(["round", "trunc"])
+            args = [gen(r, "num", depth - 1, size)]
+            digits = r.choice([None, None, 0, 1, 2, 3, 6, -1, -2, 40, 8000, -8000])
+            return {"k": "num", "op": "fn", "name": name, "a": args, "digits": digits}
+        if t < 0.92:
+            return {"k": "num", "op": "fn", "name": "int", "a": [gen(r, "num", depth - 1, size)]}
+        if t < 0.97:
+            return {"k": "num", "op": "power", "a": [gen(r, "num", depth - 1, size)], "n": r.choice([-4, -2, -1, 0, 1, 2, 3, 5, 8, 33, 100])}
+        return {"k": "num", "op": "paren", "a": [gen(r, "num", depth - 1, size)]}
+    if kind == "text":
+        if leaf:
+            return {"k": "text", "op": "textlit", "value": gen_text_value(r)}
+        t = r.random()
+        if t < 0.70:
+            return {"k": "text", "op": "bin", "sym": "+", "a": [gen(r, "text", depth - 1, size), gen(r, "text", depth - 1, size)]}
+        if t < 0.90:
+            return {"k": "text", "op": "if", "a": [gen(r, "bool", depth - 1, size), gen(r, "text", depth - 1, size), gen(r, "text", depth - 1, size)]}
+        return {"k": "text", "op": "paren", "a": [gen(r, "text", depth - 1, size)]}
+    # bool
+    if leaf:
+        t = r.random()
+        if t < 0.4:
+            return {"k": "bool", "op": "boollit", "value": r.random() < 0.5, "call": r.random() < 0.2}
+        # a leaf comparison of literals
+        sub = r.choice(["num", "text"])
+        return {"k": "bool", "op": "bin", "sym": r.choice(CMP_OPS), "a": [gen(r, sub, 0, size), gen(r, sub, 0, size)]}
+    t = r.random()
+    if t < 0.22:
+        sub = r.choice(["num", "num", "text"])
+        return {"k": "bool", "op": "bin", "sym": r.choice(CMP_OPS), "a": [gen(r, sub, depth - 1, size), gen(r, sub, depth - 1, size)]}
+    if t < 0.28:
+        return {"k": "bool", "op": "bin", "sym": r.choice(["==", "!="]), "a": [gen(r, "bool", depth - 1, size), gen(r, "bool", depth - 1, size)]}
+    if t < 0.52:
+        return {"k": "bool", "op": "bin", "sym": r.choice(["and", "or"]), "a": [gen(r, "bool", depth - 1, size), gen(r, "bool", depth - 1, size)]}
+    if t < 0.60:
+        return {"k": "bool", "op": "not", "a": [gen(r, "bool", depth - 1, size)], "call": r.random() < 0.3}
+    if t < 0.70:
+        n = r.choice([1, 2, 3, 4])
+        return {"k": "bool", "op": "logic", "name": r.choice(["and", "or"]), "a": [gen(r, "bool", depth - 1, size) for _ in range(n)]}
+    if t < 0.80:
+        return {"k": "bool", "op": "iserror", "a": [gen(r, r.choice(["num", "num", "text", "bool"]), depth - 1, size)]}
+    if t < 0.90:
+        return {"k": "bool", "op": "if", "a": [gen(r, "bool", depth - 1, size), gen(r, "bool", depth - 1, size), gen(r, "bool", depth - 1, size)]}
+    return {"k": "bool", "op": "paren", "a": [gen(r, "bool", depth - 1, size)]}
+
+
+# ---- Formula text ---------------------------------------------------------------------------------
+
+def prec_of(n):
+    op = n["op"]
+    if op == "bin":
+        s = n["sym"]
+        return {"or": 1, "and": 2, "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3, "+": 4, "-": 4,
+                "*": 5, "/": 5, "//": 5, "%": 5}[s]
+    if op in ("neg",) or (op == "not" and not n.get("call")):
+        return 6
+    return 7
+
+
+def render(r, n, need):
+    """Formula text of the node where an operator of precedence `need` stands; add parentheses if lower."""
+    s = render_inner(r, n)
+    if prec_of(n) < need or (r.random() < 0.06 and n["op"] != "numlit"):
+        return "(" + sp(r) + s + sp(r) + ")"
+    return s
+
+
+def render_inner(r, n):
+    op = n["op"]
+    if op == "numlit":
+        return n["text"]
+    if op == "textlit":
+        return formula_text_literal(r, n["value"])
+    if op == "boollit":
+        v = "true" if n["value"] else "false"
+        return v + "()" if n.get("call") else v
+    if op == "paren":
+        return "(" + sp(r) + render(r, n["a"][0], 0) + sp(r) + ")"
+    if op == "neg":
+        return "-" + sp(r) + render(r, n["a"][0], 6)
+    if op == "not":
+        if n.get("call"):
+            return "not" + sp(r) + "(" + sp(r) + render(r, n["a"][0], 0) + sp(r) + ")"
+        return "not " + render(r, n["a"][0], 6)
+    if op == "bin":
+        p = prec_of(n)
+        sym = n["sym"]
+        a = render(r, n["a"][0], p)
+        b = render(r, n["a"][1], p + 1)
+        if sym in ("and", "or"):
+            # word operators need a separator unless a parenthesis or quote is adjacent
+            return a + " " + sym + " " + b
+        return a + sp(r) + sym + sp(r) + b
+    if op == "if":
+        return "if" + sp(r) + "(" + sp(r) + (sp(r) + "," + sp(r)).join(render(r, x, 0) for x in n["a"]) + sp(r) + ")"
+    if op == "fn":
+        args = [render(r, n["a"][0], 0)]
+        if n.get("digits") is not None:
+            args.append(str(n["digits"]) if n["digits"] >= 0 else "-" + sp(r) + str(-n["digits"]))
+        return n["name"] + sp(r) + "(" + sp(r) + (sp(r) + "," + sp(r)).join(args) + sp(r) + ")"
+    if op == "power":
+        e = n["n"]
+        ex = str(e) if e >= 0 else "-" + sp(r) + str(-e)
+        return "power" + sp(r) + "(" + sp(r) + render(r, n["a"][0], 0) + sp(r) + "," + sp(r) + ex + sp(r) + ")"
+    if op == "logic":
+        return n["name"] + sp(r) + "(" + sp(r) + (sp(r) + "," + sp(r)).join(render(r, x, 0) for x in n["a"]) + sp(r) + ")"
+    if op == "iserror":
+        return "iserror" + sp(r) + "(" + sp(r) + render(r, n["a"][0], 0) + sp(r) + ")"
+    raise ValueError(op)
+
+
+# ---- Guion text -----------------------------------------------------------------------------------
+
+def code_of(n, ctx):
+    """Guion expression for the node, of the Guion type of its kind, using ? for failures."""
+    op = n["op"]
+    k = n["k"]
+    if op == "numlit":
+        return 'decimal_parse("%s")?' % n["text"].replace("_", "")
+    if op == "textlit":
+        return guion_text_literal(n["value"])
+    if op == "boollit":
+        return "true" if n["value"] else "false"
+    if op == "paren":
+        return code_of(n["a"][0], ctx)
+    kinds = [c["k"] for c in n["a"]] if "a" in n else []
+    if op == "neg":
+        c = code_of(n["a"][0], ctx)
+        return f"decimal_neg({c})" if kinds[0] == "num" else f"(-{c})"
+    if op == "not":
+        return f"(not {code_of(n['a'][0], ctx)})"
+    if op == "bin":
+        sym = n["sym"]
+        a, b = (code_of(c, ctx) for c in n["a"])
+        if sym in ("and", "or"):
+            return f"({a} {sym} {b})"
+        if sym in CMP_OPS:
+            if kinds == ["num", "num"]:
+                return f"(decimal_compare({a}, {b}) {sym} 0)"
+            return f"({a} {sym} {b})"
+        if kinds == ["num", "num"]:
+            fn = {"*": "mul", "/": "div", "//": "div_floor", "%": "rem", "+": "add", "-": "sub"}[sym]
+            return f"decimal_{fn}({a}, {b})?"
+        if sym == "+" and kinds == ["text", "text"]:
+            return f"({a} + {b})"
+        # ill-typed: Guion's own operator on the operands as they are
+        if "num" in kinds:
+            fn = {"*": "mul", "/": "div", "//": "div_floor", "%": "rem", "+": "add", "-": "sub"}[sym]
+            return f"decimal_{fn}({a}, {b})?"
+        return f"({a} {sym} {b})"
+    if op == "if":
+        ct, tt, et = (code_of(c, ctx) for c in n["a"])
+        return ctx.helper(k, [f"if {ct}:", f"    return Ok({tt})", f"return Ok({et})"]) + "()?"
+    if op == "logic":
+        return "(" + f" {n['name']} ".join(code_of(c, ctx) for c in n["a"]) + ")"
+    if op == "iserror":
+        inner = ctx.helper(n["a"][0]["k"], [f"return Ok({code_of(n['a'][0], ctx)})"])
+        return ctx.helper("bool", [f"match {inner}():", "    Ok(_):", "        return Ok(false)", "    Err(_):", "        return Ok(true)"]) + "()?"
+    if op == "fn":
+        a = code_of(n["a"][0], ctx)
+        name = n["name"]
+        if name == "abs":
+            return f"decimal_abs({a})"
+        mode = {"round": "half_up", "trunc": "down", "int": "floor"}[name]
+        d = n.get("digits")
+        return f'decimal_round({a}, {0 if d is None else d}, "{mode}")?'
+    if op == "power":
+        return f"decimal_pow_int({code_of(n['a'][0], ctx)}, {n['n']})?"
+    raise ValueError(op)
+
+
+def guion_function(i, n):
+    ctx = Ctx(i)
+    body = code_of(n, ctx)
+    k = n["k"]
+    show = {"num": 'f"num {v.coefficient} {v.exponent}"',
+            "text": '"text " + hex_encode(encoding_utf8_encode(v))',
+            "bool": '"bool true" if v else "bool false"'}[k]
+    if k == "bool":
+        show_lines = ["            if v:", '                return "bool true"', '            return "bool false"']
+    else:
+        show_lines = [f"            return {show}"]
+    out = "".join(ctx.helpers)
+    out += f"fn e{i}() -> Result[{GUION_TYPES[k]}, StdError]:\n    return Ok({body})\n\n"
+    out += f"fn r{i}() -> Text:\n    match e{i}():\n        Ok(v):\n" + "\n".join(show_lines) + "\n"
+    out += '        Err(e):\n            return "err " + e.code\n\n'
+    return out
+
+
+def guion_program(items):
+    """items: list of (i, node). A program printing one line per item."""
+    parts = [GUION_HEADER]
+    for i, n in items:
+        parts.append(guion_function(i, n))
+    parts.append("fn main() -> Int:\n")
+    for i, _ in items:
+        parts.append(f"    print(r{i}())\n")
+    parts.append("    return 0\n")
+    return "".join(parts)
+
+
+# ---- Ill-typed formulas ---------------------------------------------------------------------------
+
+def bad_node(r, depth, size):
+    """An ill-typed node whose children are well typed, and the kind it nominally yields."""
+    num = lambda: gen(r, "num", depth, size)
+    txt = lambda: gen(r, "text", depth, size)
+    boo = lambda: gen(r, "bool", depth, size)
+    gens = {"num": num, "text": txt, "bool": boo}
+    t = r.random()
+    if t < 0.28:
+        sym = r.choice(["*", "/", "//", "%", "+", "-"])
+        ka, kb = r.choice([("num", "text"), ("text", "num"), ("num", "bool"), ("bool", "num"), ("text", "bool"),
+                           ("bool", "text"), ("bool", "bool"), ("text", "text"), ("num", "text")])
+        if sym == "+" and (ka, kb) == ("text", "text"):
+            ka, kb = "text", "num"
+        return {"k": "num" if "num" in (ka, kb) else ka, "op": "bin", "sym": sym, "a": [gens[ka](), gens[kb]()]}
+    if t < 0.38:
+        ka = r.choice(["text", "bool"])
+        return {"k": "num", "op": "neg", "a": [gens[ka]()]}
+    if t < 0.50:
+        ka = r.choice(["num", "text"])
+        return {"k": "bool", "op": "not", "a": [gens[ka]()], "call": r.random() < 0.3}
+    if t < 0.70:
+        ka, kb = r.choice([("num", "text"), ("text", "num"), ("num", "bool"), ("bool", "num"), ("text", "bool"), ("bool", "text")])
+        return {"k": "bool", "op": "bin", "sym": r.choice(CMP_OPS), "a": [gens[ka](), gens[kb]()]}
+    if t < 0.84:
+        ka, kb = r.choice([("num", "bool"), ("bool", "num"), ("text", "bool"), ("bool", "text"), ("num", "num"), ("text", "text")])
+        return {"k": "bool", "op": "bin", "sym": r.choice(["and", "or"]), "a": [gens[ka](), gens[kb]()]}
+    if t < 0.92:
+        ka = r.choice(["num", "text"])
+        return {"k": "num", "op": "if", "a": [gens[ka](), num(), num()]}
+    ka = r.choice(["text", "bool"])
+    return {"k": "num", "op": r.choice(["fn", "fn"]), "name": r.choice(["abs", "round", "int", "trunc"]), "a": [gens[ka]()]}
+
+
+def walk(n, out):
+    out.append(n)
+    for c in n.get("a", []):
+        walk(c, out)
+    return out
+
+
+def gen_ill_typed(r):
+    NOFN[0] = True
+    bad = bad_node(r, r.choice([0, 1, 2]), [r.randint(2, 12)])
+    NOFN[0] = False
+    if r.random() < 0.5:
+        return bad
+    host = gen(r, bad["k"], r.choice([1, 2, 3]), [r.randint(4, 14)])
+    slots = [m for m in walk(host, []) if m["k"] == bad["k"] and m["op"] not in ("iserror",)]
+    if not slots:
+        return bad
+    target = r.choice(slots)
+    target.clear()
+    target.update(bad)
+    return host
+
+
+# ---- Literals beyond the Decimal range --------------------------------------------------------------
+
+LIMIT_LITERALS = ["1e6145", "1e99999", "9.99e6145", "1_0e6144", "1e-6177", "5e-6177", "1e-99999", "123e-6180", "1e100000000000",
+                  "1e-100000000000", "9e6144", "1e6144", "1e-6176", "6e-6177", "5.1e-6177", "0e99999", "0e-99999", "1e6144_0"]
+
+
+def section_guion(args, guion, summary):
+    started = time.time()
+    r = random.Random(args.seed * 1000 + 55)
+    items = []  # (index, node)
+    formulas = []  # (formula text, kind or None, category)
+    for _ in range(args.formulas):
+        depth = r.choice([1, 2, 2, 3, 3, 4, 5])
+        node = gen(r, r.choice(["num", "num", "num", "text", "bool", "bool", "bool"]), depth, [r.randint(3, 40)])
+        text = render(r, node, 0)
+        formulas.append((sp(r) + text + sp(r), node, "well"))
+    ill = []
+    for _ in range(args.ill_typed):
+        node = gen_ill_typed(r)
+        ill.append((render(r, node, 0), node, "ill"))
+    limit = []
+    for lit in LIMIT_LITERALS:
+        for form in ["{}", "-{}", "{} + 1", "1 + {}", "{}"]:
+            limit.append((form.format(lit), lit, form))
+
+    # Formula side: every formula text, one run.
+    all_texts = [f[0] for f in formulas] + [f[0] for f in ill] + [f[0] for f in limit]
+    got_formula = guion.run(FORMULA_DRIVER, all_texts, chunk=2500)
+    f_well = got_formula[: len(formulas)]
+    f_ill = got_formula[len(formulas): len(formulas) + len(ill)]
+    f_limit = got_formula[len(formulas) + len(ill):]
+
+    # Guion side: well-typed programs, in chunks.
+    per_program = args.per_program
+    programs = []
+    for start in range(0, len(formulas), per_program):
+        programs.append([(i, formulas[i][1]) for i in range(start, min(start + per_program, len(formulas)))])
+    tmp_root = tempfile.mkdtemp(prefix="guion-crosscheck-d-")
+
+    def run_program(src, tag):
+        work = os.path.join(tmp_root, tag)
+        os.makedirs(work)
+        with open(os.path.join(work, "main.gu"), "w", encoding="utf-8") as f:
+            f.write(src)
+        res = subprocess.run([guion.binary, "run", "--no-prompt", "main.gu"], cwd=work, capture_output=True, env=guion.env)
+        return res
+
+    def run_item(args_):
+        idx, chunk = args_
+        res = run_program(guion_program(chunk), f"w{idx}")
+        if res.returncode != 0:
+            raise RuntimeError(f"guion failed on program {idx}: {res.stderr.decode(errors='replace')[:1500]}")
+        out = res.stdout.decode("utf-8").split("\n")
+        if out and out[-1] == "":
+            out.pop()
+        if len(out) != len(chunk):
+            raise RuntimeError(f"program {idx} printed {len(out)} lines for {len(chunk)} formulas")
+        return out
+
+    t0 = time.time()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=guion.jobs) as pool:
+        outs = list(pool.map(run_item, list(enumerate(programs))))
+    g_well = [line for o in outs for line in o]
+    guion_seconds = time.time() - t0
+
+    def norm_num(c, e):
+        c, e = int(c), int(e)
+        if c == 0:
+            return (0, 0)
+        while c % 10 == 0:
+            c //= 10
+            e += 1
+        return (c, e)
+
+    def same(fl, gl):
+        a, b = fl.split(" "), gl.split(" ")
+        if a[0] == "num" and b[0] == "num":
+            return norm_num(a[1], a[2]) == norm_num(b[1], b[2])
+        return fl == gl
+
+    bad = []
+    by_code = {}
+    kinds = {"num": 0, "text": 0, "bool": 0}
+    for (text, node, _), fl, gl in zip(formulas, f_well, g_well):
+        kinds[node["k"]] += 1
+        key = fl.split(" ")[0] + (":" + fl.split(" ")[1] if fl.startswith("err") else "")
+        by_code[key] = by_code.get(key, 0) + 1
+        if not same(fl, gl):
+            bad.append(("well-typed", text, fl, gl))
+
+    # Ill-typed: formula_compile must refuse with E_FORMULA_TYPE and `guion check` must refuse the program.
+    def check_ill(args_):
+        i, (text, node, _) = args_
+        work = os.path.join(tmp_root, f"i{i}")
+        os.makedirs(work)
+        with open(os.path.join(work, "main.gu"), "w", encoding="utf-8") as f:
+            f.write(GUION_HEADER + guion_function(0, node) + "fn main() -> Int:\n    print(r0())\n    return 0\n")
+        chk = subprocess.run([guion.binary, "check", "--json", "main.gu"], cwd=work, capture_output=True, env=guion.env)
+        diag = (chk.stdout.decode() + chk.stderr.decode()).strip()
+        code = None
+        m = re.search(r'"code":"([A-Z_]+)"', diag)
+        if m:
+            code = m.group(1)
+        return chk.returncode, code, diag[:300]
+
+    t1 = time.time()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=guion.jobs) as pool:
+        ill_results = list(pool.map(check_ill, list(enumerate(ill))))
+    ill_seconds = time.time() - t1
+    refused_codes = {}
+    guion_refusal_codes = {}
+    for (text, node, _), fl, (rc, code, diag) in zip(ill, f_ill, ill_results):
+        refused_codes[fl] = refused_codes.get(fl, 0) + 1
+        guion_refusal_codes[code or "none"] = guion_refusal_codes.get(code or "none", 0) + 1
+        if fl != "refused E_FORMULA_TYPE":
+            bad.append(("ill-typed", text, fl, "guion check: " + (code or "accepted")))
+        elif rc == 0 or not (code or "").startswith("E_TYPE"):
+            bad.append(("ill-typed", text, fl, f"guion check: rc {rc} {diag}"))
+
+    # Literal limits: formula says E_FORMULA_LIMIT exactly when decimal_parse overflows or rounds a nonzero
+    # literal to zero; every other literal is a number both ways.
+    limit_items = []
+    parse_driver = GUION_HEADER + 'import "std:text"\n\nfn run_case(line: Text) -> Text:\n    match decimal_parse(line):\n        Ok(d):\n            return f"num {d.coefficient} {d.exponent}"\n        Err(e):\n            return "err " + e.code\n\nfn main() -> Int:\n    match read_text("cases.txt"):\n        Ok(text):\n            for line in text_split(text, "\\n"):\n                if len(line) > 0:\n                    print(run_case(line))\n        Err(e):\n            print("cannot read cases.txt")\n    return 0\n'
+    limit_lits = [lit for _, lit, _ in limit]
+    g_limit_parse = guion.run(parse_driver, [lit.replace("_", "") for lit in limit_lits], chunk=2500)
+    # And the whole-formula result in Guion for the compound forms: the literal is evaluated first.
+    limit_nodes = []
+    for (text, lit, form), gp in zip(limit, g_limit_parse):
+        limit_nodes.append({"k": "num", "op": "numlit", "text": lit})
+    expected_limit = 0
+    limit_counts = {"formula_limit": 0, "formula_ok": 0}
+    for (text, lit, form), fl, gp in zip(limit, f_limit, g_limit_parse):
+        clean = lit.replace("_", "")
+        mant = clean.lower().split("e")[0].replace(".", "")
+        nonzero = mant.strip("0") != ""
+        parse_out_of_range = gp == "err R_DECIMAL_OVERFLOW" or (gp == "num 0 0" and nonzero)
+        if fl == "refused E_FORMULA_LIMIT":
+            limit_counts["formula_limit"] += 1
+            if not parse_out_of_range:
+                bad.append(("literal-limit", text, fl, "decimal_parse: " + gp))
+        else:
+            limit_counts["formula_ok"] += 1
+            if parse_out_of_range:
+                bad.append(("literal-limit", text, fl, "decimal_parse: " + gp))
+            elif form == "{}":
+                if not same(fl, gp):
+                    bad.append(("literal-limit", text, fl, "decimal_parse: " + gp))
+    shutil.rmtree(tmp_root, ignore_errors=True)
+
+    out = {
+        "seed": args.seed,
+        "formulas": len(formulas) + len(ill) + len(limit),
+        "well_typed": len(formulas),
+        "well_typed_by_kind": kinds,
+        "well_typed_by_result": dict(sorted(by_code.items())),
+        "ill_typed": len(ill),
+        "ill_typed_formula_refusals": refused_codes,
+        "ill_typed_guion_refusals": guion_refusal_codes,
+        "literal_limit": len(limit),
+        "literal_limit_outcomes": limit_counts,
+        "refused": len(ill) + limit_counts["formula_limit"],
+        "formulas_per_program": per_program,
+        "guion_programs": len(programs),
+        "excluded": ["Bool ordering (false < true): Guion's < <= > >= take no Bool operands (E_TYPE_OPERATOR)",
+                     "if with branches of different kinds: formula_compile accepts it (the untaken branch is not read), Guion's types do not"],
+        "disagreements": len(bad),
+        "seconds": round(time.time() - started, 1),
+        "guion_run_seconds": round(guion_seconds, 1),
+        "ill_typed_check_seconds": round(ill_seconds, 1),
+    }
+    summary["guion"] = out
+    print(f"guion cross-check: {out['formulas']} formulas ({len(formulas)} well-typed {kinds}, {len(ill)} ill-typed, "
+          f"{len(limit)} literal-limit), {len(bad)} disagreements ({out['seconds']} s)")
+    print(f"  well-typed results: {out['well_typed_by_result']}")
+    print(f"  ill-typed: formula {refused_codes}, guion check {guion_refusal_codes}")
+    print(f"  literal limits: {limit_counts}")
+    for kind, text, fl, gl in bad[:12]:
+        print(f"    DISAGREE ({kind}) {text!r}\n      formula: {fl}\n      guion:   {gl}")
+    return not bad and len(formulas) > 0
+
+
+SECTIONS = {"decimal": section_decimal, "dectest": section_dectest, "float": section_float, "guion": section_guion}
 
 
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("section", choices=["decimal", "dectest", "float", "a"])
+    p.add_argument("section", choices=["decimal", "dectest", "float", "a", "guion"])
     p.add_argument("--guion", default=os.path.join(REPO, "target", "release", "guion"))
     p.add_argument("--out", default=os.path.join(REPO, "target", "verify-decimal-and-formula", "crosscheck.json"))
     p.add_argument("--cases", type=int, default=100000)
+    p.add_argument("--formulas", type=int, default=20000, help="well-typed formulas for the guion section")
+    p.add_argument("--ill-typed", type=int, default=1000, help="ill-typed formulas for the guion section")
+    p.add_argument("--per-program", type=int, default=1000, help="formulas per generated Guion program")
     p.add_argument("--seed", type=int, default=20261213)
     p.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     p.add_argument("--cache", default=os.path.join(REPO, "target", "verify-decimal-and-formula", "dectest"))
