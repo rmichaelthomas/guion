@@ -31,6 +31,10 @@ fn same_compiled(source: &str) -> (String, Vec<String>) {
 }
 
 fn assert_compiled(names: &[String], expected: &[&str]) {
+    // Without the `jit` feature no function has machine code.
+    if !cfg!(feature = "jit") {
+        return;
+    }
     for name in expected {
         assert!(
             names.iter().any(|candidate| candidate == name),

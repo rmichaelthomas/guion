@@ -6816,7 +6816,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 107;
+    pub const CURRENT_VERSION: u32 = 108;
     pub fn entry(&self) -> &str {
         &self.entry
     }

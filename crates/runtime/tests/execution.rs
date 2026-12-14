@@ -5489,6 +5489,7 @@ fn vm_guest_recursion_uses_heap_frames_and_enforces_one_beyond_depth() {
     assert_eq!(
         native,
         cfg!(all(
+            feature = "jit",
             unix,
             any(target_arch = "aarch64", target_arch = "x86_64")
         ))
@@ -8359,5 +8360,36 @@ fn a_function_that_prints_still_runs_natively_under_streaming_output() {
         instance.native_deoptimizations(),
         0,
         "printing must not make native code fall back to the VM"
+    );
+}
+
+#[test]
+fn bool_values_order_with_false_below_true_and_older_formats_refuse_them() {
+    // The loop makes the comparison hot, so a machine-code build meets it too; the result is the
+    // same either way.
+    let source = "fn count(n: Int) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let a = i % 2 == 0\n        let b = i % 3 == 0\n        if a < b:\n            set total = total + 1\n        if a <= b:\n            set total = total + 10\n        if a > b:\n            set total = total + 100\n        if a >= b:\n            set total = total + 1000\n        set i = i + 1\n    return total\n\nfn main() -> Int:\n    return count(6000)\n";
+    let artifact = compile("bool-order-run.gu", source).expect("Bool ordering compiles");
+    assert_eq!(artifact.format_version, Artifact::CURRENT_VERSION);
+    // Per six values of i: (a, b) is (T,T) (F,F) (T,F) (F,T) (T,F) (F,F) for i = 0..6, so
+    // a < b once, a <= b four times, a > b twice, a >= b five times.
+    let per_six = 1 + 4 * 10 + 2 * 100 + 5 * 1000;
+    let mut instance = Runtime::new()
+        .load(artifact.clone(), HostPolicy::default())
+        .unwrap();
+    assert_eq!(
+        instance.invoke("main", vec![]).unwrap(),
+        Value::Int(BigInt::parse(&(per_six * 1000).to_string()).unwrap())
+    );
+
+    let mut older = artifact;
+    older.format_version = 107;
+    let error = match Runtime::new().load(older, HostPolicy::default()) {
+        Ok(_) => panic!("format 107 does not order Bool values"),
+        Err(error) => error,
+    };
+    assert!(
+        error.message.contains("format 108"),
+        "unexpected message: {}",
+        error.message
     );
 }

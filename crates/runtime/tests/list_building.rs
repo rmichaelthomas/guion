@@ -192,6 +192,7 @@ fn a_list_stored_is_not_owned_and_a_captured_one_is_copied_at_its_next_push() {
     }
     // A closure holding the list is one more holder until the next push, which copies the list
     // in machine code as in the interpreter.
+    #[cfg(feature = "jit")]
     assert!(names.iter().any(|name| name == "captured"), "{names:?}");
     sweep_limits(source, 100..2_000, 97, &[100_000, 3_000, 1_500, 800, 400]);
 }

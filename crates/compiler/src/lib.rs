@@ -2150,9 +2150,9 @@ impl Parser {
                             _ => {}
                         }
                     }
-                    if close.is_some_and(|at| {
-                        self.tokens.get(at + 1).is_some_and(|next| next.is("("))
-                    }) {
+                    if close
+                        .is_some_and(|at| self.tokens.get(at + 1).is_some_and(|next| next.is("(")))
+                    {
                         self.advance();
                         let mut types = Vec::new();
                         loop {
@@ -5398,16 +5398,16 @@ impl<'a> FnCompiler<'a> {
                     "%" if lt == Type::Int && rt == Type::Int => Some(Op::Remainder),
                     "==" if lt == rt => Some(Op::Equal),
                     "!=" if lt == rt => Some(Op::NotEqual),
-                    "<" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64) => {
+                    "<" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64 | Type::Bool) => {
                         Some(Op::Less)
                     }
-                    "<=" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64) => {
+                    "<=" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64 | Type::Bool) => {
                         Some(Op::LessEqual)
                     }
-                    ">" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64) => {
+                    ">" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64 | Type::Bool) => {
                         Some(Op::Greater)
                     }
-                    ">=" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64) => {
+                    ">=" if lt == rt && matches!(lt, Type::Int | Type::Text | Type::Float64 | Type::Bool) => {
                         Some(Op::GreaterEqual)
                     }
                     _ => None,

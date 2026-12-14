@@ -1,6 +1,6 @@
 # Guion artifact format
 
-This document specifies the canonical artifact encoding currently emitted by the Guion compiler and accepted by the native model reader. The current format is **107**. Multi-byte integers are unsigned little-endian unless a value is explicitly described as signed or textual. Strings are UTF-8 prefixed by a `u32` byte length; counts use a `u32` and are bounded to 1,000,000. A complete artifact is at most 64 MiB. Recursive values and types are limited to 64 nested levels. Readers reject truncation, overflow, unknown tags, invalid indexes, trailing bytes, and version-incompatible instructions.
+This document specifies the canonical artifact encoding currently emitted by the Guion compiler and accepted by the native model reader. The current format is **108**. Multi-byte integers are unsigned little-endian unless a value is explicitly described as signed or textual. Strings are UTF-8 prefixed by a `u32` byte length; counts use a `u32` and are bounded to 1,000,000. A complete artifact is at most 64 MiB. Recursive values and types are limited to 64 nested levels. Readers reject truncation, overflow, unknown tags, invalid indexes, trailing bytes, and version-incompatible instructions.
 
 ## Top-level layout
 
@@ -9,7 +9,7 @@ Fields occur in this order, without padding:
 | Field | Encoding | Meaning |
 |---|---|---|
 | Magic | 4 bytes `VRTA` | Identifies a Guion artifact. |
-| Format version | `u32` | Reader accepts versions 14 through 107. The current writer emits 107. |
+| Format version | `u32` | Reader accepts versions 14 through 108. The current writer emits 108. |
 | Source name | string | Entry source identity; relative names are portable. |
 | Entry function | string | Name of the entry function, normally `main`. |
 | Sources | count, then strings | Source graph in stable compiler order. A span's `source_id` indexes this table. |
@@ -455,6 +455,8 @@ Format 105 adds two groups of tag 254 behind `std:xml` and the text encodings of
 Format 106 adds data labels to record fields (`field: Text labelled youth_record`). Each field of a record entry is its name, its encoded type, then a `u32` label count and that many label names, each a string. Formats 14 to 105 have no labels and are read with every field's label list empty. A writer asked for a format below 106 refuses a record field that carries a label with `E_ARTIFACT_VERSION` (`data labels on record fields (\`labelled\`) require artifact format 106`). Labels change no instruction and have no effect when a program runs; the data-terms flow analysis (`guion inspect --flows`) reads them. No instruction is added.
 
 Format 107 adds `Crypto` function codes 21 (`seal`), 22 (`open`) and 23 (`dagcbor_decode`). Codes 21 and 22 are XChaCha20-Poly1305 as draft-irtf-cfrg-xchacha-03 defines it (HChaCha20 on the key and the first 16 nonce bytes, then the RFC 8439 AEAD with the last 8). A sealed value is `0x01`, the 24-byte nonce, the ciphertext and the 16-byte tag; the first byte names the construction and every other value is reserved. The nonce is an operand, so the instruction is deterministic and pure; `std:crypto`'s `crypto_seal` draws it with `crypto_random_bytes(24)`. A key that is not 32 bytes or a nonce that is not 24 is `E_CRYPTO_INPUT`; a sealed value shorter than 41 bytes or with another first byte is `E_SEAL_FORMAT`; a value that does not authenticate under the key and associated data is `E_SEAL_OPEN`, which does not say which was wrong. Code 23 is the strict inverse of code 9: for every input it either fails with `E_DAGCBOR_DECODE` (the message names the offset of the first offending byte) or gives a value that code 9 encodes back to exactly the input. It refuses integer, length and tag arguments not in their shortest form, indefinite lengths, non-text map keys, keys out of the encoder's order and duplicate keys, every tag but 42 around a byte string of `0x00` and a valid CID, floats other than 64-bit and the non-finite ones, simple values other than `false`, `true` and `null`, invalid UTF-8, trailing bytes, nesting past 128 levels, and any map with a `"/"` key. A byte string decodes to `{"/": {"bytes": "<padded base64>"}}` and a link to `{"/": "b<base32 lower CID>"}`. The three codes are gated: an artifact below format 107 that uses any is rejected with `E_ARTIFACT_VERSION`, on read and on write, while codes 0 to 20 keep their earlier first formats. No instruction is added.
+
+Format 108 lets `Less`, `LessEqual`, `Greater` and `GreaterEqual` (tags 11 to 14) take two `Bool` operands, with `false` less than `true`; they already took two `Int`, two `Float64` or two `Text` values. No instruction is added and no byte layout changes. The verifier refuses a comparison of two `Bool` values in an artifact below format 108 (`ordering Bool values requires artifact format 108`), so an older runtime, whose verifier accepts only the other three types, refuses such an artifact too.
 
 ## Build metadata and reproducibility
 
