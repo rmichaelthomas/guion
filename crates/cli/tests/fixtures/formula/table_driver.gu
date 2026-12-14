@@ -3,7 +3,7 @@ import "std:decimal"
 import "std:fs"
 
 # Runs every case of the tab-separated file named on the first line of cases.txt (source, values,
-# blocks, expected) and prints one line per mismatch, then the number of cases run.
+# blocks, expected, and optionally now_ms|zone and a citation) and prints one line per mismatch, then the number of cases run.
 
 fn fail(msg: Text) -> Unit:
     print(msg)
@@ -91,10 +91,16 @@ fn main() -> Int:
         if cols[2] != "":
             for b in text_split_native(cols[2], "|"):
                 set blocks = list_push(blocks, block_of(b))
+        var now_ms = 0
+        var zone = "UTC"
+        if len(cols) > 4 and cols[4] != "":
+            let at = text_find(cols[4], "|", 0)
+            set now_ms = decimal_to_int(parse_num(text_slice(cols[4], 0, at)))
+            set zone = text_slice(cols[4], at + 1, len(cols[4]))
         var got = ""
         match formula_compile(source, 1):
             Ok(f):
-                set got = show(formula_eval(f, values, blocks, 0, "UTC"))
+                set got = show(formula_eval(f, values, blocks, now_ms, zone))
             Err(e):
                 set got = f"!{e.code}:{e.start}:{e.end}"
         set count = count + 1

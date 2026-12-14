@@ -1,0 +1,1188 @@
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=n:1		d:19723
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:2;x2=n:29		d:19782
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2023;x1=n:2;x2=n:29		d:19417
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:12;x2=n:31		d:20088
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1970;x1=n:1;x2=n:1		d:0
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1969;x1=n:12;x2=n:31		d:-1
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1900;x1=n:1;x2=n:1		d:-25567
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1900;x1=n:2;x2=n:28		d:-25509
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1900;x1=n:3;x2=n:1		d:-25508
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2000;x1=n:2;x2=n:29		d:11016
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2100;x1=n:2;x2=n:29		d:47541
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:1;x2=n:1		d:-719162
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:9999;x1=n:12;x2=n:31		d:2932896
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:14;x2=n:31		d:20150
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:0;x2=n:0		d:19691
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:-1;x2=n:1		d:19662
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=n:0		d:19722
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=n:-1		d:19721
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:13;x2=n:1		d:20089
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:25;x2=n:40		d:20493
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1969;x1=n:24;x2=n:-400		d:-67
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024.9;x1=n:1.9;x2=n:1.9		d:19723
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024.5;x1=n:2.5;x2=n:3.5		d:19756
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:-5;x1=n:3;x2=n:4		d:-721292
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:0;x1=n:1;x2=n:1		d:-719528
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:10000;x1=n:1;x2=n:1		d:2932897
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1000.0;x2=n:1000.0		d:51127
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:10000000000.0;x1=n:1;x2=n:1		er:R_FORMULA_NUM
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:100000000000.0;x1=n:1;x2=n:1		er:R_FORMULA_NUM
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:100000000000.0;x2=n:1		er:R_FORMULA_NUM
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=n:1000000000.0		er:R_FORMULA_NUM
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=n:10000000000.0		er:R_FORMULA_NUM
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1600;x1=n:2;x2=n:29		d:-135081
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:-4;x1=n:2;x2=n:29		d:-720930
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2095;x1=n:6;x2=n:-251		d:45555
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:9516;x1=n:8;x2=n:600		d:2756931
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2497;x1=n:-6;x2=n:725		d:192994
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:3357;x1=n:8;x2=n:253		d:507056
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:4972;x1=n:-10;x2=n:-368		d:1095755
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:9177;x1=n:-9;x2=n:606		d:2632602
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:8481;x1=n:-1;x2=n:394		d:2378427
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:5002;x1=n:-1;x2=n:230		d:1107583
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:6102;x1=n:38;x2=n:-280		d:1510028
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:5820;x1=n:13;x2=n:692		d:1407240
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:8034;x1=n:8;x2=n:-135		d:2214907
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1432;x1=n:-4;x2=n:6		d:-196649
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:782;x1=n:40;x2=n:-86		d:-432809
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:3968;x1=n:-23;x2=n:52		d:729075
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1198;x1=n:11;x2=n:233		d:-281431
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:9817;x1=n:7;x2=n:632		d:2866870
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:7053;x1=n:-15;x2=n:-99		d:1855940
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2249;x1=n:-23;x2=n:49		d:101220
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1677;x1=n:-29;x2=n:550		d:-107381
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:3281;x1=n:-4;x2=n:-187		d:478493
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1626;x1=n:15;x2=n:575		d:-124645
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:7919;x1=n:-17;x2=n:47		d:2172324
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:5918;x1=n:-2;x2=n:19		d:1441903
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:7313;x1=n:32;x2=n:-78		d:1952354
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:5346;x1=n:3;x2=n:653		d:1233770
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2281;x1=n:9;x2=n:-363		d:113470
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:297;x1=n:4;x2=n:305		d:-610656
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:6481;x1=n:25;x2=n:774		d:1649113
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:6169;x1=n:14;x2=n:656		d:1534705
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:902;x1=n:24;x2=n:205		d:-389176
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:1633;x1=n:-6;x2=n:211		d:-123090
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:6628;x1=n:11;x2=n:-190		d:1701413
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2830;x1=n:-18;x2=n:662		d:314191
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:4449;x1=n:7;x2=n:70		d:905687
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:9207;x1=n:-26;x2=n:435		d:2642872
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:7087;x1=n:-13;x2=n:25		d:1868544
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:4214;x1=n:17;x2=n:-349		d:819739
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:3156;x1=n:26;x2=n:102		d:434040
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:4092;x1=n:-30;x2=n:607		d:774707
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:3785;x1=n:-24;x2=n:-44		d:662109
+date(ref("x0"), ref("x1"), ref("x2"))	x0=e;x1=n:1;x2=n:1		d:-719528
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:7;x1=n:1;x2=n:1		d:-716971
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:-2.5;x1=n:1;x2=n:1		d:-720258
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:0;x1=n:1;x2=n:1		d:-719528
+date(ref("x0"), ref("x1"), ref("x2"))	x0=t:ab;x1=n:1;x2=n:1		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=b:true;x1=n:1;x2=n:1		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=d:100;x1=n:1;x2=n:1		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=m:12.50:USD;x1=n:1;x2=n:1		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=m:3:EUR;x1=n:1;x2=n:1		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=m:1:XXX;x1=n:1;x2=n:1		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=er:R_FORMULA_NA;x1=n:1;x2=n:1		er:R_FORMULA_NA
+date(ref("x0"), ref("x1"), ref("x2"))	x0=er:R_DIV_ZERO;x1=n:1;x2=n:1		er:R_DIV_ZERO
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=e;x2=n:1		d:19692
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:7;x2=n:1		d:19905
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:-2.5;x2=n:1		d:19631
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:0;x2=n:1		d:19692
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=t:ab;x2=n:1		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=b:true;x2=n:1		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=d:100;x2=n:1		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=m:12.50:USD;x2=n:1		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=m:3:EUR;x2=n:1		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=m:1:XXX;x2=n:1		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=er:R_FORMULA_NA;x2=n:1		er:R_FORMULA_NA
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=er:R_DIV_ZERO;x2=n:1		er:R_DIV_ZERO
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=e		d:19722
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=n:7		d:19729
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=n:-2.5		d:19720
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=n:0		d:19722
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=t:ab		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=b:true		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=d:100		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=m:12.50:USD		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=m:3:EUR		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=m:1:XXX		er:R_FORMULA_TYPE
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=er:R_FORMULA_NA		er:R_FORMULA_NA
+date(ref("x0"), ref("x1"), ref("x2"))	x0=n:2024;x1=n:1;x2=er:R_DIV_ZERO		er:R_DIV_ZERO
+year(ref("x0"))	x0=d:0		n:1970
+year(ref("x0"))	x0=n:0		n:1970
+month(ref("x0"))	x0=d:0		n:1
+month(ref("x0"))	x0=n:0		n:1
+day(ref("x0"))	x0=d:0		n:1
+day(ref("x0"))	x0=n:0		n:1
+weekday(ref("x0"))	x0=d:0		n:5
+weekday(ref("x0"))	x0=n:0		n:5
+year(ref("x0"))	x0=d:1		n:1970
+year(ref("x0"))	x0=n:1		n:1970
+month(ref("x0"))	x0=d:1		n:1
+month(ref("x0"))	x0=n:1		n:1
+day(ref("x0"))	x0=d:1		n:2
+day(ref("x0"))	x0=n:1		n:2
+weekday(ref("x0"))	x0=d:1		n:6
+weekday(ref("x0"))	x0=n:1		n:6
+year(ref("x0"))	x0=d:-1		n:1969
+year(ref("x0"))	x0=n:-1		n:1969
+month(ref("x0"))	x0=d:-1		n:12
+month(ref("x0"))	x0=n:-1		n:12
+day(ref("x0"))	x0=d:-1		n:31
+day(ref("x0"))	x0=n:-1		n:31
+weekday(ref("x0"))	x0=d:-1		n:4
+weekday(ref("x0"))	x0=n:-1		n:4
+year(ref("x0"))	x0=d:19792		n:2024
+year(ref("x0"))	x0=n:19792		n:2024
+month(ref("x0"))	x0=d:19792		n:3
+month(ref("x0"))	x0=n:19792		n:3
+day(ref("x0"))	x0=d:19792		n:10
+day(ref("x0"))	x0=n:19792		n:10
+weekday(ref("x0"))	x0=d:19792		n:1
+weekday(ref("x0"))	x0=n:19792		n:1
+year(ref("x0"))	x0=d:20150		n:2025
+year(ref("x0"))	x0=n:20150		n:2025
+month(ref("x0"))	x0=d:20150		n:3
+month(ref("x0"))	x0=n:20150		n:3
+day(ref("x0"))	x0=d:20150		n:3
+day(ref("x0"))	x0=n:20150		n:3
+weekday(ref("x0"))	x0=d:20150		n:2
+weekday(ref("x0"))	x0=n:20150		n:2
+year(ref("x0"))	x0=d:-719162		n:1
+year(ref("x0"))	x0=n:-719162		n:1
+month(ref("x0"))	x0=d:-719162		n:1
+month(ref("x0"))	x0=n:-719162		n:1
+day(ref("x0"))	x0=d:-719162		n:1
+day(ref("x0"))	x0=n:-719162		n:1
+weekday(ref("x0"))	x0=d:-719162		n:2
+weekday(ref("x0"))	x0=n:-719162		n:2
+year(ref("x0"))	x0=d:2932896		n:9999
+year(ref("x0"))	x0=n:2932896		n:9999
+month(ref("x0"))	x0=d:2932896		n:12
+month(ref("x0"))	x0=n:2932896		n:12
+day(ref("x0"))	x0=d:2932896		n:31
+day(ref("x0"))	x0=n:2932896		n:31
+weekday(ref("x0"))	x0=d:2932896		n:6
+weekday(ref("x0"))	x0=n:2932896		n:6
+year(ref("x0"))	x0=d:-25567		n:1900
+year(ref("x0"))	x0=n:-25567		n:1900
+month(ref("x0"))	x0=d:-25567		n:1
+month(ref("x0"))	x0=n:-25567		n:1
+day(ref("x0"))	x0=d:-25567		n:1
+day(ref("x0"))	x0=n:-25567		n:1
+weekday(ref("x0"))	x0=d:-25567		n:2
+weekday(ref("x0"))	x0=n:-25567		n:2
+year(ref("x0"))	x0=d:11016		n:2000
+year(ref("x0"))	x0=n:11016		n:2000
+month(ref("x0"))	x0=d:11016		n:2
+month(ref("x0"))	x0=n:11016		n:2
+day(ref("x0"))	x0=d:11016		n:29
+day(ref("x0"))	x0=n:11016		n:29
+weekday(ref("x0"))	x0=d:11016		n:3
+weekday(ref("x0"))	x0=n:11016		n:3
+year(ref("x0"))	x0=d:11017		n:2000
+year(ref("x0"))	x0=n:11017		n:2000
+month(ref("x0"))	x0=d:11017		n:3
+month(ref("x0"))	x0=n:11017		n:3
+day(ref("x0"))	x0=d:11017		n:1
+day(ref("x0"))	x0=n:11017		n:1
+weekday(ref("x0"))	x0=d:11017		n:4
+weekday(ref("x0"))	x0=n:11017		n:4
+year(ref("x0"))	x0=d:59		n:1970
+year(ref("x0"))	x0=n:59		n:1970
+month(ref("x0"))	x0=d:59		n:3
+month(ref("x0"))	x0=n:59		n:3
+day(ref("x0"))	x0=d:59		n:1
+day(ref("x0"))	x0=n:59		n:1
+weekday(ref("x0"))	x0=d:59		n:1
+weekday(ref("x0"))	x0=n:59		n:1
+year(ref("x0"))	x0=d:60		n:1970
+year(ref("x0"))	x0=n:60		n:1970
+month(ref("x0"))	x0=d:60		n:3
+month(ref("x0"))	x0=n:60		n:3
+day(ref("x0"))	x0=d:60		n:2
+day(ref("x0"))	x0=n:60		n:2
+weekday(ref("x0"))	x0=d:60		n:2
+weekday(ref("x0"))	x0=n:60		n:2
+year(ref("x0"))	x0=d:365		n:1971
+year(ref("x0"))	x0=n:365		n:1971
+month(ref("x0"))	x0=d:365		n:1
+month(ref("x0"))	x0=n:365		n:1
+day(ref("x0"))	x0=d:365		n:1
+day(ref("x0"))	x0=n:365		n:1
+weekday(ref("x0"))	x0=d:365		n:6
+weekday(ref("x0"))	x0=n:365		n:6
+year(ref("x0"))	x0=d:366		n:1971
+year(ref("x0"))	x0=n:366		n:1971
+month(ref("x0"))	x0=d:366		n:1
+month(ref("x0"))	x0=n:366		n:1
+day(ref("x0"))	x0=d:366		n:2
+day(ref("x0"))	x0=n:366		n:2
+weekday(ref("x0"))	x0=d:366		n:7
+weekday(ref("x0"))	x0=n:366		n:7
+year(ref("x0"))	x0=d:10957		n:2000
+year(ref("x0"))	x0=n:10957		n:2000
+month(ref("x0"))	x0=d:10957		n:1
+month(ref("x0"))	x0=n:10957		n:1
+day(ref("x0"))	x0=d:10957		n:1
+day(ref("x0"))	x0=n:10957		n:1
+weekday(ref("x0"))	x0=d:10957		n:7
+weekday(ref("x0"))	x0=n:10957		n:7
+year(ref("x0"))	x0=n:400000001		er:R_FORMULA_NUM
+month(ref("x0"))	x0=n:400000001		er:R_FORMULA_NUM
+day(ref("x0"))	x0=n:400000001		er:R_FORMULA_NUM
+weekday(ref("x0"))	x0=n:400000001		er:R_FORMULA_NUM
+year(ref("x0"))	x0=n:-400000001		er:R_FORMULA_NUM
+month(ref("x0"))	x0=n:-400000001		er:R_FORMULA_NUM
+day(ref("x0"))	x0=n:-400000001		er:R_FORMULA_NUM
+weekday(ref("x0"))	x0=n:-400000001		er:R_FORMULA_NUM
+year(ref("x0"))	x0=n:0.5		n:1970
+month(ref("x0"))	x0=n:0.5		n:1
+day(ref("x0"))	x0=n:0.5		n:1
+weekday(ref("x0"))	x0=n:0.5		n:5
+year(ref("x0"))	x0=n:-0.5		n:1969
+month(ref("x0"))	x0=n:-0.5		n:12
+day(ref("x0"))	x0=n:-0.5		n:31
+weekday(ref("x0"))	x0=n:-0.5		n:4
+year(ref("x0"))	x0=n:19792.99		n:2024
+month(ref("x0"))	x0=n:19792.99		n:3
+day(ref("x0"))	x0=n:19792.99		n:10
+weekday(ref("x0"))	x0=n:19792.99		n:1
+year(ref("x0"))	x0=n:-1.5		n:1969
+month(ref("x0"))	x0=n:-1.5		n:12
+day(ref("x0"))	x0=n:-1.5		n:30
+weekday(ref("x0"))	x0=n:-1.5		n:3
+year(ref("x0"))	x0=e		n:1970
+year(ref("x0"))	x0=n:7		n:1970
+year(ref("x0"))	x0=n:-2.5		n:1969
+year(ref("x0"))	x0=n:0		n:1970
+year(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+year(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+year(ref("x0"))	x0=d:100		n:1970
+year(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+year(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+year(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+year(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+year(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+month(ref("x0"))	x0=e		n:1
+month(ref("x0"))	x0=n:7		n:1
+month(ref("x0"))	x0=n:-2.5		n:12
+month(ref("x0"))	x0=n:0		n:1
+month(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+month(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+month(ref("x0"))	x0=d:100		n:4
+month(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+month(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+month(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+month(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+month(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+day(ref("x0"))	x0=e		n:1
+day(ref("x0"))	x0=n:7		n:8
+day(ref("x0"))	x0=n:-2.5		n:29
+day(ref("x0"))	x0=n:0		n:1
+day(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+day(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+day(ref("x0"))	x0=d:100		n:11
+day(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+day(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+day(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+day(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+day(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+weekday(ref("x0"))	x0=e		n:5
+weekday(ref("x0"))	x0=n:7		n:5
+weekday(ref("x0"))	x0=n:-2.5		n:2
+weekday(ref("x0"))	x0=n:0		n:5
+weekday(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+weekday(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+weekday(ref("x0"))	x0=d:100		n:7
+weekday(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+weekday(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+weekday(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+weekday(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+weekday(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+hour(ref("x0"))	x0=e		n:0
+hour(ref("x0"))	x0=n:7		n:0
+hour(ref("x0"))	x0=n:-2.5		n:12
+hour(ref("x0"))	x0=n:0		n:0
+hour(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+hour(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+hour(ref("x0"))	x0=d:100		n:0
+hour(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+hour(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+hour(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+hour(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+hour(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+minute(ref("x0"))	x0=e		n:0
+minute(ref("x0"))	x0=n:7		n:0
+minute(ref("x0"))	x0=n:-2.5		n:0
+minute(ref("x0"))	x0=n:0		n:0
+minute(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+minute(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+minute(ref("x0"))	x0=d:100		n:0
+minute(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+minute(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+minute(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+minute(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+minute(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+second(ref("x0"))	x0=e		n:0
+second(ref("x0"))	x0=n:7		n:0
+second(ref("x0"))	x0=n:-2.5		n:0
+second(ref("x0"))	x0=n:0		n:0
+second(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+second(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+second(ref("x0"))	x0=d:100		n:0
+second(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+second(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+second(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+second(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+second(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:1		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:2		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:3		n:0
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:11		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:12		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:13		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:14		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:15		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:16		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:17		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:0		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:4		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:10		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:18		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:-1		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:1.5		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19800;x1=n:2.9		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:1		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:2		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:3		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:11		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:12		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:13		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:14		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:15		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:16		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:17		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:0		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:4		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:10		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:18		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:-1		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:1.5		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19801;x1=n:2.9		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:1		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:2		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:3		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:11		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:12		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:13		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:14		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:15		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:16		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:17		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:0		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:4		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:10		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:18		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:-1		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:1.5		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19802;x1=n:2.9		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:1		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:2		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:3		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:11		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:12		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:13		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:14		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:15		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:16		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:17		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:0		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:4		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:10		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:18		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:-1		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:1.5		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19803;x1=n:2.9		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:1		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:2		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:3		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:11		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:12		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:13		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:14		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:15		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:16		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:17		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:0		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:4		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:10		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:18		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:-1		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:1.5		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19804;x1=n:2.9		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:1		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:2		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:3		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:11		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:12		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:13		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:14		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:15		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:16		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:17		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:0		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:4		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:10		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:18		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:-1		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:1.5		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19805;x1=n:2.9		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:1		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:2		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:3		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:11		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:12		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:13		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:14		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:15		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:16		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:17		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:0		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:4		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:10		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:18		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:-1		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:1.5		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19806;x1=n:2.9		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:1		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:2		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:3		n:0
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:11		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:12		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:13		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:14		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:15		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:16		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:17		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:0		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:4		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:10		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:18		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:-1		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:1.5		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19807;x1=n:2.9		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:1		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:2		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:3		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:11		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:12		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:13		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:14		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:15		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:16		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:17		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:0		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:4		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:10		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:18		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:-1		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:1.5		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19808;x1=n:2.9		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:1		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:2		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:3		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:11		n:3
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:12		n:2
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:13		n:1
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:14		n:7
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:15		n:6
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:16		n:5
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:17		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:0		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:4		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:10		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:18		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:-1		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:1.5		n:4
+weekday(ref("x0"), ref("x1"))	x0=d:19809;x1=n:2.9		n:3
+weekday(ref("x0"), ref("x1"))	x0=e;x1=n:2		n:4
+weekday(ref("x0"), ref("x1"))	x0=n:7;x1=n:2		n:4
+weekday(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:2		n:1
+weekday(ref("x0"), ref("x1"))	x0=n:0;x1=n:2		n:4
+weekday(ref("x0"), ref("x1"))	x0=t:ab;x1=n:2		er:R_FORMULA_TYPE
+weekday(ref("x0"), ref("x1"))	x0=b:true;x1=n:2		er:R_FORMULA_TYPE
+weekday(ref("x0"), ref("x1"))	x0=d:100;x1=n:2		n:6
+weekday(ref("x0"), ref("x1"))	x0=m:12.50:USD;x1=n:2		er:R_FORMULA_TYPE
+weekday(ref("x0"), ref("x1"))	x0=m:3:EUR;x1=n:2		er:R_FORMULA_TYPE
+weekday(ref("x0"), ref("x1"))	x0=m:1:XXX;x1=n:2		er:R_FORMULA_TYPE
+weekday(ref("x0"), ref("x1"))	x0=er:R_FORMULA_NA;x1=n:2		er:R_FORMULA_NA
+weekday(ref("x0"), ref("x1"))	x0=er:R_DIV_ZERO;x1=n:2		er:R_DIV_ZERO
+weekday(ref("x0"), ref("x1"))	x0=d:19792;x1=e		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19792;x1=n:7		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19792;x1=n:-2.5		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19792;x1=n:0		er:R_FORMULA_NUM
+weekday(ref("x0"), ref("x1"))	x0=d:19792;x1=t:ab		er:R_FORMULA_TYPE
+weekday(ref("x0"), ref("x1"))	x0=d:19792;x1=b:true		er:R_FORMULA_TYPE
+weekday(ref("x0"), ref("x1"))	x0=d:19792;x1=d:100		er:R_FORMULA_TYPE
+weekday(ref("x0"), ref("x1"))	x0=d:19792;x1=m:12.50:USD		er:R_FORMULA_TYPE
+weekday(ref("x0"), ref("x1"))	x0=d:19792;x1=m:3:EUR		er:R_FORMULA_TYPE
+weekday(ref("x0"), ref("x1"))	x0=d:19792;x1=m:1:XXX		er:R_FORMULA_TYPE
+weekday(ref("x0"), ref("x1"))	x0=d:19792;x1=er:R_FORMULA_NA		er:R_FORMULA_NA
+weekday(ref("x0"), ref("x1"))	x0=d:19792;x1=er:R_DIV_ZERO		er:R_DIV_ZERO
+hour(ref("x0"))	x0=n:0		n:0
+minute(ref("x0"))	x0=n:0		n:0
+second(ref("x0"))	x0=n:0		n:0
+hour(ref("x0"))	x0=d:0		n:0
+hour(ref("x0"))	x0=n:0.25		n:6
+minute(ref("x0"))	x0=n:0.25		n:0
+second(ref("x0"))	x0=n:0.25		n:0
+hour(ref("x0"))	x0=n:0.25		n:6
+hour(ref("x0"))	x0=n:0.5		n:12
+minute(ref("x0"))	x0=n:0.5		n:0
+second(ref("x0"))	x0=n:0.5		n:0
+hour(ref("x0"))	x0=n:0.5		n:12
+hour(ref("x0"))	x0=n:0.75		n:18
+minute(ref("x0"))	x0=n:0.75		n:0
+second(ref("x0"))	x0=n:0.75		n:0
+hour(ref("x0"))	x0=n:0.75		n:18
+hour(ref("x0"))	x0=n:0.999999		n:23
+minute(ref("x0"))	x0=n:0.999999		n:0
+second(ref("x0"))	x0=n:0.999999		n:0
+hour(ref("x0"))	x0=n:0.999999		n:23
+hour(ref("x0"))	x0=n:0.9999999		n:23
+minute(ref("x0"))	x0=n:0.9999999		n:0
+second(ref("x0"))	x0=n:0.9999999		n:0
+hour(ref("x0"))	x0=n:0.9999999		n:23
+hour(ref("x0"))	x0=n:0.99999999		n:23
+minute(ref("x0"))	x0=n:0.99999999		n:0
+second(ref("x0"))	x0=n:0.99999999		n:0
+hour(ref("x0"))	x0=n:0.99999999		n:23
+hour(ref("x0"))	x0=n:1		n:0
+minute(ref("x0"))	x0=n:1		n:0
+second(ref("x0"))	x0=n:1		n:0
+hour(ref("x0"))	x0=d:1		n:0
+hour(ref("x0"))	x0=n:1.5		n:12
+minute(ref("x0"))	x0=n:1.5		n:0
+second(ref("x0"))	x0=n:1.5		n:0
+hour(ref("x0"))	x0=n:1.5		n:12
+hour(ref("x0"))	x0=n:19792.5		n:12
+minute(ref("x0"))	x0=n:19792.5		n:0
+second(ref("x0"))	x0=n:19792.5		n:0
+hour(ref("x0"))	x0=n:19792.5		n:12
+hour(ref("x0"))	x0=n:19792.7543		n:18
+minute(ref("x0"))	x0=n:19792.7543		n:6
+second(ref("x0"))	x0=n:19792.7543		n:12
+hour(ref("x0"))	x0=n:19792.7543		n:18
+hour(ref("x0"))	x0=n:-0.25		n:18
+minute(ref("x0"))	x0=n:-0.25		n:0
+second(ref("x0"))	x0=n:-0.25		n:0
+hour(ref("x0"))	x0=n:-0.25		n:18
+hour(ref("x0"))	x0=n:-1.75		n:6
+minute(ref("x0"))	x0=n:-1.75		n:0
+second(ref("x0"))	x0=n:-1.75		n:0
+hour(ref("x0"))	x0=n:-1.75		n:6
+hour(ref("x0"))	x0=n:0.0001		n:0
+minute(ref("x0"))	x0=n:0.0001		n:0
+second(ref("x0"))	x0=n:0.0001		n:9
+hour(ref("x0"))	x0=n:0.0001		n:0
+hour(ref("x0"))	x0=n:0.00001		n:0
+minute(ref("x0"))	x0=n:0.00001		n:0
+second(ref("x0"))	x0=n:0.00001		n:1
+hour(ref("x0"))	x0=n:0.00001		n:0
+hour(ref("x0"))	x0=n:0.000005		n:0
+minute(ref("x0"))	x0=n:0.000005		n:0
+second(ref("x0"))	x0=n:0.000005		n:0
+hour(ref("x0"))	x0=n:0.000005		n:0
+hour(ref("x0"))	x0=n:0.0416666666666666666666666666666667		n:1
+minute(ref("x0"))	x0=n:0.0416666666666666666666666666666667		n:0
+second(ref("x0"))	x0=n:0.0416666666666666666666666666666667		n:0
+hour(ref("x0"))	x0=n:0.0416666666666666666666666666666667		n:1
+hour(ref("x0"))	x0=n:0.5000057870370370370370370370370370		n:12
+minute(ref("x0"))	x0=n:0.5000057870370370370370370370370370		n:0
+second(ref("x0"))	x0=n:0.5000057870370370370370370370370370		n:1
+hour(ref("x0"))	x0=n:0.5000057870370370370370370370370370		n:12
+hour(ref("x0"))	x0=n:0.3		n:7
+minute(ref("x0"))	x0=n:0.3		n:12
+second(ref("x0"))	x0=n:0.3		n:0
+hour(ref("x0"))	x0=n:0.3		n:7
+hour(ref("x0"))	x0=n:0.123456789		n:2
+minute(ref("x0"))	x0=n:0.123456789		n:57
+second(ref("x0"))	x0=n:0.123456789		n:47
+hour(ref("x0"))	x0=n:0.123456789		n:2
+hour(ref("x0"))	x0=n:1e10		n:0
+minute(ref("x0"))	x0=n:1e10		n:0
+second(ref("x0"))	x0=n:1e10		n:0
+hour(ref("x0"))	x0=d:10000000000		n:0
+hour(ref("x0"))	x0=n:0.999994212962963		n:23
+minute(ref("x0"))	x0=n:0.999994212962963		n:0
+second(ref("x0"))	x0=n:0.999994212962963		n:0
+hour(ref("x0"))	x0=n:0.999994212962963		n:23
+hour(ref("x0"))	x0=n:-23.1868361		n:19
+minute(ref("x0"))	x0=n:-23.1868361		n:30
+second(ref("x0"))	x0=n:-23.1868361		n:57
+hour(ref("x0"))	x0=n:2.41334043		n:9
+minute(ref("x0"))	x0=n:2.41334043		n:55
+second(ref("x0"))	x0=n:2.41334043		n:13
+hour(ref("x0"))	x0=n:-0.371476473		n:15
+minute(ref("x0"))	x0=n:-0.371476473		n:5
+second(ref("x0"))	x0=n:-0.371476473		n:4
+hour(ref("x0"))	x0=n:-8.78849075		n:5
+minute(ref("x0"))	x0=n:-8.78849075		n:4
+second(ref("x0"))	x0=n:-8.78849075		n:34
+hour(ref("x0"))	x0=n:251.045504		n:1
+minute(ref("x0"))	x0=n:251.045504		n:5
+second(ref("x0"))	x0=n:251.045504		n:32
+hour(ref("x0"))	x0=n:-0.016455498		n:23
+minute(ref("x0"))	x0=n:-0.016455498		n:36
+second(ref("x0"))	x0=n:-0.016455498		n:18
+hour(ref("x0"))	x0=n:-658.947706		n:1
+minute(ref("x0"))	x0=n:-658.947706		n:15
+second(ref("x0"))	x0=n:-658.947706		n:18
+hour(ref("x0"))	x0=n:-4337249.30		n:16
+minute(ref("x0"))	x0=n:-4337249.30		n:48
+second(ref("x0"))	x0=n:-4337249.30		n:0
+hour(ref("x0"))	x0=n:7512195.98		n:23
+minute(ref("x0"))	x0=n:7512195.98		n:31
+second(ref("x0"))	x0=n:7512195.98		n:12
+hour(ref("x0"))	x0=n:7382998.48		n:11
+minute(ref("x0"))	x0=n:7382998.48		n:31
+second(ref("x0"))	x0=n:7382998.48		n:12
+hour(ref("x0"))	x0=n:-44559.6177		n:9
+minute(ref("x0"))	x0=n:-44559.6177		n:10
+second(ref("x0"))	x0=n:-44559.6177		n:31
+hour(ref("x0"))	x0=n:-0.016389342		n:23
+minute(ref("x0"))	x0=n:-0.016389342		n:36
+second(ref("x0"))	x0=n:-0.016389342		n:24
+hour(ref("x0"))	x0=n:7611768.77		n:18
+minute(ref("x0"))	x0=n:7611768.77		n:28
+second(ref("x0"))	x0=n:7611768.77		n:48
+hour(ref("x0"))	x0=n:195.582434		n:13
+minute(ref("x0"))	x0=n:195.582434		n:58
+second(ref("x0"))	x0=n:195.582434		n:42
+hour(ref("x0"))	x0=n:-86.2596355		n:17
+minute(ref("x0"))	x0=n:-86.2596355		n:46
+second(ref("x0"))	x0=n:-86.2596355		n:7
+hour(ref("x0"))	x0=n:3215.83488		n:20
+minute(ref("x0"))	x0=n:3215.83488		n:2
+second(ref("x0"))	x0=n:3215.83488		n:14
+hour(ref("x0"))	x0=n:5.44143756		n:10
+minute(ref("x0"))	x0=n:5.44143756		n:35
+second(ref("x0"))	x0=n:5.44143756		n:40
+hour(ref("x0"))	x0=n:809589.142		n:3
+minute(ref("x0"))	x0=n:809589.142		n:24
+second(ref("x0"))	x0=n:809589.142		n:29
+hour(ref("x0"))	x0=n:1512559.63		n:15
+minute(ref("x0"))	x0=n:1512559.63		n:7
+second(ref("x0"))	x0=n:1512559.63		n:12
+hour(ref("x0"))	x0=n:-5259.45650		n:13
+minute(ref("x0"))	x0=n:-5259.45650		n:2
+second(ref("x0"))	x0=n:-5259.45650		n:38
+hour(ref("x0"))	x0=n:2.54170460		n:13
+minute(ref("x0"))	x0=n:2.54170460		n:0
+second(ref("x0"))	x0=n:2.54170460		n:3
+hour(ref("x0"))	x0=n:0.029996474		n:0
+minute(ref("x0"))	x0=n:0.029996474		n:43
+second(ref("x0"))	x0=n:0.029996474		n:12
+hour(ref("x0"))	x0=n:-6.18243041		n:19
+minute(ref("x0"))	x0=n:-6.18243041		n:37
+second(ref("x0"))	x0=n:-6.18243041		n:18
+hour(ref("x0"))	x0=n:-0.30759644		n:16
+minute(ref("x0"))	x0=n:-0.30759644		n:37
+second(ref("x0"))	x0=n:-0.30759644		n:4
+hour(ref("x0"))	x0=n:1918951.59		n:14
+minute(ref("x0"))	x0=n:1918951.59		n:9
+second(ref("x0"))	x0=n:1918951.59		n:36
+hour(ref("x0"))	x0=n:386193.71		n:17
+minute(ref("x0"))	x0=n:386193.71		n:2
+second(ref("x0"))	x0=n:386193.71		n:24
+hour(ref("x0"))	x0=n:-0.819149449		n:4
+minute(ref("x0"))	x0=n:-0.819149449		n:20
+second(ref("x0"))	x0=n:-0.819149449		n:25
+hour(ref("x0"))	x0=n:101.440781		n:10
+minute(ref("x0"))	x0=n:101.440781		n:34
+second(ref("x0"))	x0=n:101.440781		n:43
+hour(ref("x0"))	x0=n:-8461509.94		n:1
+minute(ref("x0"))	x0=n:-8461509.94		n:26
+second(ref("x0"))	x0=n:-8461509.94		n:24
+hour(ref("x0"))	x0=n:0.76401356		n:18
+minute(ref("x0"))	x0=n:0.76401356		n:20
+second(ref("x0"))	x0=n:0.76401356		n:11
+hour(ref("x0"))	x0=n:-59.2535949		n:17
+minute(ref("x0"))	x0=n:-59.2535949		n:54
+second(ref("x0"))	x0=n:-59.2535949		n:49
+hour(ref("x0"))	x0=n:-8.19471025		n:19
+minute(ref("x0"))	x0=n:-8.19471025		n:19
+second(ref("x0"))	x0=n:-8.19471025		n:37
+hour(ref("x0"))	x0=n:415.703081		n:16
+minute(ref("x0"))	x0=n:415.703081		n:52
+second(ref("x0"))	x0=n:415.703081		n:26
+hour(ref("x0"))	x0=n:0.102245892		n:2
+minute(ref("x0"))	x0=n:0.102245892		n:27
+second(ref("x0"))	x0=n:0.102245892		n:14
+hour(ref("x0"))	x0=n:6366564.43		n:10
+minute(ref("x0"))	x0=n:6366564.43		n:19
+second(ref("x0"))	x0=n:6366564.43		n:12
+hour(ref("x0"))	x0=n:-3380164.98		n:0
+minute(ref("x0"))	x0=n:-3380164.98		n:28
+second(ref("x0"))	x0=n:-3380164.98		n:48
+hour(ref("x0"))	x0=n:438.295287		n:7
+minute(ref("x0"))	x0=n:438.295287		n:5
+second(ref("x0"))	x0=n:438.295287		n:13
+hour(ref("x0"))	x0=n:-153296.595		n:9
+minute(ref("x0"))	x0=n:-153296.595		n:43
+second(ref("x0"))	x0=n:-153296.595		n:12
+hour(ref("x0"))	x0=n:-5.32286706		n:16
+minute(ref("x0"))	x0=n:-5.32286706		n:15
+second(ref("x0"))	x0=n:-5.32286706		n:4
+hour(ref("x0"))	x0=n:-0.804834947		n:4
+minute(ref("x0"))	x0=n:-0.804834947		n:41
+second(ref("x0"))	x0=n:-0.804834947		n:2
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:0;x1=n:0;x2=n:0		n:0
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:0;x2=n:0		n:0.04166666666666666666666666666666667
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:12;x1=n:0;x2=n:0		n:0.5
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:23;x1=n:59;x2=n:59		n:0.9999884259259259259259259259259259
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:24;x1=n:0;x2=n:0		n:1
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:25;x1=n:0;x2=n:0		n:1.041666666666666666666666666666667
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:0;x1=n:90;x2=n:0		n:0.0625
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:0;x1=n:0;x2=n:3600		n:0.04166666666666666666666666666666667
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:-1;x1=n:0;x2=n:0		n:-0.04166666666666666666666666666666667
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1.5;x1=n:0;x2=n:0		n:0.0625
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:0;x1=n:0;x2=n:0.5		n:0.000005787037037037037037037037037037037
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:2;x1=n:0;x2=n:0		n:0.08333333333333333333333333333333333
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=n:3		n:0.04309027777777777777777777777777778
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:0;x1=n:0;x2=n:1		n:0.00001157407407407407407407407407407407
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:10000000000.0;x1=n:0;x2=n:0		n:416666666.6666666666666666666666667
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1e3000;x1=n:0;x2=n:0		n:4.166666666666666666666666666666667e+2998
+time(ref("x0"), ref("x1"), ref("x2"))	x0=e;x1=n:2;x2=n:3		n:0.001423611111111111111111111111111111
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:7;x1=n:2;x2=n:3		n:0.2930902777777777777777777777777778
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:-2.5;x1=n:2;x2=n:3		n:-0.1027430555555555555555555555555556
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:0;x1=n:2;x2=n:3		n:0.001423611111111111111111111111111111
+time(ref("x0"), ref("x1"), ref("x2"))	x0=t:ab;x1=n:2;x2=n:3		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=b:true;x1=n:2;x2=n:3		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=d:100;x1=n:2;x2=n:3		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=m:12.50:USD;x1=n:2;x2=n:3		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=m:3:EUR;x1=n:2;x2=n:3		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=m:1:XXX;x1=n:2;x2=n:3		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=er:R_FORMULA_NA;x1=n:2;x2=n:3		er:R_FORMULA_NA
+time(ref("x0"), ref("x1"), ref("x2"))	x0=er:R_DIV_ZERO;x1=n:2;x2=n:3		er:R_DIV_ZERO
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=e;x2=n:3		n:0.04170138888888888888888888888888889
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:7;x2=n:3		n:0.0465625
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:-2.5;x2=n:3		n:0.03996527777777777777777777777777778
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:0;x2=n:3		n:0.04170138888888888888888888888888889
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=t:ab;x2=n:3		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=b:true;x2=n:3		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=d:100;x2=n:3		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=m:12.50:USD;x2=n:3		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=m:3:EUR;x2=n:3		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=m:1:XXX;x2=n:3		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=er:R_FORMULA_NA;x2=n:3		er:R_FORMULA_NA
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=er:R_DIV_ZERO;x2=n:3		er:R_DIV_ZERO
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=e		n:0.04305555555555555555555555555555556
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=n:7		n:0.04313657407407407407407407407407407
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=n:-2.5		n:0.04302662037037037037037037037037037
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=n:0		n:0.04305555555555555555555555555555556
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=t:ab		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=b:true		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=d:100		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=m:12.50:USD		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=m:3:EUR		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=m:1:XXX		er:R_FORMULA_TYPE
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=er:R_FORMULA_NA		er:R_FORMULA_NA
+time(ref("x0"), ref("x1"), ref("x2"))	x0=n:1;x1=n:2;x2=er:R_DIV_ZERO		er:R_DIV_ZERO
+today()			d:0	0|UTC
+now()			n:0	0|UTC
+today()			d:19792	1710053999000|UTC
+now()			n:19792.29165509259259259259259259259	1710053999000|UTC
+today()			d:19792	1710054000000|UTC
+now()			n:19792.29166666666666666666666666667	1710054000000|UTC
+today()			d:19792	1710054001000|UTC
+now()			n:19792.29167824074074074074074074074	1710054001000|UTC
+today()			d:20030	1730613599000|UTC
+now()			n:20030.24998842592592592592592592593	1730613599000|UTC
+today()			d:20030	1730613600000|UTC
+now()			n:20030.25	1730613600000|UTC
+today()			d:20030	1730617200000|UTC
+now()			n:20030.29166666666666666666666666667	1730617200000|UTC
+today()			d:19722	1704067199000|UTC
+now()			n:19722.99998842592592592592592592593	1704067199000|UTC
+today()			d:19723	1704067200000|UTC
+now()			n:19723	1704067200000|UTC
+today()			d:19904	1719791999000|UTC
+now()			n:19904.99998842592592592592592592593	1719791999000|UTC
+today()			d:19905	1719792000000|UTC
+now()			n:19905	1719792000000|UTC
+today()			d:-1	-86400000|UTC
+now()			n:-1	-86400000|UTC
+today()			d:-1	-1|UTC
+now()			n:-1.157407407407407407407407407407407e-8	-1|UTC
+today()			d:47482	4102444800000|UTC
+now()			n:47482	4102444800000|UTC
+today()			d:18628	1609459200000|UTC
+now()			n:18628	1609459200000|UTC
+today()			d:19675	1700000000123|UTC
+now()			n:19675.92592734953703703703703703704	1700000000123|UTC
+today()			d:-1	0|America/New_York
+now()			n:-0.2083333333333333333333333333333333	0|America/New_York
+today()			d:19792	1710053999000|America/New_York
+now()			n:19792.08332175925925925925925925926	1710053999000|America/New_York
+today()			d:19792	1710054000000|America/New_York
+now()			n:19792.125	1710054000000|America/New_York
+today()			d:19792	1710054001000|America/New_York
+now()			n:19792.12501157407407407407407407407	1710054001000|America/New_York
+today()			d:20030	1730613599000|America/New_York
+now()			n:20030.08332175925925925925925925926	1730613599000|America/New_York
+today()			d:20030	1730613600000|America/New_York
+now()			n:20030.04166666666666666666666666667	1730613600000|America/New_York
+today()			d:20030	1730617200000|America/New_York
+now()			n:20030.08333333333333333333333333333	1730617200000|America/New_York
+today()			d:19722	1704067199000|America/New_York
+now()			n:19722.79165509259259259259259259259	1704067199000|America/New_York
+today()			d:19722	1704067200000|America/New_York
+now()			n:19722.79166666666666666666666666667	1704067200000|America/New_York
+today()			d:19904	1719791999000|America/New_York
+now()			n:19904.83332175925925925925925925926	1719791999000|America/New_York
+today()			d:19904	1719792000000|America/New_York
+now()			n:19904.83333333333333333333333333333	1719792000000|America/New_York
+today()			d:-2	-86400000|America/New_York
+now()			n:-1.208333333333333333333333333333333	-86400000|America/New_York
+today()			d:-1	-1|America/New_York
+now()			n:-0.2083333449074074074074074074074074	-1|America/New_York
+today()			d:47481	4102444800000|America/New_York
+now()			n:47481.79166666666666666666666666667	4102444800000|America/New_York
+today()			d:18627	1609459200000|America/New_York
+now()			n:18627.79166666666666666666666666667	1609459200000|America/New_York
+today()			d:19675	1700000000123|America/New_York
+now()			n:19675.7175940162037037037037037037	1700000000123|America/New_York
+today()			d:0	0|Asia/Kolkata
+now()			n:0.2291666666666666666666666666666667	0|Asia/Kolkata
+today()			d:19792	1710053999000|Asia/Kolkata
+now()			n:19792.52082175925925925925925925926	1710053999000|Asia/Kolkata
+today()			d:19792	1710054000000|Asia/Kolkata
+now()			n:19792.52083333333333333333333333333	1710054000000|Asia/Kolkata
+today()			d:19792	1710054001000|Asia/Kolkata
+now()			n:19792.52084490740740740740740740741	1710054001000|Asia/Kolkata
+today()			d:20030	1730613599000|Asia/Kolkata
+now()			n:20030.47915509259259259259259259259	1730613599000|Asia/Kolkata
+today()			d:20030	1730613600000|Asia/Kolkata
+now()			n:20030.47916666666666666666666666667	1730613600000|Asia/Kolkata
+today()			d:20030	1730617200000|Asia/Kolkata
+now()			n:20030.52083333333333333333333333333	1730617200000|Asia/Kolkata
+today()			d:19723	1704067199000|Asia/Kolkata
+now()			n:19723.22915509259259259259259259259	1704067199000|Asia/Kolkata
+today()			d:19723	1704067200000|Asia/Kolkata
+now()			n:19723.22916666666666666666666666667	1704067200000|Asia/Kolkata
+today()			d:19905	1719791999000|Asia/Kolkata
+now()			n:19905.22915509259259259259259259259	1719791999000|Asia/Kolkata
+today()			d:19905	1719792000000|Asia/Kolkata
+now()			n:19905.22916666666666666666666666667	1719792000000|Asia/Kolkata
+today()			d:-1	-86400000|Asia/Kolkata
+now()			n:-0.7708333333333333333333333333333333	-86400000|Asia/Kolkata
+today()			d:0	-1|Asia/Kolkata
+now()			n:0.2291666550925925925925925925925926	-1|Asia/Kolkata
+today()			d:47482	4102444800000|Asia/Kolkata
+now()			n:47482.22916666666666666666666666667	4102444800000|Asia/Kolkata
+today()			d:18628	1609459200000|Asia/Kolkata
+now()			n:18628.22916666666666666666666666667	1609459200000|Asia/Kolkata
+today()			d:19676	1700000000123|Asia/Kolkata
+now()			n:19676.1550940162037037037037037037	1700000000123|Asia/Kolkata
+today()			d:0	0|Pacific/Auckland
+now()			n:0.5	0|Pacific/Auckland
+today()			d:19792	1710053999000|Pacific/Auckland
+now()			n:19792.83332175925925925925925925926	1710053999000|Pacific/Auckland
+today()			d:19792	1710054000000|Pacific/Auckland
+now()			n:19792.83333333333333333333333333333	1710054000000|Pacific/Auckland
+today()			d:19792	1710054001000|Pacific/Auckland
+now()			n:19792.83334490740740740740740740741	1710054001000|Pacific/Auckland
+today()			d:20030	1730613599000|Pacific/Auckland
+now()			n:20030.79165509259259259259259259259	1730613599000|Pacific/Auckland
+today()			d:20030	1730613600000|Pacific/Auckland
+now()			n:20030.79166666666666666666666666667	1730613600000|Pacific/Auckland
+today()			d:20030	1730617200000|Pacific/Auckland
+now()			n:20030.83333333333333333333333333333	1730617200000|Pacific/Auckland
+today()			d:19723	1704067199000|Pacific/Auckland
+now()			n:19723.54165509259259259259259259259	1704067199000|Pacific/Auckland
+today()			d:19723	1704067200000|Pacific/Auckland
+now()			n:19723.54166666666666666666666666667	1704067200000|Pacific/Auckland
+today()			d:19905	1719791999000|Pacific/Auckland
+now()			n:19905.49998842592592592592592592593	1719791999000|Pacific/Auckland
+today()			d:19905	1719792000000|Pacific/Auckland
+now()			n:19905.5	1719792000000|Pacific/Auckland
+today()			d:-1	-86400000|Pacific/Auckland
+now()			n:-0.5	-86400000|Pacific/Auckland
+today()			d:0	-1|Pacific/Auckland
+now()			n:0.4999999884259259259259259259259259	-1|Pacific/Auckland
+today()			d:47482	4102444800000|Pacific/Auckland
+now()			n:47482.54166666666666666666666666667	4102444800000|Pacific/Auckland
+today()			d:18628	1609459200000|Pacific/Auckland
+now()			n:18628.54166666666666666666666666667	1609459200000|Pacific/Auckland
+today()			d:19676	1700000000123|Pacific/Auckland
+now()			n:19676.4675940162037037037037037037	1700000000123|Pacific/Auckland
+today()			d:0	0|Europe/Paris
+now()			n:0.04166666666666666666666666666666667	0|Europe/Paris
+today()			d:19792	1710053999000|Europe/Paris
+now()			n:19792.33332175925925925925925925926	1710053999000|Europe/Paris
+today()			d:19792	1710054000000|Europe/Paris
+now()			n:19792.33333333333333333333333333333	1710054000000|Europe/Paris
+today()			d:19792	1710054001000|Europe/Paris
+now()			n:19792.33334490740740740740740740741	1710054001000|Europe/Paris
+today()			d:20030	1730613599000|Europe/Paris
+now()			n:20030.29165509259259259259259259259	1730613599000|Europe/Paris
+today()			d:20030	1730613600000|Europe/Paris
+now()			n:20030.29166666666666666666666666667	1730613600000|Europe/Paris
+today()			d:20030	1730617200000|Europe/Paris
+now()			n:20030.33333333333333333333333333333	1730617200000|Europe/Paris
+today()			d:19723	1704067199000|Europe/Paris
+now()			n:19723.04165509259259259259259259259	1704067199000|Europe/Paris
+today()			d:19723	1704067200000|Europe/Paris
+now()			n:19723.04166666666666666666666666667	1704067200000|Europe/Paris
+today()			d:19905	1719791999000|Europe/Paris
+now()			n:19905.08332175925925925925925925926	1719791999000|Europe/Paris
+today()			d:19905	1719792000000|Europe/Paris
+now()			n:19905.08333333333333333333333333333	1719792000000|Europe/Paris
+today()			d:-1	-86400000|Europe/Paris
+now()			n:-0.9583333333333333333333333333333333	-86400000|Europe/Paris
+today()			d:0	-1|Europe/Paris
+now()			n:0.04166665509259259259259259259259259	-1|Europe/Paris
+today()			d:47482	4102444800000|Europe/Paris
+now()			n:47482.04166666666666666666666666667	4102444800000|Europe/Paris
+today()			d:18628	1609459200000|Europe/Paris
+now()			n:18628.04166666666666666666666666667	1609459200000|Europe/Paris
+today()			d:19675	1700000000123|Europe/Paris
+now()			n:19675.9675940162037037037037037037	1700000000123|Europe/Paris
+today()			d:0	0|Australia/Lord_Howe
+now()			n:0.4166666666666666666666666666666667	0|Australia/Lord_Howe
+today()			d:19792	1710053999000|Australia/Lord_Howe
+now()			n:19792.74998842592592592592592592593	1710053999000|Australia/Lord_Howe
+today()			d:19792	1710054000000|Australia/Lord_Howe
+now()			n:19792.75	1710054000000|Australia/Lord_Howe
+today()			d:19792	1710054001000|Australia/Lord_Howe
+now()			n:19792.75001157407407407407407407407	1710054001000|Australia/Lord_Howe
+today()			d:20030	1730613599000|Australia/Lord_Howe
+now()			n:20030.70832175925925925925925925926	1730613599000|Australia/Lord_Howe
+today()			d:20030	1730613600000|Australia/Lord_Howe
+now()			n:20030.70833333333333333333333333333	1730613600000|Australia/Lord_Howe
+today()			d:20030	1730617200000|Australia/Lord_Howe
+now()			n:20030.75	1730617200000|Australia/Lord_Howe
+today()			d:19723	1704067199000|Australia/Lord_Howe
+now()			n:19723.45832175925925925925925925926	1704067199000|Australia/Lord_Howe
+today()			d:19723	1704067200000|Australia/Lord_Howe
+now()			n:19723.45833333333333333333333333333	1704067200000|Australia/Lord_Howe
+today()			d:19905	1719791999000|Australia/Lord_Howe
+now()			n:19905.43748842592592592592592592593	1719791999000|Australia/Lord_Howe
+today()			d:19905	1719792000000|Australia/Lord_Howe
+now()			n:19905.4375	1719792000000|Australia/Lord_Howe
+today()			d:-1	-86400000|Australia/Lord_Howe
+now()			n:-0.5833333333333333333333333333333333	-86400000|Australia/Lord_Howe
+today()			d:0	-1|Australia/Lord_Howe
+now()			n:0.4166666550925925925925925925925926	-1|Australia/Lord_Howe
+today()			d:47482	4102444800000|Australia/Lord_Howe
+now()			n:47482.45833333333333333333333333333	4102444800000|Australia/Lord_Howe
+today()			d:18628	1609459200000|Australia/Lord_Howe
+now()			n:18628.45833333333333333333333333333	1609459200000|Australia/Lord_Howe
+today()			d:19676	1700000000123|Australia/Lord_Howe
+now()			n:19676.38426068287037037037037037037	1700000000123|Australia/Lord_Howe
+today()			d:0	0|Asia/Kathmandu
+now()			n:0.2291666666666666666666666666666667	0|Asia/Kathmandu
+today()			d:19792	1710053999000|Asia/Kathmandu
+now()			n:19792.53123842592592592592592592593	1710053999000|Asia/Kathmandu
+today()			d:19792	1710054000000|Asia/Kathmandu
+now()			n:19792.53125	1710054000000|Asia/Kathmandu
+today()			d:19792	1710054001000|Asia/Kathmandu
+now()			n:19792.53126157407407407407407407407	1710054001000|Asia/Kathmandu
+today()			d:20030	1730613599000|Asia/Kathmandu
+now()			n:20030.48957175925925925925925925926	1730613599000|Asia/Kathmandu
+today()			d:20030	1730613600000|Asia/Kathmandu
+now()			n:20030.48958333333333333333333333333	1730613600000|Asia/Kathmandu
+today()			d:20030	1730617200000|Asia/Kathmandu
+now()			n:20030.53125	1730617200000|Asia/Kathmandu
+today()			d:19723	1704067199000|Asia/Kathmandu
+now()			n:19723.23957175925925925925925925926	1704067199000|Asia/Kathmandu
+today()			d:19723	1704067200000|Asia/Kathmandu
+now()			n:19723.23958333333333333333333333333	1704067200000|Asia/Kathmandu
+today()			d:19905	1719791999000|Asia/Kathmandu
+now()			n:19905.23957175925925925925925925926	1719791999000|Asia/Kathmandu
+today()			d:19905	1719792000000|Asia/Kathmandu
+now()			n:19905.23958333333333333333333333333	1719792000000|Asia/Kathmandu
+today()			d:-1	-86400000|Asia/Kathmandu
+now()			n:-0.7708333333333333333333333333333333	-86400000|Asia/Kathmandu
+today()			d:0	-1|Asia/Kathmandu
+now()			n:0.2291666550925925925925925925925926	-1|Asia/Kathmandu
+today()			d:47482	4102444800000|Asia/Kathmandu
+now()			n:47482.23958333333333333333333333333	4102444800000|Asia/Kathmandu
+today()			d:18628	1609459200000|Asia/Kathmandu
+now()			n:18628.23958333333333333333333333333	1609459200000|Asia/Kathmandu
+today()			d:19676	1700000000123|Asia/Kathmandu
+now()			n:19676.16551068287037037037037037037	1700000000123|Asia/Kathmandu
+today()			d:-1	0|America/St_Johns
+now()			n:-0.1458333333333333333333333333333333	0|America/St_Johns
+today()			d:19792	1710053999000|America/St_Johns
+now()			n:19792.18748842592592592592592592593	1710053999000|America/St_Johns
+today()			d:19792	1710054000000|America/St_Johns
+now()			n:19792.1875	1710054000000|America/St_Johns
+today()			d:19792	1710054001000|America/St_Johns
+now()			n:19792.18751157407407407407407407407	1710054001000|America/St_Johns
+today()			d:20030	1730613599000|America/St_Johns
+now()			n:20030.10415509259259259259259259259	1730613599000|America/St_Johns
+today()			d:20030	1730613600000|America/St_Johns
+now()			n:20030.10416666666666666666666666667	1730613600000|America/St_Johns
+today()			d:20030	1730617200000|America/St_Johns
+now()			n:20030.14583333333333333333333333333	1730617200000|America/St_Johns
+today()			d:19722	1704067199000|America/St_Johns
+now()			n:19722.85415509259259259259259259259	1704067199000|America/St_Johns
+today()			d:19722	1704067200000|America/St_Johns
+now()			n:19722.85416666666666666666666666667	1704067200000|America/St_Johns
+today()			d:19904	1719791999000|America/St_Johns
+now()			n:19904.89582175925925925925925925926	1719791999000|America/St_Johns
+today()			d:19904	1719792000000|America/St_Johns
+now()			n:19904.89583333333333333333333333333	1719792000000|America/St_Johns
+today()			d:-2	-86400000|America/St_Johns
+now()			n:-1.145833333333333333333333333333333	-86400000|America/St_Johns
+today()			d:-1	-1|America/St_Johns
+now()			n:-0.1458333449074074074074074074074074	-1|America/St_Johns
+today()			d:47481	4102444800000|America/St_Johns
+now()			n:47481.85416666666666666666666666667	4102444800000|America/St_Johns
+today()			d:18627	1609459200000|America/St_Johns
+now()			n:18627.85416666666666666666666666667	1609459200000|America/St_Johns
+today()			d:19675	1700000000123|America/St_Johns
+now()			n:19675.7800940162037037037037037037	1700000000123|America/St_Johns
+today()			d:-1	0|Pacific/Apia
+now()			n:-0.4583333333333333333333333333333333	0|Pacific/Apia
+today()			d:19792	1710053999000|Pacific/Apia
+now()			n:19792.83332175925925925925925925926	1710053999000|Pacific/Apia
+today()			d:19792	1710054000000|Pacific/Apia
+now()			n:19792.83333333333333333333333333333	1710054000000|Pacific/Apia
+today()			d:19792	1710054001000|Pacific/Apia
+now()			n:19792.83334490740740740740740740741	1710054001000|Pacific/Apia
+today()			d:20030	1730613599000|Pacific/Apia
+now()			n:20030.79165509259259259259259259259	1730613599000|Pacific/Apia
+today()			d:20030	1730613600000|Pacific/Apia
+now()			n:20030.79166666666666666666666666667	1730613600000|Pacific/Apia
+today()			d:20030	1730617200000|Pacific/Apia
+now()			n:20030.83333333333333333333333333333	1730617200000|Pacific/Apia
+today()			d:19723	1704067199000|Pacific/Apia
+now()			n:19723.54165509259259259259259259259	1704067199000|Pacific/Apia
+today()			d:19723	1704067200000|Pacific/Apia
+now()			n:19723.54166666666666666666666666667	1704067200000|Pacific/Apia
+today()			d:19905	1719791999000|Pacific/Apia
+now()			n:19905.54165509259259259259259259259	1719791999000|Pacific/Apia
+today()			d:19905	1719792000000|Pacific/Apia
+now()			n:19905.54166666666666666666666666667	1719792000000|Pacific/Apia
+today()			d:-2	-86400000|Pacific/Apia
+now()			n:-1.458333333333333333333333333333333	-86400000|Pacific/Apia
+today()			d:-1	-1|Pacific/Apia
+now()			n:-0.4583333449074074074074074074074074	-1|Pacific/Apia
+today()			d:47482	4102444800000|Pacific/Apia
+now()			n:47482.54166666666666666666666666667	4102444800000|Pacific/Apia
+today()			d:18628	1609459200000|Pacific/Apia
+now()			n:18628.58333333333333333333333333333	1609459200000|Pacific/Apia
+today()			d:19676	1700000000123|Pacific/Apia
+now()			n:19676.4675940162037037037037037037	1700000000123|Pacific/Apia
+today()			d:-1	0|Etc/GMT+12
+now()			n:-0.5	0|Etc/GMT+12
+today()			d:19791	1710053999000|Etc/GMT+12
+now()			n:19791.79165509259259259259259259259	1710053999000|Etc/GMT+12
+today()			d:19791	1710054000000|Etc/GMT+12
+now()			n:19791.79166666666666666666666666667	1710054000000|Etc/GMT+12
+today()			d:19791	1710054001000|Etc/GMT+12
+now()			n:19791.79167824074074074074074074074	1710054001000|Etc/GMT+12
+today()			d:20029	1730613599000|Etc/GMT+12
+now()			n:20029.74998842592592592592592592593	1730613599000|Etc/GMT+12
+today()			d:20029	1730613600000|Etc/GMT+12
+now()			n:20029.75	1730613600000|Etc/GMT+12
+today()			d:20029	1730617200000|Etc/GMT+12
+now()			n:20029.79166666666666666666666666667	1730617200000|Etc/GMT+12
+today()			d:19722	1704067199000|Etc/GMT+12
+now()			n:19722.49998842592592592592592592593	1704067199000|Etc/GMT+12
+today()			d:19722	1704067200000|Etc/GMT+12
+now()			n:19722.5	1704067200000|Etc/GMT+12
+today()			d:19904	1719791999000|Etc/GMT+12
+now()			n:19904.49998842592592592592592592593	1719791999000|Etc/GMT+12
+today()			d:19904	1719792000000|Etc/GMT+12
+now()			n:19904.5	1719792000000|Etc/GMT+12
+today()			d:-2	-86400000|Etc/GMT+12
+now()			n:-1.5	-86400000|Etc/GMT+12
+today()			d:-1	-1|Etc/GMT+12
+now()			n:-0.5000000115740740740740740740740741	-1|Etc/GMT+12
+today()			d:47481	4102444800000|Etc/GMT+12
+now()			n:47481.5	4102444800000|Etc/GMT+12
+today()			d:18627	1609459200000|Etc/GMT+12
+now()			n:18627.5	1609459200000|Etc/GMT+12
+today()			d:19675	1700000000123|Etc/GMT+12
+now()			n:19675.42592734953703703703703703704	1700000000123|Etc/GMT+12
+today()			d:-1	0|Pacific/Kiritimati
+now()			n:-0.4444444444444444444444444444444444	0|Pacific/Kiritimati
+today()			d:19792	1710053999000|Pacific/Kiritimati
+now()			n:19792.87498842592592592592592592593	1710053999000|Pacific/Kiritimati
+today()			d:19792	1710054000000|Pacific/Kiritimati
+now()			n:19792.875	1710054000000|Pacific/Kiritimati
+today()			d:19792	1710054001000|Pacific/Kiritimati
+now()			n:19792.87501157407407407407407407407	1710054001000|Pacific/Kiritimati
+today()			d:20030	1730613599000|Pacific/Kiritimati
+now()			n:20030.83332175925925925925925925926	1730613599000|Pacific/Kiritimati
+today()			d:20030	1730613600000|Pacific/Kiritimati
+now()			n:20030.83333333333333333333333333333	1730613600000|Pacific/Kiritimati
+today()			d:20030	1730617200000|Pacific/Kiritimati
+now()			n:20030.875	1730617200000|Pacific/Kiritimati
+today()			d:19723	1704067199000|Pacific/Kiritimati
+now()			n:19723.58332175925925925925925925926	1704067199000|Pacific/Kiritimati
+today()			d:19723	1704067200000|Pacific/Kiritimati
+now()			n:19723.58333333333333333333333333333	1704067200000|Pacific/Kiritimati
+today()			d:19905	1719791999000|Pacific/Kiritimati
+now()			n:19905.58332175925925925925925925926	1719791999000|Pacific/Kiritimati
+today()			d:19905	1719792000000|Pacific/Kiritimati
+now()			n:19905.58333333333333333333333333333	1719792000000|Pacific/Kiritimati
+today()			d:-2	-86400000|Pacific/Kiritimati
+now()			n:-1.444444444444444444444444444444444	-86400000|Pacific/Kiritimati
+today()			d:-1	-1|Pacific/Kiritimati
+now()			n:-0.4444444560185185185185185185185185	-1|Pacific/Kiritimati
+today()			d:47482	4102444800000|Pacific/Kiritimati
+now()			n:47482.58333333333333333333333333333	4102444800000|Pacific/Kiritimati
+today()			d:18628	1609459200000|Pacific/Kiritimati
+now()			n:18628.58333333333333333333333333333	1609459200000|Pacific/Kiritimati
+today()			d:19676	1700000000123|Pacific/Kiritimati
+now()			n:19676.50926068287037037037037037037	1700000000123|Pacific/Kiritimati
+today()			d:-1	0|America/Los_Angeles
+now()			n:-0.3333333333333333333333333333333333	0|America/Los_Angeles
+today()			d:19791	1710053999000|America/Los_Angeles
+now()			n:19791.95832175925925925925925925926	1710053999000|America/Los_Angeles
+today()			d:19791	1710054000000|America/Los_Angeles
+now()			n:19791.95833333333333333333333333333	1710054000000|America/Los_Angeles
+today()			d:19791	1710054001000|America/Los_Angeles
+now()			n:19791.95834490740740740740740740741	1710054001000|America/Los_Angeles
+today()			d:20029	1730613599000|America/Los_Angeles
+now()			n:20029.95832175925925925925925925926	1730613599000|America/Los_Angeles
+today()			d:20029	1730613600000|America/Los_Angeles
+now()			n:20029.95833333333333333333333333333	1730613600000|America/Los_Angeles
+today()			d:20030	1730617200000|America/Los_Angeles
+now()			n:20030	1730617200000|America/Los_Angeles
+today()			d:19722	1704067199000|America/Los_Angeles
+now()			n:19722.66665509259259259259259259259	1704067199000|America/Los_Angeles
+today()			d:19722	1704067200000|America/Los_Angeles
+now()			n:19722.66666666666666666666666666667	1704067200000|America/Los_Angeles
+today()			d:19904	1719791999000|America/Los_Angeles
+now()			n:19904.70832175925925925925925925926	1719791999000|America/Los_Angeles
+today()			d:19904	1719792000000|America/Los_Angeles
+now()			n:19904.70833333333333333333333333333	1719792000000|America/Los_Angeles
+today()			d:-2	-86400000|America/Los_Angeles
+now()			n:-1.333333333333333333333333333333333	-86400000|America/Los_Angeles
+today()			d:-1	-1|America/Los_Angeles
+now()			n:-0.3333333449074074074074074074074074	-1|America/Los_Angeles
+today()			d:47481	4102444800000|America/Los_Angeles
+now()			n:47481.66666666666666666666666666667	4102444800000|America/Los_Angeles
+today()			d:18627	1609459200000|America/Los_Angeles
+now()			n:18627.66666666666666666666666666667	1609459200000|America/Los_Angeles
+today()			d:19675	1700000000123|America/Los_Angeles
+now()			n:19675.5925940162037037037037037037	1700000000123|America/Los_Angeles
+today()			er:R_FORMULA_NUM	0|Nowhere/Land
+now()			er:R_FORMULA_NUM	0|Nowhere/Land
+year(today())			n:2024	1710054000000|Asia/Kolkata
+now() % 1			n:0.125	1710054000000|America/New_York
+today() + 1			d:19793	1710054000000|UTC
+hour(now())			n:3	1710054000000|America/New_York
+now(1)			!E_FORMULA_ARITY:0:6
+date(1, 2)			!E_FORMULA_ARITY:0:10
+date("a", 1, 1)			!E_FORMULA_TYPE:5:8
+weekday(1, 2, 3)			!E_FORMULA_ARITY:0:16
+year()			!E_FORMULA_ARITY:0:6
+year(range(ref("a"), ref("b")))			!E_FORMULA_RANGE:5:30

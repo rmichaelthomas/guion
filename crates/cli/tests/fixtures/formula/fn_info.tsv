@@ -1,0 +1,260 @@
+iserr(ref("x0"))	x0=e		b:false
+iserr(ref("x0"))	x0=n:7		b:false
+iserr(ref("x0"))	x0=n:-2.5		b:false
+iserr(ref("x0"))	x0=n:0		b:false
+iserr(ref("x0"))	x0=t:ab		b:false
+iserr(ref("x0"))	x0=b:true		b:false
+iserr(ref("x0"))	x0=d:100		b:false
+iserr(ref("x0"))	x0=m:12.50:USD		b:false
+iserr(ref("x0"))	x0=m:3:EUR		b:false
+iserr(ref("x0"))	x0=m:1:XXX		b:false
+iserr(ref("x0"))	x0=er:R_FORMULA_NA		b:false
+iserr(ref("x0"))	x0=er:R_DIV_ZERO		b:true
+iserr(ref("x0"))	x0=n:0		b:false
+iserr(ref("x0"))	x0=n:1		b:false
+iserr(ref("x0"))	x0=b:false		b:false
+iserr(ref("x0"))	x0=d:0		b:false
+iserr(ref("x0"))	x0=t:		b:false
+iserr(ref("x0"))	x0=m:0:USD		b:false
+iserr(ref("x0"))	x0=er:R_FORMULA_REF		b:true
+iserr(ref("x0"))	x0=er:R_FORMULA_TYPE		b:true
+iserr(ref("x0"))	x0=er:R_DECIMAL_OVERFLOW		b:true
+isna(ref("x0"))	x0=e		b:false
+isna(ref("x0"))	x0=n:7		b:false
+isna(ref("x0"))	x0=n:-2.5		b:false
+isna(ref("x0"))	x0=n:0		b:false
+isna(ref("x0"))	x0=t:ab		b:false
+isna(ref("x0"))	x0=b:true		b:false
+isna(ref("x0"))	x0=d:100		b:false
+isna(ref("x0"))	x0=m:12.50:USD		b:false
+isna(ref("x0"))	x0=m:3:EUR		b:false
+isna(ref("x0"))	x0=m:1:XXX		b:false
+isna(ref("x0"))	x0=er:R_FORMULA_NA		b:true
+isna(ref("x0"))	x0=er:R_DIV_ZERO		b:false
+isna(ref("x0"))	x0=n:0		b:false
+isna(ref("x0"))	x0=n:1		b:false
+isna(ref("x0"))	x0=b:false		b:false
+isna(ref("x0"))	x0=d:0		b:false
+isna(ref("x0"))	x0=t:		b:false
+isna(ref("x0"))	x0=m:0:USD		b:false
+isna(ref("x0"))	x0=er:R_FORMULA_REF		b:false
+isna(ref("x0"))	x0=er:R_FORMULA_TYPE		b:false
+isna(ref("x0"))	x0=er:R_DECIMAL_OVERFLOW		b:false
+islogical(ref("x0"))	x0=e		b:false
+islogical(ref("x0"))	x0=n:7		b:false
+islogical(ref("x0"))	x0=n:-2.5		b:false
+islogical(ref("x0"))	x0=n:0		b:false
+islogical(ref("x0"))	x0=t:ab		b:false
+islogical(ref("x0"))	x0=b:true		b:true
+islogical(ref("x0"))	x0=d:100		b:false
+islogical(ref("x0"))	x0=m:12.50:USD		b:false
+islogical(ref("x0"))	x0=m:3:EUR		b:false
+islogical(ref("x0"))	x0=m:1:XXX		b:false
+islogical(ref("x0"))	x0=er:R_FORMULA_NA		b:false
+islogical(ref("x0"))	x0=er:R_DIV_ZERO		b:false
+islogical(ref("x0"))	x0=n:0		b:false
+islogical(ref("x0"))	x0=n:1		b:false
+islogical(ref("x0"))	x0=b:false		b:true
+islogical(ref("x0"))	x0=d:0		b:false
+islogical(ref("x0"))	x0=t:		b:false
+islogical(ref("x0"))	x0=m:0:USD		b:false
+islogical(ref("x0"))	x0=er:R_FORMULA_REF		b:false
+islogical(ref("x0"))	x0=er:R_FORMULA_TYPE		b:false
+islogical(ref("x0"))	x0=er:R_DECIMAL_OVERFLOW		b:false
+isnontext(ref("x0"))	x0=e		b:true
+isnontext(ref("x0"))	x0=n:7		b:true
+isnontext(ref("x0"))	x0=n:-2.5		b:true
+isnontext(ref("x0"))	x0=n:0		b:true
+isnontext(ref("x0"))	x0=t:ab		b:false
+isnontext(ref("x0"))	x0=b:true		b:true
+isnontext(ref("x0"))	x0=d:100		b:true
+isnontext(ref("x0"))	x0=m:12.50:USD		b:true
+isnontext(ref("x0"))	x0=m:3:EUR		b:true
+isnontext(ref("x0"))	x0=m:1:XXX		b:true
+isnontext(ref("x0"))	x0=er:R_FORMULA_NA		b:true
+isnontext(ref("x0"))	x0=er:R_DIV_ZERO		b:true
+isnontext(ref("x0"))	x0=n:0		b:true
+isnontext(ref("x0"))	x0=n:1		b:true
+isnontext(ref("x0"))	x0=b:false		b:true
+isnontext(ref("x0"))	x0=d:0		b:true
+isnontext(ref("x0"))	x0=t:		b:false
+isnontext(ref("x0"))	x0=m:0:USD		b:true
+isnontext(ref("x0"))	x0=er:R_FORMULA_REF		b:true
+isnontext(ref("x0"))	x0=er:R_FORMULA_TYPE		b:true
+isnontext(ref("x0"))	x0=er:R_DECIMAL_OVERFLOW		b:true
+isnumber(ref("x0"))	x0=e		b:false
+isnumber(ref("x0"))	x0=n:7		b:true
+isnumber(ref("x0"))	x0=n:-2.5		b:true
+isnumber(ref("x0"))	x0=n:0		b:true
+isnumber(ref("x0"))	x0=t:ab		b:false
+isnumber(ref("x0"))	x0=b:true		b:false
+isnumber(ref("x0"))	x0=d:100		b:true
+isnumber(ref("x0"))	x0=m:12.50:USD		b:true
+isnumber(ref("x0"))	x0=m:3:EUR		b:true
+isnumber(ref("x0"))	x0=m:1:XXX		b:true
+isnumber(ref("x0"))	x0=er:R_FORMULA_NA		b:false
+isnumber(ref("x0"))	x0=er:R_DIV_ZERO		b:false
+isnumber(ref("x0"))	x0=n:0		b:true
+isnumber(ref("x0"))	x0=n:1		b:true
+isnumber(ref("x0"))	x0=b:false		b:false
+isnumber(ref("x0"))	x0=d:0		b:true
+isnumber(ref("x0"))	x0=t:		b:false
+isnumber(ref("x0"))	x0=m:0:USD		b:true
+isnumber(ref("x0"))	x0=er:R_FORMULA_REF		b:false
+isnumber(ref("x0"))	x0=er:R_FORMULA_TYPE		b:false
+isnumber(ref("x0"))	x0=er:R_DECIMAL_OVERFLOW		b:false
+istext(ref("x0"))	x0=e		b:false
+istext(ref("x0"))	x0=n:7		b:false
+istext(ref("x0"))	x0=n:-2.5		b:false
+istext(ref("x0"))	x0=n:0		b:false
+istext(ref("x0"))	x0=t:ab		b:true
+istext(ref("x0"))	x0=b:true		b:false
+istext(ref("x0"))	x0=d:100		b:false
+istext(ref("x0"))	x0=m:12.50:USD		b:false
+istext(ref("x0"))	x0=m:3:EUR		b:false
+istext(ref("x0"))	x0=m:1:XXX		b:false
+istext(ref("x0"))	x0=er:R_FORMULA_NA		b:false
+istext(ref("x0"))	x0=er:R_DIV_ZERO		b:false
+istext(ref("x0"))	x0=n:0		b:false
+istext(ref("x0"))	x0=n:1		b:false
+istext(ref("x0"))	x0=b:false		b:false
+istext(ref("x0"))	x0=d:0		b:false
+istext(ref("x0"))	x0=t:		b:true
+istext(ref("x0"))	x0=m:0:USD		b:false
+istext(ref("x0"))	x0=er:R_FORMULA_REF		b:false
+istext(ref("x0"))	x0=er:R_FORMULA_TYPE		b:false
+istext(ref("x0"))	x0=er:R_DECIMAL_OVERFLOW		b:false
+n(ref("x0"))	x0=e		n:0
+n(ref("x0"))	x0=n:7		n:7
+n(ref("x0"))	x0=n:-2.5		n:-2.5
+n(ref("x0"))	x0=n:0		n:0
+n(ref("x0"))	x0=t:ab		n:0
+n(ref("x0"))	x0=b:true		n:1
+n(ref("x0"))	x0=d:100		n:100
+n(ref("x0"))	x0=m:12.50:USD		n:12.5
+n(ref("x0"))	x0=m:3:EUR		n:3
+n(ref("x0"))	x0=m:1:XXX		n:1
+n(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+n(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+n(ref("x0"))	x0=n:0		n:0
+n(ref("x0"))	x0=n:1		n:1
+n(ref("x0"))	x0=b:false		n:0
+n(ref("x0"))	x0=d:0		n:0
+n(ref("x0"))	x0=t:		n:0
+n(ref("x0"))	x0=m:0:USD		n:0
+n(ref("x0"))	x0=er:R_FORMULA_REF		er:R_FORMULA_REF
+n(ref("x0"))	x0=er:R_FORMULA_TYPE		er:R_FORMULA_TYPE
+n(ref("x0"))	x0=er:R_DECIMAL_OVERFLOW		er:R_DECIMAL_OVERFLOW
+t(ref("x0"))	x0=e		t:
+t(ref("x0"))	x0=n:7		t:
+t(ref("x0"))	x0=n:-2.5		t:
+t(ref("x0"))	x0=n:0		t:
+t(ref("x0"))	x0=t:ab		t:ab
+t(ref("x0"))	x0=b:true		t:
+t(ref("x0"))	x0=d:100		t:
+t(ref("x0"))	x0=m:12.50:USD		t:
+t(ref("x0"))	x0=m:3:EUR		t:
+t(ref("x0"))	x0=m:1:XXX		t:
+t(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+t(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+t(ref("x0"))	x0=n:0		t:
+t(ref("x0"))	x0=n:1		t:
+t(ref("x0"))	x0=b:false		t:
+t(ref("x0"))	x0=d:0		t:
+t(ref("x0"))	x0=t:		t:
+t(ref("x0"))	x0=m:0:USD		t:
+t(ref("x0"))	x0=er:R_FORMULA_REF		er:R_FORMULA_REF
+t(ref("x0"))	x0=er:R_FORMULA_TYPE		er:R_FORMULA_TYPE
+t(ref("x0"))	x0=er:R_DECIMAL_OVERFLOW		er:R_DECIMAL_OVERFLOW
+na()			er:R_FORMULA_NA
+value(ref("x0"))	x0=t:0		n:0
+value(ref("x0"))	x0=t:12		n:12
+value(ref("x0"))	x0=t:-12		n:-12
+value(ref("x0"))	x0=t:+12		n:12
+value(ref("x0"))	x0=t:12.5		n:12.5
+value(ref("x0"))	x0=t:.5		n:0.5
+value(ref("x0"))	x0=t:5.		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:1e3		n:1000
+value(ref("x0"))	x0=t:1E-2		n:0.01
+value(ref("x0"))	x0=t:1e		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:$12		n:12
+value("$1,234.50")			n:1234.5
+value("1,234")			n:1234
+value("1,23")			er:R_FORMULA_TYPE
+value("12,345,678.9")			n:12345678.9
+value("1,2345")			er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:50%		n:0.5
+value(ref("x0"))	x0=t:-5%		n:-0.05
+value(ref("x0"))	x0=t:1.5e2%		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:+$5		n:5
+value(ref("x0"))	x0=t:$-5		er:R_FORMULA_TYPE
+value("1 1/2")			n:1.5
+value("-1 1/2")			n:-1.5
+value("0 3/4")			n:0.75
+value("1 1/0")			er:R_FORMULA_TYPE
+value("1 1/100")			er:R_FORMULA_TYPE
+value("1 1/10")			n:1.1
+value(ref("x0"))	x0=t:12:30		n:0.5208333333333333333333333333333333
+value(ref("x0"))	x0=t:2:00		n:0.08333333333333333333333333333333333
+value(ref("x0"))	x0=t:23:59:59		n:0.9999884259259259259259259259259259
+value(ref("x0"))	x0=t:24:00		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:1:5		n:0.04513888888888888888888888888888889
+value(ref("x0"))	x0=t:12:30:45.5		n:0.5213599537037037037037037037037037
+value(ref("x0"))	x0=t:12:30:60		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:12:60		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:2006-10-29		n:13450
+value(ref("x0"))	x0=t:2006-02-29		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:2008-02-29		n:13938
+value(ref("x0"))	x0=t:0001-01-01		n:-719162
+value(ref("x0"))	x0=t:1970-01-01		n:0
+value(ref("x0"))	x0=t:2006-10-29 14:30		n:13450.60416666666666666666666666667
+value(ref("x0"))	x0=t:2006-10-29T14:30:05		n:13450.60422453703703703703703703704
+value(ref("x0"))	x0=t:2006-10-29T25:00		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:2006-1-29		er:R_FORMULA_TYPE
+value("5/21/2006")			n:13289
+value("5/21/06")			n:13289
+value("5/21/30")			n:-14470
+value("5/21/29")			n:21690
+value("13/21/2006")			er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:5-21-2006		n:13289
+value(ref("x0"))	x0=t:5-21-06		er:R_FORMULA_TYPE
+value("Oct 29, 2006")			n:13450
+value("October 29, 2006")			n:13450
+value(ref("x0"))	x0=t:29 Oct 2006		n:13450
+value(ref("x0"))	x0=t:29 October 2006		n:13450
+value(ref("x0"))	x0=t:oct 29 2006		n:13450
+value("Sept 29, 2006")			er:R_FORMULA_TYPE
+value("Feb 30, 2006")			er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:abc		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:  7  		n:7
+value(ref("x0"))	x0=t:1 2		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:--5		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:1.2.3		er:R_FORMULA_TYPE
+value("1,000,000")			n:1000000
+value(ref("x0"))	x0=t:0.0000001		n:0.0000001
+value(ref("x0"))	x0=t:123456789012345678901234567890123456789		n:123456789012345678901234567890123500000
+value(ref("x0"))	x0=t:1e400		n:1e+400
+value(ref("x0"))	x0=t:1e-400		n:1e-400
+value("1/2")			er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:-		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:+		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:.		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:$		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=t:%		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=e		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=n:5		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=d:5		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=m:5:USD		er:R_FORMULA_TYPE
+value(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+value(5)			!E_FORMULA_TYPE:6:7
+isnumber(range(ref("a"), ref("b")))			!E_FORMULA_RANGE:9:34
+na(1)			!E_FORMULA_ARITY:0:5
+iserr()			!E_FORMULA_ARITY:0:7
+iserr(ref("nope"))			b:true
+isna(ref("nope"))			b:false
+isnumber(ref("nope"))			b:false
+isnontext(ref("nope"))			b:true
+n(ref("nope"))			er:R_FORMULA_REF
+t(ref("nope"))			er:R_FORMULA_REF

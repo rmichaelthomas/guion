@@ -116,6 +116,46 @@ fn control_flow_logic_choose_power_and_errors() {
 }
 
 #[test]
+fn math_functions() {
+    table("fn_math");
+}
+
+#[test]
+fn information_functions() {
+    table("fn_info");
+}
+
+#[test]
+fn text_functions() {
+    table("fn_text");
+}
+
+#[test]
+fn date_and_time_functions() {
+    table("fn_date");
+}
+
+#[test]
+fn statistics_criteria_and_database_functions() {
+    table("fn_stats");
+}
+
+#[test]
+fn finance_functions() {
+    table("fn_finance");
+}
+
+#[test]
+fn lookup_functions() {
+    table("fn_lookup");
+}
+
+#[test]
+fn specification_stated_facts_and_formulas() {
+    table("fn_spec");
+}
+
+#[test]
 fn every_compile_error_has_its_exact_span() {
     table("errors");
 }

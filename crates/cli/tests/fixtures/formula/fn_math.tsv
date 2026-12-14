@@ -1,0 +1,2667 @@
+abs(ref("x0"))	x0=n:0		n:0
+abs(ref("x0"))	x0=n:1		n:1
+abs(ref("x0"))	x0=n:-1		n:1
+abs(ref("x0"))	x0=n:0.5		n:0.5
+abs(ref("x0"))	x0=n:-0.5		n:0.5
+abs(ref("x0"))	x0=n:2		n:2
+abs(ref("x0"))	x0=n:3.7		n:3.7
+abs(ref("x0"))	x0=n:-3.7		n:3.7
+abs(ref("x0"))	x0=n:2.5		n:2.5
+abs(ref("x0"))	x0=n:-2.5		n:2.5
+abs(ref("x0"))	x0=n:10		n:10
+abs(ref("x0"))	x0=n:100		n:100
+abs(ref("x0"))	x0=n:1e-5		n:0.00001
+abs(ref("x0"))	x0=n:123456.789		n:123456.789
+abs(ref("x0"))	x0=n:-0.001		n:0.001
+abs(ref("x0"))	x0=n:1e30		n:1000000000000000000000000000000
+abs(ref("x0"))	x0=n:9999999999999999999999999999999999		n:9999999999999999999999999999999999
+abs(ref("x0"))	x0=n:0.1		n:0.1
+abs(ref("x0"))	x0=n:45		n:45
+abs(ref("x0"))	x0=n:1.5		n:1.5
+abs(ref("x0"))	x0=n:7		n:7
+abs(ref("x0"))	x0=n:-7		n:7
+abs(ref("x0"))	x0=n:-4049.69		n:4049.69
+abs(ref("x0"))	x0=n:-400.136		n:400.136
+abs(ref("x0"))	x0=n:242.193		n:242.193
+abs(ref("x0"))	x0=n:829297		n:829297
+abs(ref("x0"))	x0=n:-9567.94		n:9567.94
+abs(ref("x0"))	x0=n:99393.8		n:99393.8
+abs(ref("x0"))	x0=n:-335318		n:335318
+abs(ref("x0"))	x0=n:-894766		n:894766
+abs(ref("x0"))	x0=n:-881037		n:881037
+abs(ref("x0"))	x0=n:56111.8		n:56111.8
+abs(ref("x0"))	x0=n:-263565		n:263565
+abs(ref("x0"))	x0=n:-429674		n:429674
+abs(ref("x0"))	x0=n:-725123		n:725123
+abs(ref("x0"))	x0=n:160.317		n:160.317
+abs(ref("x0"))	x0=n:-8520.73		n:8520.73
+abs(ref("x0"))	x0=n:-76359.7		n:76359.7
+abs(ref("x0"))	x0=n:-747805		n:747805
+abs(ref("x0"))	x0=n:51017.3		n:51017.3
+abs(ref("x0"))	x0=n:-12269.7		n:12269.7
+abs(ref("x0"))	x0=n:127948		n:127948
+abs(ref("x0"))	x0=n:379804		n:379804
+abs(ref("x0"))	x0=n:646324		n:646324
+abs(ref("x0"))	x0=n:-1806.89		n:1806.89
+abs(ref("x0"))	x0=n:5999.63		n:5999.63
+abs(ref("x0"))	x0=n:9620.91		n:9620.91
+abs(ref("x0"))	x0=e		n:0
+abs(ref("x0"))	x0=n:7		n:7
+abs(ref("x0"))	x0=n:-2.5		n:2.5
+abs(ref("x0"))	x0=n:0		n:0
+abs(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+abs(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+abs(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+abs(ref("x0"))	x0=m:12.50:USD		m:12.5:USD
+abs(ref("x0"))	x0=m:3:EUR		m:3:EUR
+abs(ref("x0"))	x0=m:1:XXX		m:1:XXX
+abs(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+abs(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+acos(ref("x0"))	x0=n:0		n:1.5707963267948966
+acos(ref("x0"))	x0=n:1		n:0
+acos(ref("x0"))	x0=n:-1		n:3.141592653589793
+acos(ref("x0"))	x0=n:0.5		n:1.0471975511965976
+acos(ref("x0"))	x0=n:-0.5		n:2.0943951023931957
+acos(ref("x0"))	x0=n:2		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:3.7		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-3.7		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:2.5		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-2.5		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:10		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:100		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:1e-5		n:1.5707863267948965
+acos(ref("x0"))	x0=n:123456.789		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-0.001		n:1.5717963269615634
+acos(ref("x0"))	x0=n:1e30		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:9999999999999999999999999999999999		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:0.1		n:1.4706289056333368
+acos(ref("x0"))	x0=n:45		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:1.5		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:7		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-7		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:17139.8		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-990942		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-980.750		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-8615.85		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-819.008		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:853330		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-10839.6		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-713.914		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:714890		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-473.085		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-13885.5		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-136.189		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:947.60		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:2585.95		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:298.504		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:5483.58		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:369.51		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-842910		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-775.880		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:74676.5		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:525.120		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-515116		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-8337.03		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-83545.6		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-60972.3		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=e		n:1.5707963267948966
+acos(ref("x0"))	x0=n:7		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-2.5		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:0		n:1.5707963267948966
+acos(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+acos(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+acos(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+acos(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+acos(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+acos(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+acos(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+acos(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+asin(ref("x0"))	x0=n:0		n:0
+asin(ref("x0"))	x0=n:1		n:1.5707963267948966
+asin(ref("x0"))	x0=n:-1		n:-1.5707963267948966
+asin(ref("x0"))	x0=n:0.5		n:0.5235987755982988
+asin(ref("x0"))	x0=n:-0.5		n:-0.5235987755982988
+asin(ref("x0"))	x0=n:2		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:3.7		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-3.7		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:2.5		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-2.5		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:10		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:100		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:1e-5		n:0.000010000000000166668
+asin(ref("x0"))	x0=n:123456.789		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-0.001		n:-0.0010000001666667416
+asin(ref("x0"))	x0=n:1e30		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:9999999999999999999999999999999999		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:0.1		n:0.1001674211615598
+asin(ref("x0"))	x0=n:45		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:1.5		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:7		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-7		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-291353		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:281650		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:326767		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:454.779		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-98588		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:61227		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:456.740		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:330638		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:831.793		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-507065		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:70231.4		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:51443.2		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-519936		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:925.654		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:920.978		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:456677		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:5340.40		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:891.896		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:558574		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:891.342		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-8031.86		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:436.668		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-506904		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-284663		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:852418		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=e		n:0
+asin(ref("x0"))	x0=n:7		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-2.5		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:0		n:0
+asin(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+asin(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+asin(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+asin(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+asin(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+asin(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+asin(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+asin(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+atan(ref("x0"))	x0=n:0		n:0
+atan(ref("x0"))	x0=n:1		n:0.7853981633974483
+atan(ref("x0"))	x0=n:-1		n:-0.7853981633974483
+atan(ref("x0"))	x0=n:0.5		n:0.46364760900080615
+atan(ref("x0"))	x0=n:-0.5		n:-0.46364760900080615
+atan(ref("x0"))	x0=n:2		n:1.1071487177940906
+atan(ref("x0"))	x0=n:3.7		n:1.3068326031691921
+atan(ref("x0"))	x0=n:-3.7		n:-1.3068326031691921
+atan(ref("x0"))	x0=n:2.5		n:1.1902899496825317
+atan(ref("x0"))	x0=n:-2.5		n:-1.1902899496825317
+atan(ref("x0"))	x0=n:10		n:1.4711276743037345
+atan(ref("x0"))	x0=n:100		n:1.5607966601082315
+atan(ref("x0"))	x0=n:1e-5		n:0.000009999999999666668
+atan(ref("x0"))	x0=n:123456.789		n:1.570788226794823
+atan(ref("x0"))	x0=n:-0.001		n:-0.0009999996666668668
+atan(ref("x0"))	x0=n:1e30		n:1.5707963267948966
+atan(ref("x0"))	x0=n:9999999999999999999999999999999999		n:1.5707963267948966
+atan(ref("x0"))	x0=n:0.1		n:0.09966865249116204
+atan(ref("x0"))	x0=n:45		n:1.5485777614681775
+atan(ref("x0"))	x0=n:1.5		n:0.982793723247329
+atan(ref("x0"))	x0=n:7		n:1.4288992721907328
+atan(ref("x0"))	x0=n:-7		n:-1.4288992721907328
+atan(ref("x0"))	x0=n:-30100.1		n:-1.5707631043139203
+atan(ref("x0"))	x0=n:-5731.38		n:-1.5706218487477506
+atan(ref("x0"))	x0=n:426.13		n:1.568449629391906
+atan(ref("x0"))	x0=n:-572235		n:-1.5707945792611038
+atan(ref("x0"))	x0=n:-9087.78		n:-1.5706862889203042
+atan(ref("x0"))	x0=n:95.095		n:1.5602809143992675
+atan(ref("x0"))	x0=n:296949		n:1.5707929592132581
+atan(ref("x0"))	x0=n:9243.37		n:1.5706881411444142
+atan(ref("x0"))	x0=n:91109.6		n:1.5707853510031033
+atan(ref("x0"))	x0=n:-4147.98		n:-1.5705552455985972
+atan(ref("x0"))	x0=n:3850.03		n:1.5705365885649316
+atan(ref("x0"))	x0=n:22325.7		n:1.5707515353662145
+atan(ref("x0"))	x0=n:-822089		n:-1.5707951103815885
+atan(ref("x0"))	x0=n:40.355		n:1.5460213201957163
+atan(ref("x0"))	x0=n:-742510		n:-1.5707949800116883
+atan(ref("x0"))	x0=n:-6441.88		n:-1.5706410926098502
+atan(ref("x0"))	x0=n:-4473.60		n:-1.5705727931791633
+atan(ref("x0"))	x0=n:-73662.1		n:-1.5707827512927057
+atan(ref("x0"))	x0=n:-8183.07		n:-1.570674123270422
+atan(ref("x0"))	x0=n:-89694		n:-1.5707851777771256
+atan(ref("x0"))	x0=n:-664243		n:-1.570794821321749
+atan(ref("x0"))	x0=n:792.195		n:1.5695340120001129
+atan(ref("x0"))	x0=n:13253.7		n:1.5707208761661589
+atan(ref("x0"))	x0=n:-788.305		n:-1.5695277829399181
+atan(ref("x0"))	x0=n:-8078.50		n:-1.5706725414393365
+atan(ref("x0"))	x0=e		n:0
+atan(ref("x0"))	x0=n:7		n:1.4288992721907328
+atan(ref("x0"))	x0=n:-2.5		n:-1.1902899496825317
+atan(ref("x0"))	x0=n:0		n:0
+atan(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+atan(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+atan(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+atan(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+atan(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+atan(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+atan(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+atan(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+cos(ref("x0"))	x0=n:0		n:1
+cos(ref("x0"))	x0=n:1		n:0.5403023058681398
+cos(ref("x0"))	x0=n:-1		n:0.5403023058681398
+cos(ref("x0"))	x0=n:0.5		n:0.8775825618903728
+cos(ref("x0"))	x0=n:-0.5		n:0.8775825618903728
+cos(ref("x0"))	x0=n:2		n:-0.4161468365471424
+cos(ref("x0"))	x0=n:3.7		n:-0.848100031710408
+cos(ref("x0"))	x0=n:-3.7		n:-0.848100031710408
+cos(ref("x0"))	x0=n:2.5		n:-0.8011436155469337
+cos(ref("x0"))	x0=n:-2.5		n:-0.8011436155469337
+cos(ref("x0"))	x0=n:10		n:-0.8390715290764524
+cos(ref("x0"))	x0=n:100		n:0.8623188722876839
+cos(ref("x0"))	x0=n:1e-5		n:0.99999999995
+cos(ref("x0"))	x0=n:123456.789		n:0.05167253271870138
+cos(ref("x0"))	x0=n:-0.001		n:0.9999995000000417
+cos(ref("x0"))	x0=n:1e30		n:-0.9999564608959665
+cos(ref("x0"))	x0=n:9999999999999999999999999999999999		n:-0.8612435444460369
+cos(ref("x0"))	x0=n:0.1		n:0.9950041652780258
+cos(ref("x0"))	x0=n:45		n:0.5253219888177297
+cos(ref("x0"))	x0=n:1.5		n:0.0707372016677029
+cos(ref("x0"))	x0=n:7		n:0.7539022543433046
+cos(ref("x0"))	x0=n:-7		n:0.7539022543433046
+cos(ref("x0"))	x0=n:673.363		n:0.486976058993125
+cos(ref("x0"))	x0=n:-24894.1		n:0.9928310101189516
+cos(ref("x0"))	x0=n:7520		n:0.5629771470411034
+cos(ref("x0"))	x0=n:-98848.7		n:-0.0579186928675305
+cos(ref("x0"))	x0=n:2039.4		n:-0.8745118943351115
+cos(ref("x0"))	x0=n:-168837		n:0.04317212726636849
+cos(ref("x0"))	x0=n:-72730		n:-0.5305701620397463
+cos(ref("x0"))	x0=n:-2708.26		n:0.9786246299966173
+cos(ref("x0"))	x0=n:-629393		n:0.9990058294493376
+cos(ref("x0"))	x0=n:-49107.4		n:-0.3945376125112656
+cos(ref("x0"))	x0=n:-396506		n:0.7699746691416252
+cos(ref("x0"))	x0=n:-805360		n:0.9877192937795988
+cos(ref("x0"))	x0=n:-735732		n:-0.7484086666839613
+cos(ref("x0"))	x0=n:4045.17		n:0.36111052664445903
+cos(ref("x0"))	x0=n:71788.1		n:-0.9074056869937887
+cos(ref("x0"))	x0=n:830.400		n:0.5237583321280161
+cos(ref("x0"))	x0=n:326882		n:0.7546957866321792
+cos(ref("x0"))	x0=n:-228848		n:-0.2512249434285563
+cos(ref("x0"))	x0=n:963696		n:0.9936381480651333
+cos(ref("x0"))	x0=n:-78273.5		n:-0.7524411514879766
+cos(ref("x0"))	x0=n:-36595.7		n:-0.7565196012975826
+cos(ref("x0"))	x0=n:-612.460		n:-0.9886861200789809
+cos(ref("x0"))	x0=n:172957		n:0.9708724327694984
+cos(ref("x0"))	x0=n:-14005.5		n:0.9610691729108867
+cos(ref("x0"))	x0=n:-44504.0		n:0.9803695431506648
+cos(ref("x0"))	x0=e		n:1
+cos(ref("x0"))	x0=n:7		n:0.7539022543433046
+cos(ref("x0"))	x0=n:-2.5		n:-0.8011436155469337
+cos(ref("x0"))	x0=n:0		n:1
+cos(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+cos(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+cos(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+cos(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+cos(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+cos(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+cos(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+cos(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+sin(ref("x0"))	x0=n:0		n:0
+sin(ref("x0"))	x0=n:1		n:0.8414709848078965
+sin(ref("x0"))	x0=n:-1		n:-0.8414709848078965
+sin(ref("x0"))	x0=n:0.5		n:0.479425538604203
+sin(ref("x0"))	x0=n:-0.5		n:-0.479425538604203
+sin(ref("x0"))	x0=n:2		n:0.9092974268256817
+sin(ref("x0"))	x0=n:3.7		n:-0.5298361409084934
+sin(ref("x0"))	x0=n:-3.7		n:0.5298361409084934
+sin(ref("x0"))	x0=n:2.5		n:0.5984721441039564
+sin(ref("x0"))	x0=n:-2.5		n:-0.5984721441039564
+sin(ref("x0"))	x0=n:10		n:-0.5440211108893698
+sin(ref("x0"))	x0=n:100		n:-0.5063656411097588
+sin(ref("x0"))	x0=n:1e-5		n:0.000009999999999833334
+sin(ref("x0"))	x0=n:123456.789		n:-0.9986640823432246
+sin(ref("x0"))	x0=n:-0.001		n:-0.0009999998333333417
+sin(ref("x0"))	x0=n:1e30		n:0.009331468931175825
+sin(ref("x0"))	x0=n:9999999999999999999999999999999999		n:-0.5081924410595137
+sin(ref("x0"))	x0=n:0.1		n:0.09983341664682815
+sin(ref("x0"))	x0=n:45		n:0.8509035245341184
+sin(ref("x0"))	x0=n:1.5		n:0.9974949866040544
+sin(ref("x0"))	x0=n:7		n:0.6569865987187891
+sin(ref("x0"))	x0=n:-7		n:-0.6569865987187891
+sin(ref("x0"))	x0=n:-81880.6		n:0.9552989983761174
+sin(ref("x0"))	x0=n:-883.835		n:0.8661587679981056
+sin(ref("x0"))	x0=n:-848.786		n:-0.5277789484261486
+sin(ref("x0"))	x0=n:-516921		n:0.20179049770024848
+sin(ref("x0"))	x0=n:34285.5		n:-0.9633898384818886
+sin(ref("x0"))	x0=n:445496		n:-0.634865908737328
+sin(ref("x0"))	x0=n:579.920		n:0.9564655792303803
+sin(ref("x0"))	x0=n:-696.445		n:0.8352400009900912
+sin(ref("x0"))	x0=n:22030.7		n:0.9606351840259505
+sin(ref("x0"))	x0=n:-313209		n:0.9977950867975454
+sin(ref("x0"))	x0=n:97446.1		n:0.17811545808166854
+sin(ref("x0"))	x0=n:565955		n:-0.2231535929232847
+sin(ref("x0"))	x0=n:-6394.58		n:0.991320849520606
+sin(ref("x0"))	x0=n:2744.34		n:-0.9874150518380008
+sin(ref("x0"))	x0=n:-84511		n:-0.8327045356666671
+sin(ref("x0"))	x0=n:3280.09		n:0.2640990160516921
+sin(ref("x0"))	x0=n:-76202.9		n:-0.4155928633596084
+sin(ref("x0"))	x0=n:-6568.54		n:-0.5057392411126737
+sin(ref("x0"))	x0=n:86800.1		n:-0.8606648423224115
+sin(ref("x0"))	x0=n:462.968		n:-0.9143419655424491
+sin(ref("x0"))	x0=n:6976.67		n:0.7224115667920382
+sin(ref("x0"))	x0=n:95.529		n:0.9583650518243667
+sin(ref("x0"))	x0=n:581.502		n:-0.30254254439904776
+sin(ref("x0"))	x0=n:91098		n:-0.9450749573442356
+sin(ref("x0"))	x0=n:43905.6		n:-0.9632704893294506
+sin(ref("x0"))	x0=e		n:0
+sin(ref("x0"))	x0=n:7		n:0.6569865987187891
+sin(ref("x0"))	x0=n:-2.5		n:-0.5984721441039564
+sin(ref("x0"))	x0=n:0		n:0
+sin(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+sin(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+sin(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+sin(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+sin(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+sin(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+sin(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+sin(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+tan(ref("x0"))	x0=n:0		n:0
+tan(ref("x0"))	x0=n:1		n:1.557407724654902
+tan(ref("x0"))	x0=n:-1		n:-1.557407724654902
+tan(ref("x0"))	x0=n:0.5		n:0.5463024898437905
+tan(ref("x0"))	x0=n:-0.5		n:-0.5463024898437905
+tan(ref("x0"))	x0=n:2		n:-2.185039863261519
+tan(ref("x0"))	x0=n:3.7		n:0.6247330752245639
+tan(ref("x0"))	x0=n:-3.7		n:-0.6247330752245639
+tan(ref("x0"))	x0=n:2.5		n:-0.7470222972386602
+tan(ref("x0"))	x0=n:-2.5		n:0.7470222972386602
+tan(ref("x0"))	x0=n:10		n:0.6483608274590867
+tan(ref("x0"))	x0=n:100		n:-0.5872139151569291
+tan(ref("x0"))	x0=n:1e-5		n:0.000010000000000333334
+tan(ref("x0"))	x0=n:123456.789		n:-19.32678794321585
+tan(ref("x0"))	x0=n:-0.001		n:-0.0010000003333334668
+tan(ref("x0"))	x0=n:1e30		n:-0.009331875232662408
+tan(ref("x0"))	x0=n:9999999999999999999999999999999999		n:0.5900682151253621
+tan(ref("x0"))	x0=n:0.1		n:0.10033467208545054
+tan(ref("x0"))	x0=n:45		n:1.6197751905438615
+tan(ref("x0"))	x0=n:1.5		n:14.10141994717172
+tan(ref("x0"))	x0=n:7		n:0.8714479827243189
+tan(ref("x0"))	x0=n:-7		n:-0.8714479827243189
+tan(ref("x0"))	x0=n:-468046		n:1.703233895696371
+tan(ref("x0"))	x0=n:-7740.79		n:0.09457894979043358
+tan(ref("x0"))	x0=n:424.951		n:1.1066753279739798
+tan(ref("x0"))	x0=n:-11933.5		n:6.184568525012747
+tan(ref("x0"))	x0=n:264.066		n:0.1739401225136736
+tan(ref("x0"))	x0=n:-769194		n:-0.1732114810205161
+tan(ref("x0"))	x0=n:723697		n:-0.2915438794451138
+tan(ref("x0"))	x0=n:3836.95		n:1.807111303164221
+tan(ref("x0"))	x0=n:-7950.00		n:4.938478645784113
+tan(ref("x0"))	x0=n:93678.6		n:-0.6149468422407666
+tan(ref("x0"))	x0=n:304.32		n:-0.43997675319820995
+tan(ref("x0"))	x0=n:831.221		n:-3.6168771424681934
+tan(ref("x0"))	x0=n:-200.074		n:1.5168220941439765
+tan(ref("x0"))	x0=n:-967.080		n:0.5866390019762449
+tan(ref("x0"))	x0=n:43085.7		n:-2.942974034101327
+tan(ref("x0"))	x0=n:-5274.95		n:-0.21935460607762602
+tan(ref("x0"))	x0=n:-9454.96		n:2.8549982359254353
+tan(ref("x0"))	x0=n:-576.875		n:2.4138791143291187
+tan(ref("x0"))	x0=n:437192		n:-8.863687903608067
+tan(ref("x0"))	x0=n:-674.146		n:3.5527153012686883
+tan(ref("x0"))	x0=n:-662869		n:0.9633285645192842
+tan(ref("x0"))	x0=n:-913.903		n:0.3098427435935413
+tan(ref("x0"))	x0=n:31459.8		n:-0.10926478964867242
+tan(ref("x0"))	x0=n:-730901		n:-0.044393502718807626
+tan(ref("x0"))	x0=n:-5845.14		n:4.76484698189025
+tan(ref("x0"))	x0=e		n:0
+tan(ref("x0"))	x0=n:7		n:0.8714479827243189
+tan(ref("x0"))	x0=n:-2.5		n:0.7470222972386602
+tan(ref("x0"))	x0=n:0		n:0
+tan(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+tan(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+tan(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+tan(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+tan(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+tan(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+tan(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+tan(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+degrees(ref("x0"))	x0=n:0		n:0
+degrees(ref("x0"))	x0=n:1		n:57.29577951308232087679815481410517
+degrees(ref("x0"))	x0=n:-1		n:-57.29577951308232087679815481410517
+degrees(ref("x0"))	x0=n:0.5		n:28.64788975654116043839907740705258
+degrees(ref("x0"))	x0=n:-0.5		n:-28.64788975654116043839907740705258
+degrees(ref("x0"))	x0=n:2		n:114.5915590261646417535963096282103
+degrees(ref("x0"))	x0=n:3.7		n:211.9943841984045872441531728121891
+degrees(ref("x0"))	x0=n:-3.7		n:-211.9943841984045872441531728121891
+degrees(ref("x0"))	x0=n:2.5		n:143.2394487827058021919953870352629
+degrees(ref("x0"))	x0=n:-2.5		n:-143.2394487827058021919953870352629
+degrees(ref("x0"))	x0=n:10		n:572.9577951308232087679815481410517
+degrees(ref("x0"))	x0=n:100		n:5729.577951308232087679815481410517
+degrees(ref("x0"))	x0=n:1e-5		n:0.0005729577951308232087679815481410517
+degrees(ref("x0"))	x0=n:123456.789		n:7073552.961937126828117164794474316
+degrees(ref("x0"))	x0=n:-0.001		n:-0.05729577951308232087679815481410517
+degrees(ref("x0"))	x0=n:1e30		n:57295779513082320876798154814105.17
+degrees(ref("x0"))	x0=n:9999999999999999999999999999999999		n:572957795130823208767981548141051700
+degrees(ref("x0"))	x0=n:0.1		n:5.729577951308232087679815481410517
+degrees(ref("x0"))	x0=n:45		n:2578.310078088704439455916966634733
+degrees(ref("x0"))	x0=n:1.5		n:85.94366926962348131519723222115775
+degrees(ref("x0"))	x0=n:7		n:401.0704565915762461375870836987362
+degrees(ref("x0"))	x0=n:-7		n:-401.0704565915762461375870836987362
+degrees(ref("x0"))	x0=n:-3026.6		n:-173411.4062742949523657172953603707
+degrees(ref("x0"))	x0=n:35406.6		n:2028648.746907900502356441548241096
+degrees(ref("x0"))	x0=n:42515		n:2435930.065998694872077073551921681
+degrees(ref("x0"))	x0=n:641142		n:36734730.66857662537159212257382502
+degrees(ref("x0"))	x0=n:-684189		n:-39201142.0892762800383756527441078
+degrees(ref("x0"))	x0=n:-691427		n:-39615848.94139196987688191778865229
+degrees(ref("x0"))	x0=n:-5925.14		n:-339485.5150241445827199518190152471
+degrees(ref("x0"))	x0=n:-982.032		n:-56266.28894679125773528384556840533
+degrees(ref("x0"))	x0=n:78656.9		n:4506708.399582564804974224783397589
+degrees(ref("x0"))	x0=n:-605.20		n:-34675.40576131742059463824329349645
+degrees(ref("x0"))	x0=n:-102.680		n:-5883.130640403292707629634536312319
+degrees(ref("x0"))	x0=n:68.061		n:3899.608049439895841195759214802812
+degrees(ref("x0"))	x0=n:131.410		n:7529.23838581414778642004552412156
+degrees(ref("x0"))	x0=n:17204.1		n:985722.3203210195565965231352373467
+degrees(ref("x0"))	x0=n:-729.042		n:-41771.02968777656137666268038198486
+degrees(ref("x0"))	x0=n:-55786.9		n:-3196353.922118372126521850982799004
+degrees(ref("x0"))	x0=n:-8703.76		n:-498688.713894785381154640707944816
+degrees(ref("x0"))	x0=n:-984.128		n:-56386.38090065067827984161450089569
+degrees(ref("x0"))	x0=n:56748.0		n:3251420.89580839554511654168939084
+degrees(ref("x0"))	x0=n:93916		n:5380990.428750639247465375507521501
+degrees(ref("x0"))	x0=n:916.696		n:52522.81189652451121847736132547095
+degrees(ref("x0"))	x0=n:-398.990		n:-22860.44306792471520663369578927982
+degrees(ref("x0"))	x0=n:-584.065		n:-33464.45946130842574290711429150034
+degrees(ref("x0"))	x0=n:5192.30		n:297496.8759657773346885990592412783
+degrees(ref("x0"))	x0=n:2317		n:132754.3211318117374715413247042817
+degrees(ref("x0"))	x0=e		n:0
+degrees(ref("x0"))	x0=n:7		n:401.0704565915762461375870836987362
+degrees(ref("x0"))	x0=n:-2.5		n:-143.2394487827058021919953870352629
+degrees(ref("x0"))	x0=n:0		n:0
+degrees(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+degrees(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+degrees(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+degrees(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+degrees(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+degrees(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+degrees(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+degrees(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+radians(ref("x0"))	x0=n:0		n:0
+radians(ref("x0"))	x0=n:1		n:0.01745329251994329576923690768488613
+radians(ref("x0"))	x0=n:-1		n:-0.01745329251994329576923690768488613
+radians(ref("x0"))	x0=n:0.5		n:0.008726646259971647884618453842443067
+radians(ref("x0"))	x0=n:-0.5		n:-0.008726646259971647884618453842443067
+radians(ref("x0"))	x0=n:2		n:0.03490658503988659153847381536977226
+radians(ref("x0"))	x0=n:3.7		n:0.06457718232379019434617655843407867
+radians(ref("x0"))	x0=n:-3.7		n:-0.06457718232379019434617655843407867
+radians(ref("x0"))	x0=n:2.5		n:0.04363323129985823942309226921221532
+radians(ref("x0"))	x0=n:-2.5		n:-0.04363323129985823942309226921221532
+radians(ref("x0"))	x0=n:10		n:0.1745329251994329576923690768488613
+radians(ref("x0"))	x0=n:100		n:1.745329251994329576923690768488613
+radians(ref("x0"))	x0=n:1e-5		n:0.0000001745329251994329576923690768488613
+radians(ref("x0"))	x0=n:123456.789		n:2154.727451989917757747273603065465
+radians(ref("x0"))	x0=n:-0.001		n:-0.00001745329251994329576923690768488613
+radians(ref("x0"))	x0=n:1e30		n:17453292519943295769236907684.88613
+radians(ref("x0"))	x0=n:9999999999999999999999999999999999		n:174532925199432957692369076848861.3
+radians(ref("x0"))	x0=n:0.1		n:0.001745329251994329576923690768488613
+radians(ref("x0"))	x0=n:45		n:0.7853981633974483096156608458198756
+radians(ref("x0"))	x0=n:1.5		n:0.02617993877991494365385536152732919
+radians(ref("x0"))	x0=n:7		n:0.1221730476396030703846583537942029
+radians(ref("x0"))	x0=n:-7		n:-0.1221730476396030703846583537942029
+radians(ref("x0"))	x0=n:712.338		n:12.43264348707136742166668034643642
+radians(ref("x0"))	x0=n:-6479.6		n:-113.0903542122245792663474670349882
+radians(ref("x0"))	x0=n:-5433.39		n:-94.83054504493470379961412184598344
+radians(ref("x0"))	x0=n:75833.6		n:1323.546003640371914046003962612581
+radians(ref("x0"))	x0=n:-159670		n:-2786.767216659346035474057050045768
+radians(ref("x0"))	x0=n:-141.648		n:-2.47222397886492795912086949974875
+radians(ref("x0"))	x0=n:-569.166		n:-9.9338206904060458797934937993759
+radians(ref("x0"))	x0=n:-952714		n:-16627.9961298452570854927712680986
+radians(ref("x0"))	x0=n:-4399.0		n:-76.77703379523055808887315690581406
+radians(ref("x0"))	x0=n:398405		n:6953.479006408008750942830206197056
+radians(ref("x0"))	x0=n:-650906		n:-11360.45282098621087597091863353849
+radians(ref("x0"))	x0=n:750955		n:13106.63728431401767438730201050366
+radians(ref("x0"))	x0=n:126508		n:2207.981130112986461174622717399574
+radians(ref("x0"))	x0=n:326.805		n:5.703823261980068773865467615959211
+radians(ref("x0"))	x0=n:-3601.66		n:-62.86082553737897064022980093234694
+radians(ref("x0"))	x0=n:-27306.3		n:-476.5848415373276172635137723158061
+radians(ref("x0"))	x0=n:-229.705		n:-4.009108558293574754672563879756768
+radians(ref("x0"))	x0=n:-753.366		n:-13.14871717257960096048693219493192
+radians(ref("x0"))	x0=n:169.88		n:2.964965333287967085277965877508456
+radians(ref("x0"))	x0=n:-688.719		n:-12.02041417104282671889307382382709
+radians(ref("x0"))	x0=n:-7796.18		n:-136.0690100781315236102093949547556
+radians(ref("x0"))	x0=n:1267.97		n:22.13025131651250073651932183720506
+radians(ref("x0"))	x0=n:463817		n:8095.133776722539613800154811680828
+radians(ref("x0"))	x0=n:6808.54		n:118.8314402537347269766802554488546
+radians(ref("x0"))	x0=n:-889.13		n:-15.51824597825718256730161172986281
+radians(ref("x0"))	x0=e		n:0
+radians(ref("x0"))	x0=n:7		n:0.1221730476396030703846583537942029
+radians(ref("x0"))	x0=n:-2.5		n:-0.04363323129985823942309226921221532
+radians(ref("x0"))	x0=n:0		n:0
+radians(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+radians(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+radians(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+radians(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+radians(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+radians(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+radians(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+radians(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+even(ref("x0"))	x0=n:0		n:0
+even(ref("x0"))	x0=n:1		n:2
+even(ref("x0"))	x0=n:-1		n:-2
+even(ref("x0"))	x0=n:0.5		n:2
+even(ref("x0"))	x0=n:-0.5		n:-2
+even(ref("x0"))	x0=n:2		n:2
+even(ref("x0"))	x0=n:3.7		n:4
+even(ref("x0"))	x0=n:-3.7		n:-4
+even(ref("x0"))	x0=n:2.5		n:4
+even(ref("x0"))	x0=n:-2.5		n:-4
+even(ref("x0"))	x0=n:10		n:10
+even(ref("x0"))	x0=n:100		n:100
+even(ref("x0"))	x0=n:1e-5		n:2
+even(ref("x0"))	x0=n:123456.789		n:123458
+even(ref("x0"))	x0=n:-0.001		n:-2
+even(ref("x0"))	x0=n:1e30		n:1000000000000000000000000000000
+even(ref("x0"))	x0=n:9999999999999999999999999999999999		n:10000000000000000000000000000000000
+even(ref("x0"))	x0=n:0.1		n:2
+even(ref("x0"))	x0=n:45		n:46
+even(ref("x0"))	x0=n:1.5		n:2
+even(ref("x0"))	x0=n:7		n:8
+even(ref("x0"))	x0=n:-7		n:-8
+even(ref("x0"))	x0=n:917503		n:917504
+even(ref("x0"))	x0=n:-939807		n:-939808
+even(ref("x0"))	x0=n:6457.02		n:6458
+even(ref("x0"))	x0=n:-5707.25		n:-5708
+even(ref("x0"))	x0=n:607367		n:607368
+even(ref("x0"))	x0=n:7654.55		n:7656
+even(ref("x0"))	x0=n:23511.8		n:23512
+even(ref("x0"))	x0=n:116141		n:116142
+even(ref("x0"))	x0=n:-247188		n:-247188
+even(ref("x0"))	x0=n:424451		n:424452
+even(ref("x0"))	x0=n:6087.79		n:6088
+even(ref("x0"))	x0=n:-4234.64		n:-4236
+even(ref("x0"))	x0=n:5988.65		n:5990
+even(ref("x0"))	x0=n:-328702		n:-328702
+even(ref("x0"))	x0=n:4004.40		n:4006
+even(ref("x0"))	x0=n:-64.431		n:-66
+even(ref("x0"))	x0=n:9556.58		n:9558
+even(ref("x0"))	x0=n:-4106.16		n:-4108
+even(ref("x0"))	x0=n:1126.47		n:1128
+even(ref("x0"))	x0=n:-3809.88		n:-3810
+even(ref("x0"))	x0=n:293.322		n:294
+even(ref("x0"))	x0=n:-678.422		n:-680
+even(ref("x0"))	x0=n:220433		n:220434
+even(ref("x0"))	x0=n:-4035.08		n:-4036
+even(ref("x0"))	x0=n:8674.21		n:8676
+even(ref("x0"))	x0=e		n:0
+even(ref("x0"))	x0=n:7		n:8
+even(ref("x0"))	x0=n:-2.5		n:-4
+even(ref("x0"))	x0=n:0		n:0
+even(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+even(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+even(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+even(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+even(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+even(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+even(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+even(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+odd(ref("x0"))	x0=n:0		n:1
+odd(ref("x0"))	x0=n:1		n:1
+odd(ref("x0"))	x0=n:-1		n:-1
+odd(ref("x0"))	x0=n:0.5		n:1
+odd(ref("x0"))	x0=n:-0.5		n:-1
+odd(ref("x0"))	x0=n:2		n:3
+odd(ref("x0"))	x0=n:3.7		n:5
+odd(ref("x0"))	x0=n:-3.7		n:-5
+odd(ref("x0"))	x0=n:2.5		n:3
+odd(ref("x0"))	x0=n:-2.5		n:-3
+odd(ref("x0"))	x0=n:10		n:11
+odd(ref("x0"))	x0=n:100		n:101
+odd(ref("x0"))	x0=n:1e-5		n:1
+odd(ref("x0"))	x0=n:123456.789		n:123457
+odd(ref("x0"))	x0=n:-0.001		n:-1
+odd(ref("x0"))	x0=n:1e30		n:1000000000000000000000000000001
+odd(ref("x0"))	x0=n:9999999999999999999999999999999999		n:9999999999999999999999999999999999
+odd(ref("x0"))	x0=n:0.1		n:1
+odd(ref("x0"))	x0=n:45		n:45
+odd(ref("x0"))	x0=n:1.5		n:3
+odd(ref("x0"))	x0=n:7		n:7
+odd(ref("x0"))	x0=n:-7		n:-7
+odd(ref("x0"))	x0=n:-3943.88		n:-3945
+odd(ref("x0"))	x0=n:326713		n:326713
+odd(ref("x0"))	x0=n:-5265.25		n:-5267
+odd(ref("x0"))	x0=n:9202.50		n:9203
+odd(ref("x0"))	x0=n:7267.28		n:7269
+odd(ref("x0"))	x0=n:-427504		n:-427505
+odd(ref("x0"))	x0=n:4866.42		n:4867
+odd(ref("x0"))	x0=n:-439866		n:-439867
+odd(ref("x0"))	x0=n:393.379		n:395
+odd(ref("x0"))	x0=n:-921.252		n:-923
+odd(ref("x0"))	x0=n:-850.498		n:-851
+odd(ref("x0"))	x0=n:75649.2		n:75651
+odd(ref("x0"))	x0=n:-739057		n:-739057
+odd(ref("x0"))	x0=n:-917.947		n:-919
+odd(ref("x0"))	x0=n:957157		n:957157
+odd(ref("x0"))	x0=n:9413.22		n:9415
+odd(ref("x0"))	x0=n:-92.478		n:-93
+odd(ref("x0"))	x0=n:-969.090		n:-971
+odd(ref("x0"))	x0=n:-770598		n:-770599
+odd(ref("x0"))	x0=n:194.207		n:195
+odd(ref("x0"))	x0=n:-359022		n:-359023
+odd(ref("x0"))	x0=n:-1465.58		n:-1467
+odd(ref("x0"))	x0=n:469.848		n:471
+odd(ref("x0"))	x0=n:-254596		n:-254597
+odd(ref("x0"))	x0=n:55323.1		n:55325
+odd(ref("x0"))	x0=e		n:1
+odd(ref("x0"))	x0=n:7		n:7
+odd(ref("x0"))	x0=n:-2.5		n:-3
+odd(ref("x0"))	x0=n:0		n:1
+odd(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+odd(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+odd(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+odd(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+odd(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+odd(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+odd(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+odd(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+exp(ref("x0"))	x0=n:0		n:1
+exp(ref("x0"))	x0=n:1		n:2.718281828459045
+exp(ref("x0"))	x0=n:-1		n:0.36787944117144233
+exp(ref("x0"))	x0=n:0.5		n:1.6487212707001282
+exp(ref("x0"))	x0=n:-0.5		n:0.6065306597126334
+exp(ref("x0"))	x0=n:2		n:7.38905609893065
+exp(ref("x0"))	x0=n:3.7		n:40.4473043600674
+exp(ref("x0"))	x0=n:-3.7		n:0.024723526470339388
+exp(ref("x0"))	x0=n:2.5		n:12.182493960703473
+exp(ref("x0"))	x0=n:-2.5		n:0.0820849986238988
+exp(ref("x0"))	x0=n:10		n:22026.465794806718
+exp(ref("x0"))	x0=n:100		n:26881171418161356000000000000000000000000000
+exp(ref("x0"))	x0=n:1e-5		n:1.00001000005
+exp(ref("x0"))	x0=n:123456.789		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:-0.001		n:0.999000499833375
+exp(ref("x0"))	x0=n:1e30		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:9999999999999999999999999999999999		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:0.1		n:1.1051709180756477
+exp(ref("x0"))	x0=n:45		n:34934271057485095000
+exp(ref("x0"))	x0=n:1.5		n:4.4816890703380645
+exp(ref("x0"))	x0=n:7		n:1096.6331584284585
+exp(ref("x0"))	x0=n:-7		n:0.0009118819655545162
+exp(ref("x0"))	x0=n:95670.8		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:-520.652		n:7.650845079519246e-227
+exp(ref("x0"))	x0=n:-1772.75		n:0
+exp(ref("x0"))	x0=n:82253.9		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:-397.466		n:2.4138454251701864e-173
+exp(ref("x0"))	x0=n:60836.7		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:-855.658		n:0
+exp(ref("x0"))	x0=n:-24394		n:0
+exp(ref("x0"))	x0=n:-35.217		n:0.0000000000000005075177440209573
+exp(ref("x0"))	x0=n:-32613.4		n:0
+exp(ref("x0"))	x0=n:588780		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:-3621.13		n:0
+exp(ref("x0"))	x0=n:5260.97		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:6416.09		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:700.151		n:1.1795484901762134e+304
+exp(ref("x0"))	x0=n:1842.79		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:-131540		n:0
+exp(ref("x0"))	x0=n:-9220.41		n:0
+exp(ref("x0"))	x0=n:9518.10		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:935.826		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:-394.198		n:6.33846100300094e-172
+exp(ref("x0"))	x0=n:448.565		n:6.446207408297878e+194
+exp(ref("x0"))	x0=n:-1168.05		n:0
+exp(ref("x0"))	x0=n:60007.9		er:R_FORMULA_NUM
+exp(ref("x0"))	x0=n:539.20		n:1.4845151778604463e+234
+exp(ref("x0"))	x0=e		n:1
+exp(ref("x0"))	x0=n:7		n:1096.6331584284585
+exp(ref("x0"))	x0=n:-2.5		n:0.0820849986238988
+exp(ref("x0"))	x0=n:0		n:1
+exp(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+exp(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+exp(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+exp(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+exp(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+exp(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+exp(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+exp(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+fact(ref("x0"))	x0=n:0		n:1
+fact(ref("x0"))	x0=n:1		n:1
+fact(ref("x0"))	x0=n:-1		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:0.5		n:1
+fact(ref("x0"))	x0=n:-0.5		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:2		n:2
+fact(ref("x0"))	x0=n:3.7		n:6
+fact(ref("x0"))	x0=n:-3.7		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:2.5		n:2
+fact(ref("x0"))	x0=n:-2.5		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:10		n:3628800
+fact(ref("x0"))	x0=n:100		n:9.33262154439441526816992388562667e+157
+fact(ref("x0"))	x0=n:1e-5		n:1
+fact(ref("x0"))	x0=n:123456.789		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:-0.001		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:1e30		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:9999999999999999999999999999999999		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:0.1		n:1
+fact(ref("x0"))	x0=n:45		n:119622220865480194561963161495657700000000000000000000000
+fact(ref("x0"))	x0=n:1.5		n:1
+fact(ref("x0"))	x0=n:7		n:5040
+fact(ref("x0"))	x0=n:-7		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-7299.62		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-52119.7		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:43208.0		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:-254.759		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-7210.51		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-48556.6		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-9770.43		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-47499.1		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:27675.8		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:-94.543		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:95821.5		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:-79424		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:239.692		n:1.694952234852940883538989967286202e+466
+fact(ref("x0"))	x0=n:353696		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:366409		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:-822195		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-811.383		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-589452		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-302586		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:9197.41		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:929298		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:-86120.2		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-105921		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-94617.6		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-54900.5		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=e		n:1
+fact(ref("x0"))	x0=n:7		n:5040
+fact(ref("x0"))	x0=n:-2.5		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:0		n:1
+fact(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+fact(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+fact(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+fact(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+fact(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+fact(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+fact(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+fact(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+int(ref("x0"))	x0=n:0		n:0
+int(ref("x0"))	x0=n:1		n:1
+int(ref("x0"))	x0=n:-1		n:-1
+int(ref("x0"))	x0=n:0.5		n:0
+int(ref("x0"))	x0=n:-0.5		n:-1
+int(ref("x0"))	x0=n:2		n:2
+int(ref("x0"))	x0=n:3.7		n:3
+int(ref("x0"))	x0=n:-3.7		n:-4
+int(ref("x0"))	x0=n:2.5		n:2
+int(ref("x0"))	x0=n:-2.5		n:-3
+int(ref("x0"))	x0=n:10		n:10
+int(ref("x0"))	x0=n:100		n:100
+int(ref("x0"))	x0=n:1e-5		n:0
+int(ref("x0"))	x0=n:123456.789		n:123456
+int(ref("x0"))	x0=n:-0.001		n:-1
+int(ref("x0"))	x0=n:1e30		n:1000000000000000000000000000000
+int(ref("x0"))	x0=n:9999999999999999999999999999999999		n:9999999999999999999999999999999999
+int(ref("x0"))	x0=n:0.1		n:0
+int(ref("x0"))	x0=n:45		n:45
+int(ref("x0"))	x0=n:1.5		n:1
+int(ref("x0"))	x0=n:7		n:7
+int(ref("x0"))	x0=n:-7		n:-7
+int(ref("x0"))	x0=n:820.924		n:820
+int(ref("x0"))	x0=n:-71366.2		n:-71367
+int(ref("x0"))	x0=n:-254326		n:-254326
+int(ref("x0"))	x0=n:-360.00		n:-360
+int(ref("x0"))	x0=n:-969274		n:-969274
+int(ref("x0"))	x0=n:-83757.5		n:-83758
+int(ref("x0"))	x0=n:18354.2		n:18354
+int(ref("x0"))	x0=n:896.282		n:896
+int(ref("x0"))	x0=n:-2887.80		n:-2888
+int(ref("x0"))	x0=n:82958.2		n:82958
+int(ref("x0"))	x0=n:-8603.4		n:-8604
+int(ref("x0"))	x0=n:686663		n:686663
+int(ref("x0"))	x0=n:816653		n:816653
+int(ref("x0"))	x0=n:-788501		n:-788501
+int(ref("x0"))	x0=n:-765.866		n:-766
+int(ref("x0"))	x0=n:1019.92		n:1019
+int(ref("x0"))	x0=n:-19877.2		n:-19878
+int(ref("x0"))	x0=n:9529.28		n:9529
+int(ref("x0"))	x0=n:618.875		n:618
+int(ref("x0"))	x0=n:554.193		n:554
+int(ref("x0"))	x0=n:-61978.7		n:-61979
+int(ref("x0"))	x0=n:-777.609		n:-778
+int(ref("x0"))	x0=n:636.198		n:636
+int(ref("x0"))	x0=n:-9204.76		n:-9205
+int(ref("x0"))	x0=n:-610394		n:-610394
+int(ref("x0"))	x0=e		n:0
+int(ref("x0"))	x0=n:7		n:7
+int(ref("x0"))	x0=n:-2.5		n:-3
+int(ref("x0"))	x0=n:0		n:0
+int(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+int(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+int(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+int(ref("x0"))	x0=m:12.50:USD		m:12:USD
+int(ref("x0"))	x0=m:3:EUR		m:3:EUR
+int(ref("x0"))	x0=m:1:XXX		m:1:XXX
+int(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+int(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+ln(ref("x0"))	x0=n:0		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:1		n:0
+ln(ref("x0"))	x0=n:-1		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:0.5		n:-0.6931471805599453
+ln(ref("x0"))	x0=n:-0.5		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:2		n:0.6931471805599453
+ln(ref("x0"))	x0=n:3.7		n:1.308332819650179
+ln(ref("x0"))	x0=n:-3.7		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:2.5		n:0.9162907318741551
+ln(ref("x0"))	x0=n:-2.5		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:10		n:2.302585092994046
+ln(ref("x0"))	x0=n:100		n:4.605170185988092
+ln(ref("x0"))	x0=n:1e-5		n:-11.512925464970229
+ln(ref("x0"))	x0=n:123456.789		n:11.723646487185881
+ln(ref("x0"))	x0=n:-0.001		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:1e30		n:69.07755278982137
+ln(ref("x0"))	x0=n:9999999999999999999999999999999999		n:78.28789316179756
+ln(ref("x0"))	x0=n:0.1		n:-2.3025850929940455
+ln(ref("x0"))	x0=n:45		n:3.8066624897703196
+ln(ref("x0"))	x0=n:1.5		n:0.4054651081081644
+ln(ref("x0"))	x0=n:7		n:1.9459101490553132
+ln(ref("x0"))	x0=n:-7		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:35984.3		n:10.490838011203028
+ln(ref("x0"))	x0=n:-514.167		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:7140.48		n:8.87353527996476
+ln(ref("x0"))	x0=n:60411.2		n:11.008929797196378
+ln(ref("x0"))	x0=n:595759		n:13.297591501854852
+ln(ref("x0"))	x0=n:1215.03		n:7.102524046827847
+ln(ref("x0"))	x0=n:-31.314		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:55353		n:10.921486137209993
+ln(ref("x0"))	x0=n:2584.15		n:7.857151912753287
+ln(ref("x0"))	x0=n:-501.380		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:-164.553		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:99524.8		n:11.508162138321158
+ln(ref("x0"))	x0=n:727.340		n:6.589394043585742
+ln(ref("x0"))	x0=n:-97436.3		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:-683799		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:432518		n:12.977379222985155
+ln(ref("x0"))	x0=n:83509.3		n:11.332713281882471
+ln(ref("x0"))	x0=n:-139.27		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:9119.05		n:9.118120910975986
+ln(ref("x0"))	x0=n:803.186		n:6.688586318506672
+ln(ref("x0"))	x0=n:-38362.3		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:-730012		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:729.555		n:6.592434759226399
+ln(ref("x0"))	x0=n:-469.036		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:-20160.4		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=e		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:7		n:1.9459101490553132
+ln(ref("x0"))	x0=n:-2.5		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:0		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+ln(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+ln(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+ln(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+ln(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+ln(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+ln(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+ln(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+log10(ref("x0"))	x0=n:0		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:1		n:0
+log10(ref("x0"))	x0=n:-1		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:0.5		n:-0.3010299956639812
+log10(ref("x0"))	x0=n:-0.5		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:2		n:0.3010299956639812
+log10(ref("x0"))	x0=n:3.7		n:0.568201724066995
+log10(ref("x0"))	x0=n:-3.7		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:2.5		n:0.3979400086720376
+log10(ref("x0"))	x0=n:-2.5		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:10		n:1
+log10(ref("x0"))	x0=n:100		n:2
+log10(ref("x0"))	x0=n:1e-5		n:-5
+log10(ref("x0"))	x0=n:123456.789		n:5.09151497716927
+log10(ref("x0"))	x0=n:-0.001		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:1e30		n:30
+log10(ref("x0"))	x0=n:9999999999999999999999999999999999		n:34
+log10(ref("x0"))	x0=n:0.1		n:-1
+log10(ref("x0"))	x0=n:45		n:1.6532125137753437
+log10(ref("x0"))	x0=n:1.5		n:0.17609125905568124
+log10(ref("x0"))	x0=n:7		n:0.8450980400142568
+log10(ref("x0"))	x0=n:-7		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:789.363		n:2.8972767657478355
+log10(ref("x0"))	x0=n:-441.864		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:151.588		n:2.1806648230634824
+log10(ref("x0"))	x0=n:59912.0		n:4.777513817578446
+log10(ref("x0"))	x0=n:387323		n:5.588073287010615
+log10(ref("x0"))	x0=n:-576.693		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:-984.188		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:292.212		n:2.465698046734393
+log10(ref("x0"))	x0=n:332428		n:5.521697596740706
+log10(ref("x0"))	x0=n:79097.2		n:4.89816110996958
+log10(ref("x0"))	x0=n:6694.16		n:3.825696088405188
+log10(ref("x0"))	x0=n:929.123		n:2.968073210963812
+log10(ref("x0"))	x0=n:-20144.2		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:-67624.9		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:596.71		n:2.7757633160549715
+log10(ref("x0"))	x0=n:56183.7		n:4.749610336443891
+log10(ref("x0"))	x0=n:-8091.32		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:929492		n:5.96824565621571
+log10(ref("x0"))	x0=n:-55469.5		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:821271		n:5.914486487672881
+log10(ref("x0"))	x0=n:463259		n:5.665823865362482
+log10(ref("x0"))	x0=n:-7041.62		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:-7003.25		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:3938.32		n:3.5953110009305975
+log10(ref("x0"))	x0=n:-235.301		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=e		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:7		n:0.8450980400142568
+log10(ref("x0"))	x0=n:-2.5		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=n:0		er:R_FORMULA_NUM
+log10(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+log10(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+log10(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+log10(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+log10(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+log10(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+log10(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+log10(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+sqrt(ref("x0"))	x0=n:0		n:0
+sqrt(ref("x0"))	x0=n:1		n:1
+sqrt(ref("x0"))	x0=n:-1		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:0.5		n:0.7071067811865476
+sqrt(ref("x0"))	x0=n:-0.5		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:2		n:1.4142135623730951
+sqrt(ref("x0"))	x0=n:3.7		n:1.9235384061671346
+sqrt(ref("x0"))	x0=n:-3.7		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:2.5		n:1.5811388300841898
+sqrt(ref("x0"))	x0=n:-2.5		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:10		n:3.1622776601683795
+sqrt(ref("x0"))	x0=n:100		n:10
+sqrt(ref("x0"))	x0=n:1e-5		n:0.0031622776601683794
+sqrt(ref("x0"))	x0=n:123456.789		n:351.3641828644462
+sqrt(ref("x0"))	x0=n:-0.001		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:1e30		n:1000000000000000
+sqrt(ref("x0"))	x0=n:9999999999999999999999999999999999		n:100000000000000000
+sqrt(ref("x0"))	x0=n:0.1		n:0.31622776601683794
+sqrt(ref("x0"))	x0=n:45		n:6.708203932499369
+sqrt(ref("x0"))	x0=n:1.5		n:1.224744871391589
+sqrt(ref("x0"))	x0=n:7		n:2.6457513110645907
+sqrt(ref("x0"))	x0=n:-7		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:-843.142		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:868495		n:931.9307914217665
+sqrt(ref("x0"))	x0=n:-230.428		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:9960.09		n:99.80025050068762
+sqrt(ref("x0"))	x0=n:5138.06		n:71.68026227630588
+sqrt(ref("x0"))	x0=n:-18066.4		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:640.865		n:25.315311572248127
+sqrt(ref("x0"))	x0=n:37446.6		n:193.51123998362473
+sqrt(ref("x0"))	x0=n:2100.95		n:45.83612112733799
+sqrt(ref("x0"))	x0=n:-8825.7		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:737.13		n:27.150138121195628
+sqrt(ref("x0"))	x0=n:361.962		n:19.02529894640292
+sqrt(ref("x0"))	x0=n:628098		n:792.5263402562719
+sqrt(ref("x0"))	x0=n:65130.4		n:255.2065829871949
+sqrt(ref("x0"))	x0=n:156.93		n:12.52717047062105
+sqrt(ref("x0"))	x0=n:759567		n:871.5314107936673
+sqrt(ref("x0"))	x0=n:-508952		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:-578449		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:-725.011		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:324.205		n:18.00569354398769
+sqrt(ref("x0"))	x0=n:7665.18		n:87.55101370058487
+sqrt(ref("x0"))	x0=n:1204.5		n:34.70590727815655
+sqrt(ref("x0"))	x0=n:-82142.5		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:-876.021		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:-87849		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=e		n:0
+sqrt(ref("x0"))	x0=n:7		n:2.6457513110645907
+sqrt(ref("x0"))	x0=n:-2.5		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:0		n:0
+sqrt(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+sqrt(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+sqrt(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+sqrt(ref("x0"))	x0=m:12.50:USD		er:R_FORMULA_TYPE
+sqrt(ref("x0"))	x0=m:3:EUR		er:R_FORMULA_TYPE
+sqrt(ref("x0"))	x0=m:1:XXX		er:R_FORMULA_TYPE
+sqrt(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+sqrt(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+round(ref("x0"))	x0=n:0		n:0
+round(ref("x0"))	x0=n:1		n:1
+round(ref("x0"))	x0=n:-1		n:-1
+round(ref("x0"))	x0=n:0.5		n:1
+round(ref("x0"))	x0=n:-0.5		n:-1
+round(ref("x0"))	x0=n:2		n:2
+round(ref("x0"))	x0=n:3.7		n:4
+round(ref("x0"))	x0=n:-3.7		n:-4
+round(ref("x0"))	x0=n:2.5		n:3
+round(ref("x0"))	x0=n:-2.5		n:-3
+round(ref("x0"))	x0=n:10		n:10
+round(ref("x0"))	x0=n:100		n:100
+round(ref("x0"))	x0=n:1e-5		n:0
+round(ref("x0"))	x0=n:123456.789		n:123457
+round(ref("x0"))	x0=n:-0.001		n:0
+round(ref("x0"))	x0=n:1e30		n:1000000000000000000000000000000
+round(ref("x0"))	x0=n:9999999999999999999999999999999999		n:9999999999999999999999999999999999
+round(ref("x0"))	x0=n:0.1		n:0
+round(ref("x0"))	x0=n:45		n:45
+round(ref("x0"))	x0=n:1.5		n:2
+round(ref("x0"))	x0=n:7		n:7
+round(ref("x0"))	x0=n:-7		n:-7
+round(ref("x0"))	x0=n:-623.532		n:-624
+round(ref("x0"))	x0=n:-169364		n:-169364
+round(ref("x0"))	x0=n:189974		n:189974
+round(ref("x0"))	x0=n:4264.92		n:4265
+round(ref("x0"))	x0=n:1580.44		n:1580
+round(ref("x0"))	x0=n:-576.123		n:-576
+round(ref("x0"))	x0=n:908.25		n:908
+round(ref("x0"))	x0=n:-7072.66		n:-7073
+round(ref("x0"))	x0=n:-46694.5		n:-46695
+round(ref("x0"))	x0=n:-59141		n:-59141
+round(ref("x0"))	x0=n:-881.185		n:-881
+round(ref("x0"))	x0=n:7238.80		n:7239
+round(ref("x0"))	x0=n:-289796		n:-289796
+round(ref("x0"))	x0=n:497912		n:497912
+round(ref("x0"))	x0=n:232517		n:232517
+round(ref("x0"))	x0=n:477.906		n:478
+round(ref("x0"))	x0=n:-90934.1		n:-90934
+round(ref("x0"))	x0=n:818.718		n:819
+round(ref("x0"))	x0=n:-1838		n:-1838
+round(ref("x0"))	x0=n:823.82		n:824
+round(ref("x0"))	x0=n:-562.771		n:-563
+round(ref("x0"))	x0=n:557500		n:557500
+round(ref("x0"))	x0=n:320335		n:320335
+round(ref("x0"))	x0=n:26707.0		n:26707
+round(ref("x0"))	x0=n:-24178.7		n:-24179
+round(ref("x0"))	x0=e		n:0
+round(ref("x0"))	x0=n:7		n:7
+round(ref("x0"))	x0=n:-2.5		n:-3
+round(ref("x0"))	x0=n:0		n:0
+round(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+round(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+round(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+round(ref("x0"))	x0=m:12.50:USD		m:13:USD
+round(ref("x0"))	x0=m:3:EUR		m:3:EUR
+round(ref("x0"))	x0=m:1:XXX		m:1:XXX
+round(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+round(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+trunc(ref("x0"))	x0=n:0		n:0
+trunc(ref("x0"))	x0=n:1		n:1
+trunc(ref("x0"))	x0=n:-1		n:-1
+trunc(ref("x0"))	x0=n:0.5		n:0
+trunc(ref("x0"))	x0=n:-0.5		n:0
+trunc(ref("x0"))	x0=n:2		n:2
+trunc(ref("x0"))	x0=n:3.7		n:3
+trunc(ref("x0"))	x0=n:-3.7		n:-3
+trunc(ref("x0"))	x0=n:2.5		n:2
+trunc(ref("x0"))	x0=n:-2.5		n:-2
+trunc(ref("x0"))	x0=n:10		n:10
+trunc(ref("x0"))	x0=n:100		n:100
+trunc(ref("x0"))	x0=n:1e-5		n:0
+trunc(ref("x0"))	x0=n:123456.789		n:123456
+trunc(ref("x0"))	x0=n:-0.001		n:0
+trunc(ref("x0"))	x0=n:1e30		n:1000000000000000000000000000000
+trunc(ref("x0"))	x0=n:9999999999999999999999999999999999		n:9999999999999999999999999999999999
+trunc(ref("x0"))	x0=n:0.1		n:0
+trunc(ref("x0"))	x0=n:45		n:45
+trunc(ref("x0"))	x0=n:1.5		n:1
+trunc(ref("x0"))	x0=n:7		n:7
+trunc(ref("x0"))	x0=n:-7		n:-7
+trunc(ref("x0"))	x0=n:-413823		n:-413823
+trunc(ref("x0"))	x0=n:9102.53		n:9102
+trunc(ref("x0"))	x0=n:531533		n:531533
+trunc(ref("x0"))	x0=n:-661.410		n:-661
+trunc(ref("x0"))	x0=n:7752.08		n:7752
+trunc(ref("x0"))	x0=n:46898.8		n:46898
+trunc(ref("x0"))	x0=n:135326		n:135326
+trunc(ref("x0"))	x0=n:-748467		n:-748467
+trunc(ref("x0"))	x0=n:-954630		n:-954630
+trunc(ref("x0"))	x0=n:-8718.47		n:-8718
+trunc(ref("x0"))	x0=n:1464.04		n:1464
+trunc(ref("x0"))	x0=n:-691.483		n:-691
+trunc(ref("x0"))	x0=n:165.017		n:165
+trunc(ref("x0"))	x0=n:-21690.7		n:-21690
+trunc(ref("x0"))	x0=n:-128.364		n:-128
+trunc(ref("x0"))	x0=n:55272.6		n:55272
+trunc(ref("x0"))	x0=n:8659.38		n:8659
+trunc(ref("x0"))	x0=n:534735		n:534735
+trunc(ref("x0"))	x0=n:8732.64		n:8732
+trunc(ref("x0"))	x0=n:-8877.44		n:-8877
+trunc(ref("x0"))	x0=n:-417670		n:-417670
+trunc(ref("x0"))	x0=n:8012.92		n:8012
+trunc(ref("x0"))	x0=n:-490.09		n:-490
+trunc(ref("x0"))	x0=n:-6405.66		n:-6405
+trunc(ref("x0"))	x0=n:-850882		n:-850882
+trunc(ref("x0"))	x0=e		n:0
+trunc(ref("x0"))	x0=n:7		n:7
+trunc(ref("x0"))	x0=n:-2.5		n:-2
+trunc(ref("x0"))	x0=n:0		n:0
+trunc(ref("x0"))	x0=t:ab		er:R_FORMULA_TYPE
+trunc(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+trunc(ref("x0"))	x0=d:100		er:R_FORMULA_TYPE
+trunc(ref("x0"))	x0=m:12.50:USD		m:12:USD
+trunc(ref("x0"))	x0=m:3:EUR		m:3:EUR
+trunc(ref("x0"))	x0=m:1:XXX		m:1:XXX
+trunc(ref("x0"))	x0=er:R_FORMULA_NA		er:R_FORMULA_NA
+trunc(ref("x0"))	x0=er:R_DIV_ZERO		er:R_DIV_ZERO
+exp(ref("x0"))	x0=n:1e400		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:1e400		er:R_DECIMAL_OVERFLOW
+sqrt(ref("x0"))	x0=n:1e400		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:1e400		er:R_FORMULA_NUM
+sin(ref("x0"))	x0=n:1e400		er:R_FORMULA_NUM
+even(ref("x0"))	x0=n:1e400		n:1e+400
+odd(ref("x0"))	x0=n:1e400		n:1e+400
+degrees(ref("x0"))	x0=n:1e400		n:5.729577951308232087679815481410517e+401
+exp(ref("x0"))	x0=n:-1e400		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:-1e400		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:-1e400		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:-1e400		er:R_FORMULA_NUM
+sin(ref("x0"))	x0=n:-1e400		er:R_FORMULA_NUM
+even(ref("x0"))	x0=n:-1e400		n:-1e+400
+odd(ref("x0"))	x0=n:-1e400		n:-1e+400
+degrees(ref("x0"))	x0=n:-1e400		n:-5.729577951308232087679815481410517e+401
+exp(ref("x0"))	x0=n:1e-400		n:1
+fact(ref("x0"))	x0=n:1e-400		n:1
+sqrt(ref("x0"))	x0=n:1e-400		n:0
+ln(ref("x0"))	x0=n:1e-400		er:R_FORMULA_NUM
+sin(ref("x0"))	x0=n:1e-400		n:0
+even(ref("x0"))	x0=n:1e-400		n:2
+odd(ref("x0"))	x0=n:1e-400		n:1
+degrees(ref("x0"))	x0=n:1e-400		n:5.729577951308232087679815481410517e-399
+exp(ref("x0"))	x0=n:709		n:8.218407461554972e+307
+fact(ref("x0"))	x0=n:709		n:1.041974696439788433903118371049183e+1715
+sqrt(ref("x0"))	x0=n:709		n:26.627053911388696
+ln(ref("x0"))	x0=n:709		n:6.5638555265321274
+sin(ref("x0"))	x0=n:709		n:-0.8414384091513941
+even(ref("x0"))	x0=n:709		n:710
+odd(ref("x0"))	x0=n:709		n:709
+degrees(ref("x0"))	x0=n:709		n:40622.70767477536550164989176320056
+exp(ref("x0"))	x0=n:709.78		n:1.7928227943945155e+308
+fact(ref("x0"))	x0=n:709.78		n:1.041974696439788433903118371049183e+1715
+sqrt(ref("x0"))	x0=n:709.78		n:26.641696642668986
+ln(ref("x0"))	x0=n:709.78		n:6.564955062864165
+sin(ref("x0"))	x0=n:709.78		n:-0.2181707870892095
+even(ref("x0"))	x0=n:709.78		n:710
+odd(ref("x0"))	x0=n:709.78		n:711
+degrees(ref("x0"))	x0=n:709.78		n:40667.39838279556971193379432395557
+exp(ref("x0"))	x0=n:709.79		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:709.79		n:1.041974696439788433903118371049183e+1715
+sqrt(ref("x0"))	x0=n:709.79		n:26.641884317742992
+ln(ref("x0"))	x0=n:709.79		n:6.564969151637525
+sin(ref("x0"))	x0=n:709.79		n:-0.2084009352483345
+even(ref("x0"))	x0=n:709.79		n:710
+odd(ref("x0"))	x0=n:709.79		n:711
+degrees(ref("x0"))	x0=n:709.79		n:40667.97134059070053514256230550371
+exp(ref("x0"))	x0=n:710		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:710		n:7.3980203447224978807121404344492e+1717
+sqrt(ref("x0"))	x0=n:710		n:26.645825188948457
+ln(ref("x0"))	x0=n:710		n:6.565264970035361
+sin(ref("x0"))	x0=n:710		n:0.000060288706691585265
+even(ref("x0"))	x0=n:710		n:710
+odd(ref("x0"))	x0=n:710		n:711
+degrees(ref("x0"))	x0=n:710		n:40680.00345428844782252668991801467
+exp(ref("x0"))	x0=n:-800		n:0
+fact(ref("x0"))	x0=n:-800		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:-800		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:-800		er:R_FORMULA_NUM
+sin(ref("x0"))	x0=n:-800		n:-0.8939696481970214
+even(ref("x0"))	x0=n:-800		n:-800
+odd(ref("x0"))	x0=n:-800		n:-801
+degrees(ref("x0"))	x0=n:-800		n:-45836.62361046585670143852385128413
+exp(ref("x0"))	x0=n:-1e5		n:0
+fact(ref("x0"))	x0=n:-1e5		er:R_FORMULA_NUM
+sqrt(ref("x0"))	x0=n:-1e5		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:-1e5		er:R_FORMULA_NUM
+sin(ref("x0"))	x0=n:-1e5		n:-0.03574879797201651
+even(ref("x0"))	x0=n:-1e5		n:-100000
+odd(ref("x0"))	x0=n:-1e5		n:-100001
+degrees(ref("x0"))	x0=n:-1e5		n:-5729577.951308232087679815481410517
+exp(ref("x0"))	x0=n:1e100		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:1e100		er:R_DECIMAL_OVERFLOW
+sqrt(ref("x0"))	x0=n:1e100		n:1e+50
+ln(ref("x0"))	x0=n:1e100		n:230.25850929940458
+sin(ref("x0"))	x0=n:1e100		n:-0.3806377310050287
+even(ref("x0"))	x0=n:1e100		n:1e+100
+odd(ref("x0"))	x0=n:1e100		n:1e+100
+degrees(ref("x0"))	x0=n:1e100		n:5.729577951308232087679815481410517e+101
+exp(ref("x0"))	x0=n:170		n:6.761793810485009e+73
+fact(ref("x0"))	x0=n:170		n:7.257415615307998967396728211129263e+306
+sqrt(ref("x0"))	x0=n:170		n:13.038404810405298
+ln(ref("x0"))	x0=n:170		n:5.135798437050262
+sin(ref("x0"))	x0=n:170		n:0.3466494554970303
+even(ref("x0"))	x0=n:170		n:170
+odd(ref("x0"))	x0=n:170		n:171
+degrees(ref("x0"))	x0=n:170		n:9740.282517223994549055686318397879
+exp(ref("x0"))	x0=n:171		n:1.8380461242828246e+74
+fact(ref("x0"))	x0=n:171		n:1.241018070217667823424840524103104e+309
+sqrt(ref("x0"))	x0=n:171		n:13.076696830622021
+ln(ref("x0"))	x0=n:171		n:5.14166355650266
+sin(ref("x0"))	x0=n:171		n:0.9765908679435658
+even(ref("x0"))	x0=n:171		n:172
+odd(ref("x0"))	x0=n:171		n:171
+degrees(ref("x0"))	x0=n:171		n:9797.578296737076869932484473211984
+exp(ref("x0"))	x0=n:3000		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:3000		er:R_DECIMAL_OVERFLOW
+sqrt(ref("x0"))	x0=n:3000		n:54.772255750516614
+ln(ref("x0"))	x0=n:3000		n:8.006367567650246
+sin(ref("x0"))	x0=n:3000		n:0.21918997428281808
+even(ref("x0"))	x0=n:3000		n:3000
+odd(ref("x0"))	x0=n:3000		n:3001
+degrees(ref("x0"))	x0=n:3000		n:171887.3385392469626303944644423155
+exp(ref("x0"))	x0=n:3300		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:3300		er:R_DECIMAL_OVERFLOW
+sqrt(ref("x0"))	x0=n:3300		n:57.445626465380286
+ln(ref("x0"))	x0=n:3300		n:8.101677747454572
+sin(ref("x0"))	x0=n:3300		n:0.9706006198119478
+even(ref("x0"))	x0=n:3300		n:3300
+odd(ref("x0"))	x0=n:3300		n:3301
+degrees(ref("x0"))	x0=n:3300		n:189076.0723931716588934339108865471
+exp(ref("x0"))	x0=n:4000		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:4000		er:R_DECIMAL_OVERFLOW
+sqrt(ref("x0"))	x0=n:4000		n:63.245553203367585
+ln(ref("x0"))	x0=n:4000		n:8.294049640102028
+sin(ref("x0"))	x0=n:4000		n:-0.6835037938774287
+even(ref("x0"))	x0=n:4000		n:4000
+odd(ref("x0"))	x0=n:4000		n:4001
+degrees(ref("x0"))	x0=n:4000		n:229183.1180523292835071926192564207
+exp(ref("x0"))	x0=n:4001		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:4001		er:R_DECIMAL_OVERFLOW
+sqrt(ref("x0"))	x0=n:4001		n:63.25345840347388
+ln(ref("x0"))	x0=n:4001		n:8.294299608857235
+sin(ref("x0"))	x0=n:4001		n:-0.9835278628110146
+even(ref("x0"))	x0=n:4001		n:4002
+odd(ref("x0"))	x0=n:4001		n:4001
+degrees(ref("x0"))	x0=n:4001		n:229240.4138318423658280694174112348
+exp(ref("x0"))	x0=n:1e6144		er:R_FORMULA_NUM
+fact(ref("x0"))	x0=n:1e6144		er:R_DECIMAL_OVERFLOW
+sqrt(ref("x0"))	x0=n:1e6144		er:R_FORMULA_NUM
+ln(ref("x0"))	x0=n:1e6144		er:R_FORMULA_NUM
+sin(ref("x0"))	x0=n:1e6144		er:R_FORMULA_NUM
+even(ref("x0"))	x0=n:1e6144		n:1e+6144
+odd(ref("x0"))	x0=n:1e6144		n:1e+6144
+degrees(ref("x0"))	x0=n:1e6144		er:R_DECIMAL_OVERFLOW
+acos(ref("x0"))	x0=n:0.5		n:1.0471975511965976
+asin(ref("x0"))	x0=n:0.5		n:0.5235987755982988
+acos(ref("x0"))	x0=n:1		n:0
+asin(ref("x0"))	x0=n:1		n:1.5707963267948966
+acos(ref("x0"))	x0=n:-1		n:3.141592653589793
+asin(ref("x0"))	x0=n:-1		n:-1.5707963267948966
+acos(ref("x0"))	x0=n:1.0000001		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:1.0000001		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:-1.0000001		er:R_FORMULA_NUM
+asin(ref("x0"))	x0=n:-1.0000001		er:R_FORMULA_NUM
+acos(ref("x0"))	x0=n:0		n:1.5707963267948966
+asin(ref("x0"))	x0=n:0		n:0
+atan2(ref("x0"), ref("x1"))	x0=n:1;x1=n:1		n:0.7853981633974483
+atan2(ref("x0"), ref("x1"))	x0=n:-1;x1=n:1		n:2.356194490192345
+atan2(ref("x0"), ref("x1"))	x0=n:1;x1=n:-1		n:-0.7853981633974483
+atan2(ref("x0"), ref("x1"))	x0=n:-1;x1=n:-1		n:-2.356194490192345
+atan2(ref("x0"), ref("x1"))	x0=n:0;x1=n:1		n:1.5707963267948966
+atan2(ref("x0"), ref("x1"))	x0=n:1;x1=n:0		n:0
+atan2(ref("x0"), ref("x1"))	x0=n:0;x1=n:0		er:R_FORMULA_NUM
+atan2(ref("x0"), ref("x1"))	x0=n:-0;x1=n:0		er:R_FORMULA_NUM
+atan2(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:-7		n:-1.2277723863741932
+atan2(ref("x0"), ref("x1"))	x0=n:1e10;x1=n:3		n:0.0000000003
+atan2(ref("x0"), ref("x1"))	x0=n:0.000001;x1=n:0.000002		n:1.1071487177940904
+atan2(ref("x0"), ref("x1"))	x0=n:-16966;x1=n:172.403		n:3.1314313270381247
+atan2(ref("x0"), ref("x1"))	x0=n:882884;x1=n:-1277.25		n:-0.0014466782827155598
+atan2(ref("x0"), ref("x1"))	x0=n:165.766;x1=n:-433431		n:-1.570413876088976
+atan2(ref("x0"), ref("x1"))	x0=n:85.557;x1=n:654298		n:1.5706655652771901
+atan2(ref("x0"), ref("x1"))	x0=n:-52437.4;x1=n:-8343.2		n:-2.983807430024669
+atan2(ref("x0"), ref("x1"))	x0=n:-9735.26;x1=n:8178.37		n:2.442887565641014
+atan2(ref("x0"), ref("x1"))	x0=n:5426.15;x1=n:455895		n:1.558894696386527
+atan2(ref("x0"), ref("x1"))	x0=n:618.085;x1=n:-538.193		n:-0.7164136906081597
+atan2(ref("x0"), ref("x1"))	x0=n:418492;x1=n:-54932.4		n:-0.13051654186423964
+atan2(ref("x0"), ref("x1"))	x0=n:-16249.9;x1=n:40174.7		n:1.9551595955774557
+atan2(ref("x0"), ref("x1"))	x0=n:252640;x1=n:541.658		n:0.0021439881651993567
+atan2(ref("x0"), ref("x1"))	x0=n:365729;x1=n:-1516.71		n:-0.004147063276714494
+atan2(ref("x0"), ref("x1"))	x0=n:714.805;x1=n:9064.65		n:1.4921028444526967
+atan2(ref("x0"), ref("x1"))	x0=n:-2165.51;x1=n:9679.15		n:1.7909010236673757
+atan2(ref("x0"), ref("x1"))	x0=n:-1065.17;x1=n:-783607		n:-1.5721556425538776
+atan2(ref("x0"), ref("x1"))	x0=n:123561;x1=n:290.257		n:0.0023490945047120425
+atan2(ref("x0"), ref("x1"))	x0=n:-699156;x1=n:8890		n:3.1288780077370877
+atan2(ref("x0"), ref("x1"))	x0=n:846.62;x1=n:-4511.31		n:-1.3852879128228015
+atan2(ref("x0"), ref("x1"))	x0=n:-640773;x1=n:3622.14		n:3.135939947529455
+atan2(ref("x0"), ref("x1"))	x0=n:28316.2;x1=n:-6368.25		n:-0.2212171283366666
+atan2(ref("x0"), ref("x1"))	x0=n:712405;x1=n:975.420		n:0.001369192229790744
+atan2(ref("x0"), ref("x1"))	x0=n:48766.5;x1=n:8565.38		n:0.17386721666747149
+atan2(ref("x0"), ref("x1"))	x0=n:-4486.21;x1=n:116792		n:1.609189414636436
+atan2(ref("x0"), ref("x1"))	x0=n:-831.480;x1=n:4266.1		n:1.7632871295632226
+atan2(ref("x0"), ref("x1"))	x0=n:482.544;x1=n:4327.33		n:1.4597443152114182
+atan2(ref("x0"), ref("x1"))	x0=e;x1=n:4		n:1.5707963267948966
+atan2(ref("x0"), ref("x1"))	x0=n:7;x1=n:4		n:0.5191461142465229
+atan2(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:4		n:2.129395642138459
+atan2(ref("x0"), ref("x1"))	x0=n:0;x1=n:4		n:1.5707963267948966
+atan2(ref("x0"), ref("x1"))	x0=t:ab;x1=n:4		er:R_FORMULA_TYPE
+atan2(ref("x0"), ref("x1"))	x0=b:true;x1=n:4		er:R_FORMULA_TYPE
+atan2(ref("x0"), ref("x1"))	x0=d:100;x1=n:4		er:R_FORMULA_TYPE
+atan2(ref("x0"), ref("x1"))	x0=m:12.50:USD;x1=n:4		er:R_FORMULA_TYPE
+atan2(ref("x0"), ref("x1"))	x0=m:3:EUR;x1=n:4		er:R_FORMULA_TYPE
+atan2(ref("x0"), ref("x1"))	x0=m:1:XXX;x1=n:4		er:R_FORMULA_TYPE
+atan2(ref("x0"), ref("x1"))	x0=er:R_FORMULA_NA;x1=n:4		er:R_FORMULA_NA
+atan2(ref("x0"), ref("x1"))	x0=er:R_DIV_ZERO;x1=n:4		er:R_DIV_ZERO
+atan2(ref("x0"), ref("x1"))	x0=n:3;x1=e		n:0
+atan2(ref("x0"), ref("x1"))	x0=n:3;x1=n:7		n:1.1659045405098132
+atan2(ref("x0"), ref("x1"))	x0=n:3;x1=n:-2.5		n:-0.6947382761967031
+atan2(ref("x0"), ref("x1"))	x0=n:3;x1=n:0		n:0
+atan2(ref("x0"), ref("x1"))	x0=n:3;x1=t:ab		er:R_FORMULA_TYPE
+atan2(ref("x0"), ref("x1"))	x0=n:3;x1=b:true		er:R_FORMULA_TYPE
+atan2(ref("x0"), ref("x1"))	x0=n:3;x1=d:100		er:R_FORMULA_TYPE
+atan2(ref("x0"), ref("x1"))	x0=n:3;x1=m:12.50:USD		er:R_FORMULA_TYPE
+atan2(ref("x0"), ref("x1"))	x0=n:3;x1=m:3:EUR		er:R_FORMULA_TYPE
+atan2(ref("x0"), ref("x1"))	x0=n:3;x1=m:1:XXX		er:R_FORMULA_TYPE
+atan2(ref("x0"), ref("x1"))	x0=n:3;x1=er:R_FORMULA_NA		er:R_FORMULA_NA
+atan2(ref("x0"), ref("x1"))	x0=n:3;x1=er:R_DIV_ZERO		er:R_DIV_ZERO
+log(ref("x0"), ref("x1"))	x0=n:8;x1=n:2		n:3
+log(ref("x0"))	x0=n:8		n:0.9030899869919435
+log(ref("x0"), ref("x1"))	x0=n:100;x1=n:10		n:2
+log(ref("x0"))	x0=n:100		n:2
+log(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:2		n:-1
+log(ref("x0"))	x0=n:0.5		n:-0.3010299956639812
+log(ref("x0"), ref("x1"))	x0=n:1;x1=n:5		n:0
+log(ref("x0"))	x0=n:1		n:0
+log(ref("x0"), ref("x1"))	x0=n:0;x1=n:10		er:R_FORMULA_NUM
+log(ref("x0"))	x0=n:0		er:R_FORMULA_NUM
+log(ref("x0"), ref("x1"))	x0=n:-1;x1=n:10		er:R_FORMULA_NUM
+log(ref("x0"))	x0=n:-1		er:R_FORMULA_NUM
+log(ref("x0"), ref("x1"))	x0=n:5;x1=n:1		er:R_FORMULA_NUM
+log(ref("x0"))	x0=n:5		n:0.6989700043360189
+log(ref("x0"), ref("x1"))	x0=n:5;x1=n:0		er:R_FORMULA_NUM
+log(ref("x0"))	x0=n:5		n:0.6989700043360189
+log(ref("x0"), ref("x1"))	x0=n:5;x1=n:-2		er:R_FORMULA_NUM
+log(ref("x0"))	x0=n:5		n:0.6989700043360189
+log(ref("x0"), ref("x1"))	x0=n:5;x1=n:0.5		n:-2.321928094887362
+log(ref("x0"))	x0=n:5		n:0.6989700043360189
+log(ref("x0"), ref("x1"))	x0=n:1000;x1=n:10		n:2.9999999999999996
+log(ref("x0"))	x0=n:1000		n:3
+log(ref("x0"), ref("x1"))	x0=n:2;x1=n:3		n:0.6309297535714574
+log(ref("x0"))	x0=n:2		n:0.3010299956639812
+log(ref("x0"), ref("x1"))	x0=n:1e100;x1=n:10		n:100
+log(ref("x0"))	x0=n:1e100		n:100
+log(ref("x0"), ref("x1"))	x0=n:7.5;x1=n:1.0000000000000001		er:R_FORMULA_NUM
+log(ref("x0"))	x0=n:7.5		n:0.8750612633917001
+log(ref("x0"), ref("x1"))	x0=n:937093;x1=n:234.552		n:2.5194853092066345
+log(ref("x0"), ref("x1"))	x0=n:115.175;x1=n:107.483		n:1.0147776563682576
+log(ref("x0"), ref("x1"))	x0=n:951266;x1=n:75410.1		n:1.225707507216882
+log(ref("x0"), ref("x1"))	x0=n:7670.26;x1=n:5248.7		n:1.0442892588848198
+log(ref("x0"), ref("x1"))	x0=n:49489.4;x1=n:629814		n:0.8095085914073871
+log(ref("x0"), ref("x1"))	x0=n:2040.07;x1=n:713.864		n:1.1598076514890459
+log(ref("x0"), ref("x1"))	x0=n:230.860;x1=n:483.521		n:0.8803960606830569
+log(ref("x0"), ref("x1"))	x0=n:235.640;x1=n:801.397		n:0.8169329968605343
+log(ref("x0"), ref("x1"))	x0=n:519.602;x1=n:573781		n:0.47157327952168004
+log(ref("x0"), ref("x1"))	x0=n:895.804;x1=n:9048.78		n:0.7461508458932914
+log(ref("x0"), ref("x1"))	x0=n:806840;x1=n:936328		n:0.989175019791664
+log(ref("x0"), ref("x1"))	x0=n:108.435;x1=n:655.205		n:0.7226196411719646
+log(ref("x0"), ref("x1"))	x0=n:559.780;x1=n:9073.78		n:0.6943315830663538
+log(ref("x0"), ref("x1"))	x0=n:948484;x1=n:421495		n:1.0626223254576501
+log(ref("x0"), ref("x1"))	x0=n:3618.62;x1=n:730733		n:0.6068706351611787
+log(ref("x0"), ref("x1"))	x0=n:54516.1;x1=n:2200.5		n:1.4170514563951084
+log(ref("x0"), ref("x1"))	x0=n:742552;x1=n:83493.2		n:1.1928368641546523
+log(ref("x0"), ref("x1"))	x0=n:3522.18;x1=n:4282.5		n:0.9766264046098708
+log(ref("x0"), ref("x1"))	x0=n:18955.5;x1=n:9092.18		n:1.0805996404767644
+log(ref("x0"), ref("x1"))	x0=n:73787.2;x1=n:900038		n:0.8175626087710048
+log(ref("x0"), ref("x1"))	x0=e;x1=n:2		er:R_FORMULA_NUM
+log(ref("x0"), ref("x1"))	x0=n:7;x1=n:2		n:2.807354922057604
+log(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:2		er:R_FORMULA_NUM
+log(ref("x0"), ref("x1"))	x0=n:0;x1=n:2		er:R_FORMULA_NUM
+log(ref("x0"), ref("x1"))	x0=t:ab;x1=n:2		er:R_FORMULA_TYPE
+log(ref("x0"), ref("x1"))	x0=b:true;x1=n:2		er:R_FORMULA_TYPE
+log(ref("x0"), ref("x1"))	x0=d:100;x1=n:2		er:R_FORMULA_TYPE
+log(ref("x0"), ref("x1"))	x0=m:12.50:USD;x1=n:2		er:R_FORMULA_TYPE
+log(ref("x0"), ref("x1"))	x0=m:3:EUR;x1=n:2		er:R_FORMULA_TYPE
+log(ref("x0"), ref("x1"))	x0=m:1:XXX;x1=n:2		er:R_FORMULA_TYPE
+log(ref("x0"), ref("x1"))	x0=er:R_FORMULA_NA;x1=n:2		er:R_FORMULA_NA
+log(ref("x0"), ref("x1"))	x0=er:R_DIV_ZERO;x1=n:2		er:R_DIV_ZERO
+log(ref("x0"), ref("x1"))	x0=n:8;x1=e		er:R_FORMULA_NUM
+log(ref("x0"), ref("x1"))	x0=n:8;x1=n:7		n:1.0686215613240664
+log(ref("x0"), ref("x1"))	x0=n:8;x1=n:-2.5		er:R_FORMULA_NUM
+log(ref("x0"), ref("x1"))	x0=n:8;x1=n:0		er:R_FORMULA_NUM
+log(ref("x0"), ref("x1"))	x0=n:8;x1=t:ab		er:R_FORMULA_TYPE
+log(ref("x0"), ref("x1"))	x0=n:8;x1=b:true		er:R_FORMULA_TYPE
+log(ref("x0"), ref("x1"))	x0=n:8;x1=d:100		er:R_FORMULA_TYPE
+log(ref("x0"), ref("x1"))	x0=n:8;x1=m:12.50:USD		er:R_FORMULA_TYPE
+log(ref("x0"), ref("x1"))	x0=n:8;x1=m:3:EUR		er:R_FORMULA_TYPE
+log(ref("x0"), ref("x1"))	x0=n:8;x1=m:1:XXX		er:R_FORMULA_TYPE
+log(ref("x0"), ref("x1"))	x0=n:8;x1=er:R_FORMULA_NA		er:R_FORMULA_NA
+log(ref("x0"), ref("x1"))	x0=n:8;x1=er:R_DIV_ZERO		er:R_DIV_ZERO
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=n:3		n:1
+mod(ref("x0"), ref("x1"))	x0=n:-7;x1=n:3		n:2
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=n:-3		n:-2
+mod(ref("x0"), ref("x1"))	x0=n:-7;x1=n:-3		n:-1
+mod(ref("x0"), ref("x1"))	x0=n:5.5;x1=n:2		n:1.5
+mod(ref("x0"), ref("x1"))	x0=n:-5.5;x1=n:2		n:0.5
+mod(ref("x0"), ref("x1"))	x0=n:0;x1=n:5		n:0
+mod(ref("x0"), ref("x1"))	x0=n:5;x1=n:0		er:R_DIV_ZERO
+mod(ref("x0"), ref("x1"))	x0=n:1e20;x1=n:7		n:2
+mod(ref("x0"), ref("x1"))	x0=n:1e40;x1=n:3		er:R_DECIMAL_OVERFLOW
+mod(ref("x0"), ref("x1"))	x0=n:3;x1=n:1e-5		n:0
+mod(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:0.5		n:0
+mod(ref("x0"), ref("x1"))	x0=n:10;x1=n:3.3		n:0.1
+mod(ref("x0"), ref("x1"))	x0=n:305.463;x1=n:-54381		n:-54075.537
+mod(ref("x0"), ref("x1"))	x0=n:399.475;x1=n:123650		n:399.475
+mod(ref("x0"), ref("x1"))	x0=n:-2677.10;x1=n:429483		n:426805.9
+mod(ref("x0"), ref("x1"))	x0=n:6417.38;x1=n:-24285.5		n:-17868.12
+mod(ref("x0"), ref("x1"))	x0=n:44089.9;x1=n:518100		n:44089.9
+mod(ref("x0"), ref("x1"))	x0=n:51637.4;x1=n:5310.23		n:3845.33
+mod(ref("x0"), ref("x1"))	x0=n:181.842;x1=n:-75013.6		n:-74831.758
+mod(ref("x0"), ref("x1"))	x0=n:-476.660;x1=n:-8026.05		n:-476.66
+mod(ref("x0"), ref("x1"))	x0=n:-7959.65;x1=n:124.052		n:103.73
+mod(ref("x0"), ref("x1"))	x0=n:14077.6;x1=n:29429.5		n:14077.6
+mod(ref("x0"), ref("x1"))	x0=n:-820799;x1=n:858.342		n:634.294
+mod(ref("x0"), ref("x1"))	x0=n:43573.0;x1=n:-59214.1		n:-15641.1
+mod(ref("x0"), ref("x1"))	x0=n:-26959.8;x1=n:41.414		n:0.714
+mod(ref("x0"), ref("x1"))	x0=n:-676730;x1=n:1050.84		n:10.96
+mod(ref("x0"), ref("x1"))	x0=n:-6464.45;x1=n:-17221.5		n:-6464.45
+mod(ref("x0"), ref("x1"))	x0=n:200617;x1=n:-10.660		n:-4.2
+mod(ref("x0"), ref("x1"))	x0=n:24371.1;x1=n:51643.6		n:24371.1
+mod(ref("x0"), ref("x1"))	x0=n:623.872;x1=n:-4736.43		n:-4112.558
+mod(ref("x0"), ref("x1"))	x0=n:5120.98;x1=n:102230		n:5120.98
+mod(ref("x0"), ref("x1"))	x0=n:-1132.86;x1=n:-3320.35		n:-1132.86
+mod(ref("x0"), ref("x1"))	x0=e;x1=n:3		n:0
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=n:3		n:1
+mod(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:3		n:0.5
+mod(ref("x0"), ref("x1"))	x0=n:0;x1=n:3		n:0
+mod(ref("x0"), ref("x1"))	x0=t:ab;x1=n:3		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=b:true;x1=n:3		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=d:100;x1=n:3		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=m:12.50:USD;x1=n:3		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=m:3:EUR;x1=n:3		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=m:1:XXX;x1=n:3		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=er:R_FORMULA_NA;x1=n:3		er:R_FORMULA_NA
+mod(ref("x0"), ref("x1"))	x0=er:R_DIV_ZERO;x1=n:3		er:R_DIV_ZERO
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=e		er:R_DIV_ZERO
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=n:7		n:0
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=n:-2.5		n:-0.5
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=n:0		er:R_DIV_ZERO
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=t:ab		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=b:true		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=d:100		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=m:12.50:USD		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=m:3:EUR		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=m:1:XXX		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=er:R_FORMULA_NA		er:R_FORMULA_NA
+mod(ref("x0"), ref("x1"))	x0=n:7;x1=er:R_DIV_ZERO		er:R_DIV_ZERO
+pi()			n:3.141592653589793238462643383279503
+fact(ref("x0"))	x0=n:0		n:1
+fact(ref("x0"))	x0=n:1		n:1
+fact(ref("x0"))	x0=n:2		n:2
+fact(ref("x0"))	x0=n:3		n:6
+fact(ref("x0"))	x0=n:4		n:24
+fact(ref("x0"))	x0=n:5		n:120
+fact(ref("x0"))	x0=n:6		n:720
+fact(ref("x0"))	x0=n:7		n:5040
+fact(ref("x0"))	x0=n:8		n:40320
+fact(ref("x0"))	x0=n:9		n:362880
+fact(ref("x0"))	x0=n:10		n:3628800
+fact(ref("x0"))	x0=n:11		n:39916800
+fact(ref("x0"))	x0=n:12		n:479001600
+fact(ref("x0"))	x0=n:13		n:6227020800
+fact(ref("x0"))	x0=n:14		n:87178291200
+fact(ref("x0"))	x0=n:15		n:1307674368000
+fact(ref("x0"))	x0=n:16		n:20922789888000
+fact(ref("x0"))	x0=n:17		n:355687428096000
+fact(ref("x0"))	x0=n:18		n:6402373705728000
+fact(ref("x0"))	x0=n:19		n:121645100408832000
+fact(ref("x0"))	x0=n:20		n:2432902008176640000
+fact(ref("x0"))	x0=n:21		n:51090942171709440000
+fact(ref("x0"))	x0=n:22		n:1124000727777607680000
+fact(ref("x0"))	x0=n:23		n:25852016738884976640000
+fact(ref("x0"))	x0=n:24		n:620448401733239439360000
+fact(ref("x0"))	x0=n:25		n:15511210043330985984000000
+fact(ref("x0"))	x0=n:26		n:403291461126605635584000000
+fact(ref("x0"))	x0=n:27		n:10888869450418352160768000000
+fact(ref("x0"))	x0=n:28		n:304888344611713860501504000000
+fact(ref("x0"))	x0=n:29		n:8841761993739701954543616000000
+fact(ref("x0"))	x0=n:30		n:265252859812191058636308480000000
+fact(ref("x0"))	x0=n:31		n:8222838654177922817725562880000000
+fact(ref("x0"))	x0=n:32		n:263130836933693530167218012160000000
+fact(ref("x0"))	x0=n:33		n:8683317618811886495518194401280000000
+fact(ref("x0"))	x0=n:34		n:295232799039604140847618609643520000000
+fact(ref("x0"))	x0=n:35		n:10333147966386144929666651337523200000000
+fact(ref("x0"))	x0=n:36		n:371993326789901217467999448150835200000000
+fact(ref("x0"))	x0=n:37		n:13763753091226345046315979581580900000000000
+fact(ref("x0"))	x0=n:38		n:523022617466601111760007224100074300000000000
+fact(ref("x0"))	x0=n:39		n:20397882081197443358640281739902900000000000000
+fact(ref("x0"))	x0=n:40		n:815915283247897734345611269596115900000000000000
+fact(ref("x0"))	x0=n:41		n:33452526613163807108170062053440750000000000000000
+fact(ref("x0"))	x0=n:42		n:1405006117752879898543142606244512000000000000000000
+fact(ref("x0"))	x0=n:43		n:60415263063373835637355132068514000000000000000000000
+fact(ref("x0"))	x0=n:44		n:2658271574788448768043625811014616000000000000000000000
+fact(ref("x0"))	x0=n:45		n:119622220865480194561963161495657700000000000000000000000
+fact(ref("x0"))	x0=n:46		n:5502622159812088949850305428800255000000000000000000000000
+fact(ref("x0"))	x0=n:47		n:258623241511168180642964355153612000000000000000000000000000
+fact(ref("x0"))	x0=n:48		n:12413915592536072670862289047373380000000000000000000000000000
+fact(ref("x0"))	x0=n:49		n:608281864034267560872252163321295400000000000000000000000000000
+fact(ref("x0"))	x0=n:50		n:30414093201713378043612608166064770000000000000000000000000000000
+fact(ref("x0"))	x0=n:51		n:1551118753287382280224243016469303000000000000000000000000000000000
+fact(ref("x0"))	x0=n:52		n:80658175170943878571660636856403770000000000000000000000000000000000
+fact(ref("x0"))	x0=n:53		n:4274883284060025564298013753389400000000000000000000000000000000000000
+fact(ref("x0"))	x0=n:54		n:230843697339241380472092742683027600000000000000000000000000000000000000
+fact(ref("x0"))	x0=n:55		n:12696403353658275925965100847566520000000000000000000000000000000000000000
+fact(ref("x0"))	x0=n:56		n:7.109985878048634518540456474637249e+74
+fact(ref("x0"))	x0=n:57		n:4.052691950487721675568060190543232e+76
+fact(ref("x0"))	x0=n:58		n:2.350561331282878571829474910515075e+78
+fact(ref("x0"))	x0=n:59		n:1.386831185456898357379390197203894e+80
+fact(ref("x0"))	x0=n:60		n:8.320987112741390144276341183223364e+81
+fact(ref("x0"))	x0=n:63		n:1.982608315404440064116146708361898e+87
+fact(ref("x0"))	x0=n:66		n:5.443449390774430640037292402478428e+92
+fact(ref("x0"))	x0=n:69		n:1.711224524281413113724683388812728e+98
+fact(ref("x0"))	x0=n:72		n:6.123445837688608686152407038527467e+103
+fact(ref("x0"))	x0=n:75		n:2.480914081139539809194647711659403e+109
+fact(ref("x0"))	x0=n:78		n:1.132428117820629783145752115873205e+115
+fact(ref("x0"))	x0=n:81		n:5.797126020747367985879734231578109e+120
+fact(ref("x0"))	x0=n:84		n:3.314240134565353266999387579130131e+126
+fact(ref("x0"))	x0=n:87		n:2.10775729837952771721360051869939e+132
+fact(ref("x0"))	x0=n:90		n:1.485715964481761497309522733620826e+138
+fact(ref("x0"))	x0=n:93		n:1.15677250708164157475920516230624e+144
+fact(ref("x0"))	x0=n:96		n:9.916779348709496892095714015418938e+149
+fact(ref("x0"))	x0=n:99		n:9.33262154439441526816992388562667e+155
+fact(ref("x0"))	x0=n:102		n:9.614466715035126609268655586972595e+161
+fact(ref("x0"))	x0=n:105		n:1.08139675824029090050410130580033e+168
+fact(ref("x0"))	x0=n:108		n:1.324641819451828974499891837121833e+174
+fact(ref("x0"))	x0=n:111		n:1.762952551090244663872161047107076e+180
+fact(ref("x0"))	x0=n:114		n:2.543559733472187557120132004189335e+186
+fact(ref("x0"))	x0=n:117		n:3.969937160808720895401959629498631e+192
+fact(ref("x0"))	x0=n:120		n:6.689502913449127057588118054090373e+198
+fact(ref("x0"))	x0=n:123		n:1.21463043670253296757662432418813e+205
+fact(ref("x0"))	x0=n:126		n:2.372173242880046885677147305139417e+211
+fact(ref("x0"))	x0=n:129		n:4.974504222477287440390234150412681e+217
+fact(ref("x0"))	x0=n:132		n:1.118248651196004307449963076076169e+224
+fact(ref("x0"))	x0=n:135		n:2.69047270731805048359538766214698e+230
+fact(ref("x0"))	x0=n:138		n:6.91778647261948849222819828311491e+236
+fact(ref("x0"))	x0=n:141		n:1.898143759076170969428526414110768e+243
+fact(ref("x0"))	x0=n:144		n:5.550293832739304789551054660550388e+249
+fact(ref("x0"))	x0=n:147		n:1.72724589045463891120349865930862e+256
+fact(ref("x0"))	x0=n:150		n:5.713383956445854590478932865261054e+262
+fact(ref("x0"))	x0=n:153		n:2.006343905095682394778288746989117e+269
+fact(ref("x0"))	x0=n:156		n:7.471062926282894447083809372938315e+275
+fact(ref("x0"))	x0=n:159		n:2.946702272495038326504339507351215e+282
+fact(ref("x0"))	x0=n:162		n:1.22969421873944943411017892849175e+289
+fact(ref("x0"))	x0=n:165		n:5.423910666131588774984495014212842e+295
+fact(ref("x0"))	x0=n:168		n:2.526075744973198387538018869171341e+302
+fact(ref("x0"))	x0=n:171		n:1.241018070217667823424840524103104e+309
+fact(ref("x0"))	x0=n:174		n:6.425425663347064733166342506526881e+315
+fact(ref("x0"))	x0=n:177		n:3.502885054630285809932963280858195e+322
+fact(ref("x0"))	x0=n:180		n:2.008960624991342996569513368984668e+329
+fact(ref("x0"))	x0=n:183		n:1.211079010624906224171770242040001e+336
+fact(ref("x0"))	x0=n:186		n:7.667874091030956263970112981261743e+342
+fact(ref("x0"))	x0=n:189		n:5.094906671186973240064919218218595e+349
+fact(ref("x0"))	x0=n:192		n:3.549967931469604970533553633839734e+356
+fact(ref("x0"))	x0=n:195		n:2.591899036156656511480987645585433e+363
+fact(ref("x0"))	x0=n:198		n:1.981552430564800260181817120432626e+370
+fact(ref("x0"))	x0=n:201		n:1.585202313403228912140250060003692e+377
+fact(ref("x0"))	x0=n:204		n:1.326057243693621217332951116794432e+384
+fact(ref("x0"))	x0=n:207		n:1.159187526204459616964989881208138e+391
+fact(ref("x0"))	x0=n:210		n:1.058236202922365637842742842433484e+398
+fact(ref("x0"))	x0=n:213		n:1.008278564960325431865207501230747e+405
+fact(ref("x0"))	x0=n:216		n:1.002043370314610779394553058043136e+412
+fact(ref("x0"))	x0=n:219		n:1.03811833450665520790784812050697e+419
+fact(ref("x0"))	x0=n:222		n:1.120507558006441391828246578742885e+426
+fact(ref("x0"))	x0=n:225		n:1.259360854594599609103602894780703e+433
+fact(ref("x0"))	x0=n:228		n:1.473056256822997000534113214143304e+440
+fact(ref("x0"))	x0=n:231		n:1.792233667382633521618843263044233e+447
+fact(ref("x0"))	x0=n:234		n:2.267015005102433920884299679394585e+454
+fact(ref("x0"))	x0=n:237		n:2.979769056736649350478165267195602e+461
+fact(ref("x0"))	x0=n:240		n:4.067885363647058120493575921486885e+468
+fact(ref("x0"))	x0=n:243		n:5.765107207340556485993259937898882e+475
+fact(ref("x0"))	x0=n:246		n:8.478097477828534281623856145554842e+482
+fact(ref("x0"))	x0=n:249		n:1.293142504363643092928325820809747e+490
+fact(ref("x0"))	x0=n:252		n:2.044846242150228822847561620446454e+497
+fact(ref("x0"))	x0=n:255		n:3.350850684932979117652665123754815e+504
+fact(ref("x0"))	x0=n:258		n:5.687846541188252502401986910609581e+511
+fact(ref("x0"))	x0=n:261		n:9.996811196782401703656669742427724e+518
+fact(ref("x0"))	x0=n:264		n:1.818538318939288773531319521117353e+526
+fact(ref("x0"))	x0=n:267		n:3.422640054924213432754146438263112e+533
+fact(ref("x0"))	x0=n:270		n:6.662114104669102659441021975736135e+540
+fact(ref("x0"))	x0=n:273		n:1.340642270831597083985316350420011e+548
+fact(ref("x0"))	x0=n:276		n:2.78808010495763919168090300131448e+555
+fact(ref("x0"))	x0=n:279		n:5.990099214090066184288771300886318e+562
+fact(ref("x0"))	x0=n:282		n:1.329068837384190068811150283189534e+570
+fact(ref("x0"))	x0=n:285		n:3.044367737049900539998958460974513e+577
+fact(ref("x0"))	x0=n:288		n:7.196768426664862160376801841738848e+584
+fact(ref("x0"))	x0=n:291		n:1.755198980950855904194033108456347e+592
+fact(ref("x0"))	x0=n:294		n:4.414933438018403975533206080836481e+599
+fact(ref("x0"))	x0=n:297		n:1.144970603789068094376371878286565e+607
+fact(ref("x0"))	x0=n:300		n:3.060575122164406360353704612972686e+614
+fact(ref("x0"))	x0=n:303		n:8.429835712576162669156835438871827e+621
+fact(ref("x0"))	x0=n:306		n:2.391739963846389116213718652590119e+629
+fact(ref("x0"))	x0=n:309		n:6.988138948263088330526565370252219e+636
+fact(ref("x0"))	x0=n:312		n:2.102026605126378359351726442119571e+644
+fact(ref("x0"))	x0=n:315		n:6.507628432358467614284900912808465e+651
+fact(ref("x0"))	x0=n:318		n:2.072985253937355488788907759676362e+659
+fact(ref("x0"))	x0=n:321		n:6.792691744573800470287851701859192e+666
+fact(ref("x0"))	x0=n:324		n:2.288997460179102321149336905295557e+674
+fact(ref("x0"))	x0=n:327		n:7.930380485625411633272752415295303e+681
+fact(ref("x0"))	x0=n:330		n:2.824084622583871086560106553509844e+689
+fact(ref("x0"))	x0=n:333		n:1.033446543458805915609396553829752e+697
+fact(ref("x0"))	x0=n:336		n:3.885246413919554674957188781709167e+704
+fact(ref("x0"))	x0=n:339		n:1.500254256501091494391233318802145e+712
+fact(ref("x0"))	x0=n:342		n:5.948730164656789936802410011581688e+719
+fact(ref("x0"))	x0=n:345		n:2.421563865079234655870005369198586e+727
+fact(ref("x0"))	x0=n:348		n:1.011767546676617887960664754535788e+735
+fact(ref("x0"))	x0=n:351		n:4.337917944511865513005271511805781e+742
+fact(ref("x0"))	x0=n:354		n:1.908103655680962918591299880077124e+750
+fact(ref("x0"))	x0=n:357		n:8.608917198177075343360994694736047e+757
+fact(ref("x0"))	x0=n:360		n:3.983166922118810678205990336564718e+765
+fact(ref("x0"))	x0=n:363		n:1.88951743757027941388901428186151e+773
+fact(ref("x0"))	x0=n:366		n:9.188111095254496019212176412065202e+780
+fact(ref("x0"))	x0=n:369		n:4.57895617337775058102795568380407e+788
+fact(ref("x0"))	x0=n:372		n:2.338218327780777418798671813382719e+796
+fact(ref("x0"))	x0=n:375		n:1.223197999357777543039696182414435e+804
+fact(ref("x0"))	x0=n:378		n:6.554170834027627190220401900835296e+811
+fact(ref("x0"))	x0=n:381		n:3.596379714198470286834416093499121e+819
+fact(ref("x0"))	x0=n:384		n:2.020500212987602152136688950945852e+827
+fact(ref("x0"))	x0=n:387		n:1.162031496843578841058359045150244e+835
+fact(ref("x0"))	x0=n:390		n:6.840121777382206623906189648702049e+842
+fact(ref("x0"))	x0=n:393		n:4.120208640097297504481243534354932e+850
+fact(ref("x0"))	x0=n:396		n:2.539263159807035946064767087756566e+858
+fact(ref("x0"))	x0=n:399		n:1.600863071165597381558699257987575e+866
+fact(ref("x0"))	x0=n:402		n:1.032249315192146516408101751144452e+874
+fact(ref("x0"))	x0=n:405		n:6.806534307955082224492152423446888e+881
+fact(ref("x0"))	x0=n:408		n:4.58887939582966388351329158308126e+889
+fact(ref("x0"))	x0=n:411		n:3.162682753994239743534273287479944e+897
+fact(ref("x0"))	x0=n:414		n:2.227938709290985571295385714788371e+905
+fact(ref("x0"))	x0=n:417		n:1.603912682679222273448575575470438e+913
+fact(ref("x0"))	x0=n:420		n:1.179832395293178259148587778443983e+921
+fact(ref("x0"))	x0=n:423		n:8.866561501431991697591025800112599e+928
+fact(ref("x0"))	x0=n:426		n:6.806433669697271290639146137508037e+936
+fact(ref("x0"))	x0=n:429		n:5.336402178561144456445885025562536e+944
+fact(ref("x0"))	x0=n:432		n:4.272460196051823417128660566122021e+952
+fact(ref("x0"))	x0=n:435		n:3.492568302586660806842386856444504e+960
+fact(ref("x0"))	x0=n:438		n:2.914653584368574456999906198090529e+968
+fact(ref("x0"))	x0=n:441		n:2.482805684832755243723189296194164e+976
+fact(ref("x0"))	x0=n:444		n:2.15849822966416938124093484678784e+984
+fact(ref("x0"))	x0=n:447		n:1.914935232077271206014150875517662e+992
+fact(ref("x0"))	x0=n:450		n:1.733368733112632659344713146104579e+1000
+fact(ref("x0"))	x0=n:453		n:1.60067859391061805971350524309649e+1008
+fact(ref("x0"))	x0=n:456		n:1.507773927777170659033285627982975e+1016
+fact(ref("x0"))	x0=n:459		n:1.448540335448437732194659846776275e+1024
+fact(ref("x0"))	x0=n:462		n:1.419159881532604159360102000036081e+1032
+fact(ref("x0"))	x0=n:465		n:1.417696443862767737950969862853644e+1040
+fact(ref("x0"))	x0=n:468		n:1.443882658169499166327952709151619e+1048
+fact(ref("x0"))	x0=n:471		n:1.499075505942825722810588599844752e+1056
+fact(ref("x0"))	x0=n:474		n:1.586371829473616907970335642438496e+1064
+fact(ref("x0"))	x0=n:477		n:1.71089725897180741439528307936299e+1072
+fact(ref("x0"))	x0=n:480		n:1.880306199401774252230909461202123e+1080
+fact(ref("x0"))	x0=n:483		n:2.105560977928640686077020409598429e+1088
+fact(ref("x0"))	x0=n:486		n:2.402100606040589897197638086812797e+1096
+fact(ref("x0"))	x0=n:489		n:2.791572009766702095455085179310357e+1104
+fact(ref("x0"))	x0=n:492		n:3.304391604362472617156051600988172e+1112
+fact(ref("x0"))	x0=n:495		n:3.983552793542744265330724639088913e+1120
+fact(ref("x0"))	x0=n:498		n:4.890327959884208692189333809310809e+1128
+fact(ref("x0"))	x0=n:501		n:6.112885498215461444193206314969465e+1136
+fact(ref("x0"))	x0=n:504		n:7.779442938686462269434346758989106e+1144
+fact(ref("x0"))	x0=n:507		n:1.007855694440133713780239224053515e+1153
+fact(ref("x0"))	x0=n:510		n:1.329076639376148698661878484874023e+1161
+fact(ref("x0"))	x0=n:513		n:1.783849663877026551364202555700895e+1169
+fact(ref("x0"))	x0=n:516		n:2.436566677748420523803949181961053e+1177
+fact(ref("x0"))	x0=n:519		n:3.386616041888675300280791751899919e+1185
+fact(ref("x0"))	x0=n:522		n:4.78936053431746514247781636943707e+1193
+fact(ref("x0"))	x0=n:525		n:6.890802624041542275438235291304081e+1201
+fact(ref("x0"))	x0=n:528		n:1.008556174026489581769423681188199e+1210
+fact(ref("x0"))	x0=n:531		n:1.501502829857694554256081515897045e+1218
+fact(ref("x0"))	x0=n:534		n:2.273559128499505853722243984717891e+1226
+fact(ref("x0"))	x0=n:537		n:3.501056430247343263553907978759862e+1234
+fact(ref("x0"))	x0=n:540		n:5.482314067082319508960202454882409e+1242
+fact(ref("x0"))	x0=n:543		n:8.728915567902604568435863669344626e+1250
+fact(ref("x0"))	x0=n:546		n:1.413020092614183254537626213935263e+1259
+fact(ref("x0"))	x0=n:549		n:2.325351267340297564903021951780239e+1267
+fact(ref("x0"))	x0=n:552		n:3.889931312652474017282111629728248e+1275
+fact(ref("x0"))	x0=n:555		n:6.61408560927794670909833167124277e+1283
+fact(ref("x0"))	x0=n:558		n:1.142967805483746276706616936817228e+1292
+fact(ref("x0"))	x0=n:561		n:2.007227940658625152321942842706097e+1300
+fact(ref("x0"))	x0=n:564		n:3.581958155787065837693052289583456e+1308
+fact(ref("x0"))	x0=n:567		n:6.494839840283956596617332956859015e+1316
+fact(ref("x0"))	x0=n:570		n:1.196475758266799925213150971606112e+1325
+fact(ref("x0"))	x0=n:573		n:2.239188540257276607605402221241975e+1333
+fact(ref("x0"))	x0=n:576		n:4.256894463620625471399338897976463e+1341
+fact(ref("x0"))	x0=n:579		n:8.220062102458867243909500848164436e+1349
+fact(ref("x0"))	x0=n:582		n:1.612137978880794846802226932764011e+1358
+fact(ref("x0"))	x0=n:585		n:3.210993875381186601020619678274366e+1366
+fact(ref("x0"))	x0=n:588		n:6.494601680019263416826575813252376e+1374
+fact(ref("x0"))	x0=n:591		n:1.33385096662568508991900938627023e+1383
+fact(ref("x0"))	x0=n:594		n:2.781442926542094239264050089092502e+1391
+fact(ref("x0"))	x0=n:597		n:5.888541084943834030993070132286079e+1399
+fact(ref("x0"))	x0=n:600		n:1.265572316225430742541867824515083e+1408
+fact(ref("x0"))	x0=n:603		n:2.761056168784609559884191161750592e+1416
+fact(ref("x0"))	x0=n:606		n:6.114207579895468473759659674021023e+1424
+fact(ref("x0"))	x0=n:609		n:1.374199360496994325948573581039201e+1433
+fact(ref("x0"))	x0=n:612		n:3.134528403143108701972672299461418e+1441
+fact(ref("x0"))	x0=n:615		n:7.255647427005628667715151824307708e+1449
+fact(ref("x0"))	x0=n:618		n:1.704239089045913878779424907815997e+1458
+fact(ref("x0"))	x0=n:621		n:4.06166836985899354435137936186528e+1466
+fact(ref("x0"))	x0=n:624		n:9.821266187182813910959935812633555e+1474
+fact(ref("x0"))	x0=n:627		n:2.409291638126018016049747953956435e+1483
+fact(ref("x0"))	x0=n:630		n:5.995704383924438159901811144365907e+1491
+fact(ref("x0"))	x0=n:633		n:1.513527650712638545506035423236552e+1500
+fact(ref("x0"))	x0=n:636		n:3.875345776286551326944347734619511e+1508
+fact(ref("x0"))	x0=n:639		n:1.006401852581250282111434390093461e+1517
+fact(ref("x0"))	x0=n:642		n:2.650601620338824183008394899712265e+1525
+fact(ref("x0"))	x0=n:645		n:7.079474373792271274157514082235151e+1533
+fact(ref("x0"))	x0=n:648		n:1.917400421805889505515546039743781e+1542
+fact(ref("x0"))	x0=n:651		n:5.2656484452816823162402824605971e+1550
+fact(ref("x0"))	x0=n:654		n:1.466190448332953550296511295338262e+1559
+fact(ref("x0"))	x0=n:657		n:4.139052116786851873398530675112806e+1567
+fact(ref("x0"))	x0=n:660		n:1.184557477610329866810899661146485e+1576
+fact(ref("x0"))	x0=n:663		n:3.436601030011740701853756243322802e+1584
+fact(ref("x0"))	x0=n:666		n:1.010632056840781493390822708129876e+1593
+fact(ref("x0"))	x0=n:669		n:3.012461352241755789373224983016117e+1601
+fact(ref("x0"))	x0=n:672		n:9.100978320855631729535659477729814e+1609
+fact(ref("x0"))	x0=n:675		n:2.786549828600310478052063092031609e+1618
+fact(ref("x0"))	x0=n:678		n:8.646331292635235392312053236158372e+1626
+fact(ref("x0"))	x0=n:681		n:2.718677361500603342915396750955549e+1635
+fact(ref("x0"))	x0=n:684		n:8.662013393029866278730337204993106e+1643
+fact(ref("x0"))	x0=n:687		n:2.796341932187322486107224683370839e+1652
+fact(ref("x0"))	x0=n:690		n:9.146333355710483883867221524642755e+1660
+fact(ref("x0"))	x0=n:693		n:3.030849715763187895303574036260862e+1669
+fact(ref("x0"))	x0=n:696		n:1.017461341409224658609073913977152e+1678
+fact(ref("x0"))	x0=n:699		n:3.460057321071817399811250134017646e+1686
+fact(ref("x0"))	x0=n:702		n:1.191890789469858440257341069415246e+1695
+fact(ref("x0"))	x0=n:705		n:4.15866143350665139171172034259239e+1703
+fact(ref("x0"))	x0=n:708		n:1.469639910352310908184934232791514e+1712
+fact(ref("x0"))	x0=n:711		n:5.259992465097695993186331848893381e+1720
+fact(ref("x0"))	x0=n:714		n:1.906570448691208073381538343492418e+1729
+fact(ref("x0"))	x0=n:717		n:6.998276173356345527993393782699037e+1737
+fact(ref("x0"))	x0=n:720		n:2.601218943565795100204903227081044e+1746
+fact(ref("x0"))	x0=n:723		n:9.790112169114596411329212747620361e+1754
+fact(ref("x0"))	x0=n:726		n:3.730790491114550702478666937910023e+1763
+fact(ref("x0"))	x0=n:729		n:1.43944203082852020936487497534118e+1772
+fact(ref("x0"))	x0=n:732		n:5.622707580668690111847128666228417e+1780
+fact(ref("x0"))	x0=n:735		n:2.223478177805399543646818656557236e+1789
+fact(ref("x0"))	x0=n:738		n:8.90091257628183802121460179485077e+1797
+fact(ref("x0"))	x0=n:741		n:3.60685681113592508174853009891128e+1806
+fact(ref("x0"))	x0=n:744		n:1.479430460033356120960130620224524e+1815
+fact(ref("x0"))	x0=n:747		n:6.142006308792355335154708107172314e+1823
+fact(ref("x0"))	x0=n:750		n:2.580803488885150995923321644844628e+1832
+fact(ref("x0"))	x0=n:753		n:1.097507990762014696823014872413678e+1841
+fact(ref("x0"))	x0=n:756		n:4.723324506692256324840908833727143e+1849
+fact(ref("x0"))	x0=n:759		n:2.057096403892276136043331863492439e+1858
+fact(ref("x0"))	x0=n:762		n:9.06583614430214261444020319425949e+1866
+fact(ref("x0"))	x0=n:765		n:4.042845986381807497868455244253596e+1875
+fact(ref("x0"))	x0=n:768		n:1.824200416981257450057730991627029e+1884
+fact(ref("x0"))	x0=n:771		n:8.32806284331383331878969558347599e+1892
+fact(ref("x0"))	x0=n:774		n:3.846641817876432594974451609072306e+1901
+fact(ref("x0"))	x0=n:777		n:1.797488792463478859153902548609858e+1910
+fact(ref("x0"))	x0=n:780		n:8.497239289796407209824953394041583e+1918
+fact(ref("x0"))	x0=n:783		n:4.063473179051479631067899849968672e+1927
+fact(ref("x0"))	x0=n:786		n:1.96564761158593790257752063096047e+1936
+fact(ref("x0"))	x0=n:789		n:9.617974384062335467636723938025836e+1944
+fact(ref("x0"))	x0=n:792		n:4.760059402182516545814237837933308e+1953
+fact(ref("x0"))	x0=n:795		n:2.382720991076658245936956830897843e+1962
+fact(ref("x0"))	x0=n:798		n:1.206278177933958079074842612288843e+1971
+fact(ref("x0"))	x0=n:801		n:6.176134620796441893198561576177977e+1979
+fact(ref("x0"))	x0=n:804		n:3.197884073090909219728471208528172e+1988
+fact(ref("x0"))	x0=n:807		n:1.674430680376864725632394147203072e+1997
+fact(ref("x0"))	x0=n:810		n:8.865680458796777943361984610623266e+2005
+fact(ref("x0"))	x0=n:813		n:4.746565772804488495122218267527207e+2014
+fact(ref("x0"))	x0=n:816		n:2.569518066658360181440009149821943e+2023
+fact(ref("x0"))	x0=n:819		n:1.40640673532501310666288889224746e+2032
+fact(ref("x0"))	x0=n:822		n:7.782869790162253760547590293519224e+2040
+fact(ref("x0"))	x0=n:825		n:4.354324188998942987583867298502785e+2049
+fact(ref("x0"))	x0=n:828		n:2.462842581463144328839338353215051e+2058
+fact(ref("x0"))	x0=n:831		n:1.408219326967724291944265822318941e+2067
+fact(ref("x0"))	x0=n:834		n:8.139630281283665678160227281900656e+2075
+fact(ref("x0"))	x0=n:837		n:4.75579241294595693017919415060979e+2084
+fact(ref("x0"))	x0=n:840		n:2.808718114674250203922768472711187e+2093
+fact(ref("x0"))	x0=n:843		n:1.67665541985785997664655346737318e+2102
+fact(ref("x0"))	x0=n:846		n:1.011610517034757377110491495574579e+2111
+fact(ref("x0"))	x0=n:849		n:6.168794296712958737611383295189573e+2119
+fact(ref("x0"))	x0=n:852		n:3.801792146057275534829217378802221e+2128
+fact(ref("x0"))	x0=n:855		n:2.367889249307504668308110954418455e+2137
+fact(ref("x0"))	x0=n:858		n:1.490401435532716247655529041432872e+2146
+fact(ref("x0"))	x0=n:861		n:9.479774937339628074828121962226512e+2154
+fact(ref("x0"))	x0=n:864		n:6.092981096719599385314988806517313e+2163
+fact(ref("x0"))	x0=n:867		n:3.957153778846040637974039504719205e+2172
+fact(ref("x0"))	x0=n:870		n:2.596819011193403785861881359301483e+2181
+fact(ref("x0"))	x0=n:873		n:1.721831170324174885189173022125133e+2190
+fact(ref("x0"))	x0=n:876		n:1.153490859454741563260815980155091e+2199
+fact(ref("x0"))	x0=n:879		n:7.807233019155454965688227173918496e+2207
+fact(ref("x0"))	x0=n:882		n:5.338562204510121872954514049314859e+2216
+fact(ref("x0"))	x0=n:885		n:3.687911976732504242795028082344091e+2225
+fact(ref("x0"))	x0=n:888		n:2.57365811240746258261058312635496e+2234
+fact(ref("x0"))	x0=n:891		n:1.814346895290056446758701652584348e+2243
+fact(ref("x0"))	x0=n:894		n:1.292034641539051585485865972096924e+2252
+fact(ref("x0"))	x0=n:897		n:9.293892525094676339472445993885369e+2260
+fact(ref("x0"))	x0=n:900		n:6.752680220964584158387906136180081e+2269
+fact(ref("x0"))	x0=n:903		n:4.9555887990073386056452217876953e+2278
+fact(ref("x0"))	x0=n:906		n:3.673165275268958777205724777148046e+2287
+fact(ref("x0"))	x0=n:909		n:2.749777087008416976780878027983163e+2296
+fact(ref("x0"))	x0=n:912		n:2.07898854504557315522405751290823e+2305
+fact(ref("x0"))	x0=n:915		n:1.587413844927748779611678994760317e+2314
+fact(ref("x0"))	x0=n:918		n:1.224045761215215616079526767842694e+2323
+fact(ref("x0"))	x0=n:921		n:9.531486195870534996553677466332656e+2331
+fact(ref("x0"))	x0=n:924		n:7.494889194041172466876094773624433e+2340
+fact(ref("x0"))	x0=n:927		n:5.951105783397580738318020492928603e+2349
+fact(ref("x0"))	x0=n:930		n:4.771383329496903266689727513375688e+2358
+fact(ref("x0"))	x0=n:933		n:3.862705037293992580998746661485067e+2367
+fact(ref("x0"))	x0=n:936		n:3.157372934369288651072530161799763e+2376
+fact(ref("x0"))	x0=n:939		n:2.605756941263232796478820449529189e+2385
+fact(ref("x0"))	x0=n:942		n:2.171212262625131101405128041681809e+2394
+fact(ref("x0"))	x0=n:945		n:1.826492018233797216623821885888368e+2403
+fact(ref("x0"))	x0=n:948		n:1.551197983232139807890939705574268e+2412
+fact(ref("x0"))	x0=n:951		n:1.329956897235571797257676933674017e+2421
+fact(ref("x0"))	x0=n:954		n:1.151107251519471553874141640707036e+2430
+fact(ref("x0"))	x0=n:957		n:1.005747568857080512268005240222003e+2439
+fact(ref("x0"))	x0=n:960		n:8.870423212372941334962108578949496e+2447
+fact(ref("x0"))	x0=n:963		n:7.897126368308785973832987780942866e+2456
+fact(ref("x0"))	x0=n:966		n:7.096603829019911577857267455854514e+2465
+fact(ref("x0"))	x0=n:969		n:6.436891217369973419013156712941975e+2474
+fact(ref("x0"))	x0=n:972		n:5.892958718438937671969276099648535e+2483
+fact(ref("x0"))	x0=n:975		n:5.445149544297467656860611225734388e+2492
+fact(ref("x0"))	x0=n:978		n:5.078004107022132223793785065300005e+2501
+fact(ref("x0"))	x0=n:981		n:4.779371865052349790287340835270478e+2510
+fact(ref("x0"))	x0=n:984		n:4.539739436165163989596502043014299e+2519
+fact(ref("x0"))	x0=n:987		n:4.35172281340659532239765050545637e+2528
+fact(ref("x0"))	x0=n:990		n:4.209685539948517167559410423360618e+2537
+fact(ref("x0"))	x0=n:993		n:4.109455015246370788264335970647971e+2546
+fact(ref("x0"))	x0=n:996		n:4.048116796554201628314207900229763e+2555
+fact(ref("x0"))	x0=n:999		n:4.02387260077093773543702433923004e+2564
+fact(ref("x0"))	x0=n:1000		n:4.02387260077093773543702433923004e+2567
+fact(ref("x0"))	x0=n:1001		n:4.02789647337170867317246136356927e+2570
+fact(ref("x0"))	x0=n:1002		n:4.035952266318452090518806286296408e+2573
+fact(ref("x0"))	x0=n:1003		n:4.048060123117407446790362705155298e+2576
+fact(ref("x0"))	x0=n:1004		n:4.064252363609877076577524155975919e+2579
+fact(ref("x0"))	x0=n:1005		n:4.084573625427926461960411776755798e+2582
+fact(ref("x0"))	x0=n:1006		n:4.109081067180494020732174247416333e+2585
+fact(ref("x0"))	x0=n:1007		n:4.137844634650757478877299467148248e+2588
+fact(ref("x0"))	x0=n:1008		n:4.170947391727963538708317862885434e+2591
+fact(ref("x0"))	x0=n:1009		n:4.208485918253515210556692723651402e+2594
+fact(ref("x0"))	x0=n:1010		n:4.250570777436050362662259650887916e+2597
+fact(ref("x0"))	x0=n:1011		n:4.297327055987846916651544507047684e+2600
+fact(ref("x0"))	x0=n:1012		n:4.348894980659701079651363041132256e+2603
+fact(ref("x0"))	x0=n:1013		n:4.405430615408277193686830760666975e+2606
+fact(ref("x0"))	x0=n:1014		n:4.467106644023993074398446391316313e+2609
+fact(ref("x0"))	x0=n:1015		n:4.534113243684352970514423087186057e+2612
+fact(ref("x0"))	x0=n:1016		n:4.606659055583302618042653856581034e+2615
+fact(ref("x0"))	x0=n:1017		n:4.684972259528218762549378972142912e+2618
+fact(ref("x0"))	x0=n:1018		n:4.769301760199726700275267793641484e+2621
+fact(ref("x0"))	x0=n:1019		n:4.859918493643521507580497881720673e+2624
+fact(ref("x0"))	x0=n:1020		n:4.957116863516391937732107839355086e+2627
+fact(ref("x0"))	x0=n:1021		n:5.061216317650236168424482103981543e+2630
+fact(ref("x0"))	x0=n:1022		n:5.172563076638541364129820710269137e+2633
+fact(ref("x0"))	x0=n:1023		n:5.291532027401227815504806586605327e+2636
+fact(ref("x0"))	x0=n:1024		n:5.418528796058857283076921944683855e+2639
+fact(ref("x0"))	x0=n:1025		n:5.553992015960328715153844993300951e+2642
+fact(ref("x0"))	x0=n:1026		n:5.698395808375297261747844963126776e+2645
+fact(ref("x0"))	x0=n:1027		n:5.852252495201430287815036777131199e+2648
+fact(ref("x0"))	x0=n:1028		n:6.016115565067070335873857806890872e+2651
+fact(ref("x0"))	x0=n:1029		n:6.190582916454015375614199683290708e+2654
+fact(ref("x0"))	x0=n:1030		n:6.376300403947635836882625673789429e+2657
+fact(ref("x0"))	x0=n:1031		n:6.573965716470012547825987069676901e+2660
+fact(ref("x0"))	x0=n:1032		n:6.784332619397052949356418655906562e+2663
+fact(ref("x0"))	x0=n:1033		n:7.008215595837155696685180471551479e+2666
+fact(ref("x0"))	x0=n:1034		n:7.246494926095618990372476607584229e+2669
+fact(ref("x0"))	x0=n:1035		n:7.500122248508965655035513288849677e+2672
+fact(ref("x0"))	x0=n:1036		n:7.770126649455288418616791767248265e+2675
+fact(ref("x0"))	x0=n:1037		n:8.057621335485134090105613062636451e+2678
+fact(ref("x0"))	x0=n:1038		n:8.363810946233569185529626359016636e+2681
+fact(ref("x0"))	x0=n:1039		n:8.689999573136678383765281787018285e+2684
+fact(ref("x0"))	x0=n:1040		n:9.037599556062145519115893058499016e+2687
+fact(ref("x0"))	x0=n:1041		n:9.408141137860693485399644673897476e+2690
+fact(ref("x0"))	x0=n:1042		n:9.80328306565084261178642975020117e+2693
+fact(ref("x0"))	x0=n:1043		n:1.022482423747382884409324622945982e+2697
+fact(ref("x0"))	x0=n:1044		n:1.067471650392267731323334906355605e+2700
+fact(ref("x0"))	x0=n:1045		n:1.115507874659919779232884977141607e+2703
+fact(ref("x0"))	x0=n:1046		n:1.166821236894276089077597686090121e+2706
+fact(ref("x0"))	x0=n:1047		n:1.221661835028307065264244777336357e+2709
+fact(ref("x0"))	x0=n:1048		n:1.280301603109665804396928526648502e+2712
+fact(ref("x0"))	x0=n:1049		n:1.343036381662039428812378024454279e+2715
+fact(ref("x0"))	x0=n:1050		n:1.410188200745141400252996925676993e+2718
+fact(ref("x0"))	x0=n:1051		n:1.482107798983143611665899768886519e+2721
+fact(ref("x0"))	x0=n:1052		n:1.559177404530267079472526556868618e+2724
+fact(ref("x0"))	x0=n:1053		n:1.641813806970371234684570464382655e+2727
+fact(ref("x0"))	x0=n:1054		n:1.730471752546771281357537269459319e+2730
+fact(ref("x0"))	x0=n:1055		n:1.825647698936843701832201819279581e+2733
+fact(ref("x0"))	x0=n:1056		n:1.927883970077306949134805121159238e+2736
+fact(ref("x0"))	x0=n:1057		n:2.037773356371713445235489013065314e+2739
+fact(ref("x0"))	x0=n:1058		n:2.155964211041272825059147375823102e+2742
+fact(ref("x0"))	x0=n:1059		n:2.283166099492707921737637070996666e+2745
+fact(ref("x0"))	x0=n:1060		n:2.420156065462270397041895295256465e+2748
+fact(ref("x0"))	x0=n:1061		n:2.56778558545546889126145090826711e+2751
+fact(ref("x0"))	x0=n:1062		n:2.726988291753707962519660864579671e+2754
+fact(ref("x0"))	x0=n:1063		n:2.89878855413419156415839949904819e+2757
+fact(ref("x0"))	x0=n:1064		n:3.084311021598779824264537066987274e+2760
+fact(ref("x0"))	x0=n:1065		n:3.284791238002700512841731976341447e+2763
+fact(ref("x0"))	x0=n:1066		n:3.501587459710878746689286286779982e+2766
+fact(ref("x0"))	x0=n:1067		n:3.736193819511507622717468467994241e+2769
+fact(ref("x0"))	x0=n:1068		n:3.99025499923829014106225632381785e+2772
+fact(ref("x0"))	x0=n:1069		n:4.265582594185732160795552010161281e+2775
+fact(ref("x0"))	x0=n:1070		n:4.564173375778733412051240650872571e+2778
+fact(ref("x0"))	x0=n:1071		n:4.888229685459023484306878737084523e+2781
+fact(ref("x0"))	x0=n:1072		n:5.240182222812073175176974006154609e+2784
+fact(ref("x0"))	x0=n:1073		n:5.622715525077354516964893108603896e+2787
+fact(ref("x0"))	x0=n:1074		n:6.038796473933078751220295198640584e+2790
+fact(ref("x0"))	x0=n:1075		n:6.491706209478059657561817338538628e+2793
+fact(ref("x0"))	x0=n:1076		n:6.985075881398392191536515456267563e+2796
+fact(ref("x0"))	x0=n:1077		n:7.522926724266068390284827146400166e+2799
+fact(ref("x0"))	x0=n:1078		n:8.109715008758821724727043663819379e+2802
+fact(ref("x0"))	x0=n:1079		n:8.75038249445076864098048011326111e+2805
+fact(ref("x0"))	x0=n:1080		n:9.450413094006830132258918522321998e+2808
+fact(ref("x0"))	x0=n:1081		n:1.021589655462138337297189092263008e+2812
+fact(ref("x0"))	x0=n:1082		n:1.105360007210033680955558597828575e+2815
+fact(ref("x0"))	x0=n:1083		n:1.197104887808466476474869961448346e+2818
+fact(ref("x0"))	x0=n:1084		n:1.297661698384377660498759038210007e+2821
+fact(ref("x0"))	x0=n:1085		n:1.407962942747049761641153556457858e+2824
+fact(ref("x0"))	x0=n:1086		n:1.529047755823296041142292762313234e+2827
+fact(ref("x0"))	x0=n:1087		n:1.662074910579922796721672232634485e+2830
+fact(ref("x0"))	x0=n:1088		n:1.80833750271095600283317938910632e+2833
+fact(ref("x0"))	x0=n:1089		n:1.969279540452231087085332354736782e+2836
+fact(ref("x0"))	x0=n:1090		n:2.146514699092931884923012266663093e+2839
+fact(ref("x0"))	x0=n:1091		n:2.341847536710388686451006382929434e+2842
+fact(ref("x0"))	x0=n:1092		n:2.557297510087744445604498970158942e+2845
+fact(ref("x0"))	x0=n:1093		n:2.795126178525904679045717374383724e+2848
+fact(ref("x0"))	x0=n:1094		n:3.057868039307339718876014807575794e+2851
+fact(ref("x0"))	x0=n:1095		n:3.348365503041536992169236214295494e+2854
+fact(ref("x0"))	x0=n:1096		n:3.669808591333524543417482890867862e+2857
+fact(ref("x0"))	x0=n:1097		n:4.025780024692876424128978731282044e+2860
+fact(ref("x0"))	x0=n:1098		n:4.420306467112778313693618646947685e+2863
+fact(ref("x0"))	x0=n:1099		n:4.857916807356943366749286892995506e+2866
+fact(ref("x0"))	x0=n:1100		n:5.343708488092637703424215582295056e+2869
+fact(ref("x0"))	x0=n:1101		n:5.883423045389994111470061356106857e+2872
+fact(ref("x0"))	x0=n:1102		n:6.483532196019773510840007614429756e+2875
+fact(ref("x0"))	x0=n:1103		n:7.151336012209810182456528398716021e+2878
+fact(ref("x0"))	x0=n:1104		n:7.895074957479630441432007352182487e+2881
+fact(ref("x0"))	x0=n:1105		n:8.724057828014991637782368124161648e+2884
+fact(ref("x0"))	x0=n:1106		n:9.648807957784580751387299145322783e+2887
+fact(ref("x0"))	x0=n:1107		n:1.068123040926753089178574015387232e+2891
+fact(ref("x0"))	x0=n:1108		n:1.183480329346842422809860009049053e+2894
+fact(ref("x0"))	x0=n:1109		n:1.3124796852456482468961347500354e+2897
+fact(ref("x0"))	x0=n:1110		n:1.456852450622669554054709572539294e+2900
+fact(ref("x0"))	x0=n:1111		n:1.618563072641785874554782335091156e+2903
+fact(ref("x0"))	x0=n:1112		n:1.799842136777665892504917956621365e+2906
+fact(ref("x0"))	x0=n:1113		n:2.003224298233542138357973685719579e+2909
+fact(ref("x0"))	x0=n:1114		n:2.231591868232165942130782685891611e+2912
+fact(ref("x0"))	x0=n:1115		n:2.488224933078865025475822694769147e+2915
+fact(ref("x0"))	x0=n:1116		n:2.776859025316013368431018127362368e+2918
+fact(ref("x0"))	x0=n:1117		n:3.101751531277986932537447248263765e+2921
+fact(ref("x0"))	x0=n:1118		n:3.467758211968789390576866023558889e+2924
+fact(ref("x0"))	x0=n:1119		n:3.880421439193075328055513080362397e+2927
+fact(ref("x0"))	x0=n:1120		n:4.346072011896244367422174650005884e+2930
+fact(ref("x0"))	x0=n:1121		n:4.871946725335689935880257782656596e+2933
+fact(ref("x0"))	x0=n:1122		n:5.466324225826644108057649232140701e+2936
+fact(ref("x0"))	x0=n:1123		n:6.138682105603321333348740087694007e+2939
+fact(ref("x0"))	x0=n:1124		n:6.899878686698133178683983858568064e+2942
+fact(ref("x0"))	x0=n:1125		n:7.762363522535399826019481840889072e+2945
+fact(ref("x0"))	x0=n:1126		n:8.740421326374860204097936552841095e+2948
+fact(ref("x0"))	x0=n:1127		n:9.850454834824467450018374495051914e+2951
+fact(ref("x0"))	x0=n:1128		n:1.111131305368199928362072643041856e+2955
+fact(ref("x0"))	x0=n:1129		n:1.254467243760697719120780013994255e+2958
+fact(ref("x0"))	x0=n:1130		n:1.417547985449588422606481415813509e+2961
+fact(ref("x0"))	x0=n:1143		n:7.523037715954526777311882091399732e+3000
+fact(ref("x0"))	x0=n:1156		n:4.628446840218181023037753989288311e+3040
+fact(ref("x0"))	x0=n:1169		n:3.29565963002634107502480393622088e+3080
+fact(ref("x0"))	x0=n:1182		n:2.711495936283367284515959815024397e+3120
+fact(ref("x0"))	x0=n:1195		n:2.573624086875144426684599588425797e+3160
+fact(ref("x0"))	x0=n:1208		n:2.81368735109994197445875738682215e+3200
+fact(ref("x0"))	x0=n:1221		n:3.537860297934618489319410388522119e+3240
+fact(ref("x0"))	x0=n:1234		n:5.10849814664695768813061762610046e+3280
+fact(ref("x0"))	x0=n:1247		n:8.458643820551953682887859707083014e+3320
+fact(ref("x0"))	x0=n:1260		n:1.603775519340489057168143877389401e+3361
+fact(ref("x0"))	x0=n:1273		n:3.477082170993697292422068990779586e+3401
+fact(ref("x0"))	x0=n:1286		n:8.608360336307998394274922312178267e+3441
+fact(ref("x0"))	x0=n:1299		n:2.43039924762796711170307448405663e+3482
+fact(ref("x0"))	x0=n:1312		n:7.81476191657531154458212028145935e+3522
+fact(ref("x0"))	x0=n:1325		n:2.858086556213291175223396997232477e+3563
+fact(ref("x0"))	x0=n:1338		n:1.187430021344797532704305444907462e+3604
+fact(ref("x0"))	x0=n:1351		n:5.597265074066790949914224734586618e+3644
+fact(ref("x0"))	x0=n:1364		n:2.989864134530460428502466937894633e+3685
+fact(ref("x0"))	x0=n:1377		n:1.807662463765208848085152968875255e+3726
+fact(ref("x0"))	x0=n:1390		n:1.235565800371383670036610302974139e+3767
+fact(ref("x0"))	x0=n:1403		n:9.53671727610769172148413854588655e+3807
+fact(ref("x0"))	x0=n:1416		n:8.302855764664430025535812727472438e+3848
+fact(ref("x0"))	x0=n:1429		n:8.144635958320438654768785008086862e+3889
+fact(ref("x0"))	x0=n:1442		n:8.992081421304289347481255157258811e+3930
+fact(ref("x0"))	x0=n:1455		n:1.116170188025718611515725001624567e+3972
+fact(ref("x0"))	x0=n:1468		n:1.556065138034645751968101902896625e+4013
+fact(ref("x0"))	x0=n:1481		n:2.433917602726282844647498711263981e+4054
+fact(ref("x0"))	x0=n:1494		n:4.267034242321120140823992509750553e+4095
+fact(ref("x0"))	x0=n:1507		n:8.376403424721240457694836876086855e+4136
+fact(ref("x0"))	x0=n:1520		n:1.839402283369427272192960393744132e+4178
+fact(ref("x0"))	x0=n:1533		n:4.514059235354466149227406338401468e+4219
+fact(ref("x0"))	x0=n:1546		n:1.236858335878752319694556814548969e+4261
+fact(ref("x0"))	x0=n:1559		n:3.780354247423836461043589384470677e+4302
+fact(ref("x0"))	x0=n:1572		n:1.287683803719647568015474947971444e+4344
+fact(ref("x0"))	x0=n:1585		n:4.883836002894450104463365974671397e+4385
+fact(ref("x0"))	x0=n:1598		n:2.060655074426251647261649166185975e+4427
+fact(ref("x0"))	x0=n:1611		n:9.664189532371545950533724211881008e+4468
+fact(ref("x0"))	x0=n:1624		n:5.033511520569872507006938513348623e+4510
+fact(ref("x0"))	x0=n:1637		n:2.909093660129975611564300682409765e+4552
+fact(ref("x0"))	x0=n:1650		n:1.864089039676596754728790670062841e+4594
+fact(ref("x0"))	x0=n:1663		n:1.323259036147878002051380935649583e+4636
+fact(ref("x0"))	x0=n:1676		n:1.039788051322050275983856917551254e+4678
+fact(ref("x0"))	x0=n:1689		n:9.037001979285801853729674997349215e+4719
+fact(ref("x0"))	x0=n:1702		n:8.680538362118587342805434095222854e+4761
+fact(ref("x0"))	x0=n:1715		n:9.20831027907433338358177693314667e+4803
+fact(ref("x0"))	x0=n:1728		n:1.077947300623757493809617620248728e+4846
+fact(ref("x0"))	x0=n:1741		n:1.391482116331242238497209051852917e+4888
+fact(ref("x0"))	x0=n:1754		n:1.979261890105010055381794327532606e+4930
+fact(ref("x0"))	x0=n:1767		n:3.100003228014151145517154892432121e+4972
+fact(ref("x0"))	x0=n:1780		n:5.342525325023562603948452659006052e+5014
+fact(ref("x0"))	x0=n:1793		n:1.012402936442611275726880170801833e+5057
+fact(ref("x0"))	x0=n:1806		n:2.108063868518092711670458952835928e+5099
+fact(ref("x0"))	x0=n:1819		n:4.819957339303348033103939697640847e+5141
+fact(ref("x0"))	x0=n:1832		n:1.209320438954915023124915601507491e+5184
+fact(ref("x0"))	x0=n:1845		n:3.327301740405674194930986634662423e+5226
+fact(ref("x0"))	x0=n:1858		n:1.003259856662893198189619653683927e+5269
+fact(ref("x0"))	x0=n:1871		n:3.313042008876216809972682928177635e+5311
+fact(ref("x0"))	x0=n:1884		n:1.19745273475047670938261386788031e+5354
+fact(ref("x0"))	x0=n:1897		n:4.734097554269214693521109287971065e+5396
+fact(ref("x0"))	x0=n:1910		n:2.045957339888952634043730015790249e+5439
+fact(ref("x0"))	x0=n:1923		n:9.659914603079568284644655884834307e+5481
+fact(ref("x0"))	x0=n:1936		n:4.979751765945671172133239969258383e+5524
+fact(ref("x0"))	x0=n:1949		n:2.801196878097775378856652394517153e+5567
+fact(ref("x0"))	x0=n:1962		n:1.718416206065652067076935516028757e+5610
+fact(ref("x0"))	x0=n:1975		n:1.148980017710018635733272130510723e+5653
+fact(ref("x0"))	x0=n:1988		n:8.368543293433994424189433119118881e+5695
+fact(ref("x0"))	x0=n:2001		n:6.635866459993717115591962154533224e+5738
+fact(ref("x0"))	x0=n:2014		n:5.725534635578132510642258177083299e+5781
+fact(ref("x0"))	x0=n:2027		n:5.372401305057290460418845569818415e+5824
+fact(ref("x0"))	x0=n:2040		n:5.479251369843309600020555756004842e+5867
+fact(ref("x0"))	x0=n:2053		n:6.070769559116526949027760197220893e+5910
+fact(ref("x0"))	x0=n:2066		n:7.303117692186252583628007893473313e+5953
+fact(ref("x0"))	x0=n:2079		n:9.534326718951444105043903350295165e+5996
+fact(ref("x0"))	x0=n:2092		n:1.350102995738891340652237456437584e+6040
+fact(ref("x0"))	x0=n:2105		n:2.072619750294914878166506946704853e+6083
+fact(ref("x0"))	x0=n:2118		n:3.447717334193045209834500797279505e+6126
+fact(ref("x0"))	x0=n:2119		n:7.305713031155062799639307189435271e+6129
+fact(ref("x0"))	x0=n:2120		n:1.548811162604873313523533124160277e+6133
+fact(ref("x0"))	x0=n:2121		n:3.285028475884936297983413756343949e+6136
+fact(ref("x0"))	x0=n:2122		n:6.970830425827834824320803990961859e+6139
+fact(ref("x0"))	x0=n:2123		n:1.479907299403249333203306687281203e+6143
+fact(ref("x0"))	x0=n:2124		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2125		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2126		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2127		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2128		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2129		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2130		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2131		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2168		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2205		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2242		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2279		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2316		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2353		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2390		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2427		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2464		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2501		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2538		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2575		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2612		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2649		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2686		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2723		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2760		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2797		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2834		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2871		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2908		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2945		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:2982		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3019		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3056		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3093		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3130		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3167		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3204		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3241		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3278		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:999		n:4.02387260077093773543702433923004e+2564
+fact(ref("x0"))	x0=n:1000		n:4.02387260077093773543702433923004e+2567
+fact(ref("x0"))	x0=n:1001		n:4.02789647337170867317246136356927e+2570
+fact(ref("x0"))	x0=n:1002		n:4.035952266318452090518806286296408e+2573
+fact(ref("x0"))	x0=n:1100		n:5.343708488092637703424215582295056e+2869
+fact(ref("x0"))	x0=n:1200		n:6.350789086345676712402622313586536e+3175
+fact(ref("x0"))	x0=n:1500		n:4.81199779677977486016699009358138e+4114
+fact(ref("x0"))	x0=n:2000		n:3.316275092450633241175393380576324e+5735
+fact(ref("x0"))	x0=n:2500		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3000		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3200		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3240		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3248		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3249		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3250		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3251		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3260		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:3500		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:4000		er:R_DECIMAL_OVERFLOW
+fact(ref("x0"))	x0=n:4001		er:R_DECIMAL_OVERFLOW
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:0		n:3
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:0		n:2
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:1		n:2.6
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:1		n:2.5
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:2		n:2.57
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:2		n:2.56
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:3		n:2.567
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:3		n:2.567
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:-1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:-1		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:-2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:-2		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:1.9		n:2.6
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:1.9		n:2.5
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:-0.5		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:-0.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:40		n:2.567
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:40		n:2.567
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:2e0		n:2.57
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:2e0		n:2.56
+round(ref("x0"))	x0=n:2.567		n:3
+trunc(ref("x0"))	x0=n:2.567		n:2
+int(ref("x0"))	x0=n:2.567		n:2
+round(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:0		n:-3
+trunc(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:0		n:-2
+round(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:1		n:-2.6
+trunc(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:1		n:-2.5
+round(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:2		n:-2.57
+trunc(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:2		n:-2.56
+round(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:3		n:-2.567
+trunc(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:3		n:-2.567
+round(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:-1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:-1		n:0
+round(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:-2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:-2		n:0
+round(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:1.9		n:-2.6
+trunc(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:1.9		n:-2.5
+round(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:-0.5		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:-0.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:40		n:-2.567
+trunc(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:40		n:-2.567
+round(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:2e0		n:-2.57
+trunc(ref("x0"), ref("x1"))	x0=n:-2.567;x1=n:2e0		n:-2.56
+round(ref("x0"))	x0=n:-2.567		n:-3
+trunc(ref("x0"))	x0=n:-2.567		n:-2
+int(ref("x0"))	x0=n:-2.567		n:-3
+round(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:0		n:3
+trunc(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:0		n:2
+round(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:1		n:2.5
+trunc(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:1		n:2.5
+round(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:2		n:2.5
+trunc(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:2		n:2.5
+round(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:3		n:2.5
+trunc(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:3		n:2.5
+round(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:-1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:-1		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:-2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:-2		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:1.9		n:2.5
+trunc(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:1.9		n:2.5
+round(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:-0.5		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:-0.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:40		n:2.5
+trunc(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:40		n:2.5
+round(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:2e0		n:2.5
+trunc(ref("x0"), ref("x1"))	x0=n:2.5;x1=n:2e0		n:2.5
+round(ref("x0"))	x0=n:2.5		n:3
+trunc(ref("x0"))	x0=n:2.5		n:2
+int(ref("x0"))	x0=n:2.5		n:2
+round(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:0		n:-3
+trunc(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:0		n:-2
+round(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:1		n:-2.5
+trunc(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:1		n:-2.5
+round(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:2		n:-2.5
+trunc(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:2		n:-2.5
+round(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:3		n:-2.5
+trunc(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:3		n:-2.5
+round(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:-1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:-1		n:0
+round(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:-2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:-2		n:0
+round(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:1.9		n:-2.5
+trunc(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:1.9		n:-2.5
+round(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:-0.5		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:-0.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:40		n:-2.5
+trunc(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:40		n:-2.5
+round(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:2e0		n:-2.5
+trunc(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:2e0		n:-2.5
+round(ref("x0"))	x0=n:-2.5		n:-3
+trunc(ref("x0"))	x0=n:-2.5		n:-2
+int(ref("x0"))	x0=n:-2.5		n:-3
+round(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:0		n:1
+trunc(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:0		n:0
+round(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:1		n:0.5
+trunc(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:1		n:0.5
+round(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:2		n:0.5
+trunc(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:2		n:0.5
+round(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:3		n:0.5
+trunc(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:3		n:0.5
+round(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:-1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:-1		n:0
+round(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:-2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:-2		n:0
+round(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:1.9		n:0.5
+trunc(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:1.9		n:0.5
+round(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:-0.5		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:-0.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:40		n:0.5
+trunc(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:40		n:0.5
+round(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:2e0		n:0.5
+trunc(ref("x0"), ref("x1"))	x0=n:0.5;x1=n:2e0		n:0.5
+round(ref("x0"))	x0=n:0.5		n:1
+trunc(ref("x0"))	x0=n:0.5		n:0
+int(ref("x0"))	x0=n:0.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:0		n:-1
+trunc(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:0		n:0
+round(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:1		n:-0.5
+trunc(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:1		n:-0.5
+round(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:2		n:-0.5
+trunc(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:2		n:-0.5
+round(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:3		n:-0.5
+trunc(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:3		n:-0.5
+round(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:-1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:-1		n:0
+round(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:-2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:-2		n:0
+round(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:1.9		n:-0.5
+trunc(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:1.9		n:-0.5
+round(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:-0.5		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:-0.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:40		n:-0.5
+trunc(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:40		n:-0.5
+round(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:2e0		n:-0.5
+trunc(ref("x0"), ref("x1"))	x0=n:-0.5;x1=n:2e0		n:-0.5
+round(ref("x0"))	x0=n:-0.5		n:-1
+trunc(ref("x0"))	x0=n:-0.5		n:0
+int(ref("x0"))	x0=n:-0.5		n:-1
+round(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:0		n:1235
+trunc(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:0		n:1234
+round(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:1		n:1234.6
+trunc(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:1		n:1234.5
+round(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:2		n:1234.57
+trunc(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:2		n:1234.56
+round(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:3		n:1234.568
+trunc(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:3		n:1234.567
+round(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:-1		n:1230
+trunc(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:-1		n:1230
+round(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:-2		n:1200
+trunc(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:-2		n:1200
+round(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:1.9		n:1234.6
+trunc(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:1.9		n:1234.5
+round(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:-0.5		n:1230
+trunc(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:-0.5		n:1230
+round(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:40		n:1234.5678
+trunc(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:40		n:1234.5678
+round(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:2e0		n:1234.57
+trunc(ref("x0"), ref("x1"))	x0=n:1234.5678;x1=n:2e0		n:1234.56
+round(ref("x0"))	x0=n:1234.5678		n:1235
+trunc(ref("x0"))	x0=n:1234.5678		n:1234
+int(ref("x0"))	x0=n:1234.5678		n:1234
+round(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:0		n:1000
+trunc(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:0		n:999
+round(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:1		n:1000
+trunc(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:1		n:999.9
+round(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:2		n:1000
+trunc(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:2		n:999.99
+round(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:3		n:1000
+trunc(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:3		n:999.999
+round(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:-1		n:1000
+trunc(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:-1		n:990
+round(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:-2		n:1000
+trunc(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:-2		n:900
+round(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:1.9		n:1000
+trunc(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:1.9		n:999.9
+round(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:-0.5		n:1000
+trunc(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:-0.5		n:990
+round(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:40		n:999.9995
+trunc(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:40		n:999.9995
+round(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:2e0		n:1000
+trunc(ref("x0"), ref("x1"))	x0=n:999.9995;x1=n:2e0		n:999.99
+round(ref("x0"))	x0=n:999.9995		n:1000
+trunc(ref("x0"))	x0=n:999.9995		n:999
+int(ref("x0"))	x0=n:999.9995		n:999
+round(ref("x0"), ref("x1"))	x0=n:0;x1=n:0		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0;x1=n:0		n:0
+round(ref("x0"), ref("x1"))	x0=n:0;x1=n:1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0;x1=n:1		n:0
+round(ref("x0"), ref("x1"))	x0=n:0;x1=n:2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0;x1=n:2		n:0
+round(ref("x0"), ref("x1"))	x0=n:0;x1=n:3		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0;x1=n:3		n:0
+round(ref("x0"), ref("x1"))	x0=n:0;x1=n:-1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0;x1=n:-1		n:0
+round(ref("x0"), ref("x1"))	x0=n:0;x1=n:-2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0;x1=n:-2		n:0
+round(ref("x0"), ref("x1"))	x0=n:0;x1=n:1.9		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0;x1=n:1.9		n:0
+round(ref("x0"), ref("x1"))	x0=n:0;x1=n:-0.5		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0;x1=n:-0.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:0;x1=n:40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0;x1=n:40		n:0
+round(ref("x0"), ref("x1"))	x0=n:0;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:0;x1=n:2e0		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:0;x1=n:2e0		n:0
+round(ref("x0"))	x0=n:0		n:0
+trunc(ref("x0"))	x0=n:0		n:0
+int(ref("x0"))	x0=n:0		n:0
+round(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:0		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:0		n:0
+round(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:1		n:0
+round(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:2		n:0
+round(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:3		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:3		n:0
+round(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:-1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:-1		n:0
+round(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:-2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:-2		n:0
+round(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:1.9		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:1.9		n:0
+round(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:-0.5		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:-0.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:40		n:0.0000000001
+trunc(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:40		n:0.0000000001
+round(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:2e0		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1e-10;x1=n:2e0		n:0
+round(ref("x0"))	x0=n:1e-10		n:0
+trunc(ref("x0"))	x0=n:1e-10		n:0
+int(ref("x0"))	x0=n:1e-10		n:0
+round(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:0		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:0		n:0
+round(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:1		n:0
+round(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:2		n:0.01
+trunc(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:2		n:0
+round(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:3		n:0.005
+trunc(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:3		n:0.005
+round(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:-1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:-1		n:0
+round(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:-2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:-2		n:0
+round(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:1.9		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:1.9		n:0
+round(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:-0.5		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:-0.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:40		n:0.005
+trunc(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:40		n:0.005
+round(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:2e0		n:0.01
+trunc(ref("x0"), ref("x1"))	x0=n:5e-3;x1=n:2e0		n:0
+round(ref("x0"))	x0=n:5e-3		n:0
+trunc(ref("x0"))	x0=n:5e-3		n:0
+int(ref("x0"))	x0=n:5e-3		n:0
+round(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:0		n:1
+trunc(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:0		n:1
+round(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:1		n:1
+trunc(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:1		n:1
+round(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:2		n:1.01
+trunc(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:2		n:1
+round(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:3		n:1.005
+trunc(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:3		n:1.005
+round(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:-1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:-1		n:0
+round(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:-2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:-2		n:0
+round(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:1.9		n:1
+trunc(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:1.9		n:1
+round(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:-0.5		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:-0.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:40		n:1.005
+trunc(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:40		n:1.005
+round(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:2e0		n:1.01
+trunc(ref("x0"), ref("x1"))	x0=n:1.005;x1=n:2e0		n:1
+round(ref("x0"))	x0=n:1.005		n:1
+trunc(ref("x0"))	x0=n:1.005		n:1
+int(ref("x0"))	x0=n:1.005		n:1
+round(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:0		n:3
+trunc(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:0		n:2
+round(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:1		n:2.7
+trunc(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:1		n:2.6
+round(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:2		n:2.68
+trunc(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:2		n:2.67
+round(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:3		n:2.675
+trunc(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:3		n:2.675
+round(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:-1		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:-1		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:-2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:-2		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:1.9		n:2.7
+trunc(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:1.9		n:2.6
+round(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:-0.5		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:-0.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:40		n:2.675
+trunc(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:40		n:2.675
+round(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:-40		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:-40		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:2e0		n:2.68
+trunc(ref("x0"), ref("x1"))	x0=n:2.675;x1=n:2e0		n:2.67
+round(ref("x0"))	x0=n:2.675		n:3
+trunc(ref("x0"))	x0=n:2.675		n:2
+int(ref("x0"))	x0=n:2.675		n:2
+round(ref("x0"), ref("x1"))	x0=m:2.567:USD;x1=n:0		m:3:USD
+trunc(ref("x0"), ref("x1"))	x0=m:2.567:USD;x1=n:0		m:2:USD
+round(ref("x0"), ref("x1"))	x0=m:2.567:USD;x1=n:1		m:2.6:USD
+trunc(ref("x0"), ref("x1"))	x0=m:2.567:USD;x1=n:1		m:2.5:USD
+round(ref("x0"), ref("x1"))	x0=m:2.567:USD;x1=n:2		m:2.57:USD
+trunc(ref("x0"), ref("x1"))	x0=m:2.567:USD;x1=n:2		m:2.56:USD
+round(ref("x0"), ref("x1"))	x0=m:2.567:USD;x1=n:-1		m:0:USD
+trunc(ref("x0"), ref("x1"))	x0=m:2.567:USD;x1=n:-1		m:0:USD
+int(ref("x0"))	x0=m:2.567:USD		m:2:USD
+abs(ref("x0"))	x0=m:2.567:USD		m:2.567:USD
+even(ref("x0"))	x0=m:2.567:USD		er:R_FORMULA_TYPE
+odd(ref("x0"))	x0=m:2.567:USD		er:R_FORMULA_TYPE
+sqrt(ref("x0"))	x0=m:2.567:USD		er:R_FORMULA_TYPE
+degrees(ref("x0"))	x0=m:2.567:USD		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=m:2.567:USD;x1=n:2		er:R_FORMULA_TYPE
+acos(ref("x0"))	x0=m:2.567:USD		er:R_FORMULA_TYPE
+fact(ref("x0"))	x0=m:2.567:USD		er:R_FORMULA_TYPE
+ln(ref("x0"))	x0=m:2.567:USD		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=m:-2.567:EUR;x1=n:0		m:-3:EUR
+trunc(ref("x0"), ref("x1"))	x0=m:-2.567:EUR;x1=n:0		m:-2:EUR
+round(ref("x0"), ref("x1"))	x0=m:-2.567:EUR;x1=n:1		m:-2.6:EUR
+trunc(ref("x0"), ref("x1"))	x0=m:-2.567:EUR;x1=n:1		m:-2.5:EUR
+round(ref("x0"), ref("x1"))	x0=m:-2.567:EUR;x1=n:2		m:-2.57:EUR
+trunc(ref("x0"), ref("x1"))	x0=m:-2.567:EUR;x1=n:2		m:-2.56:EUR
+round(ref("x0"), ref("x1"))	x0=m:-2.567:EUR;x1=n:-1		m:0:EUR
+trunc(ref("x0"), ref("x1"))	x0=m:-2.567:EUR;x1=n:-1		m:0:EUR
+int(ref("x0"))	x0=m:-2.567:EUR		m:-3:EUR
+abs(ref("x0"))	x0=m:-2.567:EUR		m:2.567:EUR
+even(ref("x0"))	x0=m:-2.567:EUR		er:R_FORMULA_TYPE
+odd(ref("x0"))	x0=m:-2.567:EUR		er:R_FORMULA_TYPE
+sqrt(ref("x0"))	x0=m:-2.567:EUR		er:R_FORMULA_TYPE
+degrees(ref("x0"))	x0=m:-2.567:EUR		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=m:-2.567:EUR;x1=n:2		er:R_FORMULA_TYPE
+acos(ref("x0"))	x0=m:-2.567:EUR		er:R_FORMULA_TYPE
+fact(ref("x0"))	x0=m:-2.567:EUR		er:R_FORMULA_TYPE
+ln(ref("x0"))	x0=m:-2.567:EUR		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=m:1234.5:JPY;x1=n:0		m:1235:JPY
+trunc(ref("x0"), ref("x1"))	x0=m:1234.5:JPY;x1=n:0		m:1234:JPY
+round(ref("x0"), ref("x1"))	x0=m:1234.5:JPY;x1=n:1		m:1234.5:JPY
+trunc(ref("x0"), ref("x1"))	x0=m:1234.5:JPY;x1=n:1		m:1234.5:JPY
+round(ref("x0"), ref("x1"))	x0=m:1234.5:JPY;x1=n:2		m:1234.5:JPY
+trunc(ref("x0"), ref("x1"))	x0=m:1234.5:JPY;x1=n:2		m:1234.5:JPY
+round(ref("x0"), ref("x1"))	x0=m:1234.5:JPY;x1=n:-1		m:1230:JPY
+trunc(ref("x0"), ref("x1"))	x0=m:1234.5:JPY;x1=n:-1		m:1230:JPY
+int(ref("x0"))	x0=m:1234.5:JPY		m:1234:JPY
+abs(ref("x0"))	x0=m:1234.5:JPY		m:1234.5:JPY
+even(ref("x0"))	x0=m:1234.5:JPY		er:R_FORMULA_TYPE
+odd(ref("x0"))	x0=m:1234.5:JPY		er:R_FORMULA_TYPE
+sqrt(ref("x0"))	x0=m:1234.5:JPY		er:R_FORMULA_TYPE
+degrees(ref("x0"))	x0=m:1234.5:JPY		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=m:1234.5:JPY;x1=n:2		er:R_FORMULA_TYPE
+acos(ref("x0"))	x0=m:1234.5:JPY		er:R_FORMULA_TYPE
+fact(ref("x0"))	x0=m:1234.5:JPY		er:R_FORMULA_TYPE
+ln(ref("x0"))	x0=m:1234.5:JPY		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=m:0.0005:BHD;x1=n:0		m:0:BHD
+trunc(ref("x0"), ref("x1"))	x0=m:0.0005:BHD;x1=n:0		m:0:BHD
+round(ref("x0"), ref("x1"))	x0=m:0.0005:BHD;x1=n:1		m:0:BHD
+trunc(ref("x0"), ref("x1"))	x0=m:0.0005:BHD;x1=n:1		m:0:BHD
+round(ref("x0"), ref("x1"))	x0=m:0.0005:BHD;x1=n:2		m:0:BHD
+trunc(ref("x0"), ref("x1"))	x0=m:0.0005:BHD;x1=n:2		m:0:BHD
+round(ref("x0"), ref("x1"))	x0=m:0.0005:BHD;x1=n:-1		m:0:BHD
+trunc(ref("x0"), ref("x1"))	x0=m:0.0005:BHD;x1=n:-1		m:0:BHD
+int(ref("x0"))	x0=m:0.0005:BHD		m:0:BHD
+abs(ref("x0"))	x0=m:0.0005:BHD		m:0.0005:BHD
+even(ref("x0"))	x0=m:0.0005:BHD		er:R_FORMULA_TYPE
+odd(ref("x0"))	x0=m:0.0005:BHD		er:R_FORMULA_TYPE
+sqrt(ref("x0"))	x0=m:0.0005:BHD		er:R_FORMULA_TYPE
+degrees(ref("x0"))	x0=m:0.0005:BHD		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=m:0.0005:BHD;x1=n:2		er:R_FORMULA_TYPE
+acos(ref("x0"))	x0=m:0.0005:BHD		er:R_FORMULA_TYPE
+fact(ref("x0"))	x0=m:0.0005:BHD		er:R_FORMULA_TYPE
+ln(ref("x0"))	x0=m:0.0005:BHD		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=m:-2.5:USD;x1=n:0		m:-3:USD
+trunc(ref("x0"), ref("x1"))	x0=m:-2.5:USD;x1=n:0		m:-2:USD
+round(ref("x0"), ref("x1"))	x0=m:-2.5:USD;x1=n:1		m:-2.5:USD
+trunc(ref("x0"), ref("x1"))	x0=m:-2.5:USD;x1=n:1		m:-2.5:USD
+round(ref("x0"), ref("x1"))	x0=m:-2.5:USD;x1=n:2		m:-2.5:USD
+trunc(ref("x0"), ref("x1"))	x0=m:-2.5:USD;x1=n:2		m:-2.5:USD
+round(ref("x0"), ref("x1"))	x0=m:-2.5:USD;x1=n:-1		m:0:USD
+trunc(ref("x0"), ref("x1"))	x0=m:-2.5:USD;x1=n:-1		m:0:USD
+int(ref("x0"))	x0=m:-2.5:USD		m:-3:USD
+abs(ref("x0"))	x0=m:-2.5:USD		m:2.5:USD
+even(ref("x0"))	x0=m:-2.5:USD		er:R_FORMULA_TYPE
+odd(ref("x0"))	x0=m:-2.5:USD		er:R_FORMULA_TYPE
+sqrt(ref("x0"))	x0=m:-2.5:USD		er:R_FORMULA_TYPE
+degrees(ref("x0"))	x0=m:-2.5:USD		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=m:-2.5:USD;x1=n:2		er:R_FORMULA_TYPE
+acos(ref("x0"))	x0=m:-2.5:USD		er:R_FORMULA_TYPE
+fact(ref("x0"))	x0=m:-2.5:USD		er:R_FORMULA_TYPE
+ln(ref("x0"))	x0=m:-2.5:USD		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=m:5:XXX;x1=n:0		m:5:XXX
+trunc(ref("x0"), ref("x1"))	x0=m:5:XXX;x1=n:0		m:5:XXX
+round(ref("x0"), ref("x1"))	x0=m:5:XXX;x1=n:1		m:5:XXX
+trunc(ref("x0"), ref("x1"))	x0=m:5:XXX;x1=n:1		m:5:XXX
+round(ref("x0"), ref("x1"))	x0=m:5:XXX;x1=n:2		m:5:XXX
+trunc(ref("x0"), ref("x1"))	x0=m:5:XXX;x1=n:2		m:5:XXX
+round(ref("x0"), ref("x1"))	x0=m:5:XXX;x1=n:-1		m:10:XXX
+trunc(ref("x0"), ref("x1"))	x0=m:5:XXX;x1=n:-1		m:0:XXX
+int(ref("x0"))	x0=m:5:XXX		m:5:XXX
+abs(ref("x0"))	x0=m:5:XXX		m:5:XXX
+even(ref("x0"))	x0=m:5:XXX		er:R_FORMULA_TYPE
+odd(ref("x0"))	x0=m:5:XXX		er:R_FORMULA_TYPE
+sqrt(ref("x0"))	x0=m:5:XXX		er:R_FORMULA_TYPE
+degrees(ref("x0"))	x0=m:5:XXX		er:R_FORMULA_TYPE
+mod(ref("x0"), ref("x1"))	x0=m:5:XXX;x1=n:2		er:R_FORMULA_TYPE
+acos(ref("x0"))	x0=m:5:XXX		er:R_FORMULA_TYPE
+fact(ref("x0"))	x0=m:5:XXX		er:R_FORMULA_TYPE
+ln(ref("x0"))	x0=m:5:XXX		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=e;x1=n:2		n:0
+round(ref("x0"), ref("x1"))	x0=n:7;x1=n:2		n:7
+round(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:2		n:-2.5
+round(ref("x0"), ref("x1"))	x0=n:0;x1=n:2		n:0
+round(ref("x0"), ref("x1"))	x0=t:ab;x1=n:2		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=b:true;x1=n:2		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=d:100;x1=n:2		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=m:12.50:USD;x1=n:2		m:12.5:USD
+round(ref("x0"), ref("x1"))	x0=m:3:EUR;x1=n:2		m:3:EUR
+round(ref("x0"), ref("x1"))	x0=m:1:XXX;x1=n:2		m:1:XXX
+round(ref("x0"), ref("x1"))	x0=er:R_FORMULA_NA;x1=n:2		er:R_FORMULA_NA
+round(ref("x0"), ref("x1"))	x0=er:R_DIV_ZERO;x1=n:2		er:R_DIV_ZERO
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=e		n:3
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:7		n:2.567
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:-2.5		n:0
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:0		n:3
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=t:ab		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=b:true		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=d:100		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=m:12.50:USD		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=m:3:EUR		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=m:1:XXX		er:R_FORMULA_TYPE
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=er:R_FORMULA_NA		er:R_FORMULA_NA
+round(ref("x0"), ref("x1"))	x0=n:2.567;x1=er:R_DIV_ZERO		er:R_DIV_ZERO
+trunc(ref("x0"), ref("x1"))	x0=e;x1=n:2		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:7;x1=n:2		n:7
+trunc(ref("x0"), ref("x1"))	x0=n:-2.5;x1=n:2		n:-2.5
+trunc(ref("x0"), ref("x1"))	x0=n:0;x1=n:2		n:0
+trunc(ref("x0"), ref("x1"))	x0=t:ab;x1=n:2		er:R_FORMULA_TYPE
+trunc(ref("x0"), ref("x1"))	x0=b:true;x1=n:2		er:R_FORMULA_TYPE
+trunc(ref("x0"), ref("x1"))	x0=d:100;x1=n:2		er:R_FORMULA_TYPE
+trunc(ref("x0"), ref("x1"))	x0=m:12.50:USD;x1=n:2		m:12.5:USD
+trunc(ref("x0"), ref("x1"))	x0=m:3:EUR;x1=n:2		m:3:EUR
+trunc(ref("x0"), ref("x1"))	x0=m:1:XXX;x1=n:2		m:1:XXX
+trunc(ref("x0"), ref("x1"))	x0=er:R_FORMULA_NA;x1=n:2		er:R_FORMULA_NA
+trunc(ref("x0"), ref("x1"))	x0=er:R_DIV_ZERO;x1=n:2		er:R_DIV_ZERO
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=e		n:2
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:7		n:2.567
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:-2.5		n:0
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=n:0		n:2
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=t:ab		er:R_FORMULA_TYPE
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=b:true		er:R_FORMULA_TYPE
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=d:100		er:R_FORMULA_TYPE
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=m:12.50:USD		er:R_FORMULA_TYPE
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=m:3:EUR		er:R_FORMULA_TYPE
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=m:1:XXX		er:R_FORMULA_TYPE
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=er:R_FORMULA_NA		er:R_FORMULA_NA
+trunc(ref("x0"), ref("x1"))	x0=n:2.567;x1=er:R_DIV_ZERO		er:R_DIV_ZERO
+product(range(ref("p0"), ref("q0")))		n:1,n:2.5/n:3,t:x	n:7.5
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=n:2	n:1,n:2.5/n:3,t:x	n:15
+product(ref("x0"), range(ref("p1"), ref("q1")))	x0=n:2	n:1,n:2.5/n:3,t:x	n:15
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=m:2:USD	n:1,n:2.5/n:3,t:x	m:15:USD
+product(range(ref("p0"), ref("q0")))		e,e	n:0
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=n:2	e,e	n:2
+product(ref("x0"), range(ref("p1"), ref("q1")))	x0=n:2	e,e	n:2
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=m:2:USD	e,e	m:2:USD
+product(range(ref("p0"), ref("q0")))		n:2,m:3:USD/b:true,m:4:USD	er:R_FORMULA_TYPE
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=n:2	n:2,m:3:USD/b:true,m:4:USD	er:R_FORMULA_TYPE
+product(ref("x0"), range(ref("p1"), ref("q1")))	x0=n:2	n:2,m:3:USD/b:true,m:4:USD	er:R_FORMULA_TYPE
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=m:2:USD	n:2,m:3:USD/b:true,m:4:USD	er:R_FORMULA_TYPE
+product(range(ref("p0"), ref("q0")))		m:2.50:USD,m:1.25:USD	er:R_FORMULA_TYPE
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=n:2	m:2.50:USD,m:1.25:USD	er:R_FORMULA_TYPE
+product(ref("x0"), range(ref("p1"), ref("q1")))	x0=n:2	m:2.50:USD,m:1.25:USD	er:R_FORMULA_TYPE
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=m:2:USD	m:2.50:USD,m:1.25:USD	er:R_FORMULA_TYPE
+product(range(ref("p0"), ref("q0")))		m:2:USD,m:2:EUR	er:R_FORMULA_CURRENCY
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=n:2	m:2:USD,m:2:EUR	er:R_FORMULA_CURRENCY
+product(ref("x0"), range(ref("p1"), ref("q1")))	x0=n:2	m:2:USD,m:2:EUR	er:R_FORMULA_CURRENCY
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=m:2:USD	m:2:USD,m:2:EUR	er:R_FORMULA_CURRENCY
+product(range(ref("p0"), ref("q0")))		n:2,er:R_DIV_ZERO	er:R_DIV_ZERO
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=n:2	n:2,er:R_DIV_ZERO	er:R_DIV_ZERO
+product(ref("x0"), range(ref("p1"), ref("q1")))	x0=n:2	n:2,er:R_DIV_ZERO	er:R_DIV_ZERO
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=m:2:USD	n:2,er:R_DIV_ZERO	er:R_DIV_ZERO
+product(range(ref("p0"), ref("q0")))		d:5,n:3	n:3
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=n:2	d:5,n:3	n:6
+product(ref("x0"), range(ref("p1"), ref("q1")))	x0=n:2	d:5,n:3	n:6
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=m:2:USD	d:5,n:3	m:6:USD
+product(range(ref("p0"), ref("q0")))		m:2:USD,n:3,n:0.333	m:2:USD
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=n:2	m:2:USD,n:3,n:0.333	m:4:USD
+product(ref("x0"), range(ref("p1"), ref("q1")))	x0=n:2	m:2:USD,n:3,n:0.333	m:4:USD
+product(range(ref("p0"), ref("q0")), ref("x1"))	x1=m:2:USD	m:2:USD,n:3,n:0.333	er:R_FORMULA_TYPE
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:2;x1=n:3;x2=n:4		n:24
+product(ref("x0"), ref("x1"))	x0=n:2;x1=m:3:USD		m:6:USD
+product(ref("x0"), ref("x1"))	x0=m:2:USD;x1=m:3:USD		er:R_FORMULA_TYPE
+product(ref("x0"))	x0=e		n:0
+product(ref("x0"), ref("x1"))	x0=e;x1=n:5		n:5
+product(ref("x0"))	x0=t:a		er:R_FORMULA_TYPE
+product(ref("x0"))	x0=b:true		er:R_FORMULA_TYPE
+product(ref("x0"))	x0=d:5		er:R_FORMULA_TYPE
+product(ref("x0"), ref("x1"))	x0=n:1e3000;x1=n:1e3000		n:1e+6000
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:0.1;x1=n:0.1;x2=n:0.1		n:0.001
+product(ref("x0"), ref("x1"))	x0=m:10.55:USD;x1=n:0.5		m:5.28:USD
+product(ref("x0"), ref("x1"))	x0=m:7:JPY;x1=n:0.4		m:3:JPY
+product(ref("x0"), ref("x1"))	x0=n:3;x1=m:2.5:JPY		m:8:JPY
+product(ref("x0"), ref("x1"))	x0=m:10:USD;x1=er:R_FORMULA_NA		er:R_FORMULA_NA
+product(ref("x0"), ref("x1"))	x0=er:R_FORMULA_NA;x1=er:R_DIV_ZERO		er:R_FORMULA_NA
+product(ref("x0"), ref("x1"))	x0=n:2;x1=m:3:XXX		er:R_FORMULA_CURRENCY
+product(ref("x0"), ref("x1"))	x0=m:1:ZZZ;x1=n:2		er:R_FORMULA_CURRENCY
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:110709;x1=n:-16238.2;x2=n:8.331		n:-14976762696.9378
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:82131.4;x1=n:-552477;x2=n:0.2941		n:-13344996157.42098
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-6737.20;x1=n:603.871;x2=n:-53.30		n:216845704.07396
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-29.753;x1=n:42902.1;x2=n:1018		n:-1299442572.5634
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:976909;x1=n:-679.430;x2=n:-0.194		n:128765808.68278
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:8149.06;x1=n:-207.875;x2=n:-0.1524		n:258163.443159
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-82256;x1=n:-18487.6;x2=n:0.7156		n:1088224387.91936
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-6045.80;x1=n:121533;x2=n:0.02576		n:-18927526.085664
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-639.738;x1=n:4221.67;x2=n:29.60		n:-79942576.584816
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-78967.6;x1=n:-477.666;x2=n:0.06429		n:2425027.647692664
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:635251;x1=n:5624.28;x2=n:-0.215		n:-768158341.2702
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-6679.82;x1=n:655352;x2=n:-0.08129		n:355857818.8128656
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-93392.0;x1=n:57589.6;x2=n:5736		n:-30850547847475.2
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-20994.3;x1=n:-31560.9;x2=n:-0.02397		n:-15882498.0987939
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-632404;x1=n:-798697;x2=n:61.28		n:30952477602592.64
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-15267.5;x1=n:-146.211;x2=n:0.06260		n:139740.5053005
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-18.671;x1=n:-739.255;x2=n:-3096		n:-42732942.80508
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-85838.7;x1=n:-4866.21;x2=n:-0.04365		n:-18233003.97527355
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-422245;x1=n:13051.6;x2=n:-996.6		n:5492235534337.2
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:7601.7;x1=n:-88284.4;x2=n:-0.04888		n:32803931.2677024
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:614.705;x1=n:9541.79;x2=n:4.315		n:25309140.68471425
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:26621;x1=n:-181367;x2=n:-3.458		n:16695814996.406
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-388.202;x1=n:-80658;x2=n:-0.3906		n:-12230309.7553896
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-77.231;x1=n:-917917;x2=n:76.01		n:5388474151.33027
+product(ref("x0"), ref("x1"), ref("x2"))	x0=n:-33363;x1=n:407353;x2=n:-58.44		n:794229880043.16
+product(range(ref("a"), ref("b")))			er:R_FORMULA_REF
+abs("x")			!E_FORMULA_TYPE:4:7
+abs()			!E_FORMULA_ARITY:0:5
+abs(1, 2)			!E_FORMULA_ARITY:0:9
+pi(1)			!E_FORMULA_ARITY:0:5
+round(1, 2, 3)			!E_FORMULA_ARITY:0:14
+abs(range(ref("a"), ref("b")))			!E_FORMULA_RANGE:4:29
+sqrt(true)			!E_FORMULA_TYPE:5:9
