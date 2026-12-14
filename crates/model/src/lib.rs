@@ -3738,7 +3738,7 @@ impl fmt::Display for SharedJson {
 }
 
 /// A record value's type name: one pointer wide so `Value` stays small, and cheap to clone.
-#[derive(Clone, Debug, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialOrd, Ord)]
 pub struct RecordName(Shared<String>);
 
 /// Names made from a record definition share its allocation, so equal pointers settle most
@@ -3751,6 +3751,13 @@ impl PartialEq for RecordName {
 }
 
 impl Eq for RecordName {}
+
+/// Hashes the text, as equality compares it (equal pointers are equal text).
+impl std::hash::Hash for RecordName {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
 
 impl RecordName {
     /// Whether both names are the same allocation (then they are equal).
