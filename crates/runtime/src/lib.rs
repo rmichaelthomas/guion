@@ -2163,6 +2163,11 @@ impl VmHost for Instance {
         Ok(())
     }
 
+    fn starts_vm_frame_directly(&self, index: usize) -> bool {
+        // `start_guest_frame` without native code: the depth check, then `new_vm_frame`.
+        !self.native_call_allowed(index)
+    }
+
     fn start_frame(
         &mut self,
         index: usize,
@@ -2171,10 +2176,7 @@ impl VmHost for Instance {
         budget: &Arc<Budget>,
         call_site: Option<Span>,
     ) -> Result<FrameStart, RuntimeError> {
-        let allow_native = self
-            .native_code
-            .as_ref()
-            .is_some_and(|native| native.has_function(index) && !native.vm_call_stays_in_vm(index));
+        let allow_native = self.native_call_allowed(index);
         self.start_guest_frame(index, args, depth, budget.clone(), call_site, allow_native)
     }
 
@@ -6125,6 +6127,14 @@ impl Instance {
             }
         };
         Ok(ordering.is_negative() || ordering.is_zero())
+    }
+
+    /// Whether a VM call of `index` may enter machine code (see `start_guest_frame`).
+    #[inline]
+    fn native_call_allowed(&self, index: usize) -> bool {
+        self.native_code
+            .as_ref()
+            .is_some_and(|native| native.has_function(index) && !native.vm_call_stays_in_vm(index))
     }
 
     fn start_guest_frame(
