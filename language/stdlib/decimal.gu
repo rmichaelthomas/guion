@@ -863,6 +863,10 @@ pub fn decimal_add(a: Decimal, b: Decimal) -> Result[Decimal, StdError]:
                 return dec_add_parts(ac, ae, bc, be)
     if c > -1000000000000000000 and c < 1000000000000000000 and e * e < 37000000 and c % 10 != 0:
         return Ok(Decimal(c, e))
+    # Up to 34 digits, far from both ends of the range: nothing to round, so only trailing zeros
+    # could need stripping (none when the last digit is not 0).
+    if c > -10000000000000000000000000000000000 and c < 10000000000000000000000000000000000 and e > -6100 and e < 6100 and c % 10 != 0:
+        return Ok(Decimal(c, e))
     return dec_finish(c, e)
 
 pub fn decimal_sub(a: Decimal, b: Decimal) -> Result[Decimal, StdError]:
@@ -894,12 +898,20 @@ pub fn decimal_sub(a: Decimal, b: Decimal) -> Result[Decimal, StdError]:
                 return dec_add_parts(ac, ae, bc, be)
     if c > -1000000000000000000 and c < 1000000000000000000 and e * e < 37000000 and c % 10 != 0:
         return Ok(Decimal(c, e))
+    # Up to 34 digits, far from both ends of the range: nothing to round, so only trailing zeros
+    # could need stripping (none when the last digit is not 0).
+    if c > -10000000000000000000000000000000000 and c < 10000000000000000000000000000000000 and e > -6100 and e < 6100 and c % 10 != 0:
+        return Ok(Decimal(c, e))
     return dec_finish(c, e)
 
 pub fn decimal_mul(a: Decimal, b: Decimal) -> Result[Decimal, StdError]:
     let c = a.coefficient * b.coefficient
     let e = a.exponent + b.exponent
     if c > -1000000000000000000 and c < 1000000000000000000 and e * e < 37000000 and c % 10 != 0:
+        return Ok(Decimal(c, e))
+    # Up to 34 digits, far from both ends of the range: nothing to round, so only trailing zeros
+    # could need stripping (none when the last digit is not 0).
+    if c > -10000000000000000000000000000000000 and c < 10000000000000000000000000000000000 and e > -6100 and e < 6100 and c % 10 != 0:
         return Ok(Decimal(c, e))
     return dec_finish(c, e)
 

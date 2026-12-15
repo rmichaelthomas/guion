@@ -343,11 +343,11 @@ pub fn formula_eval(f: Formula, values: Map[Text, FValue], blocks: List[List[Lis
         let rb = f.ref_base
         var j = 0
         while j < nk:
-            let key = keys[j]
-            if map_has(values, key):
-                set regs = list_set(regs, rb + j, values[key])
-            else:
-                set regs = list_set(regs, rb + j, fv_error("R_FORMULA_REF"))
+            match map_get(values, keys[j]):
+                Some(v):
+                    set regs = list_set(regs, rb + j, v)
+                None:
+                    set regs = list_set(regs, rb + j, fv_error("R_FORMULA_REF"))
             set j = j + 1
     let ops = f.ops
     let dsts = f.dsts
@@ -411,7 +411,18 @@ pub fn formula_eval(f: Formula, values: Map[Text, FValue], blocks: List[List[Lis
                                 set e = e + 1
                     set regs = list_set(regs, dst, FValue("number", Decimal(c, e), "", false))
                 else:
-                    set regs = list_set(regs, dst, fe_binary(op, l, r))
+                    # Two numbers beyond the short path: std:decimal's own operation (what fe_binary
+                    # reaches for two numbers; its results are already normalized).
+                    var res = decimal_add(ln, rn)
+                    if op == 2:
+                        set res = decimal_sub(ln, rn)
+                    else if op == 3:
+                        set res = decimal_mul(ln, rn)
+                    match res:
+                        Ok(d):
+                            set regs = list_set(regs, dst, FValue("number", d, "", false))
+                        Err(err):
+                            set regs = list_set(regs, dst, fv_error(err.code))
             else:
                 set regs = list_set(regs, dst, fe_binary(op, l, r))
         else if op <= 6:
@@ -529,30 +540,40 @@ pub fn formula_eval(f: Formula, values: Map[Text, FValue], blocks: List[List[Lis
             if regs[a].number.coefficient != b:
                 set ip = f.cs[ip - 1]
         else:
-            let argtab = f.args
-            var cargs: List[FValue] = []
-            var cblocks: List[List[List[FValue]]] = []
-            var failed = fv_empty()
-            var has_error = false
-            let handles = f.cs[ip - 1]
-            var k = 0
-            while k < b:
-                var v = regs[argtab[a + k]]
-                var rows: List[List[FValue]] = []
-                if v.kind == "block":
-                    let bi = v.number.coefficient
-                    if bi >= 0 and bi < len(blocks):
-                        set rows = blocks[bi]
-                    else:
-                        set v = fv_error("R_FORMULA_REF")
-                if v.kind == "error" and handles == 0 and not has_error:
-                    set has_error = true
-                    set failed = v
-                set cargs = list_push(cargs, v)
-                set cblocks = list_push(cblocks, rows)
-                set k = k + 1
-            if has_error:
-                set regs = list_set(regs, dst, failed)
-            else:
-                set regs = list_set(regs, dst, ff_call(op - 100, cargs, cblocks, now_ms, zone))
+            var done = false
+            if op == 220 or op == 222 or op == 226 or op == 227:
+                # average, count, max, min over numbers: one pass (fe_reduce_fast), else the call.
+                let res = fe_reduce_fast(op - 100, regs, f.args, a, b, blocks)
+                if res.kind != "empty":
+                    set regs = list_set(regs, dst, res)
+                    set done = true
+            if not done:
+                set regs = list_set(regs, dst, fe_call(op, a, b, f.cs[ip - 1], regs, f.args, blocks, now_ms, zone))
     return regs[f.result]
+
+# A call through ff_call: the arguments' values (a range's rows from `blocks`); the leftmost error
+# among them is the result unless the function handles errors itself.
+fn fe_call(op: Int, a: Int, b: Int, handles: Int, regs: List[FValue], argtab: List[Int], blocks: List[List[List[FValue]]], now_ms: Int, zone: Text) -> FValue:
+    var cargs: List[FValue] = []
+    var cblocks: List[List[List[FValue]]] = []
+    var failed = fv_empty()
+    var has_error = false
+    var k = 0
+    while k < b:
+        var v = regs[argtab[a + k]]
+        var rows: List[List[FValue]] = []
+        if v.kind == "block":
+            let bi = v.number.coefficient
+            if bi >= 0 and bi < len(blocks):
+                set rows = blocks[bi]
+            else:
+                set v = fv_error("R_FORMULA_REF")
+        if v.kind == "error" and handles == 0 and not has_error:
+            set has_error = true
+            set failed = v
+        set cargs = list_push(cargs, v)
+        set cblocks = list_push(cblocks, rows)
+        set k = k + 1
+    if has_error:
+        return failed
+    return ff_call(op - 100, cargs, cblocks, now_ms, zone)

@@ -908,6 +908,7 @@ std:formula_eval — pub fn fe_not(v: FValue) -> FValue
 std:formula_eval — pub fn fe_power(l0: FValue, r0: FValue) -> FValue
 std:formula_eval — pub fn fe_sum_slow(regs: List[FValue], argtab: List[Int], a_idx: Int, argc: Int, blocks: List[List[List[FValue]]]) -> FValue
 std:formula_eval — pub fn fe_sum_fast(regs: List[FValue], argtab: List[Int], a_idx: Int, argc: Int, blocks: List[List[List[FValue]]]) -> FValue
+std:formula_eval — pub fn fe_reduce_fast(fid: Int, regs: List[FValue], argtab: List[Int], a_idx: Int, argc: Int, blocks: List[List[List[FValue]]]) -> FValue
 std:formula_fn_date — pub fn fd_call(fid: Int, args: List[FValue], now_ms: Int, zone: Text) -> FValue
 std:formula_fn_finance — pub fn ffin_call(fid: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue
 std:formula_fn_info — pub fn fi_call(fid: Int, args: List[FValue]) -> FValue
@@ -2375,4 +2376,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:488e4a81c4d7bb81705853a16877aee417409846750bdb3f7040e3df9a08f78f. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:c6e9adceeda08aa2b5725773cf471888c67f9a0ca1c82234627267feebc3f7c3. Validated by `cargo xtask agent-reference --check`. -->
