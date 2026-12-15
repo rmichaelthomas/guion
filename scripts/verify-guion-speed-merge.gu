@@ -1,0 +1,156 @@
+# The merge equivalence check of scripts/verify-guion-speed.sh. For 1,000 seeds it builds three
+# replicas of one sequence: a base run, then seeded concurrent inserts and removes, each op delivered
+# to the other replicas later and in a random order, so that some wait as held ops. It prints, per
+# seed, the snapshot of one replica halfway (held ops included), each replica's final snapshot, the
+# final slices, whether the replicas converged and whether a snapshot decodes and re-encodes to the
+# same bytes, as SHA-256 digests. The script runs it with this tree's standard library and with an earlier one and
+# compares the two outputs line by line.
+import "std:merge"
+import "std:encoding"
+import "std:text"
+import "std:types"
+import "std:crypto"
+
+record Msg:
+    remove: Bool
+    ins: FugueInsert
+    rem: FugueRemove
+
+record World:
+    reps: List[Fugue]
+    counters: List[Int]
+    inbox: List[List[Msg]]
+    state: Int
+
+fn step_rng(state: Int) -> Int:
+    return (state * 1103515245 + 12345) % 2147483648
+
+fn letters(state: Int, length: Int) -> Text:
+    let start = state % 20
+    return text_slice("abcdefghijklmnopqrstuvwxyz", start, start + length)
+
+fn origin(w: Int) -> Text:
+    if w == 0:
+        return "alpha"
+    if w == 1:
+        return "beta"
+    return "gamma"
+
+fn no_insert() -> FugueInsert:
+    return FugueInsert(ElementId("none", 0), None, "R", 1, "x")
+
+fn no_remove() -> FugueRemove:
+    return FugueRemove(ElementId("none", 0), 1)
+
+fn send(world: World, from: Int, msg: Msg) -> World:
+    var inbox = world.inbox
+    var o = 0
+    while o < 3:
+        if o != from:
+            set inbox = list_set(inbox, o, list_push(inbox[o], msg))
+        set o = o + 1
+    return World(world.reps, world.counters, inbox, world.state)
+
+fn deliver(seq: Fugue, msg: Msg) -> Fugue:
+    if msg.remove:
+        return unwrap(fugue_apply_remove(seq, msg.rem))
+    return unwrap(fugue_apply_insert(seq, msg.ins))
+
+# Delivers one waiting op, chosen at random, to replica `o`.
+fn deliver_one(world: World, o: Int) -> World:
+    let waiting = world.inbox[o]
+    if len(waiting) == 0:
+        return world
+    let state = step_rng(world.state)
+    let k = state % len(waiting)
+    let reps = list_set(world.reps, o, deliver(world.reps[o], waiting[k]))
+    let rest = list_concat(list_slice(waiting, 0, k), list_slice(waiting, k + 1, len(waiting)))
+    return World(reps, world.counters, list_set(world.inbox, o, rest), state)
+
+fn snapshot(seq: Fugue) -> Text:
+    return hex_encode(unwrap(fugue_encode(seq)))
+
+fn slices_text(seq: Fugue) -> Text:
+    var out = ""
+    for s in fugue_slices(seq):
+        set out = out + f"{s.id.origin}:{s.id.counter}:{s.length}:{s.content};"
+    return out
+
+fn base_text() -> Text:
+    var out = ""
+    while len(out) < 600:
+        set out = out + "abcdefghij"
+    return out
+
+# SHA-256 of a snapshot's hex or of the slices' text: the output stays small, and equal digests mean
+# equal bytes.
+fn digest(text: Text) -> Text:
+    return hex_encode(crypto_sha256_text(text))
+
+fn yes(value: Bool) -> Text:
+    if value:
+        return "true"
+    return "false"
+
+fn int_min(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+fn run_seed(seed: Int, steps: Int) -> Text:
+    let base_op = unwrap(fugue_insert_at(fugue_new(), 0, ElementId("base", 0), 600, base_text()))
+    let base = base_op.seq
+    var world = World([base, base, base], [0, 0, 0], [[], [], []], seed * 7919 + 17)
+    var mid = ""
+    var i = 0
+    while i < steps:
+        if i == steps / 2:
+            set mid = snapshot(world.reps[2])
+        set world = World(world.reps, world.counters, world.inbox, step_rng(world.state))
+        let w = world.state % 3
+        let r = step_rng(world.state)
+        let action = (r / 7) % 10
+        let seq = world.reps[w]
+        if action <= 5:
+            var length = 1
+            if r % 5 == 0:
+                set length = 1 + (r / 11) % 3
+            let at = (r / 13) % (fugue_length(seq) + 1)
+            let made = unwrap(fugue_insert_at(seq, at, ElementId(origin(w), world.counters[w]), length, letters(r, length)))
+            set world = World(list_set(world.reps, w, made.seq), list_set(world.counters, w, world.counters[w] + length), world.inbox, r)
+            set world = send(world, w, Msg(false, made.inserts[0], no_remove()))
+        else if action <= 7:
+            if fugue_length(seq) > 0:
+                let at = (r / 13) % fugue_length(seq)
+                let length = 1 + (r / 17) % int_min(3, fugue_length(seq) - at)
+                let made = unwrap(fugue_remove_at(seq, at, length))
+                set world = World(list_set(world.reps, w, made.seq), world.counters, world.inbox, r)
+                for op in made.removes:
+                    set world = send(world, w, Msg(true, no_insert(), op))
+        else:
+            set world = deliver_one(World(world.reps, world.counters, world.inbox, r), (r / 19) % 3)
+        set i = i + 1
+    var o = 0
+    while o < 3:
+        while len(world.inbox[o]) > 0:
+            set world = deliver_one(world, o)
+        set o = o + 1
+    let end0 = snapshot(world.reps[0])
+    let end1 = snapshot(world.reps[1])
+    let end2 = snapshot(world.reps[2])
+    let slices = slices_text(world.reps[0])
+    let converged = slices == slices_text(world.reps[1]) and slices == slices_text(world.reps[2]) and fugue_pending(world.reps[0]) == 0
+    let decoded = unwrap(fugue_decode(unwrap(fugue_encode(world.reps[0]))))
+    let mid_decoded = unwrap(fugue_decode(unwrap(hex_decode(mid))))
+    let round_trip = snapshot(decoded) == end0 and slices_text(decoded) == slices and snapshot(mid_decoded) == mid
+    return f"seed {seed} steps {steps} converged {yes(converged)} round_trip {yes(round_trip)} mid {digest(mid)} end0 {digest(end0)} end1 {digest(end1)} end2 {digest(end2)} slices {digest(slices)}"
+
+fn main() -> Int:
+    var seed = 0
+    while seed < 1000:
+        var steps = 200
+        if seed % 50 == 0:
+            set steps = 2000
+        print(run_seed(seed, steps))
+        set seed = seed + 1
+    return 0

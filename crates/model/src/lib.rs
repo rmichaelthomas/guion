@@ -542,6 +542,84 @@ mod tests {
         assert_eq!(original.as_ptr(), copy.as_ptr());
     }
 
+    /// The machine (i128), limb and power-of-ten paths of `+`, `-`, `*` and truncating division
+    /// against the digit-by-digit algorithms they replaced, over values of 1 to 90 digits with
+    /// both signs, around i64's and i128's ends, and over powers of ten.
+    #[test]
+    fn bigint_fast_paths_equal_the_digit_algorithms() {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut values: Vec<BigInt> = Vec::new();
+        for text in [
+            "0",
+            "1",
+            "-1",
+            "9223372036854775807",
+            "-9223372036854775808",
+            "9223372036854775808",
+            "-9223372036854775809",
+            "18446744073709551615",
+            "18446744073709551616",
+            "99999999999999999999999999999999999999",
+            "100000000000000000000000000000000000000",
+            "170141183460469231731687303715884105727",
+            "-170141183460469231731687303715884105728",
+            "999999999",
+            "1000000000",
+            "1000000000000000000",
+        ] {
+            values.push(BigInt::parse(text).unwrap());
+        }
+        for k in 0..80 {
+            let mut text = String::from("1");
+            text.push_str(&"0".repeat(k));
+            values.push(BigInt::parse(&text).unwrap());
+            values.push(BigInt::parse(&format!("-{text}")).unwrap());
+        }
+        for _ in 0..400 {
+            let length = (next() % 90 + 1) as usize;
+            let mut text: String = (0..length)
+                .map(|_| char::from(b'0' + (next() % 10) as u8))
+                .collect();
+            if next() % 4 == 0 {
+                // Runs of nines and zeros, where carries and borrows travel.
+                let fill = if next() % 2 == 0 { '9' } else { '0' };
+                let start = (next() as usize) % length;
+                let end = start + (next() as usize) % (length - start + 1);
+                text.replace_range(start..end, &fill.to_string().repeat(end - start));
+            }
+            if next() % 2 == 0 {
+                text.insert(0, '-');
+            }
+            values.push(BigInt::parse(&text).unwrap());
+        }
+        let mut checked = 0;
+        for (i, a) in values.iter().enumerate() {
+            for b in values.iter().skip(i % 7).step_by(7) {
+                assert_eq!(a + b, a.add_by_digits(b), "{a} + {b}");
+                let negated_b = BigInt::zero().add_by_digits(&BigInt::zero()); // zero
+                let minus_b = &negated_b - b;
+                assert_eq!(a - b, a.add_by_digits(&minus_b), "{a} - {b}");
+                assert_eq!(a * b, a.mul_by_digits(b), "{a} * {b}");
+                assert_eq!(
+                    a.trunc_div_rem(b),
+                    a.trunc_div_rem_by_digits(b),
+                    "{a} / {b}"
+                );
+                if let Some((quotient, remainder)) = a.trunc_div_rem(b) {
+                    assert_eq!(&(&quotient * b) + &remainder, *a, "{a} = q * {b} + r");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
+    }
+
     #[test]
     fn cloned_bigints_share_immutable_digit_storage() {
         let value = BigInt::parse("12345678901234567890").unwrap();
@@ -2747,6 +2825,137 @@ impl BigInt {
         if self.is_zero() {
             return Some((Self::zero(), Self::zero()));
         }
+        let quotient_negative = (self.sign() < 0) != (rhs.sign() < 0);
+        let remainder_negative = self.sign() < 0;
+        // Both within 38 digits: one machine division.
+        if let (Some(left), Some(right)) = (self.magnitude_u128(), rhs.magnitude_u128()) {
+            return Some((
+                Self::from_magnitude_u128(quotient_negative, left / right),
+                Self::from_magnitude_u128(remainder_negative, left % right),
+            ));
+        }
+        let dividend = self.decimal_digits();
+        let divisor = rhs.decimal_digits();
+        if compare_decimal_digits(&dividend, &divisor) == Ordering::Less {
+            return Some((Self::zero(), self.clone()));
+        }
+        // A power of ten: the digits split.
+        let last = divisor.len() - 1;
+        if divisor[last] == 1 && divisor[..last].iter().all(|digit| *digit == 0) {
+            let quotient = dividend[last..].to_vec();
+            let remainder = dividend[..last].to_vec();
+            return Some((
+                Self::from_parts(if quotient_negative { -1 } else { 1 }, quotient),
+                Self::from_parts(if remainder_negative { -1 } else { 1 }, remainder),
+            ));
+        }
+        let (quotient, remainder) =
+            divide_limbs(&decimal_to_limbs(&dividend), &decimal_to_limbs(&divisor));
+        Some((
+            Self::from_parts(
+                if quotient_negative { -1 } else { 1 },
+                limbs_to_decimal(&quotient),
+            ),
+            Self::from_parts(
+                if remainder_negative { -1 } else { 1 },
+                limbs_to_decimal(&remainder),
+            ),
+        ))
+    }
+
+    /// The magnitude, when the value has at most 38 digits (every such value fits `i128`).
+    #[inline]
+    fn magnitude_u128(&self) -> Option<u128> {
+        match &self.digits {
+            None => Some(u128::from(self.small_or_sign.unsigned_abs())),
+            Some(digits) if digits.len() <= 38 => Some(decimal_to_u128(digits)),
+            Some(_) => None,
+        }
+    }
+
+    /// The value, when it has at most 38 digits.
+    #[inline]
+    fn to_i128(&self) -> Option<i128> {
+        let magnitude = self.magnitude_u128()? as i128;
+        Some(if self.small_or_sign < 0 {
+            -magnitude
+        } else {
+            magnitude
+        })
+    }
+
+    fn from_i128(value: i128) -> Self {
+        match i64::try_from(value) {
+            Ok(small) => Self::from_i64(small),
+            Err(_) => Self::from_magnitude_u128(value < 0, value.unsigned_abs()),
+        }
+    }
+
+    fn from_magnitude_u128(negative: bool, magnitude: u128) -> Self {
+        if let Ok(small) = i64::try_from(magnitude) {
+            return Self::from_i64(if negative { -small } else { small });
+        }
+        if negative && magnitude == u128::from(i64::MAX as u64) + 1 {
+            return Self::from_i64(i64::MIN);
+        }
+        Self {
+            small_or_sign: if negative { -1 } else { 1 },
+            digits: Some(Shared::new(u128_to_decimal(magnitude))),
+        }
+    }
+
+    /// The digit-by-digit product `Mul` used before its machine and limb paths; the tests' reference.
+    #[cfg(test)]
+    fn mul_by_digits(&self, rhs: &Self) -> Self {
+        if self.is_zero() || rhs.is_zero() {
+            return Self::zero();
+        }
+        let left_digits = self.decimal_digits();
+        let right_digits = rhs.decimal_digits();
+        let mut out = vec![0u64; left_digits.len() + right_digits.len()];
+        for (i, a) in left_digits.iter().enumerate() {
+            for (j, b) in right_digits.iter().enumerate() {
+                out[i + j] += u64::from(*a) * u64::from(*b);
+            }
+        }
+        for i in 0..out.len() - 1 {
+            let carry = out[i] / 10;
+            out[i] %= 10;
+            out[i + 1] += carry;
+        }
+        Self::from_parts(
+            self.sign() * rhs.sign(),
+            out.into_iter().map(|digit| digit as u8).collect(),
+        )
+    }
+
+    /// The digit-by-digit sum, as `Add` computed beyond i64 before its machine path.
+    #[cfg(test)]
+    fn add_by_digits(&self, rhs: &Self) -> Self {
+        match (self.sign(), rhs.sign()) {
+            (0, _) => rhs.clone(),
+            (_, 0) => self.clone(),
+            (left_sign, right_sign) if left_sign == right_sign => {
+                Self::from_parts(left_sign, Self::add_abs(self, rhs))
+            }
+            _ => match self.cmp_abs(rhs) {
+                Ordering::Equal => Self::zero(),
+                Ordering::Greater => Self::from_parts(self.sign(), Self::sub_abs(self, rhs)),
+                Ordering::Less => Self::from_parts(rhs.sign(), Self::sub_abs(rhs, self)),
+            },
+        }
+    }
+
+    /// The digit-by-digit long division `trunc_div_rem` used before its machine and limb paths;
+    /// kept as the reference the tests compare them with.
+    #[cfg(test)]
+    fn trunc_div_rem_by_digits(&self, rhs: &Self) -> Option<(Self, Self)> {
+        if rhs.is_zero() {
+            return None;
+        }
+        if self.is_zero() {
+            return Some((Self::zero(), Self::zero()));
+        }
         let dividend_digits = self.decimal_digits();
         let divisor_digits = rhs.decimal_digits();
         let multiples = (1..=9)
@@ -2890,6 +3099,8 @@ fn compare_decimal_digits(left: &[u8], right: &[u8]) -> Ordering {
         .then_with(|| left.iter().rev().cmp(right.iter().rev()))
 }
 
+// Used by the digit-by-digit division kept as the tests' reference.
+#[cfg(test)]
 fn subtract_decimal_digits(left: &[u8], right: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(left.len());
     let mut borrow = 0i16;
@@ -2908,6 +3119,8 @@ fn subtract_decimal_digits(left: &[u8], right: &[u8]) -> Vec<u8> {
     out
 }
 
+// Used by the digit-by-digit division kept as the tests' reference.
+#[cfg(test)]
 fn multiply_decimal_digits(source: &[u8], factor: u8) -> Vec<u8> {
     let mut digits = Vec::with_capacity(source.len() + 1);
     let mut carry = 0u16;
@@ -2943,12 +3156,217 @@ fn digits_to_i64(sign: i8, digits: &[u8]) -> Option<i64> {
     }
 }
 
+/// A run of at most 38 decimal digits (least significant first) as a number.
+#[inline]
+fn decimal_to_u128(digits: &[u8]) -> u128 {
+    let mut value: u128 = 0;
+    let mut chunk: u64 = 0;
+    let mut scale: u64 = 1;
+    for digit in digits.iter().rev() {
+        chunk = chunk * 10 + u64::from(*digit);
+        scale *= 10;
+        if scale == 10_000_000_000_000_000_000 {
+            value = value * u128::from(scale) + u128::from(chunk);
+            chunk = 0;
+            scale = 1;
+        }
+    }
+    value * u128::from(scale) + u128::from(chunk)
+}
+
+/// The decimal digits of a magnitude above zero, least significant first.
+fn u128_to_decimal(mut magnitude: u128) -> Vec<u8> {
+    let mut out = Vec::with_capacity(39);
+    while magnitude > u128::from(u64::MAX) {
+        let mut low = (magnitude % 10_000_000_000_000_000_000) as u64;
+        magnitude /= 10_000_000_000_000_000_000;
+        for _ in 0..19 {
+            out.push((low % 10) as u8);
+            low /= 10;
+        }
+    }
+    let mut rest = magnitude as u64;
+    while rest != 0 {
+        out.push((rest % 10) as u8);
+        rest /= 10;
+    }
+    out
+}
+
+const LIMB: u64 = 1_000_000_000;
+
+/// Decimal digits (least significant first) as base-10^9 limbs, least significant first.
+fn decimal_to_limbs(digits: &[u8]) -> Vec<u64> {
+    let mut limbs = Vec::with_capacity(digits.len() / 9 + 1);
+    for chunk in digits.chunks(9) {
+        let mut limb = 0u64;
+        for digit in chunk.iter().rev() {
+            limb = limb * 10 + u64::from(*digit);
+        }
+        limbs.push(limb);
+    }
+    limbs
+}
+
+/// Base-10^9 limbs (least significant first) as decimal digits, normalized.
+fn limbs_to_decimal(limbs: &[u64]) -> Vec<u8> {
+    let mut digits = Vec::with_capacity(limbs.len() * 9);
+    for limb in limbs {
+        let mut value = *limb;
+        for _ in 0..9 {
+            digits.push((value % 10) as u8);
+            value /= 10;
+        }
+    }
+    normalize_decimal_digits(&mut digits);
+    digits
+}
+
+fn trim_limbs(limbs: &mut Vec<u64>) {
+    while limbs.len() > 1 && limbs.last() == Some(&0) {
+        limbs.pop();
+    }
+}
+
+/// The product of two magnitudes in base-10^9 limbs.
+fn multiply_limbs(left: &[u64], right: &[u64]) -> Vec<u64> {
+    let mut out = vec![0u64; left.len() + right.len()];
+    for (i, a) in left.iter().enumerate() {
+        if *a == 0 {
+            continue;
+        }
+        let mut carry = 0u64;
+        for (j, b) in right.iter().enumerate() {
+            let total = out[i + j] + a * b + carry;
+            out[i + j] = total % LIMB;
+            carry = total / LIMB;
+        }
+        let mut k = i + right.len();
+        while carry != 0 {
+            let total = out[k] + carry;
+            out[k] = total % LIMB;
+            carry = total / LIMB;
+            k += 1;
+        }
+    }
+    trim_limbs(&mut out);
+    out
+}
+
+/// The quotient and remainder of two magnitudes in base-10^9 limbs, `divisor` not zero: a short
+/// division for a one-limb divisor, otherwise Knuth's algorithm D (The Art of Computer Programming,
+/// volume 2, 4.3.1).
+fn divide_limbs(dividend: &[u64], divisor: &[u64]) -> (Vec<u64>, Vec<u64>) {
+    let mut dividend = dividend.to_vec();
+    let mut divisor = divisor.to_vec();
+    trim_limbs(&mut dividend);
+    trim_limbs(&mut divisor);
+    if divisor.len() == 1 {
+        let d = divisor[0];
+        let mut quotient = vec![0u64; dividend.len()];
+        let mut remainder = 0u64;
+        for index in (0..dividend.len()).rev() {
+            let current = remainder * LIMB + dividend[index];
+            quotient[index] = current / d;
+            remainder = current % d;
+        }
+        trim_limbs(&mut quotient);
+        return (quotient, vec![remainder]);
+    }
+    if dividend.len() < divisor.len() {
+        return (vec![0], dividend);
+    }
+    let n = divisor.len();
+    let m = dividend.len() - n;
+    // Normalize so the divisor's top limb is at least half the base.
+    let factor = LIMB / (divisor[n - 1] + 1);
+    let scale = |limbs: &[u64], extra: bool| -> Vec<u64> {
+        let mut out = Vec::with_capacity(limbs.len() + 1);
+        let mut carry = 0u64;
+        for limb in limbs {
+            let total = limb * factor + carry;
+            out.push(total % LIMB);
+            carry = total / LIMB;
+        }
+        if extra {
+            out.push(carry);
+        }
+        out
+    };
+    let u_len = dividend.len();
+    let mut u = scale(&dividend, true);
+    let v = scale(&divisor, false);
+    debug_assert_eq!(u.len(), u_len + 1);
+    let top = v[n - 1];
+    let second = v[n - 2];
+    let mut quotient = vec![0u64; m + 1];
+    for j in (0..=m).rev() {
+        let numerator = u[j + n] * LIMB + u[j + n - 1];
+        let mut qhat = numerator / top;
+        let mut rhat = numerator % top;
+        while qhat >= LIMB || qhat * second > rhat * LIMB + u[j + n - 2] {
+            qhat -= 1;
+            rhat += top;
+            if rhat >= LIMB {
+                break;
+            }
+        }
+        // u[j..=j+n] -= qhat * v
+        let mut borrow: i64 = 0;
+        let mut carry: u64 = 0;
+        for i in 0..n {
+            let product = qhat * v[i] + carry;
+            carry = product / LIMB;
+            let value = u[i + j] as i64 - (product % LIMB) as i64 - borrow;
+            if value < 0 {
+                u[i + j] = (value + LIMB as i64) as u64;
+                borrow = 1;
+            } else {
+                u[i + j] = value as u64;
+                borrow = 0;
+            }
+        }
+        let value = u[j + n] as i64 - carry as i64 - borrow;
+        if value < 0 {
+            u[j + n] = (value + LIMB as i64) as u64;
+            // Added back once: qhat was one too large.
+            qhat -= 1;
+            let mut carry = 0u64;
+            for i in 0..n {
+                let total = u[i + j] + v[i] + carry;
+                u[i + j] = total % LIMB;
+                carry = total / LIMB;
+            }
+            u[j + n] = (u[j + n] + carry) % LIMB;
+        } else {
+            u[j + n] = value as u64;
+        }
+        quotient[j] = qhat;
+    }
+    // The remainder is u[0..n] divided by the factor.
+    let mut remainder = vec![0u64; n];
+    let mut rest = 0u64;
+    for index in (0..n).rev() {
+        let current = rest * LIMB + u[index];
+        remainder[index] = current / factor;
+        rest = current % factor;
+    }
+    trim_limbs(&mut quotient);
+    trim_limbs(&mut remainder);
+    (quotient, remainder)
+}
+
 impl Add<&BigInt> for &BigInt {
     type Output = BigInt;
     fn add(self, rhs: &BigInt) -> BigInt {
         if let (Some(left), Some(right)) = (self.to_i64(), rhs.to_i64()) {
             if let Some(value) = left.checked_add(right) {
                 return BigInt::from_i64(value);
+            }
+        }
+        if let (Some(left), Some(right)) = (self.to_i128(), rhs.to_i128()) {
+            if let Some(value) = left.checked_add(right) {
+                return BigInt::from_i128(value);
             }
         }
         match (self.sign(), rhs.sign()) {
@@ -2972,6 +3390,11 @@ impl Sub<&BigInt> for &BigInt {
         if let (Some(left), Some(right)) = (self.to_i64(), rhs.to_i64()) {
             if let Some(value) = left.checked_sub(right) {
                 return BigInt::from_i64(value);
+            }
+        }
+        if let (Some(left), Some(right)) = (self.to_i128(), rhs.to_i128()) {
+            if let Some(value) = left.checked_sub(right) {
+                return BigInt::from_i128(value);
             }
         }
         let neg = match (&rhs.digits, rhs.small_or_sign) {
@@ -2999,23 +3422,16 @@ impl Mul<&BigInt> for &BigInt {
         if self.is_zero() || rhs.is_zero() {
             return BigInt::zero();
         }
-        let left_digits = self.decimal_digits();
-        let right_digits = rhs.decimal_digits();
-        let mut out = vec![0u64; left_digits.len() + right_digits.len()];
-        for (i, a) in left_digits.iter().enumerate() {
-            for (j, b) in right_digits.iter().enumerate() {
-                out[i + j] += u64::from(*a) * u64::from(*b);
+        if let (Some(left), Some(right)) = (self.to_i128(), rhs.to_i128()) {
+            if let Some(value) = left.checked_mul(right) {
+                return BigInt::from_i128(value);
             }
         }
-        for i in 0..out.len() - 1 {
-            let carry = out[i] / 10;
-            out[i] %= 10;
-            out[i + 1] += carry;
-        }
-        BigInt::from_parts(
-            self.sign() * rhs.sign(),
-            out.into_iter().map(|digit| digit as u8).collect(),
-        )
+        let product = multiply_limbs(
+            &decimal_to_limbs(&self.decimal_digits()),
+            &decimal_to_limbs(&rhs.decimal_digits()),
+        );
+        BigInt::from_parts(self.sign() * rhs.sign(), limbs_to_decimal(&product))
     }
 }
 

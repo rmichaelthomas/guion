@@ -83,13 +83,17 @@ pub fn fv_error(code: Text) -> FValue:
 # amounts equal as numbers whatever their exponents; a bool's flag; a text, a currency code or an
 # error code equal as text).
 pub fn fv_equal(a: FValue, b: FValue) -> Bool:
-    if a.kind != b.kind:
-        return false
     let k = a.kind
+    if k != b.kind:
+        return false
+    if k == "number" or k == "date":
+        let an = a.number
+        let bn = b.number
+        if an.exponent == bn.exponent:
+            return an.coefficient == bn.coefficient
+        return decimal_compare(an, bn) == 0
     if k == "empty":
         return true
-    if k == "number" or k == "date":
-        return decimal_compare(a.number, b.number) == 0
     if k == "text" or k == "error":
         return a.text == b.text
     if k == "bool":

@@ -1284,6 +1284,28 @@ fn values_equal(left: &Value, right: &Value) -> bool {
     }
 }
 
+/// An Int operation whose operands or result lie beyond i64, computed as the stack interpreter
+/// computes it. `None` for what the stack interpreter refuses (a zero divisor, a result with more
+/// digits than the limit), so that it is left to report the error.
+#[inline(never)]
+fn big_int_arithmetic(
+    kind: Kind,
+    left: &BigInt,
+    right: &BigInt,
+    max_integer_digits: usize,
+) -> Option<BigInt> {
+    let value = match kind {
+        Kind::Add | Kind::AddBeforeReturn => left + right,
+        Kind::Subtract => left - right,
+        Kind::Multiply => left * right,
+        Kind::IntegerDivide => left.trunc_div_rem(right)?.0,
+        Kind::FloorDivide => left.floor_div_rem(right)?.0,
+        Kind::Remainder => left.floor_div_rem(right)?.1,
+        _ => return None,
+    };
+    (!value.exceeds_digits(max_integer_digits)).then_some(value)
+}
+
 /// Run from `pc` until an instruction hands back to the stack interpreter.
 pub(super) fn run_registers<H: VmHost>(
     program: &RegisterProgram,
@@ -1421,13 +1443,14 @@ pub(super) fn run_registers<H: VmHost>(
         macro_rules! compare {
             ($int:expr, $float:expr, $text:expr) => {{
                 let result = match (read!(instruction.a), read!(instruction.b)) {
-                    (Value::Int(left), Value::Int(right)) => match (left.small(), right.small()) {
-                        (Some(left), Some(right)) => {
-                            let compare: fn(&i64, &i64) -> bool = $int;
-                            compare(&left, &right)
+                    (Value::Int(left), Value::Int(right)) => {
+                        let compare: fn(&i64, &i64) -> bool = $int;
+                        match (left.small(), right.small()) {
+                            (Some(left), Some(right)) => compare(&left, &right),
+                            // Beyond i64: the order of the two, as the stack interpreter takes it.
+                            _ => compare(&(left.cmp(right) as i8 as i64), &0),
                         }
-                        _ => exit!(),
-                    },
+                    }
                     (Value::Float64(left), Value::Float64(right)) => {
                         let compare: fn(&f64, &f64) -> bool = $float;
                         compare(&left.get(), &right.get())
@@ -1450,13 +1473,24 @@ pub(super) fn run_registers<H: VmHost>(
             ($int:expr, $float:expr, $other:expr) => {{
                 let result = match (read!(instruction.a), read!(instruction.b)) {
                     (Value::Int(left), Value::Int(right)) => {
-                        let (Some(left), Some(right)) = (left.small(), right.small()) else {
-                            exit!()
-                        };
                         let compute: fn(i64, i64) -> Option<i64> = $int;
-                        match compute(left, right) {
+                        let small = match (left.small(), right.small()) {
+                            (Some(left), Some(right)) => compute(left, right),
+                            _ => None,
+                        };
+                        match small {
                             Some(value) => Value::Int(BigInt::from_i64(value)),
-                            None => exit!(),
+                            // Beyond i64 (an operand, or the result): the stack interpreter's
+                            // arithmetic, leaving only for what it would refuse.
+                            None => match big_int_arithmetic(
+                                instruction.kind,
+                                left,
+                                right,
+                                limits.max_integer_digits,
+                            ) {
+                                Some(value) => Value::Int(value),
+                                None => exit!(),
+                            },
                         }
                     }
                     (Value::Float64(left), Value::Float64(right)) => {

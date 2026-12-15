@@ -270,27 +270,35 @@ record FugueBlock:
     uid: Int
     visible: Int
     pieces: List[FuguePiece]
+    # Each piece's start counter, in the same order, so that locate finds a piece natively.
+    starts: List[Int]
 
-# A run as it arrived, and the offsets in it that have explicit children (ascending).
+# A run as it arrived, and the offsets in it that have explicit children (ascending, chunked).
 record FugueRun:
     op: FugueInsert
-    branches: List[Int]
+    branches: FugueStarts
 
-# The piece starts of one origin, ascending, in chunks of at most 128.
+# A set of Ints, ascending, in chunks of at most 128, each chunk's first value in `firsts`: the
+# piece starts of one origin, and the offsets of a run that have explicit children.
 record FugueStarts:
     firsts: List[Int]
     chunks: List[List[Int]]
 
+# The maps from element keys (runs, places, children) are sharded two levels deep by counter
+# ((counter % 1024) / 32, then counter % 32; written out where used, as these run often), so that
+# changing one entry copies two lists of 32 and one small map, not a map of everything.
+# `positions[uid]` is the position in `blocks` of the block with that uid.
 pub record Fugue:
     blocks: List[FugueBlock]
     next_block: Int
     visible: Int
-    runs: List[Map[Text, FugueRun]]
+    runs: List[List[Map[Text, FugueRun]]]
     starts: Map[Text, FugueStarts]
-    places: List[Map[Text, Int]]
-    children: List[Map[Text, List[ElementId]]]
+    places: List[List[Map[Text, Int]]]
+    children: List[List[Map[Text, List[ElementId]]]]
     held_inserts: List[FugueInsert]
     held_removes: List[FugueRemove]
+    positions: List[Int]
 
 pub record FugueResult:
     seq: Fugue
@@ -304,8 +312,9 @@ record FugueSpot:
     offset: Int
 
 fn shards() -> Int:
-    return 64
+    return 32
 
+# The most pieces a block holds (written out as 128 on the paths that run for every op).
 fn block_limit() -> Int:
     return 128
 
@@ -315,8 +324,115 @@ fn merge_error(code: Text, message: Text) -> StdError:
 fn element_key(origin: Text, counter: Int) -> Text:
     return origin + "\u{0}" + int_to_text(counter)
 
-fn shard_of(counter: Int) -> Int:
-    return counter % shards()
+# 32 lists of 32 maps, all the one empty map (built by doubling: fugue_new runs often).
+fn sh_new[T](empty: Map[Text, T]) -> List[List[Map[Text, T]]]:
+    var inner = [empty]
+    var size = 1
+    while size < 32:
+        set inner = list_concat(inner, inner)
+        set size = size * 2
+    var outer = [inner]
+    set size = 1
+    while size < 32:
+        set outer = list_concat(outer, outer)
+        set size = size * 2
+    return outer
+
+# 1,024 flat shards as 32 lists of 32.
+fn sh_nest[T](flat: List[Map[Text, T]]) -> List[List[Map[Text, T]]]:
+    var outer: List[List[Map[Text, T]]] = []
+    var o = 0
+    while o < shards():
+        set outer = list_push(outer, list_slice(flat, o * shards(), o * shards() + shards()))
+        set o = o + 1
+    return outer
+
+fn sh_get[T](maps: List[List[Map[Text, T]]], counter: Int, key: Text) -> Option[T]:
+    return map_get(maps[(counter % 1024) / 32][counter % 32], key)
+
+fn sh_set[T](maps: List[List[Map[Text, T]]], counter: Int, key: Text, value: T) -> List[List[Map[Text, T]]]:
+    let o = (counter % 1024) / 32
+    let i = counter % 32
+    let inner = maps[o]
+    return list_set(maps, o, list_set(inner, i, map_set(inner[i], key, value)))
+
+# ---- sorted Int sets in chunks (FugueStarts) ----
+
+fn chunks_none() -> FugueStarts:
+    return FugueStarts([], [])
+
+# The index of the chunk that holds, or would hold, `value`: the last whose first is at or below it
+# (0 when none is).
+fn chunk_for(found: FugueStarts, value: Int) -> Int:
+    var low = 0
+    var high = len(found.firsts) - 1
+    var chunk = 0
+    while low <= high:
+        let middle = (low + high) / 2
+        if found.firsts[middle] <= value:
+            set chunk = middle
+            set low = middle + 1
+        else:
+            set high = middle - 1
+    return chunk
+
+# `found` with `value` added (it must not be there yet); a chunk that grows past the limit splits.
+fn chunks_add(found: FugueStarts, value: Int) -> FugueStarts:
+    if len(found.firsts) == 0:
+        return FugueStarts([value], [[value]])
+    let chunk = chunk_for(found, value)
+    let items = insert_sorted(found.chunks[chunk], value)
+    if len(items) <= 128 and items[0] == found.firsts[chunk]:
+        return FugueStarts(found.firsts, list_set(found.chunks, chunk, items))
+    if len(items) > block_limit():
+        let half = len(items) / 2
+        let left = list_slice(items, 0, half)
+        let right = list_slice(items, half, len(items))
+        let firsts = list_concat(list_push(list_set(list_slice(found.firsts, 0, chunk + 1), chunk, left[0]), right[0]), list_slice(found.firsts, chunk + 1, len(found.firsts)))
+        let chunks = list_concat(list_push(list_set(list_slice(found.chunks, 0, chunk + 1), chunk, left), right), list_slice(found.chunks, chunk + 1, len(found.chunks)))
+        return FugueStarts(firsts, chunks)
+    return FugueStarts(list_set(found.firsts, chunk, items[0]), list_set(found.chunks, chunk, items))
+
+# The smallest value above `value`, or -1.
+fn chunks_above(found: FugueStarts, value: Int) -> Int:
+    if len(found.firsts) == 0:
+        return -1
+    var chunk = chunk_for(found, value)
+    while chunk < len(found.chunks):
+        let items = found.chunks[chunk]
+        var low = 0
+        var high = len(items) - 1
+        var best = -1
+        while low <= high:
+            let middle = (low + high) / 2
+            if items[middle] > value:
+                set best = items[middle]
+                set high = middle - 1
+            else:
+                set low = middle + 1
+        if best >= 0:
+            return best
+        set chunk = chunk + 1
+    return -1
+
+# A chunked set of the ascending values in `items`, chunks filled to half the limit (as decoding
+# fills blocks).
+fn chunks_of(items: List[Int]) -> FugueStarts:
+    var firsts: List[Int] = []
+    var chunks: List[List[Int]] = []
+    var chunk: List[Int] = []
+    let fill = block_limit() / 2
+    for value in items:
+        if len(chunk) == fill:
+            set firsts = list_push(firsts, chunk[0])
+            set chunks = list_push(chunks, chunk)
+            let fresh: List[Int] = []
+            set chunk = fresh
+        set chunk = list_push(chunk, value)
+    if len(chunk) > 0:
+        set firsts = list_push(firsts, chunk[0])
+        set chunks = list_push(chunks, chunk)
+    return FugueStarts(firsts, chunks)
 
 fn id_compare(a: ElementId, b: ElementId) -> Int:
     if a.origin < b.origin:
@@ -333,20 +449,11 @@ fn id_text(id: ElementId) -> Text:
     return f"({id.origin}, {id.counter})"
 
 pub fn fugue_new() -> Fugue:
-    var runs: List[Map[Text, FugueRun]] = []
-    var places: List[Map[Text, Int]] = []
-    var children: List[Map[Text, List[ElementId]]] = []
-    var index = 0
-    while index < shards():
-        let no_runs: Map[Text, FugueRun] = {}
-        let no_places: Map[Text, Int] = {}
-        let no_children: Map[Text, List[ElementId]] = {}
-        set runs = list_push(runs, no_runs)
-        set places = list_push(places, no_places)
-        set children = list_push(children, no_children)
-        set index = index + 1
+    let no_runs: Map[Text, FugueRun] = {}
+    let no_places: Map[Text, Int] = {}
+    let no_children: Map[Text, List[ElementId]] = {}
     let starts: Map[Text, FugueStarts] = {}
-    return Fugue([], 0, 0, runs, starts, places, children, [], [])
+    return Fugue([], 0, 0, sh_new(no_runs), starts, sh_new(no_places), sh_new(no_children), [], [], [])
 
 # ---- sorted piece starts ----
 
@@ -393,60 +500,44 @@ fn insert_sorted(items: List[Int], value: Int) -> List[Int]:
 
 fn starts_add(seq: Fugue, origin: Text, value: Int) -> Fugue:
     var found = FugueStarts([], [])
-    match starts_of(seq, origin):
+    match map_get(seq.starts, origin):
         Some(existing):
             set found = existing
         None:
             pass
-    var updated = FugueStarts([value], [[value]])
-    if len(found.firsts) > 0:
-        var chunk = 0
-        var index = 1
-        while index < len(found.firsts) and found.firsts[index] <= value:
-            set chunk = index
-            set index = index + 1
-        let items = insert_sorted(found.chunks[chunk], value)
-        if len(items) > block_limit():
-            let half = len(items) / 2
-            let left = list_slice(items, 0, half)
-            let right = list_slice(items, half, len(items))
-            let firsts = list_concat(list_push(list_set(list_slice(found.firsts, 0, chunk + 1), chunk, left[0]), right[0]), list_slice(found.firsts, chunk + 1, len(found.firsts)))
-            let chunks = list_concat(list_push(list_set(list_slice(found.chunks, 0, chunk + 1), chunk, left), right), list_slice(found.chunks, chunk + 1, len(found.chunks)))
-            set updated = FugueStarts(firsts, chunks)
-        else:
-            set updated = FugueStarts(list_set(found.firsts, chunk, items[0]), list_set(found.chunks, chunk, items))
-    return Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, map_set(seq.starts, origin, updated), seq.places, seq.children, seq.held_inserts, seq.held_removes)
+    return Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, map_set(seq.starts, origin, chunks_add(found, value)), seq.places, seq.children, seq.held_inserts, seq.held_removes, seq.positions)
 
 fn place_set(seq: Fugue, origin: Text, start: Int, uid: Int) -> Fugue:
-    let shard = shard_of(start)
-    let places = list_set(seq.places, shard, map_set(seq.places[shard], element_key(origin, start), uid))
-    return Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, seq.starts, places, seq.children, seq.held_inserts, seq.held_removes)
+    let places = sh_set(seq.places, start, element_key(origin, start), uid)
+    return Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, seq.starts, places, seq.children, seq.held_inserts, seq.held_removes, seq.positions)
 
 # ---- finding elements ----
 
 fn block_position(seq: Fugue, uid: Int) -> Int:
-    var index = 0
-    while index < len(seq.blocks):
-        if seq.blocks[index].uid == uid:
-            return index
-        set index = index + 1
-    return -1
+    return seq.positions[uid]
 
 fn locate(seq: Fugue, origin: Text, counter: Int) -> Option[FugueSpot]:
-    match starts_of(seq, origin):
+    match map_get(seq.starts, origin):
         None:
             return None
         Some(found):
             let start = starts_floor(found, counter)
             if start < 0:
                 return None
-            match map_get(seq.places[shard_of(start)], element_key(origin, start)):
+            match map_get(seq.places[(start % 1024) / 32][start % 32], element_key(origin, start)):
                 None:
                     return None
                 Some(uid):
-                    let block = block_position(seq, uid)
-                    let pieces = seq.blocks[block].pieces
+                    let block = seq.positions[uid]
+                    let target = seq.blocks[block]
+                    let pieces = target.pieces
                     var index = 0
+                    match list_index_of(target.starts, start):
+                        Some(first):
+                            # Pieces of two origins can share a start counter: scan on from the first.
+                            set index = first
+                        None:
+                            return None
                     while index < len(pieces):
                         let piece = pieces[index]
                         if piece.start == start and piece.origin == origin:
@@ -496,12 +587,11 @@ fn next_spot(seq: Fugue, spot: FugueSpot) -> Option[FugueSpot]:
     return None
 
 fn run_get(seq: Fugue, origin: Text, start: Int) -> Option[FugueRun]:
-    return map_get(seq.runs[shard_of(start)], element_key(origin, start))
+    return sh_get(seq.runs, start, element_key(origin, start))
 
 fn run_put(seq: Fugue, run: FugueRun) -> Fugue:
-    let shard = shard_of(run.op.id.counter)
-    let runs = list_set(seq.runs, shard, map_set(seq.runs[shard], element_key(run.op.id.origin, run.op.id.counter), run))
-    return Fugue(seq.blocks, seq.next_block, seq.visible, runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes)
+    let runs = sh_set(seq.runs, run.op.id.counter, element_key(run.op.id.origin, run.op.id.counter), run)
+    return Fugue(seq.blocks, seq.next_block, seq.visible, runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes, seq.positions)
 
 # The run an element belongs to (the element must be known).
 fn run_of(seq: Fugue, id: ElementId) -> FugueRun:
@@ -515,15 +605,16 @@ fn child_key(parent: Option[ElementId], side: Text) -> Text:
         Some(id):
             return element_key(id.origin, id.counter) + "\u{0}" + side
 
+# The counter that places a parent's children in the shards (the root's go with counter 0).
 fn child_shard(parent: Option[ElementId]) -> Int:
     match parent:
         None:
             return 0
         Some(id):
-            return shard_of(id.counter)
+            return id.counter
 
 fn children_of(seq: Fugue, parent: Option[ElementId], side: Text) -> List[ElementId]:
-    match map_get(seq.children[child_shard(parent)], child_key(parent, side)):
+    match sh_get(seq.children, child_shard(parent), child_key(parent, side)):
         Some(found):
             return found
         None:
@@ -535,23 +626,17 @@ fn children_add(seq: Fugue, parent: Option[ElementId], side: Text, child: Elemen
     while at < len(existing) and id_compare(existing[at], child) < 0:
         set at = at + 1
     let updated = list_concat(list_push(list_slice(existing, 0, at), child), list_slice(existing, at, len(existing)))
-    let shard = child_shard(parent)
-    let children = list_set(seq.children, shard, map_set(seq.children[shard], child_key(parent, side), updated))
-    var next = Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, seq.starts, seq.places, children, seq.held_inserts, seq.held_removes)
+    let children = sh_set(seq.children, child_shard(parent), child_key(parent, side), updated)
+    var next = Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, seq.starts, seq.places, children, seq.held_inserts, seq.held_removes, seq.positions)
     match parent:
         None:
             return next
         Some(id):
             let run = run_of(next, id)
             let offset = id.counter - run.op.id.counter
-            var branches = run.branches
-            var index = 0
-            while index < len(branches) and branches[index] < offset:
-                set index = index + 1
-            if index < len(branches) and branches[index] == offset:
+            if starts_floor(run.branches, offset) == offset:
                 return next
-            set branches = list_concat(list_push(list_slice(branches, 0, index), offset), list_slice(branches, index, len(branches)))
-            return run_put(next, FugueRun(run.op, branches))
+            return run_put(next, FugueRun(run.op, chunks_add(run.branches, offset)))
 
 # The right children of an element, implicit run child included, and the greatest of them.
 fn last_right_child(seq: Fugue, id: ElementId, run: FugueRun) -> Option[ElementId]:
@@ -590,11 +675,9 @@ fn subtree_end(seq: Fugue, id: ElementId) -> ElementId:
                 if child.origin == at.origin and child.counter == at.counter + 1 and offset + 1 < run.op.length:
                     # The implicit child: run on to the next offset with explicit children, or the end.
                     var target = run.op.length - 1
-                    for branch in run.branches:
-                        if branch > offset:
-                            if branch < target:
-                                set target = branch
-                            break
+                    let branch = chunks_above(run.branches, offset)
+                    if branch >= 0 and branch < target:
+                        set target = branch
                     set at = ElementId(at.origin, run.op.id.counter + target)
                 else:
                     set at = child
@@ -615,68 +698,97 @@ fn subtree_start(seq: Fugue, id: ElementId) -> ElementId:
 # Puts `piece` at `position` in block `block` (an index up to the block's length), splitting the
 # block when it grows past the limit, and records where the piece is.
 fn put_piece(seq: Fugue, block: Int, position: Int, piece: FuguePiece) -> Fugue:
+    return splice(seq, block, position, 0, [piece], 0)
+
+# Replaces the `remove` pieces at `position` in block `block` with `inserted`, in one copy of the
+# block list, splitting the block when it grows past the limit. `inserted[fresh:]` are new pieces,
+# whose starts are recorded; the ones before keep a start that is already there.
+fn splice(seq: Fugue, block: Int, position: Int, remove: Int, inserted: List[FuguePiece], fresh: Int) -> Fugue:
     var blocks = seq.blocks
     var next_block = seq.next_block
-    var added = 0
-    if piece.visible:
-        set added = piece.length
+    var positions = seq.positions
+    var delta = 0
+    var inserted_starts: List[Int] = []
+    for item in inserted:
+        set inserted_starts = list_push(inserted_starts, item.start)
+        if item.visible:
+            set delta = delta + item.length
     if len(blocks) == 0:
-        set blocks = [FugueBlock(next_block, added, [piece])]
+        set blocks = [FugueBlock(next_block, delta, inserted, inserted_starts)]
+        set positions = list_push(positions, 0)
         set next_block = next_block + 1
-        var fresh = Fugue(blocks, next_block, seq.visible + added, seq.runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes)
-        set fresh = starts_add(fresh, piece.origin, piece.start)
-        return place_set(fresh, piece.origin, piece.start, blocks[0].uid)
+        var first = Fugue(blocks, next_block, seq.visible + delta, seq.runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes, positions)
+        var at = fresh
+        while at < len(inserted):
+            set first = starts_add(first, inserted[at].origin, inserted[at].start)
+            set first = place_set(first, inserted[at].origin, inserted[at].start, blocks[0].uid)
+            set at = at + 1
+        return first
     let target = blocks[block]
-    let pieces = list_concat(list_push(list_slice(target.pieces, 0, position), piece), list_slice(target.pieces, position, len(target.pieces)))
+    var gone = 0
+    while gone < remove:
+        if target.pieces[position + gone].visible:
+            set delta = delta - target.pieces[position + gone].length
+        set gone = gone + 1
+    let rest = position + remove
+    let pieces = list_concat(list_concat(list_slice(target.pieces, 0, position), inserted), list_slice(target.pieces, rest, len(target.pieces)))
+    let piece_starts = list_concat(list_concat(list_slice(target.starts, 0, position), inserted_starts), list_slice(target.starts, rest, len(target.starts)))
     var moved: List[FuguePiece] = []
     var moved_uid = 0
-    var holder = target.uid
-    if len(pieces) > block_limit():
-        let half = len(pieces) / 2
+    var half = len(pieces) + 1
+    if len(pieces) > 128:
+        set half = len(pieces) / 2
         let left = list_slice(pieces, 0, half)
         let right = list_slice(pieces, half, len(pieces))
         var left_visible = 0
         for item in left:
             if item.visible:
                 set left_visible = left_visible + item.length
-        let right_block = FugueBlock(next_block, target.visible + added - left_visible, right)
-        set blocks = list_concat(list_push(list_set(list_slice(blocks, 0, block + 1), block, FugueBlock(target.uid, left_visible, left)), right_block), list_slice(blocks, block + 1, len(blocks)))
+        let right_block = FugueBlock(next_block, target.visible + delta - left_visible, right, list_slice(piece_starts, half, len(piece_starts)))
+        let left_block = FugueBlock(target.uid, left_visible, left, list_slice(piece_starts, 0, half))
+        set blocks = list_concat(list_push(list_set(list_slice(blocks, 0, block + 1), block, left_block), right_block), list_slice(blocks, block + 1, len(blocks)))
         set moved = right
         set moved_uid = next_block
-        if position >= half:
-            set holder = next_block
+        # The new block's uid is next_block; every block after it moved one place on.
+        set positions = list_push(positions, block + 1)
+        var after = block + 2
+        while after < len(blocks):
+            set positions = list_set(positions, blocks[after].uid, after)
+            set after = after + 1
         set next_block = next_block + 1
     else:
-        set blocks = list_set(blocks, block, FugueBlock(target.uid, target.visible + added, pieces))
-    var next = Fugue(blocks, next_block, seq.visible + added, seq.runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes)
-    set next = starts_add(next, piece.origin, piece.start)
-    set next = place_set(next, piece.origin, piece.start, holder)
+        set blocks = list_set(blocks, block, FugueBlock(target.uid, target.visible + delta, pieces, piece_starts))
+    var next = Fugue(blocks, next_block, seq.visible + delta, seq.runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes, positions)
+    var at = fresh
+    while at < len(inserted):
+        let item = inserted[at]
+        set next = starts_add(next, item.origin, item.start)
+        # A piece that went to the new block is recorded with the moved ones below.
+        if position + at < half:
+            set next = place_set(next, item.origin, item.start, target.uid)
+        set at = at + 1
     for item in moved:
         set next = place_set(next, item.origin, item.start, moved_uid)
     return next
 
-# Splits the piece at `spot` so that its element at `spot.offset` starts a piece. Returns the spot of
-# that element afterwards.
+# The piece cut so that its element at `offset` (above 0) starts a second piece.
+fn cut(piece: FuguePiece, offset: Int) -> List[FuguePiece]:
+    let head = FuguePiece(piece.origin, piece.run, piece.start, offset, piece.visible, text_slice(piece.content, 0, offset))
+    let tail = FuguePiece(piece.origin, piece.run, piece.start + offset, piece.length - offset, piece.visible, text_slice(piece.content, offset, piece.length))
+    return [head, tail]
+
+# Splits the piece at `spot` so that its element at `spot.offset` starts a piece.
 fn split_at(seq: Fugue, spot: FugueSpot) -> Fugue:
     if spot.offset == 0:
         return seq
-    let piece = piece_at(seq, spot)
-    let head = FuguePiece(piece.origin, piece.run, piece.start, spot.offset, piece.visible, text_slice(piece.content, 0, spot.offset))
-    let tail = FuguePiece(piece.origin, piece.run, piece.start + spot.offset, piece.length - spot.offset, piece.visible, text_slice(piece.content, spot.offset, piece.length))
-    let target = seq.blocks[spot.block]
-    let shortened = FugueBlock(target.uid, target.visible, list_set(target.pieces, spot.piece, head))
-    var tail_visible = 0
-    if tail.visible:
-        set tail_visible = tail.length
-    let trimmed = FugueBlock(shortened.uid, shortened.visible - tail_visible, shortened.pieces)
-    let blocks = list_set(seq.blocks, spot.block, trimmed)
-    let next = Fugue(blocks, seq.next_block, seq.visible - tail_visible, seq.runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes)
-    return put_piece(next, spot.block, spot.piece + 1, tail)
+    return splice(seq, spot.block, spot.piece, 1, cut(piece_at(seq, spot), spot.offset), 1)
 
 fn insert_before(seq: Fugue, id: ElementId, piece: FuguePiece) -> Fugue:
-    let split = split_at(seq, unwrap(locate(seq, id.origin, id.counter)))
-    let spot = unwrap(locate(split, id.origin, id.counter))
-    return put_piece(split, spot.block, spot.piece, piece)
+    let spot = unwrap(locate(seq, id.origin, id.counter))
+    if spot.offset == 0:
+        return splice(seq, spot.block, spot.piece, 0, [piece], 0)
+    let halves = cut(piece_at(seq, spot), spot.offset)
+    return splice(seq, spot.block, spot.piece, 1, [halves[0], piece, halves[1]], 1)
 
 fn insert_after(seq: Fugue, id: ElementId, piece: FuguePiece) -> Fugue:
     let spot = unwrap(locate(seq, id.origin, id.counter))
@@ -804,7 +916,7 @@ fn integrate(seq: Fugue, op: FugueInsert) -> Fugue:
                         set next = insert_before(seq, parent, piece)
                     else:
                         set next = insert_after(seq, subtree_end(seq, parent), piece)
-    set next = run_put(next, FugueRun(op, []))
+    set next = run_put(next, FugueRun(op, FugueStarts([], [])))
     return children_add(next, op.parent, op.side, op.id)
 
 fn remove_known(seq: Fugue, op: FugueRemove) -> Bool:
@@ -835,13 +947,13 @@ fn tombstone(seq: Fugue, op: FugueRemove) -> Fugue:
             let whole = piece_at(next, current)
             let target = next.blocks[current.block]
             let hidden = FuguePiece(whole.origin, whole.run, whole.start, whole.length, false, whole.content)
-            let block = FugueBlock(target.uid, target.visible - whole.length, list_set(target.pieces, current.piece, hidden))
-            set next = Fugue(list_set(next.blocks, current.block, block), next.next_block, next.visible - whole.length, next.runs, next.starts, next.places, next.children, next.held_inserts, next.held_removes)
+            let block = FugueBlock(target.uid, target.visible - whole.length, list_set(target.pieces, current.piece, hidden), target.starts)
+            set next = Fugue(list_set(next.blocks, current.block, block), next.next_block, next.visible - whole.length, next.runs, next.starts, next.places, next.children, next.held_inserts, next.held_removes, next.positions)
         set counter = stop
     return next
 
 fn with_held(seq: Fugue, inserts: List[FugueInsert], removes: List[FugueRemove]) -> Fugue:
-    return Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, seq.starts, seq.places, seq.children, inserts, removes)
+    return Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, seq.starts, seq.places, seq.children, inserts, removes, seq.positions)
 
 # Applies every held op that has become ready, until none is.
 fn drain(seq: Fugue) -> Result[Fugue, StdError]:
@@ -1411,7 +1523,8 @@ pub fn fugue_decode(data: Bytes) -> Result[Fugue, StdError]:
     let no_places: Map[Text, Int] = {}
     let no_ints: List[Int] = []
     set index = 0
-    while index < shards():
+    # Flat here, 1,024 shards (shard_outer * 32 + shard_inner), nested once at the end (sh_nest).
+    while index < 1024:
         set child_shards = list_push(child_shards, no_children)
         set run_shards = list_push(run_shards, no_runs)
         set place_shards = list_push(place_shards, no_places)
@@ -1442,7 +1555,7 @@ pub fn fugue_decode(data: Bytes) -> Result[Fugue, StdError]:
                 set side = "L"
         let key = child_key(parent, side)
         set kids = map_set(kids, key, members)
-        let shard = child_shard(parent)
+        let shard = child_shard(parent) % 1024
         var shard_map = child_shards[shard]
         set child_shards = list_set(child_shards, shard, no_children)
         set shard_map = map_set(shard_map, key, ids)
@@ -1777,15 +1890,18 @@ fn snapshot_finish(root: Json, names: List[Text], run_origin: List[Int], run_cou
     let no_places: Map[Text, Int] = {}
     var blocks: List[FugueBlock] = []
     var current: List[FuguePiece] = []
+    var current_starts: List[Int] = []
     var current_visible = 0
     var total_visible = 0
     let fill = block_limit() / 2
     set index = 0
     while index < len(out_runs):
         if len(current) == fill:
-            set blocks = list_push(blocks, FugueBlock(len(blocks), current_visible, current))
+            set blocks = list_push(blocks, FugueBlock(len(blocks), current_visible, current, current_starts))
             let fresh: List[FuguePiece] = []
             set current = fresh
+            let fresh_starts: List[Int] = []
+            set current_starts = fresh_starts
             set current_visible = 0
         let run = out_runs[index]
         let origin = names[run_origin[run]]
@@ -1796,17 +1912,18 @@ fn snapshot_finish(root: Json, names: List[Text], run_origin: List[Int], run_cou
         if from != 0 or length != run_length[run]:
             set content = text_slice(content, from, from + length)
         set current = list_push(current, FuguePiece(origin, run_counter[run], start, length, out_visible[index], content))
+        set current_starts = list_push(current_starts, start)
         if out_visible[index]:
             set current_visible = current_visible + length
             set total_visible = total_visible + length
-        let shard = shard_of(start)
+        let shard = start % 1024
         var shard_map = place_shards[shard]
         set place_shards = list_set(place_shards, shard, no_places)
         set shard_map = map_set(shard_map, element_key(origin, start), len(blocks))
         set place_shards = list_set(place_shards, shard, shard_map)
         set index = index + 1
     if len(current) > 0:
-        set blocks = list_push(blocks, FugueBlock(len(blocks), current_visible, current))
+        set blocks = list_push(blocks, FugueBlock(len(blocks), current_visible, current, current_starts))
 
     # Each origin's piece starts, ascending, in chunks.
     var start_keys: List[Int] = []
@@ -1839,13 +1956,13 @@ fn snapshot_finish(root: Json, names: List[Text], run_origin: List[Int], run_cou
     set index = 0
     while index < count:
         let op = run_insert(names, run_origin, run_counter, run_length, run_parent, run_parent_offset, run_side, contents, index)
-        let shard = shard_of(op.id.counter)
+        let shard = op.id.counter % 1024
         var shard_map = run_shards[shard]
         set run_shards = list_set(run_shards, shard, no_runs)
-        set shard_map = map_set(shard_map, element_key(op.id.origin, op.id.counter), FugueRun(op, branches[index]))
+        set shard_map = map_set(shard_map, element_key(op.id.origin, op.id.counter), FugueRun(op, chunks_of(branches[index])))
         set run_shards = list_set(run_shards, shard, shard_map)
         set index = index + 1
-    var seq = Fugue(blocks, len(blocks), total_visible, run_shards, starts, place_shards, child_shards, [], [])
+    var seq = Fugue(blocks, len(blocks), total_visible, sh_nest(run_shards), starts, sh_nest(place_shards), sh_nest(child_shards), [], [], list_range(0, len(blocks)))
 
     # Held ops: each must still be waiting, and they are listed in order.
     let inserts_json = json_get(root, "held_inserts")
