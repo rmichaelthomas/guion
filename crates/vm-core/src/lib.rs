@@ -426,6 +426,12 @@ pub trait VmHost {
         text: &str,
         span: Span,
     ) -> Result<(), RuntimeError>;
+    /// Whether `start_frame` for this function, past the depth check, would only build a VM
+    /// frame from the arguments (`new_vm_frame`). The VM then runs such a callee itself without
+    /// going back to the frame loop. The default, `false`, always goes through `start_frame`.
+    fn starts_vm_frame_directly(&self, _index: usize) -> bool {
+        false
+    }
     /// Begin a call. Hosts may run the callee natively and return its value directly.
     fn start_frame(
         &mut self,
@@ -783,14 +789,25 @@ fn run_frames_with_stack_profiled<const PROFILED: bool, H: VmHost>(
         limits: host.limits(),
         registers: register_programs.as_deref(),
         fast_host_forwarders: &fast_host_forwarders,
+        nest_calls: !PROFILED,
     };
     let mut pool = VmVecPool::default();
     loop {
         let frame = frames.pop().expect("guest frame stack is non-empty");
         let current_call_site = frame.call_site;
-        match execute_vm_frame_with_forwarders::<PROFILED, _>(
-            host, frame, budget, &shared, &mut pool,
-        ) {
+        let mut instruction_fuel = InstructionFuel::new(budget);
+        let step = execute_vm_frame_with_forwarders::<PROFILED, _>(
+            host,
+            frame,
+            budget,
+            &shared,
+            &mut pool,
+            &mut instruction_fuel,
+            0,
+        );
+        drop(instruction_fuel);
+        frames.extend(pool.spilled.drain(..).rev());
+        match step {
             Err(mut error) => {
                 append_guest_call_trace(&mut error, current_call_site, &frames);
                 return Err(error);
@@ -874,12 +891,30 @@ pub fn execute_vm_frame<H: VmHost>(
             register_programs.as_deref()
         },
         fast_host_forwarders: &fast_host_forwarders,
+        nest_calls: false,
     };
     let mut pool = VmVecPool::default();
+    let mut instruction_fuel = InstructionFuel::new(&budget);
     if profiled {
-        execute_vm_frame_with_forwarders::<true, _>(host, frame, &budget, &shared, &mut pool)
+        execute_vm_frame_with_forwarders::<true, _>(
+            host,
+            frame,
+            &budget,
+            &shared,
+            &mut pool,
+            &mut instruction_fuel,
+            0,
+        )
     } else {
-        execute_vm_frame_with_forwarders::<false, _>(host, frame, &budget, &shared, &mut pool)
+        execute_vm_frame_with_forwarders::<false, _>(
+            host,
+            frame,
+            &budget,
+            &shared,
+            &mut pool,
+            &mut instruction_fuel,
+            0,
+        )
     }
 }
 
@@ -976,12 +1011,23 @@ struct VmRunShared<'r> {
     limits: VmLimits,
     registers: Option<&'r RegisterPrograms>,
     fast_host_forwarders: &'r [Option<FastHostForwarder>],
+    /// Whether a call may run its callee in place (see `NESTED_CALL_LIMIT`). Only the frame loop
+    /// allows it: it puts back the frames such a call leaves (`VmVecPool::spilled`).
+    nest_calls: bool,
 }
+
+/// How many calls deep the VM runs callees in place, inside the caller's own execution, before
+/// a call goes back to the frame loop. Each level holds one native stack frame of the
+/// interpreter; the loop runs the next callee from a fresh native stack.
+const NESTED_CALL_LIMIT: usize = 12;
 
 /// Emptied frame vectors kept for the next call, so a call does not allocate.
 #[derive(Default)]
 struct VmVecPool {
     free: Vec<Vec<Value>>,
+    /// Callers whose callee, run in place, stopped at a call or a host call the frame loop must
+    /// handle: innermost first. The frame loop puts them back under the frame it was handed.
+    spilled: Vec<VmFrame>,
 }
 
 const VM_VEC_POOL_ENTRIES: usize = 64;
@@ -1017,6 +1063,8 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
     budget: &Arc<Budget>,
     shared: &VmRunShared<'_>,
     pool: &mut VmVecPool,
+    instruction_fuel: &mut InstructionFuel<'_>,
+    nest: usize,
 ) -> Result<VmStep, RuntimeError> {
     let VmFrame {
         function_index,
@@ -1042,7 +1090,6 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
     } else {
         None
     };
-    let mut instruction_fuel = InstructionFuel::new(budget);
     let mut previous_profiled_instruction: Option<(usize, &'static str)> = None;
     // Parallel workers charge fuel exactly, one atomic at a time, which this form does not; they
     // stay on the stack interpreter.
@@ -1080,7 +1127,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             function: f,
                             locals: &mut locals,
                             stack: &mut stack,
-                            fuel: &mut instruction_fuel,
+                            fuel: &mut *instruction_fuel,
                             budget,
                             limits,
                             depth,
@@ -4067,7 +4114,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                                 stack: &mut stack,
                                 locals: &mut locals,
                                 budget,
-                                instruction_fuel: &mut instruction_fuel,
+                                instruction_fuel: &mut *instruction_fuel,
                                 depth: depth.saturating_add(1),
                             },
                         );
@@ -4128,6 +4175,57 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     call_args.push(pop!());
                 }
                 call_args.reverse();
+                if shared.nest_calls
+                    && nest < NESTED_CALL_LIMIT
+                    && host.starts_vm_frame_directly(*target)
+                {
+                    // What the frame loop would do for this call, without leaving this
+                    // execution: the depth check, the frame `start_frame` would build, and on
+                    // return the value pushed and the caller re-entered with a cancellation poll.
+                    // The fuel reservation carries over, as the loop would hand the caller's back
+                    // and take it again for the callee.
+                    let span = instruction.span;
+                    let callee_depth = depth.saturating_add(1);
+                    if let Err(mut error) =
+                        check_call_depth(artifact, limits, *target, callee_depth)
+                    {
+                        error.trace.push(span);
+                        return Err(error);
+                    }
+                    let callee =
+                        new_vm_frame(artifact, *target, call_args, callee_depth, Some(span));
+                    match execute_vm_frame_with_forwarders::<PROFILED, _>(
+                        host,
+                        callee,
+                        budget,
+                        shared,
+                        pool,
+                        instruction_fuel,
+                        nest + 1,
+                    ) {
+                        Ok(VmStep::Return(value)) => {
+                            stack.push(value);
+                            poll_cancellation = true;
+                            stay_on_stack = false;
+                            continue;
+                        }
+                        Ok(step) => {
+                            pool.spilled.push(VmFrame {
+                                function_index,
+                                depth,
+                                call_site,
+                                locals,
+                                stack,
+                                ip,
+                            });
+                            return Ok(step);
+                        }
+                        Err(mut error) => {
+                            error.trace.push(span);
+                            return Err(error);
+                        }
+                    }
+                }
                 return Ok(VmStep::Call {
                     frame: VmFrame {
                         function_index,
