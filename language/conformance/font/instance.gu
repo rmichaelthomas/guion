@@ -1,0 +1,16 @@
+import "std:font"
+import "std:text"
+
+# Instances a variable font at the axis values given and writes the TrueType result, for
+# compare_instance.py. Arguments: font, output, then tag value pairs (wght 450 ...).
+
+fn main() -> Int:
+    let a = args()
+    let f = unwrap(font_read(unwrap(read_bytes(a[0]))))
+    var axes: Map[Text, Float64] = {}
+    var i = 2
+    while i + 1 < len(a):
+        set axes = map_set(axes, a[i], unwrap(text_parse_decimal(a[i + 1])))
+        set i = i + 2
+    assert(is_ok(write_bytes(a[1], unwrap(font_instance(f, axes)))))
+    return 0

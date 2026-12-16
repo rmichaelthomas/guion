@@ -717,6 +717,24 @@ write_text_atomic(Text, Text) -> Result[Unit, FileError]
 ```text
 std:calendar — pub fn calendar_parse(source: Text) -> Result[List[CalendarEvent], StdError]
 std:cli — pub fn parse_cli(arguments: List[Text], options: List[CliOption]) -> Result[CliArgs, FileError]
+std:cms — pub fn der_tlv(tag: Int, body: Bytes) -> Bytes
+std:cms — pub fn der_sequence(items: List[Bytes]) -> Bytes
+std:cms — pub fn der_oid(dotted: Text) -> Bytes
+std:cms — pub fn der_integer(value: Int) -> Bytes
+std:cms — pub fn der_octets(value: Bytes) -> Bytes
+std:cms — pub fn der_time(unix_ms: Int) -> Result[Bytes, StdError]
+std:cms — pub fn cms_key_identifier(public_key: Bytes) -> Bytes
+std:cms — pub fn cms_self_issued_certificate(seed: Bytes, common_name: Text, serial: Int, not_before_ms: Int, not_after_ms: Int) -> Result[Bytes, StdError]
+std:cms — pub fn cms_sign_detached(content: Bytes, seed: Bytes, signing_time_ms: Int, certificate: Option[Bytes]) -> Result[Bytes, StdError]
+std:cms — pub fn der_read(data: Bytes, at: Int, limit: Int) -> Result[DerNode, StdError]
+std:cms — pub fn der_children(data: Bytes, node: DerNode) -> Result[List[DerNode], StdError]
+std:cms — pub fn der_value(data: Bytes, node: DerNode) -> Bytes
+std:cms — pub fn der_whole(data: Bytes, node: DerNode) -> Bytes
+std:cms — pub fn der_oid_text(body: Bytes) -> Text
+std:cms — pub fn cms_read(der: Bytes) -> Result[CmsSigned, StdError]
+std:cms — pub fn cms_verify_detached(der: Bytes, content: Bytes, public_key: Bytes) -> Result[Bool, StdError]
+std:cms — pub fn cms_timestamp_digest(der: Bytes) -> Result[Bytes, StdError]
+std:cms — pub fn cms_add_timestamp(der: Bytes, token: Bytes) -> Result[Bytes, StdError]
 std:collections — pub fn list_get_text(values: List[Text], index: Int) -> Option[Text]
 std:collections — pub fn list_get_int(values: List[Int], index: Int) -> Option[Int]
 std:collections — pub fn map_get_text(values: Map[Text, Text], key: Text) -> Option[Text]
@@ -897,6 +915,23 @@ std:encoding — pub fn cid_v1_bytes(codec: Int, multihash_code: Int, digest: By
 std:encoding — pub fn cid_v1(codec: Int, multihash_code: Int, digest: Bytes) -> Text
 std:encoding — pub fn cid_from_bytes(data: Bytes) -> Result[CidParts, StdError]
 std:encoding — pub fn cid_parse(text: Text) -> Result[CidParts, StdError]
+std:font — pub fn font_read(data: Bytes) -> Result[Font, StdError]
+std:font — pub fn font_has(font: Font, tag: Text) -> Bool
+std:font — pub fn font_table(font: Font, tag: Text) -> Result[Bytes, StdError]
+std:font — pub fn font_metrics(font: Font) -> Result[FontMetrics, StdError]
+std:font — pub fn font_advance(font: Font, glyph: Int) -> Result[List[Int], StdError]
+std:font — pub fn font_name(font: Font, name_id: Int) -> Result[Text, StdError]
+std:font — pub fn font_cmap(font: Font) -> Result[Map[Text, Int], StdError]
+std:font — pub fn font_axes(font: Font) -> Result[List[FontAxis], StdError]
+std:font — pub fn font_glyph_class(font: Font, glyph: Int) -> Result[Int, StdError]
+std:font — pub fn font_glyph(font: Font, glyph: Int) -> Result[FontGlyph, StdError]
+std:font — pub fn font_normalize(font: Font, axes: Map[Text, Float64]) -> Result[List[Float64], StdError]
+std:font — pub fn font_instance(font: Font, axes: Map[Text, Float64]) -> Result[Bytes, StdError]
+std:font — pub fn font_subset(font: Font, glyphs: List[Int]) -> Result[FontSubset, StdError]
+std:font — pub fn font_instance_subset(font: Font, axes: Map[Text, Float64], glyphs: List[Int]) -> Result[FontSubset, StdError]
+std:font — pub fn font_cff_index(d: Bytes, at: Int) -> Result[List[Int], StdError]
+std:font — pub fn font_cff_glyph_count(font: Font) -> Result[Int, StdError]
+std:font — pub fn font_math(font: Font) -> Result[FontMath, StdError]
 std:formula — pub fn formula_compile(source: Text, version: Int) -> Result[Formula, FormulaError]
 std:formula — pub fn formula_refs(f: Formula) -> List[Text]
 std:formula — pub fn formula_ranges(f: Formula) -> List[FRange]
@@ -1033,6 +1068,10 @@ std:http_server — pub fn http_server_send_response(request: HttpServerRequest,
 std:http_static — pub fn static_content_type(path: Text) -> Text
 std:http_static — pub fn static_http_date(unix_ms: Int) -> Text
 std:http_static — pub fn static_serve(request: Request, root: Text) -> Result[Response, HttpFailure]
+std:hyphen — pub fn hyphen_new(lang: Text, patterns: Text, exceptions: Text, left: Int, right: Int) -> Result[Hyphenator, StdError]
+std:hyphen — pub fn hyphen_load(directory: Text, lang: Text) -> Result[Hyphenator, StdError]
+std:hyphen — pub fn hyphen_points(h: Hyphenator, word: Text) -> List[Int]
+std:hyphen — pub fn hyphen_word(h: Hyphenator, word: Text, mark: Text) -> Text
 std:io — pub fn stdin_read_line() -> Result[Option[Text], StdError]
 std:io — pub fn stdin_read_all() -> Result[Bytes, StdError]
 std:json — pub fn json_get_safe(value: Json, key: Text) -> Result[Json, JsonError]
@@ -1157,6 +1196,38 @@ std:path — pub fn path_extension(path: Text) -> Text
 std:path — pub fn path_stem(path: Text) -> Text
 std:path — pub fn path_with_extension(path: Text, extension: Text) -> Text
 std:path — pub fn path_components(path: Text) -> List[Text]
+std:pdf — pub fn pdf_num(value: Float64) -> Text
+std:pdf — pub fn pdf_ref(number: Int) -> Text
+std:pdf — pub fn pdf_name(value: Text) -> Text
+std:pdf — pub fn pdf_hex(data: Bytes) -> Text
+std:pdf — pub fn pdf_scalars(value: Text) -> List[Int]
+std:pdf — pub fn pdf_utf16be(value: Text) -> Bytes
+std:pdf — pub fn pdf_text_string(value: Text) -> Text
+std:pdf — pub fn pdf_date(unix_ms: Int) -> Text
+std:pdf — pub fn pdf_iso_date(unix_ms: Int) -> Text
+std:pdf — pub fn pdf_new() -> PdfWriter
+std:pdf — pub fn pdf_alloc(w: PdfWriter) -> PdfRef
+std:pdf — pub fn pdf_set(w: PdfWriter, n: Int, body: Text) -> Result[PdfWriter, StdError]
+std:pdf — pub fn pdf_set_stream(w: PdfWriter, n: Int, entries: Text, data: Bytes, compress: Bool) -> Result[PdfWriter, StdError]
+std:pdf — pub fn pdf_set_raw_stream(w: PdfWriter, n: Int, entries: Text, encoded: Bytes) -> Result[PdfWriter, StdError]
+std:pdf — pub fn pdf_set_signature(w: PdfWriter, n: Int, sub_filter: Text, capacity: Int, entries: Text) -> Result[PdfWriter, StdError]
+std:pdf — pub fn pdf_reserve(w: PdfWriter, name: Text, marker: Text, capacity: Int) -> Result[PdfWriter, StdError]
+std:pdf — pub fn pdf_finish(w: PdfWriter, root: Int, info: Int, id: Bytes) -> Result[PdfFile, StdError]
+std:pdf — pub fn pdf_slot_fill(data: Bytes, slot: PdfRange, content: Bytes) -> Result[Bytes, StdError]
+std:pdf — pub fn pdf_signed_bytes(data: Bytes, file: PdfFile) -> Result[Bytes, StdError]
+std:pdf — pub fn pdf_sign_fill(data: Bytes, file: PdfFile, der: Bytes) -> Result[Bytes, StdError]
+std:pdf — pub fn pdf_to_unicode_cmap(map: List[PdfGlyphText]) -> Text
+std:pdf — pub fn pdf_add_font(w: PdfWriter, font: Bytes, name: Text, widths: Map[Text, Int], units: Int, ascent: Int, descent: Int, cap_height: Int, bbox: List[Int], to_unicode: List[PdfGlyphText]) -> Result[PdfRef, StdError]
+std:pdf — pub fn pdf_add_jpeg(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]
+std:pdf — pub fn pdf_add_png(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]
+std:pdf — pub fn pdf_xmp(title: Text, author: Text, producer: Text, lang: Text, created_ms: Int, extra: Text) -> Text
+std:pdf — pub fn pdf_add_metadata(w: PdfWriter, xmp: Text) -> Result[PdfRef, StdError]
+std:pdf — pub fn pdf_add_embedded_file(w: PdfWriter, name: Text, media_type: Text, data: Bytes, relationship: Text, description: Text) -> Result[PdfRef, StdError]
+std:pdf — pub fn pdf_structure_namespace() -> Text
+std:pdf — pub fn pdf_add_structure(w: PdfWriter, elements: List[PdfElement], pages: List[Int], role_map: Text) -> Result[PdfStructure, StdError]
+std:pdf — pub fn pdf_add_outline(w: PdfWriter, items: List[PdfOutlineItem]) -> Result[PdfRef, StdError]
+std:pdf — pub fn pdf_revisions(data: Bytes) -> List[Int]
+std:pdf — pub fn pdf_signatures(data: Bytes) -> Result[List[PdfSignature], StdError]
 std:process — pub fn process_run(command: Text, arguments: List[Text], stdin: Text) -> Result[ProcessResult, StdError]
 std:process — pub fn process_pid() -> Int
 std:process — pub fn process_signal_poll() -> Text
@@ -1167,6 +1238,13 @@ std:process — pub fn process_line(process: Process) -> Option[Text]
 std:process — pub fn process_write(process: Process, input: Text) -> Result[Unit, StdError]
 std:process — pub fn process_close_input(process: Process) -> Result[Unit, StdError]
 std:process — pub fn process_wait(process: Process) -> Result[ProcessResult, StdError]
+std:qr — pub fn qr_encode(data: Bytes, ecc: Text) -> Result[QrCode, StdError]
+std:qr — pub fn qr_encode_with(data: Bytes, mode: Text, ecc: Text, min_version: Int, max_version: Int, mask: Int) -> Result[QrCode, StdError]
+std:qr — pub fn qr_module(code: QrCode, x: Int, y: Int) -> Bool
+std:qr — pub fn qr_format_information(ecc: Text, mask: Int) -> Int
+std:qr — pub fn qr_version_information(version: Int) -> Int
+std:qr — pub fn qr_error_correction(data: List[Int], count: Int) -> List[Int]
+std:qr — pub fn qr_capacity(version: Int, ecc: Text, mode: Text) -> Result[Int, StdError]
 std:random — pub fn random_new(seed: Int) -> Rng
 std:random — pub fn random_next_u64(rng: Rng) -> RandomInt
 std:random — pub fn random_next_i64(rng: Rng) -> RandomInt
@@ -1615,6 +1693,10 @@ E_CLI_REQUIRED
 E_CLI_SCHEMA
 E_CLI_UNKNOWN
 E_CLI_VALUE
+E_CMS_
+E_CMS_ARGUMENT
+E_CMS_DER
+E_CMS_UNSUPPORTED
 E_COMPRESS_
 E_COMPRESS_ARGUMENT
 E_COMPRESS_CORRUPT
@@ -1671,6 +1753,12 @@ E_FLOAT_PARSE
 E_FN_CLOSURE
 E_FN_COMPARE
 E_FN_NOT_SERIALIZABLE
+E_FONT_
+E_FONT_ARGUMENT
+E_FONT_FORMAT
+E_FONT_LIMIT
+E_FONT_MISSING
+E_FONT_TRUNCATED
 E_FORMULA_ARITY
 E_FORMULA_FUNCTION
 E_FORMULA_LIMIT
@@ -1716,6 +1804,9 @@ E_HTTP_STREAM_FILE
 E_HTTP_STREAM_RANGE
 E_HTTP_STREAM_READ
 E_HTTP_UNSUPPORTED
+E_HYPHEN_ARGUMENT
+E_HYPHEN_FILE
+E_HYPHEN_PATTERN
 E_ICAL_
 E_ICAL_DATE
 E_ICAL_EVENT
@@ -1817,6 +1908,10 @@ E_PARQUET_FORMAT
 E_PARQUET_SHAPE
 E_PARQUET_UNSUPPORTED
 E_PARQUET_VALUE
+E_PDF_ARGUMENT
+E_PDF_IMAGE
+E_PDF_READ
+E_PDF_SIGNATURE
 E_PLOT_KIND
 E_PLOT_SHAPE
 E_PLOT_VALUE
@@ -1844,6 +1939,8 @@ E_PYTHON_IMPORT
 E_PYTHON_KEYWORD
 E_PYTHON_KEYWORD_DUPLICATE
 E_PYTHON_TRY
+E_QR_ARGUMENT
+E_QR_TOO_LONG
 E_RANDOM_COUNT
 E_RANGE_CONTEXT
 E_RANGE_STEP
@@ -2376,4 +2473,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:c6e9adceeda08aa2b5725773cf471888c67f9a0ca1c82234627267feebc3f7c3. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:c0190eb0d9f5c8a244f3a3ad91b19533ff66e3e3e20c1babaab33b7243e83a45. Validated by `cargo xtask agent-reference --check`. -->

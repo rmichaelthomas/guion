@@ -1,0 +1,31 @@
+import "std:cms"
+import "std:crypto"
+
+# Writes CMS SignedData made by std:cms for crosscheck.sh to verify with OpenSSL: with the
+# self-issued certificate (sig.der, cert.der), without it (bare.der), with a timestamp token as an
+# unsigned attribute (stamped.der), and over a large content (big.der, big.bin).
+
+fn main() -> Int:
+    let seed = crypto_sha256(bytes_from_text("conformance seed"))
+    let content = bytes_from_text("The document, as the reader sees it.\n")
+    let cert = unwrap(cms_self_issued_certificate(seed, "Ada Lovelace", 7, 1765000000000, 1796536000000))
+    let sig = unwrap(cms_sign_detached(content, seed, 1765800000000, Some(cert)))
+    # 2050-01-01 and later is GeneralizedTime.
+    let bare = unwrap(cms_sign_detached(content, seed, 2600000000000, None))
+    let stamped = unwrap(cms_add_timestamp(sig, der_sequence([der_integer(1), der_octets(bytes_from_text("token"))])))
+    var parts: List[Bytes] = []
+    var i = 0
+    while i < 4096:
+        set parts = list_push(parts, bytes_from_text("0123456789abcdef"))
+        set i = i + 1
+    let big = bytes_join(parts)
+    let bigsig = unwrap(cms_sign_detached(big, seed, 1765800000000, Some(cert)))
+    assert(is_ok(write_bytes("cert.der", cert)))
+    assert(is_ok(write_bytes("sig.der", sig)))
+    assert(is_ok(write_bytes("bare.der", bare)))
+    assert(is_ok(write_bytes("stamped.der", stamped)))
+    assert(is_ok(write_bytes("content.bin", content)))
+    assert(is_ok(write_bytes("big.der", bigsig)))
+    assert(is_ok(write_bytes("big.bin", big)))
+    assert(is_ok(write_bytes("tampered.bin", bytes_from_text("The document, as the reader sees it!\n"))))
+    return 0

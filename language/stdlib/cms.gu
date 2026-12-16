@@ -1,0 +1,458 @@
+import "std:types"
+pub import "std:http_types"
+import "std:crypto"
+import "std:text"
+
+# std:cms: CMS SignedData (RFC 5652) signed with Ed25519 (RFC 8410, RFC 8419), detached content, the
+# signer named by subjectKeyIdentifier. Written in Guion over std:crypto; no artifact format.
+#
+# cms_sign_detached(content, seed, signing_time_ms, certificate) signs `content` without carrying it:
+# version 3 SignedData, digest SHA-512, eContentType id-data with no eContent, one SignerInfo (version
+# 3, sid [0] subjectKeyIdentifier, the signed attributes contentType, messageDigest (SHA-512 of the
+# content) and signingTime, signature algorithm id-Ed25519 over the DER of the signed attributes).
+# `seed` is the 32-byte Ed25519 private seed. `signing_time_ms` is Unix milliseconds the caller
+# supplies (the module reads no clock). `certificate` is an optional DER certificate carried in
+# `certificates` (see cms_self_issued_certificate); when present the signed attributes also carry
+# ESS signingCertificateV2 (RFC 5035) naming it by SHA-256, as CAdES requires. The subjectKeyIdentifier
+# is the SHA-1 of the 32-byte public key (RFC 5280 section 4.2.1.2, method 1).
+#
+# The bytes verify with `openssl cms -verify -binary -noverify -inform DER -content <content>`.
+#
+# An RFC 3161 timestamp goes over the signature value: cms_timestamp_digest(cms) is the SHA-512 of
+# that value, for crypto_tsa_request; cms_add_timestamp(cms, token) adds the token returned by
+# crypto_tsa_response_token as the unsigned attribute id-aa-timeStampToken. No network is touched here.
+#
+# cms_self_issued_certificate(seed, common_name, serial, not_before_ms, not_after_ms) writes a v3 X.509
+# certificate whose issuer and subject are CN=common_name, with the key's subjectKeyIdentifier, signed
+# by the same key. A reader can show the name; it cannot trust it.
+#
+# cms_read(der) parses what cms_sign_detached writes (and SignedData from others when it uses one
+# SignerInfo with Ed25519 or names the algorithms by OID): the algorithms, the signature, the signed
+# attributes, the certificates and any timestamp token. cms_verify_detached(der, content, public_key)
+# is Ok(true) when the messageDigest is the SHA-512 of `content` and the signature verifies under
+# `public_key` over the signed attributes.
+#
+# Errors: E_CMS_ARGUMENT (a seed or key that is not 32 bytes, an empty common name, a time before 1950
+# or after 9999), E_CMS_DER (bytes that are not the DER this module reads, with the offset) and
+# E_CMS_UNSUPPORTED (SignedData this module does not read: several signers, no signed attributes,
+# another signature algorithm). Nothing panics; lengths are checked before any slice.
+
+pub record CmsSigned:
+    digest_algorithm: Text
+    signature_algorithm: Text
+    subject_key_identifier: Bytes
+    signed_attributes: Bytes
+    message_digest: Bytes
+    signing_time_ms: Option[Int]
+    signature: Bytes
+    certificates: List[Bytes]
+    timestamp_token: Option[Bytes]
+
+pub record DerNode:
+    tag: Int
+    start: Int
+    header: Int
+    length: Int
+
+# ---- DER writing ---------------------------------------------------------------------------------
+
+fn der_length(n: Int) -> Bytes:
+    if n < 128:
+        return bytes_from_ints([n])
+    var digits: List[Int] = []
+    var v = n
+    while v > 0:
+        set digits = list_push(digits, v % 256)
+        set v = v // 256
+    var out = [128 + len(digits)]
+    var i = len(digits) - 1
+    while i >= 0:
+        set out = list_push(out, digits[i])
+        set i = i - 1
+    return bytes_from_ints(out)
+
+pub fn der_tlv(tag: Int, body: Bytes) -> Bytes:
+    return bytes_join([bytes_from_ints([tag]), der_length(len(body)), body])
+
+pub fn der_sequence(items: List[Bytes]) -> Bytes:
+    return der_tlv(0x30, bytes_join(items))
+
+fn der_set(items: List[Bytes]) -> Bytes:
+    # DER sorts the elements of a SET OF by their encodings (X.690 11.6).
+    var sorted = items
+    var i = 1
+    while i < len(sorted):
+        var j = i
+        while j > 0 and der_compare(sorted[j - 1], sorted[j]) > 0:
+            let t = sorted[j]
+            set sorted = list_set(sorted, j, sorted[j - 1])
+            set sorted = list_set(sorted, j - 1, t)
+            set j = j - 1
+        set i = i + 1
+    return der_tlv(0x31, bytes_join(sorted))
+
+fn der_compare(a: Bytes, b: Bytes) -> Int:
+    var i = 0
+    while i < len(a) and i < len(b):
+        if a[i] != b[i]:
+            return a[i] - b[i]
+        set i = i + 1
+    return len(a) - len(b)
+
+pub fn der_oid(dotted: Text) -> Bytes:
+    let parts = text_split(dotted, ".")
+    var nums: List[Int] = []
+    for p in parts:
+        set nums = list_push(nums, unwrap(text_parse_integer(p)))
+    var out = [nums[0] * 40 + nums[1]]
+    var i = 2
+    while i < len(nums):
+        var v = nums[i]
+        var groups = [v % 128]
+        set v = v // 128
+        while v > 0:
+            set groups = list_push(groups, v % 128 + 128)
+            set v = v // 128
+        var k = len(groups) - 1
+        while k >= 0:
+            set out = list_push(out, groups[k])
+            set k = k - 1
+        set i = i + 1
+    return der_tlv(0x06, bytes_from_ints(out))
+
+pub fn der_integer(value: Int) -> Bytes:
+    var digits: List[Int] = []
+    var v = value
+    while v > 0:
+        set digits = list_push(digits, v % 256)
+        set v = v // 256
+    if len(digits) == 0 or digits[len(digits) - 1] >= 128:
+        set digits = list_push(digits, 0)
+    var out: List[Int] = []
+    var i = len(digits) - 1
+    while i >= 0:
+        set out = list_push(out, digits[i])
+        set i = i - 1
+    return der_tlv(0x02, bytes_from_ints(out))
+
+pub fn der_octets(value: Bytes) -> Bytes:
+    return der_tlv(0x04, value)
+
+fn der_bits(value: Bytes) -> Bytes:
+    return der_tlv(0x03, bytes_join([bytes_from_ints([0]), value]))
+
+fn der_utf8(value: Text) -> Bytes:
+    return der_tlv(0x0C, bytes_from_text(value))
+
+fn pad2(n: Int) -> Text:
+    if n < 10:
+        return f"0{n}"
+    return int_to_text(n)
+
+fn cms_civil(days: Int) -> List[Int]:
+    # Howard Hinnant's civil_from_days.
+    let z = days + 719468
+    let era = z // 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    let doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    let mp = (5 * doy + 2) // 153
+    let d = doy - (153 * mp + 2) // 5 + 1
+    var m = mp + 3
+    if mp >= 10:
+        set m = mp - 9
+    var y = yoe + era * 400
+    if m <= 2:
+        set y = y + 1
+    return [y, m, d]
+
+fn cms_days(y: Int, m: Int, d: Int) -> Int:
+    var yy = y
+    if m <= 2:
+        set yy = y - 1
+    let era = yy // 400
+    let yoe = yy - era * 400
+    var mm = m - 3
+    if m <= 2:
+        set mm = m + 9
+    let doy = (153 * mm + 2) // 5 + d - 1
+    let doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+
+pub fn der_time(unix_ms: Int) -> Result[Bytes, StdError]:
+    let secs = unix_ms // 1000
+    let days = secs // 86400
+    let rest = secs % 86400
+    let ymd = cms_civil(days)
+    let y = ymd[0]
+    if y < 1950 or y > 9999:
+        return Err(std_error("E_CMS_ARGUMENT", f"a time in the year {y} cannot be written"))
+    let clock = pad2(ymd[1]) + pad2(ymd[2]) + pad2(rest // 3600) + pad2(rest % 3600 // 60) + pad2(rest % 60) + "Z"
+    if y < 2050:
+        return Ok(der_tlv(0x17, bytes_from_text(pad2(y % 100) + clock)))
+    return Ok(der_tlv(0x18, bytes_from_text(int_to_text(y) + clock)))
+
+fn der_name(common_name: Text) -> Bytes:
+    let atv = der_sequence([der_oid("2.5.4.3"), der_utf8(common_name)])
+    return der_sequence([der_set([atv])])
+
+fn oid_ed25519() -> Text:
+    return "1.3.101.112"
+
+fn oid_sha512() -> Text:
+    return "2.16.840.1.101.3.4.2.3"
+
+fn oid_data() -> Text:
+    return "1.2.840.113549.1.7.1"
+
+fn oid_signed_data() -> Text:
+    return "1.2.840.113549.1.7.2"
+
+fn alg(oid: Text) -> Bytes:
+    return der_sequence([der_oid(oid)])
+
+fn cms_check_seed(seed: Bytes) -> Result[Bytes, StdError]:
+    if len(seed) != 32:
+        return Err(std_error("E_CMS_ARGUMENT", f"an Ed25519 seed is 32 bytes, not {len(seed)}"))
+    return crypto_ed25519_public_key(seed)
+
+pub fn cms_key_identifier(public_key: Bytes) -> Bytes:
+    return crypto_sha1(public_key)
+
+pub fn cms_self_issued_certificate(seed: Bytes, common_name: Text, serial: Int, not_before_ms: Int, not_after_ms: Int) -> Result[Bytes, StdError]:
+    let public_key = cms_check_seed(seed)?
+    if len(common_name) == 0:
+        return Err(std_error("E_CMS_ARGUMENT", "the certificate needs a common name"))
+    let name = der_name(common_name)
+    let validity = der_sequence([der_time(not_before_ms)?, der_time(not_after_ms)?])
+    let spki = der_sequence([alg(oid_ed25519()), der_bits(public_key)])
+    let ski = der_sequence([der_oid("2.5.29.14"), der_octets(der_octets(cms_key_identifier(public_key)))])
+    let extensions = der_tlv(0xA3, der_sequence([ski]))
+    var serial_value = serial
+    if serial_value < 1:
+        set serial_value = 1
+    let tbs = der_sequence([der_tlv(0xA0, der_integer(2)), der_integer(serial_value), alg(oid_ed25519()), name, validity, name, spki, extensions])
+    let signature = crypto_ed25519_sign(seed, tbs)?
+    return Ok(der_sequence([tbs, alg(oid_ed25519()), der_bits(signature)]))
+
+fn attribute(oid: Text, value: Bytes) -> Bytes:
+    return der_sequence([der_oid(oid), der_set([value])])
+
+pub fn cms_sign_detached(content: Bytes, seed: Bytes, signing_time_ms: Int, certificate: Option[Bytes]) -> Result[Bytes, StdError]:
+    let public_key = cms_check_seed(seed)?
+    let ski = cms_key_identifier(public_key)
+    var attrs = [attribute("1.2.840.113549.1.9.3", der_oid(oid_data())), attribute("1.2.840.113549.1.9.4", der_octets(crypto_sha512(content))), attribute("1.2.840.113549.1.9.5", der_time(signing_time_ms)?)]
+    var certs: List[Bytes] = []
+    match certificate:
+        Some(cert):
+            set certs = [cert]
+            let ess = der_sequence([der_sequence([der_sequence([der_octets(crypto_sha256(cert))])])])
+            set attrs = list_push(attrs, attribute("1.2.840.113549.1.9.16.2.47", ess))
+        None:
+            pass
+    let signed_set = der_set(attrs)
+    let signature = crypto_ed25519_sign(seed, signed_set)?
+    let signed_implicit = bytes_join([bytes_from_ints([0xA0]), bytes_slice(signed_set, 1, len(signed_set))])
+    let signer = der_sequence([der_integer(3), der_tlv(0x80, ski), alg(oid_sha512()), signed_implicit, alg(oid_ed25519()), der_octets(signature)])
+    var body = [der_integer(3), der_set([alg(oid_sha512())]), der_sequence([der_oid(oid_data())])]
+    if len(certs) > 0:
+        set body = list_push(body, der_tlv(0xA0, bytes_join(certs)))
+    set body = list_push(body, der_set([signer]))
+    return Ok(der_sequence([der_oid(oid_signed_data()), der_tlv(0xA0, der_sequence(body))]))
+
+# ---- DER reading ---------------------------------------------------------------------------------
+
+fn der_fail(at: Int, why: Text) -> StdError:
+    return std_error("E_CMS_DER", f"at byte {at}: {why}")
+
+pub fn der_read(data: Bytes, at: Int, limit: Int) -> Result[DerNode, StdError]:
+    if at + 2 > limit:
+        return Err(der_fail(at, "the data ends inside a tag"))
+    let tag = data[at]
+    if int_and(tag, 0x1F) == 0x1F:
+        return Err(der_fail(at, "high tag numbers are not read"))
+    let first = data[at + 1]
+    if first < 128:
+        if at + 2 + first > limit:
+            return Err(der_fail(at, "a value runs past its container"))
+        return Ok(DerNode(tag, at, 2, first))
+    let count = first - 128
+    if count == 0 or count > 4:
+        return Err(der_fail(at, "an indefinite or oversized length"))
+    if at + 2 + count > limit:
+        return Err(der_fail(at, "the data ends inside a length"))
+    var n = 0
+    var i = 0
+    while i < count:
+        set n = n * 256 + data[at + 2 + i]
+        set i = i + 1
+    if at + 2 + count + n > limit:
+        return Err(der_fail(at, "a value runs past its container"))
+    return Ok(DerNode(tag, at, 2 + count, n))
+
+pub fn der_children(data: Bytes, node: DerNode) -> Result[List[DerNode], StdError]:
+    var out: List[DerNode] = []
+    var at = node.start + node.header
+    let end = at + node.length
+    while at < end:
+        let child = der_read(data, at, end)?
+        set out = list_push(out, child)
+        set at = child.start + child.header + child.length
+    return Ok(out)
+
+pub fn der_value(data: Bytes, node: DerNode) -> Bytes:
+    return bytes_slice(data, node.start + node.header, node.start + node.header + node.length)
+
+pub fn der_whole(data: Bytes, node: DerNode) -> Bytes:
+    return bytes_slice(data, node.start, node.start + node.header + node.length)
+
+pub fn der_oid_text(body: Bytes) -> Text:
+    if len(body) == 0:
+        return ""
+    var parts: List[Text] = [int_to_text(body[0] // 40), int_to_text(body[0] % 40)]
+    var v = 0
+    var i = 1
+    while i < len(body):
+        set v = v * 128 + int_and(body[i], 0x7F)
+        if body[i] < 128:
+            set parts = list_push(parts, int_to_text(v))
+            set v = 0
+        set i = i + 1
+    return text_join(parts, ".")
+
+fn need(nodes: List[DerNode], i: Int, tag: Int, what: Text) -> Result[DerNode, StdError]:
+    if i >= len(nodes) or nodes[i].tag != tag:
+        return Err(std_error("E_CMS_DER", f"{what} is missing or has the wrong tag"))
+    return Ok(nodes[i])
+
+fn alg_oid(data: Bytes, node: DerNode) -> Result[Text, StdError]:
+    let kids = der_children(data, node)?
+    let oid = need(kids, 0, 0x06, "an algorithm identifier")?
+    return Ok(der_oid_text(der_value(data, oid)))
+
+fn digits_at(text: Text, start: Int, count: Int) -> Int:
+    return unwrap(text_parse_integer(text_slice(text, start, start + count)))
+
+fn time_ms(data: Bytes, node: DerNode) -> Option[Int]:
+    match text_from_bytes(der_value(data, node)):
+        Some(t):
+            var y = 0
+            var at = 0
+            if node.tag == 0x17 and len(t) == 13:
+                set y = digits_at(t, 0, 2)
+                if y < 50:
+                    set y = y + 2000
+                else:
+                    set y = y + 1900
+                set at = 2
+            else if node.tag == 0x18 and len(t) == 15:
+                set y = digits_at(t, 0, 4)
+                set at = 4
+            else:
+                return None
+            let days = cms_days(y, digits_at(t, at, 2), digits_at(t, at + 2, 2))
+            let secs = days * 86400 + digits_at(t, at + 4, 2) * 3600 + digits_at(t, at + 6, 2) * 60 + digits_at(t, at + 8, 2)
+            return Some(secs * 1000)
+        None:
+            return None
+
+pub fn cms_read(der: Bytes) -> Result[CmsSigned, StdError]:
+    let top = der_read(der, 0, len(der))?
+    let info = der_children(der, top)?
+    let kind = need(info, 0, 0x06, "the content type")?
+    if der_oid_text(der_value(der, kind)) != oid_signed_data():
+        return Err(std_error("E_CMS_UNSUPPORTED", "the content is not SignedData"))
+    let wrapper = need(info, 1, 0xA0, "the SignedData content")?
+    let sd_nodes = der_children(der, wrapper)?
+    let sd = need(sd_nodes, 0, 0x30, "SignedData")?
+    let parts = der_children(der, sd)?
+    var certs: List[Bytes] = []
+    var signer_set = DerNode(0, 0, 0, 0)
+    var i = 3
+    while i < len(parts):
+        if parts[i].tag == 0xA0:
+            for c in der_children(der, parts[i])?:
+                set certs = list_push(certs, der_whole(der, c))
+        else if parts[i].tag == 0x31:
+            set signer_set = parts[i]
+        set i = i + 1
+    if signer_set.tag != 0x31:
+        return Err(std_error("E_CMS_DER", "SignedData has no signerInfos"))
+    let signers = der_children(der, signer_set)?
+    if len(signers) != 1:
+        return Err(std_error("E_CMS_UNSUPPORTED", f"SignedData with {len(signers)} signers"))
+    let si = der_children(der, signers[0])?
+    if len(si) < 5:
+        return Err(std_error("E_CMS_DER", "a SignerInfo is too short"))
+    var ski = bytes_from_ints([])
+    if si[1].tag == 0x80:
+        set ski = der_value(der, si[1])
+    let digest_alg = alg_oid(der, si[2])?
+    if si[3].tag != 0xA0:
+        return Err(std_error("E_CMS_UNSUPPORTED", "a SignerInfo without signed attributes"))
+    let attrs_whole = der_whole(der, si[3])
+    let signed_set = bytes_join([bytes_from_ints([0x31]), bytes_slice(attrs_whole, 1, len(attrs_whole))])
+    var digest = bytes_from_ints([])
+    var when: Option[Int] = None
+    for a in der_children(der, si[3])?:
+        let ak = der_children(der, a)?
+        let oid = der_oid_text(der_value(der, need(ak, 0, 0x06, "an attribute type")?))
+        let values = der_children(der, need(ak, 1, 0x31, "an attribute value set")?)?
+        if len(values) > 0:
+            if oid == "1.2.840.113549.1.9.4":
+                set digest = der_value(der, values[0])
+            else if oid == "1.2.840.113549.1.9.5":
+                set when = time_ms(der, values[0])
+    let sig_alg = alg_oid(der, si[4])?
+    let sig = der_value(der, need(si, 5, 0x04, "the signature")?)
+    var token: Option[Bytes] = None
+    if len(si) > 6 and si[6].tag == 0xA1:
+        for a in der_children(der, si[6])?:
+            let ak = der_children(der, a)?
+            let oid = der_oid_text(der_value(der, need(ak, 0, 0x06, "an attribute type")?))
+            if oid == "1.2.840.113549.1.9.16.2.14":
+                let values = der_children(der, need(ak, 1, 0x31, "an attribute value set")?)?
+                if len(values) > 0:
+                    set token = Some(der_whole(der, values[0]))
+    return Ok(CmsSigned(digest_alg, sig_alg, ski, signed_set, digest, when, sig, certs, token))
+
+pub fn cms_verify_detached(der: Bytes, content: Bytes, public_key: Bytes) -> Result[Bool, StdError]:
+    if len(public_key) != 32:
+        return Err(std_error("E_CMS_ARGUMENT", f"an Ed25519 public key is 32 bytes, not {len(public_key)}"))
+    let s = cms_read(der)?
+    if s.signature_algorithm != oid_ed25519():
+        return Err(std_error("E_CMS_UNSUPPORTED", f"the signature algorithm {s.signature_algorithm}"))
+    if s.message_digest != crypto_sha512(content):
+        return Ok(false)
+    return crypto_ed25519_verify(public_key, s.signed_attributes, s.signature)
+
+pub fn cms_timestamp_digest(der: Bytes) -> Result[Bytes, StdError]:
+    let s = cms_read(der)?
+    return Ok(crypto_sha512(s.signature))
+
+pub fn cms_add_timestamp(der: Bytes, token: Bytes) -> Result[Bytes, StdError]:
+    # Rebuild the one SignerInfo with an unsigned attribute set holding the token, keeping every other
+    # byte as it was, then re-wrap the containers with their new lengths.
+    let top = der_read(der, 0, len(der))?
+    let info = der_children(der, top)?
+    let wrapper = need(info, 1, 0xA0, "the SignedData content")?
+    let sd = need(der_children(der, wrapper)?, 0, 0x30, "SignedData")?
+    let parts = der_children(der, sd)?
+    var rebuilt: List[Bytes] = []
+    for p in parts:
+        if p.tag == 0x31 and der_whole(der, p) == der_whole(der, parts[len(parts) - 1]):
+            let signers = der_children(der, p)?
+            if len(signers) != 1:
+                return Err(std_error("E_CMS_UNSUPPORTED", "SignedData with several signers"))
+            let si = der_children(der, signers[0])?
+            var fields: List[Bytes] = []
+            var k = 0
+            while k < len(si) and k < 6:
+                set fields = list_push(fields, der_whole(der, si[k]))
+                set k = k + 1
+            let unsigned = der_tlv(0xA1, attribute("1.2.840.113549.1.9.16.2.14", token))
+            set fields = list_push(fields, unsigned)
+            set rebuilt = list_push(rebuilt, der_set([der_sequence(fields)]))
+        else:
+            set rebuilt = list_push(rebuilt, der_whole(der, p))
+    return Ok(der_sequence([der_whole(der, info[0]), der_tlv(0xA0, der_sequence(rebuilt))]))

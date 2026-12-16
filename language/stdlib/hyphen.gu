@@ -1,0 +1,190 @@
+import "std:types"
+pub import "std:http_types"
+import "std:text"
+
+# std:hyphen: hyphenation by Liang's algorithm (Franklin Mark Liang, "Word Hy-phen-a-tion by
+# Com-put-er", Stanford, 1983) over TeX hyphenation patterns, with exception words and the
+# language's left and right minimums. Written in Guion; no artifact format.
+#
+# The pattern sets ship beside this module in `hyphen_patterns/` (from hyph-utf8, permissive
+# licences only; its README lists every language checked). The module never reads them itself:
+# hyphen_new(lang, patterns, exceptions, left, right) takes a set's text, so an application decides
+# where its copies live. hyphen_load(directory, lang) is the convenience for programs granted a file
+# root holding the directory: it reads `index.txt` for the minimums, `hyph-<lang>.pat.txt` and, when
+# present, `hyph-<lang>.hyp.txt`.
+#
+# Patterns are whitespace-separated, as in the plain-text sets: letters with digits between them
+# (`.ach4`, `4b1l`), `.` marking a word edge. Exceptions are words with `-` at each permitted break
+# (`as-so-ciate`); an exception overrides the patterns for that word, compared after lowercasing.
+#
+# hyphen_points(h, word) returns the permitted breaks as Unicode scalar indices into `word`: an index
+# i means a hyphen may go between scalar i - 1 and scalar i. No break leaves fewer than `left`
+# scalars before it or `right` after it. The word is lowercased (text_lower) before matching; when
+# lowercasing changes its length the word is not hyphenated, so indices always refer to the word as
+# given. hyphen_word(h, word, mark) inserts `mark` at every point.
+#
+# Errors: E_HYPHEN_PATTERN (a pattern with two digits in a row, no letters, or a digit outside 0-9),
+# E_HYPHEN_ARGUMENT (a left or right minimum below 1, or a language index.txt does not list) and
+# E_HYPHEN_FILE (a set that cannot be read). Nothing panics.
+
+pub record Hyphenator:
+    lang: Text
+    left: Int
+    right: Int
+    patterns: Map[Text, List[Int]]
+    longest: Int
+    exceptions: Map[Text, List[Int]]
+
+fn hyphen_digit(c: Text) -> Int:
+    let digits = "0123456789"
+    var i = 0
+    while i < 10:
+        if digits[i] == c:
+            return i
+        set i = i + 1
+    return -1
+
+fn hyphen_tokens(text: Text) -> List[Text]:
+    var out: List[Text] = []
+    for line in text_split(text_replace(text_replace(text, "\r", "\n"), "\t", " "), "\n"):
+        for piece in text_split(line, " "):
+            let t = text_trim(piece)
+            if len(t) > 0 and not text_starts_with(t, "%"):
+                set out = list_push(out, t)
+    return out
+
+fn hyphen_parse_pattern(token: Text) -> Result[HyphenPattern, StdError]:
+    var letters: List[Text] = []
+    var digits = [0]
+    var last_digit = false
+    var i = 0
+    while i < len(token):
+        let c = token[i]
+        let d = hyphen_digit(c)
+        if d >= 0:
+            if last_digit:
+                return Err(std_error("E_HYPHEN_PATTERN", f"the pattern {token} has two digits in a row"))
+            set digits = list_set(digits, len(digits) - 1, d)
+            set last_digit = true
+        else:
+            set letters = list_push(letters, c)
+            set digits = list_push(digits, 0)
+            set last_digit = false
+        set i = i + 1
+    if len(letters) == 0:
+        return Err(std_error("E_HYPHEN_PATTERN", f"the pattern {token} has no letters"))
+    return Ok(HyphenPattern(text_join(letters, ""), digits))
+
+record HyphenPattern:
+    letters: Text
+    digits: List[Int]
+
+pub fn hyphen_new(lang: Text, patterns: Text, exceptions: Text, left: Int, right: Int) -> Result[Hyphenator, StdError]:
+    if left < 1 or right < 1:
+        return Err(std_error("E_HYPHEN_ARGUMENT", f"the minimums must be at least 1, not {left} and {right}"))
+    var table: Map[Text, List[Int]] = {}
+    var longest = 0
+    for token in hyphen_tokens(patterns):
+        let p = hyphen_parse_pattern(token)?
+        set table = map_set(table, p.letters, p.digits)
+        if len(p.letters) > longest:
+            set longest = len(p.letters)
+    var words: Map[Text, List[Int]] = {}
+    for token in hyphen_tokens(exceptions):
+        var plain: List[Text] = []
+        var points: List[Int] = []
+        var i = 0
+        while i < len(token):
+            if token[i] == "-":
+                set points = list_push(points, len(plain))
+            else:
+                set plain = list_push(plain, token[i])
+            set i = i + 1
+        set words = map_set(words, text_lower(text_join(plain, "")), points)
+    return Ok(Hyphenator(lang, left, right, table, longest, words))
+
+pub fn hyphen_load(directory: Text, lang: Text) -> Result[Hyphenator, StdError]:
+    let index = hyphen_read(directory + "/index.txt")?
+    var left = -1
+    var right = -1
+    for line in text_split(index, "\n"):
+        let parts = text_split(text_trim(line), " ")
+        if len(parts) == 3 and parts[0] == lang:
+            set left = unwrap(text_parse_integer(parts[1]))
+            set right = unwrap(text_parse_integer(parts[2]))
+    if left < 0:
+        return Err(std_error("E_HYPHEN_ARGUMENT", f"{directory}/index.txt does not list the language {lang}"))
+    let patterns = hyphen_read(f"{directory}/hyph-{lang}.pat.txt")?
+    var exceptions = ""
+    let hyp = f"{directory}/hyph-{lang}.hyp.txt"
+    match read_text(hyp):
+        Ok(t):
+            set exceptions = t
+        Err(_):
+            pass
+    return hyphen_new(lang, patterns, exceptions, left, right)
+
+fn hyphen_read(path: Text) -> Result[Text, StdError]:
+    match read_text(path):
+        Ok(t):
+            return Ok(t)
+        Err(e):
+            return Err(std_error("E_HYPHEN_FILE", f"{path} cannot be read"))
+
+pub fn hyphen_points(h: Hyphenator, word: Text) -> List[Int]:
+    let none: List[Int] = []
+    let n = len(word)
+    if n < h.left + h.right:
+        return none
+    let lower = text_lower(word)
+    if len(lower) != n:
+        return none
+    var raw: List[Int] = []
+    if map_has(h.exceptions, lower):
+        set raw = h.exceptions[lower]
+    else:
+        let w = "." + lower + "."
+        let m = n + 2
+        var values: List[Int] = []
+        var i = 0
+        while i <= m:
+            set values = list_push(values, 0)
+            set i = i + 1
+        set i = 0
+        while i < m:
+            var l = 1
+            while l <= h.longest and i + l <= m:
+                let piece = text_slice(w, i, i + l)
+                if map_has(h.patterns, piece):
+                    let digits = h.patterns[piece]
+                    var k = 0
+                    while k < len(digits):
+                        if digits[k] > values[i + k]:
+                            set values = list_set(values, i + k, digits[k])
+                        set k = k + 1
+                set l = l + 1
+            set i = i + 1
+        # values[j] sits before w[j]; w[j] is word[j - 1], so a break before word[p] is values[p + 1].
+        var p = 1
+        while p < n:
+            if values[p + 1] % 2 == 1:
+                set raw = list_push(raw, p)
+            set p = p + 1
+    # The limit is computed once, before the loop: computing `n - h.right` inside it was
+    # miscompiled by the machine-code backend at Guion 7c83ce1 (write-foundations-verification.md).
+    let last = n - h.right
+    var out: List[Int] = []
+    for point in raw:
+        if point >= h.left and point <= last:
+            set out = list_push(out, point)
+    return out
+
+pub fn hyphen_word(h: Hyphenator, word: Text, mark: Text) -> Text:
+    let points = hyphen_points(h, word)
+    var pieces: List[Text] = []
+    var start = 0
+    for p in points:
+        set pieces = list_push(pieces, text_slice(word, start, p))
+        set start = p
+    set pieces = list_push(pieces, text_slice(word, start, len(word)))
+    return text_join(pieces, mark)

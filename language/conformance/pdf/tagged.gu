@@ -1,0 +1,158 @@
+import "std:pdf"
+import "std:font"
+import "std:cms"
+import "std:crypto"
+import "std:text"
+
+# A tagged PDF 2.0 written with std:pdf: one page with a heading, a paragraph, a figure with
+# alternative text (a PNG with alpha), a link with its annotation, a decorative rule marked as an
+# artifact, an outline, XMP metadata declaring PDF/UA-2, an embedded source file, the reserved
+# manifest slot and an invisible CAdES signature made with std:cms. The verification script checks
+# it with qpdf --check, veraPDF (PDF/UA-2), openssl cms -verify, pdftotext and pdf_signatures.
+#
+# Reads rgba.png, rgb.png and photo.jpg from the file root.
+# Arguments: the font (a variable TrueType or WOFF2 font with a wght axis), the output path.
+
+record Run:
+    text: Text
+    glyphs: List[Int]
+
+fn shape(cmap: Map[Text, Int], text: Text) -> Run:
+    var out: List[Int] = []
+    for c in pdf_scalars(text):
+        let k = int_to_text(c)
+        if map_has(cmap, k):
+            set out = list_push(out, cmap[k])
+        else:
+            set out = list_push(out, 0)
+    return Run(text, out)
+
+fn hex4(n: Int) -> Text:
+    var t = text_upper(int_to_text_radix(n, 16))
+    while len(t) < 4:
+        set t = "0" + t
+    return t
+
+fn show(run: Run, ids: Map[Text, Int]) -> Text:
+    var parts: List[Text] = []
+    for g in run.glyphs:
+        set parts = list_push(parts, hex4(ids[int_to_text(g)]))
+    return "<" + text_join(parts, "") + "> Tj"
+
+fn main() -> Int:
+    let a = args()
+    let font = unwrap(font_read(unwrap(read_bytes(a[0]))))
+    let cmap = unwrap(font_cmap(font))
+    let title = "A letter, signed"
+    let heading = shape(cmap, title)
+    let body = shape(cmap, "Café, naïve, Ἐπίγραμμα and Привет set in one font.")
+    let link = shape(cmap, "mymatters.example")
+    let more_texts = ["A letter, signed", "Figure 1. A grid of coloured squares.", "1.", "The first item of a list", "Name", "Value", "Alpha", "1", "x = a + b", "See the note at the foot of the page.", "1 A note at the foot of the page."]
+    var more: List[Run] = []
+    for t in more_texts:
+        set more = list_push(more, shape(cmap, t))
+    var runs = [heading, body, link]
+    set runs = runs + more
+    var used: List[Int] = []
+    for r in runs:
+        set used = used + r.glyphs
+    let sub = unwrap(font_instance_subset(font, {"wght": 450.0}, used))
+    let sfont = unwrap(font_read(sub.bytes))
+    let metrics = unwrap(font_metrics(sfont))
+    var widths: Map[Text, Int] = {}
+    var tu: List[PdfGlyphText] = []
+    var seen: Map[Text, Bool] = {}
+    for r in runs:
+        let chars = pdf_scalars(r.text)
+        var i = 0
+        while i < len(r.glyphs):
+            let new_id = sub.ids[int_to_text(r.glyphs[i])]
+            set widths = map_set(widths, int_to_text(new_id), unwrap(font_advance(sfont, new_id))[0])
+            if not map_has(seen, int_to_text(new_id)):
+                set seen = map_set(seen, int_to_text(new_id), true)
+                set tu = list_push(tu, PdfGlyphText(new_id, text_from_bytes_lossy(bytes_from_text(text_slice(r.text, i, i + 1)))))
+            set i = i + 1
+    var w = pdf_new()
+    set w = unwrap(pdf_reserve(w, "manifest", "MYMATTERS-MANIFEST-v1", 8192))
+    let catalog = pdf_alloc(w)
+    let pages = pdf_alloc(catalog.writer)
+    let page = pdf_alloc(pages.writer)
+    let content = pdf_alloc(page.writer)
+    let link_annot = pdf_alloc(content.writer)
+    let sig = pdf_alloc(link_annot.writer)
+    let field = pdf_alloc(sig.writer)
+    set w = field.writer
+    let f = unwrap(pdf_add_font(w, sub.bytes, "KatagamiSerif-Regular", widths, metrics.units_per_em, metrics.ascender, metrics.descender, metrics.cap_height, [metrics.x_min, metrics.y_min, metrics.x_max, metrics.y_max], tu))
+    let img = unwrap(pdf_add_png(f.writer, unwrap(read_bytes("rgba.png"))))
+    # Decorative images, marked as artifacts: an RGB PNG (its data passed through with the PNG
+    # predictor) and a JPEG (passed through as DCTDecode).
+    let img2 = unwrap(pdf_add_png(img.writer, unwrap(read_bytes("rgb.png"))))
+    let img3 = unwrap(pdf_add_jpeg(img2.writer, unwrap(read_bytes("photo.jpg"))))
+    let meta = unwrap(pdf_add_metadata(img3.writer, pdf_xmp(title, "Ada Lovelace", "MyMatters", "en-GB", 1765800000000, "")))
+    let source = unwrap(pdf_add_embedded_file(meta.writer, "document.mymatters", "application/vnd.mymatters.document+cbor", bytes_from_text("source"), "Source", "The document's visible state"))
+    set w = source.writer
+    var ops = ["/H1 <</MCID 0>> BDC BT /F1 24 Tf 72 760 Td " + show(heading, sub.ids) + " ET EMC"]
+    set ops = list_push(ops, "/P <</MCID 1>> BDC BT /F1 12 Tf 72 720 Td " + show(body, sub.ids) + " ET EMC")
+    set ops = list_push(ops, "/Artifact BMC 0.2 0.4 0.66 RG 1 w 72 705 m 523 705 l S EMC")
+    set ops = list_push(ops, "/Artifact BMC q 48 0 0 48 400 590 cm /Im2 Do Q q 48 0 0 48 460 590 cm /Im3 Do Q EMC")
+    set ops = list_push(ops, "/Figure <</MCID 2>> BDC q 96 0 0 96 72 590 cm /Im1 Do Q EMC")
+    set ops = list_push(ops, "/Link <</MCID 3>> BDC BT /F1 12 Tf 72 560 Td " + show(link, sub.ids) + " ET EMC")
+    # MCID, size, x, y of each further run, in reading order.
+    let places = [[4, 10, 72, 805], [5, 9, 72, 578], [6, 12, 72, 535], [7, 12, 90, 535], [8, 12, 72, 505], [9, 12, 200, 505], [10, 12, 72, 490], [11, 12, 200, 490], [12, 12, 72, 465], [13, 12, 72, 445], [14, 9, 72, 60]]
+    var k = 0
+    while k < len(places):
+        let pl = places[k]
+        let tag = ["Reference", "Caption", "Lbl", "LBody", "TH", "TH", "TD", "TD", "Formula", "P", "FENote"][k]
+        set ops = list_push(ops, f"/{tag} <</MCID {pl[0]}>> BDC BT /F1 {pl[1]} Tf {pl[2]} {pl[3]} Td " + show(more[k], sub.ids) + " ET EMC")
+        set k = k + 1
+    set w = unwrap(pdf_set_stream(w, content.number, "", bytes_from_text(text_join(ops, "\n")), true))
+    set w = unwrap(pdf_set(w, link_annot.number, f"<</Type /Annot /Subtype /Link /Rect [72 555 200 572] /Border [0 0 0] /A <</S /URI /URI (https://mymatters.example/)>> /Contents (Link to mymatters.example) /StructParent 1 /P {pdf_ref(page.number)}>>"))
+    set w = unwrap(pdf_set_signature(w, sig.number, "ETSI.CAdES.detached", 8192, " /M " + pdf_date(1765800000000) + " /Name (Ada Lovelace)"))
+    set w = unwrap(pdf_set(w, field.number, f"<</Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /TU (Signature of Ada Lovelace) /V {pdf_ref(sig.number)} /Rect [0 0 0 0] /F 132 /P {pdf_ref(page.number)} /Contents (Signature of Ada Lovelace)>>"))
+    set w = unwrap(pdf_set(w, page.number, f"<</Type /Page /Parent {pdf_ref(pages.number)} /MediaBox [0 0 595.276 841.89] /Contents {pdf_ref(content.number)} /Resources <</Font <</F1 {pdf_ref(f.number)}>> /XObject <</Im1 {pdf_ref(img.number)} /Im2 {pdf_ref(img2.number)} /Im3 {pdf_ref(img3.number)}>>>> /Annots [{pdf_ref(link_annot.number)} {pdf_ref(field.number)}] /Tabs /S /StructParents 0>>"))
+    set w = unwrap(pdf_set(w, pages.number, f"<</Type /Pages /Kids [{pdf_ref(page.number)}] /Count 1>>"))
+    let none_refs: List[Int] = []
+    var elems = [PdfElement("Document", -1, [PdfKid("element", 0, 0, 1, 0), PdfKid("element", 0, 0, 3, 0), PdfKid("element", 0, 0, 4, 0), PdfKid("element", 0, 0, 5, 0), PdfKid("element", 0, 0, 7, 0), PdfKid("element", 0, 0, 8, 0), PdfKid("element", 0, 0, 12, 0), PdfKid("element", 0, 0, 19, 0), PdfKid("element", 0, 0, 20, 0)], "", "en-GB", "", "", "", none_refs)]
+    set elems = list_push(elems, PdfElement("TOC", 0, [PdfKid("element", 0, 0, 2, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("TOCI", 1, [PdfKid("element", 0, 0, 22, 0)], "", "", "", "", "", [3]))
+    set elems = list_push(elems, PdfElement("H1", 0, [PdfKid("mcid", 0, 0, 0, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("P", 0, [PdfKid("mcid", 0, 1, 0, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("Figure", 0, [PdfKid("mcid", 0, 2, 0, 0), PdfKid("element", 0, 0, 6, 0)], "A four-by-four grid of coloured squares", "", "", "", "<</O /Layout /BBox [72 590 168 686]>>", none_refs))
+    set elems = list_push(elems, PdfElement("Caption", 5, [PdfKid("mcid", 0, 5, 0, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("Link", 0, [PdfKid("mcid", 0, 3, 0, 0), PdfKid("objr", 0, 0, 0, link_annot.number)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("L", 0, [PdfKid("element", 0, 0, 9, 0)], "", "", "", "", "<</O /List /ListNumbering /Decimal>>", none_refs))
+    set elems = list_push(elems, PdfElement("LI", 8, [PdfKid("element", 0, 0, 10, 0), PdfKid("element", 0, 0, 11, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("Lbl", 9, [PdfKid("mcid", 0, 6, 0, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("LBody", 9, [PdfKid("mcid", 0, 7, 0, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("Table", 0, [PdfKid("element", 0, 0, 13, 0), PdfKid("element", 0, 0, 16, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("TR", 12, [PdfKid("element", 0, 0, 14, 0), PdfKid("element", 0, 0, 15, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("TH", 13, [PdfKid("mcid", 0, 8, 0, 0)], "", "", "", "", "<</O /Table /Scope /Column>>", none_refs))
+    set elems = list_push(elems, PdfElement("TH", 13, [PdfKid("mcid", 0, 9, 0, 0)], "", "", "", "", "<</O /Table /Scope /Column>>", none_refs))
+    set elems = list_push(elems, PdfElement("TR", 12, [PdfKid("element", 0, 0, 17, 0), PdfKid("element", 0, 0, 18, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("TD", 16, [PdfKid("mcid", 0, 10, 0, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("TD", 16, [PdfKid("mcid", 0, 11, 0, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("Formula", 0, [PdfKid("mcid", 0, 12, 0, 0)], "x equals a plus b", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("P", 0, [PdfKid("mcid", 0, 13, 0, 0), PdfKid("element", 0, 0, 21, 0)], "", "", "", "", "", none_refs))
+    set elems = list_push(elems, PdfElement("FENote", 20, [PdfKid("mcid", 0, 14, 0, 0)], "", "", "", "", "<</O /PDF /NoteType /Footnote>>", none_refs))
+    set elems = list_push(elems, PdfElement("Reference", 2, [PdfKid("mcid", 0, 4, 0, 0)], "", "", "", "", "", none_refs))
+    let tree = unwrap(pdf_add_structure(w, elems, [page.number], ""))
+    let outline = unwrap(pdf_add_outline(tree.writer, [PdfOutlineItem(title, 1, page.number, 790.0, tree.elements[3])]))
+    set w = outline.writer
+    set w = unwrap(pdf_set(w, catalog.number, f"<</Type /Catalog /Pages {pdf_ref(pages.number)} /Lang (en-GB) /MarkInfo <</Marked true>> /StructTreeRoot {pdf_ref(tree.root)} /ViewerPreferences <</DisplayDocTitle true>> /Metadata {pdf_ref(meta.number)} /Outlines {pdf_ref(outline.number)} /PageMode /UseOutlines /Names <</EmbeddedFiles <</Names [(document.mymatters) {pdf_ref(source.number)}]>>>> /AF [{pdf_ref(source.number)}] /AcroForm <</Fields [{pdf_ref(field.number)}] /SigFlags 3>>>>"))
+    let file = unwrap(pdf_finish(w, catalog.number, 0, crypto_sha256(bytes_from_text(title))))
+    var bytes = unwrap(pdf_slot_fill(file.bytes, file.slots[0], bytes_from_text("{\"format\":\"test\"}")))
+    let seed = crypto_sha256(bytes_from_text("conformance signer"))
+    let cert = unwrap(cms_self_issued_certificate(seed, "Ada Lovelace", 1, 1765000000000, 1796536000000))
+    let signed = unwrap(pdf_signed_bytes(bytes, file))
+    let der = unwrap(cms_sign_detached(signed, seed, 1765800000000, Some(cert)))
+    set bytes = unwrap(pdf_sign_fill(bytes, file, der))
+    let r1 = write_bytes(a[1], bytes)
+    let r2 = write_bytes(a[1] + ".signed-content", signed)
+    let r3 = write_bytes(a[1] + ".cms", der)
+    let found = unwrap(pdf_signatures(bytes))
+    assert(len(found) == 1)
+    assert(found[0].contents == der)
+    assert(found[0].sub_filter == "ETSI.CAdES.detached")
+    assert(pdf_revisions(bytes) == [len(bytes)])
+    print(f"wrote {len(bytes)} bytes, {len(sub.glyphs)} glyphs embedded")
+    return 0

@@ -1,0 +1,26 @@
+import "std:hyphen"
+import "std:text"
+
+# Prints, for every word in words-<lang>.txt, the word, a tab and its break points (comma-separated),
+# using the language's patterns with no exceptions, so the output is comparable with pyphen loading
+# the same pattern file. Arguments: the pattern directory relative to the file root, then languages.
+
+fn main() -> Int:
+    let a = args()
+    let dir = a[0]
+    var i = 1
+    while i < len(a):
+        let lang = a[i]
+        let full = unwrap(hyphen_load(dir, lang))
+        let h = Hyphenator(full.lang, full.left, full.right, full.patterns, full.longest, {})
+        let words = unwrap(read_text(f"words-{lang}.txt"))
+        var lines: List[Text] = []
+        for w in text_split(words, "\n"):
+            if len(w) > 0:
+                var ps: List[Text] = []
+                for p in hyphen_points(h, w):
+                    set ps = list_push(ps, int_to_text(p))
+                set lines = list_push(lines, w + "\t" + text_join(ps, ","))
+        let r = write_text(f"points-{lang}.txt", text_join(lines, "\n") + "\n")
+        set i = i + 1
+    return 0

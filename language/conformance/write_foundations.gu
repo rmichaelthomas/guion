@@ -1,0 +1,396 @@
+import "std:font"
+import "std:pdf"
+import "std:cms"
+import "std:qr"
+import "std:hyphen"
+import "std:crypto"
+import "std:encoding"
+import "std:json"
+import "std:text"
+
+# Conformance for std:font, std:pdf, std:cms, std:qr and std:hyphen that needs no outside tool:
+# known answers, round trips and malformed input (typed errors, never a panic). The checks against
+# fontTools, qpdf, veraPDF, OpenSSL, zbarimg and pyphen are in each module's directory here and run
+# from the verification script. `guion test language/conformance/write_foundations.gu`.
+
+fn main() -> Int:
+    return 0
+
+fn fixture() -> Font:
+    return unwrap(font_read(unwrap(read_bytes("font/fixture.ttf"))))
+
+fn expected() -> Json:
+    return unwrap(json_parse(unwrap(read_text("font/expected.json"))))
+
+fn json_int_at(v: Json, i: Int) -> Int:
+    return json_as_int(json_index(v, i))
+
+# ---- std:font ------------------------------------------------------------------------------------
+
+fn test_font_reads_ttf_woff_and_woff2_to_the_same_tables() -> Unit:
+    let a = fixture()
+    let b = unwrap(font_read(unwrap(read_bytes("font/fixture.woff"))))
+    let c = unwrap(font_read(unwrap(read_bytes("font/fixture.woff2"))))
+    assert(a.num_glyphs == 5 and b.num_glyphs == 5 and c.num_glyphs == 5)
+    var g = 0
+    while g < 5:
+        let ga = unwrap(font_glyph(a, g))
+        let gb = unwrap(font_glyph(b, g))
+        let gc = unwrap(font_glyph(c, g))
+        assert(ga.xs == gb.xs and ga.ys == gb.ys and ga.xs == gc.xs and ga.ys == gc.ys)
+        assert(unwrap(font_advance(a, g)) == unwrap(font_advance(c, g)))
+        set g = g + 1
+    assert(unwrap(font_cmap(c))["66"] == 2)
+    assert(unwrap(font_name(a, 1)) == "Guion Fixture")
+
+fn test_font_metrics_and_axes() -> Unit:
+    let f = fixture()
+    let m = unwrap(font_metrics(f))
+    assert(m.units_per_em == 1000 and m.ascender == 800 and m.descender == -200 and m.cap_height == 700)
+    let axes = unwrap(font_axes(f))
+    assert(len(axes) == 1 and axes[0].tag == "wght" and axes[0].minimum == 100.0 and axes[0].maximum == 900.0)
+    # 650 normalizes to 0.5, which avar maps to 0.4 (F2Dot14).
+    assert(unwrap(font_normalize(f, {"wght": 650.0})) == [6554.0 / 16384.0])
+
+fn check_instance(weight: Int) -> Unit:
+    let f = fixture()
+    let out = unwrap(font_read(unwrap(font_instance(f, {"wght": int_to_float(weight)}))))
+    assert(not font_has(out, "gvar") and not font_has(out, "fvar"))
+    let want = json_get(expected(), int_to_text(weight))
+    var g = 0
+    while g < 5:
+        let e = json_get(want, int_to_text(g))
+        let glyph = unwrap(font_glyph(out, g))
+        let pts = json_get(e, "points")
+        if glyph.contours >= 0:
+            assert(json_len(pts) == len(glyph.xs))
+            var i = 0
+            while i < json_len(pts):
+                let p = json_index(pts, i)
+                assert(json_int_at(p, 0) == math_round_half_up(glyph.xs[i]) and json_int_at(p, 1) == math_round_half_up(glyph.ys[i]))
+                set i = i + 1
+        else:
+            var i = 0
+            while i < json_len(pts):
+                let p = json_index(pts, i)
+                let c = glyph.components[i]
+                assert(json_int_at(p, 0) == c.glyph and json_int_at(p, 1) == float_to_int(c.dx) and json_int_at(p, 2) == float_to_int(c.dy))
+                set i = i + 1
+        let h = json_get(e, "hmtx")
+        let am = unwrap(font_advance(out, g))
+        assert(am[0] == json_int_at(h, 0) and am[1] == json_int_at(h, 1))
+        let bb = json_get(e, "bbox")
+        assert(glyph.x_min == json_int_at(bb, 0) and glyph.y_min == json_int_at(bb, 1) and glyph.x_max == json_int_at(bb, 2) and glyph.y_max == json_int_at(bb, 3))
+        set g = g + 1
+
+fn math_round_half_up(v: Float64) -> Int:
+    # Coordinates read back from glyf are integers already.
+    return float_to_int(v)
+
+fn test_font_instance_matches_fonttools_at_six_weights() -> Unit:
+    for w in [100, 250, 400, 450, 650, 900]:
+        check_instance(w)
+
+fn test_font_subset_keeps_components_and_renumbers() -> Unit:
+    let f = fixture()
+    let s = unwrap(font_subset(f, [3]))
+    assert(s.glyphs == [0, 1, 2, 3])
+    let only_b = unwrap(font_subset(f, [2]))
+    assert(only_b.glyphs == [0, 2] and only_b.ids["2"] == 1)
+    let r = unwrap(font_read(only_b.bytes))
+    assert(r.num_glyphs == 2)
+    assert(unwrap(font_cmap(r))["66"] == 1)
+    assert(unwrap(font_glyph(r, 1)).xs == unwrap(font_glyph(f, 2)).xs)
+
+fn test_font_instance_subset_equals_instance_then_subset() -> Unit:
+    let f = fixture()
+    let one = unwrap(font_instance_subset(f, {"wght": 650.0}, [3]))
+    let two = unwrap(font_subset(unwrap(font_read(unwrap(font_instance(f, {"wght": 650.0})))), [3]))
+    let a = unwrap(font_read(one.bytes))
+    let b = unwrap(font_read(two.bytes))
+    var g = 0
+    while g < 4:
+        assert(unwrap(font_glyph(a, g)).xs == unwrap(font_glyph(b, g)).xs)
+        assert(unwrap(font_advance(a, g)) == unwrap(font_advance(b, g)))
+        set g = g + 1
+
+fn test_font_unknown_axis_and_glyph_are_typed_errors() -> Unit:
+    let f = fixture()
+    match font_instance(f, {"wdth": 100.0}):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_FONT_ARGUMENT")
+    match font_subset(f, [99]):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_FONT_ARGUMENT")
+
+fn test_font_malformed_input_never_panics() -> Unit:
+    # Every truncation and a byte flipped at every offset of each form: a Font or a typed error.
+    for path in ["font/fixture.ttf", "font/fixture.woff", "font/fixture.woff2"]:
+        let data = unwrap(read_bytes(path))
+        var cut = 0
+        while cut < len(data):
+            match font_read(bytes_slice(data, 0, cut)):
+                Ok(f):
+                    let _ = font_instance(f, {"wght": 700.0})
+                Err(e):
+                    assert(text_starts_with(e.code, "E_FONT_") or text_starts_with(e.code, "E_COMPRESS_"))
+            set cut = cut + 7
+        var at = 0
+        while at < len(data):
+            let ints = bytes_to_ints(data)
+            let bad = bytes_from_ints(list_set(ints, at, (ints[at] + 97) % 256))
+            match font_read(bad):
+                Ok(f):
+                    match font_instance_subset(f, {"wght": 300.0}, [1, 2, 3]):
+                        Ok(_):
+                            pass
+                        Err(e):
+                            assert(text_starts_with(e.code, "E_FONT_") or text_starts_with(e.code, "E_COMPRESS_"))
+                Err(e):
+                    assert(text_starts_with(e.code, "E_FONT_") or text_starts_with(e.code, "E_COMPRESS_"))
+            set at = at + 3
+
+fn test_font_not_a_font() -> Unit:
+    match font_read(bytes_from_text("hello, this is not a font at all")):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_FONT_FORMAT")
+
+# ---- std:qr --------------------------------------------------------------------------------------
+
+fn test_qr_format_and_version_information_are_the_standard_values() -> Unit:
+    # ISO/IEC 18004 annex C: level L, mask 0 is 111011111000100; annex D: version 7 is 0x07C94.
+    assert(qr_format_information("L", 0) == 0x77C4)
+    assert(qr_format_information("M", 0) == 0x5412)
+    assert(qr_format_information("H", 7) == 0x083B)
+    assert(qr_version_information(7) == 0x07C94)
+    assert(qr_version_information(40) == 0x28C69)
+
+fn test_qr_reed_solomon_known_answer() -> Unit:
+    # "HELLO WORLD" at 1-M (Thonky's worked example): the ten error correction codewords.
+    let data = [32, 91, 11, 120, 209, 114, 220, 77, 67, 64, 236, 17, 236, 17, 236, 17]
+    assert(qr_error_correction(data, 10) == [196, 35, 39, 119, 235, 215, 231, 226, 93, 23])
+
+fn test_qr_chooses_mode_version_and_respects_limits() -> Unit:
+    let a = unwrap(qr_encode(bytes_from_text("HELLO WORLD"), "Q"))
+    assert(a.version == 1 and a.size == 21)
+    let b = unwrap(qr_encode(bytes_from_text("hello world!"), "Q"))
+    assert(b.version == 2)
+    let fixed = unwrap(qr_encode_with(bytes_from_text("HELLO WORLD"), "byte", "L", 5, 40, 3))
+    assert(fixed.version == 5 and fixed.mask == 3)
+    # Finder patterns at three corners.
+    assert(qr_module(a, 0, 0) and qr_module(a, 6, 6) and not qr_module(a, 1, 1) and qr_module(a, 20, 0) and qr_module(a, 0, 20))
+    assert(not qr_module(a, -1, 0) and not qr_module(a, 21, 21))
+    var big: List[Int] = []
+    var i = 0
+    while i < 2954:
+        set big = list_push(big, 120)
+        set i = i + 1
+    match qr_encode(bytes_from_ints(big), "L"):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_QR_TOO_LONG")
+    match qr_encode_with(bytes_from_text("x"), "kanji", "L", 1, 40, -1):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_QR_ARGUMENT")
+    match qr_encode(bytes_from_text("x"), "X"):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_QR_ARGUMENT")
+
+fn test_qr_is_deterministic() -> Unit:
+    let a = unwrap(qr_encode(bytes_from_text("https://mymatters.example/d/42"), "M"))
+    let b = unwrap(qr_encode(bytes_from_text("https://mymatters.example/d/42"), "M"))
+    assert(a.modules == b.modules and a.mask == b.mask)
+
+# ---- std:hyphen ----------------------------------------------------------------------------------
+
+fn test_hyphen_patterns_exceptions_and_minimums() -> Unit:
+    let h = unwrap(hyphen_new("xx", ".hy3p he2n hena4 hen5at 1na n2at 1tio 2io o2n", "ta-ble", 2, 3))
+    assert(hyphen_word(h, "hyphenation", "-") == "hy-phen-ation")
+    assert(hyphen_word(h, "Table", "-") == "Ta-ble")
+    assert(len(hyphen_points(h, "hy")) == 0)
+    match hyphen_new("xx", "a12b", "", 2, 3):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_HYPHEN_PATTERN")
+    match hyphen_new("xx", "", "", 0, 3):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_HYPHEN_ARGUMENT")
+
+fn test_hyphen_load_reads_a_pattern_directory() -> Unit:
+    # The shipped sets (language/stdlib/hyphen_patterns) are checked against pyphen by
+    # hyphen/crosscheck.py; this checks the directory format on a small set written here.
+    let w1 = write_text("temp:index.txt", "# tag left right\nxx 2 3\n")
+    let w2 = write_text("temp:hyph-xx.pat.txt", ".hy3p he2n hena4 hen5at 1na n2at 1tio 2io o2n\n")
+    let w3 = write_text("temp:hyph-xx.hyp.txt", "ta-ble\n")
+    let h = unwrap(hyphen_load("temp:", "xx"))
+    assert(h.left == 2 and h.right == 3)
+    assert(hyphen_word(h, "hyphenation", "\u{00AD}") == "hy\u{00AD}phen\u{00AD}ation")
+    assert(hyphen_word(h, "table", "-") == "ta-ble")
+    match hyphen_load("temp:", "it"):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_HYPHEN_ARGUMENT")
+
+# ---- std:cms -------------------------------------------------------------------------------------
+
+fn test_cms_der_known_answers() -> Unit:
+    assert(hex_encode(der_oid("1.2.840.113549.1.7.2")) == "06092a864886f70d010702")
+    assert(hex_encode(der_oid("1.3.101.112")) == "06032b6570")
+    assert(hex_encode(der_integer(0)) == "020100")
+    assert(hex_encode(der_integer(128)) == "02020080")
+    assert(hex_encode(unwrap(der_time(1765800000000))) == hex_encode(bytes_join([bytes_from_ints([0x17, 13]), bytes_from_text("251215120000Z")])))
+    assert(hex_encode(unwrap(der_time(2556144000000))) == hex_encode(bytes_join([bytes_from_ints([0x18, 15]), bytes_from_text("20510101000000Z")])))
+
+fn test_cms_sign_verify_and_read_round_trip() -> Unit:
+    let seed = crypto_sha256(bytes_from_text("cms seed"))
+    let pk = unwrap(crypto_ed25519_public_key(seed))
+    let content = bytes_from_text("visible state")
+    let cert = unwrap(cms_self_issued_certificate(seed, "Signer", 2, 1765000000000, 1796536000000))
+    let sig = unwrap(cms_sign_detached(content, seed, 1765800000000, Some(cert)))
+    assert(unwrap(cms_verify_detached(sig, content, pk)))
+    assert(not unwrap(cms_verify_detached(sig, bytes_from_text("visible stat"), pk)))
+    let other = unwrap(crypto_ed25519_public_key(crypto_sha256(bytes_from_text("other"))))
+    assert(not unwrap(cms_verify_detached(sig, content, other)))
+    let r = unwrap(cms_read(sig))
+    assert(r.digest_algorithm == "2.16.840.1.101.3.4.2.3" and r.signature_algorithm == "1.3.101.112")
+    assert(r.subject_key_identifier == cms_key_identifier(pk))
+    assert(unwrap(r.signing_time_ms) == 1765800000000)
+    assert(r.certificates == [cert])
+    assert(not is_some(r.timestamp_token))
+    let stamped = unwrap(cms_add_timestamp(sig, der_sequence([der_integer(1)])))
+    assert(unwrap(cms_read(stamped)).timestamp_token == Some(der_sequence([der_integer(1)])))
+    assert(unwrap(cms_verify_detached(stamped, content, pk)))
+    assert(unwrap(cms_timestamp_digest(sig)) == crypto_sha512(r.signature))
+    # Deterministic: Ed25519 and DER give the same bytes for the same inputs.
+    assert(sig == unwrap(cms_sign_detached(content, seed, 1765800000000, Some(cert))))
+
+fn test_cms_malformed_input_never_panics() -> Unit:
+    let seed = crypto_sha256(bytes_from_text("cms seed"))
+    let sig = unwrap(cms_sign_detached(bytes_from_text("x"), seed, 1765800000000, None))
+    var cut = 0
+    while cut < len(sig):
+        match cms_read(bytes_slice(sig, 0, cut)):
+            Ok(_):
+                pass
+            Err(e):
+                assert(text_starts_with(e.code, "E_CMS_"))
+        set cut = cut + 1
+    match cms_sign_detached(bytes_from_text("x"), bytes_from_text("short"), 0, None):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_CMS_ARGUMENT")
+
+# ---- std:pdf -------------------------------------------------------------------------------------
+
+fn small_pdf(signed: Bool) -> PdfFile:
+    var w = pdf_new()
+    set w = unwrap(pdf_reserve(w, "manifest", "MYMATTERS-MANIFEST-v1", 256))
+    let catalog = pdf_alloc(w)
+    let pages = pdf_alloc(catalog.writer)
+    let page = pdf_alloc(pages.writer)
+    let content = pdf_alloc(page.writer)
+    set w = content.writer
+    var sig_entry = ""
+    if signed:
+        let s = pdf_alloc(w)
+        set w = unwrap(pdf_set_signature(s.writer, s.number, "ETSI.CAdES.detached", 512, ""))
+        set sig_entry = f" /S {pdf_ref(s.number)}"
+    set w = unwrap(pdf_set_stream(w, content.number, "", bytes_from_text("0 0 1 rg 10 10 50 50 re f"), true))
+    set w = unwrap(pdf_set(w, page.number, f"<</Type /Page /Parent {pdf_ref(pages.number)} /MediaBox [0 0 200 200] /Contents {pdf_ref(content.number)} /Resources <<>>>>"))
+    set w = unwrap(pdf_set(w, pages.number, f"<</Type /Pages /Kids [{pdf_ref(page.number)}] /Count 1>>"))
+    set w = unwrap(pdf_set(w, catalog.number, f"<</Type /Catalog /Pages {pdf_ref(pages.number)}{sig_entry}>>"))
+    return unwrap(pdf_finish(w, catalog.number, 0, bytes_from_text("0123456789abcdef")))
+
+fn test_pdf_is_deterministic_and_reports_its_holes() -> Unit:
+    let a = small_pdf(true)
+    let b = small_pdf(true)
+    assert(a.bytes == b.bytes)
+    assert(text_starts_with(text_from_bytes_lossy(bytes_slice(a.bytes, 0, 9)), "%PDF-2.0"))
+    assert(len(a.slots) == 1 and a.slots[0].end - a.slots[0].start == 256)
+    let h = unwrap(a.signature)
+    assert(a.byte_range == [0, h.start, h.end, len(a.bytes) - h.end])
+    assert(h.end - h.start == 2 + 512 * 2)
+    assert(pdf_revisions(a.bytes) == [len(a.bytes)])
+
+fn test_pdf_slot_and_signature_fill() -> Unit:
+    let f = small_pdf(true)
+    let filled = unwrap(pdf_slot_fill(f.bytes, f.slots[0], bytes_from_text("{\"a\":1}")))
+    assert(len(filled) == len(f.bytes))
+    match pdf_slot_fill(f.bytes, f.slots[0], bytes_from_text("two\nlines")):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_PDF_ARGUMENT")
+    let der = der_sequence([der_integer(5), der_octets(bytes_from_text("signature"))])
+    let signed = unwrap(pdf_sign_fill(filled, f, der))
+    assert(len(signed) == len(f.bytes))
+    let found = unwrap(pdf_signatures(signed))
+    assert(len(found) == 1 and found[0].contents == der and found[0].sub_filter == "ETSI.CAdES.detached")
+    assert(found[0].byte_range == f.byte_range)
+    let signed_part = unwrap(pdf_signed_bytes(signed, f))
+    assert(len(signed_part) == len(signed) - (unwrap(f.signature).end - unwrap(f.signature).start))
+    var huge: List[Int] = []
+    var i = 0
+    while i < 600:
+        set huge = list_push(huge, 1)
+        set i = i + 1
+    match pdf_sign_fill(filled, f, bytes_from_ints(huge)):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_PDF_SIGNATURE")
+    match pdf_sign_fill(filled, small_pdf(false), der):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_PDF_SIGNATURE")
+
+fn test_pdf_revisions_count_incremental_updates() -> Unit:
+    let f = small_pdf(false)
+    let update = bytes_from_text("5 0 obj\n<</X 1>>\nendobj\nxref\n0 0\ntrailer\n<<>>\nstartxref\n0\n%%EOF\r\n")
+    let both = bytes_join([f.bytes, update])
+    assert(pdf_revisions(both) == [len(f.bytes), len(both)])
+
+fn test_pdf_reader_malformed_input_never_panics() -> Unit:
+    let f = small_pdf(true)
+    let signed = unwrap(pdf_sign_fill(f.bytes, f, der_sequence([der_integer(1)])))
+    var cut = 0
+    while cut < len(signed):
+        let part = bytes_slice(signed, 0, cut)
+        let _r = pdf_revisions(part)
+        match pdf_signatures(part):
+            Ok(_):
+                pass
+            Err(e):
+                assert(e.code == "E_PDF_READ")
+        set cut = cut + 13
+    let bad = bytes_from_text("/ByteRange [0 999999 5 1] /Contents <00>")
+    match pdf_signatures(bad):
+        Ok(_):
+            assert(false)
+        Err(e):
+            assert(e.code == "E_PDF_READ")
+
+fn test_pdf_syntax_helpers() -> Unit:
+    assert(pdf_num(1.5) == "1.5" and pdf_num(-2.0) == "-2" and pdf_num(0.0004) == "0" and pdf_num(12.3456) == "12.346")
+    assert(pdf_name("A B/C") == "/A#20B#2FC")
+    assert(pdf_text_string("a (b) \\") == "(a \\(b\\) \\\\)")
+    assert(pdf_text_string("é") == "<FEFF00E9>")
+    assert(pdf_text_string("😀") == "<FEFFD83DDE00>")
+    assert(pdf_date(0) == "(D:19700101000000Z)")

@@ -1,0 +1,1080 @@
+import "std:types"
+pub import "std:http_types"
+import "std:compress"
+import "std:encoding"
+import "std:math"
+import "std:text"
+import "std:xml"
+
+# std:pdf: a PDF 2.0 writer (ISO 32000-2:2020) and a narrow reader for incremental updates and
+# signatures. Written in Guion over std:compress; no artifact format.
+#
+# ---- Writing -------------------------------------------------------------------------------------
+#
+# A PdfWriter holds numbered objects. pdf_new() starts one; pdf_alloc(w) reserves the next object
+# number (PdfRef carries the writer back with the number). An object's body is PDF syntax the caller
+# writes as Text (pdf_name, pdf_text_string, pdf_num, pdf_ref and the other helpers write the pieces):
+# pdf_set(w, n, body) stores a plain object, pdf_set_stream(w, n, entries, data, compress) a stream,
+# where `entries` are the dictionary's entries other than /Length and /Filter, and `compress` deflates
+# the data (zlib, /FlateDecode). Plain objects go into object streams (at most 100 to a stream) and
+# the cross-reference table is a cross-reference stream, so the file is PDF 2.0 throughout.
+#
+# pdf_finish(w, root, info, id) writes the file: the header, every reserved slot, the objects, the
+# object streams, the cross-reference stream and the trailer with /Root, /Info (0 for none) and /ID
+# [<id> <id>] from the caller's bytes. The same writer and id give the same bytes within one Guion
+# release; nothing reads a clock or random source. Deflate output is not promised identical across
+# releases (std:compress), so a caller that compares files across releases compares hashes it kept.
+#
+# Reserved slots. pdf_reserve(w, name, marker, capacity) puts, right after the header, a comment line
+# `%<marker>` and then `capacity` bytes of comment that start as `%` and spaces. PdfFile.slots reports
+# each slot's interior (the capacity bytes) as a byte range; pdf_slot_fill(bytes, slot, content)
+# writes `%`, the content and space padding into it (the content may not hold a line break, and must
+# fit in capacity - 1 bytes). The slots are in the first bytes of the file, so a reader finds them by
+# the marker within the first 64 KiB.
+#
+# Signatures. pdf_set_signature(w, n, sub_filter, capacity, entries) makes object n a signature
+# dictionary (/Type /Sig /Filter /Adobe.PPKLite /SubFilter sub_filter) with a fixed-width /ByteRange
+# and a /Contents hole of `capacity` bytes, written as 2 * capacity hex digits. It is never put in an
+# object stream. pdf_finish fills /ByteRange with the four numbers that cover the whole file except
+# the hole (the `<` and `>` included in the hole), and reports the hole as PdfFile.signature.
+# pdf_signed_bytes(bytes, file) is what a signer hashes; pdf_sign_fill(bytes, file, der) writes the
+# DER (E_PDF_SIGNATURE if it does not fit).
+#
+# Helpers write the parts a document needs:
+# - pdf_add_font(w, font, name, widths, units, ascent, descent, cap_height, bbox, to_unicode) embeds a
+#   TrueType font program as a Type0 font with a CIDFontType2 descendant, Identity-H encoding,
+#   CIDToGIDMap /Identity, /FontFile2 and /W widths, and a ToUnicode CMap from the caller's map of
+#   glyph id to the text the glyph stands for (a ligature maps to several characters).
+# - pdf_add_jpeg(w, bytes) passes a baseline or progressive JPEG through as /DCTDecode;
+#   pdf_add_png(w, bytes) re-encodes a PNG as /FlateDecode, its alpha as an /SMask.
+# - pdf_add_metadata(w, xmp) stores an XMP packet (pdf_xmp builds one with std:xml).
+# - pdf_add_embedded_file(w, name, media_type, data, relationship, description) writes an embedded
+#   file stream and its file specification with /AFRelationship.
+# - pdf_add_structure(w, elements, pages, namespace) writes a structure tree with the PDF 2.0 standard
+#   structure namespace, every element's kids (marked content by MCID on a page, object references
+#   for annotations, child elements), /Alt, /Lang and /ActualText, and the /ParentTree.
+#   It returns a PdfStructure with the object number of each element, in the order given.
+# - pdf_add_outline(w, items) writes outline items nested by level, each going to a page and height;
+#   an item that names a structure element (its object number, else 0) goes there by a PDF 2.0
+#   structure destination (/SD on a GoTo action, with /D for older readers), as PDF/UA-2 asks.
+#
+# ---- Reading -------------------------------------------------------------------------------------
+#
+# pdf_revisions(bytes) lists the byte length of each revision: the offset just past each `%%EOF` and
+# its end-of-line marker, in file order. pdf_signatures(bytes) lists every signature dictionary's
+# /ByteRange, /Contents (the DER, trailing zero padding removed) and /SubFilter, found by scanning the
+# file for /ByteRange; signature dictionaries inside compressed object streams are not found. Nothing
+# else is parsed: no content, no rendering.
+#
+# Errors: E_PDF_ARGUMENT (an object number not allocated, a slot or capacity that is out of range, a
+# slot content with a line break or too long), E_PDF_IMAGE (an image this module does not read:
+# interlaced PNG, 16-bit PNG with alpha, a JPEG with no frame header), E_PDF_SIGNATURE (no signature
+# placeholder, or DER larger than the hole) and E_PDF_READ (bytes the reader cannot follow).
+
+pub record PdfObject:
+    present: Bool
+    body: Bytes
+    stream: Bool
+    data: Bytes
+    signature: Bool
+    capacity: Int
+
+pub record PdfSlotSpec:
+    name: Text
+    marker: Text
+    capacity: Int
+
+pub record PdfWriter:
+    objects: List[PdfObject]
+    slots: List[PdfSlotSpec]
+
+pub record PdfRef:
+    writer: PdfWriter
+    number: Int
+
+pub record PdfRange:
+    name: Text
+    start: Int
+    end: Int
+
+pub record PdfFile:
+    bytes: Bytes
+    slots: List[PdfRange]
+    signature: Option[PdfRange]
+    byte_range: List[Int]
+
+pub record PdfSignature:
+    byte_range: List[Int]
+    contents: Bytes
+    sub_filter: Text
+
+pub record PdfKid:
+    kind: Text
+    page: Int
+    mcid: Int
+    element: Int
+    object: Int
+
+pub record PdfElement:
+    role: Text
+    parent: Int
+    kids: List[PdfKid]
+    alt: Text
+    lang: Text
+    actual_text: Text
+    title: Text
+    attributes: Text
+    # Elements this one refers to (indices into the same list), written as /Ref: a TOCI to the
+    # heading it lists, a Link or note reference to its target.
+    refs: List[Int]
+
+pub record PdfOutlineItem:
+    title: Text
+    level: Int
+    page: Int
+    y: Float64
+    element: Int
+
+pub record PdfStructure:
+    writer: PdfWriter
+    root: Int
+    elements: List[Int]
+
+pub record PdfGlyphText:
+    glyph: Int
+    text: Text
+
+# ---- Syntax helpers -------------------------------------------------------------------------------
+
+pub fn pdf_num(value: Float64) -> Text:
+    let scaled = math_round_int(value * 1000.0)
+    var sign = ""
+    var v = scaled
+    if v < 0:
+        set sign = "-"
+        set v = -v
+    let whole = v // 1000
+    var frac = v % 1000
+    if frac == 0:
+        return sign + int_to_text(whole)
+    var digits = int_to_text(frac)
+    while len(digits) < 3:
+        set digits = "0" + digits
+    while text_ends_with(digits, "0"):
+        set digits = text_slice(digits, 0, len(digits) - 1)
+    return sign + int_to_text(whole) + "." + digits
+
+pub fn pdf_ref(number: Int) -> Text:
+    return f"{number} 0 R"
+
+pub fn pdf_name(value: Text) -> Text:
+    let raw = bytes_from_text(value)
+    var out: List[Text] = ["/"]
+    let hex = "0123456789ABCDEF"
+    var i = 0
+    while i < len(raw):
+        let b = raw[i]
+        let regular = b > 32 and b < 127 and b != 35 and b != 47 and b != 37 and b != 40 and b != 41 and b != 60 and b != 62 and b != 91 and b != 93 and b != 123 and b != 125
+        if regular:
+            set out = list_push(out, text_from_bytes_lossy(bytes_from_ints([b])))
+        else:
+            set out = list_push(out, "#" + hex[b // 16] + hex[b % 16])
+        set i = i + 1
+    return text_join(out, "")
+
+pub fn pdf_hex(data: Bytes) -> Text:
+    return "<" + text_upper(hex_encode(data)) + ">"
+
+fn pdf_utf8_scalars(data: Bytes) -> List[Int]:
+    var out: List[Int] = []
+    var i = 0
+    while i < len(data):
+        let b = data[i]
+        if b < 0x80:
+            set out = list_push(out, b)
+            set i = i + 1
+        else if b < 0xE0:
+            set out = list_push(out, int_and(b, 0x1F) * 64 + int_and(data[i + 1], 0x3F))
+            set i = i + 2
+        else if b < 0xF0:
+            set out = list_push(out, int_and(b, 0x0F) * 4096 + int_and(data[i + 1], 0x3F) * 64 + int_and(data[i + 2], 0x3F))
+            set i = i + 3
+        else:
+            set out = list_push(out, int_and(b, 0x07) * 262144 + int_and(data[i + 1], 0x3F) * 4096 + int_and(data[i + 2], 0x3F) * 64 + int_and(data[i + 3], 0x3F))
+            set i = i + 4
+    return out
+
+pub fn pdf_scalars(value: Text) -> List[Int]:
+    return pdf_utf8_scalars(bytes_from_text(value))
+
+pub fn pdf_utf16be(value: Text) -> Bytes:
+    var out: List[Int] = []
+    for c in pdf_scalars(value):
+        if c >= 0x10000:
+            let v = c - 0x10000
+            let hi = 0xD800 + v // 1024
+            let lo = 0xDC00 + v % 1024
+            set out = list_push(out, hi // 256)
+            set out = list_push(out, hi % 256)
+            set out = list_push(out, lo // 256)
+            set out = list_push(out, lo % 256)
+        else:
+            set out = list_push(out, c // 256)
+            set out = list_push(out, c % 256)
+    return bytes_from_ints(out)
+
+pub fn pdf_text_string(value: Text) -> Text:
+    let raw = bytes_from_text(value)
+    var ascii = true
+    var i = 0
+    while i < len(raw):
+        if raw[i] < 32 or raw[i] > 126:
+            set ascii = false
+            break
+        set i = i + 1
+    if ascii:
+        return "(" + text_replace(text_replace(text_replace(value, "\\", "\\\\"), "(", "\\("), ")", "\\)") + ")"
+    return pdf_hex(bytes_join([bytes_from_ints([0xFE, 0xFF]), pdf_utf16be(value)]))
+
+fn pad2(n: Int) -> Text:
+    if n < 10:
+        return f"0{n}"
+    return int_to_text(n)
+
+fn pdf_civil(days: Int) -> List[Int]:
+    let z = days + 719468
+    let era = z // 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    let doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    let mp = (5 * doy + 2) // 153
+    let d = doy - (153 * mp + 2) // 5 + 1
+    var m = mp + 3
+    if mp >= 10:
+        set m = mp - 9
+    var y = yoe + era * 400
+    if m <= 2:
+        set y = y + 1
+    return [y, m, d]
+
+pub fn pdf_date(unix_ms: Int) -> Text:
+    # A PDF date string in UTC: (D:YYYYMMDDHHmmSSZ).
+    let secs = unix_ms // 1000
+    let ymd = pdf_civil(secs // 86400)
+    let rest = secs % 86400
+    return f"(D:{ymd[0]}{pad2(ymd[1])}{pad2(ymd[2])}{pad2(rest // 3600)}{pad2(rest % 3600 // 60)}{pad2(rest % 60)}Z)"
+
+pub fn pdf_iso_date(unix_ms: Int) -> Text:
+    let secs = unix_ms // 1000
+    let ymd = pdf_civil(secs // 86400)
+    let rest = secs % 86400
+    return f"{ymd[0]}-{pad2(ymd[1])}-{pad2(ymd[2])}T{pad2(rest // 3600)}:{pad2(rest % 3600 // 60)}:{pad2(rest % 60)}Z"
+
+# ---- The writer ---------------------------------------------------------------------------------
+
+fn pdf_empty_object() -> PdfObject:
+    return PdfObject(false, bytes_from_ints([]), false, bytes_from_ints([]), false, 0)
+
+pub fn pdf_new() -> PdfWriter:
+    let objects: List[PdfObject] = []
+    let slots: List[PdfSlotSpec] = []
+    return PdfWriter(objects, slots)
+
+pub fn pdf_alloc(w: PdfWriter) -> PdfRef:
+    let n = len(w.objects) + 1
+    return PdfRef(PdfWriter(list_push(w.objects, pdf_empty_object()), w.slots), n)
+
+fn pdf_check(w: PdfWriter, n: Int) -> Result[Int, StdError]:
+    if n < 1 or n > len(w.objects):
+        return Err(std_error("E_PDF_ARGUMENT", f"object {n} was not allocated"))
+    return Ok(n)
+
+pub fn pdf_set(w: PdfWriter, n: Int, body: Text) -> Result[PdfWriter, StdError]:
+    let at = pdf_check(w, n)? - 1
+    return Ok(PdfWriter(list_set(w.objects, at, PdfObject(true, bytes_from_text(body), false, bytes_from_ints([]), false, 0)), w.slots))
+
+pub fn pdf_set_stream(w: PdfWriter, n: Int, entries: Text, data: Bytes, compress: Bool) -> Result[PdfWriter, StdError]:
+    let at = pdf_check(w, n)? - 1
+    var body = data
+    var filter = ""
+    if compress:
+        set body = zlib_compress(data)
+        set filter = " /Filter /FlateDecode"
+    let dict = f"<<{entries} /Length {len(body)}{filter}>>"
+    return Ok(PdfWriter(list_set(w.objects, at, PdfObject(true, bytes_from_text(dict), true, body, false, 0)), w.slots))
+
+pub fn pdf_set_raw_stream(w: PdfWriter, n: Int, entries: Text, encoded: Bytes) -> Result[PdfWriter, StdError]:
+    # A stream whose data is already encoded; `entries` names its /Filter.
+    let at = pdf_check(w, n)? - 1
+    let dict = f"<<{entries} /Length {len(encoded)}>>"
+    return Ok(PdfWriter(list_set(w.objects, at, PdfObject(true, bytes_from_text(dict), true, encoded, false, 0)), w.slots))
+
+pub fn pdf_set_signature(w: PdfWriter, n: Int, sub_filter: Text, capacity: Int, entries: Text) -> Result[PdfWriter, StdError]:
+    let at = pdf_check(w, n)? - 1
+    if capacity < 64 or capacity > 1048576:
+        return Err(std_error("E_PDF_ARGUMENT", f"a signature hole holds 64 bytes to 1 MiB, not {capacity}"))
+    let dict = f"<</Type /Sig /Filter /Adobe.PPKLite /SubFilter {pdf_name(sub_filter)}{entries} /ByteRange "
+    return Ok(PdfWriter(list_set(w.objects, at, PdfObject(true, bytes_from_text(dict), false, bytes_from_ints([]), true, capacity)), w.slots))
+
+pub fn pdf_reserve(w: PdfWriter, name: Text, marker: Text, capacity: Int) -> Result[PdfWriter, StdError]:
+    if capacity < 2 or capacity > 1048576:
+        return Err(std_error("E_PDF_ARGUMENT", f"a slot holds 2 bytes to 1 MiB, not {capacity}"))
+    if text_contains(marker, "\n") or text_contains(marker, "\r"):
+        return Err(std_error("E_PDF_ARGUMENT", "a slot marker is one line"))
+    return Ok(PdfWriter(w.objects, list_push(w.slots, PdfSlotSpec(name, marker, capacity))))
+
+fn spaces(n: Int) -> Bytes:
+    var out: List[Int] = []
+    var i = 0
+    while i < n:
+        set out = list_push(out, 32)
+        set i = i + 1
+    return bytes_from_ints(out)
+
+fn zeros_hex(n: Int) -> Bytes:
+    var out: List[Int] = []
+    var i = 0
+    while i < n:
+        set out = list_push(out, 48)
+        set i = i + 1
+    return bytes_from_ints(out)
+
+fn be(value: Int, width: Int) -> List[Int]:
+    var out: List[Int] = []
+    var i = width - 1
+    while i >= 0:
+        set out = list_push(out, int_and(int_shift_right(value, i * 8), 255))
+        set i = i - 1
+    return out
+
+fn byte_range_text(a: Int, b: Int, c: Int, d: Int) -> Text:
+    return f"[{pad10(a)} {pad10(b)} {pad10(c)} {pad10(d)}]"
+
+fn pad10(n: Int) -> Text:
+    var t = int_to_text(n)
+    while len(t) < 10:
+        set t = t + " "
+    return t
+
+pub fn pdf_finish(w: PdfWriter, root: Int, info: Int, id: Bytes) -> Result[PdfFile, StdError]:
+    let r = pdf_check(w, root)?
+    var parts: List[Bytes] = [bytes_from_text("%PDF-2.0\n"), bytes_from_ints([37, 0xE2, 0xE3, 0xCF, 0xD3, 10])]
+    var at = 9 + 6
+    var slots: List[PdfRange] = []
+    for s in w.slots:
+        let line = bytes_from_text("%" + s.marker + "\n")
+        set parts = list_push(parts, line)
+        set at = at + len(line)
+        set slots = list_push(slots, PdfRange(s.name, at, at + s.capacity))
+        set parts = list_push(parts, bytes_join([bytes_from_text("%"), spaces(s.capacity - 1), bytes_from_text("\n")]))
+        set at = at + s.capacity + 1
+    let count = len(w.objects)
+    # Every object's place: type 1 (offset) or type 2 (object stream number, index).
+    var kinds: List[Int] = []
+    var field2: List[Int] = []
+    var field3: List[Int] = []
+    var i = 0
+    while i < count + 1:
+        set kinds = list_push(kinds, 0)
+        set field2 = list_push(field2, 0)
+        set field3 = list_push(field3, 0)
+        set i = i + 1
+    set field3 = list_set(field3, 0, 65535)
+    var packed: List[Int] = []
+    var hole: Option[PdfRange] = None
+    var range_at = -1
+    set i = 0
+    while i < count:
+        let o = w.objects[i]
+        let n = i + 1
+        if not o.present:
+            return Err(std_error("E_PDF_ARGUMENT", f"object {n} was allocated and never set"))
+        if o.stream or o.signature:
+            set kinds = list_set(kinds, n, 1)
+            set field2 = list_set(field2, n, at)
+            var piece = bytes_join([bytes_from_text(f"{n} 0 obj\n"), o.body])
+            if o.stream:
+                set piece = bytes_join([piece, bytes_from_text("\nstream\n"), o.data, bytes_from_text("\nendstream\nendobj\n")])
+            else:
+                set range_at = at + len(piece)
+                let placeholder = bytes_from_text(byte_range_text(0, 0, 0, 0) + " /Contents ")
+                let hole_start = at + len(piece) + len(placeholder)
+                let hole_end = hole_start + 2 + o.capacity * 2
+                set hole = Some(PdfRange("signature", hole_start, hole_end))
+                set piece = bytes_join([piece, placeholder, bytes_from_text("<"), zeros_hex(o.capacity * 2), bytes_from_text(">>>\nendobj\n")])
+            set parts = list_push(parts, piece)
+            set at = at + len(piece)
+        else:
+            set packed = list_push(packed, n)
+        set i = i + 1
+    # Object streams of at most 100 objects each, numbered after the caller's objects.
+    var next = count + 1
+    var streams: List[Int] = []
+    var start = 0
+    while start < len(packed):
+        var end = start + 100
+        if end > len(packed):
+            set end = len(packed)
+        let stream_number = next
+        set next = next + 1
+        set streams = list_push(streams, stream_number)
+        var header: List[Text] = []
+        var bodies: List[Bytes] = []
+        var offset = 0
+        var k = start
+        while k < end:
+            let n = packed[k]
+            set header = list_push(header, f"{n} {offset}")
+            let body = bytes_join([w.objects[n - 1].body, bytes_from_text("\n")])
+            set bodies = list_push(bodies, body)
+            set offset = offset + len(body)
+            set kinds = list_set(kinds, n, 2)
+            set field2 = list_set(field2, n, stream_number)
+            set field3 = list_set(field3, n, k - start)
+            set k = k + 1
+        let head = bytes_from_text(text_join(header, " ") + "\n")
+        let raw = bytes_join([head, bytes_join(bodies)])
+        let data = zlib_compress(raw)
+        let piece = bytes_join([bytes_from_text(f"{stream_number} 0 obj\n<</Type /ObjStm /N {end - start} /First {len(head)} /Length {len(data)} /Filter /FlateDecode>>\nstream\n"), data, bytes_from_text("\nendstream\nendobj\n")])
+        set kinds = list_push(kinds, 1)
+        set field2 = list_push(field2, at)
+        set field3 = list_push(field3, 0)
+        set parts = list_push(parts, piece)
+        set at = at + len(piece)
+        set start = end
+    let xref_number = next
+    set kinds = list_push(kinds, 1)
+    set field2 = list_push(field2, at)
+    set field3 = list_push(field3, 0)
+    var rows: List[Int] = []
+    set i = 0
+    while i < len(kinds):
+        set rows = list_push(rows, kinds[i])
+        set rows = rows + be(field2[i], 4)
+        set rows = rows + be(field3[i], 2)
+        set i = i + 1
+    let xdata = zlib_compress(bytes_from_ints(rows))
+    var trailer = f"/Type /XRef /Size {xref_number + 1} /W [1 4 2] /Root {pdf_ref(r)}"
+    if info > 0:
+        set trailer = trailer + f" /Info {pdf_ref(info)}"
+    let hex_id = pdf_hex(id)
+    set trailer = trailer + f" /ID [{hex_id} {hex_id}]"
+    set parts = list_push(parts, bytes_join([bytes_from_text(f"{xref_number} 0 obj\n<<{trailer} /Length {len(xdata)} /Filter /FlateDecode>>\nstream\n"), xdata, bytes_from_text(f"\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n")]))
+    var file = bytes_join(parts)
+    var ranges: List[Int] = []
+    match hole:
+        Some(h):
+            let total = len(file)
+            set ranges = [0, h.start, h.end, total - h.end]
+            let text = bytes_from_text(byte_range_text(0, h.start, h.end, total - h.end))
+            set file = bytes_join([bytes_slice(file, 0, range_at), text, bytes_slice(file, range_at + len(text), total)])
+        None:
+            pass
+    return Ok(PdfFile(file, slots, hole, ranges))
+
+pub fn pdf_slot_fill(data: Bytes, slot: PdfRange, content: Bytes) -> Result[Bytes, StdError]:
+    let capacity = slot.end - slot.start
+    if len(content) > capacity - 1:
+        return Err(std_error("E_PDF_ARGUMENT", f"{len(content)} bytes do not fit the slot {slot.name} of {capacity - 1}"))
+    var i = 0
+    while i < len(content):
+        if content[i] == 10 or content[i] == 13:
+            return Err(std_error("E_PDF_ARGUMENT", "a slot's content is one line"))
+        set i = i + 1
+    let filled = bytes_join([bytes_from_text("%"), content, spaces(capacity - 1 - len(content))])
+    return Ok(bytes_join([bytes_slice(data, 0, slot.start), filled, bytes_slice(data, slot.end, len(data))]))
+
+pub fn pdf_signed_bytes(data: Bytes, file: PdfFile) -> Result[Bytes, StdError]:
+    match file.signature:
+        Some(h):
+            return Ok(bytes_join([bytes_slice(data, 0, h.start), bytes_slice(data, h.end, len(data))]))
+        None:
+            return Err(std_error("E_PDF_SIGNATURE", "the file has no signature placeholder"))
+
+pub fn pdf_sign_fill(data: Bytes, file: PdfFile, der: Bytes) -> Result[Bytes, StdError]:
+    match file.signature:
+        Some(h):
+            let room = (h.end - h.start - 2) // 2
+            if len(der) > room:
+                return Err(std_error("E_PDF_SIGNATURE", f"{len(der)} bytes of signature do not fit the hole of {room}"))
+            let digits = bytes_from_text(text_upper(hex_encode(der)))
+            let filled = bytes_join([bytes_from_text("<"), digits, zeros_hex((room - len(der)) * 2), bytes_from_text(">")])
+            return Ok(bytes_join([bytes_slice(data, 0, h.start), filled, bytes_slice(data, h.end, len(data))]))
+        None:
+            return Err(std_error("E_PDF_SIGNATURE", "the file has no signature placeholder"))
+
+# ---- Fonts -------------------------------------------------------------------------------------
+
+fn cmap_hex4(n: Int) -> Text:
+    var t = text_upper(int_to_text_radix(n, 16))
+    while len(t) < 4:
+        set t = "0" + t
+    return t
+
+pub fn pdf_to_unicode_cmap(map: List[PdfGlyphText]) -> Text:
+    var lines: List[Text] = ["/CIDInit /ProcSet findresource begin", "12 dict begin", "begincmap", "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def", "/CMapName /Adobe-Identity-UCS def", "/CMapType 2 def", "1 begincodespacerange", "<0000> <FFFF>", "endcodespacerange"]
+    var start = 0
+    while start < len(map):
+        var end = start + 100
+        if end > len(map):
+            set end = len(map)
+        set lines = list_push(lines, f"{end - start} beginbfchar")
+        var k = start
+        while k < end:
+            let g = map[k]
+            set lines = list_push(lines, "<" + cmap_hex4(g.glyph) + "> <" + text_upper(hex_encode(pdf_utf16be(g.text))) + ">")
+            set k = k + 1
+        set lines = list_push(lines, "endbfchar")
+        set start = end
+    set lines = lines + ["endcmap", "CMapName currentdict /CMap defineresource pop", "end", "end"]
+    return text_join(lines, "\n")
+
+pub fn pdf_add_font(w: PdfWriter, font: Bytes, name: Text, widths: Map[Text, Int], units: Int, ascent: Int, descent: Int, cap_height: Int, bbox: List[Int], to_unicode: List[PdfGlyphText]) -> Result[PdfRef, StdError]:
+    # `widths` maps a glyph id (decimal text) to its advance in font units; the PDF wants thousandths
+    # of an em. The font name is prefixed with a six-letter subset tag derived from the font bytes.
+    let file_ref = pdf_alloc(w)
+    var x = pdf_set_stream(file_ref.writer, file_ref.number, f" /Length1 {len(font)}", font, true)?
+    let cmap_ref = pdf_alloc(x)
+    set x = pdf_set_stream(cmap_ref.writer, cmap_ref.number, "", bytes_from_text(pdf_to_unicode_cmap(to_unicode)), true)?
+    let digest = zlib_compress(font)
+    var tag: List[Text] = []
+    var h = len(font)
+    var j = 0
+    while j < len(font) and j < 4096:
+        set h = (h * 31 + font[j]) % 308915776
+        set j = j + 7
+    var t = 0
+    while t < 6:
+        set tag = list_push(tag, text_from_bytes_lossy(bytes_from_ints([65 + h % 26])))
+        set h = h // 26
+        set t = t + 1
+    let base = text_join(tag, "") + "+" + name
+    let scale = 1000.0 / int_to_float(units)
+    let desc_ref = pdf_alloc(x)
+    let fb = f"[{pdf_num(int_to_float(bbox[0]) * scale)} {pdf_num(int_to_float(bbox[1]) * scale)} {pdf_num(int_to_float(bbox[2]) * scale)} {pdf_num(int_to_float(bbox[3]) * scale)}]"
+    set x = pdf_set(desc_ref.writer, desc_ref.number, f"<</Type /FontDescriptor /FontName {pdf_name(base)} /Flags 4 /FontBBox {fb} /ItalicAngle 0 /Ascent {pdf_num(int_to_float(ascent) * scale)} /Descent {pdf_num(int_to_float(descent) * scale)} /CapHeight {pdf_num(int_to_float(cap_height) * scale)} /StemV 80 /FontFile2 {pdf_ref(file_ref.number)}>>")?
+    var w_parts: List[Text] = []
+    for key in map_keys_sorted_numeric(widths):
+        set w_parts = list_push(w_parts, f"{key} [{pdf_num(int_to_float(widths[key]) * scale)}]")
+    let cid_ref = pdf_alloc(x)
+    let w_text = text_join(w_parts, " ")
+    set x = pdf_set(cid_ref.writer, cid_ref.number, f"<</Type /Font /Subtype /CIDFontType2 /BaseFont {pdf_name(base)} /CIDSystemInfo <</Registry (Adobe) /Ordering (Identity) /Supplement 0>> /FontDescriptor {pdf_ref(desc_ref.number)} /CIDToGIDMap /Identity /DW 0 /W [{w_text}]>>")?
+    let font_ref = pdf_alloc(x)
+    set x = pdf_set(font_ref.writer, font_ref.number, f"<</Type /Font /Subtype /Type0 /BaseFont {pdf_name(base)} /Encoding /Identity-H /DescendantFonts [{pdf_ref(cid_ref.number)}] /ToUnicode {pdf_ref(cmap_ref.number)}>>")?
+    return Ok(PdfRef(x, font_ref.number))
+
+fn map_keys_sorted_numeric(m: Map[Text, Int]) -> List[Text]:
+    var nums: List[Int] = []
+    for k in m:
+        set nums = list_push(nums, unwrap(text_parse_integer(k)))
+    var out: List[Text] = []
+    for n in sort(nums):
+        set out = list_push(out, int_to_text(n))
+    return out
+
+# ---- Images ------------------------------------------------------------------------------------
+
+pub fn pdf_add_jpeg(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]:
+    var i = 2
+    var width = 0
+    var height = 0
+    var comps = 0
+    var adobe = false
+    if len(data) < 4 or data[0] != 0xFF or data[1] != 0xD8:
+        return Err(std_error("E_PDF_IMAGE", "the data is not a JPEG"))
+    while i + 4 <= len(data):
+        if data[i] != 0xFF:
+            return Err(std_error("E_PDF_IMAGE", f"a JPEG marker is missing at byte {i}"))
+        let marker = data[i + 1]
+        let size = data[i + 2] * 256 + data[i + 3]
+        if marker == 0xEE:
+            set adobe = true
+        if (marker >= 0xC0 and marker <= 0xC3) or (marker >= 0xC5 and marker <= 0xC7) or (marker >= 0xC9 and marker <= 0xCB) or (marker >= 0xCD and marker <= 0xCF):
+            if i + 10 > len(data):
+                return Err(std_error("E_PDF_IMAGE", "the JPEG frame header is cut short"))
+            set height = data[i + 5] * 256 + data[i + 6]
+            set width = data[i + 7] * 256 + data[i + 8]
+            set comps = data[i + 9]
+            break
+        set i = i + 2 + size
+    if comps == 0:
+        return Err(std_error("E_PDF_IMAGE", "the JPEG has no frame header"))
+    var space = "/DeviceRGB"
+    var decode = ""
+    if comps == 1:
+        set space = "/DeviceGray"
+    else if comps == 4:
+        set space = "/DeviceCMYK"
+        if adobe:
+            set decode = " /Decode [1 0 1 0 1 0 1 0]"
+    let ref = pdf_alloc(w)
+    let x = pdf_set_raw_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent 8{decode} /Filter /DCTDecode", data)?
+    return Ok(PdfRef(x, ref.number))
+
+fn png_u32(data: Bytes, at: Int) -> Int:
+    return ((data[at] * 256 + data[at + 1]) * 256 + data[at + 2]) * 256 + data[at + 3]
+
+fn paeth(a: Int, b: Int, c: Int) -> Int:
+    let p = a + b - c
+    var pa = p - a
+    if pa < 0:
+        set pa = -pa
+    var pb = p - b
+    if pb < 0:
+        set pb = -pb
+    var pc = p - c
+    if pc < 0:
+        set pc = -pc
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+pub fn pdf_add_png(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]:
+    if len(data) < 33 or bytes_slice(data, 0, 8) != bytes_from_ints([137, 80, 78, 71, 13, 10, 26, 10]):
+        return Err(std_error("E_PDF_IMAGE", "the data is not a PNG"))
+    var at = 8
+    var width = 0
+    var height = 0
+    var depth = 0
+    var ctype = 0
+    var interlace = 0
+    var palette = bytes_from_ints([])
+    var transparency = bytes_from_ints([])
+    var idat: List[Bytes] = []
+    while at + 8 <= len(data):
+        let size = png_u32(data, at)
+        let kind = text_from_bytes_lossy(bytes_slice(data, at + 4, at + 8))
+        if at + 12 + size > len(data):
+            return Err(std_error("E_PDF_IMAGE", "a PNG chunk runs past the end"))
+        let body = bytes_slice(data, at + 8, at + 8 + size)
+        if kind == "IHDR":
+            set width = png_u32(body, 0)
+            set height = png_u32(body, 4)
+            set depth = body[8]
+            set ctype = body[9]
+            set interlace = body[12]
+        else if kind == "PLTE":
+            set palette = body
+        else if kind == "tRNS":
+            set transparency = body
+        else if kind == "IDAT":
+            set idat = list_push(idat, body)
+        else if kind == "IEND":
+            break
+        set at = at + 12 + size
+    if interlace != 0:
+        return Err(std_error("E_PDF_IMAGE", "interlaced PNG is not read"))
+    let compressed = bytes_join(idat)
+    var colors = 1
+    var space = "/DeviceGray"
+    if ctype == 2 or ctype == 6:
+        set colors = 3
+        set space = "/DeviceRGB"
+    else if ctype == 3:
+        set space = f"[/Indexed /DeviceRGB {len(palette) // 3 - 1} {pdf_hex(palette)}]"
+    if ctype == 0 or ctype == 2 or ctype == 3:
+        # No alpha channel: the zlib data passes through with the PNG predictors.
+        let ref = pdf_alloc(w)
+        let x = pdf_set_raw_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent {depth} /Filter /FlateDecode /DecodeParms <</Predictor 15 /Colors {colors} /BitsPerComponent {depth} /Columns {width}>>", compressed)?
+        return Ok(PdfRef(x, ref.number))
+    if depth != 8:
+        return Err(std_error("E_PDF_IMAGE", "PNG with alpha is read at 8 bits a sample only"))
+    let channels = colors + 1
+    let stride = width * channels
+    let raw = zlib_decompress(compressed, (stride + 1) * height)?
+    var prev: List[Int] = []
+    var k = 0
+    while k < stride:
+        set prev = list_push(prev, 0)
+        set k = k + 1
+    var color: List[Int] = []
+    var alpha: List[Int] = []
+    var y = 0
+    while y < height:
+        let base = y * (stride + 1)
+        let filter = raw[base]
+        var line: List[Int] = []
+        var x = 0
+        while x < stride:
+            let v = raw[base + 1 + x]
+            var left = 0
+            var up_left = 0
+            if x >= channels:
+                set left = line[x - channels]
+                set up_left = prev[x - channels]
+            let up = prev[x]
+            var out = v
+            if filter == 1:
+                set out = (v + left) % 256
+            else if filter == 2:
+                set out = (v + up) % 256
+            else if filter == 3:
+                set out = (v + (left + up) // 2) % 256
+            else if filter == 4:
+                set out = (v + paeth(left, up, up_left)) % 256
+            set line = list_push(line, out)
+            if x % channels == channels - 1:
+                set alpha = list_push(alpha, out)
+            else:
+                set color = list_push(color, out)
+            set x = x + 1
+        set prev = line
+        set y = y + 1
+    let mask = pdf_alloc(w)
+    var wr = pdf_set_stream(mask.writer, mask.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8", bytes_from_ints(alpha), true)?
+    let ref = pdf_alloc(wr)
+    set wr = pdf_set_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent 8 /SMask {pdf_ref(mask.number)}", bytes_from_ints(color), true)?
+    return Ok(PdfRef(wr, ref.number))
+
+# ---- Metadata, files, structure, outline -----------------------------------------------------------
+
+pub fn pdf_xmp(title: Text, author: Text, producer: Text, lang: Text, created_ms: Int, extra: Text) -> Text:
+    # An XMP packet with dc:title (x-default and `lang`), dc:creator, dc:language, pdf:Producer,
+    # xmp:CreateDate and xmp:ModifyDate, pdfuaid:part 2 with rev 2024, and any `extra` RDF
+    # description the caller writes (already-escaped XML, or "").
+    let t = xml_escape_text(title)
+    let a = xml_escape_text(author)
+    let p = xml_escape_text(producer)
+    let l = xml_escape_attribute(lang)
+    let d = pdf_iso_date(created_ms)
+    var lines = ["<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>", "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">", "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"]
+    set lines = list_push(lines, "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">")
+    set lines = list_push(lines, f"<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{t}</rdf:li><rdf:li xml:lang=\"{l}\">{t}</rdf:li></rdf:Alt></dc:title>")
+    set lines = list_push(lines, f"<dc:creator><rdf:Seq><rdf:li>{a}</rdf:li></rdf:Seq></dc:creator>")
+    set lines = list_push(lines, f"<dc:language><rdf:Bag><rdf:li>{l}</rdf:li></rdf:Bag></dc:language>")
+    set lines = list_push(lines, "<dc:format>application/pdf</dc:format>")
+    set lines = list_push(lines, f"<pdf:Producer>{p}</pdf:Producer>")
+    set lines = list_push(lines, f"<xmp:CreatorTool>{p}</xmp:CreatorTool><xmp:CreateDate>{d}</xmp:CreateDate><xmp:ModifyDate>{d}</xmp:ModifyDate><xmp:MetadataDate>{d}</xmp:MetadataDate>")
+    set lines = list_push(lines, "<pdfuaid:part>2</pdfuaid:part><pdfuaid:rev>2024</pdfuaid:rev>")
+    set lines = list_push(lines, "</rdf:Description>")
+    if len(extra) > 0:
+        set lines = list_push(lines, extra)
+    set lines = lines + ["</rdf:RDF>", "</x:xmpmeta>", "<?xpacket end=\"w\"?>"]
+    return text_join(lines, "\n")
+
+pub fn pdf_add_metadata(w: PdfWriter, xmp: Text) -> Result[PdfRef, StdError]:
+    let ref = pdf_alloc(w)
+    let x = pdf_set_stream(ref.writer, ref.number, " /Type /Metadata /Subtype /XML", bytes_from_text(xmp), false)?
+    return Ok(PdfRef(x, ref.number))
+
+pub fn pdf_add_embedded_file(w: PdfWriter, name: Text, media_type: Text, data: Bytes, relationship: Text, description: Text) -> Result[PdfRef, StdError]:
+    let stream = pdf_alloc(w)
+    var x = pdf_set_stream(stream.writer, stream.number, f" /Type /EmbeddedFile /Subtype {pdf_name(media_type)} /Params <</Size {len(data)}>>", data, true)?
+    let spec = pdf_alloc(x)
+    let n = pdf_text_string(name)
+    set x = pdf_set(spec.writer, spec.number, f"<</Type /Filespec /F {n} /UF {n} /EF <</F {pdf_ref(stream.number)} /UF {pdf_ref(stream.number)}>> /AFRelationship {pdf_name(relationship)} /Desc {pdf_text_string(description)}>>")?
+    return Ok(PdfRef(x, spec.number))
+
+pub fn pdf_structure_namespace() -> Text:
+    return "http://iso.org/pdf2/ssn"
+
+fn pdf_role_is_pdf17_only(role: Text) -> Bool:
+    # Standard structure types of PDF 1.7 that the PDF 2.0 namespace does not define; they are
+    # written in the PDF 1.7 namespace (http://iso.org/pdf/ssn), every other role in PDF 2.0's.
+    return list_contains(["Art", "BlockQuote", "TOC", "TOCI", "Index", "Private", "Note", "Reference", "BibEntry", "Code", "Quote"], role)
+
+pub fn pdf_add_structure(w: PdfWriter, elements: List[PdfElement], pages: List[Int], role_map: Text) -> Result[PdfStructure, StdError]:
+    # elements[0] is the root element (its parent is -1). Each page index in a kid is an index into
+    # `pages` (their object numbers); each page must carry /StructParents equal to its index, and each
+    # annotation a kid of kind "objr" names must carry /StructParent len(pages) + its order among the
+    # "objr" kids. Returns the StructTreeRoot.
+    let root = pdf_alloc(w)
+    var x = root.writer
+    let ns = pdf_alloc(x)
+    let ns17 = pdf_alloc(ns.writer)
+    set x = ns17.writer
+    var numbers: List[Int] = []
+    for e in elements:
+        let a = pdf_alloc(x)
+        set x = a.writer
+        set numbers = list_push(numbers, a.number)
+    # ParentTree: page index -> array of elements by MCID; objr -> element.
+    var by_page: List[List[Int]] = []
+    for p in pages:
+        let none: List[Int] = []
+        set by_page = list_push(by_page, none)
+    var objr_parents: List[Int] = []
+    var i = 0
+    while i < len(elements):
+        for k in elements[i].kids:
+            if k.kind == "mcid":
+                var row = by_page[k.page]
+                while len(row) <= k.mcid:
+                    set row = list_push(row, -1)
+                set row = list_set(row, k.mcid, i)
+                set by_page = list_set(by_page, k.page, row)
+            else if k.kind == "objr":
+                set objr_parents = list_push(objr_parents, i)
+        set i = i + 1
+    set i = 0
+    while i < len(elements):
+        let e = elements[i]
+        var kids: List[Text] = []
+        for k in e.kids:
+            if k.kind == "mcid":
+                set kids = list_push(kids, f"<</Type /MCR /Pg {pdf_ref(pages[k.page])} /MCID {k.mcid}>>")
+            else if k.kind == "objr":
+                set kids = list_push(kids, f"<</Type /OBJR /Pg {pdf_ref(pages[k.page])} /Obj {pdf_ref(k.object)}>>")
+            else:
+                set kids = list_push(kids, pdf_ref(numbers[k.element]))
+        var parent = pdf_ref(root.number)
+        if e.parent >= 0:
+            set parent = pdf_ref(numbers[e.parent])
+        var extra = ""
+        if len(e.alt) > 0:
+            set extra = extra + " /Alt " + pdf_text_string(e.alt)
+        if len(e.lang) > 0:
+            set extra = extra + " /Lang " + pdf_text_string(e.lang)
+        if len(e.actual_text) > 0:
+            set extra = extra + " /ActualText " + pdf_text_string(e.actual_text)
+        if len(e.title) > 0:
+            set extra = extra + " /T " + pdf_text_string(e.title)
+        if len(e.attributes) > 0:
+            set extra = extra + " /A " + e.attributes
+        if len(e.refs) > 0:
+            var rs: List[Text] = []
+            for r in e.refs:
+                if r < 0 or r >= len(numbers):
+                    return Err(std_error("E_PDF_ARGUMENT", f"element {i} refers to element {r}, which is not in the list"))
+                set rs = list_push(rs, pdf_ref(numbers[r]))
+            set extra = extra + " /Ref [" + text_join(rs, " ") + "]"
+        let kid_text = text_join(kids, " ")
+        var ns_number = ns.number
+        if pdf_role_is_pdf17_only(e.role):
+            set ns_number = ns17.number
+        set x = pdf_set(x, numbers[i], f"<</Type /StructElem /S {pdf_name(e.role)} /NS {pdf_ref(ns_number)} /P {parent}{extra} /K [{kid_text}]>>")?
+        set i = i + 1
+    var nums: List[Text] = []
+    set i = 0
+    while i < len(by_page):
+        var refs: List[Text] = []
+        for el in by_page[i]:
+            if el < 0:
+                set refs = list_push(refs, "null")
+            else:
+                set refs = list_push(refs, pdf_ref(numbers[el]))
+        let ref_text = text_join(refs, " ")
+        set nums = list_push(nums, f"{i} [{ref_text}]")
+        set i = i + 1
+    set i = 0
+    while i < len(objr_parents):
+        set nums = list_push(nums, f"{len(pages) + i} {pdf_ref(numbers[objr_parents[i]])}")
+        set i = i + 1
+    set x = pdf_set(x, ns.number, f"<</Type /Namespace /NS {pdf_text_string(pdf_structure_namespace())}>>")?
+    set x = pdf_set(x, ns17.number, "<</Type /Namespace /NS (http://iso.org/pdf/ssn)>>")?
+    var rm = ""
+    if len(role_map) > 0:
+        set rm = " /RoleMap " + role_map
+    let nums_text = text_join(nums, " ")
+    set x = pdf_set(x, root.number, f"<</Type /StructTreeRoot /K [{pdf_ref(numbers[0])}] /Namespaces [{pdf_ref(ns.number)} {pdf_ref(ns17.number)}] /ParentTree <</Nums [{nums_text}]>> /ParentTreeNextKey {len(pages) + len(objr_parents)}{rm}>>")?
+    return Ok(PdfStructure(x, root.number, numbers))
+
+pub fn pdf_add_outline(w: PdfWriter, items: List[PdfOutlineItem]) -> Result[PdfRef, StdError]:
+    # Items in reading order; an item's parent is the nearest earlier item with a lower level.
+    let root = pdf_alloc(w)
+    var x = root.writer
+    var numbers: List[Int] = []
+    for it in items:
+        let a = pdf_alloc(x)
+        set x = a.writer
+        set numbers = list_push(numbers, a.number)
+    var parents: List[Int] = []
+    var i = 0
+    while i < len(items):
+        var p = i - 1
+        while p >= 0 and items[p].level >= items[i].level:
+            set p = p - 1
+        set parents = list_push(parents, p)
+        set i = i + 1
+    set i = 0
+    while i < len(items):
+        let it = items[i]
+        var parent_ref = pdf_ref(root.number)
+        if parents[i] >= 0:
+            set parent_ref = pdf_ref(numbers[parents[i]])
+        let dest = f"[{pdf_ref(it.page)} /XYZ null {pdf_num(it.y)} null]"
+        var entries = f"<</Title {pdf_text_string(it.title)} /Parent {parent_ref} /Dest {dest}"
+        if it.element > 0:
+            set entries = f"<</Title {pdf_text_string(it.title)} /Parent {parent_ref} /A <</S /GoTo /D {dest} /SD [{pdf_ref(it.element)} /XYZ null {pdf_num(it.y)} null]>>"
+        var prev = -1
+        var k = i - 1
+        while k >= 0:
+            if parents[k] == parents[i]:
+                set prev = k
+                break
+            if k == parents[i]:
+                break
+            set k = k - 1
+        if prev >= 0:
+            set entries = entries + " /Prev " + pdf_ref(numbers[prev])
+        var next = -1
+        var first = -1
+        var last = -1
+        var count = 0
+        set k = i + 1
+        while k < len(items) and items[k].level > it.level:
+            if parents[k] == i:
+                if first < 0:
+                    set first = k
+                set last = k
+                set count = count + 1
+            set k = k + 1
+        if k < len(items) and parents[k] == parents[i]:
+            set next = k
+        if next >= 0:
+            set entries = entries + " /Next " + pdf_ref(numbers[next])
+        if first >= 0:
+            set entries = entries + f" /First {pdf_ref(numbers[first])} /Last {pdf_ref(numbers[last])} /Count {count}"
+        set x = pdf_set(x, numbers[i], entries + ">>")?
+        set i = i + 1
+    var tops: List[Int] = []
+    set i = 0
+    while i < len(items):
+        if parents[i] < 0:
+            set tops = list_push(tops, i)
+        set i = i + 1
+    var body = "<</Type /Outlines"
+    if len(tops) > 0:
+        set body = body + f" /First {pdf_ref(numbers[tops[0]])} /Last {pdf_ref(numbers[tops[len(tops) - 1]])} /Count {len(tops)}"
+    set x = pdf_set(x, root.number, body + ">>")?
+    return Ok(PdfRef(x, root.number))
+
+# ---- Reading -------------------------------------------------------------------------------------
+
+fn find_from(data: Bytes, needle: Bytes, start: Int) -> Int:
+    let n = len(needle)
+    var i = start
+    while i + n <= len(data):
+        if data[i] == needle[0] and bytes_slice(data, i, i + n) == needle:
+            return i
+        set i = i + 1
+    return -1
+
+pub fn pdf_revisions(data: Bytes) -> List[Int]:
+    var out: List[Int] = []
+    let mark = bytes_from_text("%%EOF")
+    var at = find_from(data, mark, 0)
+    while at >= 0:
+        var end = at + 5
+        if end < len(data) and data[end] == 13:
+            set end = end + 1
+        if end < len(data) and data[end] == 10:
+            set end = end + 1
+        set out = list_push(out, end)
+        set at = find_from(data, mark, end)
+    return out
+
+fn skip_space(data: Bytes, at: Int) -> Int:
+    var i = at
+    while i < len(data) and (data[i] == 32 or data[i] == 10 or data[i] == 13 or data[i] == 9 or data[i] == 12 or data[i] == 0):
+        set i = i + 1
+    return i
+
+fn read_int(data: Bytes, at: Int) -> List[Int]:
+    var i = skip_space(data, at)
+    var v = 0
+    var digits = 0
+    while i < len(data) and data[i] >= 48 and data[i] <= 57:
+        set v = v * 10 + data[i] - 48
+        set i = i + 1
+        set digits = digits + 1
+    if digits == 0:
+        return [-1, i]
+    return [v, i]
+
+fn dict_start(data: Bytes, at: Int) -> Int:
+    # The `<<` that opens the dictionary holding position `at`, by counting nesting backwards.
+    var depth = 0
+    var i = at - 1
+    while i > 0:
+        if data[i] == 62 and data[i - 1] == 62:
+            set depth = depth + 1
+            set i = i - 2
+        else if data[i] == 60 and data[i - 1] == 60:
+            if depth == 0:
+                return i - 1
+            set depth = depth - 1
+            set i = i - 2
+        else:
+            set i = i - 1
+    return 0
+
+fn name_after(data: Bytes, key: Bytes, start: Int, end: Int) -> Text:
+    let at = find_from(bytes_slice(data, start, end), key, 0)
+    if at < 0:
+        return ""
+    var i = skip_space(data, start + at + len(key))
+    if i >= len(data) or data[i] != 47:
+        return ""
+    set i = i + 1
+    var out: List[Int] = []
+    while i < end and data[i] > 32 and data[i] != 47 and data[i] != 62 and data[i] != 60 and data[i] != 91 and data[i] != 40:
+        set out = list_push(out, data[i])
+        set i = i + 1
+    return text_from_bytes_lossy(bytes_from_ints(out))
+
+fn der_extent(der: Bytes) -> Int:
+    # The length of the DER value at the start of `der` (its header says), else the length with
+    # trailing zero padding removed.
+    if len(der) >= 2 and der[0] == 0x30:
+        let first = der[1]
+        if first < 128:
+            if 2 + first <= len(der):
+                return 2 + first
+        else:
+            let count = first - 128
+            if count >= 1 and count <= 4 and 2 + count <= len(der):
+                var n = 0
+                var i = 0
+                while i < count:
+                    set n = n * 256 + der[2 + i]
+                    set i = i + 1
+                if 2 + count + n <= len(der):
+                    return 2 + count + n
+    var used = len(der)
+    while used > 0 and der[used - 1] == 0:
+        set used = used - 1
+    return used
+
+pub fn pdf_signatures(data: Bytes) -> Result[List[PdfSignature], StdError]:
+    var out: List[PdfSignature] = []
+    let key = bytes_from_text("/ByteRange")
+    var at = find_from(data, key, 0)
+    while at >= 0:
+        var i = skip_space(data, at + len(key))
+        if i >= len(data) or data[i] != 91:
+            set at = find_from(data, key, at + 1)
+            continue
+        var nums: List[Int] = []
+        set i = i + 1
+        var k = 0
+        while k < 4:
+            let r = read_int(data, i)
+            if r[0] < 0:
+                return Err(std_error("E_PDF_READ", f"a /ByteRange at byte {at} is not four numbers"))
+            set nums = list_push(nums, r[0])
+            set i = r[1]
+            set k = k + 1
+        let open = dict_start(data, at)
+        # /Contents is the hole between the first and second ranges.
+        let hole_start = nums[0] + nums[1]
+        let hole_end = nums[2]
+        if hole_start < 0 or hole_end > len(data) or hole_end <= hole_start + 1 or data[hole_start] != 60 or data[hole_end - 1] != 62:
+            return Err(std_error("E_PDF_READ", f"the /ByteRange at byte {at} does not frame a hexadecimal /Contents"))
+        let digits = text_from_bytes_lossy(bytes_slice(data, hole_start + 1, hole_end - 1))
+        var der = bytes_from_ints([])
+        match hex_decode(digits):
+            Ok(b):
+                set der = b
+            Err(_):
+                return Err(std_error("E_PDF_READ", f"the /Contents at byte {hole_start} is not hexadecimal"))
+        let used = der_extent(der)
+        var close = find_from(data, bytes_from_text(">>"), hole_end)
+        if close < 0:
+            set close = len(data)
+        let sub = name_after(data, bytes_from_text("/SubFilter"), open, close)
+        set out = list_push(out, PdfSignature(nums, bytes_slice(der, 0, used), sub))
+        set at = find_from(data, key, at + 1)
+    return Ok(out)

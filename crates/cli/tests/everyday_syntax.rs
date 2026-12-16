@@ -258,6 +258,10 @@ fn std_modules_that_return_std_error_export_it() {
     let mut modules = Vec::new();
     for entry in std::fs::read_dir(&stdlib).unwrap() {
         let path = entry.unwrap().path();
+        // Data directories beside the modules (hyphen_patterns/) are not modules.
+        if path.extension().is_none_or(|ext| ext != "gu") {
+            continue;
+        }
         let text = std::fs::read_to_string(&path).unwrap();
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         if text.contains("StdError") && !["http_types", "types"].contains(&name.as_str()) {

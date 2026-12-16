@@ -1,0 +1,46 @@
+import "std:hyphen"
+import "std:text"
+fn hp(h: Hyphenator, word: Text) -> List[Int]:
+    let none: List[Int] = []
+    let n = len(word)
+    let lower = text_lower(word)
+    if len(lower) != n:
+        return none
+    var raw: List[Int] = []
+    if map_has(h.exceptions, lower):
+        set raw = h.exceptions[lower]
+    else:
+        let w = "." + lower + "."
+        let m = n + 2
+        var values: List[Int] = []
+        var i = 0
+        while i <= m:
+            set values = list_push(values, 0)
+            set i = i + 1
+        set i = 0
+        while i < m:
+            var l = 1
+            while l <= h.longest and i + l <= m:
+                let piece = text_slice(w, i, i + l)
+                if map_has(h.patterns, piece):
+                    let digits = h.patterns[piece]
+                    var k = 0
+                    while k < len(digits):
+                        if digits[k] > values[i + k]:
+                            set values = list_set(values, i + k, digits[k])
+                        set k = k + 1
+                set l = l + 1
+            set i = i + 1
+        var p = 1
+        while p < n:
+            if values[p + 1] % 2 == 1:
+                set raw = list_push(raw, p)
+            set p = p + 1
+    var out: List[Int] = []
+    for point in raw:
+        if point >= h.left and point <= n - h.right:
+            set out = list_push(out, point)
+    return out
+fn main() -> Unit:
+    let h = unwrap(hyphen_load("pats", "et"))
+    print(hp(h, "khktraturaj"))

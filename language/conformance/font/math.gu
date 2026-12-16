@@ -1,0 +1,55 @@
+import "std:font"
+import "std:text"
+# Writes every value of a font's MATH table, one per line, for compare_math.py, and checks that
+# the CFF reader counts the glyphs of the same font's CFF form.
+# Arguments: the font (TrueType), the output, the same font with CFF outlines.
+
+fn main() -> Int:
+    let a = args()
+    let f = unwrap(font_read(unwrap(read_bytes(a[0]))))
+    let m = unwrap(font_math(f))
+    var lines: List[Text] = []
+    for k in m.constants:
+        set lines = list_push(lines, f"C {k} {m.constants[k]}")
+    for k in m.italics:
+        set lines = list_push(lines, f"I {k} {m.italics[k]}")
+    for k in m.top_accents:
+        set lines = list_push(lines, f"T {k} {m.top_accents[k]}")
+    for k in m.extended:
+        set lines = list_push(lines, f"E {k}")
+    for k in m.vertical:
+        var vs: List[Text] = []
+        for v in m.vertical[k]:
+            set vs = list_push(vs, f"{v.glyph}/{v.advance}")
+        set lines = list_push(lines, "V " + k + " " + text_join(vs, ","))
+    for k in m.horizontal:
+        var vs: List[Text] = []
+        for v in m.horizontal[k]:
+            set vs = list_push(vs, f"{v.glyph}/{v.advance}")
+        set lines = list_push(lines, "H " + k + " " + text_join(vs, ","))
+    for k in m.vertical_assembly:
+        let asm = m.vertical_assembly[k]
+        var ps: List[Text] = []
+        for p in asm.parts:
+            var e = 0
+            if p.extender:
+                set e = 1
+            set ps = list_push(ps, f"{p.glyph}/{p.start_connector}/{p.end_connector}/{p.full_advance}/{e}")
+        set lines = list_push(lines, f"A {k} {asm.italics} " + text_join(ps, ","))
+    for k in m.kerns:
+        var cs: List[Text] = []
+        for c in m.kerns[k]:
+            var hs: List[Text] = []
+            for h in c.heights:
+                set hs = list_push(hs, int_to_text(h))
+            var ks: List[Text] = []
+            for v in c.kerns:
+                set ks = list_push(ks, int_to_text(v))
+            set cs = list_push(cs, text_join(hs, ":") + ";" + text_join(ks, ":"))
+        set lines = list_push(lines, "K " + k + " " + text_join(cs, "|"))
+    set lines = list_push(lines, f"O {m.min_connector_overlap}")
+    assert(is_ok(write_text(a[1], text_join(sort(lines), "\n") + "\n")))
+    let c = unwrap(font_read(unwrap(read_bytes(a[2]))))
+    assert(unwrap(font_cff_glyph_count(c)) == f.num_glyphs)
+    print(f"{len(lines)} MATH values written; CFF glyph count {f.num_glyphs}")
+    return 0
