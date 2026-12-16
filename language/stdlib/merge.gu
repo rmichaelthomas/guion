@@ -1075,10 +1075,22 @@ pub fn fugue_index_of(seq: Fugue, id: ElementId) -> Option[Int]:
         None:
             return None
         Some(spot):
-            let pieces = seq.blocks[spot.block].pieces
-            if not pieces[spot.piece].visible:
+            if not seq.blocks[spot.block].pieces[spot.piece].visible:
                 return None
-            var index = spot.offset
+            return fugue_position_of(seq, id)
+
+# How many visible elements come before the element, whether it is visible or removed: where a
+# removed element would stand, so an anchor on a removed character still has a place. None for an
+# unknown element.
+pub fn fugue_position_of(seq: Fugue, id: ElementId) -> Option[Int]:
+    match locate(seq, id.origin, id.counter):
+        None:
+            return None
+        Some(spot):
+            let pieces = seq.blocks[spot.block].pieces
+            var index = 0
+            if pieces[spot.piece].visible:
+                set index = spot.offset
             var block = 0
             while block < spot.block:
                 set index = index + seq.blocks[block].visible

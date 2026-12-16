@@ -1,0 +1,683 @@
+import "std:types"
+pub import "std:http_types"
+
+# std:qr: a QR Code encoder (ISO/IEC 18004:2015, Model 2). Written in Guion; no artifact format.
+#
+# qr_encode(data, ecc) chooses the mode (alphanumeric when every byte is one of the 45 characters
+# of table 5, otherwise byte), the smallest version from 1 to 40 that holds the data at the error
+# correction level `ecc` ("L", "M", "Q" or "H"), and the mask with the lowest penalty under the rules
+# of section 7.8.3 (N1 = 3, N2 = 3, N3 = 40, N4 = 10). qr_encode_with(data, mode, ecc, min_version,
+# max_version, mask) fixes any of them: mode is "byte", "alphanumeric" or "auto", the versions bound
+# the search, and mask is 0 to 7, or -1 to choose by penalty.
+#
+# Byte-mode data that is valid UTF-8 and not plain ASCII is preceded by the ECI designator 000026
+# (UTF-8, section 7.4.2), so readers do not take it for ISO/IEC 8859-1 or Shift JIS.
+#
+# The result is a QrCode: its version, size (17 + 4 * version modules a side), level, mask and the
+# module matrix as a List[Bool], row-major, true for a dark module. qr_module(code, x, y) reads one;
+# outside the matrix it is light, so callers can draw the four-module quiet zone by asking for it.
+#
+# qr_format_information, qr_version_information and qr_error_correction expose the coded format
+# and version words and one block's Reed-Solomon codewords, for checking against the standard.
+#
+# Errors: E_QR_ARGUMENT (an unknown level or mode, a version outside 1 to 40 or min above max, a
+# mask outside -1 to 7, alphanumeric mode for data with another byte) and E_QR_TOO_LONG (the data
+# does not fit the largest version allowed). Nothing panics. The encoder is deterministic: the same
+# arguments give the same matrix on every target.
+
+pub record QrCode:
+    version: Int
+    size: Int
+    ecc: Text
+    mask: Int
+    modules: List[Bool]
+
+record QrGrid:
+    size: Int
+    dark: List[Bool]
+    fixed: List[Bool]
+
+fn qr_error(code: Text, message: Text) -> StdError:
+    return std_error(code, message)
+
+fn qr_level_index(ecc: Text) -> Int:
+    if ecc == "L":
+        return 0
+    if ecc == "M":
+        return 1
+    if ecc == "Q":
+        return 2
+    if ecc == "H":
+        return 3
+    return -1
+
+fn qr_format_bits(level: Int) -> Int:
+    # Table 12: L 01, M 00, Q 11, H 10.
+    return [1, 0, 3, 2][level]
+
+fn qr_ecc_per_block(level: Int, version: Int) -> Int:
+    let l = [-1, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30]
+    let m = [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28]
+    let q = [-1, 13, 22, 18, 26, 18, 24, 18, 22, 20, 24, 28, 26, 24, 20, 30, 24, 28, 28, 26, 30, 28, 30, 30, 30, 30, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30]
+    let h = [-1, 17, 28, 22, 16, 22, 28, 26, 26, 24, 28, 24, 28, 22, 24, 24, 30, 28, 28, 26, 28, 30, 24, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30]
+    let table = [l, m, q, h]
+    return table[level][version]
+
+fn qr_block_count(level: Int, version: Int) -> Int:
+    let l = [-1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25]
+    let m = [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49]
+    let q = [-1, 1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 8, 10, 12, 16, 12, 17, 16, 18, 21, 20, 23, 23, 25, 27, 29, 34, 34, 35, 38, 40, 43, 45, 48, 51, 53, 56, 59, 62, 65, 68]
+    let h = [-1, 1, 1, 2, 4, 4, 4, 5, 6, 8, 8, 11, 11, 16, 16, 18, 16, 19, 21, 25, 25, 25, 34, 30, 32, 35, 37, 40, 42, 45, 48, 51, 54, 57, 60, 63, 66, 70, 74, 77, 81]
+    let table = [l, m, q, h]
+    return table[level][version]
+
+fn qr_raw_modules(version: Int) -> Int:
+    var result = (16 * version + 128) * version + 64
+    if version >= 2:
+        let n = version // 7 + 2
+        set result = result - ((25 * n - 10) * n - 55)
+        if version >= 7:
+            set result = result - 36
+    return result
+
+fn qr_data_codewords(level: Int, version: Int) -> Int:
+    return qr_raw_modules(version) // 8 - qr_ecc_per_block(level, version) * qr_block_count(level, version)
+
+fn qr_alphanumeric_value(byte: Int) -> Int:
+    if byte >= 48 and byte <= 57:
+        return byte - 48
+    if byte >= 65 and byte <= 90:
+        return byte - 55
+    if byte == 32:
+        return 36
+    if byte == 36:
+        return 37
+    if byte == 37:
+        return 38
+    if byte == 42:
+        return 39
+    if byte == 43:
+        return 40
+    if byte == 45:
+        return 41
+    if byte == 46:
+        return 42
+    if byte == 47:
+        return 43
+    if byte == 58:
+        return 44
+    return -1
+
+fn qr_all_alphanumeric(data: Bytes) -> Bool:
+    var i = 0
+    while i < len(data):
+        if qr_alphanumeric_value(data[i]) < 0:
+            return false
+        set i = i + 1
+    return true
+
+fn qr_count_bits(mode: Text, version: Int) -> Int:
+    if mode == "byte":
+        if version <= 9:
+            return 8
+        return 16
+    if version <= 9:
+        return 9
+    if version <= 26:
+        return 11
+    return 13
+
+fn qr_needs_eci(data: Bytes, mode: Text) -> Bool:
+    if mode != "byte":
+        return false
+    var i = 0
+    while i < len(data):
+        if data[i] >= 128:
+            return is_some(text_from_bytes(data))
+        set i = i + 1
+    return false
+
+fn qr_segment_bits(mode: Text, count: Int, version: Int) -> Int:
+    var payload = count * 8
+    if mode == "alphanumeric":
+        set payload = (count // 2) * 11 + (count % 2) * 6
+    return 4 + qr_count_bits(mode, version) + payload
+
+fn qr_push_bits(bits: List[Bool], value: Int, width: Int) -> List[Bool]:
+    var out = bits
+    var i = width - 1
+    while i >= 0:
+        set out = list_push(out, int_and(int_shift_right(value, i), 1) == 1)
+        set i = i - 1
+    return out
+
+# ---- Reed-Solomon over GF(2^8), primitive polynomial 0x11D ---------------------------------------
+
+fn qr_gf_multiply(x: Int, y: Int) -> Int:
+    var z = 0
+    var i = 7
+    while i >= 0:
+        set z = int_xor(int_shift_left(z, 1), int_shift_right(z, 7) * 0x11D)
+        if int_and(int_shift_right(y, i), 1) == 1:
+            set z = int_xor(z, x)
+        set i = i - 1
+    return z
+
+fn qr_rs_divisor(degree: Int) -> List[Int]:
+    var result: List[Int] = []
+    var i = 0
+    while i < degree - 1:
+        set result = list_push(result, 0)
+        set i = i + 1
+    set result = list_push(result, 1)
+    var root = 1
+    var k = 0
+    while k < degree:
+        var j = 0
+        while j < degree:
+            var next = qr_gf_multiply(result[j], root)
+            if j + 1 < degree:
+                set next = int_xor(next, result[j + 1])
+            set result = list_set(result, j, next)
+            set j = j + 1
+        set root = qr_gf_multiply(root, 2)
+        set k = k + 1
+    return result
+
+fn qr_rs_remainder(data: List[Int], divisor: List[Int]) -> List[Int]:
+    let degree = len(divisor)
+    var result: List[Int] = []
+    var i = 0
+    while i < degree:
+        set result = list_push(result, 0)
+        set i = i + 1
+    for b in data:
+        let factor = int_xor(b, result[0])
+        var shifted: List[Int] = []
+        var j = 1
+        while j < degree:
+            set shifted = list_push(shifted, result[j])
+            set j = j + 1
+        set shifted = list_push(shifted, 0)
+        var k = 0
+        while k < degree:
+            set shifted = list_set(shifted, k, int_xor(shifted[k], qr_gf_multiply(divisor[k], factor)))
+            set k = k + 1
+        set result = shifted
+    return result
+
+fn qr_interleave(data: List[Int], level: Int, version: Int) -> List[Int]:
+    let blocks = qr_block_count(level, version)
+    let ecc_len = qr_ecc_per_block(level, version)
+    let raw = qr_raw_modules(version) // 8
+    let short_blocks = blocks - raw % blocks
+    let short_len = raw // blocks
+    let divisor = qr_rs_divisor(ecc_len)
+    var parts: List[List[Int]] = []
+    var at = 0
+    var i = 0
+    while i < blocks:
+        var take = short_len - ecc_len
+        if i >= short_blocks:
+            set take = take + 1
+        let piece = list_slice(data, at, at + take)
+        set at = at + take
+        let ecc = qr_rs_remainder(piece, divisor)
+        var block = piece
+        if i < short_blocks:
+            set block = list_push(block, -1)
+        set parts = list_push(parts, block + ecc)
+        set i = i + 1
+    var result: List[Int] = []
+    var col = 0
+    while col < short_len + 1:
+        var b = 0
+        while b < blocks:
+            if col != short_len - ecc_len or b >= short_blocks:
+                set result = list_push(result, parts[b][col])
+            set b = b + 1
+        set col = col + 1
+    return result
+
+# ---- The matrix ----------------------------------------------------------------------------------
+
+fn qr_new_grid(size: Int) -> QrGrid:
+    var dark: List[Bool] = []
+    var i = 0
+    while i < size * size:
+        set dark = list_push(dark, false)
+        set i = i + 1
+    return QrGrid(size, dark, dark)
+
+fn qr_set_fixed(g: QrGrid, x: Int, y: Int, is_dark: Bool) -> QrGrid:
+    let at = y * g.size + x
+    return QrGrid(g.size, list_set(g.dark, at, is_dark), list_set(g.fixed, at, true))
+
+fn qr_alignment_positions(version: Int) -> List[Int]:
+    if version == 1:
+        let none: List[Int] = []
+        return none
+    let n = version // 7 + 2
+    let step = (version * 8 + n * 3 + 5) // (n * 4 - 4) * 2
+    let size = version * 4 + 17
+    var rest: List[Int] = []
+    var pos = size - 7
+    var i = 0
+    while i < n - 1:
+        set rest = list_push(rest, pos)
+        set pos = pos - step
+        set i = i + 1
+    var result = [6]
+    var k = len(rest) - 1
+    while k >= 0:
+        set result = list_push(result, rest[k])
+        set k = k - 1
+    return result
+
+fn qr_finder(g: QrGrid, cx: Int, cy: Int) -> QrGrid:
+    var out = g
+    var dy = -4
+    while dy <= 4:
+        var dx = -4
+        while dx <= 4:
+            let x = cx + dx
+            let y = cy + dy
+            if x >= 0 and x < g.size and y >= 0 and y < g.size:
+                var d = dx
+                if d < 0:
+                    set d = -d
+                var e = dy
+                if e < 0:
+                    set e = -e
+                var m = d
+                if e > m:
+                    set m = e
+                set out = qr_set_fixed(out, x, y, m != 2 and m != 4)
+            set dx = dx + 1
+        set dy = dy + 1
+    return out
+
+fn qr_alignment(g: QrGrid, cx: Int, cy: Int) -> QrGrid:
+    var out = g
+    var dy = -2
+    while dy <= 2:
+        var dx = -2
+        while dx <= 2:
+            var d = dx
+            if d < 0:
+                set d = -d
+            var e = dy
+            if e < 0:
+                set e = -e
+            var m = d
+            if e > m:
+                set m = e
+            set out = qr_set_fixed(out, cx + dx, cy + dy, m != 1)
+            set dx = dx + 1
+        set dy = dy + 1
+    return out
+
+fn qr_format_word(level: Int, mask: Int) -> Int:
+    let data = int_or(int_shift_left(qr_format_bits(level), 3), mask)
+    var rem = data
+    var i = 0
+    while i < 10:
+        set rem = int_xor(int_shift_left(rem, 1), int_shift_right(rem, 9) * 0x537)
+        set i = i + 1
+    return int_xor(int_or(int_shift_left(data, 10), rem), 0x5412)
+
+fn qr_bit(value: Int, i: Int) -> Bool:
+    return int_and(int_shift_right(value, i), 1) == 1
+
+fn qr_draw_format(g: QrGrid, level: Int, mask: Int) -> QrGrid:
+    let bits = qr_format_word(level, mask)
+    let size = g.size
+    var out = g
+    var i = 0
+    while i <= 5:
+        set out = qr_set_fixed(out, 8, i, qr_bit(bits, i))
+        set i = i + 1
+    set out = qr_set_fixed(out, 8, 7, qr_bit(bits, 6))
+    set out = qr_set_fixed(out, 8, 8, qr_bit(bits, 7))
+    set out = qr_set_fixed(out, 7, 8, qr_bit(bits, 8))
+    set i = 9
+    while i < 15:
+        set out = qr_set_fixed(out, 14 - i, 8, qr_bit(bits, i))
+        set i = i + 1
+    set i = 0
+    while i < 8:
+        set out = qr_set_fixed(out, size - 1 - i, 8, qr_bit(bits, i))
+        set i = i + 1
+    set i = 8
+    while i < 15:
+        set out = qr_set_fixed(out, 8, size - 15 + i, qr_bit(bits, i))
+        set i = i + 1
+    return qr_set_fixed(out, 8, size - 8, true)
+
+fn qr_draw_version(g: QrGrid, version: Int) -> QrGrid:
+    if version < 7:
+        return g
+    var rem = version
+    var i = 0
+    while i < 12:
+        set rem = int_xor(int_shift_left(rem, 1), int_shift_right(rem, 11) * 0x1F25)
+        set i = i + 1
+    let bits = int_or(int_shift_left(version, 12), rem)
+    var out = g
+    set i = 0
+    while i < 18:
+        let b = qr_bit(bits, i)
+        let a = g.size - 11 + i % 3
+        let c = i // 3
+        set out = qr_set_fixed(out, a, c, b)
+        set out = qr_set_fixed(out, c, a, b)
+        set i = i + 1
+    return out
+
+fn qr_function_patterns(version: Int, level: Int) -> QrGrid:
+    let size = version * 4 + 17
+    var g = qr_new_grid(size)
+    var i = 0
+    while i < size:
+        set g = qr_set_fixed(g, 6, i, i % 2 == 0)
+        set g = qr_set_fixed(g, i, 6, i % 2 == 0)
+        set i = i + 1
+    set g = qr_finder(g, 3, 3)
+    set g = qr_finder(g, size - 4, 3)
+    set g = qr_finder(g, 3, size - 4)
+    let align = qr_alignment_positions(version)
+    let n = len(align)
+    var a = 0
+    while a < n:
+        var b = 0
+        while b < n:
+            let corner = (a == 0 and b == 0) or (a == 0 and b == n - 1) or (a == n - 1 and b == 0)
+            if not corner:
+                set g = qr_alignment(g, align[a], align[b])
+            set b = b + 1
+        set a = a + 1
+    set g = qr_draw_format(g, level, 0)
+    return qr_draw_version(g, version)
+
+fn qr_place_codewords(g: QrGrid, codewords: List[Int]) -> QrGrid:
+    let size = g.size
+    var dark = g.dark
+    let total = len(codewords) * 8
+    var i = 0
+    var right = size - 1
+    while right >= 1:
+        if right == 6:
+            set right = 5
+        var vert = 0
+        while vert < size:
+            var j = 0
+            while j < 2:
+                let x = right - j
+                let upward = int_and(right + 1, 2) == 0
+                var y = vert
+                if upward:
+                    set y = size - 1 - vert
+                let at = y * size + x
+                if not g.fixed[at] and i < total:
+                    let byte = codewords[int_shift_right(i, 3)]
+                    set dark = list_set(dark, at, qr_bit(byte, 7 - int_and(i, 7)))
+                    set i = i + 1
+                set j = j + 1
+            set vert = vert + 1
+        set right = right - 2
+    return QrGrid(size, dark, g.fixed)
+
+fn qr_mask_hit(mask: Int, x: Int, y: Int) -> Bool:
+    if mask == 0:
+        return (x + y) % 2 == 0
+    if mask == 1:
+        return y % 2 == 0
+    if mask == 2:
+        return x % 3 == 0
+    if mask == 3:
+        return (x + y) % 3 == 0
+    if mask == 4:
+        return (x // 3 + y // 2) % 2 == 0
+    if mask == 5:
+        return x * y % 2 + x * y % 3 == 0
+    if mask == 6:
+        return (x * y % 2 + x * y % 3) % 2 == 0
+    return ((x + y) % 2 + x * y % 3) % 2 == 0
+
+fn qr_apply_mask(g: QrGrid, mask: Int) -> QrGrid:
+    let size = g.size
+    var dark = g.dark
+    var y = 0
+    while y < size:
+        var x = 0
+        while x < size:
+            let at = y * size + x
+            if not g.fixed[at] and qr_mask_hit(mask, x, y):
+                set dark = list_set(dark, at, not dark[at])
+            set x = x + 1
+        set y = y + 1
+    return QrGrid(size, dark, g.fixed)
+
+# ---- Penalty (section 7.8.3) -----------------------------------------------------------------------
+
+fn qr_line_penalty(line: List[Bool]) -> Int:
+    var score = 0
+    let n = len(line)
+    var run = 1
+    var i = 1
+    while i <= n:
+        if i < n and line[i] == line[i - 1]:
+            set run = run + 1
+        else:
+            if run >= 5:
+                set score = score + 3 + (run - 5)
+            set run = 1
+        set i = i + 1
+    # N3: 1:1:3:1:1 dark-light-dark-light-dark with four light modules on one side.
+    let pattern = [true, false, true, true, true, false, true]
+    var s = 0
+    while s + 7 <= n:
+        var hit = true
+        var k = 0
+        while k < 7:
+            if line[s + k] != pattern[k]:
+                set hit = false
+                break
+            set k = k + 1
+        if hit:
+            var before = s >= 4
+            var q = s - 4
+            while before and q < s:
+                if line[q]:
+                    set before = false
+                set q = q + 1
+            var after = s + 11 <= n
+            set q = s + 7
+            while after and q < s + 11:
+                if line[q]:
+                    set after = false
+                set q = q + 1
+            if before:
+                set score = score + 40
+            if after:
+                set score = score + 40
+        set s = s + 1
+    return score
+
+fn qr_penalty(g: QrGrid) -> Int:
+    let size = g.size
+    var score = 0
+    var y = 0
+    while y < size:
+        set score = score + qr_line_penalty(list_slice(g.dark, y * size, y * size + size))
+        set y = y + 1
+    var x = 0
+    while x < size:
+        var col: List[Bool] = []
+        set y = 0
+        while y < size:
+            set col = list_push(col, g.dark[y * size + x])
+            set y = y + 1
+        set score = score + qr_line_penalty(col)
+        set x = x + 1
+    set y = 0
+    while y < size - 1:
+        set x = 0
+        while x < size - 1:
+            let c = g.dark[y * size + x]
+            if c == g.dark[y * size + x + 1] and c == g.dark[(y + 1) * size + x] and c == g.dark[(y + 1) * size + x + 1]:
+                set score = score + 3
+            set x = x + 1
+        set y = y + 1
+    var darks = 0
+    for d in g.dark:
+        if d:
+            set darks = darks + 1
+    let total = size * size
+    # N4: 10 points for each full 5% the dark share is away from 50%.
+    var diff = darks * 20 - total * 10
+    if diff < 0:
+        set diff = -diff
+    let k = (diff + total - 1) // total - 1
+    if k > 0:
+        set score = score + k * 10
+    return score
+
+# ---- Encoding --------------------------------------------------------------------------------------
+
+fn qr_data_bits(data: Bytes, mode: Text, version: Int) -> List[Bool]:
+    var bits: List[Bool] = []
+    if mode == "byte":
+        if qr_needs_eci(data, mode):
+            set bits = qr_push_bits(bits, 7, 4)
+            set bits = qr_push_bits(bits, 26, 8)
+        set bits = qr_push_bits(bits, 4, 4)
+        set bits = qr_push_bits(bits, len(data), qr_count_bits(mode, version))
+        var i = 0
+        while i < len(data):
+            set bits = qr_push_bits(bits, data[i], 8)
+            set i = i + 1
+        return bits
+    set bits = qr_push_bits(bits, 2, 4)
+    set bits = qr_push_bits(bits, len(data), qr_count_bits(mode, version))
+    var i = 0
+    while i + 1 < len(data):
+        set bits = qr_push_bits(bits, qr_alphanumeric_value(data[i]) * 45 + qr_alphanumeric_value(data[i + 1]), 11)
+        set i = i + 2
+    if i < len(data):
+        set bits = qr_push_bits(bits, qr_alphanumeric_value(data[i]), 6)
+    return bits
+
+pub fn qr_encode(data: Bytes, ecc: Text) -> Result[QrCode, StdError]:
+    return qr_encode_with(data, "auto", ecc, 1, 40, -1)
+
+pub fn qr_encode_with(data: Bytes, mode: Text, ecc: Text, min_version: Int, max_version: Int, mask: Int) -> Result[QrCode, StdError]:
+    let level = qr_level_index(ecc)
+    if level < 0:
+        return Err(qr_error("E_QR_ARGUMENT", f"the error correction level is L, M, Q or H, not {ecc}"))
+    if min_version < 1 or max_version > 40 or min_version > max_version:
+        return Err(qr_error("E_QR_ARGUMENT", f"versions run from 1 to 40 with min <= max, not {min_version} to {max_version}"))
+    if mask < -1 or mask > 7:
+        return Err(qr_error("E_QR_ARGUMENT", f"the mask is 0 to 7, or -1 to choose, not {mask}"))
+    var chosen = mode
+    if mode == "auto":
+        set chosen = "byte"
+        if qr_all_alphanumeric(data):
+            set chosen = "alphanumeric"
+    else if mode == "alphanumeric":
+        if not qr_all_alphanumeric(data):
+            return Err(qr_error("E_QR_ARGUMENT", "alphanumeric mode holds 0-9, A-Z, space and $%*+-./: only"))
+    else if mode != "byte":
+        return Err(qr_error("E_QR_ARGUMENT", f"the mode is byte, alphanumeric or auto, not {mode}"))
+    var eci_bits = 0
+    if qr_needs_eci(data, chosen):
+        set eci_bits = 12
+    var version = min_version
+    var found = false
+    while version <= max_version:
+        let count_limit = int_shift_left(1, qr_count_bits(chosen, version))
+        if len(data) < count_limit and qr_segment_bits(chosen, len(data), version) + eci_bits <= qr_data_codewords(level, version) * 8:
+            set found = true
+            break
+        set version = version + 1
+    if not found:
+        return Err(qr_error("E_QR_TOO_LONG", f"{len(data)} bytes do not fit version {max_version} at level {ecc}"))
+    let capacity = qr_data_codewords(level, version) * 8
+    var bits = qr_data_bits(data, chosen, version)
+    var term = capacity - len(bits)
+    if term > 4:
+        set term = 4
+    set bits = qr_push_bits(bits, 0, term)
+    set bits = qr_push_bits(bits, 0, (8 - len(bits) % 8) % 8)
+    var codewords: List[Int] = []
+    var i = 0
+    while i < len(bits):
+        var byte = 0
+        var k = 0
+        while k < 8:
+            set byte = byte * 2
+            if bits[i + k]:
+                set byte = byte + 1
+            set k = k + 1
+        set codewords = list_push(codewords, byte)
+        set i = i + 8
+    var pad = 0xEC
+    while len(codewords) * 8 < capacity:
+        set codewords = list_push(codewords, pad)
+        if pad == 0xEC:
+            set pad = 0x11
+        else:
+            set pad = 0xEC
+    let all = qr_interleave(codewords, level, version)
+    let base = qr_place_codewords(qr_function_patterns(version, level), all)
+    var best = mask
+    if mask < 0:
+        var lowest = -1
+        var m = 0
+        while m < 8:
+            let tried = qr_draw_format(qr_apply_mask(base, m), level, m)
+            let p = qr_penalty(tried)
+            if lowest < 0 or p < lowest:
+                set lowest = p
+                set best = m
+            set m = m + 1
+    let done = qr_draw_format(qr_apply_mask(base, best), level, best)
+    return Ok(QrCode(version, done.size, ecc, best, done.dark))
+
+pub fn qr_module(code: QrCode, x: Int, y: Int) -> Bool:
+    if x < 0 or y < 0 or x >= code.size or y >= code.size:
+        return false
+    return code.modules[y * code.size + x]
+
+pub fn qr_format_information(ecc: Text, mask: Int) -> Int:
+    # The 15-bit format information (level and mask, BCH-coded and masked with 0x5412).
+    return qr_format_word(qr_level_index(ecc), mask)
+
+pub fn qr_version_information(version: Int) -> Int:
+    # The 18-bit version information of versions 7 to 40 (BCH(18, 6)).
+    var rem = version
+    var i = 0
+    while i < 12:
+        set rem = int_xor(int_shift_left(rem, 1), int_shift_right(rem, 11) * 0x1F25)
+        set i = i + 1
+    return int_or(int_shift_left(version, 12), rem)
+
+pub fn qr_error_correction(data: List[Int], count: Int) -> List[Int]:
+    # The `count` Reed-Solomon error correction codewords of one block of data codewords.
+    return qr_rs_remainder(data, qr_rs_divisor(count))
+
+pub fn qr_capacity(version: Int, ecc: Text, mode: Text) -> Result[Int, StdError]:
+    # The most bytes (mode "byte") or characters (mode "alphanumeric") one symbol of this version
+    # and level holds, without an ECI header.
+    let level = qr_level_index(ecc)
+    if level < 0 or version < 1 or version > 40:
+        return Err(qr_error("E_QR_ARGUMENT", "the version must be 1 to 40 and the level L, M, Q or H"))
+    let bits = qr_data_codewords(level, version) * 8 - 4 - qr_count_bits(mode, version)
+    if mode == "byte":
+        return Ok(bits // 8)
+    if mode == "alphanumeric":
+        var n = (bits // 11) * 2
+        if bits % 11 >= 6:
+            set n = n + 1
+        return Ok(n)
+    return Err(qr_error("E_QR_ARGUMENT", "the mode must be byte or alphanumeric"))

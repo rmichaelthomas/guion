@@ -1,0 +1,71 @@
+import "std:qr"
+import "std:text"
+
+# Writes one PBM image for each version, level and mode named on the command line, filled to the
+# symbol's capacity with deterministic data, and prints "<name> <version> <mask> <data>" per symbol
+# (data as hex) for crosscheck.py to compare with what zbarimg decodes.
+# Arguments: output directory (within the file root), mode (byte or alphanumeric), then version:level pairs.
+
+fn hex(b: Bytes) -> Text:
+    var parts: List[Text] = []
+    for v in bytes_to_ints(b):
+        var t = int_to_text_radix(v, 16)
+        if len(t) < 2:
+            set t = "0" + t
+        set parts = list_push(parts, t)
+    return text_join(parts, "")
+
+fn pbm(code: QrCode, scale: Int) -> Text:
+    let n = (code.size + 8) * scale
+    var lines: List[Text] = [f"P1\n{n} {n}"]
+    var y = 0
+    while y < n:
+        var row: List[Text] = []
+        var x = 0
+        while x < n:
+            if qr_module(code, x // scale - 4, y // scale - 4):
+                set row = list_push(row, "1")
+            else:
+                set row = list_push(row, "0")
+            set x = x + 1
+        set lines = list_push(lines, text_join(row, ""))
+        set y = y + 1
+    return text_join(lines, "\n") + "\n"
+
+fn fill(count: Int, mode: Text, seed: Int) -> Bytes:
+    let alnum = bytes_to_ints(bytes_from_text("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"))
+    var out: List[Int] = []
+    var s = seed
+    var i = 0
+    while i < count:
+        set s = (s * 1103515245 + 12345) % 2147483648
+        if mode == "alphanumeric":
+            set out = list_push(out, alnum[(s // 65536) % 45])
+        else:
+            # Printable ASCII, so no ECI header is needed and the decoded text is the data.
+            set out = list_push(out, 33 + (s // 65536) % 94)
+        set i = i + 1
+    return bytes_from_ints(out)
+
+fn main() -> Int:
+    let a = args()
+    let dir = a[0]
+    let mode = a[1]
+    var i = 2
+    while i < len(a):
+        let parts = text_split(a[i], ":")
+        let version = unwrap(text_parse_integer(parts[0]))
+        let level = parts[1]
+        let cap = unwrap(qr_capacity(version, level, mode))
+        let data = fill(cap, mode, version * 7 + len(level) + i)
+        let code = unwrap(qr_encode_with(data, mode, level, version, version, -1))
+        assert(code.version == version)
+        # One more unit does not fit.
+        let over = fill(cap + 1, mode, 1)
+        assert(not is_ok(qr_encode_with(over, mode, level, version, version, -1)))
+        let name = f"{mode}-{version}-{level}"
+        let written = write_text(f"{dir}/{name}.pbm", pbm(code, 3))
+        assert(is_ok(written))
+        print(f"{name} {code.version} {code.mask} " + hex(data))
+        set i = i + 1
+    return 0

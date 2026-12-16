@@ -1,0 +1,21 @@
+import "std:font"
+import "std:pdf"
+
+# Instances a variable font at wght 450 and subsets it to the glyphs of a text, as Write's PDF
+# export does; writes the font and prints old:new glyph id pairs for compare_subset.py.
+# Arguments: font, output, text.
+
+fn main() -> Int:
+    let a = args()
+    let f = unwrap(font_read(unwrap(read_bytes(a[0]))))
+    let cmap = unwrap(font_cmap(f))
+    var glyphs: List[Int] = []
+    for cp in pdf_scalars(a[2]):
+        let k = int_to_text(cp)
+        if map_has(cmap, k):
+            set glyphs = list_push(glyphs, cmap[k])
+    let s = unwrap(font_instance_subset(f, {"wght": 450.0}, glyphs))
+    assert(is_ok(write_bytes(a[1], s.bytes)))
+    for k in s.ids:
+        print(k + ":" + int_to_text(s.ids[k]))
+    return 0

@@ -1,0 +1,2517 @@
+import "std:types"
+pub import "std:http_types"
+import "std:compress"
+import "std:math"
+import "std:text"
+
+# std:font: reading OpenType fonts, instancing variable fonts, subsetting, and the MATH table.
+# Written in Guion over std:compress (Brotli for WOFF2, zlib for WOFF); no artifact format.
+#
+# Reading. font_read(bytes) takes TrueType or OpenType (glyf or CFF outlines), WOFF or WOFF2 (the
+# transformed glyf, loca and hmtx of WOFF2 are reconstructed) and returns a Font over the sfnt
+# bytes. font_table(font, tag) gives a table's bytes. The readers cover head, hhea, maxp, hmtx,
+# cmap (formats 4 and 12), name, OS/2, post, glyf and loca, CFF (the INDEX structures and the top
+# DICT; charstrings are kept as bytes, never interpreted), fvar, avar, gvar, HVAR and MVAR (item
+# variation stores), GDEF (glyph classes) and MATH.
+#
+# Instancing. font_instance(font, axes) pins every axis (an axis missing from `axes` stays at its
+# default; values are user coordinates such as wght 450, clamped to the axis range) and returns a
+# static TrueType font: gvar deltas applied to every glyph, advances and side bearings from the
+# phantom points, MVAR deltas applied to the OS/2, hhea and post metrics, and the variation tables
+# (fvar, avar, gvar, cvar, HVAR, VVAR, MVAR, STAT) and the layout tables (GSUB, GPOS, GDEF, which
+# would need instancing too and that MyMatters' PDFs do not use, since CoreText shapes) removed.
+# The arithmetic follows fontTools' instancer (fontTools.varLib.instancer, full instancing): the
+# location is normalized, mapped through avar and quantized to F2Dot14; each tuple's deltas are
+# scaled by its scalar per axis in tag order, untouched points are inferred (IUP) from the scaled
+# deltas, the tuples are summed in order and added to the default outline as floats, and only the
+# written outline is rounded (floor(x + 0.5)). So the outlines equal fontTools' point for point.
+#
+# Subsetting. font_subset(font, glyphs) keeps the given glyph ids, glyph 0 (.notdef) and every
+# component of a composite, renumbers them compactly in increasing order of old id and writes a
+# TrueType font with head, hhea, maxp, OS/2, hmtx, loca, glyf, post (format 3), name and a cmap
+# for the kept glyphs. FontSubset.ids maps each old id (decimal text) to its new id.
+# font_instance_subset(font, axes, glyphs) does both in one pass over only the glyphs kept, and is
+# equal to font_subset(font_read(font_instance(font, axes)), glyphs).
+#
+# MATH. font_math(font) reads the constants (by their OpenType names), italics corrections, top
+# accent attachments, extended shapes, math kerning, and vertical and horizontal glyph variants
+# and assemblies.
+#
+# Errors: E_FONT_FORMAT (not a font, or a table that is not what its tag says), E_FONT_TRUNCATED (an
+# offset or length past the end), E_FONT_LIMIT (more than 65,535 glyphs, a table over 64 MiB, a
+# WOFF2 over 128 MiB decoded, composite nesting deeper than 16), E_FONT_MISSING (a table the call
+# needs is absent) and E_FONT_ARGUMENT (an unknown axis or glyph id). Nothing panics on any input:
+# every read is checked against the table's length first.
+
+pub record FontTable:
+    tag: Text
+    offset: Int
+    length: Int
+
+pub record Font:
+    data: Bytes
+    tables: Map[Text, FontTable]
+    order: List[Text]
+    num_glyphs: Int
+    units_per_em: Int
+    long_loca: Bool
+    num_h_metrics: Int
+
+pub record FontAxis:
+    tag: Text
+    minimum: Float64
+    default: Float64
+    maximum: Float64
+    name_id: Int
+
+pub record FontMetrics:
+    units_per_em: Int
+    ascender: Int
+    descender: Int
+    line_gap: Int
+    cap_height: Int
+    x_height: Int
+    x_min: Int
+    y_min: Int
+    x_max: Int
+    y_max: Int
+    italic_angle: Float64
+    weight: Int
+
+pub record FontComponent:
+    flags: Int
+    glyph: Int
+    dx: Float64
+    dy: Float64
+    arg1: Int
+    arg2: Int
+    transform: List[Float64]
+
+pub record FontGlyph:
+    contours: Int
+    end_points: List[Int]
+    on_curve: List[Bool]
+    xs: List[Float64]
+    ys: List[Float64]
+    instructions: Bytes
+    components: List[FontComponent]
+    x_min: Int
+    y_min: Int
+    x_max: Int
+    y_max: Int
+
+pub record FontSubset:
+    bytes: Bytes
+    ids: Map[Text, Int]
+    glyphs: List[Int]
+
+pub record MathKern:
+    heights: List[Int]
+    kerns: List[Int]
+
+pub record MathVariant:
+    glyph: Int
+    advance: Int
+
+pub record MathPart:
+    glyph: Int
+    start_connector: Int
+    end_connector: Int
+    full_advance: Int
+    extender: Bool
+
+pub record MathAssembly:
+    italics: Int
+    parts: List[MathPart]
+
+pub record FontMath:
+    constants: Map[Text, Int]
+    italics: Map[Text, Int]
+    top_accents: Map[Text, Int]
+    extended: Map[Text, Bool]
+    kerns: Map[Text, List[MathKern]]
+    min_connector_overlap: Int
+    vertical: Map[Text, List[MathVariant]]
+    horizontal: Map[Text, List[MathVariant]]
+    vertical_assembly: Map[Text, MathAssembly]
+    horizontal_assembly: Map[Text, MathAssembly]
+
+# ---- Bytes ---------------------------------------------------------------------------------------
+
+fn ferr(code: Text, message: Text) -> StdError:
+    return std_error(code, message)
+
+# Every read is bounds-checked: a read outside the data gives 0, so a damaged font decodes to
+# nonsense that a structural check then refuses (E_FONT_*), never a fault.
+fn u8(d: Bytes, at: Int) -> Int:
+    if at < 0 or at >= len(d):
+        return 0
+    return d[at]
+
+fn u16(d: Bytes, at: Int) -> Int:
+    if at < 0 or at + 2 > len(d):
+        return 0
+    return d[at] * 256 + d[at + 1]
+
+fn i16(d: Bytes, at: Int) -> Int:
+    let v = u16(d, at)
+    if v >= 32768:
+        return v - 65536
+    return v
+
+fn u24(d: Bytes, at: Int) -> Int:
+    if at < 0 or at + 3 > len(d):
+        return 0
+    return (d[at] * 256 + d[at + 1]) * 256 + d[at + 2]
+
+fn u32(d: Bytes, at: Int) -> Int:
+    if at < 0 or at + 4 > len(d):
+        return 0
+    return ((d[at] * 256 + d[at + 1]) * 256 + d[at + 2]) * 256 + d[at + 3]
+
+fn slice(d: Bytes, start: Int, end: Int) -> Bytes:
+    # bytes_slice clamped to the data.
+    var a = start
+    var b = end
+    if a < 0:
+        set a = 0
+    if b > len(d):
+        set b = len(d)
+    if b < a:
+        set b = a
+    if a > len(d):
+        set a = len(d)
+        set b = a
+    return bytes_slice(d, a, b)
+
+fn i32(d: Bytes, at: Int) -> Int:
+    let v = u32(d, at)
+    if v >= 2147483648:
+        return v - 4294967296
+    return v
+
+fn f2dot14(d: Bytes, at: Int) -> Float64:
+    return int_to_float(i16(d, at)) / 16384.0
+
+fn fixed(d: Bytes, at: Int) -> Float64:
+    return int_to_float(i32(d, at)) / 65536.0
+
+fn tag_at(d: Bytes, at: Int) -> Text:
+    return text_from_bytes_lossy(slice(d, at, at + 4))
+
+fn need(d: Bytes, end: Int, what: Text) -> Result[Int, StdError]:
+    if end > len(d) or end < 0:
+        return Err(ferr("E_FONT_TRUNCATED", f"{what} runs past the end of the data"))
+    return Ok(end)
+
+fn ot_round(v: Float64) -> Int:
+    return math_floor_int(v + 0.5)
+
+fn w16(v: Int) -> List[Int]:
+    let x = int_and(v, 0xFFFF)
+    return [x // 256, x % 256]
+
+fn w32(v: Int) -> List[Int]:
+    let x = int_and(v, 0xFFFFFFFF)
+    return [x // 16777216, x // 65536 % 256, x // 256 % 256, x % 256]
+
+# ---- Container -----------------------------------------------------------------------------------
+
+pub fn font_read(data: Bytes) -> Result[Font, StdError]:
+    if len(data) < 12:
+        return Err(ferr("E_FONT_FORMAT", "the data is too short to be a font"))
+    let sig = tag_at(data, 0)
+    if sig == "wOF2":
+        return font_read(woff2_decode(data)?)
+    if sig == "wOFF":
+        return font_read(woff1_decode(data)?)
+    let v = u32(data, 0)
+    if v != 0x00010000 and sig != "OTTO" and sig != "true":
+        return Err(ferr("E_FONT_FORMAT", f"the data is not a font (signature {sig})"))
+    let count = u16(data, 4)
+    let _ = need(data, 12 + count * 16, "the table directory")?
+    var tables: Map[Text, FontTable] = {}
+    var order: List[Text] = []
+    var i = 0
+    while i < count:
+        let at = 12 + i * 16
+        let tag = tag_at(data, at)
+        let off = u32(data, at + 8)
+        let length = u32(data, at + 12)
+        let _e = need(data, off + length, f"the table {tag}")?
+        set tables = map_set(tables, tag, FontTable(tag, off, length))
+        set order = list_push(order, tag)
+        set i = i + 1
+    var f = Font(data, tables, order, 0, 1000, false, 0)
+    if map_has(tables, "maxp"):
+        let m = font_table(f, "maxp")?
+        let _m = need(m, 6, "maxp")?
+        set f = Font(data, tables, order, u16(m, 4), f.units_per_em, f.long_loca, f.num_h_metrics)
+    if map_has(tables, "head"):
+        let h = font_table(f, "head")?
+        let _h = need(h, 54, "head")?
+        set f = Font(data, tables, order, f.num_glyphs, u16(h, 18), i16(h, 50) == 1, f.num_h_metrics)
+    if map_has(tables, "hhea"):
+        let hh = font_table(f, "hhea")?
+        let _hh = need(hh, 36, "hhea")?
+        set f = Font(data, tables, order, f.num_glyphs, f.units_per_em, f.long_loca, u16(hh, 34))
+    return Ok(f)
+
+pub fn font_has(font: Font, tag: Text) -> Bool:
+    return map_has(font.tables, tag)
+
+pub fn font_table(font: Font, tag: Text) -> Result[Bytes, StdError]:
+    if not map_has(font.tables, tag):
+        return Err(ferr("E_FONT_MISSING", f"the font has no {tag} table"))
+    let t = font.tables[tag]
+    return Ok(slice(font.data, t.offset, t.offset + t.length))
+
+fn woff1_decode(data: Bytes) -> Result[Bytes, StdError]:
+    let flavor = u32(data, 4)
+    let count = u16(data, 12)
+    let _ = need(data, 44 + count * 20, "the WOFF directory")?
+    var entries: List[List[Bytes]] = []
+    var i = 0
+    while i < count:
+        let at = 44 + i * 20
+        let tag = slice(data, at, at + 4)
+        let off = u32(data, at + 4)
+        let comp = u32(data, at + 8)
+        let orig = u32(data, at + 12)
+        let _e = need(data, off + comp, "a WOFF table")?
+        var body = slice(data, off, off + comp)
+        if comp < orig:
+            set body = zlib_decompress(body, orig)?
+        set entries = list_push(entries, [tag, body])
+        set i = i + 1
+    return Ok(sfnt_build(flavor, entries))
+
+fn pad4(b: Bytes) -> Bytes:
+    let extra = (4 - len(b) % 4) % 4
+    if extra == 0:
+        return b
+    var z: List[Int] = []
+    var i = 0
+    while i < extra:
+        set z = list_push(z, 0)
+        set i = i + 1
+    return bytes_join([b, bytes_from_ints(z)])
+
+fn checksum(b: Bytes) -> Int:
+    let p = pad4(b)
+    var sum = 0
+    var i = 0
+    while i < len(p):
+        set sum = (sum + u32(p, i)) % 4294967296
+        set i = i + 4
+    return sum
+
+fn sfnt_build(flavor: Int, entries: List[List[Bytes]]) -> Bytes:
+    # entries: [tag, body] in any order; written in tag order with checksums and head's adjustment.
+    var sorted = entries
+    var i = 1
+    while i < len(sorted):
+        var j = i
+        while j > 0 and text_from_bytes_lossy(sorted[j - 1][0]) > text_from_bytes_lossy(sorted[j][0]):
+            let t = sorted[j]
+            set sorted = list_set(sorted, j, sorted[j - 1])
+            set sorted = list_set(sorted, j - 1, t)
+            set j = j - 1
+        set i = i + 1
+    let n = len(sorted)
+    var power = 1
+    var log2 = 0
+    while power * 2 <= n:
+        set power = power * 2
+        set log2 = log2 + 1
+    var head: List[Int] = w32(flavor) + w16(n) + w16(power * 16) + w16(log2) + w16(n * 16 - power * 16)
+    var offset = 12 + n * 16
+    var bodies: List[Bytes] = []
+    var head_at = -1
+    for e in sorted:
+        var body = e[0 + 1]
+        let tag = text_from_bytes_lossy(e[0])
+        if tag == "head" and len(body) >= 12:
+            set body = bytes_join([slice(body, 0, 8), bytes_from_ints([0, 0, 0, 0]), slice(body, 12, len(body))])
+            set head_at = offset
+        set head = head + bytes_to_ints(e[0]) + w32(checksum(body)) + w32(offset) + w32(len(body))
+        set bodies = list_push(bodies, pad4(body))
+        set offset = offset + len(pad4(body))
+    let whole = bytes_join([bytes_from_ints(head), bytes_join(bodies)])
+    if head_at < 0:
+        return whole
+    let adjust = (0xB1B0AFBA - checksum(whole) + 4294967296) % 4294967296
+    return bytes_join([slice(whole, 0, head_at + 8), bytes_from_ints(w32(adjust)), slice(whole, head_at + 12, len(whole))])
+
+# ---- WOFF2 (W3C WOFF File Format 2.0, section 5) --------------------------------------------------
+
+fn woff2_known_tag(i: Int) -> Text:
+    let tags = ["cmap", "head", "hhea", "hmtx", "maxp", "name", "OS/2", "post", "cvt ", "fpgm", "glyf", "loca", "prep", "CFF ", "VORG", "EBDT", "EBLC", "gasp", "hdmx", "kern", "LTSH", "PCLT", "VDMX", "vhea", "vmtx", "BASE", "GDEF", "GPOS", "GSUB", "EBSC", "JSTF", "MATH", "CBDT", "CBLC", "COLR", "CPAL", "SVG ", "sbix", "acnt", "avar", "bdat", "bloc", "bsln", "cvar", "fdsc", "feat", "fmtx", "fvar", "gvar", "hsty", "just", "lcar", "mort", "morx", "opbd", "prop", "trak", "Zapf", "Silf", "Glat", "Gloc", "Feat", "Sill"]
+    return tags[i]
+
+record Cursor:
+    at: Int
+    value: Int
+
+fn base128(d: Bytes, at: Int) -> Result[Cursor, StdError]:
+    var v = 0
+    var i = 0
+    while i < 5:
+        let _ = need(d, at + i + 1, "a UIntBase128")?
+        let b = u8(d, at + i)
+        if i == 0 and b == 0x80:
+            return Err(ferr("E_FONT_FORMAT", "a UIntBase128 with a leading zero"))
+        set v = v * 128 + int_and(b, 0x7F)
+        if b < 128:
+            return Ok(Cursor(at + i + 1, v))
+        set i = i + 1
+    return Err(ferr("E_FONT_FORMAT", "a UIntBase128 longer than five bytes"))
+
+fn read255(d: Bytes, at: Int) -> Result[Cursor, StdError]:
+    let _ = need(d, at + 1, "a 255UInt16")?
+    let code = u8(d, at)
+    if code == 253:
+        let _a = need(d, at + 3, "a 255UInt16")?
+        return Ok(Cursor(at + 3, u16(d, at + 1)))
+    if code == 255:
+        let _b = need(d, at + 2, "a 255UInt16")?
+        return Ok(Cursor(at + 2, u8(d, at + 1) + 253))
+    if code == 254:
+        let _c = need(d, at + 2, "a 255UInt16")?
+        return Ok(Cursor(at + 2, u8(d, at + 1) + 506))
+    return Ok(Cursor(at + 1, code))
+
+record W2Entry:
+    tag: Text
+    transform: Int
+    orig: Int
+    length: Int
+
+fn woff2_decode(data: Bytes) -> Result[Bytes, StdError]:
+    let _ = need(data, 48, "the WOFF2 header")?
+    let flavor = u32(data, 4)
+    let count = u16(data, 12)
+    let total_compressed = u32(data, 20)
+    var at = 48
+    var entries: List[W2Entry] = []
+    var i = 0
+    var stream_total = 0
+    while i < count:
+        let _e = need(data, at + 1, "the WOFF2 directory")?
+        let flags = u8(data, at)
+        set at = at + 1
+        var tag = ""
+        if int_and(flags, 63) == 63:
+            let _t = need(data, at + 4, "a WOFF2 tag")?
+            set tag = tag_at(data, at)
+            set at = at + 4
+        else:
+            set tag = woff2_known_tag(int_and(flags, 63))
+        let transform = int_shift_right(flags, 6)
+        let orig = base128(data, at)?
+        set at = orig.at
+        var length = orig.value
+        let transformed = ((tag == "glyf" or tag == "loca") and transform == 0) or (tag != "glyf" and tag != "loca" and transform != 0)
+        if transformed:
+            let tl = base128(data, at)?
+            set at = tl.at
+            set length = tl.value
+        set entries = list_push(entries, W2Entry(tag, transform, orig.value, length))
+        set stream_total = stream_total + length
+        set i = i + 1
+    if stream_total > 134217728:
+        return Err(ferr("E_FONT_LIMIT", "the WOFF2 tables pass 128 MiB"))
+    let _c = need(data, at + total_compressed, "the WOFF2 compressed stream")?
+    let stream = brotli_decompress(slice(data, at, at + total_compressed), stream_total)?
+    if len(stream) != stream_total:
+        return Err(ferr("E_FONT_FORMAT", "the WOFF2 stream is not the length its directory says"))
+    var bodies: Map[Text, Bytes] = {}
+    var pos = 0
+    for e in entries:
+        set bodies = map_set(bodies, e.tag, slice(stream, pos, pos + e.length))
+        set pos = pos + e.length
+    var num_glyphs = 0
+    var index_format = 0
+    var out: List[List[Bytes]] = []
+    var glyf_done = false
+    for e in entries:
+        if e.tag == "glyf" and e.transform == 0:
+            let rebuilt = woff2_glyf(bodies["glyf"])?
+            set out = list_push(out, [bytes_from_text("glyf"), rebuilt[0]])
+            set out = list_push(out, [bytes_from_text("loca"), rebuilt[1]])
+            set num_glyphs = u16(bodies["glyf"], 4)
+            set index_format = u16(bodies["glyf"], 6)
+            set glyf_done = true
+        else if e.tag == "loca" and e.transform == 0:
+            pass
+        else if e.tag == "hmtx" and e.transform == 1:
+            pass
+        else:
+            set out = list_push(out, [bytes_from_text(e.tag), bodies[e.tag]])
+    for e in entries:
+        if e.tag == "hmtx" and e.transform == 1:
+            var glyf_bytes = bytes_from_ints([])
+            var loca_bytes = bytes_from_ints([])
+            for o in out:
+                if text_from_bytes_lossy(o[0]) == "glyf":
+                    set glyf_bytes = o[1]
+                else if text_from_bytes_lossy(o[0]) == "loca":
+                    set loca_bytes = o[1]
+            let hhea = bodies["hhea"]
+            let hm = woff2_hmtx(bodies["hmtx"], glyf_bytes, loca_bytes, index_format, num_glyphs, u16(hhea, 34))?
+            set out = list_push(out, [bytes_from_text("hmtx"), hm])
+    if glyf_done and map_has(bodies, "head"):
+        # The reconstructed loca may use a different format than head says; keep head as sent.
+        pass
+    return Ok(sfnt_build(flavor, out))
+
+fn triplet(flag: Int, d: Bytes, at: Int) -> List[Int]:
+    # Returns [dx, dy, bytes used] for the WOFF2 triplet encoding (section 5.2, table).
+    let f = int_and(flag, 127)
+    var dx = 0
+    var dy = 0
+    var used = 0
+    if f < 10:
+        set used = 1
+        set dy = (f // 2) * 256 + u8(d, at)
+        if f % 2 == 0:
+            set dy = -dy
+    else if f < 20:
+        let k = f - 10
+        set used = 1
+        set dx = (k // 2) * 256 + u8(d, at)
+        if k % 2 == 0:
+            set dx = -dx
+    else if f < 84:
+        let k = f - 20
+        let b = u8(d, at)
+        set used = 1
+        set dx = 1 + (k // 16) * 16 + b // 16
+        set dy = 1 + (k % 16 // 4) * 16 + b % 16
+        if k % 2 == 0:
+            set dx = -dx
+        if k % 4 < 2:
+            set dy = -dy
+    else if f < 120:
+        let k = f - 84
+        set used = 2
+        set dx = 1 + (k // 12) * 256 + u8(d, at)
+        set dy = 1 + (k % 12 // 4) * 256 + u8(d, at + 1)
+        if k % 2 == 0:
+            set dx = -dx
+        if k % 4 < 2:
+            set dy = -dy
+    else if f < 124:
+        let k = f - 120
+        set used = 3
+        set dx = u8(d, at) * 16 + u8(d, at + 1) // 16
+        set dy = (u8(d, at + 1) % 16) * 256 + u8(d, at + 2)
+        if k % 2 == 0:
+            set dx = -dx
+        if k < 2:
+            set dy = -dy
+    else:
+        let k = f - 124
+        set used = 4
+        set dx = u16(d, at)
+        set dy = u16(d, at + 2)
+        if k % 2 == 0:
+            set dx = -dx
+        if k < 2:
+            set dy = -dy
+    return [dx, dy, used]
+
+fn woff2_glyf(t: Bytes) -> Result[List[Bytes], StdError]:
+    let _ = need(t, 36, "the transformed glyf header")?
+    let num_glyphs = u16(t, 4)
+    let index_format = u16(t, 6)
+    var sizes: List[Int] = []
+    var i = 0
+    var at = 36
+    while i < 7:
+        set sizes = list_push(sizes, u32(t, 8 + i * 4))
+        set i = i + 1
+    var starts: List[Int] = []
+    set i = 0
+    while i < 7:
+        set starts = list_push(starts, at)
+        set at = at + sizes[i]
+        set i = i + 1
+    let _e = need(t, at, "the transformed glyf streams")?
+    var n_contour = starts[0]
+    var n_points = starts[1]
+    var flag_at = starts[2]
+    var glyph_at = starts[3]
+    var comp_at = starts[4]
+    let bbox_bitmap = starts[5]
+    var bbox_at = starts[5] + ((num_glyphs + 31) // 32) * 4
+    var instr_at = starts[6]
+    var glyphs: List[Bytes] = []
+    var offsets: List[Int] = [0]
+    var total = 0
+    var g = 0
+    while g < num_glyphs:
+        let nc = i16(t, n_contour)
+        set n_contour = n_contour + 2
+        let has_bbox = int_and(int_shift_right(u8(t, bbox_bitmap + g // 8), 7 - g % 8), 1) == 1
+        var body: List[Int] = []
+        if nc == 0:
+            pass
+        else if nc > 0:
+            var ends: List[Int] = []
+            var total_points = 0
+            var c = 0
+            while c < nc:
+                let r = read255(t, n_points)?
+                set n_points = r.at
+                set total_points = total_points + r.value
+                set ends = list_push(ends, total_points - 1)
+                set c = c + 1
+            var xs: List[Int] = []
+            var ys: List[Int] = []
+            var on: List[Bool] = []
+            var x = 0
+            var y = 0
+            var p = 0
+            while p < total_points:
+                let fl = u8(t, flag_at)
+                set flag_at = flag_at + 1
+                let tr = triplet(fl, t, glyph_at)
+                set glyph_at = glyph_at + tr[2]
+                set x = x + tr[0]
+                set y = y + tr[1]
+                set xs = list_push(xs, x)
+                set ys = list_push(ys, y)
+                set on = list_push(on, fl < 128)
+                set p = p + 1
+            let ilen = read255(t, glyph_at)?
+            set glyph_at = ilen.at
+            let instructions = slice(t, instr_at, instr_at + ilen.value)
+            set instr_at = instr_at + ilen.value
+            var bb = bounds_of(xs, ys)
+            if has_bbox:
+                set bb = [i16(t, bbox_at), i16(t, bbox_at + 2), i16(t, bbox_at + 4), i16(t, bbox_at + 6)]
+                set bbox_at = bbox_at + 8
+            set body = encode_simple(nc, ends, on, xs, ys, instructions, bb)
+        else:
+            # Composite: copy component records from the composite stream, then the bbox.
+            let start = comp_at
+            var more = true
+            var have_instr = false
+            while more:
+                let flags = u16(t, comp_at)
+                set comp_at = comp_at + 4
+                if int_and(flags, 1) == 1:
+                    set comp_at = comp_at + 4
+                else:
+                    set comp_at = comp_at + 2
+                if int_and(flags, 8) == 8:
+                    set comp_at = comp_at + 2
+                else if int_and(flags, 0x40) == 0x40:
+                    set comp_at = comp_at + 4
+                else if int_and(flags, 0x80) == 0x80:
+                    set comp_at = comp_at + 8
+                if int_and(flags, 0x100) == 0x100:
+                    set have_instr = true
+                set more = int_and(flags, 0x20) == 0x20
+            let records = slice(t, start, comp_at)
+            set body = w16(-1) + w16(i16(t, bbox_at)) + w16(i16(t, bbox_at + 2)) + w16(i16(t, bbox_at + 4)) + w16(i16(t, bbox_at + 6)) + bytes_to_ints(records)
+            set bbox_at = bbox_at + 8
+            if have_instr:
+                let ilen = read255(t, glyph_at)?
+                set glyph_at = ilen.at
+                set body = body + w16(ilen.value) + bytes_to_ints(slice(t, instr_at, instr_at + ilen.value))
+                set instr_at = instr_at + ilen.value
+        let piece = pad4(bytes_from_ints(body))
+        set glyphs = list_push(glyphs, piece)
+        set total = total + len(piece)
+        set offsets = list_push(offsets, total)
+        set g = g + 1
+    var loca: List[Int] = []
+    for o in offsets:
+        if index_format == 0:
+            set loca = loca + w16(o // 2)
+        else:
+            set loca = loca + w32(o)
+    return Ok([bytes_join(glyphs), bytes_from_ints(loca)])
+
+fn woff2_hmtx(t: Bytes, glyf: Bytes, loca: Bytes, index_format: Int, num_glyphs: Int, num_h: Int) -> Result[Bytes, StdError]:
+    let flags = u8(t, 0)
+    var at = 1
+    var advances: List[Int] = []
+    var i = 0
+    while i < num_h:
+        set advances = list_push(advances, u16(t, at))
+        set at = at + 2
+        set i = i + 1
+    var out: List[Int] = []
+    set i = 0
+    while i < num_glyphs:
+        var lsb = 0
+        let explicit = (i < num_h and int_and(flags, 1) == 0) or (i >= num_h and int_and(flags, 2) == 0)
+        if explicit:
+            set lsb = i16(t, at)
+            set at = at + 2
+        else:
+            var start = 0
+            var end = 0
+            if index_format == 0:
+                set start = u16(loca, i * 2) * 2
+                set end = u16(loca, i * 2 + 2) * 2
+            else:
+                set start = u32(loca, i * 4)
+                set end = u32(loca, i * 4 + 4)
+            if end > start:
+                set lsb = i16(glyf, start + 2)
+        if i < num_h:
+            set out = out + w16(advances[i]) + w16(lsb)
+        else:
+            set out = out + w16(lsb)
+        set i = i + 1
+    return Ok(bytes_from_ints(out))
+
+# ---- Simple readers -----------------------------------------------------------------------------
+
+pub fn font_metrics(font: Font) -> Result[FontMetrics, StdError]:
+    let h = font_table(font, "head")?
+    let hh = font_table(font, "hhea")?
+    var asc = i16(hh, 4)
+    var desc = i16(hh, 6)
+    var gap = i16(hh, 8)
+    var cap = 0
+    var xh = 0
+    var weight = 400
+    if font_has(font, "OS/2"):
+        let o = font_table(font, "OS/2")?
+        if len(o) >= 78:
+            set weight = u16(o, 4)
+            set asc = i16(o, 68)
+            set desc = i16(o, 70)
+            set gap = i16(o, 72)
+        if len(o) >= 90 and u16(o, 0) >= 2:
+            set xh = i16(o, 86)
+            set cap = i16(o, 88)
+    var angle = 0.0
+    if font_has(font, "post"):
+        let p = font_table(font, "post")?
+        if len(p) >= 8:
+            set angle = fixed(p, 4)
+    return Ok(FontMetrics(font.units_per_em, asc, desc, gap, cap, xh, i16(h, 36), i16(h, 38), i16(h, 40), i16(h, 42), angle, weight))
+
+pub fn font_advance(font: Font, glyph: Int) -> Result[List[Int], StdError]:
+    # [advance, left side bearing] from hmtx.
+    let m = font_table(font, "hmtx")?
+    let nh = font.num_h_metrics
+    if glyph < 0 or glyph >= font.num_glyphs:
+        return Err(ferr("E_FONT_ARGUMENT", f"glyph {glyph} is not in the font"))
+    if glyph < nh:
+        let _ = need(m, glyph * 4 + 4, "hmtx")?
+        return Ok([u16(m, glyph * 4), i16(m, glyph * 4 + 2)])
+    let _b = need(m, nh * 4 + (glyph - nh) * 2 + 2, "hmtx")?
+    return Ok([u16(m, (nh - 1) * 4), i16(m, nh * 4 + (glyph - nh) * 2)])
+
+pub fn font_name(font: Font, name_id: Int) -> Result[Text, StdError]:
+    let n = font_table(font, "name")?
+    let _ = need(n, 6, "name")?
+    let count = u16(n, 2)
+    let storage = u16(n, 4)
+    let _r = need(n, 6 + count * 12, "the name records")?
+    var fallback = ""
+    var i = 0
+    while i < count:
+        let at = 6 + i * 12
+        let platform = u16(n, at)
+        let encoding = u16(n, at + 2)
+        let language = u16(n, at + 4)
+        let id = u16(n, at + 6)
+        let length = u16(n, at + 8)
+        let off = storage + u16(n, at + 10)
+        if id == name_id and off + length <= len(n):
+            let raw = slice(n, off, off + length)
+            if platform == 3 or platform == 0:
+                var chars: List[Int] = []
+                var k = 0
+                while k + 1 < len(raw):
+                    set chars = list_push(chars, u16(raw, k))
+                    set k = k + 2
+                let t = utf16_text(chars)
+                if platform == 3 and language == 0x409:
+                    return Ok(t)
+                if len(fallback) == 0:
+                    set fallback = t
+            else if platform == 1 and encoding == 0 and len(fallback) == 0:
+                set fallback = text_from_bytes_lossy(raw)
+        set i = i + 1
+    if len(fallback) > 0:
+        return Ok(fallback)
+    return Err(ferr("E_FONT_MISSING", f"the font has no name {name_id}"))
+
+fn utf8_of(c: Int) -> List[Int]:
+    if c < 0x80:
+        return [c]
+    if c < 0x800:
+        return [0xC0 + c // 64, 0x80 + c % 64]
+    if c < 0x10000:
+        return [0xE0 + c // 4096, 0x80 + c // 64 % 64, 0x80 + c % 64]
+    return [0xF0 + c // 262144, 0x80 + c // 4096 % 64, 0x80 + c // 64 % 64, 0x80 + c % 64]
+
+fn utf16_text(units: List[Int]) -> Text:
+    var out: List[Int] = []
+    var i = 0
+    while i < len(units):
+        var c = units[i]
+        if c >= 0xD800 and c < 0xDC00 and i + 1 < len(units) and units[i + 1] >= 0xDC00 and units[i + 1] < 0xE000:
+            set c = 0x10000 + (c - 0xD800) * 1024 + units[i + 1] - 0xDC00
+            set i = i + 1
+        if c >= 0xD800 and c < 0xE000:
+            set c = 0xFFFD
+        set out = out + utf8_of(c)
+        set i = i + 1
+    return text_from_bytes_lossy(bytes_from_ints(out))
+
+pub fn font_cmap(font: Font) -> Result[Map[Text, Int], StdError]:
+    # Code point (decimal text) to glyph id, from the best Unicode subtable: format 12 (3,10 or 0,4
+    # and above) when present, else format 4 (3,1 or 0,3 and below).
+    let c = font_table(font, "cmap")?
+    let _ = need(c, 4, "cmap")?
+    let count = u16(c, 2)
+    let _r = need(c, 4 + count * 8, "the cmap records")?
+    var best = -1
+    var best_rank = 0
+    var i = 0
+    while i < count:
+        let platform = u16(c, 4 + i * 8)
+        let encoding = u16(c, 6 + i * 8)
+        let off = u32(c, 8 + i * 8)
+        if off + 2 <= len(c):
+            let format = u16(c, off)
+            var rank = 0
+            if format == 12 and ((platform == 3 and encoding == 10) or platform == 0):
+                set rank = 3
+            else if format == 4 and ((platform == 3 and encoding == 1) or platform == 0):
+                set rank = 2
+            if rank > best_rank:
+                set best_rank = rank
+                set best = off
+        set i = i + 1
+    var out: Map[Text, Int] = {}
+    if best < 0:
+        return Ok(out)
+    if u16(c, best) == 12:
+        let _t = need(c, best + 16, "a cmap format 12")?
+        let groups = u32(c, best + 12)
+        let _g = need(c, best + 16 + groups * 12, "a cmap format 12")?
+        var g = 0
+        while g < groups:
+            let at = best + 16 + g * 12
+            let first = u32(c, at)
+            let last = u32(c, at + 4)
+            var glyph = u32(c, at + 8)
+            var cp = first
+            while cp <= last and cp - first < 0x110000:
+                set out = map_set(out, int_to_text(cp), glyph)
+                set glyph = glyph + 1
+                set cp = cp + 1
+            set g = g + 1
+        return Ok(out)
+    let _h = need(c, best + 14, "a cmap format 4")?
+    let segs = u16(c, best + 6) // 2
+    let ends = best + 14
+    let starts = ends + segs * 2 + 2
+    let deltas = starts + segs * 2
+    let ranges = deltas + segs * 2
+    let _s = need(c, ranges + segs * 2, "a cmap format 4")?
+    var s = 0
+    while s < segs:
+        let end = u16(c, ends + s * 2)
+        let start = u16(c, starts + s * 2)
+        let delta = u16(c, deltas + s * 2)
+        let ro = u16(c, ranges + s * 2)
+        var cp = start
+        while cp <= end and cp != 0xFFFF:
+            var glyph = 0
+            if ro == 0:
+                set glyph = (cp + delta) % 65536
+            else:
+                let at = ranges + s * 2 + ro + (cp - start) * 2
+                if at + 2 <= len(c):
+                    let raw = u16(c, at)
+                    if raw != 0:
+                        set glyph = (raw + delta) % 65536
+            if glyph != 0:
+                set out = map_set(out, int_to_text(cp), glyph)
+            set cp = cp + 1
+        set s = s + 1
+    return Ok(out)
+
+pub fn font_axes(font: Font) -> Result[List[FontAxis], StdError]:
+    var out: List[FontAxis] = []
+    if not font_has(font, "fvar"):
+        return Ok(out)
+    let f = font_table(font, "fvar")?
+    let _ = need(f, 16, "fvar")?
+    let off = u16(f, 4)
+    let count = u16(f, 8)
+    let size = u16(f, 10)
+    let _a = need(f, off + count * size, "the fvar axes")?
+    var i = 0
+    while i < count:
+        let at = off + i * size
+        set out = list_push(out, FontAxis(tag_at(f, at), fixed(f, at + 4), fixed(f, at + 8), fixed(f, at + 12), u16(f, at + 18)))
+        set i = i + 1
+    return Ok(out)
+
+pub fn font_glyph_class(font: Font, glyph: Int) -> Result[Int, StdError]:
+    # GDEF glyph class: 1 base, 2 ligature, 3 mark, 4 component, 0 none.
+    if not font_has(font, "GDEF"):
+        return Ok(0)
+    let g = font_table(font, "GDEF")?
+    let _ = need(g, 6, "GDEF")?
+    let off = u16(g, 4)
+    if off == 0:
+        return Ok(0)
+    return class_def(g, off, glyph)
+
+fn class_def(d: Bytes, off: Int, glyph: Int) -> Result[Int, StdError]:
+    let _ = need(d, off + 4, "a class definition")?
+    let format = u16(d, off)
+    if format == 1:
+        let first = u16(d, off + 2)
+        let count = u16(d, off + 4)
+        if glyph >= first and glyph < first + count:
+            let _a = need(d, off + 6 + (glyph - first) * 2 + 2, "a class definition")?
+            return Ok(u16(d, off + 6 + (glyph - first) * 2))
+        return Ok(0)
+    let count = u16(d, off + 2)
+    let _b = need(d, off + 4 + count * 6, "a class definition")?
+    var lo = 0
+    var hi = count - 1
+    while lo <= hi:
+        let mid = (lo + hi) // 2
+        let at = off + 4 + mid * 6
+        if glyph < u16(d, at):
+            set hi = mid - 1
+        else if glyph > u16(d, at + 2):
+            set lo = mid + 1
+        else:
+            return Ok(u16(d, at + 4))
+    return Ok(0)
+
+fn coverage(d: Bytes, off: Int) -> Result[List[Int], StdError]:
+    # The glyphs of a coverage table, in coverage index order.
+    let _ = need(d, off + 4, "a coverage table")?
+    let format = u16(d, off)
+    let count = u16(d, off + 2)
+    var out: List[Int] = []
+    if format == 1:
+        let _a = need(d, off + 4 + count * 2, "a coverage table")?
+        var i = 0
+        while i < count:
+            set out = list_push(out, u16(d, off + 4 + i * 2))
+            set i = i + 1
+        return Ok(out)
+    let _b = need(d, off + 4 + count * 6, "a coverage table")?
+    var i = 0
+    while i < count:
+        let at = off + 4 + i * 6
+        var g = u16(d, at)
+        while g <= u16(d, at + 2):
+            set out = list_push(out, g)
+            set g = g + 1
+        set i = i + 1
+    return Ok(out)
+
+# ---- Glyphs --------------------------------------------------------------------------------------
+
+fn glyph_range(font: Font, glyph: Int) -> Result[List[Int], StdError]:
+    let loca = font_table(font, "loca")?
+    if glyph < 0 or glyph >= font.num_glyphs:
+        return Err(ferr("E_FONT_ARGUMENT", f"glyph {glyph} is not in the font"))
+    if font.long_loca:
+        let _ = need(loca, glyph * 4 + 8, "loca")?
+        return Ok([u32(loca, glyph * 4), u32(loca, glyph * 4 + 4)])
+    let _s = need(loca, glyph * 2 + 4, "loca")?
+    return Ok([u16(loca, glyph * 2) * 2, u16(loca, glyph * 2 + 2) * 2])
+
+fn empty_glyph() -> FontGlyph:
+    let ints: List[Int] = []
+    let bools: List[Bool] = []
+    let floats: List[Float64] = []
+    let comps: List[FontComponent] = []
+    return FontGlyph(0, ints, bools, floats, floats, bytes_from_ints([]), comps, 0, 0, 0, 0)
+
+pub fn font_glyph(font: Font, glyph: Int) -> Result[FontGlyph, StdError]:
+    let r = glyph_range(font, glyph)?
+    if r[1] <= r[0]:
+        return Ok(empty_glyph())
+    let t = font.tables["glyf"]
+    if r[1] > t.length:
+        return Err(ferr("E_FONT_TRUNCATED", f"glyph {glyph} runs past glyf"))
+    let d = slice(font.data, t.offset + r[0], t.offset + r[1])
+    return decode_glyph(d, glyph)
+
+fn decode_glyph(d: Bytes, glyph: Int) -> Result[FontGlyph, StdError]:
+    let _ = need(d, 10, f"glyph {glyph}")?
+    let nc = i16(d, 0)
+    let bb = [i16(d, 2), i16(d, 4), i16(d, 6), i16(d, 8)]
+    if nc >= 0:
+        let _e = need(d, 10 + nc * 2 + 2, f"glyph {glyph}")?
+        var ends: List[Int] = []
+        var i = 0
+        while i < nc:
+            set ends = list_push(ends, u16(d, 10 + i * 2))
+            set i = i + 1
+        var n = 0
+        if nc > 0:
+            set n = ends[nc - 1] + 1
+        let ilen = u16(d, 10 + nc * 2)
+        var at = 12 + nc * 2
+        let _i = need(d, at + ilen, f"glyph {glyph}")?
+        let instructions = slice(d, at, at + ilen)
+        set at = at + ilen
+        var flags: List[Int] = []
+        while len(flags) < n:
+            let _f = need(d, at + 1, f"glyph {glyph} flags")?
+            let f = u8(d, at)
+            set at = at + 1
+            set flags = list_push(flags, f)
+            if int_and(f, 8) == 8:
+                let _g = need(d, at + 1, f"glyph {glyph} flags")?
+                var rep = u8(d, at)
+                set at = at + 1
+                while rep > 0 and len(flags) < n:
+                    set flags = list_push(flags, f)
+                    set rep = rep - 1
+        var xs: List[Float64] = []
+        var x = 0
+        for f in flags:
+            if int_and(f, 2) == 2:
+                let _x = need(d, at + 1, f"glyph {glyph} x")?
+                if int_and(f, 16) == 16:
+                    set x = x + u8(d, at)
+                else:
+                    set x = x - u8(d, at)
+                set at = at + 1
+            else if int_and(f, 16) == 0:
+                let _y = need(d, at + 2, f"glyph {glyph} x")?
+                set x = x + i16(d, at)
+                set at = at + 2
+            set xs = list_push(xs, int_to_float(x))
+        var ys: List[Float64] = []
+        var y = 0
+        for f in flags:
+            if int_and(f, 4) == 4:
+                let _z = need(d, at + 1, f"glyph {glyph} y")?
+                if int_and(f, 32) == 32:
+                    set y = y + u8(d, at)
+                else:
+                    set y = y - u8(d, at)
+                set at = at + 1
+            else if int_and(f, 32) == 0:
+                let _w = need(d, at + 2, f"glyph {glyph} y")?
+                set y = y + i16(d, at)
+                set at = at + 2
+            set ys = list_push(ys, int_to_float(y))
+        var on: List[Bool] = []
+        for f in flags:
+            set on = list_push(on, int_and(f, 1) == 1)
+        let comps: List[FontComponent] = []
+        return Ok(FontGlyph(nc, ends, on, xs, ys, instructions, comps, bb[0], bb[1], bb[2], bb[3]))
+    var comps: List[FontComponent] = []
+    var at = 10
+    var more = true
+    var have_instr = false
+    while more:
+        let _c = need(d, at + 4, f"glyph {glyph} components")?
+        let flags = u16(d, at)
+        let g = u16(d, at + 2)
+        set at = at + 4
+        var a1 = 0
+        var a2 = 0
+        if int_and(flags, 1) == 1:
+            let _a = need(d, at + 4, f"glyph {glyph} components")?
+            if int_and(flags, 2) == 2:
+                set a1 = i16(d, at)
+                set a2 = i16(d, at + 2)
+            else:
+                set a1 = u16(d, at)
+                set a2 = u16(d, at + 2)
+            set at = at + 4
+        else:
+            let _b = need(d, at + 2, f"glyph {glyph} components")?
+            if int_and(flags, 2) == 2:
+                set a1 = u8(d, at)
+                if a1 >= 128:
+                    set a1 = a1 - 256
+                set a2 = u8(d, at + 1)
+                if a2 >= 128:
+                    set a2 = a2 - 256
+            else:
+                set a1 = u8(d, at)
+                set a2 = u8(d, at + 1)
+            set at = at + 2
+        var transform: List[Float64] = []
+        if int_and(flags, 8) == 8:
+            let _s = need(d, at + 2, f"glyph {glyph} components")?
+            let s = f2dot14(d, at)
+            set transform = [s, 0.0, 0.0, s]
+            set at = at + 2
+        else if int_and(flags, 0x40) == 0x40:
+            let _t = need(d, at + 4, f"glyph {glyph} components")?
+            set transform = [f2dot14(d, at), 0.0, 0.0, f2dot14(d, at + 2)]
+            set at = at + 4
+        else if int_and(flags, 0x80) == 0x80:
+            let _u = need(d, at + 8, f"glyph {glyph} components")?
+            set transform = [f2dot14(d, at), f2dot14(d, at + 2), f2dot14(d, at + 4), f2dot14(d, at + 6)]
+            set at = at + 8
+        var dx = 0.0
+        var dy = 0.0
+        if int_and(flags, 2) == 2:
+            set dx = int_to_float(a1)
+            set dy = int_to_float(a2)
+        set comps = list_push(comps, FontComponent(flags, g, dx, dy, a1, a2, transform))
+        if int_and(flags, 0x100) == 0x100:
+            set have_instr = true
+        set more = int_and(flags, 0x20) == 0x20
+    var instructions = bytes_from_ints([])
+    if have_instr and at + 2 <= len(d):
+        let ilen = u16(d, at)
+        let _k = need(d, at + 2 + ilen, f"glyph {glyph} instructions")?
+        set instructions = slice(d, at + 2, at + 2 + ilen)
+    let ints: List[Int] = []
+    let bools: List[Bool] = []
+    let floats: List[Float64] = []
+    return Ok(FontGlyph(-1, ints, bools, floats, floats, instructions, comps, bb[0], bb[1], bb[2], bb[3]))
+
+fn bounds_of(xs: List[Int], ys: List[Int]) -> List[Int]:
+    if len(xs) == 0:
+        return [0, 0, 0, 0]
+    var a = xs[0]
+    var b = ys[0]
+    var c = xs[0]
+    var e = ys[0]
+    var i = 1
+    while i < len(xs):
+        if xs[i] < a:
+            set a = xs[i]
+        if xs[i] > c:
+            set c = xs[i]
+        if ys[i] < b:
+            set b = ys[i]
+        if ys[i] > e:
+            set e = ys[i]
+        set i = i + 1
+    return [a, b, c, e]
+
+fn encode_simple(nc: Int, ends: List[Int], on: List[Bool], xs: List[Int], ys: List[Int], instructions: Bytes, bb: List[Int]) -> List[Int]:
+    var out: List[Int] = w16(nc) + w16(bb[0]) + w16(bb[1]) + w16(bb[2]) + w16(bb[3])
+    for e in ends:
+        set out = out + w16(e)
+    set out = out + w16(len(instructions)) + bytes_to_ints(instructions)
+    var flags: List[Int] = []
+    var xb: List[Int] = []
+    var yb: List[Int] = []
+    var px = 0
+    var py = 0
+    var i = 0
+    while i < len(xs):
+        var f = 0
+        if on[i]:
+            set f = 1
+        let dx = xs[i] - px
+        let dy = ys[i] - py
+        if dx == 0:
+            set f = f + 16
+        else if dx > -256 and dx < 256:
+            set f = f + 2
+            if dx > 0:
+                set f = f + 16
+                set xb = list_push(xb, dx)
+            else:
+                set xb = list_push(xb, -dx)
+        else:
+            set xb = xb + w16(dx)
+        if dy == 0:
+            set f = f + 32
+        else if dy > -256 and dy < 256:
+            set f = f + 4
+            if dy > 0:
+                set f = f + 32
+                set yb = list_push(yb, dy)
+            else:
+                set yb = list_push(yb, -dy)
+        else:
+            set yb = yb + w16(dy)
+        set flags = list_push(flags, f)
+        set px = xs[i]
+        set py = ys[i]
+        set i = i + 1
+    var packed: List[Int] = []
+    set i = 0
+    while i < len(flags):
+        var run = 0
+        while i + run + 1 < len(flags) and flags[i + run + 1] == flags[i] and run < 255:
+            set run = run + 1
+        if run > 0:
+            set packed = list_push(packed, flags[i] + 8)
+            set packed = list_push(packed, run)
+            set i = i + run + 1
+        else:
+            set packed = list_push(packed, flags[i])
+            set i = i + 1
+    return out + packed + xb + yb
+
+fn encode_glyph(g: FontGlyph, remap: Map[Text, Int]) -> Bytes:
+    if g.contours == 0 and len(g.components) == 0:
+        return bytes_from_ints([])
+    if g.contours >= 0:
+        var xs: List[Int] = []
+        var ys: List[Int] = []
+        var i = 0
+        while i < len(g.xs):
+            set xs = list_push(xs, ot_round(g.xs[i]))
+            set ys = list_push(ys, ot_round(g.ys[i]))
+            set i = i + 1
+        return bytes_from_ints(encode_simple(g.contours, g.end_points, g.on_curve, xs, ys, g.instructions, [g.x_min, g.y_min, g.x_max, g.y_max]))
+    var out: List[Int] = w16(-1) + w16(g.x_min) + w16(g.y_min) + w16(g.x_max) + w16(g.y_max)
+    var k = 0
+    while k < len(g.components):
+        let c = g.components[k]
+        var gid = c.glyph
+        if map_has(remap, int_to_text(c.glyph)):
+            set gid = remap[int_to_text(c.glyph)]
+        var a1 = c.arg1
+        var a2 = c.arg2
+        var flags = int_and(c.flags, 0xFFFF - 0x20 - 1 - 0x100)
+        if int_and(c.flags, 2) == 2:
+            set a1 = ot_round(c.dx)
+            set a2 = ot_round(c.dy)
+        var words = false
+        if int_and(c.flags, 2) == 2:
+            set words = a1 < -128 or a1 > 127 or a2 < -128 or a2 > 127
+        else:
+            set words = a1 > 255 or a2 > 255
+        if words:
+            set flags = flags + 1
+        if k + 1 < len(g.components):
+            set flags = flags + 0x20
+        if k + 1 == len(g.components) and len(g.instructions) > 0:
+            set flags = flags + 0x100
+        set out = out + w16(flags) + w16(gid)
+        if words:
+            set out = out + w16(a1) + w16(a2)
+        else:
+            set out = out + [int_and(a1, 255), int_and(a2, 255)]
+        if int_and(c.flags, 8) == 8:
+            set out = out + w16(ot_round(c.transform[0] * 16384.0))
+        else if int_and(c.flags, 0x40) == 0x40:
+            set out = out + w16(ot_round(c.transform[0] * 16384.0)) + w16(ot_round(c.transform[3] * 16384.0))
+        else if int_and(c.flags, 0x80) == 0x80:
+            set out = out + w16(ot_round(c.transform[0] * 16384.0)) + w16(ot_round(c.transform[1] * 16384.0)) + w16(ot_round(c.transform[2] * 16384.0)) + w16(ot_round(c.transform[3] * 16384.0))
+        set k = k + 1
+    if len(g.instructions) > 0:
+        set out = out + w16(len(g.instructions)) + bytes_to_ints(g.instructions)
+    return bytes_from_ints(out)
+
+# ---- Variations ----------------------------------------------------------------------------------
+
+fn normalize_value(v: Float64, lo: Float64, def: Float64, hi: Float64) -> Float64:
+    var x = v
+    if x > hi:
+        set x = hi
+    if x < lo:
+        set x = lo
+    if x == def:
+        return 0.0
+    if x < def:
+        return (x - def) / (def - lo)
+    return (x - def) / (hi - def)
+
+fn quantize14(v: Float64) -> Float64:
+    return int_to_float(ot_round(v * 16384.0)) / 16384.0
+
+fn avar_map(maps: List[List[Float64]], v: Float64) -> Float64:
+    # maps: from-coordinates then to-coordinates, interleaved [from0, to0, from1, to1, ...].
+    if len(maps) == 0:
+        return v
+    var keys: List[Float64] = []
+    var vals: List[Float64] = []
+    for pair in maps:
+        set keys = list_push(keys, pair[0])
+        set vals = list_push(vals, pair[1])
+    var i = 0
+    while i < len(keys):
+        if keys[i] == v:
+            return vals[i]
+        set i = i + 1
+    var kmin = 0
+    var kmax = 0
+    set i = 0
+    while i < len(keys):
+        if keys[i] < keys[kmin]:
+            set kmin = i
+        if keys[i] > keys[kmax]:
+            set kmax = i
+        set i = i + 1
+    if v < keys[kmin]:
+        return v + vals[kmin] - keys[kmin]
+    if v > keys[kmax]:
+        return v + vals[kmax] - keys[kmax]
+    var a = -1
+    var b = -1
+    set i = 0
+    while i < len(keys):
+        if keys[i] < v and (a < 0 or keys[i] > keys[a]):
+            set a = i
+        if keys[i] > v and (b < 0 or keys[i] < keys[b]):
+            set b = i
+        set i = i + 1
+    let va = vals[a]
+    let vb = vals[b]
+    return va + (vb - va) * (v - keys[a]) / (keys[b] - keys[a])
+
+pub fn font_normalize(font: Font, axes: Map[Text, Float64]) -> Result[List[Float64], StdError]:
+    # The normalized location, one value per fvar axis in fvar order, after avar, in F2Dot14.
+    let list = font_axes(font)?
+    for k in axes:
+        var found = false
+        for a in list:
+            if a.tag == k:
+                set found = true
+        if not found:
+            return Err(ferr("E_FONT_ARGUMENT", f"the font has no axis {k}"))
+    var maps: List[List[List[Float64]]] = []
+    if font_has(font, "avar"):
+        let av = font_table(font, "avar")?
+        let _ = need(av, 8, "avar")?
+        let count = u16(av, 6)
+        var at = 8
+        var i = 0
+        while i < count:
+            let _p = need(av, at + 2, "avar")?
+            let n = u16(av, at)
+            let _q = need(av, at + 2 + n * 4, "avar")?
+            var seg: List[List[Float64]] = []
+            var k = 0
+            while k < n:
+                set seg = list_push(seg, [f2dot14(av, at + 2 + k * 4), f2dot14(av, at + 4 + k * 4)])
+                set k = k + 1
+            set maps = list_push(maps, seg)
+            set at = at + 2 + n * 4
+            set i = i + 1
+    var out: List[Float64] = []
+    var i = 0
+    while i < len(list):
+        let a = list[i]
+        var v = a.default
+        if map_has(axes, a.tag):
+            set v = axes[a.tag]
+        var n = normalize_value(v, a.minimum, a.default, a.maximum)
+        if i < len(maps):
+            set n = avar_map(maps[i], n)
+        set out = list_push(out, quantize14(n))
+        set i = i + 1
+    return Ok(out)
+
+fn axis_scalar(v: Float64, lower: Float64, peak: Float64, upper: Float64) -> Float64:
+    if peak == 0.0:
+        return 1.0
+    if v == peak:
+        return 1.0
+    if v <= lower or upper <= v:
+        return 0.0
+    if v < peak:
+        return (v - lower) / (peak - lower)
+    return (v - upper) / (peak - upper)
+
+record Tuple:
+    peak: List[Float64]
+    start: List[Float64]
+    end: List[Float64]
+    points: List[Int]
+    all_points: Bool
+    dx: List[Float64]
+    dy: List[Float64]
+
+fn packed_points(d: Bytes, at: Int) -> Result[List[Int], StdError]:
+    # Returns [next offset, all(1)/some(0), point...].
+    let _ = need(d, at + 1, "packed point numbers")?
+    var count = u8(d, at)
+    var p = at + 1
+    if count == 0:
+        return Ok([p, 1])
+    if count >= 128:
+        let _a = need(d, p + 1, "packed point numbers")?
+        set count = (count - 128) * 256 + u8(d, p)
+        set p = p + 1
+    var out = [0, 0]
+    var last = 0
+    while len(out) - 2 < count:
+        let _b = need(d, p + 1, "packed point numbers")?
+        let control = u8(d, p)
+        set p = p + 1
+        let run = int_and(control, 0x7F) + 1
+        var k = 0
+        while k < run and len(out) - 2 < count:
+            if control >= 128:
+                let _c = need(d, p + 2, "packed point numbers")?
+                set last = last + u16(d, p)
+                set p = p + 2
+            else:
+                let _e = need(d, p + 1, "packed point numbers")?
+                set last = last + u8(d, p)
+                set p = p + 1
+            set out = list_push(out, last)
+            set k = k + 1
+    return Ok(list_set(out, 0, p))
+
+fn packed_deltas(d: Bytes, at: Int, count: Int) -> Result[List[Int], StdError]:
+    # Returns [next offset, delta...].
+    var out = [0]
+    var p = at
+    while len(out) - 1 < count:
+        let _ = need(d, p + 1, "packed deltas")?
+        let control = u8(d, p)
+        set p = p + 1
+        let run = int_and(control, 0x3F) + 1
+        let kind = int_and(control, 0xC0)
+        var k = 0
+        while k < run and len(out) - 1 < count:
+            if kind == 0x80:
+                set out = list_push(out, 0)
+            else if kind == 0x40:
+                let _a = need(d, p + 2, "packed deltas")?
+                set out = list_push(out, i16(d, p))
+                set p = p + 2
+            else if kind == 0xC0:
+                let _b = need(d, p + 4, "packed deltas")?
+                set out = list_push(out, i32(d, p))
+                set p = p + 4
+            else:
+                let _c = need(d, p + 1, "packed deltas")?
+                var v = u8(d, p)
+                if v >= 128:
+                    set v = v - 256
+                set out = list_push(out, v)
+                set p = p + 1
+            set k = k + 1
+    return Ok(list_set(out, 0, p))
+
+record Gvar:
+    data: Bytes
+    axis_count: Int
+    shared: List[List[Float64]]
+    offsets: List[Int]
+    base: Int
+
+fn gvar_read(font: Font) -> Result[Option[Gvar], StdError]:
+    if not font_has(font, "gvar"):
+        return Ok(None)
+    let g = font_table(font, "gvar")?
+    let _ = need(g, 20, "gvar")?
+    let axis_count = u16(g, 4)
+    let shared_count = u16(g, 6)
+    let shared_at = u32(g, 8)
+    let glyph_count = u16(g, 12)
+    let long = int_and(u16(g, 14), 1) == 1
+    let base = u32(g, 16)
+    var shared: List[List[Float64]] = []
+    let _s = need(g, shared_at + shared_count * axis_count * 2, "gvar shared tuples")?
+    var i = 0
+    while i < shared_count:
+        var t: List[Float64] = []
+        var k = 0
+        while k < axis_count:
+            set t = list_push(t, f2dot14(g, shared_at + (i * axis_count + k) * 2))
+            set k = k + 1
+        set shared = list_push(shared, t)
+        set i = i + 1
+    var offsets: List[Int] = []
+    set i = 0
+    let width = if_long(long)
+    let _o = need(g, 20 + (glyph_count + 1) * width, "gvar offsets")?
+    while i <= glyph_count:
+        if long:
+            set offsets = list_push(offsets, u32(g, 20 + i * 4))
+        else:
+            set offsets = list_push(offsets, u16(g, 20 + i * 2) * 2)
+        set i = i + 1
+    return Ok(Some(Gvar(g, axis_count, shared, offsets, base)))
+
+fn if_long(long: Bool) -> Int:
+    if long:
+        return 4
+    return 2
+
+fn gvar_tuples(gv: Gvar, glyph: Int, point_count: Int) -> Result[List[Tuple], StdError]:
+    var out: List[Tuple] = []
+    if glyph + 1 >= len(gv.offsets):
+        return Ok(out)
+    let start = gv.base + gv.offsets[glyph]
+    let end = gv.base + gv.offsets[glyph + 1]
+    if end <= start:
+        return Ok(out)
+    let d = gv.data
+    let _ = need(d, end, "gvar glyph data")?
+    let header = u16(d, start)
+    let count = int_and(header, 0x0FFF)
+    let shared_points_flag = int_and(header, 0x8000) == 0x8000
+    var data_at = start + u16(d, start + 2)
+    var h = start + 4
+    var shared_points = [0, 1]
+    if shared_points_flag:
+        set shared_points = packed_points(d, data_at)?
+        set data_at = shared_points[0]
+    var i = 0
+    while i < count:
+        let _h = need(d, h + 4, "a gvar tuple header")?
+        let size = u16(d, h)
+        let index = u16(d, h + 2)
+        set h = h + 4
+        var peak: List[Float64] = []
+        if int_and(index, 0x8000) == 0x8000:
+            let _p = need(d, h + gv.axis_count * 2, "a gvar tuple")?
+            var k = 0
+            while k < gv.axis_count:
+                set peak = list_push(peak, f2dot14(d, h + k * 2))
+                set k = k + 1
+            set h = h + gv.axis_count * 2
+        else:
+            let si = int_and(index, 0x0FFF)
+            if si >= len(gv.shared):
+                return Err(ferr("E_FONT_FORMAT", "a gvar tuple names a shared tuple that is not there"))
+            set peak = gv.shared[si]
+        var lo: List[Float64] = []
+        var hi: List[Float64] = []
+        if int_and(index, 0x4000) == 0x4000:
+            let _q = need(d, h + gv.axis_count * 4, "a gvar tuple")?
+            var k = 0
+            while k < gv.axis_count:
+                set lo = list_push(lo, f2dot14(d, h + k * 2))
+                set hi = list_push(hi, f2dot14(d, h + gv.axis_count * 2 + k * 2))
+                set k = k + 1
+            set h = h + gv.axis_count * 4
+        else:
+            for p in peak:
+                if p < 0.0:
+                    set lo = list_push(lo, p)
+                    set hi = list_push(hi, 0.0)
+                else:
+                    set lo = list_push(lo, 0.0)
+                    set hi = list_push(hi, p)
+        let tuple_end = data_at + size
+        var pts = shared_points
+        var at = data_at
+        if int_and(index, 0x2000) == 0x2000:
+            set pts = packed_points(d, at)?
+            set at = pts[0]
+        let all = pts[1] == 1
+        var n = point_count
+        if not all:
+            set n = len(pts) - 2
+        let xd = packed_deltas(d, at, n)?
+        let yd = packed_deltas(d, xd[0], n)?
+        var dx: List[Float64] = []
+        var dy: List[Float64] = []
+        var k = 0
+        while k < n:
+            set dx = list_push(dx, int_to_float(xd[k + 1]))
+            set dy = list_push(dy, int_to_float(yd[k + 1]))
+            set k = k + 1
+        set out = list_push(out, Tuple(peak, lo, hi, list_slice(pts, 2, len(pts)), all, dx, dy))
+        set data_at = tuple_end
+        set i = i + 1
+    return Ok(out)
+
+fn iup_segment(coords: List[Float64], x1i: Float64, d1i: Float64, x2i: Float64, d2i: Float64) -> List[Float64]:
+    var x1 = x1i
+    var x2 = x2i
+    var d1 = d1i
+    var d2 = d2i
+    var out: List[Float64] = []
+    if x1 == x2:
+        for c in coords:
+            if d1 == d2:
+                set out = list_push(out, d1)
+            else:
+                set out = list_push(out, 0.0)
+        return out
+    if x1 > x2:
+        let tx = x1
+        set x1 = x2
+        set x2 = tx
+        let td = d1
+        set d1 = d2
+        set d2 = td
+    let scale = (d2 - d1) / (x2 - x1)
+    for x in coords:
+        if x <= x1:
+            set out = list_push(out, d1)
+        else if x >= x2:
+            set out = list_push(out, d2)
+        else:
+            set out = list_push(out, d1 + (x - x1) * scale)
+    return out
+
+fn iup_contour(present: List[Bool], deltas: List[Float64], coords: List[Float64]) -> List[Float64]:
+    let n = len(deltas)
+    var indices: List[Int] = []
+    var i = 0
+    while i < n:
+        if present[i]:
+            set indices = list_push(indices, i)
+        set i = i + 1
+    if len(indices) == n:
+        return deltas
+    var out: List[Float64] = []
+    if len(indices) == 0:
+        set i = 0
+        while i < n:
+            set out = list_push(out, 0.0)
+            set i = i + 1
+        return out
+    var start = indices[0]
+    if start != 0:
+        let r2 = indices[len(indices) - 1]
+        set out = out + iup_segment(list_slice(coords, 0, start), coords[start], deltas[start], coords[r2], deltas[r2])
+    set out = list_push(out, deltas[start])
+    var k = 1
+    while k < len(indices):
+        let end = indices[k]
+        if end - start > 1:
+            set out = out + iup_segment(list_slice(coords, start + 1, end), coords[start], deltas[start], coords[end], deltas[end])
+        set out = list_push(out, deltas[end])
+        set start = end
+        set k = k + 1
+    if start != n - 1:
+        let r2 = indices[0]
+        set out = out + iup_segment(list_slice(coords, start + 1, n), coords[start], deltas[start], coords[r2], deltas[r2])
+    return out
+
+record Outline:
+    xs: List[Float64]
+    ys: List[Float64]
+    ends: List[Int]
+
+fn glyph_outline(g: FontGlyph, advance: Int, lsb: Int) -> Outline:
+    # The points gvar varies: the outline (or one point per component), then four phantom points.
+    var xs: List[Float64] = []
+    var ys: List[Float64] = []
+    var ends: List[Int] = []
+    if g.contours >= 0:
+        set xs = g.xs
+        set ys = g.ys
+        set ends = g.end_points
+    else:
+        var k = 0
+        for c in g.components:
+            set xs = list_push(xs, c.dx)
+            set ys = list_push(ys, c.dy)
+            set ends = list_push(ends, k)
+            set k = k + 1
+    let left = int_to_float(g.x_min - lsb)
+    let n = len(xs)
+    set xs = xs + [left, left + int_to_float(advance), 0.0, 0.0]
+    set ys = ys + [0.0, 0.0, 0.0, 0.0]
+    set ends = ends + [n, n + 1, n + 2, n + 3]
+    return Outline(xs, ys, ends)
+
+fn apply_gvar(o: Outline, tuples: List[Tuple], axis_tags: List[Text], location: List[Float64]) -> Outline:
+    let n = len(o.xs)
+    var sum_x: List[Float64] = []
+    var sum_y: List[Float64] = []
+    var have = false
+    # Axis order: fontTools pins axes in sorted tag order.
+    var order: List[Int] = list_argsort(axis_tags)
+    for t in tuples:
+        var drop = false
+        var factors: List[Float64] = []
+        for ai in order:
+            let lower = t.start[ai]
+            let peak = t.peak[ai]
+            let upper = t.end[ai]
+            if peak != 0.0:
+                if not (lower <= peak and peak <= upper) or (lower < 0.0 and upper > 0.0):
+                    set drop = true
+                else:
+                    let s = axis_scalar(location[ai], lower, peak, upper)
+                    if s == 0.0:
+                        set drop = true
+                    else:
+                        set factors = list_push(factors, s)
+        if drop:
+            continue
+        var dx = t.dx
+        var dy = t.dy
+        for f in factors:
+            var k = 0
+            var nx: List[Float64] = []
+            var ny: List[Float64] = []
+            while k < len(dx):
+                set nx = list_push(nx, dx[k] * f)
+                set ny = list_push(ny, dy[k] * f)
+                set k = k + 1
+            set dx = nx
+            set dy = ny
+        var full_x: List[Float64] = []
+        var full_y: List[Float64] = []
+        if t.all_points:
+            set full_x = dx
+            set full_y = dy
+            while len(full_x) < n:
+                set full_x = list_push(full_x, 0.0)
+                set full_y = list_push(full_y, 0.0)
+        else:
+            var present: List[Bool] = []
+            var vx: List[Float64] = []
+            var vy: List[Float64] = []
+            var k = 0
+            while k < n:
+                set present = list_push(present, false)
+                set vx = list_push(vx, 0.0)
+                set vy = list_push(vy, 0.0)
+                set k = k + 1
+            set k = 0
+            while k < len(t.points):
+                let p = t.points[k]
+                if p < n:
+                    set present = list_set(present, p, true)
+                    set vx = list_set(vx, p, dx[k])
+                    set vy = list_set(vy, p, dy[k])
+                set k = k + 1
+            var start = 0
+            for e in o.ends:
+                let stop = e + 1
+                set full_x = full_x + iup_contour(list_slice(present, start, stop), list_slice(vx, start, stop), list_slice(o.xs, start, stop))
+                set full_y = full_y + iup_contour(list_slice(present, start, stop), list_slice(vy, start, stop), list_slice(o.ys, start, stop))
+                set start = stop
+        if not have:
+            set sum_x = full_x
+            set sum_y = full_y
+            set have = true
+        else:
+            var k = 0
+            while k < n:
+                set sum_x = list_set(sum_x, k, sum_x[k] + full_x[k])
+                set sum_y = list_set(sum_y, k, sum_y[k] + full_y[k])
+                set k = k + 1
+    if not have:
+        return o
+    var xs: List[Float64] = []
+    var ys: List[Float64] = []
+    var k = 0
+    while k < n:
+        set xs = list_push(xs, o.xs[k] + sum_x[k])
+        set ys = list_push(ys, o.ys[k] + sum_y[k])
+        set k = k + 1
+    return Outline(xs, ys, o.ends)
+
+record Placed:
+    glyph: FontGlyph
+    advance: Int
+    lsb: Int
+
+fn float_bounds(xs: List[Float64], ys: List[Float64]) -> List[Int]:
+    if len(xs) == 0:
+        return [0, 0, 0, 0]
+    var a = xs[0]
+    var b = ys[0]
+    var c = xs[0]
+    var e = ys[0]
+    var i = 1
+    while i < len(xs):
+        if xs[i] < a:
+            set a = xs[i]
+        if xs[i] > c:
+            set c = xs[i]
+        if ys[i] < b:
+            set b = ys[i]
+        if ys[i] > e:
+            set e = ys[i]
+        set i = i + 1
+    return [ot_round(a), ot_round(b), ot_round(c), ot_round(e)]
+
+fn is_integral(v: Float64) -> Bool:
+    return math_floor(v) == v
+
+fn composite_points(done: Map[Text, Placed], g: FontGlyph, depth: Int) -> List[List[Float64]]:
+    # The composite's points in its own space for its bounds, as fontTools' getCoordinates with
+    # round=otRound: a simple component's points are rounded before its transform, an XY offset is
+    # rounded, the transform comes before the offset (the default, unscaled component offset), and
+    # nested composites are not rounded until the end.
+    var xs: List[Float64] = []
+    var ys: List[Float64] = []
+    if depth > 16:
+        return [xs, ys]
+    for c in g.components:
+        let key = int_to_text(c.glyph)
+        if map_has(done, key):
+            let sub = done[key].glyph
+            var px: List[Float64] = []
+            var py: List[Float64] = []
+            if sub.contours >= 0:
+                var k = 0
+                while k < len(sub.xs):
+                    set px = list_push(px, int_to_float(ot_round(sub.xs[k])))
+                    set py = list_push(py, int_to_float(ot_round(sub.ys[k])))
+                    set k = k + 1
+            else:
+                let inner = composite_points(done, sub, depth + 1)
+                set px = inner[0]
+                set py = inner[1]
+            let mx = int_to_float(ot_round(c.dx))
+            let my = int_to_float(ot_round(c.dy))
+            var k = 0
+            while k < len(px):
+                var x = px[k]
+                var y = py[k]
+                if len(c.transform) == 4:
+                    let tx = x * c.transform[0] + y * c.transform[2]
+                    let ty = x * c.transform[1] + y * c.transform[3]
+                    set x = tx
+                    set y = ty
+                set xs = list_push(xs, x + mx)
+                set ys = list_push(ys, y + my)
+                set k = k + 1
+    return [xs, ys]
+
+fn composite_bounds(done: Map[Text, Placed], g: FontGlyph) -> List[Int]:
+    var simple = true
+    for c in g.components:
+        if len(c.transform) == 4 or int_and(c.flags, 2) == 0 or not is_integral(c.dx) or not is_integral(c.dy):
+            set simple = false
+    if simple:
+        var have = false
+        var b = [0, 0, 0, 0]
+        for c in g.components:
+            let key = int_to_text(c.glyph)
+            if map_has(done, key):
+                let sub = done[key].glyph
+                if not (sub.y_min == sub.y_max and sub.x_min == sub.x_max):
+                    let x = math_floor_int(c.dx)
+                    let y = math_floor_int(c.dy)
+                    let box = [sub.x_min + x, sub.y_min + y, sub.x_max + x, sub.y_max + y]
+                    if not have:
+                        set b = box
+                        set have = true
+                    else:
+                        if box[0] < b[0]:
+                            set b = list_set(b, 0, box[0])
+                        if box[1] < b[1]:
+                            set b = list_set(b, 1, box[1])
+                        if box[2] > b[2]:
+                            set b = list_set(b, 2, box[2])
+                        if box[3] > b[3]:
+                            set b = list_set(b, 3, box[3])
+        return b
+    let pts = composite_points(done, g, 0)
+    return float_bounds(pts[0], pts[1])
+
+fn depth_of(font: Font, glyph: Int, seen: Int) -> Int:
+    if seen > 16:
+        return seen
+    match font_glyph(font, glyph):
+        Ok(g):
+            if g.contours >= 0:
+                return 0
+            var best = 0
+            for c in g.components:
+                let d = depth_of(font, c.glyph, seen + 1) + 1
+                if d > best:
+                    set best = d
+            return best
+        Err(_):
+            return 0
+
+fn closure(font: Font, glyphs: List[Int]) -> Result[List[Int], StdError]:
+    var keep: Map[Text, Bool] = {"0": true}
+    var queue = glyphs
+    while len(queue) > 0:
+        let g = queue[len(queue) - 1]
+        set queue = list_slice(queue, 0, len(queue) - 1)
+        if g < 0 or g >= font.num_glyphs:
+            return Err(ferr("E_FONT_ARGUMENT", f"glyph {g} is not in the font"))
+        let key = int_to_text(g)
+        if not map_has(keep, key) or g == 0:
+            set keep = map_set(keep, key, true)
+            let gl = font_glyph(font, g)?
+            for c in gl.components:
+                if not map_has(keep, int_to_text(c.glyph)):
+                    set queue = list_push(queue, c.glyph)
+    var out: List[Int] = []
+    for k in keep:
+        set out = list_push(out, unwrap(text_parse_integer(k)))
+    return Ok(sort(out))
+
+fn instance_glyphs(font: Font, location: List[Float64], axis_tags: List[Text], glyphs: List[Int]) -> Result[Map[Text, Placed], StdError]:
+    let gv = gvar_read(font)?
+    # Simple glyphs first, then composites by depth, as fontTools does.
+    var ordered: List[List[Int]] = []
+    for g in glyphs:
+        set ordered = list_push(ordered, [depth_of(font, g, 0), g])
+    var keys: List[Int] = []
+    for p in ordered:
+        set keys = list_push(keys, p[0] * 1000000 + p[1])
+    var done: Map[Text, Placed] = {}
+    for idx in list_argsort(keys):
+        let gid = ordered[idx][1]
+        let g = font_glyph(font, gid)?
+        let am = font_advance(font, gid)?
+        var placed = Placed(g, am[0], am[1])
+        match gv:
+            Some(v):
+                let o = glyph_outline(g, am[0], am[1])
+                let tuples = gvar_tuples(v, gid, len(o.xs))?
+                let moved = apply_gvar(o, tuples, axis_tags, location)
+                let n = len(moved.xs) - 4
+                var ng = g
+                if g.contours >= 0:
+                    let bb = float_bounds(list_slice(moved.xs, 0, n), list_slice(moved.ys, 0, n))
+                    set ng = FontGlyph(g.contours, g.end_points, g.on_curve, list_slice(moved.xs, 0, n), list_slice(moved.ys, 0, n), g.instructions, g.components, bb[0], bb[1], bb[2], bb[3])
+                    if g.contours == 0:
+                        set ng = FontGlyph(0, g.end_points, g.on_curve, g.xs, g.ys, g.instructions, g.components, 0, 0, 0, 0)
+                else:
+                    var comps: List[FontComponent] = []
+                    var k = 0
+                    for c in g.components:
+                        if int_and(c.flags, 2) == 2:
+                            set comps = list_push(comps, FontComponent(c.flags, c.glyph, moved.xs[k], moved.ys[k], c.arg1, c.arg2, c.transform))
+                        else:
+                            set comps = list_push(comps, c)
+                        set k = k + 1
+                    let with_comps = FontGlyph(-1, g.end_points, g.on_curve, g.xs, g.ys, g.instructions, comps, g.x_min, g.y_min, g.x_max, g.y_max)
+                    let bb = composite_bounds(done, with_comps)
+                    set ng = FontGlyph(-1, g.end_points, g.on_curve, g.xs, g.ys, g.instructions, comps, bb[0], bb[1], bb[2], bb[3])
+                let left = moved.xs[n]
+                let right = moved.xs[n + 1]
+                var adv = ot_round(right - left)
+                if adv < 0:
+                    set adv = 0
+                set placed = Placed(ng, adv, ot_round(int_to_float(ng.x_min) - left))
+            None:
+                pass
+        set done = map_set(done, int_to_text(gid), placed)
+    return Ok(done)
+
+# ---- Item variation stores (HVAR, MVAR) -----------------------------------------------------------
+
+fn ivs_delta(d: Bytes, store: Int, outer: Int, inner: Int, location: List[Float64]) -> Result[Float64, StdError]:
+    let _ = need(d, store + 8, "an item variation store")?
+    let regions = store + u32(d, store + 2)
+    let data_count = u16(d, store + 6)
+    if outer >= data_count:
+        return Ok(0.0)
+    let data = store + u32(d, store + 8 + outer * 4)
+    let _a = need(d, data + 6, "item variation data")?
+    let items = u16(d, data)
+    let word_raw = u16(d, data + 2)
+    let long_words = int_and(word_raw, 0x8000) == 0x8000
+    let word_count = int_and(word_raw, 0x7FFF)
+    let region_count = u16(d, data + 4)
+    if inner >= items:
+        return Ok(0.0)
+    var wide = 2
+    var narrow = 1
+    if long_words:
+        set wide = 4
+        set narrow = 2
+    let row_size = word_count * wide + (region_count - word_count) * narrow
+    let row = data + 6 + region_count * 2 + inner * row_size
+    let _b = need(d, row + row_size, "item variation data")?
+    let axis_count = u16(d, regions)
+    var total = 0.0
+    var r = 0
+    var at = row
+    while r < region_count:
+        var delta = 0
+        if r < word_count:
+            if long_words:
+                set delta = i32(d, at)
+            else:
+                set delta = i16(d, at)
+            set at = at + wide
+        else:
+            if long_words:
+                set delta = i16(d, at)
+            else:
+                set delta = u8(d, at)
+                if delta >= 128:
+                    set delta = delta - 256
+            set at = at + narrow
+        let region = u16(d, data + 6 + r * 2)
+        var scalar = 1.0
+        var k = 0
+        while k < axis_count:
+            let ra = regions + 4 + (region * axis_count + k) * 6
+            let _c = need(d, ra + 6, "a variation region")?
+            let lower = f2dot14(d, ra)
+            let peak = f2dot14(d, ra + 2)
+            let upper = f2dot14(d, ra + 4)
+            if peak != 0.0 and not (lower > peak or peak > upper or (lower < 0.0 and upper > 0.0)):
+                set scalar = scalar * axis_scalar(location[k], lower, peak, upper)
+            set k = k + 1
+        set total = total + int_to_float(delta) * scalar
+        set r = r + 1
+    return Ok(total)
+
+fn mvar_deltas(font: Font, location: List[Float64]) -> Result[Map[Text, Int], StdError]:
+    var out: Map[Text, Int] = {}
+    if not font_has(font, "MVAR"):
+        return Ok(out)
+    let m = font_table(font, "MVAR")?
+    let _ = need(m, 12, "MVAR")?
+    let rec_size = u16(m, 6)
+    let count = u16(m, 8)
+    let store = u16(m, 10)
+    let _r = need(m, 12 + count * rec_size, "MVAR records")?
+    var i = 0
+    while i < count:
+        let at = 12 + i * rec_size
+        let tag = tag_at(m, at)
+        let delta = ivs_delta(m, store, u16(m, at + 4), u16(m, at + 6), location)?
+        set out = map_set(out, tag, ot_round(delta))
+        set i = i + 1
+    return Ok(out)
+
+pub fn font_variable_advance(font: Font, glyph: Int, axes: Map[Text, Float64]) -> Result[Float64, StdError]:
+    # The horizontal advance of a glyph at the axis values given, unrounded, from hmtx and HVAR
+    # (its advance mapping, or the glyph id when the table has none): what a layout measures
+    # without instancing the font. A font without HVAR gives the hmtx advance.
+    if glyph < 0 or glyph >= font.num_glyphs:
+        return Err(ferr("E_FONT_ARGUMENT", f"glyph {glyph} is not in the font"))
+    let base = int_to_float(font_advance(font, glyph)?[0])
+    if not font_has(font, "HVAR"):
+        return Ok(base)
+    let location = font_normalize(font, axes)?
+    let h = font_table(font, "HVAR")?
+    let _ = need(h, 20, "HVAR")?
+    let store = u32(h, 4)
+    let map = u32(h, 8)
+    var outer = 0
+    var inner = glyph
+    if map != 0:
+        let _m = need(h, map + 4, "HVAR advance mapping")?
+        let format = u8(h, map)
+        let entry_format = u8(h, map + 1)
+        var count = u16(h, map + 2)
+        var first = map + 4
+        if format == 1:
+            let _m1 = need(h, map + 6, "HVAR advance mapping")?
+            set count = u32(h, map + 2)
+            set first = map + 6
+        if count == 0:
+            return Err(ferr("E_FONT_TABLE", "HVAR has an empty advance mapping"))
+        let size = int_and(int_shift_right(entry_format, 4), 3) + 1
+        let inner_bits = int_and(entry_format, 15) + 1
+        var index = glyph
+        if index >= count:
+            set index = count - 1
+        let _e = need(h, first + (index + 1) * size, "HVAR advance mapping")?
+        var entry = 0
+        var k = 0
+        while k < size:
+            set entry = entry * 256 + u8(h, first + index * size + k)
+            set k = k + 1
+        set outer = int_shift_right(entry, inner_bits)
+        set inner = int_and(entry, int_shift_left(1, inner_bits) - 1)
+    return Ok(base + ivs_delta(h, store, outer, inner, location)?)
+
+fn patch16(d: Bytes, at: Int, value: Int) -> Bytes:
+    if at + 2 > len(d):
+        return d
+    return bytes_join([slice(d, 0, at), bytes_from_ints(w16(value)), slice(d, at + 2, len(d))])
+
+fn apply_mvar(font: Font, tag: Text, body: Bytes, deltas: Map[Text, Int]) -> Bytes:
+    var d = body
+    if tag == "OS/2":
+        let fields = [["hasc", "68"], ["hdsc", "70"], ["hlgp", "72"], ["hcla", "74"], ["hcld", "76"], ["xhgt", "86"], ["cpht", "88"], ["sbxs", "10"], ["sbys", "12"], ["sbxo", "14"], ["sbyo", "16"], ["spxs", "18"], ["spys", "20"], ["spxo", "22"], ["spyo", "24"], ["strs", "26"], ["stro", "28"]]
+        for f in fields:
+            if map_has(deltas, f[0]):
+                let at = unwrap(text_parse_integer(f[1]))
+                if at + 2 <= len(d):
+                    set d = patch16(d, at, i16(d, at) + deltas[f[0]])
+        # hasc/hdsc/hlgp are sTypoAscender/Descender/LineGap at 68/70/72; hcla/hcld usWinAscent/Descent.
+    else if tag == "post":
+        if map_has(deltas, "unds"):
+            set d = patch16(d, 10, i16(d, 10) + deltas["unds"])
+        if map_has(deltas, "unds") or map_has(deltas, "undo"):
+            if map_has(deltas, "undo"):
+                set d = patch16(d, 8, i16(d, 8) + deltas["undo"])
+    else if tag == "hhea":
+        if map_has(deltas, "hcrs"):
+            set d = patch16(d, 18, i16(d, 18) + deltas["hcrs"])
+        if map_has(deltas, "hcrn"):
+            set d = patch16(d, 20, i16(d, 20) + deltas["hcrn"])
+        if map_has(deltas, "hcof"):
+            set d = patch16(d, 22, i16(d, 22) + deltas["hcof"])
+    return d
+
+# ---- Writing -------------------------------------------------------------------------------------
+
+fn dropped_tag(tag: Text) -> Bool:
+    let drop = ["fvar", "avar", "gvar", "cvar", "HVAR", "VVAR", "MVAR", "STAT", "GSUB", "GPOS", "GDEF", "DSIG", "hdmx", "LTSH", "VDMX", "kern"]
+    return list_contains(drop, tag)
+
+fn build_font(font: Font, placed: Map[Text, Placed], kept: List[Int], ids: Map[Text, Int], location: List[Float64], subset: Bool) -> Result[Bytes, StdError]:
+    var glyf_parts: List[Bytes] = []
+    var loca: List[Int] = [0]
+    var total = 0
+    var hmtx: List[Int] = []
+    var x_min = 32767
+    var y_min = 32767
+    var x_max = -32768
+    var y_max = -32768
+    var adv_max = 0
+    var min_lsb = 32767
+    var min_rsb = 32767
+    var max_extent = -32768
+    var max_points = 0
+    var max_contours = 0
+    var max_comp_points = 0
+    var max_comp_contours = 0
+    var max_components = 0
+    for gid in kept:
+        let p = placed[int_to_text(gid)]
+        let g = p.glyph
+        let body = pad4(encode_glyph(g, ids))
+        set glyf_parts = list_push(glyf_parts, body)
+        set total = total + len(body)
+        set loca = list_push(loca, total)
+        set hmtx = hmtx + w16(p.advance) + w16(p.lsb)
+        if p.advance > adv_max:
+            set adv_max = p.advance
+        let nonempty = g.contours != 0 or len(g.components) > 0
+        if nonempty:
+            if g.x_min < x_min:
+                set x_min = g.x_min
+            if g.y_min < y_min:
+                set y_min = g.y_min
+            if g.x_max > x_max:
+                set x_max = g.x_max
+            if g.y_max > y_max:
+                set y_max = g.y_max
+            if p.lsb < min_lsb:
+                set min_lsb = p.lsb
+            let rsb = p.advance - p.lsb - (g.x_max - g.x_min)
+            if rsb < min_rsb:
+                set min_rsb = rsb
+            let ext = p.lsb + (g.x_max - g.x_min)
+            if ext > max_extent:
+                set max_extent = ext
+        if g.contours > 0:
+            if len(g.xs) > max_points:
+                set max_points = len(g.xs)
+            if g.contours > max_contours:
+                set max_contours = g.contours
+        if len(g.components) > max_components:
+            set max_components = len(g.components)
+    if x_min > x_max:
+        set x_min = 0
+        set y_min = 0
+        set x_max = 0
+        set y_max = 0
+        set min_lsb = 0
+        set min_rsb = 0
+        set max_extent = 0
+    let glyf = bytes_join(glyf_parts)
+    var loca_bytes: List[Int] = []
+    for o in loca:
+        set loca_bytes = loca_bytes + w32(o)
+    let n = len(kept)
+    let mv = mvar_deltas(font, location)?
+    var out: List[List[Bytes]] = []
+    for tag in font.order:
+        if dropped_tag(tag) or tag == "glyf" or tag == "loca" or tag == "hmtx" or tag == "DSIG":
+            continue
+        var body = font_table(font, tag)?
+        if tag == "head":
+            set body = patch16(body, 50, 1)
+            set body = patch16(body, 36, x_min)
+            set body = patch16(body, 38, y_min)
+            set body = patch16(body, 40, x_max)
+            set body = patch16(body, 42, y_max)
+        else if tag == "hhea":
+            set body = apply_mvar(font, tag, body, mv)
+            set body = patch16(body, 10, adv_max)
+            set body = patch16(body, 12, min_lsb)
+            set body = patch16(body, 14, min_rsb)
+            set body = patch16(body, 16, max_extent)
+            set body = patch16(body, 34, n)
+        else if tag == "maxp":
+            set body = patch16(body, 4, n)
+            if len(body) >= 32 and subset:
+                set body = patch16(body, 6, max_points)
+                set body = patch16(body, 8, max_contours)
+                set body = patch16(body, 28, max_components)
+        else if tag == "OS/2":
+            set body = apply_mvar(font, tag, body, mv)
+        else if tag == "post":
+            set body = apply_mvar(font, tag, body, mv)
+            if subset and len(body) >= 32:
+                set body = bytes_join([bytes_from_ints([0, 3, 0, 0]), slice(body, 4, 32)])
+        else if tag == "cmap" and subset:
+            set body = subset_cmap(font, ids)?
+        else if (tag == "cvt " or tag == "fpgm" or tag == "prep" or tag == "gasp" or tag == "name") or not subset:
+            pass
+        else if subset:
+            continue
+        set out = list_push(out, [bytes_from_text(tag), body])
+    if subset:
+        var has_cmap = false
+        for t in font.order:
+            if t == "cmap":
+                set has_cmap = true
+        if not has_cmap:
+            set out = list_push(out, [bytes_from_text("cmap"), subset_cmap(font, ids)?])
+    set out = list_push(out, [bytes_from_text("glyf"), glyf])
+    set out = list_push(out, [bytes_from_text("loca"), bytes_from_ints(loca_bytes)])
+    set out = list_push(out, [bytes_from_text("hmtx"), bytes_from_ints(hmtx)])
+    return Ok(sfnt_build(0x00010000, out))
+
+fn subset_cmap(font: Font, ids: Map[Text, Int]) -> Result[Bytes, StdError]:
+    # One format 12 subtable (3, 10) and one format 4 (3, 1) for the BMP, for the kept glyphs.
+    var pairs: List[List[Int]] = []
+    if font_has(font, "cmap"):
+        let cm = font_cmap(font)?
+        for cp in cm:
+            let g = int_to_text(cm[cp])
+            if map_has(ids, g) and ids[g] != 0:
+                set pairs = list_push(pairs, [unwrap(text_parse_integer(cp)), ids[g]])
+    var keys: List[Int] = []
+    for p in pairs:
+        set keys = list_push(keys, p[0])
+    var sorted: List[List[Int]] = []
+    for i in list_argsort(keys):
+        set sorted = list_push(sorted, pairs[i])
+    var groups: List[Int] = []
+    var count12 = 0
+    var i = 0
+    while i < len(sorted):
+        var j = i
+        while j + 1 < len(sorted) and sorted[j + 1][0] == sorted[j][0] + 1 and sorted[j + 1][1] == sorted[j][1] + 1:
+            set j = j + 1
+        set groups = groups + w32(sorted[i][0]) + w32(sorted[j][0]) + w32(sorted[i][1])
+        set count12 = count12 + 1
+        set i = j + 1
+    let f12 = w16(12) + w16(0) + w32(16 + count12 * 12) + w32(0) + w32(count12) + groups
+    # Format 4: one segment per BMP code point (simple, valid), plus the 0xFFFF terminator.
+    var bmp: List[List[Int]] = []
+    for p in sorted:
+        if p[0] < 0xFFFF:
+            set bmp = list_push(bmp, p)
+    let segs = len(bmp) + 1
+    var power = 1
+    var log2 = 0
+    while power * 2 <= segs:
+        set power = power * 2
+        set log2 = log2 + 1
+    var ends: List[Int] = []
+    var starts: List[Int] = []
+    var deltas: List[Int] = []
+    var offsets: List[Int] = []
+    for p in bmp:
+        set ends = ends + w16(p[0])
+        set starts = starts + w16(p[0])
+        set deltas = deltas + w16((p[1] - p[0] + 65536) % 65536)
+        set offsets = offsets + w16(0)
+    set ends = ends + w16(0xFFFF)
+    set starts = starts + w16(0xFFFF)
+    set deltas = deltas + w16(1)
+    set offsets = offsets + w16(0)
+    let len4 = 16 + segs * 8
+    let f4 = w16(4) + w16(len4) + w16(0) + w16(segs * 2) + w16(power * 2) + w16(log2) + w16(segs * 2 - power * 2) + ends + w16(0) + starts + deltas + offsets
+    let header = w16(0) + w16(2) + w16(3) + w16(1) + w32(20) + w16(3) + w16(10) + w32(20 + len(f4))
+    return Ok(bytes_from_ints(header + f4 + f12))
+
+fn all_glyphs(font: Font) -> List[Int]:
+    var out: List[Int] = []
+    var i = 0
+    while i < font.num_glyphs:
+        set out = list_push(out, i)
+        set i = i + 1
+    return out
+
+fn axis_tags(font: Font) -> Result[List[Text], StdError]:
+    var out: List[Text] = []
+    for a in font_axes(font)?:
+        set out = list_push(out, a.tag)
+    return Ok(out)
+
+pub fn font_instance(font: Font, axes: Map[Text, Float64]) -> Result[Bytes, StdError]:
+    if not font_has(font, "glyf"):
+        return Err(ferr("E_FONT_MISSING", "instancing needs glyf outlines (CFF2 is not instanced)"))
+    let location = font_normalize(font, axes)?
+    let tags = axis_tags(font)?
+    let glyphs = all_glyphs(font)
+    let placed = instance_glyphs(font, location, tags, glyphs)?
+    var ids: Map[Text, Int] = {}
+    for g in glyphs:
+        set ids = map_set(ids, int_to_text(g), g)
+    return build_font(font, placed, glyphs, ids, location, false)
+
+pub fn font_subset(font: Font, glyphs: List[Int]) -> Result[FontSubset, StdError]:
+    return font_instance_subset(font, {}, glyphs)
+
+pub fn font_instance_subset(font: Font, axes: Map[Text, Float64], glyphs: List[Int]) -> Result[FontSubset, StdError]:
+    if not font_has(font, "glyf"):
+        return Err(ferr("E_FONT_MISSING", "subsetting writes TrueType and needs glyf outlines"))
+    let kept = closure(font, glyphs)?
+    var location: List[Float64] = []
+    var tags: List[Text] = []
+    if font_has(font, "fvar"):
+        set location = font_normalize(font, axes)?
+        set tags = axis_tags(font)?
+    var placed: Map[Text, Placed] = {}
+    if len(location) > 0:
+        set placed = instance_glyphs(font, location, tags, kept)?
+    else:
+        for g in kept:
+            let am = font_advance(font, g)?
+            set placed = map_set(placed, int_to_text(g), Placed(font_glyph(font, g)?, am[0], am[1]))
+    var ids: Map[Text, Int] = {}
+    var i = 0
+    while i < len(kept):
+        set ids = map_set(ids, int_to_text(kept[i]), i)
+        set i = i + 1
+    let bytes = build_font(font, placed, kept, ids, location, true)?
+    return Ok(FontSubset(bytes, ids, kept))
+
+# ---- CFF -----------------------------------------------------------------------------------------
+
+pub fn font_cff_index(d: Bytes, at: Int) -> Result[List[Int], StdError]:
+    # The offsets of a CFF INDEX at `at`: [end of the INDEX, item start, item start, ..., item end].
+    let _ = need(d, at + 2, "a CFF INDEX")?
+    let count = u16(d, at)
+    if count == 0:
+        return Ok([at + 2])
+    let _a = need(d, at + 3, "a CFF INDEX")?
+    let size = u8(d, at + 2)
+    if size < 1 or size > 4:
+        return Err(ferr("E_FONT_FORMAT", "a CFF INDEX offset size outside 1 to 4"))
+    let base = at + 3 + (count + 1) * size - 1
+    let _b = need(d, at + 3 + (count + 1) * size, "a CFF INDEX")?
+    var offs: List[Int] = []
+    var i = 0
+    while i <= count:
+        let p = at + 3 + i * size
+        var v = 0
+        var k = 0
+        while k < size:
+            set v = v * 256 + u8(d, p + k)
+            set k = k + 1
+        set offs = list_push(offs, base + v)
+        set i = i + 1
+    let end = offs[count]
+    let _c = need(d, end, "a CFF INDEX")?
+    return Ok([end] + offs)
+
+pub fn font_cff_glyph_count(font: Font) -> Result[Int, StdError]:
+    # Reads the CFF header, Name INDEX, Top DICT INDEX and the CharStrings INDEX the Top DICT points to.
+    let c = font_table(font, "CFF ")?
+    let _ = need(c, 4, "CFF")?
+    let header = c[2]
+    let names = font_cff_index(c, header)?
+    let tops = font_cff_index(c, names[0])?
+    if len(tops) < 3:
+        return Err(ferr("E_FONT_FORMAT", "CFF has no Top DICT"))
+    let dict = slice(c, tops[1], tops[2])
+    let at = cff_dict_operand(dict, 17)?
+    let cs = font_cff_index(c, at)?
+    return Ok(len(cs) - 2)
+
+fn cff_dict_operand(d: Bytes, op: Int) -> Result[Int, StdError]:
+    var stack: List[Int] = []
+    var i = 0
+    while i < len(d):
+        let b = u8(d, i)
+        if b <= 21:
+            var code = b
+            if b == 12:
+                set code = 1200 + u8(d, i + 1)
+                set i = i + 1
+            if code == op and len(stack) > 0:
+                return Ok(stack[len(stack) - 1])
+            set stack = []
+            set i = i + 1
+        else if b == 28:
+            set stack = list_push(stack, i16(d, i + 1))
+            set i = i + 3
+        else if b == 29:
+            set stack = list_push(stack, i32(d, i + 1))
+            set i = i + 5
+        else if b == 30:
+            set i = i + 1
+            while i < len(d) and int_and(u8(d, i), 15) != 15 and int_shift_right(u8(d, i), 4) != 15:
+                set i = i + 1
+            set stack = list_push(stack, 0)
+            set i = i + 1
+        else if b >= 32 and b <= 246:
+            set stack = list_push(stack, b - 139)
+            set i = i + 1
+        else if b >= 247 and b <= 250:
+            set stack = list_push(stack, (b - 247) * 256 + u8(d, i + 1) + 108)
+            set i = i + 2
+        else if b >= 251 and b <= 254:
+            set stack = list_push(stack, -(b - 251) * 256 - u8(d, i + 1) - 108)
+            set i = i + 2
+        else:
+            set i = i + 1
+    return Err(ferr("E_FONT_FORMAT", f"the CFF DICT has no operator {op}"))
+
+# ---- MATH (OpenType 1.9, MATH table) --------------------------------------------------------------
+
+fn math_constant_names() -> List[Text]:
+    return ["ScriptPercentScaleDown", "ScriptScriptPercentScaleDown", "DelimitedSubFormulaMinHeight", "DisplayOperatorMinHeight", "MathLeading", "AxisHeight", "AccentBaseHeight", "FlattenedAccentBaseHeight", "SubscriptShiftDown", "SubscriptTopMax", "SubscriptBaselineDropMin", "SuperscriptShiftUp", "SuperscriptShiftUpCramped", "SuperscriptBottomMin", "SuperscriptBaselineDropMax", "SubSuperscriptGapMin", "SuperscriptBottomMaxWithSubscript", "SpaceAfterScript", "UpperLimitGapMin", "UpperLimitBaselineRiseMin", "LowerLimitGapMin", "LowerLimitBaselineDropMin", "StackTopShiftUp", "StackTopDisplayStyleShiftUp", "StackBottomShiftDown", "StackBottomDisplayStyleShiftDown", "StackGapMin", "StackDisplayStyleGapMin", "StretchStackTopShiftUp", "StretchStackBottomShiftDown", "StretchStackGapAboveMin", "StretchStackGapBelowMin", "FractionNumeratorShiftUp", "FractionNumeratorDisplayStyleShiftUp", "FractionDenominatorShiftDown", "FractionDenominatorDisplayStyleShiftDown", "FractionNumeratorGapMin", "FractionNumDisplayStyleGapMin", "FractionRuleThickness", "FractionDenominatorGapMin", "FractionDenomDisplayStyleGapMin", "SkewedFractionHorizontalGap", "SkewedFractionVerticalGap", "OverbarVerticalGap", "OverbarRuleThickness", "OverbarExtraAscender", "UnderbarVerticalGap", "UnderbarRuleThickness", "UnderbarExtraDescender", "RadicalVerticalGap", "RadicalDisplayStyleVerticalGap", "RadicalRuleThickness", "RadicalExtraAscender", "RadicalKernBeforeDegree", "RadicalKernAfterDegree", "RadicalDegreeBottomRaisePercent"]
+
+fn math_value_map(d: Bytes, off: Int) -> Result[Map[Text, Int], StdError]:
+    # A table of coverage + MathValueRecords (italics corrections, top accent attachment).
+    var out: Map[Text, Int] = {}
+    if off == 0:
+        return Ok(out)
+    let _ = need(d, off + 4, "a MATH value table")?
+    let glyphs = coverage(d, off + u16(d, off))?
+    let count = u16(d, off + 2)
+    let _a = need(d, off + 4 + count * 4, "a MATH value table")?
+    var i = 0
+    while i < count and i < len(glyphs):
+        set out = map_set(out, int_to_text(glyphs[i]), i16(d, off + 4 + i * 4))
+        set i = i + 1
+    return Ok(out)
+
+fn math_kern(d: Bytes, off: Int) -> Result[MathKern, StdError]:
+    let _ = need(d, off + 2, "a MathKern")?
+    let n = u16(d, off)
+    let _a = need(d, off + 2 + (n * 2 + 1) * 4, "a MathKern")?
+    var heights: List[Int] = []
+    var kerns: List[Int] = []
+    var i = 0
+    while i < n:
+        set heights = list_push(heights, i16(d, off + 2 + i * 4))
+        set i = i + 1
+    set i = 0
+    while i <= n:
+        set kerns = list_push(kerns, i16(d, off + 2 + n * 4 + i * 4))
+        set i = i + 1
+    return Ok(MathKern(heights, kerns))
+
+pub fn font_math(font: Font) -> Result[FontMath, StdError]:
+    let d = font_table(font, "MATH")?
+    let _ = need(d, 10, "MATH")?
+    let consts_at = u16(d, 4)
+    let info_at = u16(d, 6)
+    let var_at = u16(d, 8)
+    var constants: Map[Text, Int] = {}
+    let names = math_constant_names()
+    let _c = need(d, consts_at + 4 + 2 * 2 + 51 * 4 + 2, "MATH constants")?
+    var i = 0
+    while i < len(names):
+        var v = 0
+        if i < 2:
+            set v = i16(d, consts_at + i * 2)
+        else if i < 4:
+            set v = u16(d, consts_at + i * 2)
+        else if i < 55:
+            set v = i16(d, consts_at + 8 + (i - 4) * 4)
+        else:
+            set v = i16(d, consts_at + 8 + 51 * 4)
+        set constants = map_set(constants, names[i], v)
+        set i = i + 1
+    var italics: Map[Text, Int] = {}
+    var accents: Map[Text, Int] = {}
+    var extended: Map[Text, Bool] = {}
+    var kerns: Map[Text, List[MathKern]] = {}
+    if info_at != 0:
+        let _i = need(d, info_at + 8, "MathGlyphInfo")?
+        let it = u16(d, info_at)
+        if it != 0:
+            set italics = math_value_map(d, info_at + it)?
+        let ta = u16(d, info_at + 2)
+        if ta != 0:
+            set accents = math_value_map(d, info_at + ta)?
+        let ex = u16(d, info_at + 4)
+        if ex != 0:
+            for g in coverage(d, info_at + ex)?:
+                set extended = map_set(extended, int_to_text(g), true)
+        let ki = u16(d, info_at + 6)
+        if ki != 0:
+            let base = info_at + ki
+            let _k = need(d, base + 4, "MathKernInfo")?
+            let glyphs = coverage(d, base + u16(d, base))?
+            let count = u16(d, base + 2)
+            let _l = need(d, base + 4 + count * 8, "MathKernInfo")?
+            var k = 0
+            while k < count and k < len(glyphs):
+                var corners: List[MathKern] = []
+                var c = 0
+                while c < 4:
+                    let o = u16(d, base + 4 + k * 8 + c * 2)
+                    if o == 0:
+                        let none: List[Int] = []
+                        set corners = list_push(corners, MathKern(none, [0]))
+                    else:
+                        set corners = list_push(corners, math_kern(d, base + o)?)
+                    set c = c + 1
+                set kerns = map_set(kerns, int_to_text(glyphs[k]), corners)
+                set k = k + 1
+    var vertical: Map[Text, List[MathVariant]] = {}
+    var horizontal: Map[Text, List[MathVariant]] = {}
+    var vassembly: Map[Text, MathAssembly] = {}
+    var hassembly: Map[Text, MathAssembly] = {}
+    var overlap = 0
+    if var_at != 0:
+        let v = var_at
+        let _v = need(d, v + 10, "MathVariants")?
+        set overlap = u16(d, v)
+        let vcov = u16(d, v + 2)
+        let hcov = u16(d, v + 4)
+        let vcount = u16(d, v + 6)
+        let hcount = u16(d, v + 8)
+        let _w = need(d, v + 10 + (vcount + hcount) * 2, "MathVariants")?
+        var vglyphs: List[Int] = []
+        if vcov != 0:
+            set vglyphs = coverage(d, v + vcov)?
+        var hglyphs: List[Int] = []
+        if hcov != 0:
+            set hglyphs = coverage(d, v + hcov)?
+        var k = 0
+        while k < vcount + hcount:
+            let off = u16(d, v + 10 + k * 2)
+            var g = -1
+            if k < vcount and k < len(vglyphs):
+                set g = vglyphs[k]
+            else if k >= vcount and k - vcount < len(hglyphs):
+                set g = hglyphs[k - vcount]
+            if off != 0 and g >= 0:
+                let c = v + off
+                let _x = need(d, c + 4, "MathGlyphConstruction")?
+                let asm_off = u16(d, c)
+                let n = u16(d, c + 2)
+                let _y = need(d, c + 4 + n * 4, "MathGlyphConstruction")?
+                var list: List[MathVariant] = []
+                var j = 0
+                while j < n:
+                    set list = list_push(list, MathVariant(u16(d, c + 4 + j * 4), u16(d, c + 6 + j * 4)))
+                    set j = j + 1
+                let key = int_to_text(g)
+                if k < vcount:
+                    set vertical = map_set(vertical, key, list)
+                else:
+                    set horizontal = map_set(horizontal, key, list)
+                if asm_off != 0:
+                    let a = c + asm_off
+                    let _z = need(d, a + 6, "GlyphAssembly")?
+                    let pc = u16(d, a + 4)
+                    let _q = need(d, a + 6 + pc * 10, "GlyphAssembly")?
+                    var parts: List[MathPart] = []
+                    var p = 0
+                    while p < pc:
+                        let at = a + 6 + p * 10
+                        set parts = list_push(parts, MathPart(u16(d, at), u16(d, at + 2), u16(d, at + 4), u16(d, at + 6), int_and(u16(d, at + 8), 1) == 1))
+                        set p = p + 1
+                    let asm = MathAssembly(i16(d, a), parts)
+                    if k < vcount:
+                        set vassembly = map_set(vassembly, key, asm)
+                    else:
+                        set hassembly = map_set(hassembly, key, asm)
+            set k = k + 1
+    return Ok(FontMath(constants, italics, accents, extended, kerns, overlap, vertical, horizontal, vassembly, hassembly))

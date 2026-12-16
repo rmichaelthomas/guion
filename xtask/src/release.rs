@@ -1735,6 +1735,7 @@ mod tests {
         let mut sources: Vec<std::path::PathBuf> = fs::read_dir(root.join("language/stdlib"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
             .collect();
         for doc in RELEASE_DOCS {
             if doc.ends_with(".md") {

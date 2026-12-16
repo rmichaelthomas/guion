@@ -628,6 +628,10 @@ fn main() -> Int:
     assert(unwrap(fugue_index_of(caught_up, ElementId(\"b\", 0))) == 2)
     assert(not is_some(fugue_index_of(caught_up, ElementId(\"a\", 1))))
     assert(not is_some(fugue_index_of(caught_up, ElementId(\"q\", 0))))
+    # A removed element's position is where it would stand; an unknown one has none.
+    assert(unwrap(fugue_position_of(caught_up, ElementId(\"a\", 1))) == 1)
+    assert(unwrap(fugue_position_of(caught_up, ElementId(\"b\", 0))) == 2)
+    assert(not is_some(fugue_position_of(caught_up, ElementId(\"q\", 0))))
     let id = unwrap(fugue_id_at(caught_up, 1))
     assert(id.origin == \"a\" and id.counter == 2)
     let slices = fugue_slices(caught_up)
@@ -681,6 +685,7 @@ fn main() -> Int:
     var index = 0
     while index < fugue_length(seq):
         assert(unwrap(fugue_index_of(seq, unwrap(fugue_id_at(seq, index)))) == index)
+        assert(unwrap(fugue_position_of(seq, unwrap(fugue_id_at(seq, index)))) == index)
         set index = index + 37
     return 0
 "
