@@ -1147,6 +1147,7 @@ std:merge — pub fn fugue_length(seq: Fugue) -> Int
 std:merge — pub fn fugue_pending(seq: Fugue) -> Int
 std:merge — pub fn fugue_id_at(seq: Fugue, index: Int) -> Result[ElementId, StdError]
 std:merge — pub fn fugue_index_of(seq: Fugue, id: ElementId) -> Option[Int]
+std:merge — pub fn fugue_position_of(seq: Fugue, id: ElementId) -> Option[Int]
 std:merge — pub fn fugue_slices(seq: Fugue) -> List[FugueSlice]
 std:merge — pub fn fugue_encode(seq: Fugue) -> Result[Bytes, StdError]
 std:merge — pub fn fugue_decode(data: Bytes) -> Result[Fugue, StdError]
@@ -2475,4 +2476,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:4566a8bb0397468e46b280191c30b304ef7c5befeccf0a8e82254c2ce5f2295d. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:833d6b4923783a3d3c3766e39153dad3a23d7721d79ccbe4e0787d4e82dbafd0. Validated by `cargo xtask agent-reference --check`. -->
