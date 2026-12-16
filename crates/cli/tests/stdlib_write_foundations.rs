@@ -32,13 +32,23 @@ fn write_foundations_conformance_passes() {
 #[test]
 fn the_shipped_hyphenation_patterns_are_listed_with_their_licences() {
     // Every pattern set in the index has its patterns and its licence text, and nothing else is there.
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../language/stdlib/hyphen_patterns");
+    let dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../language/stdlib/hyphen_patterns");
     let index = std::fs::read_to_string(dir.join("index.txt")).unwrap();
     let mut tags = Vec::new();
-    for line in index.lines().filter(|line| !line.starts_with('#') && !line.trim().is_empty()) {
+    for line in index
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+    {
         let tag = line.split(' ').next().unwrap().to_owned();
-        assert!(dir.join(format!("hyph-{tag}.pat.txt")).is_file(), "{tag} patterns");
-        assert!(dir.join(format!("hyph-{tag}.lic.txt")).is_file(), "{tag} licence");
+        assert!(
+            dir.join(format!("hyph-{tag}.pat.txt")).is_file(),
+            "{tag} patterns"
+        );
+        assert!(
+            dir.join(format!("hyph-{tag}.lic.txt")).is_file(),
+            "{tag} licence"
+        );
         tags.push(tag);
     }
     assert!(tags.len() >= 50, "{} sets", tags.len());

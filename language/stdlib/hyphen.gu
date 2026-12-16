@@ -170,12 +170,9 @@ pub fn hyphen_points(h: Hyphenator, word: Text) -> List[Int]:
             if values[p + 1] % 2 == 1:
                 set raw = list_push(raw, p)
             set p = p + 1
-    # The limit is computed once, before the loop: computing `n - h.right` inside it was
-    # miscompiled by the machine-code backend at Guion 7c83ce1 (write-foundations-verification.md).
-    let last = n - h.right
     var out: List[Int] = []
     for point in raw:
-        if point >= h.left and point <= last:
+        if point >= h.left and point <= n - h.right:
             set out = list_push(out, point)
     return out
 

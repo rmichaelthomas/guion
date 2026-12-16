@@ -1185,13 +1185,21 @@ impl<'a> Translator<'a> {
 
     fn finish(mut self, length: usize) -> RegisterProgram {
         let mut clean = vec![NO_ENTRY; length + 1];
+        let mut claimed = vec![false; length + 1];
         for (pc, instruction) in self.code.iter().enumerate() {
-            let position = &mut clean[instruction.start as usize];
-            if instruction.recipe == NO_RECIPE
-                && instruction.kind != Kind::Materialize
-                && *position == NO_ENTRY
-            {
-                *position = pc as u32;
+            let start = instruction.start as usize;
+            // The first instruction at a start owns it. If it cannot be entered (it needs the
+            // stack rebuilt), nothing after it with the same start may be either: that is the
+            // zero-fuel jump `emit_test_jump` puts after its branch, which stands for no
+            // original instruction, and entering there would skip the branch's test.
+            // A `Materialize` only makes deferred operands real, which they already are when
+            // the stack interpreter hands back, so it neither owns its start nor blocks it.
+            if claimed[start] || instruction.kind == Kind::Materialize {
+                continue;
+            }
+            claimed[start] = true;
+            if instruction.recipe == NO_RECIPE {
+                clean[start] = pc as u32;
             }
         }
         let resolve = |target: u32| clean.get(target as usize).copied().unwrap_or(NO_ENTRY);
