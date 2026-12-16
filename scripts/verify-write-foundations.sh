@@ -70,8 +70,12 @@ commit=$(git rev-parse --short HEAD)
   echo
   echo "Interpreter only, through MyMatters' bench harness (\`embedding/ios\`, rows \`gate_write_font\` and \`gate_write_pdf\`)."
   echo
+  if [ -z "$iphone$macrep" ]; then
+    echo "Not measured with this merge: the device figures are taken in MyMatters' single device session at the end of the Write build, where W6 judges them (MyMatters \`write-verification.md\`, section G)."
+  else
   echo "| Row | Device | ms | Detail |"
   echo "|---|---|---|---|"
+  fi
   for pair in "iPhone 14 Pro:$iphone" "Mac:$macrep"; do
     name=${pair%%:*}; file=${pair#*:}
     [ -n "$file" ] && [ -s "$file" ] || continue
