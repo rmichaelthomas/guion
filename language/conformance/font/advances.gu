@@ -1,0 +1,21 @@
+import "std:font"
+import "std:text"
+
+# Prints every glyph's advance from font_variable_advance (hmtx and HVAR), for compare_advances.py.
+# Arguments: font, then tag value pairs.
+
+fn main() -> Int:
+    let a = args()
+    let f = unwrap(font_read(unwrap(read_bytes(a[0]))))
+    var axes: Map[Text, Float64] = {}
+    var i = 1
+    while i + 1 < len(a):
+        set axes = map_set(axes, a[i], unwrap(text_parse_decimal(a[i + 1])))
+        set i = i + 2
+    var lines: List[Text] = []
+    var g = 0
+    while g < f.num_glyphs:
+        set lines = list_push(lines, float_to_text(unwrap(font_variable_advance(f, g, axes))))
+        set g = g + 1
+    print(text_join(lines, "\n"))
+    return 0

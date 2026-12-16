@@ -926,6 +926,7 @@ std:font — pub fn font_axes(font: Font) -> Result[List[FontAxis], StdError]
 std:font — pub fn font_glyph_class(font: Font, glyph: Int) -> Result[Int, StdError]
 std:font — pub fn font_glyph(font: Font, glyph: Int) -> Result[FontGlyph, StdError]
 std:font — pub fn font_normalize(font: Font, axes: Map[Text, Float64]) -> Result[List[Float64], StdError]
+std:font — pub fn font_variable_advance(font: Font, glyph: Int, axes: Map[Text, Float64]) -> Result[Float64, StdError]
 std:font — pub fn font_instance(font: Font, axes: Map[Text, Float64]) -> Result[Bytes, StdError]
 std:font — pub fn font_subset(font: Font, glyphs: List[Int]) -> Result[FontSubset, StdError]
 std:font — pub fn font_instance_subset(font: Font, axes: Map[Text, Float64], glyphs: List[Int]) -> Result[FontSubset, StdError]
@@ -1758,6 +1759,7 @@ E_FONT_ARGUMENT
 E_FONT_FORMAT
 E_FONT_LIMIT
 E_FONT_MISSING
+E_FONT_TABLE
 E_FONT_TRUNCATED
 E_FORMULA_ARITY
 E_FORMULA_FUNCTION
@@ -2473,4 +2475,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:c0190eb0d9f5c8a244f3a3ad91b19533ff66e3e3e20c1babaab33b7243e83a45. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:4566a8bb0397468e46b280191c30b304ef7c5befeccf0a8e82254c2ce5f2295d. Validated by `cargo xtask agent-reference --check`. -->

@@ -1973,6 +1973,49 @@ fn mvar_deltas(font: Font, location: List[Float64]) -> Result[Map[Text, Int], St
         set i = i + 1
     return Ok(out)
 
+pub fn font_variable_advance(font: Font, glyph: Int, axes: Map[Text, Float64]) -> Result[Float64, StdError]:
+    # The horizontal advance of a glyph at the axis values given, unrounded, from hmtx and HVAR
+    # (its advance mapping, or the glyph id when the table has none): what a layout measures
+    # without instancing the font. A font without HVAR gives the hmtx advance.
+    if glyph < 0 or glyph >= font.num_glyphs:
+        return Err(ferr("E_FONT_ARGUMENT", f"glyph {glyph} is not in the font"))
+    let base = int_to_float(font_advance(font, glyph)?[0])
+    if not font_has(font, "HVAR"):
+        return Ok(base)
+    let location = font_normalize(font, axes)?
+    let h = font_table(font, "HVAR")?
+    let _ = need(h, 20, "HVAR")?
+    let store = u32(h, 4)
+    let map = u32(h, 8)
+    var outer = 0
+    var inner = glyph
+    if map != 0:
+        let _m = need(h, map + 4, "HVAR advance mapping")?
+        let format = u8(h, map)
+        let entry_format = u8(h, map + 1)
+        var count = u16(h, map + 2)
+        var first = map + 4
+        if format == 1:
+            let _m1 = need(h, map + 6, "HVAR advance mapping")?
+            set count = u32(h, map + 2)
+            set first = map + 6
+        if count == 0:
+            return Err(ferr("E_FONT_TABLE", "HVAR has an empty advance mapping"))
+        let size = int_and(int_shift_right(entry_format, 4), 3) + 1
+        let inner_bits = int_and(entry_format, 15) + 1
+        var index = glyph
+        if index >= count:
+            set index = count - 1
+        let _e = need(h, first + (index + 1) * size, "HVAR advance mapping")?
+        var entry = 0
+        var k = 0
+        while k < size:
+            set entry = entry * 256 + u8(h, first + index * size + k)
+            set k = k + 1
+        set outer = int_shift_right(entry, inner_bits)
+        set inner = int_and(entry, int_shift_left(1, inner_bits) - 1)
+    return Ok(base + ivs_delta(h, store, outer, inner, location)?)
+
 fn patch16(d: Bytes, at: Int, value: Int) -> Bytes:
     if at + 2 > len(d):
         return d

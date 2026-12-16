@@ -1,16 +1,27 @@
-import "std:hyphen"
+# Known issue 64: a wrong result from the compiler, found while writing std:hyphen.
+# `guion run evaluation/development/hyphen/miscompile-repro.gu` prints [6, 10]; the right answer is
+# [6], because 10 > n - h.right = 11 - 3. At the end of hp, n is 11 and h.right is 3, and the same
+# comparison written as two nested `if`s, or with a third conjunct, or with a literal for h.left or
+# h.right, is right. The interpreter and machine code give the same wrong answer. Every line here is
+# needed (a line-by-line reduction removed nothing more), including the data.
 import "std:text"
-fn hp(h: Hyphenator, word: Text) -> List[Int]:
+record H:
+    left: Int
+    right: Int
+    patterns: Map[Text, List[Int]]
+    longest: Int
+    exceptions: Map[Text, List[Int]]
+fn hp(h: H, word: Text) -> List[Int]:
     let none: List[Int] = []
     let n = len(word)
     let lower = text_lower(word)
     if len(lower) != n:
         return none
     var raw: List[Int] = []
-    if map_has(h.exceptions, lower):
-        set raw = h.exceptions[lower]
+    if map_has(h.exceptions, word):
+        set raw = h.exceptions[word]
     else:
-        let w = "." + lower + "."
+        let w = "." + word + "."
         let m = n + 2
         var values: List[Int] = []
         var i = 0
@@ -42,5 +53,6 @@ fn hp(h: Hyphenator, word: Text) -> List[Int]:
             set out = list_push(out, point)
     return out
 fn main() -> Unit:
-    let h = unwrap(hyphen_load("pats", "et"))
-    print(hp(h, "khktraturaj"))
+    let e: Map[Text, List[Int]] = {}
+    let pats: Map[Text, List[Int]] = {"aj": [0, 1, 0], "arvestus": [5, 0, 0, 0, 0, 0, 0, 0, 0], "at": [0, 1, 0], "atu": [4, 0, 0, 0], "hk": [4, 0, 0], "hkt": [0, 0, 0, 4], "kh": [2, 1, 4], "kt": [2, 0, 0], "ktra": [0, 0, 2, 0, 0], "ra": [1, 0, 0], "tr": [2, 1, 0], "tu": [3, 0, 0], "turaj": [0, 0, 4, 0, 0, 0]}
+    print(hp(H(2, 3, pats, 8, e), "khktraturaj"))
