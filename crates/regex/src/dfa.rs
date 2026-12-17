@@ -17,6 +17,10 @@ use crate::hash::FxMap;
 /// Set on a transition entry that is not an ordinary state: unknown, dead, quit or match.
 const TAG: u32 = 1 << 31;
 const UNKNOWN: u32 = u32::MAX;
+/// What `quick_anchored` answers when it cannot say.
+pub const NO_ANSWER: usize = usize::MAX;
+/// What it answers when no match starts at `start`.
+pub const NO_MATCH: usize = usize::MAX - 1;
 const DEAD_INDEX: u32 = 0;
 const QUIT_INDEX: u32 = 1;
 const MATCH_DEAD_INDEX: u32 = 2;
@@ -57,6 +61,9 @@ fn is_word_byte(b: u8) -> bool {
 
 /// Whether the pattern can be run by the DFA at all.
 pub fn supported(nfa: &Nfa) -> bool {
+    if nfa.empty_loop_look {
+        return false;
+    }
     let crlf = look_bit(Look::StartCRLF) | look_bit(Look::EndCRLF);
     nfa.looks & crlf == 0
 }
@@ -718,6 +725,71 @@ impl LazyDfa {
         earliest: bool,
     ) -> Result<Option<usize>, GaveUp> {
         self.find_forward_stop(nfa, cache, hay, start, anchored, earliest, &mut 0, None)
+    }
+
+    /// The end of the leftmost-first match that starts exactly at `start` (or, unless `anchored`,
+    /// at or after it), when one is found over
+    /// states and transitions that are already built; `NO_MATCH` when none starts there; `NO_ANSWER`
+    /// for anything else (a missing transition, a byte the DFA does not handle), which the general
+    /// search then decides. A cheap first try for a short text.
+    #[inline]
+    pub fn quick_forward(
+        &self,
+        cache: &DfaCache,
+        hay: &[u8],
+        start: usize,
+        anchored: bool,
+    ) -> usize {
+        let mut ctx = self.ctx_after(Self::prev_byte(hay, start));
+        if ctx & CTX_HI != 0 {
+            ctx = if crate::looks::word_before_unicode(hay, start) {
+                CTX_WORD
+            } else {
+                0
+            };
+        }
+        let mut sid = cache.starts[usize::from(anchored) * CTXS + ctx as usize];
+        if sid == UNKNOWN {
+            return NO_ANSWER;
+        }
+        sid &= !TAG;
+        let trans = &cache.trans[..];
+        let mut last = NO_MATCH;
+        let mut at = start;
+        while at < hay.len() {
+            let n = trans[sid as usize + self.map[hay[at] as usize] as usize];
+            at += 1;
+            if n & TAG == 0 {
+                sid = n;
+                continue;
+            }
+            if n == UNKNOWN {
+                return NO_ANSWER;
+            }
+            let index = (n & !TAG) as usize / self.stride;
+            match index as u32 {
+                DEAD_INDEX => return last,
+                QUIT_INDEX => return NO_ANSWER,
+                _ if cache.keys[index].done => return at,
+                _ if cache.keys[index].start => sid = n & !TAG,
+                _ => {
+                    last = at - 1;
+                    sid = n & !TAG;
+                }
+            }
+        }
+        let n = trans[sid as usize + self.classes];
+        if n == UNKNOWN {
+            return NO_ANSWER;
+        }
+        let index = (n & !TAG) as usize / self.stride;
+        if index as u32 == QUIT_INDEX {
+            return NO_ANSWER;
+        }
+        if index as u32 == MATCH_DEAD_INDEX {
+            last = hay.len();
+        }
+        last
     }
 
     /// Like `find_forward`, and when no match is found `dead_at` is where the search stopped.

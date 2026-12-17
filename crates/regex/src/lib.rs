@@ -222,6 +222,9 @@ pub struct Regex {
     reverse: Reverse,
     /// Whether the forward automaton skips ahead with the prefilter whenever it is at its start.
     accelerated: bool,
+    /// A search needs nothing but the forward DFA (no literal or reverse automaton to help it),
+    /// so a match at the very start of a short text can be taken without the general search.
+    plain_dfa: bool,
     node: parse::Node,
     full: RefCell<Option<std::rc::Rc<nfa::Nfa>>>,
     caches: RefCell<Caches>,
@@ -240,6 +243,15 @@ impl Regex {
 
     pub fn with_limit(pattern: &str, flags: Flags, limit: usize) -> Result<Regex, Error> {
         Self::build(pattern, flags, limit, true)
+    }
+
+    /// The same pattern without the shortcut for short texts (a search over the built DFA states
+    /// alone), for checking the shortcut against the general search.
+    #[doc(hidden)]
+    pub fn without_quick_search(pattern: &str, flags: Flags) -> Result<Regex, Error> {
+        let mut re = Self::build(pattern, flags, SIZE_LIMIT, true)?;
+        re.plain_dfa = false;
+        Ok(re)
     }
 
     /// The same pattern with no literal strategy at all, for checking the strategies against the
@@ -275,6 +287,7 @@ impl Regex {
         }
         let node = parsed.node;
         let end_anchored = ends_with_end(&node);
+        let start_anchored = starts_anchored(&node);
         let mut reverse = Reverse::None;
         if literals
             && fwd_dfa.is_some()
@@ -296,6 +309,11 @@ impl Regex {
                 None => {}
             }
         }
+        let plain_dfa = fwd_dfa.is_some()
+            && matches!(reverse, Reverse::None)
+            && prefilter.is_none()
+            && !end_anchored
+            && !start_anchored;
         Ok(Regex {
             pattern: pattern.to_string(),
             groups: parsed.groups,
@@ -316,6 +334,7 @@ impl Regex {
             prefilter,
             reverse,
             accelerated,
+            plain_dfa,
             node,
             full: RefCell::new(None),
             caches: RefCell::new(Caches {
@@ -514,6 +533,23 @@ impl Regex {
         if self.start_anchored && start > 0 {
             return Ok(None);
         }
+        if self.plain_dfa
+            && end == hay.len()
+            && hay.len() - start <= SHORT_TEXT
+            && no_empty_at.is_none()
+            && !anchored
+            && std::ptr::eq(nfa, &self.fwd)
+        {
+            match self.quick_start(hay, start) {
+                dfa::NO_MATCH => return Ok(None),
+                // The groups of a match are found by a second pass over it, which the general
+                // search does.
+                found if found != dfa::NO_ANSWER && !captures => {
+                    return Ok(Some(Captures::whole(start, found)))
+                }
+                _ => {}
+            }
+        }
         let anchored = anchored || self.start_anchored;
         let mut out: Vec<usize> = Vec::new();
         if self.irregular {
@@ -538,6 +574,35 @@ impl Regex {
             }
         }
         self.run_slow(nfa, hay, start, end, anchored, no_empty_at, captures, out)
+    }
+
+    /// A short text, searched over the DFA states that are already built: the end of the match
+    /// that starts exactly at `start`, or `NO_MATCH` when the text holds no match at all, or
+    /// `NO_ANSWER` when the built states cannot say (and the general search runs).
+    #[inline]
+    fn quick_start(&self, hay: &[u8], start: usize) -> usize {
+        let (Some(fdfa), Ok(guard)) = (self.fwd_dfa.as_ref(), self.caches.try_borrow()) else {
+            return dfa::NO_ANSWER;
+        };
+        let Some(fcache) = guard.fwd.as_ref() else {
+            return dfa::NO_ANSWER;
+        };
+        if guard.skip_dfa > 0 {
+            return dfa::NO_ANSWER;
+        }
+        let end = fdfa.quick_forward(fcache, hay, start, true);
+        if end == dfa::NO_MATCH {
+            // Nothing here: a match further on would be found by the same states, unanchored.
+            return match fdfa.quick_forward(fcache, hay, start, false) {
+                dfa::NO_MATCH => dfa::NO_MATCH,
+                _ => dfa::NO_ANSWER,
+            };
+        }
+        // An empty match inside a character is not a match.
+        if end != dfa::NO_ANSWER && self.fwd.utf8 && end == start && !exec::is_boundary(hay, end) {
+            return dfa::NO_ANSWER;
+        }
+        end
     }
 
     /// A pattern with Python-only features: the step-budgeted backtracker.
@@ -719,9 +784,14 @@ impl Regex {
             let quick = if anchored {
                 None
             } else if hay.len() - from <= SHORT_TEXT {
-                fdfa.find_forward_stop(&self.fwd, fcache, hay, from, true, false, &mut 0, None)
-                    .ok()
-                    .flatten()
+                match fdfa.quick_forward(fcache, hay, from, true) {
+                    dfa::NO_MATCH => None,
+                    dfa::NO_ANSWER => fdfa
+                        .find_forward_stop(&self.fwd, fcache, hay, from, true, false, &mut 0, None)
+                        .ok()
+                        .flatten(),
+                    end => Some(end),
+                }
             } else if *probe_skip > 0 {
                 *probe_skip -= 1;
                 None

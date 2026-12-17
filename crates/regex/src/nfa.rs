@@ -54,6 +54,10 @@ pub struct Nfa {
     pub groups: usize,
     pub slots: usize,
     pub looks: u32,
+    /// A loop whose body can match nothing and holds an assertion: the DFA settles the order of
+    /// such a body's empty and non-empty ways differently from the NFA simulations, so it is not
+    /// used for these patterns.
+    pub empty_loop_look: bool,
     pub size: usize,
     /// Whether a search starts only at character boundaries (false for byte patterns).
     pub utf8: bool,
@@ -130,6 +134,7 @@ struct Compiler {
     extra: u32,
     cache: FxMap<Vec<(u8, u8, StateId)>, StateId>,
     looks: u32,
+    empty_loop_look: bool,
     groups: usize,
 }
 
@@ -416,6 +421,9 @@ impl Compiler {
                 State::Split(exit, body)
             }
         };
+        if Self::nullable(node) && has_look(node) {
+            self.empty_loop_look = true;
+        }
         let mut target;
         let copies;
         match max {
@@ -456,6 +464,15 @@ impl Compiler {
             target = entry;
         }
         Ok(target)
+    }
+}
+
+fn has_look(node: &Node) -> bool {
+    match node {
+        Node::Look(_) => true,
+        Node::Cat(nodes) | Node::Alt(nodes) => nodes.iter().any(has_look),
+        Node::Rep { node, .. } | Node::Cap { node, .. } | Node::Atomic(node) => has_look(node),
+        _ => false,
     }
 }
 
@@ -538,6 +555,7 @@ pub fn compile(
         extra: 0,
         cache: FxMap::default(),
         looks: 0,
+        empty_loop_look: false,
         groups,
     };
     let matched = c.add(State::Match)?;
@@ -565,6 +583,7 @@ pub fn compile(
         groups,
         slots,
         looks: c.looks,
+        empty_loop_look: c.empty_loop_look,
         size: c.size,
         utf8: true,
         loop_of,
