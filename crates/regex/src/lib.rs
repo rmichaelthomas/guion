@@ -48,6 +48,8 @@ const SHORT_BACKTRACK: usize = 64;
 const GIVE_UP_SKIP: u32 = 32;
 
 /// The searches that go without a one-pass look when they have not paid.
+/// Short texts without a match at their start after which the anchored pass is left out.
+const START_MISSES: u32 = 4;
 const PROBE_SKIP: u32 = 64;
 
 /// The compiled-size limit in bytes, the same as the regex crate's default.
@@ -182,6 +184,9 @@ struct Caches {
     /// one for now.
     probe_fails: u32,
     probe_skip: u32,
+    /// Short texts in a row where nothing began at the start; after a few the search goes
+    /// straight to the unanchored pass.
+    start_misses: u32,
 }
 
 struct InnerPlan {
@@ -360,6 +365,7 @@ impl Regex {
                 spare: Vec::new(),
                 probe_fails: 8,
                 probe_skip: 0,
+                start_misses: 0,
                 pike: None,
                 fwd: None,
                 rev: None,
@@ -643,6 +649,7 @@ impl Regex {
             skip_dfa: 0,
             probe_fails,
             probe_skip,
+            start_misses,
             ..
         } = &mut *guard
         else {
@@ -675,11 +682,19 @@ impl Regex {
                     }
                 }
             }
+        } else if *start_misses >= START_MISSES {
+            // Nothing has begun at the start of the last few texts: the unanchored pass alone.
+            skip_anchored = true;
         } else {
             end = fdfa.quick_forward(fcache, hay, start, true, usize::MAX);
             if end == dfa::NO_ANSWER {
                 return UNKNOWN;
             }
+            *start_misses = if end >= dfa::NO_MATCH {
+                *start_misses + 1
+            } else {
+                0
+            };
         }
         if skip_anchored || end >= dfa::NO_MATCH {
             // Nothing starts here: the same states, unanchored, say whether a match starts
@@ -709,6 +724,9 @@ impl Regex {
                 return if long { PROBED } else { UNKNOWN };
             };
             begin = found;
+            if !long && begin == start {
+                *start_misses = 0;
+            }
         }
         // An empty match inside a character is not a match.
         if self.fwd.utf8 && begin == end && !exec::is_boundary(hay, end) {

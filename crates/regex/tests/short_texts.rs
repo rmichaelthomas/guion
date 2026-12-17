@@ -186,3 +186,35 @@ fn a_loop_of_an_empty_or_assertion_body_finds_what_the_groups_search_finds() {
         }
     }
 }
+
+#[test]
+fn texts_that_stop_matching_at_their_start_and_start_again_are_searched_alike() {
+    // One regex over a run of texts without a match at the start, then texts with one: the
+    // search that has learned to leave out the anchored pass must still find it.
+    let pats = [r"(a+)*[b-z]", r"[a-c]+d", r"\d{2}x?", r"(?:ab|cd)e"];
+    let hays = [
+        "aaaaaaaaaaaa",
+        "zzzzzzzz",
+        "ad",
+        "abcd",
+        "xx12x",
+        "cde",
+        "  cde  ",
+        "12",
+    ];
+    for pat in pats {
+        let re = Regex::new(pat, Flags::default()).unwrap();
+        let plain = Regex::without_shortcuts(pat, Flags::default()).unwrap();
+        for round in 0..6 {
+            for hay in hays.iter().cycle().skip(round).take(20) {
+                for captures in [false, true] {
+                    assert_eq!(
+                        all(&re, hay, captures),
+                        all(&plain, hay, captures),
+                        "{pat:?} on {hay:?} (round {round}, groups: {captures})"
+                    );
+                }
+            }
+        }
+    }
+}
