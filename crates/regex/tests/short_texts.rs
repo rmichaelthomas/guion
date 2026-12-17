@@ -161,7 +161,8 @@ fn quick_against_general(most: usize, rounds: usize, seed: u64) {
 /// a longer first match than finding them with their groups (the regex crate's answers).
 #[test]
 fn a_loop_of_an_empty_or_assertion_body_finds_what_the_groups_search_finds() {
-    let cases: &[(&str, &str, &[(usize, usize)])] = &[
+    type Case<'a> = (&'a str, &'a str, &'a [(usize, usize)]);
+    let cases: &[Case] = &[
         (r"(?:^|a)+", "a\naaa\n", &[(0, 0), (2, 5)]),
         (
             r"(?m)(?:^|a)+",

@@ -94,7 +94,7 @@ const MAX_UNION_WAYS: usize = 20_000;
 /// The states one way's set may take to work out.
 const FIRST_VISITS: usize = 2_000;
 
-fn first_of(states: &[State], from: StateId, seen: &mut Vec<u32>, stamp: u32) -> First {
+fn first_of(states: &[State], from: StateId, seen: &mut [u32], stamp: u32) -> First {
     let mut first = First {
         bits: [0; 4],
         any: false,
