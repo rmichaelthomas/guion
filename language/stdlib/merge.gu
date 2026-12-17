@@ -519,18 +519,17 @@ fn insert_sorted(items: List[Int], value: Int) -> List[Int]:
             set high = middle
     return list_concat(list_push(list_slice(items, 0, low), value), list_slice(items, low, len(items)))
 
-fn starts_add(seq: Fugue, origin: Text, value: Int) -> Fugue:
-    var found = FugueStarts([], [])
-    match map_get(seq.starts, origin):
+# `starts` with `value` added to the piece starts of `origin`.
+fn starts_add(starts: Map[Text, FugueStarts], origin: Text, value: Int) -> Map[Text, FugueStarts]:
+    match map_get(starts, origin):
         Some(existing):
-            set found = existing
+            return map_set(starts, origin, chunks_add(existing, value))
         None:
-            pass
-    return Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, map_set(seq.starts, origin, chunks_add(found, value)), seq.places, seq.children, seq.held_inserts, seq.held_removes, seq.positions)
+            return map_set(starts, origin, chunks_add(FugueStarts([], []), value))
 
-fn place_set(seq: Fugue, origin: Text, start: Int, uid: Int) -> Fugue:
-    let places = sh_set(seq.places, start, element_key(origin, start), uid)
-    return Fugue(seq.blocks, seq.next_block, seq.visible, seq.runs, seq.starts, places, seq.children, seq.held_inserts, seq.held_removes, seq.positions)
+# `places` with the piece of `origin` that starts at `start` in the block with this uid.
+fn place_set(places: List[List[Map[Text, Int]]], origin: Text, start: Int, uid: Int) -> List[List[Map[Text, Int]]]:
+    return sh_set(places, start, element_key(origin, start), uid)
 
 # ---- finding elements ----
 
@@ -748,17 +747,19 @@ fn splice(seq: Fugue, block: Int, position: Int, remove: Int, inserted: List[Fug
         set inserted_starts = list_push(inserted_starts, item.start)
         if item.visible:
             set delta = delta + item.length
+    # The two indexes are built up on their own and go into one new Fugue at the end.
+    var starts = seq.starts
+    var places = seq.places
     if len(blocks) == 0:
         set blocks = [FugueBlock(next_block, delta, inserted, inserted_starts)]
         set positions = list_push(positions, 0)
         set next_block = next_block + 1
-        var first = Fugue(blocks, next_block, seq.visible + delta, seq.runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes, positions)
         var at = fresh
         while at < len(inserted):
-            set first = starts_add(first, inserted[at].origin, inserted[at].start)
-            set first = place_set(first, inserted[at].origin, inserted[at].start, blocks[0].uid)
+            set starts = starts_add(starts, inserted[at].origin, inserted[at].start)
+            set places = place_set(places, inserted[at].origin, inserted[at].start, blocks[0].uid)
             set at = at + 1
-        return first
+        return Fugue(blocks, next_block, seq.visible + delta, seq.runs, starts, places, seq.children, seq.held_inserts, seq.held_removes, positions)
     let target = blocks[block]
     var gone = 0
     while gone < remove:
@@ -793,18 +794,17 @@ fn splice(seq: Fugue, block: Int, position: Int, remove: Int, inserted: List[Fug
         set next_block = next_block + 1
     else:
         set blocks = list_set(blocks, block, FugueBlock(target.uid, target.visible + delta, pieces, piece_starts))
-    var next = Fugue(blocks, next_block, seq.visible + delta, seq.runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes, positions)
     var at = fresh
     while at < len(inserted):
         let item = inserted[at]
-        set next = starts_add(next, item.origin, item.start)
+        set starts = starts_add(starts, item.origin, item.start)
         # A piece that went to the new block is recorded with the moved ones below.
         if position + at < half:
-            set next = place_set(next, item.origin, item.start, target.uid)
+            set places = place_set(places, item.origin, item.start, target.uid)
         set at = at + 1
     for item in moved:
-        set next = place_set(next, item.origin, item.start, moved_uid)
-    return next
+        set places = place_set(places, item.origin, item.start, moved_uid)
+    return Fugue(blocks, next_block, seq.visible + delta, seq.runs, starts, places, seq.children, seq.held_inserts, seq.held_removes, positions)
 
 # The piece cut so that its element at `offset` (above 0) starts a second piece.
 fn cut(piece: FuguePiece, offset: Int) -> List[FuguePiece]:

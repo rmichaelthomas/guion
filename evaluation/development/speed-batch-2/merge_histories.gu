@@ -1,0 +1,90 @@
+# 200 random edit histories of three copies through std:merge: runs, removes, ops that arrive before
+# their parents, an id used twice, everything delivered backwards, snapshots and inserts into a decoded
+# copy. Prints digests of every snapshot, one line per history. To compare two versions of the library,
+# save each as merge_under_test.gu beside this file, run `guion run --no-prompt merge_histories.gu`, and
+# compare the outputs.
+import "merge_under_test.gu"
+import "std:crypto"
+import "std:encoding"
+
+fn step(state: Int) -> Int:
+    return (state * 1103515245 + 12345) % 2147483648
+
+fn digest(seq: Fugue) -> Text:
+    return hex_encode(crypto_sha256(unwrap(fugue_encode(seq))))
+
+fn round(seed: Int) -> Text:
+    let names = ["a", "b", "c"]
+    var copies = [fugue_new(), fugue_new(), fugue_new()]
+    var counters = [0, 0, 0]
+    var inserts: List[FugueInsert] = []
+    var removes: List[FugueRemove] = []
+    var state = seed
+    var count = 0
+    var out = ""
+    while count < 150:
+        set state = step(state)
+        let who = (state / 65536) % 3
+        set state = step(state)
+        let what = (state / 65536) % 10
+        let size = fugue_length(copies[who])
+        set state = step(state)
+        if what < 5 or size == 0:
+            let length = 1 + (state / 65536) % 4 * ((state / 1048576) % 3)
+            var text = ""
+            while len(text) < length:
+                set text = text + "x"
+            set state = step(state)
+            let done = unwrap(fugue_insert_at(copies[who], (state / 65536) % (size + 1), ElementId(names[who], counters[who]), length, text))
+            set counters = list_set(counters, who, counters[who] + length)
+            set copies = list_set(copies, who, done.seq)
+            set inserts = list_concat(inserts, done.inserts)
+        else if what < 7:
+            let at = (state / 65536) % size
+            var length = 1 + (state / 1048576) % 5
+            if at + length > size:
+                set length = size - at
+            let done = unwrap(fugue_remove_at(copies[who], at, length))
+            set copies = list_set(copies, who, done.seq)
+            set removes = list_concat(removes, done.removes)
+        else if len(inserts) > 0:
+            # Any op, so many arrive before their parent and wait.
+            set copies = list_set(copies, who, unwrap(fugue_apply_insert(copies[who], inserts[(state / 65536) % len(inserts)])))
+            if len(removes) > 0:
+                set copies = list_set(copies, who, unwrap(fugue_apply_remove(copies[who], removes[(state / 65536) % len(removes)])))
+        set count = count + 1
+    for copy in copies:
+        set out = out + digest(copy) + int_to_text(fugue_pending(copy)) + " "
+    # An id used twice with other content, and everything delivered backwards.
+    match fugue_apply_insert(copies[0], FugueInsert(inserts[0].id, None, "R", 1, "q")):
+        Ok(x):
+            set out = out + digest(x)
+        Err(e):
+            set out = out + e.message
+    var last = ""
+    for copy in copies:
+        var full = copy
+        var at = len(inserts) - 1
+        while at >= 0:
+            set full = unwrap(fugue_apply_insert(full, inserts[at]))
+            set at = at - 1
+        for op in removes:
+            set full = unwrap(fugue_apply_remove(full, op))
+        set last = digest(full)
+        set out = out + last
+        var index = 0
+        while index < fugue_length(full):
+            let id = unwrap(fugue_id_at(full, index))
+            if unwrap(fugue_index_of(full, id)) != index:
+                set out = out + " WRONG"
+            set index = index + 7
+        let back = unwrap(fugue_decode(unwrap(fugue_encode(full))))
+        set out = out + digest(unwrap(fugue_insert_at(back, fugue_length(back) / 2, ElementId("z", 0), 2, "zz")).seq)
+    return out
+
+fn main() -> Int:
+    var seed = 1
+    while seed <= 200:
+        print(round(seed * 7919))
+        set seed = seed + 1
+    return 0

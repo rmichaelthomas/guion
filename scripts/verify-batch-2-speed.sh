@@ -9,12 +9,11 @@
 #     alone (rows under 0.05 ms must also differ by more than 0.005 ms, the timer's resolution);
 #   - FAIL when the apply row (one writer's 10,000 concurrent inserts applied to the other's
 #     20,000-element copy) is over APPLY_ALLOWANCE_MS in either mode.
-#   The allowance is 580 ms. Measured on the M1 Pro with nothing else running, five runs: apply
-#   472 to 489 ms (median 482) with machine code, 470 to 479 ms (median 475) interpreter only; with
-#   another build running, single runs went from 484 to 649 ms and medians of 7 from 488 to 545 ms.
-#   580 is the quiet median plus 20 percent, so contention does not fail the check and the 925 ms
-#   this row took before the fix (machine code on) does. The Batch 2 target of 450 ms is printed
-#   and reported as MISSED when the median is over it; it does not fail the script.
+#   The allowance is 530 ms. Measured on the M1 Pro with nothing else running, five runs: apply
+#   437 to 441 ms (median 440) with machine code, 432 to 444 ms (median 439) interpreter only. 530 is
+#   the quiet median plus 20 percent, so contention does not fail the check and the 925 ms this row
+#   took before Batch 2 (machine code on) does. The Batch 2 target of 450 ms is printed and
+#   reported as MISSED when the median is over it; it does not fail the script.
 #
 # csv: runs evaluation/development/frames/read_compute.py TRIALS times (default 15; needs its .venv
 # with pandas and programs/data/rows.csv) and takes the median per-read time of Guion's frame_read_csv
@@ -28,7 +27,7 @@ set -u
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$REPO" || exit 2
 RUNS=${RUNS:-5}
-APPLY_ALLOWANCE_MS=${APPLY_ALLOWANCE_MS:-580}
+APPLY_ALLOWANCE_MS=${APPLY_ALLOWANCE_MS:-530}
 APPLY_TARGET_MS=450
 CSV_TRIALS=${CSV_TRIALS:-15}
 CSV_ALLOWANCE_MS=${CSV_ALLOWANCE_MS:-27}

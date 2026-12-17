@@ -10090,12 +10090,8 @@ mod tests {
         let needle: Vec<u8> = std::iter::once(b'b').chain(vec![b'a'; 65_535]).collect();
         let data = vec![b'a'; 1 << 22];
         assert_eq!(bytes_find_last(&data, &needle), None);
-        let needle: Vec<u8> = std::iter::repeat_n([b'z', b'q'], 32_768)
-            .flatten()
-            .collect();
-        let mut data: Vec<u8> = std::iter::repeat_n([b'z', b'q'], 1 << 21)
-            .flatten()
-            .collect();
+        let needle: Vec<u8> = std::iter::repeat_n(*b"zq", 32_768).flatten().collect();
+        let mut data: Vec<u8> = std::iter::repeat_n(*b"zq", 1 << 21).flatten().collect();
         for at in (0..data.len()).step_by(65_536) {
             data[at] = b'x';
         }
