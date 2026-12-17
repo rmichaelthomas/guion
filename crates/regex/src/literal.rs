@@ -394,7 +394,7 @@ impl Prefilter {
                 Some(found) => found,
                 None => Self::find_in(other, tail),
             },
-            Kind::Table(table) => tail.iter().position(|&b| table[b as usize]),
+            Kind::Table(table) => find_in_table(table, tail),
         }
     }
 
@@ -443,6 +443,30 @@ impl Prefilter {
             from = p + 1;
         }
     }
+}
+
+/// The first byte of `tail` that is in the set: sixteen bytes are looked up and combined before
+/// any is tested, which keeps the branches (and the dependent loads) out of the long runs of bytes
+/// that are not in it.
+fn find_in_table(table: &[bool; 256], tail: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    for block in tail.chunks_exact(16) {
+        let lo = u64::from_le_bytes(block[..8].try_into().unwrap());
+        let hi = u64::from_le_bytes(block[8..].try_into().unwrap());
+        let mut any = false;
+        for shift in 0..8 {
+            any |= table[(lo >> (8 * shift)) as u8 as usize];
+            any |= table[(hi >> (8 * shift)) as u8 as usize];
+        }
+        if any {
+            break;
+        }
+        at += 16;
+    }
+    tail[at..]
+        .iter()
+        .position(|&b| table[b as usize])
+        .map(|p| at + p)
 }
 
 /// Whether two slices of equal length are equal, a byte at a time (the literals are short, and a
@@ -666,4 +690,41 @@ fn find_pairs(pairs: &[(u8, u8)], first: usize, second: usize, hay: &[u8]) -> Op
         at += 1;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_in_table;
+
+    #[test]
+    fn the_table_search_finds_the_first_byte_of_the_set_at_every_offset() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..2000 {
+            let mut table = Box::new([false; 256]);
+            for _ in 0..1 + next() % 6 {
+                table[(next() % 256) as usize] = true;
+            }
+            let len = (next() % 70) as usize;
+            let hay: Vec<u8> = (0..len)
+                .map(|_| {
+                    let b = (next() % 256) as u8;
+                    if next() % 8 == 0 {
+                        b
+                    } else {
+                        (0..=255u8).find(|&c| !table[c as usize]).unwrap()
+                    }
+                })
+                .collect();
+            assert_eq!(
+                find_in_table(&table, &hay),
+                hay.iter().position(|&b| table[b as usize])
+            );
+        }
+    }
 }

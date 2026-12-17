@@ -540,14 +540,8 @@ impl Regex {
             && !anchored
             && std::ptr::eq(nfa, &self.fwd)
         {
-            match self.quick_start(hay, start) {
-                dfa::NO_MATCH => return Ok(None),
-                // The groups of a match are found by a second pass over it, which the general
-                // search does.
-                found if found != dfa::NO_ANSWER && !captures => {
-                    return Ok(Some(Captures::whole(start, found)))
-                }
-                _ => {}
+            if let Some(found) = self.quick_start(hay, start, captures) {
+                return Ok(found);
             }
         }
         let anchored = anchored || self.start_anchored;
@@ -576,33 +570,52 @@ impl Regex {
         self.run_slow(nfa, hay, start, end, anchored, no_empty_at, captures, out)
     }
 
-    /// A short text, searched over the DFA states that are already built: the end of the match
-    /// that starts exactly at `start`, or `NO_MATCH` when the text holds no match at all, or
-    /// `NO_ANSWER` when the built states cannot say (and the general search runs).
+    /// A short text, searched over the DFA states that are already built: the match (found with
+    /// its groups, when they are wanted), or `Some(None)` when the text holds none, or `None`
+    /// when the built states cannot say and the general search runs.
     #[inline]
-    fn quick_start(&self, hay: &[u8], start: usize) -> usize {
-        let (Some(fdfa), Ok(guard)) = (self.fwd_dfa.as_ref(), self.caches.try_borrow()) else {
-            return dfa::NO_ANSWER;
+    fn quick_start(&self, hay: &[u8], start: usize, captures: bool) -> Option<Option<Captures>> {
+        let (fdfa, Ok(mut guard)) = (self.fwd_dfa.as_ref()?, self.caches.try_borrow_mut()) else {
+            return None;
         };
-        let Some(fcache) = guard.fwd.as_ref() else {
-            return dfa::NO_ANSWER;
+        let Caches {
+            fwd: Some(fcache),
+            rev: rslot,
+            pike,
+            bt,
+            skip_dfa: 0,
+            ..
+        } = &mut *guard
+        else {
+            return None;
         };
-        if guard.skip_dfa > 0 {
-            return dfa::NO_ANSWER;
+        let mut end = fdfa.quick_forward(fcache, hay, start, true);
+        let mut begin = start;
+        if end == dfa::NO_ANSWER {
+            return None;
         }
-        let end = fdfa.quick_forward(fcache, hay, start, true);
-        if end == dfa::NO_MATCH {
-            // Nothing here: a match further on would be found by the same states, unanchored.
-            return match fdfa.quick_forward(fcache, hay, start, false) {
-                dfa::NO_MATCH => dfa::NO_MATCH,
-                _ => dfa::NO_ANSWER,
-            };
+        if end >= dfa::NO_MATCH {
+            // Nothing starts here: the same states, unanchored, say whether a match starts
+            // further on, and the reverse automaton where.
+            end = fdfa.quick_forward(fcache, hay, start, false);
+            if end == dfa::NO_MATCH {
+                return Some(None);
+            }
+            if end == dfa::NO_ANSWER {
+                return None;
+            }
+            let (rev, rdfa) = self.reverse_pair()?;
+            let rcache = rslot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
+            begin = rdfa.find_reverse(rev, rcache, hay, start, end).ok()??;
         }
         // An empty match inside a character is not a match.
-        if end != dfa::NO_ANSWER && self.fwd.utf8 && end == start && !exec::is_boundary(hay, end) {
-            return dfa::NO_ANSWER;
+        if self.fwd.utf8 && begin == end && !exec::is_boundary(hay, end) {
+            return None;
         }
-        end
+        if !captures {
+            return Some(Some(Captures::whole(begin, end)));
+        }
+        self.finish(hay, begin, end, true, &mut Vec::new(), pike, bt)
     }
 
     /// A pattern with Python-only features: the step-budgeted backtracker.
