@@ -225,6 +225,9 @@ pub struct Regex {
     /// A search needs nothing but the forward DFA (no literal or reverse automaton to help it),
     /// so a match at the very start of a short text can be taken without the general search.
     plain_dfa: bool,
+    /// The literals are the whole pattern and nothing else shapes a search: a literal found is
+    /// the match.
+    exact_scan: bool,
     node: parse::Node,
     full: RefCell<Option<std::rc::Rc<nfa::Nfa>>>,
     caches: RefCell<Caches>,
@@ -309,6 +312,7 @@ impl Regex {
                 None => {}
             }
         }
+        let exact_scan = prefilter.is_exact() && !parsed.irregular && !start_anchored;
         let plain_dfa = fwd_dfa.is_some()
             && matches!(reverse, Reverse::None)
             && prefilter.is_none()
@@ -335,6 +339,7 @@ impl Regex {
             reverse,
             accelerated,
             plain_dfa,
+            exact_scan,
             node,
             full: RefCell::new(None),
             caches: RefCell::new(Caches {
@@ -1238,12 +1243,22 @@ impl Matches<'_, '_> {
         match self.mode {
             Iteration::Rust => loop {
                 let mut probed = None;
-                if self.regex.plain_dfa && !self.captures && self.end == self.hay.len() {
-                    if self.end - self.pos < self.regex.min_len {
+                let re = self.regex;
+                let exact = re.exact_scan && (!self.captures || re.groups == 1);
+                if self.end == self.hay.len() && (exact || (re.plain_dfa && !self.captures)) {
+                    if self.end - self.pos < re.min_len {
                         self.done = true;
                         return Ok(None);
                     }
-                    match self.regex.quick_span(self.hay, self.pos) {
+                    let found = if exact {
+                        match re.prefilter.find_match(self.hay, self.pos) {
+                            Some(span) => span,
+                            None => (dfa::NO_MATCH, 0),
+                        }
+                    } else {
+                        re.quick_span(self.hay, self.pos)
+                    };
+                    match found {
                         (dfa::NO_ANSWER, looked) => probed = Some(looked != 0),
                         (dfa::NO_MATCH, _) => {
                             self.done = true;
@@ -1255,7 +1270,7 @@ impl Matches<'_, '_> {
                                     self.done = true;
                                     return Ok(None);
                                 }
-                                self.pos = next_boundary(self.hay, self.pos, self.regex.fwd.utf8);
+                                self.pos = next_boundary(self.hay, self.pos, re.fwd.utf8);
                                 continue;
                             }
                             self.pos = end;
