@@ -619,6 +619,8 @@ impl Regex {
     #[inline]
     fn quick_span(&self, hay: &[u8], start: usize) -> (usize, usize) {
         const UNKNOWN: (usize, usize) = (dfa::NO_ANSWER, 0);
+        // The general search is told when the start of a longer text has been looked at.
+        const PROBED: (usize, usize) = (dfa::NO_ANSWER, 1);
         let (Some(fdfa), Ok(mut guard)) = (self.fwd_dfa.as_ref(), self.caches.try_borrow_mut())
         else {
             return UNKNOWN;
@@ -635,54 +637,70 @@ impl Regex {
             return UNKNOWN;
         };
         let long = hay.len() - start > SHORT_TEXT;
-        let limit = if long { start + SHORT_TEXT } else { usize::MAX };
-        // A longer text is looked at as the general search does: the next few bytes, unless
-        // looks have not been paying; the account is kept here and the general search told.
-        const PROBED: (usize, usize) = (dfa::NO_ANSWER, 1);
-        if long && *probe_skip > 0 {
-            *probe_skip -= 1;
-            return PROBED;
-        }
-        let mut end = fdfa.quick_forward(fcache, hay, start, true, limit);
         let mut begin = start;
-        if end == dfa::NO_ANSWER {
-            return UNKNOWN;
-        }
+        let mut end = dfa::NO_MATCH;
+        // The next few bytes of a longer text are looked at as the general search does, unless
+        // looks have not been paying; the account is kept here.
+        let mut skip_anchored = false;
         if long {
-            if end < dfa::NO_LIMIT {
-                *probe_fails = (*probe_fails + 8).min(32);
+            if *probe_skip > 0 {
+                *probe_skip -= 1;
+                skip_anchored = true;
             } else {
-                if *probe_fails <= 1 {
-                    *probe_fails = 2;
-                    *probe_skip = PROBE_SKIP;
-                } else {
-                    *probe_fails -= 1;
+                end = fdfa.quick_forward(fcache, hay, start, true, start + SHORT_TEXT);
+                if end == dfa::NO_ANSWER {
+                    return UNKNOWN;
                 }
-                return PROBED;
+                if end < dfa::NO_LIMIT {
+                    *probe_fails = (*probe_fails + 8).min(32);
+                } else {
+                    skip_anchored = true;
+                    if *probe_fails <= 1 {
+                        *probe_fails = 2;
+                        *probe_skip = PROBE_SKIP;
+                    } else {
+                        *probe_fails -= 1;
+                    }
+                }
             }
-        }
-        if end >= dfa::NO_MATCH {
-            // Nothing starts here: the same states, unanchored, say whether a match starts
-            // further on, and the reverse automaton where.
-            end = fdfa.quick_forward(fcache, hay, start, false, usize::MAX);
-            if end == dfa::NO_MATCH {
-                return (dfa::NO_MATCH, 0);
-            }
+        } else {
+            end = fdfa.quick_forward(fcache, hay, start, true, usize::MAX);
             if end == dfa::NO_ANSWER {
                 return UNKNOWN;
+            }
+        }
+        if skip_anchored || end >= dfa::NO_MATCH {
+            // Nothing starts here: the same states, unanchored, say whether a match starts
+            // further on, and the reverse automaton where.
+            if long {
+                match fdfa
+                    .find_forward_stop(&self.fwd, fcache, hay, start, false, false, &mut 0, None)
+                {
+                    Ok(None) => return (dfa::NO_MATCH, 0),
+                    Ok(Some(found)) => end = found,
+                    Err(_) => return PROBED,
+                }
+            } else {
+                end = fdfa.quick_forward(fcache, hay, start, false, usize::MAX);
+                if end == dfa::NO_MATCH {
+                    return (dfa::NO_MATCH, 0);
+                }
+                if end == dfa::NO_ANSWER {
+                    return UNKNOWN;
+                }
             }
             let Some((rev, rdfa)) = self.reverse_pair() else {
                 return UNKNOWN;
             };
             let rcache = rslot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
             let Ok(Some(found)) = rdfa.find_reverse(rev, rcache, hay, start, end) else {
-                return UNKNOWN;
+                return if long { PROBED } else { UNKNOWN };
             };
             begin = found;
         }
         // An empty match inside a character is not a match.
         if self.fwd.utf8 && begin == end && !exec::is_boundary(hay, end) {
-            return UNKNOWN;
+            return if long { PROBED } else { UNKNOWN };
         }
         (begin, end)
     }
