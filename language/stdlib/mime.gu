@@ -180,16 +180,29 @@ fn mm_byte(data: Bytes, at: Int) -> Int:
     return bytes_to_ints(bytes_slice(data, at, at + 1))[0]
 
 # The offset of the ASCII `needle` in data at or after `from` and wholly before `limit`, or -1. The
-# first match at or after `from` is the only one that can lie wholly before `limit`, so one bytes_find
-# decides it; the search stops at that match and holds no copy of the bytes.
+# bytes are searched through windows that start at 512 bytes and double to 1 MiB: bytes_find has no
+# limit of its own, and a search that ran past `limit` would read the rest of the message once for
+# every line that lacks the needle.
 fn mm_find(data: Bytes, needle: Text, from: Int, limit: Int) -> Int:
-    let size = len(needle)
-    if from + size > limit:
-        return -1
-    let found = bytes_find(data, bytes_from_text(needle), from)
-    if found < 0 or found + size > limit:
-        return -1
-    return found
+    let wanted = bytes_from_text(needle)
+    let size = len(wanted)
+    var window = 512
+    var at = from
+    while at + size <= limit:
+        var stop = at + window
+        if stop > limit:
+            set stop = limit
+        let found = bytes_find(bytes_slice(data, at, stop), wanted, 0)
+        if found >= 0:
+            return at + found
+        if stop == limit:
+            return -1
+        # A needle longer than the window still moves the search on.
+        if stop - size + 1 > at:
+            set at = stop - size + 1
+        if window < 1048576 or window < size:
+            set window = window * 2
+    return -1
 
 fn mm_push_defect(defects: List[Text], code: Text) -> List[Text]:
     if list_contains(defects, code):

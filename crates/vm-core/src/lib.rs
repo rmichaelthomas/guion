@@ -9748,17 +9748,57 @@ fn bytes_find_last(window: &[u8], needle: &[u8]) -> Option<usize> {
     // A match starting at `start` has `byte` at `start + anchor`; it ends at or before the
     // window's end, so `start + anchor` is below `window.len() - (size - anchor) + 1`.
     let mut limit = window.len() - (size - anchor) + 1;
+    // What the comparisons may cost in all before the linear search takes over, so that a needle
+    // and data made to almost match everywhere cannot make one instruction quadratic.
+    let mut budget = window.len().saturating_mul(2).saturating_add(256);
     loop {
-        let at = guion_bytes_search::rfind_byte(byte, &window[anchor..limit])?;
-        let start = at;
+        let start = guion_bytes_search::rfind_byte(byte, &window[anchor..limit])?;
         if &window[start..start + size] == needle {
             return Some(start);
         }
-        limit = at + anchor;
+        limit = start + anchor;
         if limit <= anchor {
             return None;
         }
+        match budget.checked_sub(size) {
+            Some(left) => budget = left,
+            // Every later start was looked at: a match left to find ends before `start + size`.
+            None => return bytes_find_last_linear(&window[..start + size - 1], needle),
+        }
     }
+}
+
+/// `bytes_find_last` in time linear in the window whatever the bytes are: Knuth, Morris and Pratt's
+/// search, run from the end over the needle read backwards.
+fn bytes_find_last_linear(window: &[u8], needle: &[u8]) -> Option<usize> {
+    let size = needle.len();
+    let back = |index: usize| needle[size - 1 - index];
+    // borders[i]: the longest proper prefix of the reversed needle's first i + 1 bytes that also
+    // ends them.
+    let mut borders = vec![0usize; size];
+    let mut matched = 0;
+    for index in 1..size {
+        while matched > 0 && back(index) != back(matched) {
+            matched = borders[matched - 1];
+        }
+        if back(index) == back(matched) {
+            matched += 1;
+        }
+        borders[index] = matched;
+    }
+    matched = 0;
+    for (at, &byte) in window.iter().enumerate().rev() {
+        while matched > 0 && byte != back(matched) {
+            matched = borders[matched - 1];
+        }
+        if byte == back(matched) {
+            matched += 1;
+        }
+        if matched == size {
+            return Some(at);
+        }
+    }
+    None
 }
 
 /// The first position in `window` of a byte that is in `set`.
@@ -9986,6 +10026,13 @@ mod tests {
                 expect,
                 "find_last {data:?} {needle:?} {at}"
             );
+            if !needle.is_empty() {
+                assert_eq!(
+                    bytes_find_last_linear(&data[..at], &needle),
+                    expect,
+                    "find_last_linear {data:?} {needle:?} {at}"
+                );
+            }
             // find_any
             let expect = (at..data.len()).find(|i| set.contains(&data[*i]));
             assert_eq!(
@@ -10011,6 +10058,48 @@ mod tests {
                 "count {data:?} {needle:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_last_match_is_found_in_linear_time_over_near_matches() {
+        // Compared one by one these are up to 2^21 starts times 2^16 bytes, minutes of work; in
+        // linear time they are milliseconds.
+        let mut data = vec![b'a'; 1 << 20];
+        for needle in [vec![b'a'; 1 << 19], {
+            let mut other = vec![b'a'; 1 << 19];
+            other[1 << 18] = b'b';
+            other
+        }] {
+            data.fill(b'a');
+            data[100..100 + needle.len()].copy_from_slice(&needle);
+            data[100 + needle.len()..].fill(b'a');
+            let expect = if needle.contains(&b'b') {
+                100
+            } else {
+                data.len() - needle.len()
+            };
+            assert_eq!(bytes_find_last(&data, &needle), Some(expect));
+        }
+        // A long needle of one byte but its first, over data of that byte with a match at the start.
+        let mut needle = vec![b'e'; 4096];
+        needle[0] = b't';
+        let mut data = vec![b'e'; 1 << 22];
+        data[..4096].copy_from_slice(&needle);
+        assert_eq!(bytes_find_last(&data, &needle), Some(0));
+        // The anchor byte everywhere, the mismatch at the needle's far end.
+        let needle: Vec<u8> = std::iter::once(b'b').chain(vec![b'a'; 65_535]).collect();
+        let data = vec![b'a'; 1 << 22];
+        assert_eq!(bytes_find_last(&data, &needle), None);
+        let needle: Vec<u8> = std::iter::repeat_n([b'z', b'q'], 32_768)
+            .flatten()
+            .collect();
+        let mut data: Vec<u8> = std::iter::repeat_n([b'z', b'q'], 1 << 21)
+            .flatten()
+            .collect();
+        for at in (0..data.len()).step_by(65_536) {
+            data[at] = b'x';
+        }
+        assert_eq!(bytes_find_last(&data, &needle), None);
     }
 
     #[test]

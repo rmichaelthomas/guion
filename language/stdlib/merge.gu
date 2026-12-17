@@ -366,6 +366,8 @@ fn chunks_none() -> FugueStarts:
 fn chunk_for(found: FugueStarts, value: Int) -> Int:
     var low = 0
     var high = len(found.firsts) - 1
+    if high >= 0 and found.firsts[high] <= value:
+        return high
     var chunk = 0
     while low <= high:
         let middle = (low + high) / 2
@@ -465,6 +467,10 @@ fn starts_floor(found: FugueStarts, value: Int) -> Int:
     var low = 0
     var high = len(found.firsts) - 1
     var chunk = -1
+    # A value at or past the last chunk's first needs no search among the chunks.
+    if high >= 0 and found.firsts[high] <= value:
+        set chunk = high
+        set low = high + 1
     while low <= high:
         let middle = (low + high) / 2
         if found.firsts[middle] <= value:
@@ -477,6 +483,12 @@ fn starts_floor(found: FugueStarts, value: Int) -> Int:
     let items = found.chunks[chunk]
     set low = 0
     set high = len(items) - 1
+    # The items are distinct and ascending, so item k is at least the first plus k: none past
+    # `value - first` can be the answer, and where they are dense that one is.
+    if value - items[0] < high:
+        set high = value - items[0]
+    if items[high] <= value:
+        return items[high]
     var best = -1
     while low <= high:
         let middle = (low + high) / 2
@@ -487,9 +499,18 @@ fn starts_floor(found: FugueStarts, value: Int) -> Int:
             set high = middle - 1
     return best
 
+# `items`, distinct and ascending, with `value` put in its place (it must not be there yet).
 fn insert_sorted(items: List[Int], value: Int) -> List[Int]:
     var low = 0
     var high = len(items)
+    if high > 0:
+        if items[high - 1] < value:
+            return list_push(items, value)
+        # At most `value - items[0]` distinct items lie below it (see starts_floor).
+        if value < items[0]:
+            set high = 0
+        else if value - items[0] < high:
+            set high = value - items[0]
     while low < high:
         let middle = (low + high) / 2
         if items[middle] < value:
@@ -517,6 +538,12 @@ fn block_position(seq: Fugue, uid: Int) -> Int:
     return seq.positions[uid]
 
 fn locate(seq: Fugue, origin: Text, counter: Int) -> Option[FugueSpot]:
+    # An element that starts a piece is in `places` under its own counter, which spares the search
+    # among the origin's piece starts. Typed characters are mostly pieces of one element.
+    if counter >= 0:
+        let direct = locate_start(seq, origin, counter, counter)
+        if is_some(direct):
+            return direct
     match map_get(seq.starts, origin):
         None:
             return None
@@ -524,31 +551,37 @@ fn locate(seq: Fugue, origin: Text, counter: Int) -> Option[FugueSpot]:
             let start = starts_floor(found, counter)
             if start < 0:
                 return None
-            match map_get(seq.places[(start % 1024) / 32][start % 32], element_key(origin, start)):
+            return locate_start(seq, origin, start, counter)
+
+# The spot of element `counter` in the piece of `origin` that starts at `start`, or None when no piece
+# starts there or it ends before the element.
+fn locate_start(seq: Fugue, origin: Text, start: Int, counter: Int) -> Option[FugueSpot]:
+    match map_get(seq.places[(start % 1024) / 32][start % 32], element_key(origin, start)):
+        None:
+            return None
+        Some(uid):
+            let block = seq.positions[uid]
+            let target = seq.blocks[block]
+            let pieces = target.pieces
+            var index = 0
+            match list_index_of(target.starts, start):
+                Some(first):
+                    # Pieces of two origins can share a start counter: scan on from the first.
+                    set index = first
                 None:
                     return None
-                Some(uid):
-                    let block = seq.positions[uid]
-                    let target = seq.blocks[block]
-                    let pieces = target.pieces
-                    var index = 0
-                    match list_index_of(target.starts, start):
-                        Some(first):
-                            # Pieces of two origins can share a start counter: scan on from the first.
-                            set index = first
-                        None:
-                            return None
-                    while index < len(pieces):
-                        let piece = pieces[index]
-                        if piece.start == start and piece.origin == origin:
-                            if counter >= start + piece.length:
-                                return None
-                            return Some(FugueSpot(block, index, counter - start))
-                        set index = index + 1
-                    return None
+            while index < len(pieces):
+                let piece = pieces[index]
+                if piece.start == start and piece.origin == origin:
+                    if counter >= start + piece.length:
+                        return None
+                    return Some(FugueSpot(block, index, counter - start))
+                set index = index + 1
+            return None
 
-fn known(seq: Fugue, id: ElementId) -> Bool:
-    return is_some(locate(seq, id.origin, id.counter))
+# Where a known element is.
+fn spot_of(seq: Fugue, id: ElementId) -> FugueSpot:
+    return unwrap(locate(seq, id.origin, id.counter))
 
 fn piece_at(seq: Fugue, spot: FugueSpot) -> FuguePiece:
     return seq.blocks[spot.block].pieces[spot.piece]
@@ -593,10 +626,14 @@ fn run_put(seq: Fugue, run: FugueRun) -> Fugue:
     let runs = sh_set(seq.runs, run.op.id.counter, element_key(run.op.id.origin, run.op.id.counter), run)
     return Fugue(seq.blocks, seq.next_block, seq.visible, runs, seq.starts, seq.places, seq.children, seq.held_inserts, seq.held_removes, seq.positions)
 
+# The run of the element at `spot`.
+fn run_at(seq: Fugue, spot: FugueSpot) -> FugueRun:
+    let piece = piece_at(seq, spot)
+    return unwrap(run_get(seq, piece.origin, piece.run))
+
 # The run an element belongs to (the element must be known).
 fn run_of(seq: Fugue, id: ElementId) -> FugueRun:
-    let piece = piece_at(seq, unwrap(locate(seq, id.origin, id.counter)))
-    return unwrap(run_get(seq, id.origin, piece.run))
+    return run_at(seq, spot_of(seq, id))
 
 fn child_key(parent: Option[ElementId], side: Text) -> Text:
     match parent:
@@ -621,8 +658,8 @@ fn children_of(seq: Fugue, parent: Option[ElementId], side: Text) -> List[Elemen
             return []
 
 # `parent_run` is the parent's run, when the caller has it already (None looks it up).
-fn children_add(seq: Fugue, parent: Option[ElementId], parent_run: Option[FugueRun], side: Text, child: ElementId) -> Fugue:
-    let existing = children_of(seq, parent, side)
+# `existing` is what children_of gives for the parent and side.
+fn children_add(seq: Fugue, parent: Option[ElementId], parent_run: Option[FugueRun], side: Text, existing: List[ElementId], child: ElementId) -> Fugue:
     var at = 0
     while at < len(existing) and id_compare(existing[at], child) < 0:
         set at = at + 1
@@ -655,27 +692,18 @@ fn last_right_child(seq: Fugue, id: ElementId, run: FugueRun) -> Option[ElementI
                     return Some(implicit)
     return best
 
-fn has_right_child(seq: Fugue, parent: Option[ElementId]) -> Bool:
-    match parent:
-        None:
-            return len(children_of(seq, None, "R")) > 0
-        Some(id):
-            return is_some(last_right_child(seq, id, run_of(seq, id)))
-
 # The last element of the subtree under `id`: follow the greatest right child down. Along a run the
 # walk jumps to the next offset with explicit children.
-fn subtree_end(seq: Fugue, id: ElementId) -> ElementId:
-    return subtree_end_from(seq, id, run_of(seq, id))
-
-# As `subtree_end`, with the run of `id` in hand.
-fn subtree_end_from(seq: Fugue, id: ElementId, first: FugueRun) -> ElementId:
+# `spot` and `first` are the place and the run of `id`; the answer is the place of the last element.
+fn subtree_end(seq: Fugue, id: ElementId, spot: FugueSpot, first: FugueRun) -> FugueSpot:
     var at = id
+    var place = spot
     var run = first
     while true:
         let offset = at.counter - run.op.id.counter
         match last_right_child(seq, at, run):
             None:
-                return at
+                return place
             Some(child):
                 if child.origin == at.origin and child.counter == at.counter + 1 and offset + 1 < run.op.length:
                     # The implicit child: run on to the next offset with explicit children, or the end.
@@ -686,8 +714,9 @@ fn subtree_end_from(seq: Fugue, id: ElementId, first: FugueRun) -> ElementId:
                     set at = ElementId(at.origin, run.op.id.counter + target)
                 else:
                     set at = child
-        set run = run_of(seq, at)
-    return at
+        set place = spot_of(seq, at)
+        set run = run_at(seq, place)
+    return place
 
 # The first element of the subtree under `id`: follow the smallest left child down.
 fn subtree_start(seq: Fugue, id: ElementId) -> ElementId:
@@ -789,22 +818,21 @@ fn split_at(seq: Fugue, spot: FugueSpot) -> Fugue:
         return seq
     return splice(seq, spot.block, spot.piece, 1, cut(piece_at(seq, spot), spot.offset), 1)
 
-fn insert_before(seq: Fugue, id: ElementId, piece: FuguePiece) -> Fugue:
-    let spot = unwrap(locate(seq, id.origin, id.counter))
+# Puts `piece` before, or right after, the element at `spot`.
+fn insert_before(seq: Fugue, spot: FugueSpot, piece: FuguePiece) -> Fugue:
     if spot.offset == 0:
         return splice(seq, spot.block, spot.piece, 0, [piece], 0)
     let halves = cut(piece_at(seq, spot), spot.offset)
     return splice(seq, spot.block, spot.piece, 1, [halves[0], piece, halves[1]], 1)
 
-fn insert_after(seq: Fugue, id: ElementId, piece: FuguePiece) -> Fugue:
-    let spot = unwrap(locate(seq, id.origin, id.counter))
+fn insert_after(seq: Fugue, spot: FugueSpot, piece: FuguePiece) -> Fugue:
     match next_spot(seq, spot):
         None:
             let last = len(seq.blocks) - 1
             return put_piece(seq, last, len(seq.blocks[last].pieces), piece)
         Some(after):
             if after.block == spot.block and after.piece == spot.piece:
-                return insert_before(seq, id_at_spot(seq, after), piece)
+                return insert_before(seq, after, piece)
             return put_piece(seq, spot.block, spot.piece + 1, piece)
 
 # ---- applying ops ----
@@ -854,24 +882,26 @@ fn check_insert(op: FugueInsert) -> Result[FugueInsert, StdError]:
             let checked = check_id(parent)?
     return Ok(op)
 
+fn id_clash(op: FugueInsert) -> StdError:
+    return merge_error("E_MERGE_ID", f"the id {id_text(op.id)} is already used by a different insert")
+
 # Ok(true) when the op is already here unchanged, Ok(false) when it is new, E_MERGE_ID on a clash.
 fn insert_seen(seq: Fugue, op: FugueInsert) -> Result[Bool, StdError]:
-    let clash = merge_error("E_MERGE_ID", f"the id {id_text(op.id)} is already used by a different insert")
     match run_get(seq, op.id.origin, op.id.counter):
         Some(run):
             if same_insert(run.op, op):
                 return Ok(true)
-            return Err(clash)
+            return Err(id_clash(op))
         None:
             pass
     match starts_of(seq, op.id.origin):
         Some(found):
             let start = starts_floor(found, op.id.counter + op.length - 1)
             if start >= 0:
-                let spot = unwrap(locate(seq, op.id.origin, start))
+                let spot = unwrap(locate_start(seq, op.id.origin, start, start))
                 let piece = piece_at(seq, spot)
                 if piece.start + piece.length > op.id.counter:
-                    return Err(clash)
+                    return Err(id_clash(op))
         None:
             pass
     for held in seq.held_inserts:
@@ -879,29 +909,35 @@ fn insert_seen(seq: Fugue, op: FugueInsert) -> Result[Bool, StdError]:
             if held.id.counter == op.id.counter and same_insert(held, op):
                 return Ok(true)
             if held.id.counter < op.id.counter + op.length and op.id.counter < held.id.counter + held.length:
-                return Err(clash)
+                return Err(id_clash(op))
     return Ok(false)
 
-fn parent_known(seq: Fugue, op: FugueInsert) -> Bool:
+# Where the op's parent is: None when the parent is the root, and when it is not here yet.
+fn parent_spot(seq: Fugue, op: FugueInsert) -> Option[FugueSpot]:
     match op.parent:
         None:
-            return true
+            return None
         Some(parent):
-            return known(seq, parent)
+            return locate(seq, parent.origin, parent.counter)
 
-# Puts a new run into the traversal where the tree says it goes (its parent is known).
-fn integrate(seq: Fugue, op: FugueInsert) -> Fugue:
+fn parent_known(op: FugueInsert, spot: Option[FugueSpot]) -> Bool:
+    return is_some(spot) or not is_some(op.parent)
+
+# Puts a new run into the traversal where the tree says it goes. Its parent is known, and is at
+# `spot` (None for the root).
+fn integrate(seq: Fugue, op: FugueInsert, spot: Option[FugueSpot]) -> Fugue:
     let piece = FuguePiece(op.id.origin, op.id.counter, op.id.counter, op.length, true, op.content)
     var next = seq
     # The first sibling on the same side with a greater id, implicit run child included.
     var after: Option[ElementId] = None
     var parent_run: Option[FugueRun] = None
-    match op.parent:
-        Some(parent):
-            set parent_run = Some(run_of(seq, parent))
+    match spot:
+        Some(place):
+            set parent_run = Some(run_at(seq, place))
         None:
             pass
-    for sibling in children_of(seq, op.parent, op.side):
+    let siblings = children_of(seq, op.parent, op.side)
+    for sibling in siblings:
         if id_compare(sibling, op.id) > 0:
             set after = Some(sibling)
             break
@@ -922,7 +958,7 @@ fn integrate(seq: Fugue, op: FugueInsert) -> Fugue:
             pass
     match after:
         Some(sibling):
-            set next = insert_before(seq, subtree_start(seq, sibling), piece)
+            set next = insert_before(seq, spot_of(seq, subtree_start(seq, sibling)), piece)
         None:
             match op.parent:
                 None:
@@ -933,11 +969,11 @@ fn integrate(seq: Fugue, op: FugueInsert) -> Fugue:
                         set next = put_piece(seq, last, len(seq.blocks[last].pieces), piece)
                 Some(parent):
                     if op.side == "L":
-                        set next = insert_before(seq, parent, piece)
+                        set next = insert_before(seq, unwrap(spot), piece)
                     else:
-                        set next = insert_after(seq, subtree_end_from(seq, parent, run_of_known(seq, parent, parent_run)), piece)
+                        set next = insert_after(seq, subtree_end(seq, parent, unwrap(spot), run_of_known(seq, parent, parent_run)), piece)
     set next = run_put(next, FugueRun(op, FugueStarts([], [])))
-    return children_add(next, op.parent, parent_run, op.side, op.id)
+    return children_add(next, op.parent, parent_run, op.side, siblings, op.id)
 
 fn remove_known(seq: Fugue, op: FugueRemove) -> Bool:
     var counter = op.start.counter
@@ -985,10 +1021,11 @@ fn drain(seq: Fugue) -> Result[Fugue, StdError]:
         let inserts = next.held_inserts
         set next = with_held(next, [], next.held_removes)
         for op in inserts:
-            if parent_known(next, op):
+            let spot = parent_spot(next, op)
+            if parent_known(op, spot):
                 let seen = insert_seen(next, op)?
                 if not seen:
-                    set next = integrate(next, op)
+                    set next = integrate(next, op, spot)
                 set progress = true
             else:
                 set waiting = list_push(waiting, op)
@@ -1008,9 +1045,10 @@ pub fn fugue_apply_insert(seq: Fugue, op: FugueInsert) -> Result[Fugue, StdError
     let seen = insert_seen(seq, op)?
     if seen:
         return Ok(seq)
-    if not parent_known(seq, op):
+    let spot = parent_spot(seq, op)
+    if not parent_known(op, spot):
         return Ok(with_held(seq, list_push(seq.held_inserts, op), seq.held_removes))
-    return drain(integrate(seq, op))
+    return drain(integrate(seq, op, spot))
 
 pub fn fugue_apply_remove(seq: Fugue, op: FugueRemove) -> Result[Fugue, StdError]:
     let checked = check_id(op.start)?
@@ -1027,26 +1065,31 @@ pub fn fugue_insert_at(seq: Fugue, index: Int, id: ElementId, length: Int, conte
     if index < 0 or index > seq.visible:
         return Err(index_error(f"insert index {index} is outside 0 to {seq.visible}"))
     var parent: Option[ElementId] = None
+    var spot: Option[FugueSpot] = None
     var side = "R"
     if index == 0:
-        if has_right_child(seq, None):
+        if len(children_of(seq, None, "R")) > 0:
             # Algorithm 1: rightOrigin is the first element, tombstones counted.
+            set spot = Some(FugueSpot(0, 0, 0))
             set parent = Some(id_at_spot(seq, FugueSpot(0, 0, 0)))
             set side = "L"
     else:
         let left_spot = find_visible(seq, index - 1)
         let left = id_at_spot(seq, left_spot)
-        if has_right_child(seq, Some(left)):
-            set parent = Some(id_at_spot(seq, unwrap(next_spot(seq, left_spot))))
+        if is_some(last_right_child(seq, left, run_at(seq, left_spot))):
+            let right_spot = unwrap(next_spot(seq, left_spot))
+            set spot = Some(right_spot)
+            set parent = Some(id_at_spot(seq, right_spot))
             set side = "L"
         else:
+            set spot = Some(left_spot)
             set parent = Some(left)
     let op = FugueInsert(id, parent, side, length, content)
     let checked = check_insert(op)?
     let seen = insert_seen(seq, op)?
     if seen or is_some(run_get(seq, id.origin, id.counter)):
         return Err(merge_error("E_MERGE_ID", f"the id {id_text(id)} is already used"))
-    let next = drain(integrate(seq, op))?
+    let next = drain(integrate(seq, op, spot))?
     return Ok(FugueResult(next, [op], []))
 
 pub fn fugue_remove_at(seq: Fugue, index: Int, length: Int) -> Result[FugueResult, StdError]:
@@ -2004,7 +2047,7 @@ fn snapshot_finish(root: Json, names: List[Text], run_origin: List[Int], run_cou
         let op = snapshot_insert(json_index(inserts_json, index), "a held insert")?
         if index > 0 and id_compare(seq.held_inserts[index - 1].id, op.id) >= 0:
             return Err(snapshot_error("held inserts are listed ascending by id"))
-        if parent_known(seq, op):
+        if parent_known(op, parent_spot(seq, op)):
             return Err(snapshot_error(f"the held insert {id_text(op.id)} has a known parent, so it would have been applied"))
         match insert_seen(seq, op):
             Ok(seen):

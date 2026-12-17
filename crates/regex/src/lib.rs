@@ -47,9 +47,9 @@ const SHORT_BACKTRACK: usize = 64;
 /// How many searches skip the lazy DFA after it gave up.
 const GIVE_UP_SKIP: u32 = 32;
 
-/// The searches that go without a one-pass look when they have not paid.
 /// Short texts without a match at their start after which the anchored pass is left out.
 const START_MISSES: u32 = 4;
+/// The searches that go without a one-pass look when they have not paid.
 const PROBE_SKIP: u32 = 64;
 
 /// The compiled-size limit in bytes, the same as the regex crate's default.
