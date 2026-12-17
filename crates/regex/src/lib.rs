@@ -225,6 +225,9 @@ pub struct Regex {
     /// A search needs nothing but the forward DFA (no literal or reverse automaton to help it),
     /// so a match at the very start of a short text can be taken without the general search.
     plain_dfa: bool,
+    /// A pattern that ends with `$` (and does not start with `^`): the reverse automaton from the
+    /// end of the text finds the match.
+    end_dfa: bool,
     /// The literals are the whole pattern and nothing else shapes a search: a literal found is
     /// the match.
     exact_scan: bool,
@@ -256,6 +259,7 @@ impl Regex {
     pub fn without_shortcuts(pattern: &str, flags: Flags) -> Result<Regex, Error> {
         let mut re = Self::build(pattern, flags, SIZE_LIMIT, true)?;
         re.plain_dfa = false;
+        re.end_dfa = false;
         re.exact_scan = false;
         re.fwd.union_of.clear();
         Ok(re)
@@ -317,6 +321,10 @@ impl Regex {
             }
         }
         let exact_scan = prefilter.is_exact() && !parsed.irregular && !start_anchored;
+        let end_dfa = fwd_dfa.is_some()
+            && matches!(reverse, Reverse::None)
+            && end_anchored
+            && !start_anchored;
         let plain_dfa = fwd_dfa.is_some()
             && matches!(reverse, Reverse::None)
             && prefilter.is_none()
@@ -343,6 +351,7 @@ impl Regex {
             reverse,
             accelerated,
             plain_dfa,
+            end_dfa,
             exact_scan,
             node,
             full: RefCell::new(None),
@@ -543,7 +552,7 @@ impl Regex {
             return Ok(None);
         }
         let mut probed = false;
-        if self.plain_dfa
+        if (self.plain_dfa || self.end_dfa)
             && end == hay.len()
             && no_empty_at.is_none()
             && !anchored
@@ -619,6 +628,9 @@ impl Regex {
     #[inline]
     fn quick_span(&self, hay: &[u8], start: usize) -> (usize, usize) {
         const UNKNOWN: (usize, usize) = (dfa::NO_ANSWER, 0);
+        if self.end_dfa {
+            return self.quick_end_span(hay, start);
+        }
         // The general search is told when the start of a longer text has been looked at.
         const PROBED: (usize, usize) = (dfa::NO_ANSWER, 1);
         let (Some(fdfa), Ok(mut guard)) = (self.fwd_dfa.as_ref(), self.caches.try_borrow_mut())
@@ -703,6 +715,36 @@ impl Regex {
             return if long { PROBED } else { UNKNOWN };
         }
         (begin, end)
+    }
+
+    /// `quick_span` for a pattern that ends with `$`: the reverse automaton from the end of the
+    /// text says where the match begins, if there is one.
+    fn quick_end_span(&self, hay: &[u8], start: usize) -> (usize, usize) {
+        const UNKNOWN: (usize, usize) = (dfa::NO_ANSWER, 0);
+        let (Some((rev, rdfa)), Ok(mut guard)) =
+            (self.reverse_pair(), self.caches.try_borrow_mut())
+        else {
+            return UNKNOWN;
+        };
+        let Caches {
+            rev: rslot,
+            skip_dfa: 0,
+            ..
+        } = &mut *guard
+        else {
+            return UNKNOWN;
+        };
+        let rcache = rslot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
+        match rdfa.find_reverse(rev, rcache, hay, start, hay.len()) {
+            Ok(Some(begin)) => {
+                if self.fwd.utf8 && begin == hay.len() && !exec::is_boundary(hay, begin) {
+                    return (dfa::NO_MATCH, 0);
+                }
+                (begin, hay.len())
+            }
+            Ok(None) => (dfa::NO_MATCH, 0),
+            Err(_) => UNKNOWN,
+        }
     }
 
     /// The groups of a match whose span `quick_span` found.
@@ -1267,7 +1309,9 @@ impl Matches<'_, '_> {
                 let mut probed = None;
                 let re = self.regex;
                 let exact = re.exact_scan && (!self.captures || re.groups == 1);
-                if self.end == self.hay.len() && (exact || (re.plain_dfa && !self.captures)) {
+                if self.end == self.hay.len()
+                    && (exact || ((re.plain_dfa || re.end_dfa) && !self.captures))
+                {
                     if self.end - self.pos < re.min_len {
                         self.done = true;
                         return Ok(None);
