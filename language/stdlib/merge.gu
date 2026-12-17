@@ -620,7 +620,8 @@ fn children_of(seq: Fugue, parent: Option[ElementId], side: Text) -> List[Elemen
         None:
             return []
 
-fn children_add(seq: Fugue, parent: Option[ElementId], side: Text, child: ElementId) -> Fugue:
+# `parent_run` is the parent's run, when the caller has it already (None looks it up).
+fn children_add(seq: Fugue, parent: Option[ElementId], parent_run: Option[FugueRun], side: Text, child: ElementId) -> Fugue:
     let existing = children_of(seq, parent, side)
     var at = 0
     while at < len(existing) and id_compare(existing[at], child) < 0:
@@ -632,7 +633,7 @@ fn children_add(seq: Fugue, parent: Option[ElementId], side: Text, child: Elemen
         None:
             return next
         Some(id):
-            let run = run_of(next, id)
+            let run = run_of_known(next, id, parent_run)
             let offset = id.counter - run.op.id.counter
             if starts_floor(run.branches, offset) == offset:
                 return next
@@ -664,9 +665,13 @@ fn has_right_child(seq: Fugue, parent: Option[ElementId]) -> Bool:
 # The last element of the subtree under `id`: follow the greatest right child down. Along a run the
 # walk jumps to the next offset with explicit children.
 fn subtree_end(seq: Fugue, id: ElementId) -> ElementId:
+    return subtree_end_from(seq, id, run_of(seq, id))
+
+# As `subtree_end`, with the run of `id` in hand.
+fn subtree_end_from(seq: Fugue, id: ElementId, first: FugueRun) -> ElementId:
     var at = id
+    var run = first
     while true:
-        let run = run_of(seq, at)
         let offset = at.counter - run.op.id.counter
         match last_right_child(seq, at, run):
             None:
@@ -681,6 +686,7 @@ fn subtree_end(seq: Fugue, id: ElementId) -> ElementId:
                     set at = ElementId(at.origin, run.op.id.counter + target)
                 else:
                     set at = child
+        set run = run_of(seq, at)
     return at
 
 # The first element of the subtree under `id`: follow the smallest left child down.
@@ -817,6 +823,14 @@ fn same_parent(a: Option[ElementId], b: Option[ElementId]) -> Bool:
 fn same_insert(a: FugueInsert, b: FugueInsert) -> Bool:
     return id_compare(a.id, b.id) == 0 and same_parent(a.parent, b.parent) and a.side == b.side and a.length == b.length and a.content == b.content
 
+# The run of `id`: `known` when the caller has it, else looked up.
+fn run_of_known(seq: Fugue, id: ElementId, known: Option[FugueRun]) -> FugueRun:
+    match known:
+        Some(run):
+            return run
+        None:
+            return run_of(seq, id)
+
 fn check_id(id: ElementId) -> Result[ElementId, StdError]:
     if id.counter < 0:
         return Err(merge_error("E_MERGE_ID", f"element counter {id.counter} is negative"))
@@ -881,6 +895,12 @@ fn integrate(seq: Fugue, op: FugueInsert) -> Fugue:
     var next = seq
     # The first sibling on the same side with a greater id, implicit run child included.
     var after: Option[ElementId] = None
+    var parent_run: Option[FugueRun] = None
+    match op.parent:
+        Some(parent):
+            set parent_run = Some(run_of(seq, parent))
+        None:
+            pass
     for sibling in children_of(seq, op.parent, op.side):
         if id_compare(sibling, op.id) > 0:
             set after = Some(sibling)
@@ -888,7 +908,7 @@ fn integrate(seq: Fugue, op: FugueInsert) -> Fugue:
     match op.parent:
         Some(parent):
             if op.side == "R":
-                let run = run_of(seq, parent)
+                let run = run_of_known(seq, parent, parent_run)
                 if parent.counter - run.op.id.counter + 1 < run.op.length:
                     let implicit = ElementId(parent.origin, parent.counter + 1)
                     if id_compare(implicit, op.id) > 0:
@@ -915,9 +935,9 @@ fn integrate(seq: Fugue, op: FugueInsert) -> Fugue:
                     if op.side == "L":
                         set next = insert_before(seq, parent, piece)
                     else:
-                        set next = insert_after(seq, subtree_end(seq, parent), piece)
+                        set next = insert_after(seq, subtree_end_from(seq, parent, run_of_known(seq, parent, parent_run)), piece)
     set next = run_put(next, FugueRun(op, FugueStarts([], [])))
-    return children_add(next, op.parent, op.side, op.id)
+    return children_add(next, op.parent, parent_run, op.side, op.id)
 
 fn remove_known(seq: Fugue, op: FugueRemove) -> Bool:
     var counter = op.start.counter

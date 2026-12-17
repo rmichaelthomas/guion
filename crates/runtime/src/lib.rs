@@ -31,6 +31,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 mod compress;
+mod entry_work;
 mod fs_ops;
 mod grants;
 mod tar;
@@ -1626,23 +1627,6 @@ fn fill_record_arguments(
     true
 }
 
-/// What a function's entries from the VM into machine code have cost in fuel so far.
-#[derive(Clone, Copy, Debug, Default)]
-struct NativeEntryWork {
-    entries: u32,
-    nanos: u64,
-    fuel: u64,
-    /// The entries have been light; calls from the VM run the function in the VM.
-    light: bool,
-}
-
-/// Entries from the VM into one function that are looked at before deciding it is light.
-const LIGHT_ENTRY_SAMPLE: u32 = 256;
-/// Nanoseconds per unit of fuel above which entering machine code from the VM does not pay:
-/// the interpreter runs a unit of fuel in about twice this long (measured on std:merge, where
-/// the entries that cost more were slower than the interpreter running the same function).
-const LIGHT_NANOS_PER_FUEL: u64 = 2;
-
 #[derive(Debug)]
 pub struct Instance {
     /// Functions the embedder registered; shared with `parallel_map` workers, where calls are
@@ -1679,7 +1663,7 @@ pub struct Instance {
     /// gives the same results without paying for the entry and the exit each time.
     native_declined: Vec<bool>,
     /// Per function, how much work its entries from the VM have been (see `note_native_entry`).
-    native_entry_work: Vec<NativeEntryWork>,
+    native_entry_work: Vec<entry_work::EntryWork>,
     /// The last few values `invoke` returned, with the type each was returned as. An argument
     /// that is one of them (the same shared value, passed back as the same type) was checked
     /// when this instance made it, and the instance's reference keeps it from being changed in
@@ -6155,43 +6139,31 @@ impl Instance {
         self.native_code.as_ref().is_some_and(|native| {
             native.has_function(index)
                 && !native.vm_call_stays_in_vm(index)
-                && !self
+                && self
                     .native_entry_work
                     .get(index)
-                    .is_some_and(|work| work.light)
+                    .is_none_or(entry_work::EntryWork::allows_native)
         })
     }
 
-    /// Counts one entry from the VM into machine code: the time it took and the fuel it used.
-    /// A function whose first `LIGHT_ENTRY_SAMPLE` entries took more than `LIGHT_NANOS_PER_FUEL`
-    /// per unit of fuel costs more to enter (the arena, the arguments copied in, the result, the
-    /// context) than machine code saves, so its calls from the VM run in the VM, in place, from
-    /// then on; calls made by machine code stay machine code. Results, errors, traces and
-    /// charges are the same in both tiers: only the time changes.
+    /// Counts one entry from the VM into machine code: the time it took and the fuel it used
+    /// (see `entry_work`).
     fn note_native_entry(&mut self, index: usize, nanos: u64, fuel_used: u64) {
         if self.native_entry_work.len() <= index {
-            self.native_entry_work.resize(
+            self.native_entry_work.resize_with(
                 self.artifact.functions.len().max(index + 1),
-                NativeEntryWork::default(),
+                entry_work::EntryWork::default,
             );
         }
-        let work = &mut self.native_entry_work[index];
-        work.entries = work.entries.saturating_add(1);
-        work.nanos = work.nanos.saturating_add(nanos);
-        work.fuel = work.fuel.saturating_add(fuel_used);
-        if work.entries == LIGHT_ENTRY_SAMPLE
-            && work.nanos > work.fuel.max(1).saturating_mul(LIGHT_NANOS_PER_FUEL)
-        {
-            work.light = true;
-        }
+        self.native_entry_work[index].record(nanos, fuel_used);
     }
 
-    /// Whether entries of `index` are still being timed (`note_native_entry`).
+    /// Whether entries of `index` are being timed (`note_native_entry`).
     #[inline]
     fn native_entry_sampling(&self, index: usize) -> bool {
         self.native_entry_work
             .get(index)
-            .is_none_or(|work| work.entries < LIGHT_ENTRY_SAMPLE)
+            .is_none_or(entry_work::EntryWork::sampling)
     }
 
     fn start_guest_frame(
