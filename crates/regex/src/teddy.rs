@@ -669,11 +669,23 @@ unsafe fn wide_find<const N: usize>(want: [u8; 3], hay: &[u8]) -> Result<usize, 
             }
             pos += 64;
         }
+        // What is left, sixteen bytes a step, the last step ending at the end of `hay` (it
+        // may look again at bytes known not to match, which cannot change the first hit).
+        let narrow = |h: uint8x16_t| {
+            let narrowed = vshrn_n_u16::<4>(vreinterpretq_u16_u8(h));
+            vget_lane_u64::<0>(vreinterpret_u64_u8(narrowed))
+        };
+        while pos < hay.len() {
+            let at = pos.min(hay.len() - 16);
+            // SAFETY: `hay` holds at least 64 bytes, so `at + 16 <= hay.len()`.
+            let bits = narrow(hits(vld1q_u8(hay.as_ptr().add(at))));
+            if bits != 0 {
+                return Ok(at + (bits.trailing_zeros() / 4) as usize);
+            }
+            pos = at + 16;
+        }
     }
-    match hay[pos..].iter().position(|b| want.contains(b)) {
-        Some(i) => Ok(pos + i),
-        None => Err(hay.len()),
-    }
+    Err(hay.len())
 }
 
 /// # Safety
@@ -722,11 +734,20 @@ unsafe fn wide_find<const N: usize>(want: [u8; 3], hay: &[u8]) -> Result<usize, 
             }
             pos += 64;
         }
+        // What is left, sixteen bytes a step, the last step ending at the end of `hay` (it
+        // may look again at bytes known not to match, which cannot change the first hit).
+        while pos < hay.len() {
+            let at = pos.min(hay.len() - 16);
+            // SAFETY: `hay` holds at least 64 bytes, so `at + 16 <= hay.len()`.
+            let v = _mm_loadu_si128(hay.as_ptr().add(at) as *const __m128i);
+            let bits = _mm_movemask_epi8(hits(v)) as u32;
+            if bits != 0 {
+                return Ok(at + bits.trailing_zeros() as usize);
+            }
+            pos = at + 16;
+        }
     }
-    match hay[pos..].iter().position(|b| want.contains(b)) {
-        Some(i) => Ok(pos + i),
-        None => Err(hay.len()),
-    }
+    Err(hay.len())
 }
 
 /// A substring search that looks, a vector at a time, for two rare bytes of the needle at their
