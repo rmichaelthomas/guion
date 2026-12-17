@@ -851,7 +851,7 @@ impl LazyDfa {
             {
                 let trans = &cache.trans[..];
                 let map = &self.map;
-                while sid != first && at + 4 <= len {
+                while at + 4 <= len {
                     let n0 = trans[sid as usize + map[hay[at] as usize] as usize];
                     if n0 & TAG != 0 {
                         break;
@@ -876,6 +876,10 @@ impl LazyDfa {
                     }
                     sid = n3;
                     at += 4;
+                    if (n0 ^ first) | (n1 ^ first) | (n2 ^ first) | (n3 ^ first) == 0 {
+                        // Two in a row stayed in the start state: a run, taken wide below.
+                        break;
+                    }
                 }
                 if at >= len {
                     break;
