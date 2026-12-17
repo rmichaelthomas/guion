@@ -2,6 +2,8 @@
 // compiled program loaded and calls into it, as `enter_per_keystroke` does. Each row runs with machine
 // code on (`Runtime::new`) and with the interpreter alone (`Runtime::vm_only`).
 //
+// - first call: `main`, the first call into the loaded program, which compiles machine code when
+//   it is on.
 // - keystroke rows: a sequence of 100,000 visible positions (1,000 runs of 90 characters, then
 //   10,000 single characters at scattered places); then 1,000 calls of one local single-character
 //   `fugue_insert_at` at a random index, each building on the last, and 1,000 calls of
@@ -11,6 +13,8 @@
 // - seal/open: `crypto_seal` and `crypto_open` of 1 MiB.
 // - decode: `dagcbor_decode` of a 1 MiB DAG-CBOR value of 1,000 operations (maps and lists).
 //
+// `MERGE_SPEED_ONLY=apply` (or `build`) runs only that row, one `APPLY_MS` (`BUILD_MS`) `<mode> <ms>` line per
+// mode; `MERGE_SPEED_MODE=machine` (or `interpreter`) runs only that mode.
 // Run with `cargo run --release --example merge_seal_speed -p guion-runtime`. It prints a Markdown
 // table and, last, a line `P99_MS <mode> <insert p99> <index_of p99>` per mode for scripts to read.
 use guion_compiler::compile_project_with_roots;
@@ -178,10 +182,16 @@ fn main() {
     println!("| row | mode | median ms | p99 ms | worst ms |");
     println!("|---|---|---|---|---|");
     let mut gates = Vec::new();
+    let profiled = std::env::var("MERGE_SPEED_PROFILE").is_ok();
     for (mode, runtime) in [
         ("machine code on", Runtime::new()),
         ("interpreter only", Runtime::vm_only()),
     ] {
+        let runtime = if profiled {
+            runtime.with_runtime_profile()
+        } else {
+            runtime
+        };
         // Building the 100,000-position sequence is one long call; the budgets are raised for it.
         let policy = HostPolicy {
             instruction_limit: 50_000_000_000,
@@ -191,6 +201,53 @@ fn main() {
         let mut instance = runtime
             .load(artifact.clone(), policy)
             .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+        // The first call of a loaded program compiles its machine code (about 0.1 s for the
+        // whole standard library it imports), so it is timed on its own row and the rows below
+        // time the program that is loaded and compiled, as an embedder that keeps one does.
+        let (_, first) = timed(&mut instance, "main", vec![]);
+        let only = std::env::var("MERGE_SPEED_ONLY").unwrap_or_default();
+        let only_apply = only == "apply";
+        if let Ok(wanted) = std::env::var("MERGE_SPEED_MODE") {
+            if !mode.starts_with(&wanted) {
+                continue;
+            }
+        }
+        if only == "build" {
+            let (_, built) = timed(&mut instance, "build", vec![]);
+            println!("BUILD_MS {mode} {}", ms(built));
+            continue;
+        }
+        if only_apply {
+            let small = call(&mut instance, "small", vec![]);
+            let ops_a = call(
+                &mut instance,
+                "concurrent",
+                vec![small.clone(), Value::Text("alpha".into()), int(1)],
+            );
+            let ops_b = call(
+                &mut instance,
+                "concurrent",
+                vec![small.clone(), Value::Text("beta".into()), int(2)],
+            );
+            let copy_a = call(&mut instance, "apply_all", vec![small, ops_a]);
+            let (_, took) = timed(&mut instance, "apply_all", vec![copy_a, ops_b]);
+            println!("APPLY_MS {mode} {}", ms(took));
+            if profiled {
+                println!("PROFILE {mode} {}", instance.runtime_profile().unwrap());
+            }
+            if std::env::var("MERGE_SPEED_SITES").is_ok() {
+                println!(
+                    "DEOPTS {mode} {} {}",
+                    instance.native_deoptimizations(),
+                    instance.native_deoptimization_sites()
+                );
+            }
+            continue;
+        }
+        println!(
+            "| first call (compiles machine code when it is on) | {mode} | {} total | | |",
+            ms(first)
+        );
         let (mut seq, built) = timed(&mut instance, "build", vec![]);
         assert_eq!(
             as_int(&call(&mut instance, "length", vec![seq.clone()])),
