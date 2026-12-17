@@ -21,6 +21,8 @@ const UNKNOWN: u32 = u32::MAX;
 pub const NO_ANSWER: usize = usize::MAX;
 /// What it answers when no match starts at `start`.
 pub const NO_MATCH: usize = usize::MAX - 1;
+/// What it answers when the look stopped at its limit with the search still going.
+pub const NO_LIMIT: usize = usize::MAX - 2;
 const DEAD_INDEX: u32 = 0;
 const QUIT_INDEX: u32 = 1;
 const MATCH_DEAD_INDEX: u32 = 2;
@@ -731,7 +733,8 @@ impl LazyDfa {
     /// at or after it), when one is found over
     /// states and transitions that are already built; `NO_MATCH` when none starts there; `NO_ANSWER`
     /// for anything else (a missing transition, a byte the DFA does not handle), which the general
-    /// search then decides. A cheap first try for a short text.
+    /// search then decides. A cheap first try for a short text. With a `limit` short of the text's
+    /// end, only an answer settled before it counts.
     #[inline]
     pub fn quick_forward(
         &self,
@@ -739,7 +742,9 @@ impl LazyDfa {
         hay: &[u8],
         start: usize,
         anchored: bool,
+        limit: usize,
     ) -> usize {
+        let stop = hay.len().min(limit);
         let mut ctx = self.ctx_after(Self::prev_byte(hay, start));
         if ctx & CTX_HI != 0 {
             ctx = if crate::looks::word_before_unicode(hay, start) {
@@ -756,7 +761,7 @@ impl LazyDfa {
         let trans = &cache.trans[..];
         let mut last = NO_MATCH;
         let mut at = start;
-        while at < hay.len() {
+        while at < stop {
             let n = trans[sid as usize + self.map[hay[at] as usize] as usize];
             at += 1;
             if n & TAG == 0 {
@@ -777,6 +782,10 @@ impl LazyDfa {
                     sid = n & !TAG;
                 }
             }
+        }
+        if stop < hay.len() {
+            // Not dead yet where the look ends: what follows could still change the answer.
+            return NO_LIMIT;
         }
         let n = trans[sid as usize + self.classes];
         if n == UNKNOWN {

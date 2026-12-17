@@ -69,8 +69,8 @@ const PIECES: &[&str] = &[
     "a", "b", "c", "x", " ", "\n", "é", "δ", "💩", "1", "_", "ab", "abc",
 ];
 
-fn text(rng: &mut Rng) -> String {
-    (0..rng.below(9))
+fn text(rng: &mut Rng, most: usize) -> String {
+    (0..rng.below(most))
         .map(|_| PIECES[rng.below(PIECES.len())])
         .collect()
 }
@@ -93,9 +93,19 @@ fn all(re: &Regex, hay: &str, captures: bool) -> Vec<Vec<Option<(usize, usize)>>
 
 #[test]
 fn the_quick_search_agrees_with_the_general_search() {
-    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    quick_against_general(9, 4000, 0x2545_f491_4f6c_dd1d);
+}
+
+/// Texts longer than the quick search's look at a text's start (48 bytes).
+#[test]
+fn the_quick_search_agrees_on_longer_texts() {
+    quick_against_general(60, 1500, 0x9e37_79b9_7f4a_7c15);
+}
+
+fn quick_against_general(most: usize, rounds: usize, seed: u64) {
+    let mut rng = Rng(seed);
     let mut checked = 0;
-    for round in 0..4000 {
+    for round in 0..rounds {
         let pat = pattern(&mut rng, 3);
         let flags = Flags {
             unicode: round % 5 != 0,
@@ -109,7 +119,7 @@ fn the_quick_search_agrees_with_the_general_search() {
             continue;
         };
         for _ in 0..40 {
-            let hay = text(&mut rng);
+            let hay = text(&mut rng, most);
             for captures in [false, true] {
                 assert_eq!(
                     all(&fast, &hay, captures),
@@ -137,7 +147,7 @@ fn the_quick_search_agrees_with_the_general_search() {
             checked += 1;
         }
     }
-    assert!(checked > 20_000, "{checked}");
+    assert!(checked > rounds * 5, "{checked}");
 }
 
 /// A loop whose body can match nothing and holds an assertion: finding the matches used to give
