@@ -248,12 +248,16 @@ impl Regex {
         Self::build(pattern, flags, limit, true)
     }
 
-    /// The same pattern without the shortcut for short texts (a search over the built DFA states
-    /// alone), for checking the shortcut against the general search.
+    /// The same pattern without the shortcuts of the search (the search over built DFA states,
+    /// the literal match taken straight from the prefilter, the sets that leave out the ways of
+    /// a union that cannot begin with the next byte), for checking them against the general
+    /// search.
     #[doc(hidden)]
-    pub fn without_quick_search(pattern: &str, flags: Flags) -> Result<Regex, Error> {
+    pub fn without_shortcuts(pattern: &str, flags: Flags) -> Result<Regex, Error> {
         let mut re = Self::build(pattern, flags, SIZE_LIMIT, true)?;
         re.plain_dfa = false;
+        re.exact_scan = false;
+        re.fwd.union_of.clear();
         Ok(re)
     }
 

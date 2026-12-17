@@ -65,6 +65,108 @@ pub struct Nfa {
     /// loop over a class), the index of its byte table in `loop_tables`; `NO_LOOP` otherwise.
     pub loop_of: Vec<u32>,
     pub loop_tables: Vec<[bool; 256]>,
+    /// For a `Union` of several ways, the index in `union_firsts` of what each way can begin
+    /// with; `NO_LOOP` for any other state.
+    pub union_of: Vec<u32>,
+    pub union_firsts: Vec<Box<[First]>>,
+}
+
+/// The bytes a way through the automaton can begin with: a superset, so that a way whose set
+/// lacks the next byte can be left out of a search. `any` when it may match without taking a
+/// byte or when it could not be told.
+#[derive(Debug, Clone)]
+pub struct First {
+    bits: [u64; 4],
+    any: bool,
+}
+
+impl First {
+    #[inline]
+    pub fn admits(&self, byte: Option<u8>) -> bool {
+        self.any || byte.is_some_and(|b| self.bits[usize::from(b >> 6)] & (1u64 << (b & 63)) != 0)
+    }
+}
+
+/// Unions of fewer ways than this are tried in order as they are.
+const MIN_UNION_WAYS: usize = 4;
+/// Unions of more ways than this (in all) are not given sets.
+const MAX_UNION_WAYS: usize = 20_000;
+/// The states one way's set may take to work out.
+const FIRST_VISITS: usize = 2_000;
+
+fn first_of(states: &[State], from: StateId, seen: &mut Vec<u32>, stamp: u32) -> First {
+    let mut first = First {
+        bits: [0; 4],
+        any: false,
+    };
+    let mut stack = vec![from];
+    let mut visits = 0;
+    while let Some(id) = stack.pop() {
+        if seen[id as usize] == stamp {
+            continue;
+        }
+        seen[id as usize] = stamp;
+        visits += 1;
+        if visits > FIRST_VISITS {
+            first.any = true;
+            break;
+        }
+        match &states[id as usize] {
+            State::Fail => {}
+            State::Sparse(edges) => {
+                for &(lo, hi, _) in edges.iter() {
+                    for b in lo..=hi {
+                        first.bits[usize::from(b >> 6)] |= 1u64 << (b & 63);
+                    }
+                }
+            }
+            State::Split(a, b) => {
+                stack.push(*b);
+                stack.push(*a);
+            }
+            State::Union(alts) => stack.extend(alts.iter().rev()),
+            State::Save(_, next) | State::Mark(_, next) | State::Look(_, next) => stack.push(*next),
+            // A match with no byte taken, or something that is not worked out here.
+            _ => {
+                first.any = true;
+                break;
+            }
+        }
+    }
+    first
+}
+
+fn find_unions(states: &[State]) -> (Vec<u32>, Vec<Box<[First]>>) {
+    let mut of = vec![NO_LOOP; states.len()];
+    let mut firsts = Vec::new();
+    let ways: usize = states
+        .iter()
+        .map(|s| match s {
+            State::Union(alts) if alts.len() >= MIN_UNION_WAYS => alts.len(),
+            _ => 0,
+        })
+        .sum();
+    if ways == 0 || ways > MAX_UNION_WAYS {
+        return (of, firsts);
+    }
+    let mut seen = vec![0u32; states.len()];
+    let mut stamp = 0;
+    for (sid, state) in states.iter().enumerate() {
+        let State::Union(alts) = state else { continue };
+        if alts.len() < MIN_UNION_WAYS {
+            continue;
+        }
+        let sets: Vec<First> = alts
+            .iter()
+            .map(|&alt| {
+                stamp += 1;
+                first_of(states, alt, &mut seen, stamp)
+            })
+            .collect();
+        of[sid] = firsts.len() as u32;
+        firsts.push(sets.into_boxed_slice());
+    }
+    (of, firsts)
 }
 
 pub const NO_LOOP: u32 = u32::MAX;
@@ -576,6 +678,11 @@ pub fn compile(
     } else {
         find_loops(&c.states)
     };
+    let (union_of, union_firsts) = if reverse {
+        (Vec::new(), Vec::new())
+    } else {
+        find_unions(&c.states)
+    };
     Ok(Nfa {
         states: c.states,
         start,
@@ -588,5 +695,7 @@ pub fn compile(
         utf8: true,
         loop_of,
         loop_tables,
+        union_of,
+        union_firsts,
     })
 }

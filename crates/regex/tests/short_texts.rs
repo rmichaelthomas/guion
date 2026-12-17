@@ -48,7 +48,7 @@ const ATOMS: &[&str] = &[
 ];
 
 fn pattern(rng: &mut Rng, depth: usize) -> String {
-    match rng.below(if depth == 0 { 3 } else { 8 }) {
+    match rng.below(if depth == 0 { 3 } else { 9 }) {
         0..=2 => ATOMS[rng.below(ATOMS.len())].to_string(),
         3 | 4 => format!("{}{}", pattern(rng, depth - 1), pattern(rng, depth - 1)),
         5 => format!(
@@ -61,6 +61,13 @@ fn pattern(rng: &mut Rng, depth: usize) -> String {
             pattern(rng, depth - 1),
             ["*", "+", "?", "{2}", "*?", "{1,3}"][rng.below(6)]
         ),
+        // Several ways (a union, which the search may leave some ways of out).
+        8 if depth > 1 => {
+            let ways: Vec<String> = (0..4 + rng.below(3))
+                .map(|_| pattern(rng, depth - 2))
+                .collect();
+            format!("({})", ways.join("|"))
+        }
         _ => format!("({})", pattern(rng, depth - 1)),
     }
 }
@@ -114,7 +121,7 @@ fn quick_against_general(most: usize, rounds: usize, seed: u64) {
         };
         let (Ok(fast), Ok(slow)) = (
             Regex::new(&pat, flags),
-            Regex::without_quick_search(&pat, flags),
+            Regex::without_shortcuts(&pat, flags),
         ) else {
             continue;
         };
