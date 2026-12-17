@@ -1520,3 +1520,29 @@ fn main() -> Int:
         &["LG.<L.>G.LG."],
     );
 }
+
+#[test]
+fn browser_searches_bytes_as_native_does() {
+    agree(
+        "bytes-search",
+        r#"import "std:bytes"
+
+fn b(text: Text) -> Bytes:
+    return bytes_from_text(text)
+
+fn transcript() -> Text:
+    let d = b("abcabcab")
+    var out = int_to_text(bytes_find(d, b("ab"), 1)) + "|" + int_to_text(bytes_find(d, b("zz"), 0))
+    set out = out + "|" + int_to_text(bytes_find_last(d, b("ab"), 7)) + "|" + int_to_text(bytes_find_last(d, b(""), 4))
+    set out = out + "|" + int_to_text(bytes_find_any(d, b("cx"), 0)) + "|" + int_to_text(bytes_find_any(d, b("qrstu"), 0))
+    set out = out + "|" + int_to_text(bytes_count(d, b("ab"))) + "|" + int_to_text(bytes_count(d, b("")))
+    set out = out + "|" + int_to_text(len(bytes_split(d, b("c")))) + "|" + text_from_bytes_lossy(bytes_replace(d, b("bc"), b("-")))
+    return out
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["3|-1|3|4|2|-1|3|9|3|a-a-ab"],
+    );
+}

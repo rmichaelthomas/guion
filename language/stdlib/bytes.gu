@@ -1,0 +1,82 @@
+# Searching and cutting byte strings, with the names and the behaviour of the std:text functions
+# of the same shape. Everything here counts bytes, not Unicode scalar values, and compares bytes
+# exactly (no case folding, no normalisation).
+#
+# The searches run on the builtins bytes_find, bytes_find_last, bytes_find_any and bytes_count,
+# which are native: bytes_find(data, needle, start) is the byte index of the first match at or
+# after `start` or -1; bytes_find_last(data, needle, end) is the index of the last match that ends
+# at or before `end` or -1; bytes_find_any(data, set, start) is the index of the first byte at or
+# after `start` that is one of the bytes of `set`, or -1; bytes_count(data, needle) counts matches
+# that do not overlap. An empty needle matches at `start` (and at `end` for bytes_find_last, and
+# before every byte and at the end, `len(data) + 1` times, for bytes_count). `start` and `end` run
+# from 0 to len(data): a negative one is R_INDEX_INVALID, one past the end R_INDEX_BOUNDS.
+
+# Whether `value` begins with `prefix`. An empty prefix is always a match; a prefix longer than
+# `value` is false, never an error.
+pub fn bytes_starts_with(value: Bytes, prefix: Bytes) -> Bool:
+    let size = len(prefix)
+    if size > len(value):
+        return false
+    return bytes_slice(value, 0, size) == prefix
+
+# Whether `value` ends with `suffix`. An empty suffix is always a match; a suffix longer than
+# `value` is false, never an error.
+pub fn bytes_ends_with(value: Bytes, suffix: Bytes) -> Bool:
+    let size = len(suffix)
+    let total = len(value)
+    if size > total:
+        return false
+    return bytes_slice(value, total - size, total) == suffix
+
+# Whether `value` contains `needle`. An empty needle is always a match, as it is for
+# bytes_starts_with.
+pub fn bytes_contains(value: Bytes, needle: Bytes) -> Bool:
+    return bytes_find(value, needle, 0) >= 0
+
+# The byte index of the first place `needle` appears in `value`, or None. An empty needle is at
+# index 0. To search from a later position, or to get -1 instead of None, use the builtin
+# bytes_find.
+pub fn bytes_index_of(value: Bytes, needle: Bytes) -> Option[Int]:
+    let at = bytes_find(value, needle, 0)
+    if at < 0:
+        return None
+    return Some(at)
+
+# The pieces of `value` between the places `delimiter` appears (matches do not overlap, from the
+# left), as std:text's text_split does: a delimiter at either end gives an empty piece there, a
+# value without the delimiter is one piece, and an empty delimiter leaves `value` whole as the one
+# piece.
+pub fn bytes_split(value: Bytes, delimiter: Bytes) -> List[Bytes]:
+    let size = len(delimiter)
+    if size == 0:
+        return [value]
+    var parts: List[Bytes] = []
+    var from = 0
+    while true:
+        let at = bytes_find(value, delimiter, from)
+        if at < 0:
+            set parts = list_push(parts, bytes_slice(value, from, len(value)))
+            return parts
+        set parts = list_push(parts, bytes_slice(value, from, at))
+        set from = at + size
+    return parts
+
+# `value` with every match of `needle` (they do not overlap, from the left) replaced by
+# `replacement`, as std:text's text_replace does. An empty needle changes nothing.
+pub fn bytes_replace(value: Bytes, needle: Bytes, replacement: Bytes) -> Bytes:
+    let size = len(needle)
+    if size == 0:
+        return value
+    var pieces: List[Bytes] = []
+    var from = 0
+    while true:
+        let at = bytes_find(value, needle, from)
+        if at < 0:
+            if from == 0:
+                return value
+            set pieces = list_push(pieces, bytes_slice(value, from, len(value)))
+            return bytes_join(pieces)
+        set pieces = list_push(pieces, bytes_slice(value, from, at))
+        set pieces = list_push(pieces, replacement)
+        set from = at + size
+    return value

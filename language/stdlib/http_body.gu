@@ -361,18 +361,11 @@ fn hb_read_head(block: Bytes, limits: BodyLimits) -> Result[HbHead, HttpFailure]
 
 # ---- multipart structure ----------------------------------------------------------------------
 
-# The byte index of `needle_hex` in `hex` at or after byte `from`, or -1. A hit must sit on a byte
-# boundary (an even hex index).
-fn hb_find(hex: Text, needle_hex: Text, from: Int) -> Int:
-    var at = from * 2
-    while at <= len(hex):
-        let found = text_find(hex, needle_hex, at)
-        if found < 0:
-            return -1
-        if found % 2 == 0:
-            return found // 2
-        set at = found + 1
-    return -1
+# The byte index of `needle` in `body` at or after `from`, or -1 (also when `from` is past the end).
+fn hb_find(body: Bytes, needle: Bytes, from: Int) -> Int:
+    if from > len(body):
+        return -1
+    return bytes_find(body, needle, from)
 
 fn hb_part_too_large(limits: BodyLimits) -> HttpFailure:
     return hb_fail(413, "E_BODY_LIMIT", "max_part_bytes (" + int_to_text(limits.max_part_bytes) + ") exceeded: a part is larger")
@@ -381,16 +374,15 @@ fn hb_unterminated() -> HttpFailure:
     return hb_fail(400, "E_BODY_MALFORMED", "the closing boundary is missing")
 
 fn hb_parse_body(body: Bytes, boundary: Text, limits: BodyLimits) -> Result[HbParsed, HttpFailure]:
-    let hex = hex_encode(body)
     let total = len(body)
     let opening = "--" + boundary
     let opening_len = len(opening)
-    if total < opening_len or text_slice(hex, 0, opening_len * 2) != hex_encode(bytes_from_text(opening)):
+    if total < opening_len or bytes_slice(body, 0, opening_len) != bytes_from_text(opening):
         return Err(hb_fail(400, "E_BODY_MALFORMED", "the body does not start with the boundary line"))
-    let delimiter_hex = hex_encode(bytes_from_text("\r\n" + opening))
-    let blank_hex = hex_encode(bytes_from_text("\r\n\r\n"))
-    let crlf_hex = hex_encode(bytes_from_text("\r\n"))
-    let dashes_hex = hex_encode(bytes_from_text("--"))
+    let delimiter = bytes_from_text("\r\n" + opening)
+    let blank = bytes_from_text("\r\n\r\n")
+    let crlf = bytes_from_text("\r\n")
+    let dashes = bytes_from_text("--")
     var fields: Map[Text, List[Text]] = {}
     var files: List[HbFilePart] = []
     var parts = 0
@@ -399,18 +391,18 @@ fn hb_parse_body(body: Bytes, boundary: Text, limits: BodyLimits) -> Result[HbPa
         # `cursor` is just after a boundary: `--` closes the body, CRLF opens a part.
         if cursor + 2 > total:
             return Err(hb_unterminated())
-        let marker = text_slice(hex, cursor * 2, cursor * 2 + 4)
-        if marker == dashes_hex:
+        let marker = bytes_slice(body, cursor, cursor + 2)
+        if marker == dashes:
             return Ok(HbParsed(fields, files))
-        if marker != crlf_hex:
+        if marker != crlf:
             return Err(hb_fail(400, "E_BODY_MALFORMED", "a boundary line ends with CRLF or `--`"))
         set parts = parts + 1
         if parts > limits.max_parts:
             return Err(hb_fail(413, "E_BODY_LIMIT", "max_parts (" + int_to_text(limits.max_parts) + ") exceeded: the body has more parts"))
         let head_start = cursor + 2
-        if head_start + 2 <= total and text_slice(hex, head_start * 2, head_start * 2 + 4) == crlf_hex:
+        if head_start + 2 <= total and bytes_slice(body, head_start, head_start + 2) == crlf:
             return Err(hb_fail(400, "E_BODY_MALFORMED", "a part has no headers"))
-        let head_end = hb_find(hex, blank_hex, head_start)
+        let head_end = hb_find(body, blank, head_start)
         if head_end < 0:
             if total - head_start > limits.max_header_bytes:
                 return Err(hb_fail(413, "E_BODY_LIMIT", "max_header_bytes (" + int_to_text(limits.max_header_bytes) + ") exceeded: a part header block is larger"))
@@ -424,7 +416,7 @@ fn hb_parse_body(body: Bytes, boundary: Text, limits: BodyLimits) -> Result[HbPa
         var searching = true
         var from = data_start
         while searching:
-            let found = hb_find(hex, delimiter_hex, from)
+            let found = hb_find(body, delimiter, from)
             if found < 0:
                 set data_end = -2
                 set searching = false
@@ -434,8 +426,8 @@ fn hb_parse_body(body: Bytes, boundary: Text, limits: BodyLimits) -> Result[HbPa
                     set data_end = -2
                     set searching = false
                 else:
-                    let next = text_slice(hex, after * 2, after * 2 + 4)
-                    if next == dashes_hex or next == crlf_hex:
+                    let next = bytes_slice(body, after, after + 2)
+                    if next == dashes or next == crlf:
                         set data_end = found
                         set searching = false
                     else:

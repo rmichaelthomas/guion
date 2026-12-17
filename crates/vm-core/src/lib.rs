@@ -9347,6 +9347,10 @@ fn codec_signature(function: CodecFunction) -> (Vec<Type>, Type) {
         | CodecFunction::IntShiftLeft
         | CodecFunction::IntShiftRight => (vec![Type::Int, Type::Int], Type::Int),
         CodecFunction::BytesAt => (vec![Type::Bytes, Type::Int], Type::Int),
+        CodecFunction::BytesFind | CodecFunction::BytesFindLast | CodecFunction::BytesFindAny => {
+            (vec![Type::Bytes, Type::Bytes, Type::Int], Type::Int)
+        }
+        CodecFunction::BytesCount => (vec![Type::Bytes, Type::Bytes], Type::Int),
     }
 }
 
@@ -9649,6 +9653,149 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// The byte searches `bytes_find`, `bytes_find_last`, `bytes_find_any` and `bytes_count`.
+///
+/// The rules, which follow `text_find` where it applies and Python's `bytes` methods otherwise:
+/// * Positions are byte offsets. A miss is -1 (never an error).
+/// * The position argument (`start` or `end`) must be 0 to `len(data)`, both ends allowed: a
+///   negative or machine-oversized one is `R_INDEX_INVALID`, one past `len(data)` is
+///   `R_INDEX_BOUNDS`. It is checked before anything else, so an empty needle or set does not
+///   excuse a bad position.
+/// * `bytes_find(data, needle, start)` is the first `i >= start` with `needle` at `data[i..]`. An
+///   empty needle matches at `start` (so `start == len(data)` gives `len(data)`).
+/// * `bytes_find_last(data, needle, end)` is the last `i` with `i + len(needle) <= end` and
+///   `needle` at `data[i..]`: a match lies wholly before `end`. An empty needle matches at `end`.
+/// * `bytes_find_any(data, set, start)` is the first `i >= start` whose byte occurs in `set`
+///   (the bytes of `set` as a set; repeats do not matter). An empty `set` never matches: -1.
+/// * `bytes_count(data, needle)` counts matches that do not overlap, scanning left to right. An
+///   empty needle matches before every byte and at the end: `len(data) + 1`, as Python counts.
+///
+/// Each is one instruction: one unit of fuel, and no allocation (the result is an `Int`).
+fn apply_bytes_search(
+    function: CodecFunction,
+    operands: &mut Vec<Value>,
+) -> Result<Value, (&'static str, &'static str)> {
+    const TYPE: (&str, &str) = (
+        "R_TYPE_INVALID",
+        "codec function received an invalid operand",
+    );
+    let position = |value: Value, data: &[u8]| -> Result<usize, (&'static str, &'static str)> {
+        let Value::Int(at) = value else {
+            return Err(TYPE);
+        };
+        let Some(at) = at.to_usize() else {
+            return Err((
+                "R_INDEX_INVALID",
+                "a bytes search position must be a non-negative machine-sized integer",
+            ));
+        };
+        if at > data.len() {
+            return Err((
+                "R_INDEX_BOUNDS",
+                "a bytes search position is past the end of the bytes",
+            ));
+        }
+        Ok(at)
+    };
+    let found = |at: Option<usize>| match at {
+        Some(index) => Value::Int(BigInt::from_usize(index)),
+        None => Value::Int(BigInt::from_i64(-1)),
+    };
+    if function == CodecFunction::BytesCount {
+        let (Value::Bytes(needle), Value::Bytes(data)) =
+            (operands.pop().ok_or(TYPE)?, operands.pop().ok_or(TYPE)?)
+        else {
+            return Err(TYPE);
+        };
+        return Ok(Value::Int(BigInt::from_usize(bytes_count(&data, &needle))));
+    }
+    let (at, Value::Bytes(needle), Value::Bytes(data)) = (
+        operands.pop().ok_or(TYPE)?,
+        operands.pop().ok_or(TYPE)?,
+        operands.pop().ok_or(TYPE)?,
+    ) else {
+        return Err(TYPE);
+    };
+    let at = position(at, &data)?;
+    Ok(found(match function {
+        CodecFunction::BytesFind => {
+            if needle.is_empty() {
+                Some(at)
+            } else {
+                guion_bytes_search::Finder::new(&needle[..]).find_from(&data, at)
+            }
+        }
+        CodecFunction::BytesFindLast => bytes_find_last(&data[..at], &needle),
+        _ => bytes_find_any(&data[at..], &needle).map(|index| index + at),
+    }))
+}
+
+/// The start of the last match of `needle` in `window`, found from the end by the rarest byte of
+/// the needle; an empty needle matches at the end of the window.
+fn bytes_find_last(window: &[u8], needle: &[u8]) -> Option<usize> {
+    let size = needle.len();
+    if size == 0 {
+        return Some(window.len());
+    }
+    if size > window.len() {
+        return None;
+    }
+    let (anchor, byte) = needle
+        .iter()
+        .copied()
+        .enumerate()
+        .min_by_key(|(_, byte)| guion_bytes_search::byte_rank(*byte))?;
+    // A match starting at `start` has `byte` at `start + anchor`; it ends at or before the
+    // window's end, so `start + anchor` is below `window.len() - (size - anchor) + 1`.
+    let mut limit = window.len() - (size - anchor) + 1;
+    loop {
+        let at = guion_bytes_search::rfind_byte(byte, &window[anchor..limit])?;
+        let start = at;
+        if &window[start..start + size] == needle {
+            return Some(start);
+        }
+        limit = at + anchor;
+        if limit <= anchor {
+            return None;
+        }
+    }
+}
+
+/// The first position in `window` of a byte that is in `set`.
+fn bytes_find_any(window: &[u8], set: &[u8]) -> Option<usize> {
+    match set {
+        [] => None,
+        [a] => guion_bytes_search::find_byte(*a, window),
+        [a, b] => guion_bytes_search::find_byte2(*a, *b, window),
+        [a, b, c] => guion_bytes_search::find_byte3(*a, *b, *c, window),
+        _ => {
+            let mut table = [false; 256];
+            for byte in set {
+                table[usize::from(*byte)] = true;
+            }
+            window.iter().position(|byte| table[usize::from(*byte)])
+        }
+    }
+}
+
+/// Matches of `needle` in `data` that do not overlap, from the left.
+fn bytes_count(data: &[u8], needle: &[u8]) -> usize {
+    if needle.is_empty() {
+        return data.len() + 1;
+    }
+    if let [byte] = needle {
+        return guion_bytes_search::count_byte(*byte, data);
+    }
+    let finder = guion_bytes_search::Finder::new(needle);
+    let mut count = 0;
+    let mut from = 0;
+    while let Some(at) = finder.find_from(data, from) {
+        count += 1;
+        from = at + needle.len();
+    }
+    count
+}
+
 fn apply_codec(
     function: CodecFunction,
     mut operands: Vec<Value>,
@@ -9681,6 +9828,15 @@ fn apply_codec(
                 "bytes index is out of range: it must be 0 to len(bytes) - 1",
             )),
         };
+    }
+    if matches!(
+        function,
+        CodecFunction::BytesFind
+            | CodecFunction::BytesFindLast
+            | CodecFunction::BytesFindAny
+            | CodecFunction::BytesCount
+    ) {
+        return apply_bytes_search(function, &mut operands);
     }
     if function == CodecFunction::BytesSlice {
         let (Value::Int(end), Value::Int(start), Value::Bytes(bytes)) = (
@@ -9785,6 +9941,112 @@ fn apply_codec(
 
 #[cfg(test)]
 mod tests {
+    fn naive_find(data: &[u8], needle: &[u8], start: usize) -> Option<usize> {
+        (start..=data.len().saturating_sub(needle.len()))
+            .find(|at| at + needle.len() <= data.len() && &data[*at..*at + needle.len()] == needle)
+    }
+
+    #[test]
+    fn byte_searches_agree_with_the_obvious_ones() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move |limit: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % limit
+        };
+        for _ in 0..20_000 {
+            let alphabet = 1 + next(4);
+            let data: Vec<u8> = (0..next(40)).map(|_| b'a' + next(alphabet) as u8).collect();
+            let needle: Vec<u8> = (0..next(5)).map(|_| b'a' + next(alphabet) as u8).collect();
+            let set: Vec<u8> = (0..next(7)).map(|_| b'a' + next(5) as u8).collect();
+            let at = next(data.len() as u64 + 1) as usize;
+            // find
+            let expect = if needle.is_empty() {
+                Some(at)
+            } else {
+                naive_find(&data, &needle, at)
+            };
+            let got = if needle.is_empty() {
+                Some(at)
+            } else {
+                guion_bytes_search::Finder::new(&needle[..]).find_from(&data, at)
+            };
+            assert_eq!(got, expect, "find {data:?} {needle:?} {at}");
+            // find_last: last i with i + n <= at
+            let expect = if needle.is_empty() {
+                Some(at)
+            } else {
+                (0..=at.saturating_sub(needle.len()))
+                    .rev()
+                    .find(|i| i + needle.len() <= at && data[*i..*i + needle.len()] == needle[..])
+            };
+            assert_eq!(
+                bytes_find_last(&data[..at], &needle),
+                expect,
+                "find_last {data:?} {needle:?} {at}"
+            );
+            // find_any
+            let expect = (at..data.len()).find(|i| set.contains(&data[*i]));
+            assert_eq!(
+                bytes_find_any(&data[at..], &set).map(|index| index + at),
+                expect,
+                "find_any {data:?} {set:?} {at}"
+            );
+            // count
+            let expect = if needle.is_empty() {
+                data.len() + 1
+            } else {
+                let mut count = 0;
+                let mut from = 0;
+                while let Some(found) = naive_find(&data, &needle, from) {
+                    count += 1;
+                    from = found + needle.len();
+                }
+                count
+            };
+            assert_eq!(
+                bytes_count(&data, &needle),
+                expect,
+                "count {data:?} {needle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn byte_search_positions_are_checked_before_the_needle() {
+        let data = || Value::Bytes(Shared::new(b"abc".to_vec()));
+        let empty = || Value::Bytes(Shared::new(Vec::new()));
+        let run = |function, needle: Value, at: i64| {
+            apply_codec(
+                function,
+                vec![data(), needle, Value::Int(BigInt::from_i64(at))],
+            )
+        };
+        for function in [
+            CodecFunction::BytesFind,
+            CodecFunction::BytesFindLast,
+            CodecFunction::BytesFindAny,
+        ] {
+            assert_eq!(run(function, empty(), -1).unwrap_err().0, "R_INDEX_INVALID");
+            assert_eq!(run(function, empty(), 4).unwrap_err().0, "R_INDEX_BOUNDS");
+            assert!(run(function, empty(), 3).is_ok());
+            assert!(run(function, empty(), 0).is_ok());
+        }
+        let value = |function, needle, at| match run(function, needle, at).unwrap() {
+            Value::Int(found) => found.to_i64().unwrap(),
+            _ => panic!("not an Int"),
+        };
+        let bytes = |text: &[u8]| Value::Bytes(Shared::new(text.to_vec()));
+        assert_eq!(value(CodecFunction::BytesFind, empty(), 2), 2);
+        assert_eq!(value(CodecFunction::BytesFind, empty(), 3), 3);
+        assert_eq!(value(CodecFunction::BytesFindLast, empty(), 2), 2);
+        assert_eq!(value(CodecFunction::BytesFindAny, empty(), 0), -1);
+        assert_eq!(value(CodecFunction::BytesFind, bytes(b"c"), 3), -1);
+        assert_eq!(value(CodecFunction::BytesFindLast, bytes(b"bc"), 2), -1);
+        assert_eq!(value(CodecFunction::BytesFindLast, bytes(b"bc"), 3), 1);
+    }
+
     use super::*;
     use guion_model::{Function, Instruction};
 

@@ -408,6 +408,44 @@ fn duplicate_field_names_keep_every_value_in_order() {
 }
 
 #[test]
+fn a_body_of_ten_megabytes_parses_within_the_default_limits() {
+    // The parser used to hold the whole body as a hex text, twice its size, and a body over 8 MiB
+    // overran the 16 MiB text limit (R_TEXT_LIMIT) though max_total_bytes allows 16 MiB.
+    let mut data = Vec::new();
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    while data.len() < 5_000_000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        data.extend_from_slice(&state.to_le_bytes());
+    }
+    // A near miss of the delimiter inside the data, and CRLF pairs, must not end the part.
+    data.extend_from_slice(format!("\r\n--{BOUNDARY}x\r\n\r\n\r\n").as_bytes());
+    let body = join(vec![
+        file("a", "a.bin", &data),
+        field("note", "hello"),
+        file("b", "b.bin", &data),
+    ]);
+    assert!(body.len() > 10_000_000 && body.len() <= 16_777_216);
+    let outcome = parse("body-ten-megabytes", &body);
+    outcome.ok();
+    let files = outcome.lines("FILE ");
+    assert_eq!(files.len(), 2, "{}", outcome.stdout);
+    for (line, name) in files.iter().zip(["a", "b"]) {
+        assert!(
+            line.starts_with(&format!("{name}|{name}.bin|{}|", data.len())),
+            "{line}"
+        );
+    }
+    let stored = outcome.stored();
+    assert_eq!(stored.len(), 2);
+    for name in stored {
+        let written = std::fs::read(outcome.dir.join("up").join(name)).unwrap();
+        assert_eq!(written, data);
+    }
+}
+
+#[test]
 fn the_part_count_limit_is_exact_and_ten_thousand_parts_hit_it() {
     let thousand: Vec<Vec<u8>> = (0..1000).map(|n| field(&format!("f{n}"), "v")).collect();
     parse("body-parts-1000", &join(thousand)).ok();
