@@ -180,23 +180,27 @@ fn mm_byte(data: Bytes, at: Int) -> Int:
     return bytes_to_ints(bytes_slice(data, at, at + 1))[0]
 
 # The offset of the ASCII `needle` in data at or after `from` and wholly before `limit`, or -1. The
-# bytes are read through windows that start at 512 bytes and double to 1 MiB, so no search holds
-# more.
+# bytes are searched through windows that start at 512 bytes and double to 1 MiB: bytes_find has no
+# limit of its own, and a search that ran past `limit` would read the rest of the message once for
+# every line that lacks the needle.
 fn mm_find(data: Bytes, needle: Text, from: Int, limit: Int) -> Int:
-    let size = len(needle)
+    let wanted = bytes_from_text(needle)
+    let size = len(wanted)
     var window = 512
     var at = from
     while at + size <= limit:
         var stop = at + window
         if stop > limit:
             set stop = limit
-        let found = text_find(mm_view(data, at, stop), needle, 0)
+        let found = bytes_find(bytes_slice(data, at, stop), wanted, 0)
         if found >= 0:
             return at + found
         if stop == limit:
             return -1
-        set at = stop - size + 1
-        if window < 1048576:
+        # A needle longer than the window still moves the search on.
+        if stop - size + 1 > at:
+            set at = stop - size + 1
+        if window < 1048576 or window < size:
             set window = window * 2
     return -1
 
@@ -902,6 +906,8 @@ record MmHit:
     window: MmWindow
 
 fn mm_find_in(data: Bytes, needle: Text, from: Int, limit: Int, window: MmWindow) -> MmHit:
+    if mm_is_ascii(needle):
+        return MmHit(mm_find(data, needle, from, limit), window)
     let size = len(needle)
     var current = window
     var at = from

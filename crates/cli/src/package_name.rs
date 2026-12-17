@@ -12,6 +12,7 @@ pub const MAX_PACKAGE_NAME_BYTES: usize = 64;
 /// File names under `language/stdlib/` (without `.gu`). A test keeps this list in step with the
 /// directory, so a new standard-library module cannot be added without reserving its name.
 const STDLIB_MODULE_NAMES: &[&str] = &[
+    "bytes",
     "calendar",
     "cli",
     "cms",

@@ -31,6 +31,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 mod compress;
+mod entry_work;
 mod fs_ops;
 mod grants;
 mod tar;
@@ -891,6 +892,7 @@ impl Runtime {
             native_entry_copy_dominated: Vec::new(),
             entry_plans: Vec::new(),
             native_declined: Vec::new(),
+            native_entry_work: Vec::new(),
             recent_results: Vec::new(),
             readers: stdlib_data::FileReaderRegistry::new(usize::MAX, policy.max_file_bytes),
             sockets: net_ops::SocketTable::default(),
@@ -1660,6 +1662,8 @@ pub struct Instance {
     /// them (or in what they call) will decline on every call; running them in the interpreter
     /// gives the same results without paying for the entry and the exit each time.
     native_declined: Vec<bool>,
+    /// Per function, how much work its entries from the VM have been (see `note_native_entry`).
+    native_entry_work: Vec<entry_work::EntryWork>,
     /// The last few values `invoke` returned, with the type each was returned as. An argument
     /// that is one of them (the same shared value, passed back as the same type) was checked
     /// when this instance made it, and the instance's reference keeps it from being changed in
@@ -6132,9 +6136,34 @@ impl Instance {
     /// Whether a VM call of `index` may enter machine code (see `start_guest_frame`).
     #[inline]
     fn native_call_allowed(&self, index: usize) -> bool {
-        self.native_code
-            .as_ref()
-            .is_some_and(|native| native.has_function(index) && !native.vm_call_stays_in_vm(index))
+        self.native_code.as_ref().is_some_and(|native| {
+            native.has_function(index)
+                && !native.vm_call_stays_in_vm(index)
+                && self
+                    .native_entry_work
+                    .get(index)
+                    .is_none_or(entry_work::EntryWork::allows_native)
+        })
+    }
+
+    /// Counts one entry from the VM into machine code: the time it took and the fuel it used
+    /// (see `entry_work`).
+    fn note_native_entry(&mut self, index: usize, nanos: u64, fuel_used: u64) {
+        if self.native_entry_work.len() <= index {
+            self.native_entry_work.resize_with(
+                self.artifact.functions.len().max(index + 1),
+                entry_work::EntryWork::default,
+            );
+        }
+        self.native_entry_work[index].record(nanos, fuel_used);
+    }
+
+    /// Whether entries of `index` are being timed (`note_native_entry`).
+    #[inline]
+    fn native_entry_sampling(&self, index: usize) -> bool {
+        self.native_entry_work
+            .get(index)
+            .is_none_or(entry_work::EntryWork::sampling)
     }
 
     fn start_guest_frame(
@@ -6189,6 +6218,10 @@ impl Instance {
             budget.clone(),
             self.policy.vm_limits(),
         );
+        let fuel_before = budget.remaining.load(Ordering::Relaxed);
+        let timed_from = self
+            .native_entry_sampling(index)
+            .then(std::time::Instant::now);
         let entered = self.enter_native_code(
             index,
             &args,
@@ -6201,6 +6234,13 @@ impl Instance {
         );
         release_native_entry(entry);
         if let Some(frame) = entered? {
+            if let Some(started) = timed_from {
+                self.note_native_entry(
+                    index,
+                    u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+                    fuel_before.saturating_sub(budget.remaining.load(Ordering::Relaxed)),
+                );
+            }
             return Ok(frame);
         }
         Ok(FrameStart::Vm(new_vm_frame(
@@ -10024,6 +10064,7 @@ impl ParallelItems {
             native_entry_copy_dominated: Vec::new(),
             entry_plans: Vec::new(),
             native_declined: Vec::new(),
+            native_entry_work: Vec::new(),
             recent_results: Vec::new(),
             native_compilations: self.native_compilations.clone(),
             policy: item_policy,

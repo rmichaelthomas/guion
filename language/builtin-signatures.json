@@ -3707,6 +3707,45 @@
       "operation": "CodecBytesSlice"
     },
     {
+      "name": "bytes_find",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Int",
+      "operation": "CodecBytesFind"
+    },
+    {
+      "name": "bytes_find_last",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Int",
+      "operation": "CodecBytesFindLast"
+    },
+    {
+      "name": "bytes_find_any",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Int",
+      "operation": "CodecBytesFindAny"
+    },
+    {
+      "name": "bytes_count",
+      "parameters": [
+        "Bytes",
+        "Bytes"
+      ],
+      "result": "Int",
+      "operation": "CodecBytesCount"
+    },
+    {
       "name": "text_from_bytes",
       "parameters": [
         "Bytes"

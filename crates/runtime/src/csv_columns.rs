@@ -651,6 +651,49 @@ fn shrink_charged<T>(vector: &mut Vec<T>, meter: &mut Meter<'_>) -> Result<(), C
     Ok(())
 }
 
+/// Eight ASCII digits, the first in the lowest byte, as a number; `None` when a byte is not a
+/// digit.
+#[inline]
+fn eight_digits(word: u64) -> Option<u64> {
+    const ZEROS: u64 = 0x3030_3030_3030_3030;
+    const HIGH: u64 = 0xF0F0_F0F0_F0F0_F0F0;
+    // Every byte is 0x30..=0x39: the high nibble is 3, and adding 6 does not carry into it.
+    if word & HIGH != ZEROS || word.wrapping_add(0x0606_0606_0606_0606) & HIGH != ZEROS {
+        return None;
+    }
+    let mut value = word - ZEROS;
+    value = value.wrapping_mul(10).wrapping_add(value >> 8);
+    Some(
+        ((value & 0x0000_00FF_0000_00FF)
+            .wrapping_mul(0x000F_4240_0000_0064)
+            .wrapping_add(
+                ((value >> 16) & 0x0000_00FF_0000_00FF).wrapping_mul(0x0000_2710_0000_0001),
+            ))
+            >> 32,
+    )
+}
+
+/// The number the ASCII digits of `bytes` (at most 19 of them) spell, or `None` when a byte is
+/// not a digit. Eight digits at a time, then one by one.
+#[inline]
+fn digits_value(bytes: &[u8]) -> Option<u64> {
+    let mut value = 0u64;
+    let mut rest = bytes;
+    while rest.len() >= 8 {
+        let (head, tail) = rest.split_at(8);
+        let word = u64::from_le_bytes(head.try_into().expect("eight bytes"));
+        value = value * 100_000_000 + eight_digits(word)?;
+        rest = tail;
+    }
+    for &byte in rest {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + u64::from(byte - b'0');
+    }
+    Some(value)
+}
+
 /// An integer in the i64 range: an optional sign and at least one digit, nothing else.
 fn parse_i64(text: &str) -> Option<i64> {
     let bytes = text.as_bytes();
@@ -664,13 +707,7 @@ fn parse_i64(text: &str) -> Option<i64> {
     }
     // Up to 18 digits cannot overflow, which covers nearly every field.
     if digits.len() <= 18 {
-        let mut value = 0i64;
-        for &byte in digits {
-            if !byte.is_ascii_digit() {
-                return None;
-            }
-            value = value * 10 + i64::from(byte - b'0');
-        }
+        let value = digits_value(digits)? as i64;
         return Some(if negative { -value } else { value });
     }
     if !digits.iter().all(u8::is_ascii_digit) {
@@ -705,29 +742,40 @@ fn fast_f64(bytes: &[u8]) -> Option<f64> {
         b'+' => (false, &bytes[1..]),
         _ => (false, bytes),
     };
-    let mut mantissa = 0u64;
-    let mut count = 0usize;
-    let mut fraction = None;
-    for &byte in digits {
-        match byte {
-            b'0'..=b'9' => {
-                mantissa = mantissa * 10 + u64::from(byte - b'0');
-                count += 1;
-                if count > 15 {
-                    return None;
-                }
-            }
-            b'.' if fraction.is_none() => fraction = Some(count),
-            _ => return None,
-        }
-    }
-    if count == 0 {
+    let (whole, fraction) = match digits.iter().position(|&byte| byte == b'.') {
+        Some(dot) => (&digits[..dot], &digits[dot + 1..]),
+        None => (digits, &digits[digits.len()..]),
+    };
+    let count = whole.len() + fraction.len();
+    if count == 0 || count > 15 {
         return None;
     }
-    let places = fraction.map_or(0, |at| count - at);
-    let value = mantissa as f64 / POWERS_OF_TEN[places];
+    // A second `.` in the fraction is not a digit and ends it here.
+    let mantissa =
+        digits_value(whole)? * POWERS_OF_TEN_INT[fraction.len()] + digits_value(fraction)?;
+    let value = mantissa as f64 / POWERS_OF_TEN[fraction.len()];
     Some(if negative { -value } else { value })
 }
+
+/// The powers of ten up to 10^15 as integers.
+const POWERS_OF_TEN_INT: [u64; 16] = [
+    1,
+    10,
+    100,
+    1_000,
+    10_000,
+    100_000,
+    1_000_000,
+    10_000_000,
+    100_000_000,
+    1_000_000_000,
+    10_000_000_000,
+    100_000_000_000,
+    1_000_000_000_000,
+    10_000_000_000_000,
+    100_000_000_000_000,
+    1_000_000_000_000_000,
+];
 
 fn parse_bool(text: &str) -> Option<bool> {
     match text {
@@ -1258,6 +1306,128 @@ fn parse_piece(
     blank_is_value: bool,
     max_record_bytes: usize,
 ) -> Piece {
+    // A piece with no quote and no carriage return is read in one pass over its commas and
+    // newlines, after one check that it is UTF-8 (a newline never falls inside a character, so
+    // the pieces and the records between them are valid exactly when the whole is). A quote
+    // stops the piece; a carriage return takes the general reader below.
+    match guion_bytes_search::find_byte2(b'"', b'\r', data) {
+        None => {
+            if as_str(data).is_none() {
+                return stopped_piece();
+            }
+            parse_plain_piece(data, last, specs, blank_is_value, max_record_bytes)
+        }
+        Some(at) if data[at] == b'"' => stopped_piece(),
+        Some(_) => parse_piece_general(data, last, specs, blank_is_value, max_record_bytes),
+    }
+}
+
+/// A piece that met something for the sequential reader.
+fn stopped_piece() -> Piece {
+    Piece {
+        builders: Vec::new(),
+        transient: 0,
+        stopped: true,
+    }
+}
+
+/// `parse_piece` for a piece whose bytes are valid UTF-8 and hold no quote and no carriage
+/// return: the commas and newlines are found in one pass and each field goes straight to its
+/// column. It takes what `parse_piece_general` takes and stops where it stops.
+fn parse_plain_piece(
+    data: &[u8],
+    last: bool,
+    specs: &[(String, Option<ColumnKind>)],
+    blank_is_value: bool,
+    max_record_bytes: usize,
+) -> Piece {
+    let mut builders: Vec<Builder> = specs
+        .iter()
+        .map(|(name, kind)| Builder::new(name.clone(), *kind))
+        .collect();
+    let transient = Cell::new(0usize);
+    let mut charge = |bytes: usize| {
+        transient.set(transient.get().max(bytes));
+        true
+    };
+    let mut release = |_: usize| {};
+    let cancelled = || false;
+    let mut meter = Meter {
+        charge: &mut charge,
+        release: &mut release,
+        cancelled: &cancelled,
+    };
+    let width = builders.len();
+    let mut column = 0usize;
+    let mut record_start = 0usize;
+    let mut field_start = 0usize;
+    // Takes the field `data[field_start..end]` as the next column's value.
+    macro_rules! field {
+        ($end:expr) => {{
+            if column >= width {
+                return stopped_piece();
+            }
+            // SAFETY: `data` is valid UTF-8 and a field is cut at ASCII bytes.
+            let text = unsafe { std::str::from_utf8_unchecked(&data[field_start..$end]) };
+            if builders[column].ingest(text, false, &mut meter).is_err() {
+                return stopped_piece();
+            }
+            column += 1;
+        }};
+    }
+    for at in guion_bytes_search::find_byte2_iter(b',', b'\n', data) {
+        if data[at] == b',' {
+            field!(at);
+            field_start = at + 1;
+            continue;
+        }
+        // The sequential fast path takes a record when its bytes with the newline are within
+        // the limit; one byte of margin keeps the two readers' limits from disagreeing.
+        if at + 1 - record_start >= max_record_bytes {
+            return stopped_piece();
+        }
+        if at == record_start {
+            // A blank line: skipped, unless the one column's header makes it an empty value.
+            if blank_is_value {
+                field!(at);
+                if column != width {
+                    return stopped_piece();
+                }
+            }
+        } else {
+            field!(at);
+            if column != width {
+                return stopped_piece();
+            }
+        }
+        column = 0;
+        record_start = at + 1;
+        field_start = record_start;
+    }
+    if record_start < data.len() {
+        // A last record without a newline.
+        if !last || data.len() - record_start >= max_record_bytes {
+            return stopped_piece();
+        }
+        field!(data.len());
+        if column != width {
+            return stopped_piece();
+        }
+    }
+    Piece {
+        builders,
+        transient: transient.get(),
+        stopped: false,
+    }
+}
+
+fn parse_piece_general(
+    data: &[u8],
+    last: bool,
+    specs: &[(String, Option<ColumnKind>)],
+    blank_is_value: bool,
+    max_record_bytes: usize,
+) -> Piece {
     let mut builders: Vec<Builder> = specs
         .iter()
         .map(|(name, kind)| Builder::new(name.clone(), *kind))
@@ -1329,6 +1499,98 @@ fn parse_piece(
     }
 }
 
+/// Appends up to `wanted` bytes of `file`, which is at `at`, to `buffer`, and returns how many
+/// came: fewer than `wanted` only at the end of the file. When the buffer has the room already
+/// the file is read in `threads` segments at once (a read is a copy out of the page cache, and
+/// the copy is shared out the way parsing is); otherwise it is read in one go.
+fn read_block(
+    file: &mut File,
+    at: u64,
+    buffer: &mut Vec<u8>,
+    wanted: usize,
+    threads: usize,
+) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    if threads > 1 && buffer.capacity() - buffer.len() >= wanted && !refuse_spawn() {
+        use std::os::unix::fs::FileExt;
+        let segment = wanted.div_ceil(threads);
+        let base = buffer.len();
+        let target = buffer.as_mut_ptr() as usize;
+        let lengths: Vec<AtomicUsize> = (0..threads).map(|_| AtomicUsize::new(0)).collect();
+        let failed = AtomicUsize::new(0);
+        let next = AtomicUsize::new(0);
+        let shared: &File = file;
+        let work = || loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let start = index * segment;
+            if index >= threads || start >= wanted {
+                return;
+            }
+            let length = segment.min(wanted - start);
+            // SAFETY: the range lies inside the buffer's capacity (checked above), no other
+            // segment overlaps it, and it is only read into, never read from, until `set_len`
+            // below claims the bytes that were written.
+            let out = unsafe {
+                std::slice::from_raw_parts_mut((target + base + start) as *mut u8, length)
+            };
+            let mut done = 0usize;
+            while done < length {
+                match shared.read_at(&mut out[done..], at + (start + done) as u64) {
+                    Ok(0) => break,
+                    Ok(count) => done += count,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => {
+                        failed.store(1, Ordering::Relaxed);
+                        return;
+                    }
+                }
+            }
+            lengths[index].store(done, Ordering::Relaxed);
+        };
+        guion_vm_core::run_on_pool(threads, &work);
+        if failed.load(Ordering::Relaxed) != 0 {
+            return Err(std::io::Error::other("read failed"));
+        }
+        // The bytes that came, up to the first segment that ended short.
+        let mut got = 0usize;
+        for (index, length) in lengths.iter().enumerate() {
+            let length = length.load(Ordering::Relaxed);
+            got += length;
+            if length < segment.min(wanted.saturating_sub(index * segment)) {
+                break;
+            }
+        }
+        // SAFETY: the first `got` bytes after `base` were written by the segments above.
+        unsafe { buffer.set_len(base + got) };
+        use std::io::{Seek, SeekFrom};
+        file.seek(SeekFrom::Start(at + got as u64))?;
+        return Ok(got);
+    }
+    let _ = threads;
+    file.take(wanted as u64).read_to_end(buffer)
+}
+
+/// One column so far and the pieces' parts of it to append, in file order.
+type ColumnParts = (Builder, Vec<Builder>);
+
+/// Whether joining pieces of the kinds `pieces` onto a column of kind `start` ever copies an
+/// integer column into floats, which charges the meter (`Builder::absorb`).
+fn join_needs_meter(start: Mode, pieces: impl Iterator<Item = Mode>) -> bool {
+    let mut mode = start;
+    for piece in pieces {
+        if matches!(piece, Mode::Unset | Mode::Reread) {
+            continue;
+        }
+        match (mode, piece) {
+            (Mode::Unset, kind) => mode = kind,
+            (Mode::Int, Mode::Float) => return true,
+            (Mode::Float, Mode::Int) => {}
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Reads a large file with `threads` threads, or returns `Ok(None)` after giving back
 /// everything it charged when the sequential reader has to read it: the file is small, or
 /// holds a quote, a record over the limit, a byte that is not UTF-8, or columns whose kinds
@@ -1396,7 +1658,13 @@ fn read_parallel(
                 .saturating_add(globals.iter().map(Builder::accounted_bytes).sum::<usize>()),
         ));
         let wanted = block;
-        let got = match (&mut file).take(wanted as u64).read_to_end(&mut buffer) {
+        // Room for the block in one allocation, of the size the buffer's own doubling ends
+        // at, so the charge for its capacity is the same and its growth does not copy.
+        if buffer.capacity() < buffer.len() + left {
+            let room = (buffer.len() + left).next_power_of_two();
+            let _ = buffer.try_reserve_exact(room - buffer.len());
+        }
+        let got = match read_block(&mut file, read_total, &mut buffer, wanted, threads) {
             Ok(got) => got,
             Err(_) => sequential!(settler),
         };
@@ -1519,12 +1787,86 @@ fn read_parallel(
                     (settler.meter.release)(piece.transient);
                 }
             }
-            for piece in pieces {
-                for (global, part) in globals.iter_mut().zip(piece.builders) {
-                    match global.absorb(part, settler.meter) {
-                        Ok(()) => {}
-                        Err(Merge::Reread) => sequential!(settler),
-                        Err(Merge::Budget) => sequential!(settler),
+            // The columns are joined independently of each other. Where one needs the meter (an
+            // integer column that a later piece turns into floats copies and charges) the
+            // pieces are joined one after the other as before.
+            let width = globals.len();
+            let joined_apart = width > 1
+                && pieces.iter().all(|piece| piece.builders.len() == width)
+                && (0..width).all(|index| {
+                    !join_needs_meter(
+                        globals[index].mode,
+                        pieces.iter().map(|piece| piece.builders[index].mode),
+                    )
+                });
+            if joined_apart {
+                let mut parts: Vec<Mutex<Option<ColumnParts>>> = Vec::new();
+                let mut taken = std::mem::take(&mut globals);
+                let mut columns: Vec<Vec<Builder>> = (0..width).map(|_| Vec::new()).collect();
+                for piece in pieces {
+                    for (column, part) in columns.iter_mut().zip(piece.builders) {
+                        column.push(part);
+                    }
+                }
+                for (global, column) in taken.drain(..).zip(columns) {
+                    parts.push(Mutex::new(Some((global, column))));
+                }
+                let joined: Vec<Mutex<Option<(Builder, bool)>>> =
+                    (0..width).map(|_| Mutex::new(None)).collect();
+                let next = AtomicUsize::new(0);
+                let work = || loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= width {
+                        return;
+                    }
+                    let Some((mut global, column)) = parts[index]
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                    else {
+                        continue;
+                    };
+                    // Never asked to charge: `join_needs_meter` ruled that out. A refusal here
+                    // would send the read to the sequential reader all the same.
+                    let mut refuse = |_: usize| false;
+                    let mut ignore = |_: usize| {};
+                    let never = || false;
+                    let mut local = Meter {
+                        charge: &mut refuse,
+                        release: &mut ignore,
+                        cancelled: &never,
+                    };
+                    let mut whole = true;
+                    for part in column {
+                        if global.absorb(part, &mut local).is_err() {
+                            whole = false;
+                            break;
+                        }
+                    }
+                    *joined[index].lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some((global, whole));
+                };
+                guion_vm_core::run_on_pool(if refuse_spawn() { 1 } else { width }, &work);
+                let mut failed = false;
+                for slot in joined {
+                    let (global, whole) = slot
+                        .into_inner()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .expect("every column was joined");
+                    failed |= !whole;
+                    globals.push(global);
+                }
+                if failed {
+                    sequential!(settler);
+                }
+            } else {
+                for piece in pieces {
+                    for (global, part) in globals.iter_mut().zip(piece.builders) {
+                        match global.absorb(part, settler.meter) {
+                            Ok(()) => {}
+                            Err(Merge::Reread) => sequential!(settler),
+                            Err(Merge::Budget) => sequential!(settler),
+                        }
                     }
                 }
             }
@@ -2939,6 +3281,239 @@ mod tests {
                 expected.map(f64::to_bits),
                 "{text}"
             );
+        }
+    }
+
+    /// What `fast_f64` was before it read digits eight at a time: the oracle.
+    fn scalar_fast_f64(bytes: &[u8]) -> Option<f64> {
+        let (negative, digits) = match bytes.first()? {
+            b'-' => (true, &bytes[1..]),
+            b'+' => (false, &bytes[1..]),
+            _ => (false, bytes),
+        };
+        let mut mantissa = 0u64;
+        let mut count = 0usize;
+        let mut fraction = None;
+        for &byte in digits {
+            match byte {
+                b'0'..=b'9' => {
+                    mantissa = mantissa * 10 + u64::from(byte - b'0');
+                    count += 1;
+                    if count > 15 {
+                        return None;
+                    }
+                }
+                b'.' if fraction.is_none() => fraction = Some(count),
+                _ => return None,
+            }
+        }
+        if count == 0 {
+            return None;
+        }
+        let places = fraction.map_or(0, |at| count - at);
+        let value = mantissa as f64 / POWERS_OF_TEN[places];
+        Some(if negative { -value } else { value })
+    }
+
+    fn scalar_parse_i64(text: &str) -> Option<i64> {
+        let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        text.parse::<i64>().ok()
+    }
+
+    /// A small deterministic generator (xorshift64).
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, limit: u64) -> u64 {
+            self.next() % limit
+        }
+    }
+
+    #[test]
+    fn digits_read_eight_at_a_time_match_the_scalar_parsers() {
+        let mut random = Random(0x9E37_79B9_7F4A_7C15);
+        let alphabet = b"0123456789..--++eE x";
+        for round in 0..400_000u32 {
+            let length = random.below(22) as usize;
+            let bytes: Vec<u8> = (0..length)
+                .map(|_| {
+                    // Mostly digits, so that long digit runs and few stray bytes both occur.
+                    if random.below(10) < 8 {
+                        b'0' + random.below(10) as u8
+                    } else {
+                        alphabet[random.below(alphabet.len() as u64) as usize]
+                    }
+                })
+                .collect();
+            let text = String::from_utf8(bytes).unwrap();
+            let fast = fast_f64(text.as_bytes());
+            let slow = scalar_fast_f64(text.as_bytes());
+            assert_eq!(
+                fast.map(f64::to_bits),
+                slow.map(f64::to_bits),
+                "round {round}: float {text:?}"
+            );
+            assert_eq!(
+                parse_i64(&text),
+                scalar_parse_i64(&text),
+                "round {round}: integer {text:?}"
+            );
+        }
+        for text in [
+            "",
+            "-",
+            "+",
+            ".",
+            "-.",
+            ".5",
+            "5.",
+            "-.5",
+            "1.2.3",
+            "00000000",
+            "99999999999999.9",
+            "123456789012345",
+            "1234567890123456",
+        ] {
+            assert_eq!(
+                fast_f64(text.as_bytes()).map(f64::to_bits),
+                scalar_fast_f64(text.as_bytes()).map(f64::to_bits),
+                "{text:?}"
+            );
+            assert_eq!(parse_i64(text), scalar_parse_i64(text), "{text:?}");
+        }
+        // Every pair of bytes beside digits: an eight-digit word is refused for any non-digit.
+        for byte in 0..=255u8 {
+            let mut word = *b"12345678";
+            for place in 0..8 {
+                word[place] = byte;
+                assert_eq!(
+                    eight_digits(u64::from_le_bytes(word)).is_some(),
+                    byte.is_ascii_digit(),
+                    "byte {byte} at {place}"
+                );
+                word[place] = b'7';
+            }
+        }
+    }
+
+    fn pieces_agree(
+        data: &[u8],
+        last: bool,
+        blank_is_value: bool,
+        specs_kinds: &[Option<ColumnKind>],
+        max: usize,
+    ) {
+        let specs: Vec<(String, Option<ColumnKind>)> = specs_kinds
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| (format!("c{index}"), *kind))
+            .collect();
+        let one = parse_piece(data, last, &specs, blank_is_value, max);
+        let other = parse_piece_general(data, last, &specs, blank_is_value, max);
+        let label = format!(
+            "{:?} last {last} blank {blank_is_value}",
+            String::from_utf8_lossy(data)
+        );
+        assert_eq!(one.stopped, other.stopped, "{label}");
+        if one.stopped {
+            return;
+        }
+        assert_eq!(one.transient, other.transient, "{label}");
+        for (a, b) in one.builders.iter().zip(&other.builders) {
+            assert!(a.mode == b.mode, "{label}: mode");
+            assert_eq!(a.ints, b.ints, "{label}");
+            assert_eq!(
+                a.floats.iter().map(|f| f.to_bits()).collect::<Vec<_>>(),
+                b.floats.iter().map(|f| f.to_bits()).collect::<Vec<_>>(),
+                "{label}"
+            );
+            assert_eq!(a.flags, b.flags, "{label}");
+            assert_eq!(a.codes, b.codes, "{label}");
+            assert_eq!(a.dictionary.values, b.dictionary.values, "{label}");
+            assert_eq!(a.valid, b.valid, "{label}");
+            assert_eq!(a.negative_zero, b.negative_zero, "{label}");
+            assert_eq!(a.quoted_empty, b.quoted_empty, "{label}");
+        }
+    }
+
+    #[test]
+    fn the_one_pass_piece_reader_takes_and_stops_where_the_general_one_does() {
+        let mut random = Random(0xD1B5_4A32_D192_ED03);
+        let cells = [
+            "",
+            "0",
+            "17",
+            "-3",
+            "+4",
+            "1.5",
+            "-0",
+            "0.25",
+            "abc",
+            "true",
+            "false",
+            "é",
+            "x y",
+            "9999999999999999999",
+            "1e5",
+            ".",
+            "12345678",
+            "1234567.89",
+        ];
+        for round in 0..30_000u32 {
+            let width = 1 + random.below(4) as usize;
+            let mut data = Vec::new();
+            for _ in 0..random.below(12) {
+                // Mostly right-width records; some short, long or blank.
+                let fields = match random.below(12) {
+                    0 => width + 1,
+                    1 if width > 1 => width - 1,
+                    _ => width,
+                };
+                if random.below(15) == 0 {
+                    data.extend_from_slice(b"\n");
+                    continue;
+                }
+                for field in 0..fields {
+                    if field > 0 {
+                        data.push(b',');
+                    }
+                    data.extend_from_slice(
+                        cells[random.below(cells.len() as u64) as usize].as_bytes(),
+                    );
+                }
+                match random.below(20) {
+                    0 => data.extend_from_slice(b"\r\n"),
+                    1 => data.extend_from_slice(b"\"q\"\n"),
+                    2 => data.push(0xFF),
+                    _ => data.push(b'\n'),
+                }
+            }
+            if random.below(4) == 0 && !data.is_empty() {
+                data.pop();
+            }
+            let kinds: Vec<Option<ColumnKind>> = (0..width)
+                .map(|_| match random.below(5) {
+                    0 => Some(ColumnKind::I64),
+                    1 => Some(ColumnKind::F64),
+                    2 => Some(ColumnKind::Bool),
+                    3 => Some(ColumnKind::Text),
+                    _ => None,
+                })
+                .collect();
+            let max = if random.below(10) == 0 { 8 } else { 1 << 20 };
+            for last in [false, true] {
+                pieces_agree(&data, last, width == 1, &kinds, max);
+            }
+            let _ = round;
         }
     }
 }

@@ -66,13 +66,17 @@ pub fn column_from_codes(name: Text, codes: Array[i64], dictionary: List[Text], 
     let count = array_size(codes)
     if array_size(valid) != 0 and array_size(valid) != count:
         return Err(frame_error("E_FRAME_SHAPE", "column `" + name + "` has " + int_to_text(count) + " codes and a mask of " + int_to_text(array_size(valid)) + " values"))
-    var outside = array_or(array_lt_scalar(codes, 0), array_ge_scalar(codes, len(dictionary)))
-    if array_size(valid) != 0:
-        set outside = array_and(outside, valid)
-    if array_any(outside):
-        let row = array_argmax(array_to_i64(outside))
-        return Err(frame_error("E_FRAME_SHAPE", "column `" + name + "` row " + int_to_text(row) + " has code " + int_to_text(array_get(codes, row)) + ", outside the dictionary of " + int_to_text(len(dictionary))))
-    if array_size(valid) != 0:
+    # Codes that are all inside the dictionary leave no row outside it, whatever the mask says:
+    # two passes instead of building the mask of the rows that are outside.
+    if count > 0 and not (array_min(codes) >= 0 and array_max(codes) < len(dictionary)):
+        var outside = array_or(array_lt_scalar(codes, 0), array_ge_scalar(codes, len(dictionary)))
+        if array_size(valid) != 0:
+            set outside = array_and(outside, valid)
+        if array_any(outside):
+            let row = array_argmax(array_to_i64(outside))
+            return Err(frame_error("E_FRAME_SHAPE", "column `" + name + "` row " + int_to_text(row) + " has code " + int_to_text(array_get(codes, row)) + ", outside the dictionary of " + int_to_text(len(dictionary))))
+    # A mask with every row present changes no code; one with a missing row puts code 0 there.
+    if array_size(valid) != 0 and not array_all(valid):
         return Ok(text_column(name, array_where(valid, codes, array_i64_zeros([count])), dictionary, valid))
     return Ok(text_column(name, codes, dictionary, valid))
 

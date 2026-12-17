@@ -47,6 +47,8 @@ const SHORT_BACKTRACK: usize = 64;
 /// How many searches skip the lazy DFA after it gave up.
 const GIVE_UP_SKIP: u32 = 32;
 
+/// Short texts without a match at their start after which the anchored pass is left out.
+const START_MISSES: u32 = 4;
 /// The searches that go without a one-pass look when they have not paid.
 const PROBE_SKIP: u32 = 64;
 
@@ -182,6 +184,9 @@ struct Caches {
     /// one for now.
     probe_fails: u32,
     probe_skip: u32,
+    /// Short texts in a row where nothing began at the start; after a few the search goes
+    /// straight to the unanchored pass.
+    start_misses: u32,
 }
 
 struct InnerPlan {
@@ -222,6 +227,15 @@ pub struct Regex {
     reverse: Reverse,
     /// Whether the forward automaton skips ahead with the prefilter whenever it is at its start.
     accelerated: bool,
+    /// A search needs nothing but the forward DFA (no literal or reverse automaton to help it),
+    /// so a match at the very start of a short text can be taken without the general search.
+    plain_dfa: bool,
+    /// A pattern that ends with `$` (and does not start with `^`): the reverse automaton from the
+    /// end of the text finds the match.
+    end_dfa: bool,
+    /// The literals are the whole pattern and nothing else shapes a search: a literal found is
+    /// the match.
+    exact_scan: bool,
     node: parse::Node,
     full: RefCell<Option<std::rc::Rc<nfa::Nfa>>>,
     caches: RefCell<Caches>,
@@ -240,6 +254,20 @@ impl Regex {
 
     pub fn with_limit(pattern: &str, flags: Flags, limit: usize) -> Result<Regex, Error> {
         Self::build(pattern, flags, limit, true)
+    }
+
+    /// The same pattern without the shortcuts of the search (the search over built DFA states,
+    /// the literal match taken straight from the prefilter, the sets that leave out the ways of
+    /// a union that cannot begin with the next byte), for checking them against the general
+    /// search.
+    #[doc(hidden)]
+    pub fn without_shortcuts(pattern: &str, flags: Flags) -> Result<Regex, Error> {
+        let mut re = Self::build(pattern, flags, SIZE_LIMIT, true)?;
+        re.plain_dfa = false;
+        re.end_dfa = false;
+        re.exact_scan = false;
+        re.fwd.union_of.clear();
+        Ok(re)
     }
 
     /// The same pattern with no literal strategy at all, for checking the strategies against the
@@ -275,6 +303,7 @@ impl Regex {
         }
         let node = parsed.node;
         let end_anchored = ends_with_end(&node);
+        let start_anchored = starts_anchored(&node);
         let mut reverse = Reverse::None;
         if literals
             && fwd_dfa.is_some()
@@ -296,6 +325,16 @@ impl Regex {
                 None => {}
             }
         }
+        let exact_scan = prefilter.is_exact() && !parsed.irregular && !start_anchored;
+        let end_dfa = fwd_dfa.is_some()
+            && matches!(reverse, Reverse::None)
+            && end_anchored
+            && !start_anchored;
+        let plain_dfa = fwd_dfa.is_some()
+            && matches!(reverse, Reverse::None)
+            && prefilter.is_none()
+            && !end_anchored
+            && !start_anchored;
         Ok(Regex {
             pattern: pattern.to_string(),
             groups: parsed.groups,
@@ -316,6 +355,9 @@ impl Regex {
             prefilter,
             reverse,
             accelerated,
+            plain_dfa,
+            end_dfa,
+            exact_scan,
             node,
             full: RefCell::new(None),
             caches: RefCell::new(Caches {
@@ -323,6 +365,7 @@ impl Regex {
                 spare: Vec::new(),
                 probe_fails: 8,
                 probe_skip: 0,
+                start_misses: 0,
                 pike: None,
                 fwd: None,
                 rev: None,
@@ -514,6 +557,50 @@ impl Regex {
         if self.start_anchored && start > 0 {
             return Ok(None);
         }
+        let mut probed = false;
+        if (self.plain_dfa || self.end_dfa)
+            && end == hay.len()
+            && no_empty_at.is_none()
+            && !anchored
+            && std::ptr::eq(nfa, &self.fwd)
+        {
+            match self.quick_span(hay, start) {
+                (dfa::NO_ANSWER, looked) => probed = looked != 0,
+                (dfa::NO_MATCH, _) => return Ok(None),
+                (begin, end) if !captures => return Ok(Some(Captures::whole(begin, end))),
+                (begin, end) => {
+                    if let Some(found) = self.quick_groups(hay, begin, end) {
+                        return Ok(found);
+                    }
+                }
+            }
+        }
+        self.run_general(
+            nfa,
+            hay,
+            start,
+            end,
+            anchored,
+            no_empty_at,
+            captures,
+            probed,
+        )
+    }
+
+    /// `run` once the checks and the quick search are done; `probed` when the quick search has
+    /// already looked at the start of a long text and counted what it found.
+    #[allow(clippy::too_many_arguments)]
+    fn run_general(
+        &self,
+        nfa: &nfa::Nfa,
+        hay: &[u8],
+        start: usize,
+        end: usize,
+        anchored: bool,
+        no_empty_at: Option<usize>,
+        captures: bool,
+        probed: bool,
+    ) -> Result<Option<Captures>, Error> {
         let anchored = anchored || self.start_anchored;
         let mut out: Vec<usize> = Vec::new();
         if self.irregular {
@@ -533,11 +620,157 @@ impl Regex {
             return Ok(found.map(|(s, e)| Captures::whole(s, e)));
         }
         if no_empty_at.is_none() && std::ptr::eq(nfa, &self.fwd) && end == hay.len() {
-            if let Some(found) = self.run_dfa(hay, start, anchored, captures, &mut out) {
+            if let Some(found) = self.run_dfa(hay, start, anchored, captures, probed, &mut out) {
                 return Ok(found);
             }
         }
         self.run_slow(nfa, hay, start, end, anchored, no_empty_at, captures, out)
+    }
+
+    /// The leftmost-first match of a text, searched over the DFA states that are already built
+    /// (the text itself only as far as its start tells): `(begin, end)`, or `(NO_MATCH, _)` when
+    /// a short text holds none, or `(NO_ANSWER, _)` when the built states cannot say and the
+    /// general search runs.
+    #[inline]
+    fn quick_span(&self, hay: &[u8], start: usize) -> (usize, usize) {
+        const UNKNOWN: (usize, usize) = (dfa::NO_ANSWER, 0);
+        if self.end_dfa {
+            return self.quick_end_span(hay, start);
+        }
+        // The general search is told when the start of a longer text has been looked at.
+        const PROBED: (usize, usize) = (dfa::NO_ANSWER, 1);
+        let (Some(fdfa), Ok(mut guard)) = (self.fwd_dfa.as_ref(), self.caches.try_borrow_mut())
+        else {
+            return UNKNOWN;
+        };
+        let Caches {
+            fwd: Some(fcache),
+            rev: rslot,
+            skip_dfa: 0,
+            probe_fails,
+            probe_skip,
+            start_misses,
+            ..
+        } = &mut *guard
+        else {
+            return UNKNOWN;
+        };
+        let long = hay.len() - start > SHORT_TEXT;
+        let mut begin = start;
+        let mut end = dfa::NO_MATCH;
+        // The next few bytes of a longer text are looked at as the general search does, unless
+        // looks have not been paying; the account is kept here.
+        let mut skip_anchored = false;
+        if long {
+            if *probe_skip > 0 {
+                *probe_skip -= 1;
+                skip_anchored = true;
+            } else {
+                end = fdfa.quick_forward(fcache, hay, start, true, start + SHORT_TEXT);
+                if end == dfa::NO_ANSWER {
+                    return UNKNOWN;
+                }
+                if end < dfa::NO_LIMIT {
+                    *probe_fails = (*probe_fails + 8).min(32);
+                } else {
+                    skip_anchored = true;
+                    if *probe_fails <= 1 {
+                        *probe_fails = 2;
+                        *probe_skip = PROBE_SKIP;
+                    } else {
+                        *probe_fails -= 1;
+                    }
+                }
+            }
+        } else if *start_misses >= START_MISSES {
+            // Nothing has begun at the start of the last few texts: the unanchored pass alone.
+            skip_anchored = true;
+        } else {
+            end = fdfa.quick_forward(fcache, hay, start, true, usize::MAX);
+            if end == dfa::NO_ANSWER {
+                return UNKNOWN;
+            }
+            *start_misses = if end >= dfa::NO_MATCH {
+                *start_misses + 1
+            } else {
+                0
+            };
+        }
+        if skip_anchored || end >= dfa::NO_MATCH {
+            // Nothing starts here: the same states, unanchored, say whether a match starts
+            // further on, and the reverse automaton where.
+            if long {
+                match fdfa
+                    .find_forward_stop(&self.fwd, fcache, hay, start, false, false, &mut 0, None)
+                {
+                    Ok(None) => return (dfa::NO_MATCH, 0),
+                    Ok(Some(found)) => end = found,
+                    Err(_) => return PROBED,
+                }
+            } else {
+                end = fdfa.quick_forward(fcache, hay, start, false, usize::MAX);
+                if end == dfa::NO_MATCH {
+                    return (dfa::NO_MATCH, 0);
+                }
+                if end == dfa::NO_ANSWER {
+                    return UNKNOWN;
+                }
+            }
+            let Some((rev, rdfa)) = self.reverse_pair() else {
+                return UNKNOWN;
+            };
+            let rcache = rslot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
+            let Ok(Some(found)) = rdfa.find_reverse(rev, rcache, hay, start, end) else {
+                return if long { PROBED } else { UNKNOWN };
+            };
+            begin = found;
+            if !long && begin == start {
+                *start_misses = 0;
+            }
+        }
+        // An empty match inside a character is not a match.
+        if self.fwd.utf8 && begin == end && !exec::is_boundary(hay, end) {
+            return if long { PROBED } else { UNKNOWN };
+        }
+        (begin, end)
+    }
+
+    /// `quick_span` for a pattern that ends with `$`: the reverse automaton from the end of the
+    /// text says where the match begins, if there is one.
+    fn quick_end_span(&self, hay: &[u8], start: usize) -> (usize, usize) {
+        const UNKNOWN: (usize, usize) = (dfa::NO_ANSWER, 0);
+        let (Some((rev, rdfa)), Ok(mut guard)) =
+            (self.reverse_pair(), self.caches.try_borrow_mut())
+        else {
+            return UNKNOWN;
+        };
+        let Caches {
+            rev: rslot,
+            skip_dfa: 0,
+            ..
+        } = &mut *guard
+        else {
+            return UNKNOWN;
+        };
+        let rcache = rslot.get_or_insert_with(|| dfa::DfaCache::new(rev, rdfa));
+        match rdfa.find_reverse(rev, rcache, hay, start, hay.len()) {
+            Ok(Some(begin)) => {
+                if self.fwd.utf8 && begin == hay.len() && !exec::is_boundary(hay, begin) {
+                    return (dfa::NO_MATCH, 0);
+                }
+                (begin, hay.len())
+            }
+            Ok(None) => (dfa::NO_MATCH, 0),
+            Err(_) => UNKNOWN,
+        }
+    }
+
+    /// The groups of a match whose span `quick_span` found.
+    #[inline(never)]
+    fn quick_groups(&self, hay: &[u8], begin: usize, end: usize) -> Option<Option<Captures>> {
+        let mut guard = self.caches.try_borrow_mut().ok()?;
+        let Caches { pike, bt, .. } = &mut *guard;
+        self.finish(hay, begin, end, true, &mut Vec::new(), pike, bt)
     }
 
     /// A pattern with Python-only features: the step-budgeted backtracker.
@@ -666,6 +899,7 @@ impl Regex {
         start: usize,
         anchored: bool,
         captures: bool,
+        probed: bool,
         out: &mut Vec<usize>,
     ) -> Option<Option<Captures>> {
         let fdfa = self.fwd_dfa.as_ref()?;
@@ -719,9 +953,16 @@ impl Regex {
             let quick = if anchored {
                 None
             } else if hay.len() - from <= SHORT_TEXT {
-                fdfa.find_forward_stop(&self.fwd, fcache, hay, from, true, false, &mut 0, None)
-                    .ok()
-                    .flatten()
+                match fdfa.quick_forward(fcache, hay, from, true, usize::MAX) {
+                    dfa::NO_MATCH => None,
+                    dfa::NO_ANSWER => fdfa
+                        .find_forward_stop(&self.fwd, fcache, hay, from, true, false, &mut 0, None)
+                        .ok()
+                        .flatten(),
+                    end => Some(end),
+                }
+            } else if probed {
+                None
             } else if *probe_skip > 0 {
                 *probe_skip -= 1;
                 None
@@ -729,13 +970,20 @@ impl Regex {
                 // A longer text: the same pass over its next few bytes, taken only when the
                 // search died inside them (so the answer cannot depend on what follows). A
                 // pattern whose passes keep failing is left to the ordinary search for a while.
-                let window = &hay[..from + SHORT_TEXT];
-                let mut dead = window.len();
-                let found = match fdfa.find_forward_stop(
-                    &self.fwd, fcache, window, from, true, false, &mut dead, None,
-                ) {
-                    Ok(Some(end)) if dead < window.len() => Some(end),
-                    _ => None,
+                let limit = from + SHORT_TEXT;
+                let found = match fdfa.quick_forward(fcache, hay, from, true, limit) {
+                    dfa::NO_MATCH | dfa::NO_LIMIT => None,
+                    dfa::NO_ANSWER => {
+                        let window = &hay[..limit];
+                        let mut dead = window.len();
+                        match fdfa.find_forward_stop(
+                            &self.fwd, fcache, window, from, true, false, &mut dead, None,
+                        ) {
+                            Ok(Some(end)) if dead < window.len() => Some(end),
+                            _ => None,
+                        }
+                    }
+                    end => Some(end),
                 };
                 // Worth its cost while about one search in nine ends in one.
                 if found.is_some() {
@@ -1076,16 +1324,68 @@ impl Matches<'_, '_> {
         }
         match self.mode {
             Iteration::Rust => loop {
-                let Some(m) = self.regex.run(
-                    &self.regex.fwd,
-                    self.hay,
-                    self.pos,
-                    self.end,
-                    false,
-                    None,
-                    self.captures,
-                )?
-                else {
+                let mut probed = None;
+                let re = self.regex;
+                let exact = re.exact_scan && (!self.captures || re.groups == 1);
+                if self.end == self.hay.len()
+                    && (exact || ((re.plain_dfa || re.end_dfa) && !self.captures))
+                {
+                    if self.end - self.pos < re.min_len {
+                        self.done = true;
+                        return Ok(None);
+                    }
+                    let found = if exact {
+                        match re.prefilter.find_match(self.hay, self.pos) {
+                            Some(span) => span,
+                            None => (dfa::NO_MATCH, 0),
+                        }
+                    } else {
+                        re.quick_span(self.hay, self.pos)
+                    };
+                    match found {
+                        (dfa::NO_ANSWER, looked) => probed = Some(looked != 0),
+                        (dfa::NO_MATCH, _) => {
+                            self.done = true;
+                            return Ok(None);
+                        }
+                        (start, end) => {
+                            if start == end && Some(end) == self.last_end {
+                                if self.pos >= self.end {
+                                    self.done = true;
+                                    return Ok(None);
+                                }
+                                self.pos = next_boundary(self.hay, self.pos, re.fwd.utf8);
+                                continue;
+                            }
+                            self.pos = end;
+                            self.last_end = Some(end);
+                            return Ok(Some(Captures::whole(start, end)));
+                        }
+                    }
+                }
+                let found = match probed {
+                    // The checks and the quick search are done.
+                    Some(probed) => self.regex.run_general(
+                        &self.regex.fwd,
+                        self.hay,
+                        self.pos,
+                        self.end,
+                        false,
+                        None,
+                        false,
+                        probed,
+                    )?,
+                    None => self.regex.run(
+                        &self.regex.fwd,
+                        self.hay,
+                        self.pos,
+                        self.end,
+                        false,
+                        None,
+                        self.captures,
+                    )?,
+                };
+                let Some(m) = found else {
                     self.done = true;
                     return Ok(None);
                 };

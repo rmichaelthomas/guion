@@ -1,0 +1,20 @@
+| row | mode | median ms | p99 ms | worst ms |
+|---|---|---|---|---|
+| build 100,000 positions (1,000 runs + 10,000 inserts) | machine code on | 1520.894 total | | |
+| fugue_length (the call alone), 1,000 calls | machine code on | 0.000 | 0.000 | 0.001 |
+| local single-character insert, 1,000 calls | machine code on | 0.158 | 0.287 | 0.403 |
+| fugue_index_of, 1,000 calls | machine code on | 0.021 | 0.034 | 0.040 |
+| apply one writer's 10,000 concurrent inserts to the other's 20,000-element copy | machine code on | 925.123 total | | |
+| crypto_seal 1 MiB | machine code on | 2.772 | | |
+| crypto_open 1 MiB | machine code on | 2.456 | | |
+| dagcbor_decode 1074402 bytes, 1,000 operations | machine code on | 1.889 | | |
+| build 100,000 positions (1,000 runs + 10,000 inserts) | interpreter only | 809.335 total | | |
+| fugue_length (the call alone), 1,000 calls | interpreter only | 0.001 | 0.001 | 0.007 |
+| local single-character insert, 1,000 calls | interpreter only | 0.087 | 0.218 | 0.300 |
+| fugue_index_of, 1,000 calls | interpreter only | 0.020 | 0.033 | 0.055 |
+| apply one writer's 10,000 concurrent inserts to the other's 20,000-element copy | interpreter only | 495.216 total | | |
+| crypto_seal 1 MiB | interpreter only | 2.663 | | |
+| crypto_open 1 MiB | interpreter only | 2.439 | | |
+| dagcbor_decode 1074402 bytes, 1,000 operations | interpreter only | 1.815 | | |
+P99_MS machine_code_on 0.287 0.034
+P99_MS interpreter_only 0.218 0.033

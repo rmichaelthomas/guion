@@ -1744,6 +1744,27 @@ mod tests {
     }
 
     #[test]
+    fn bytes_search_is_gated_on_format_109() {
+        for function in [
+            CodecFunction::BytesFind,
+            CodecFunction::BytesFindLast,
+            CodecFunction::BytesFindAny,
+            CodecFunction::BytesCount,
+        ] {
+            assert_gated(
+                Op::Codec(function),
+                CodecFunction::BYTES_SEARCH_FIRST_FORMAT,
+            );
+        }
+        // The codes are appended after bytes_at (20) and never renumber an earlier one.
+        assert_eq!(CodecFunction::BytesAt.code(), 20);
+        assert_eq!(CodecFunction::BytesFind.code(), 21);
+        assert_eq!(CodecFunction::BytesFindLast.code(), 22);
+        assert_eq!(CodecFunction::BytesFindAny.code(), 23);
+        assert_eq!(CodecFunction::BytesCount.code(), 24);
+    }
+
+    #[test]
     fn sleep_instruction_is_gated_on_format_88() {
         assert_gated(Op::Sleep, 88);
     }
@@ -5093,10 +5114,21 @@ pub enum CodecFunction {
     IntShiftRight,
     /// The byte at an index of a byte string, as an `Int` 0 to 255 (`data[i]`, format 89).
     BytesAt,
+    /// Index of the first match of a byte string at or after a start, or -1 (format 109).
+    BytesFind,
+    /// Index of the last match of a byte string that ends at or before an end, or -1 (format 109).
+    BytesFindLast,
+    /// Index of the first byte at or after a start that is in a set of bytes, or -1 (format 109).
+    BytesFindAny,
+    /// Number of non-overlapping matches of a byte string (format 109).
+    BytesCount,
 }
 
 impl CodecFunction {
-    const ALL: [CodecFunction; 21] = [
+    /// The first format with `bytes_find`, `bytes_find_last`, `bytes_find_any` and `bytes_count`.
+    pub const BYTES_SEARCH_FIRST_FORMAT: u32 = 109;
+
+    const ALL: [CodecFunction; 25] = [
         CodecFunction::Base64Encode,
         CodecFunction::Base64UrlEncode,
         CodecFunction::Base64Decode,
@@ -5118,6 +5150,10 @@ impl CodecFunction {
         CodecFunction::IntShiftLeft,
         CodecFunction::IntShiftRight,
         CodecFunction::BytesAt,
+        CodecFunction::BytesFind,
+        CodecFunction::BytesFindLast,
+        CodecFunction::BytesFindAny,
+        CodecFunction::BytesCount,
     ];
 
     pub fn code(self) -> u8 {
@@ -5155,6 +5191,10 @@ impl CodecFunction {
             CodecFunction::IntShiftLeft => "CodecIntShiftLeft",
             CodecFunction::IntShiftRight => "CodecIntShiftRight",
             CodecFunction::BytesAt => "CodecBytesAt",
+            CodecFunction::BytesFind => "CodecBytesFind",
+            CodecFunction::BytesFindLast => "CodecBytesFindLast",
+            CodecFunction::BytesFindAny => "CodecBytesFindAny",
+            CodecFunction::BytesCount => "CodecBytesCount",
         }
     }
 
@@ -5168,14 +5208,18 @@ impl CodecFunction {
     /// Number of operands the function pops.
     pub fn arity(self) -> usize {
         match self {
-            CodecFunction::BytesSlice => 3,
+            CodecFunction::BytesSlice
+            | CodecFunction::BytesFind
+            | CodecFunction::BytesFindLast
+            | CodecFunction::BytesFindAny => 3,
             CodecFunction::BytesXor
             | CodecFunction::IntAnd
             | CodecFunction::IntOr
             | CodecFunction::IntXor
             | CodecFunction::IntShiftLeft
             | CodecFunction::IntShiftRight
-            | CodecFunction::BytesAt => 2,
+            | CodecFunction::BytesAt
+            | CodecFunction::BytesCount => 2,
             _ => 1,
         }
     }
@@ -7259,7 +7303,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 108;
+    pub const CURRENT_VERSION: u32 = 109;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -7810,6 +7854,14 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "the tlock chain hash and the X.509 issuer check require artifact format 84",
+            ));
+        }
+        if self.format_version < CodecFunction::BYTES_SEARCH_FIRST_FORMAT
+            && artifact_uses_bytes_search(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "bytes_find, bytes_find_last, bytes_find_any and bytes_count require artifact format 109",
             ));
         }
         if self.format_version < 89 && artifact_uses_bytes_index(self) {
@@ -9022,6 +9074,12 @@ impl Artifact {
                             return Err(ArtifactError::new(
                                 "E_ARTIFACT_VERSION",
                                 "bytes indexing requires artifact format 89",
+                            ));
+                        }
+                        if code >= 21 && format_version < CodecFunction::BYTES_SEARCH_FIRST_FORMAT {
+                            return Err(ArtifactError::new(
+                                "E_ARTIFACT_VERSION",
+                                "bytes_find, bytes_find_last, bytes_find_any and bytes_count require artifact format 109",
                             ));
                         }
                         Op::Codec(CodecFunction::from_code(code).ok_or_else(|| {
@@ -10670,6 +10728,22 @@ fn artifact_uses_signature_crypto(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function.code.iter().any(|instruction| {
             matches!(&instruction.op, Op::Crypto(crypto) if crypto.first_format() >= 79)
+        })
+    })
+}
+
+fn artifact_uses_bytes_search(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::Codec(
+                    CodecFunction::BytesFind
+                        | CodecFunction::BytesFindLast
+                        | CodecFunction::BytesFindAny
+                        | CodecFunction::BytesCount
+                )
+            )
         })
     })
 }

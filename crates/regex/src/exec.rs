@@ -465,6 +465,7 @@ impl<'a> Backtracker<'a> {
         let end = self.end;
         let budget = self.budget;
         let mut steps = self.steps;
+        let filter = self.visited.is_some();
         let base = self.stack.len();
         self.stack.push(Back::Try(state, pos));
         while self.stack.len() > base {
@@ -544,10 +545,32 @@ impl<'a> Backtracker<'a> {
                         sid = *a;
                     }
                     State::Union(alts) => {
-                        for &alt in alts.iter().skip(1).rev() {
-                            self.stack.push(Back::Try(alt, at));
+                        // Over a regular pattern (its visited set bounds the work, so the steps
+                        // spent are not counted against a budget), a way that cannot begin with
+                        // the next byte is left out.
+                        let sets = match nfa.union_of.get(sid as usize) {
+                            Some(&u) if u != crate::nfa::NO_LOOP && filter => {
+                                Some(&nfa.union_firsts[u as usize])
+                            }
+                            _ => None,
+                        };
+                        let Some(sets) = sets else {
+                            for &alt in alts.iter().skip(1).rev() {
+                                self.stack.push(Back::Try(alt, at));
+                            }
+                            sid = alts[0];
+                            continue;
+                        };
+                        let next = (at < end).then(|| hay[at]);
+                        let Some(first) = sets.iter().position(|set| set.admits(next)) else {
+                            break;
+                        };
+                        for k in (first + 1..alts.len()).rev() {
+                            if sets[k].admits(next) {
+                                self.stack.push(Back::Try(alts[k], at));
+                            }
                         }
-                        sid = alts[0];
+                        sid = alts[first];
                     }
                     State::Look(look, next) => {
                         if holds(*look, hay, at) {
