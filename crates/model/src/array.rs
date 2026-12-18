@@ -496,6 +496,17 @@ array_functions!(
     Ewm,
     Calendar,
     Select,
+    // Format 114: the frames package's kernels.
+    FfillIndex,
+    BfillIndex,
+    Rank,
+    Cummax,
+    Cummin,
+    Cumprod,
+    GroupMedian,
+    GroupNunique,
+    HashMix,
+    MergeIndex,
 );
 
 impl ArrayFunction {
@@ -612,13 +623,17 @@ impl ArrayFunction {
             | Cosh | Tanh | Floor | Ceil | Round | Pow => ElementClass::Float,
             And | Or | Not | Any | All | Count => ElementClass::Bool,
             Where | Filter | Take | Factorize => ElementClass::Any,
-            FirstIndex | CountBy | JoinIndex => ElementClass::Only(ElementType::I64),
+            FirstIndex | CountBy | JoinIndex | HashMix => ElementClass::Only(ElementType::I64),
             SumBy | MinBy | MaxBy | MeanBy => ElementClass::Numeric,
             RollingMin | RollingMax | RollingQuantile | RollingMoments | Ewm => {
                 ElementClass::Only(ElementType::F64)
             }
             Calendar => ElementClass::Only(ElementType::I64),
             Select => ElementClass::Only(ElementType::F64),
+            FfillIndex | BfillIndex => ElementClass::Bool,
+            Rank | GroupMedian => ElementClass::Only(ElementType::F64),
+            Cummax | Cummin | Cumprod => ElementClass::Numeric,
+            GroupNunique | MergeIndex => ElementClass::Numeric,
         }
     }
 
@@ -696,6 +711,19 @@ impl ArrayFunction {
             Ewm => (vec![a(), a(), a()], array),
             Calendar => (vec![a(), int()], Type::Array(ElementType::I64)),
             Select => (vec![a(), Exact(Type::Array(ElementType::I64))], array),
+            FfillIndex | BfillIndex => (vec![a(), int(), int()], Type::Array(ElementType::I64)),
+            Rank => (vec![a(), Exact(mask.clone()), int()], array),
+            Cummax | Cummin | Cumprod => (vec![a()], array),
+            GroupMedian => (
+                vec![a(), Exact(Type::Array(ElementType::I64)), int()],
+                array,
+            ),
+            GroupNunique => (
+                vec![a(), Exact(Type::Array(ElementType::I64)), int()],
+                Type::Array(ElementType::I64),
+            ),
+            HashMix => (vec![a(), int()], array),
+            MergeIndex => (vec![a(), a(), int()], Type::Array(ElementType::I64)),
         }
     }
 

@@ -27,6 +27,7 @@ use std::{
 pub use coop::{BlockAction, ItemUsage, OffloadItem, OffloadRequest, TaskExit, STEPS_PER_MS};
 pub mod array;
 mod array_compute;
+mod array_frames;
 pub mod brotli;
 #[allow(
     clippy::needless_range_loop,
@@ -57,6 +58,7 @@ pub mod data;
 )]
 pub mod deflate;
 pub mod frames_host;
+mod frames_text;
 pub mod lz4;
 pub mod lz4_frame;
 #[allow(

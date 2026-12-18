@@ -106,6 +106,9 @@ fn group_total(codes: Array[i64]) -> Int:
 # Dense first-seen codes for the combination of several columns.
 pub fn frame_group_codes(frame: Frame, keys: List[Text]) -> Result[Array[i64], StdError]:
     var codes = array_i64_zeros([frame_rows(frame)])
+    # one key's codes are already dense in first-seen order, so renumbering them would change nothing
+    if len(keys) == 1:
+        return Ok(column_group_codes(frame_key_column(frame, keys[0])?))
     for key in keys:
         let next = column_group_codes(frame_key_column(frame, key)?)
         let width = group_total(next)
@@ -131,10 +134,7 @@ fn group_distinct(column: Column, present_codes: Array[i64], groups: Int) -> Arr
     var value_codes = column_group_codes(column)
     if column_missing(column) > 0:
         set value_codes = array_filter(value_codes, column_valid(column))
-    let width = array_max(value_codes) + 1
-    let pairs = array_factorize(array_add(array_mul_scalar(present_codes, width), value_codes))
-    let owner = array_take(present_codes, array_first_index(pairs, array_max(pairs) + 1))
-    return array_count_by(owner, groups)
+    return array_group_nunique(value_codes, present_codes, groups)
 
 # The first (or last) present value of each group, of any kind; a group with none is missing.
 fn group_pick(column: Column, present_codes: Array[i64], groups: Int, last: Bool, name: Text) -> Column:
@@ -166,15 +166,7 @@ fn group_variance(values: Array[f64], present_codes: Array[i64], counts: Array[i
 fn group_median(values: Array[f64], present_codes: Array[i64], counts: Array[i64], groups: Int) -> Array[f64]:
     if array_size(values) == 0:
         return array_f64_zeros([groups])
-    let by_value = array_argsort(values)
-    let by_group = array_take(by_value, array_argsort(array_take(present_codes, by_value)))
-    let ordered = array_take(values, by_group)
-    let offsets = array_sub(array_cumsum(counts), counts)
-    let filled = array_gt_scalar(counts, 0)
-    let zeros = array_i64_zeros([groups])
-    let low = array_where(filled, array_add(offsets, array_div_scalar(array_sub_scalar(counts, 1), 2)), zeros)
-    let high = array_where(filled, array_add(offsets, array_div_scalar(counts, 2)), zeros)
-    return array_div_scalar(array_add(array_take(ordered, low), array_take(ordered, high)), 2.0)
+    return array_group_median(values, present_codes, groups)
 
 # The sum of each group's present values (0 for a group with none), without counting them.
 fn group_sum(column: Column, present_codes: Array[i64], groups: Int, name: Text, gaps: Bool) -> Column:
@@ -443,6 +435,9 @@ pub fn column_key_codes(column: Column) -> Result[Array[i64], StdError]:
 # Dense first-seen codes for the combination of several columns, over every key kind.
 pub fn columns_key_codes(columns: List[Column], rows: Int) -> Result[Array[i64], StdError]:
     var codes = array_i64_zeros([rows])
+    # one column's codes are already dense in first-seen order, so renumbering them would change nothing
+    if len(columns) == 1:
+        return column_key_codes(columns[0])
     for column in columns:
         let next = column_key_codes(column)?
         let width = total_of(next)

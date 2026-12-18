@@ -903,6 +903,16 @@ pub fn column_strftime(column: Column, format: Text) -> Result[Column, StdError]
             let nothing = 0
     let rows = column_len(column)
     let valid = column_valid(column)
+    # the directives that need no zone are written for every instant at once; any other format, or an instant
+    # outside the years 0 to 9999, takes the paths below
+    var present = micros
+    if column_missing(column) > 0:
+        set present = array_filter(micros, valid)
+    match native_format_instants(present, format):
+        Some(texts):
+            return Ok(column_text_present(column_name(column), texts, valid))
+        None:
+            let nothing = 0
     var minutes = array_i64_zeros([rows])
     if zone != "" and not is_utc_zone(zone):
         set minutes = array_div_scalar(zone_offsets(micros_view(column)?, valid, zone)?, 60000000)

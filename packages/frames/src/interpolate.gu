@@ -573,6 +573,52 @@ fn preserved(valid: Array[bool], direction: Text, limit: Int, area: Text) -> Arr
         set i = i + 1
     return array_bool(keep)
 
+# The straight-line fill of the `linear`, `index`, `values` and `time` methods for a column with some, but not
+# all, rows present: each missing row between two present rows lies on the line through them, one outside them
+# takes the nearest present value. `array_ffill_index` and `array_bfill_index` find the present row before and
+# after each row, so no row is visited one by one.
+fn linear_column(name: Text, values: Array[f64], valid: Array[bool], positions: Array[f64], direction: Text, options: InterpolateOptions) -> Column:
+    let rows = array_size(valid)
+    let before = array_ffill_index(valid, -1, 0)
+    let after = array_bfill_index(valid, -1, 0)
+    let low = array_clip(before, 0, rows - 1)
+    let high = array_clip(after, 0, rows - 1)
+    let x0 = array_take(positions, low)
+    let x1 = array_take(positions, high)
+    let y0 = array_take(values, low)
+    let y1 = array_take(values, high)
+    let between = array_and(array_ge_scalar(before, 0), array_ge_scalar(after, 0))
+    let gap = array_where(array_and(between, array_not(valid)), array_sub(x1, x0), array_f64_full([rows], 1.0))
+    let slope = array_div(array_sub(y1, y0), gap)
+    let line = array_add(y0, array_mul(slope, array_sub(positions, x0)))
+    # outside the present rows: the nearest present value (before the first row, after the last)
+    let edge = array_where(array_ge_scalar(before, 0), y0, y1)
+    let filled = array_where(between, line, edge)
+    # which missing rows stay missing: those beyond `limit` rows from a present one, in `limit_direction`, or outside `limit_area`
+    let at = array_i64_range(0, rows, 1)
+    let first = array_argmax(array_to_i64(valid))
+    let last = array_max(array_where(valid, at, array_i64_full([rows], -1)))
+    let behind = array_where(array_ge_scalar(before, 0), array_sub(at, before), array_i64_full([rows], -1))
+    let ahead = array_where(array_ge_scalar(after, 0), array_sub(after, at), array_i64_full([rows], -1))
+    var beyond_forward = array_lt_scalar(behind, 0)
+    var beyond_backward = array_lt_scalar(ahead, 0)
+    if options.limit >= 0:
+        set beyond_forward = array_or(beyond_forward, array_gt_scalar(behind, options.limit))
+        set beyond_backward = array_or(beyond_backward, array_gt_scalar(ahead, options.limit))
+    var drop = array_and(beyond_forward, beyond_backward)
+    if direction == "forward":
+        set drop = beyond_forward
+    else if direction == "backward":
+        set drop = beyond_backward
+    if options.limit_area == "inside":
+        set drop = array_or(drop, array_or(array_lt_scalar(at, first), array_gt_scalar(at, last)))
+    else if options.limit_area == "outside":
+        set drop = array_or(drop, array_and(array_gt_scalar(at, first), array_lt_scalar(at, last)))
+    let defined = array_and(array_lt_scalar(filled, 1.0e308), array_gt_scalar(filled, -1.0e308))
+    let kept = array_or(valid, array_and(array_not(drop), defined))
+    let out = array_where(valid, values, array_where(kept, filled, array_f64_zeros([rows])))
+    return column_from_f64(name, out, kept)
+
 # `Series.interpolate(method, limit, limit_direction, limit_area)` with `x` the index values for the methods that
 # use them (an empty column, or any column of another length, means the row positions 0, 1, 2, ...). A
 # `timestamp` or `date` `x` is read as numbers of its unit.
@@ -614,11 +660,12 @@ pub fn column_interpolate_with(column: Column, x: Column, options: InterpolateOp
             return Err(kind_failure(x, "a number, date or timestamp"))
         if column_missing(x) > 0:
             return Err(value_error("the index has missing values"))
-    var i = 1
-    while i < rows:
-        if array_get(positions, i) <= array_get(positions, i - 1):
-            return Err(value_error("the index must be strictly increasing to interpolate (row " + int_to_text(i) + ")"))
-        set i = i + 1
+    if rows > 1:
+        let rising = array_gt(array_slice(positions, 1, rows), array_slice(positions, 0, rows - 1))
+        if not array_all(rising):
+            return Err(value_error("the index must be strictly increasing to interpolate (row " + int_to_text(array_argmax(array_to_i64(array_not(rising))) + 1) + ")"))
+    if method == "linear" or method == "index" or method == "values" or method == "time":
+        return Ok(linear_column(column_name(column), values, valid, positions, direction, options))
     let xs = array_filter(positions, valid)
     let ys = array_filter(values, valid)
     let queries = array_filter(positions, array_not(valid))

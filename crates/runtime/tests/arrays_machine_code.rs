@@ -174,6 +174,16 @@ fn cases() -> Vec<(&'static str, &'static str)> {
             "Array[i64]",
             "array_calendar(codes, 2)",
         ),
+        ("Array[i64]", "array_ffill_index(m, 0 - 1, 0)"),
+        ("Array[i64]", "array_bfill_index(m, 1, 1)"),
+        ("Array[f64]", "array_rank(a, m, 0)"),
+        ("Array[f64]", "array_cummax(a)"),
+        ("Array[f64]", "array_cummin(a)"),
+        ("Array[i64]", "array_cumprod(i)"),
+        ("Array[f64]", "array_group_median(a, codes, 3)"),
+        ("Array[i64]", "array_group_nunique(a, codes, 3)"),
+        ("Array[i64]", "array_hash_mix(i, 32)"),
+        ("Array[i64]", "array_merge_index(codes, i, 1)"),
     ]
 }
 

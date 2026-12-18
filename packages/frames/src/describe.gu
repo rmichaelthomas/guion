@@ -111,8 +111,10 @@ fn number_stats(column: Column, percentiles: List[Float64]) -> Result[List[Stat]
     set out = list_push(out, stat_float("mean", Some(array_mean(values))))
     set out = list_push(out, stat_float("std", reduce_std(values, 1)))
     set out = list_push(out, stat_float("min", Some(array_min(values))))
+    # the percentiles are valid and there are values, so one sort serves every percentile
+    let sorted = array_sort(values)
     for p in percentiles:
-        set out = list_push(out, stat_float(percentile_label(p), Some(reduce_quantile(values, p, "linear")?)))
+        set out = list_push(out, stat_float(percentile_label(p), Some(quantile_sorted(sorted, p, "linear"))))
     set out = list_push(out, stat_float("max", Some(array_max(values))))
     return Ok(out)
 

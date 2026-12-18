@@ -266,13 +266,6 @@ pub record Ranked:
     ranks: Array[f64]
     valid: Array[bool]
 
-fn rank_group(valid: Bool, na_option: Text) -> Int:
-    if valid:
-        return 1
-    if na_option == "top":
-        return 0
-    return 2
-
 # `Series.rank`: the rank of each value among `values`, where `valid` says which values are present
 # (a missing value's slot is not looked at). `options.method`: `average` (the mean rank of tied
 # values), `min`, `max`, `first` (ties by position) or `dense` (ranks with no gaps);
@@ -288,54 +281,31 @@ pub fn rank_values(values: Array[f64], valid: Array[bool], options: RankOptions)
     if na_option != "keep" and na_option != "top" and na_option != "bottom":
         return Err(value_error("na_option must be keep, top or bottom, not `" + na_option + "`"))
     let count = array_size(values)
-    var key = array_where(valid, values, array_f64_zeros([count]))
+    var method_code = 0
+    if method == "min":
+        set method_code = 1
+    else if method == "max":
+        set method_code = 2
+    else if method == "first":
+        set method_code = 3
+    else if method == "dense":
+        set method_code = 4
+    var na_code = 0
+    if na_option == "top":
+        set na_code = 1
+    else if na_option == "bottom":
+        set na_code = 2
+    # `array_rank` sorts the present values (the missing ones as one tied group before or after them) and
+    # numbers each run of ties by `method`.
+    var mode = method_code + 5 * na_code
     if not options.ascending:
-        set key = array_neg(key)
-    var groups: List[Int] = []
-    var at = 0
-    while at < count:
-        set groups = list_push(groups, rank_group(array_get(valid, at), na_option))
-        set at = at + 1
-    let group = array_i64(groups)
-    let by_key = array_argsort(key)
-    let order = array_take(by_key, array_argsort(array_take(group, by_key)))
-    let ordered_key = array_take(key, order)
-    let ordered_group = array_take(group, order)
-    var ranks: List[Float64] = []
-    set at = 0
-    while at < count:
-        set ranks = list_push(ranks, 0.0)
-        set at = at + 1
-    var start = 0
-    var dense = 0
-    while start < count:
-        var end = start
-        while end + 1 < count and array_get(ordered_group, end + 1) == array_get(ordered_group, start) and (array_get(ordered_group, start) != 1 or array_get(ordered_key, end + 1) == array_get(ordered_key, start)):
-            set end = end + 1
-        if na_option != "keep" or array_get(ordered_group, start) == 1:
-            set dense = dense + 1
-        var at_run = start
-        while at_run <= end:
-            var rank = 0.0
-            if method == "average":
-                set rank = int_to_float(start + end + 2) / 2.0
-            else if method == "min":
-                set rank = int_to_float(start + 1)
-            else if method == "max":
-                set rank = int_to_float(end + 1)
-            else if method == "first":
-                set rank = int_to_float(at_run + 1)
-            else:
-                set rank = int_to_float(dense)
-            set ranks = list_set(ranks, array_get(order, at_run), rank)
-            set at_run = at_run + 1
-        set start = end + 1
+        set mode = mode + 15
+    var out = array_rank(values, valid, mode)
     var scale = int_to_float(count)
     if na_option == "keep":
         set scale = int_to_float(array_count(valid))
-    if method == "dense":
-        set scale = int_to_float(dense)
-    var out = array_f64(ranks)
+    if method == "dense" and count > 0:
+        set scale = array_max(out)
     if options.pct and scale > 0.0:
         set out = array_div_scalar(out, scale)
     var present = valid

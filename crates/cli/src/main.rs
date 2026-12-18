@@ -5400,13 +5400,45 @@ struct TestOutcome {
     json: guion_json::Value,
 }
 
-/// How many tests run at once: every core, or `GUION_TEST_JOBS`.
-fn test_jobs(tests: usize) -> usize {
+/// Whether the project's tests may run side by side: `[test].parallel` in `guion.toml`, true
+/// unless set to false. Tests that share a file or a database name it `false`.
+fn tests_may_run_in_parallel(root: &std::path::Path) -> Result<bool, String> {
+    let manifest_path = project_manifest_path(root);
+    if !manifest_path.is_file() {
+        return Ok(true);
+    }
+    let text = fs::read_to_string(&manifest_path)
+        .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
+    let manifest: guion_toml::Value = guion_toml::from_str(&text)
+        .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
+    let Some(table) = manifest.get("test") else {
+        return Ok(true);
+    };
+    let table = table
+        .as_table()
+        .ok_or("guion.toml [test] must be a table")?;
+    if let Some(key) = table.keys().find(|key| key.as_str() != "parallel") {
+        return Err(format!("unsupported guion.toml [test] field `{key}`"));
+    }
+    match table.get("parallel") {
+        None => Ok(true),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| "guion.toml [test].parallel must be a boolean".to_owned()),
+    }
+}
+
+/// How many tests run at once: every core, or `GUION_TEST_JOBS`; one when the project's
+/// `[test].parallel` is false and `GUION_TEST_JOBS` does not say otherwise.
+fn test_jobs(tests: usize, parallel: bool) -> usize {
     let wanted = env::var("GUION_TEST_JOBS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|jobs| *jobs > 0)
         .unwrap_or_else(|| {
+            if !parallel {
+                return 1;
+            }
             std::thread::available_parallelism()
                 .map(usize::from)
                 .unwrap_or(1)
@@ -5575,7 +5607,7 @@ fn run_tests(
         .load_prototype(artifact.clone(), base_policy.clone())
         .map_err(|error| render_runtime(path, artifact, &error))?;
     prototype.prepare();
-    let jobs = test_jobs(tests.len());
+    let jobs = test_jobs(tests.len(), tests_may_run_in_parallel(project_root)?);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let abort = std::sync::atomic::AtomicBool::new(false);
     let (sender, receiver) = std::sync::mpsc::channel::<(usize, Result<TestOutcome, String>)>();

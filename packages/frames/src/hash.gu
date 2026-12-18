@@ -94,11 +94,6 @@ fn nan_hash() -> Int:
 fn na_hash() -> Int:
     return 2305843009213693951
 
-fn float_hash(value: Float64) -> Int:
-    if value == 0.0:
-        return mix(0)
-    return mix(u64(float64_bits(value)))
-
 fn f32_bits(value: Float64) -> Int:
     if value == 0.0:
         return 0
@@ -122,59 +117,47 @@ fn width_bits(kind: Text) -> Int:
 
 fn int_hashes(column: Column) -> Array[i64]:
     let kind = column_kind(column)
-    let values = column_int_view(column)
-    let valid = column_valid(column)
-    var out: List[Int] = []
-    var row = 0
     var bits = 64
     if kind_narrow_width(kind) > 0:
         set bits = width_bits(kind)
-    else if kind == "bool":
-        set bits = 64
-    while row < column_len(column):
-        if array_get(valid, row):
-            set out = list_push(out, int_to_signed(mix(int_to_unsigned(array_get(values, row), bits)), 64))
-        else if kind == "timestamp" or kind == "duration" or kind == "date" or kind == "time" or kind == "period":
-            set out = list_push(out, int_to_signed(mix(9223372036854775808), 64))
-        else:
-            set out = list_push(out, int_to_signed(na_hash(), 64))
-        set row = row + 1
-    return array_i64(out)
+    let hashed = array_hash_mix(column_int_view(column), bits)
+    if column_missing(column) == 0:
+        return hashed
+    var absent = int_to_signed(na_hash(), 64)
+    if kind == "timestamp" or kind == "duration" or kind == "date" or kind == "time" or kind == "period":
+        set absent = int_to_signed(mix(9223372036854775808), 64)
+    return array_where(column_valid(column), hashed, array_i64_full([column_len(column)], absent))
 
 fn float_hashes(column: Column) -> Array[i64]:
     let kind = column_kind(column)
     let values = column_float_view(column)
     let valid = column_valid(column)
+    if kind == "f64":
+        # `x + 0.0` turns -0.0 into 0.0; the IEEE bits of each value are read as an integer and mixed.
+        let bits = array_i64_from_bytes(array_to_bytes(array_add_scalar(values, 0.0)))
+        let hashed = array_hash_mix(bits, 64)
+        if column_missing(column) == 0:
+            return hashed
+        return array_where(valid, hashed, array_i64_full([column_len(column)], int_to_signed(nan_hash(), 64)))
     var out: List[Int] = []
     var row = 0
     while row < column_len(column):
         if not array_get(valid, row):
             set out = list_push(out, int_to_signed(nan_hash(), 64))
-        else if kind == "f32":
+        else:
             var h = mix(0)
             if array_get(values, row) != 0.0:
                 set h = mix(f32_bits(array_get(values, row)))
             set out = list_push(out, int_to_signed(h, 64))
-        else:
-            set out = list_push(out, int_to_signed(float_hash(array_get(values, row)), 64))
         set row = row + 1
     return array_i64(out)
 
 fn dictionary_hashes(column: Column) -> Array[i64]:
-    var table: List[Int] = []
-    for entry in column_dictionary(column):
-        set table = list_push(table, int_to_signed(text_hash(entry), 64))
-    let codes = column_codes(column)
-    let valid = column_valid(column)
-    var out: List[Int] = []
-    var row = 0
-    while row < column_len(column):
-        if array_get(valid, row):
-            set out = list_push(out, table[array_get(codes, row)])
-        else:
-            set out = list_push(out, -1)
-        set row = row + 1
-    return array_i64(out)
+    let rows = column_len(column)
+    if len(column_dictionary(column)) == 0:
+        return array_i64_full([rows], -1)
+    let table = native_text_entry_ints(column_dictionary(column), 1)
+    return array_where(column_valid(column), array_take(table, column_codes(column)), array_i64_full([rows], -1))
 
 # `pd.util.hash_array` of the column as signed `i64` (see the file comment). A `list`, `struct`, `map`, `bytes` or
 # `sparse` column is `E_FRAME_KIND`.

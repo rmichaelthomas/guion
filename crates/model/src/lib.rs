@@ -1891,11 +1891,11 @@ mod tests {
                     Some(function)
                 );
                 assert_eq!(function.code(), code);
-                assert_gated(Op::Frames(function), 113);
+                assert_gated(Op::Frames(function), function.min_format());
                 seen += 1;
             }
         }
-        assert_eq!(seen, 13);
+        assert_eq!(seen, 18);
     }
 
     #[test]
@@ -7042,12 +7042,46 @@ pub enum FramesFunction {
     /// `(text: Text, format: Text)` -> `Result[Record[Instant], Record[TimeError]]`: the one-value form
     /// of `TimeParseTimestamps`, which gives the same result for a list of one.
     TimeParseTimestampWith,
+    /// `(entries: List[Text], op: Int)` -> `Array[i64]` (format 114): per entry, op 0 its length in
+    /// scalars, op 1 the row hash of its UTF-8 bytes (SipHash-2-4 under the pandas key, then the
+    /// integer mixer, as a signed 64-bit integer).
+    TextEntryInts,
+    /// `(entries: List[Text], op: Int, first: Text, second: Text, ints: List[Int])` ->
+    /// `Record[TextMapping]` (format 114): the distinct results (`unique`, in order of first
+    /// appearance) and the result each entry has (`codes` into `unique`). Op 0 replaces `first` by `second` (`ints` is `[count]`, a
+    /// negative count meaning all); op 1 is `str.slice` (`ints` is `[has_start, start, has_stop,
+    /// stop, step]`).
+    TextEntryMap,
+    /// `(entries: List[Text], pattern: Text, flags: Int)` -> `Result[Array[bool], Text]` (format
+    /// 114): whether the regular expression matches anywhere in each entry.
+    TextEntryMask,
+    /// `(entries: List[Text])` -> `Record[TextMapping]` (format 114): the distinct entries in order
+    /// of first appearance and the code of each entry among them.
+    TextDictionary,
+    /// `(micros: Array[i64], format: Text)` -> `Option[Record[TextMapping]]` (format 114): each
+    /// instant written by a `strftime` format of the directives that need no zone; `None` when the
+    /// format uses another directive or an instant lies outside the years 0 to 9999.
+    FormatInstants,
 }
 
 impl FramesFunction {
     pub const FIRST_FORMAT: u32 = 113;
+    /// The first format of the text and `strftime` functions.
+    pub const TEXT_FIRST_FORMAT: u32 = 114;
 
-    const ALL: [FramesFunction; 13] = [
+    /// The first artifact format that has the function.
+    pub fn min_format(self) -> u32 {
+        match self {
+            FramesFunction::TextEntryInts
+            | FramesFunction::TextEntryMap
+            | FramesFunction::TextEntryMask
+            | FramesFunction::TextDictionary
+            | FramesFunction::FormatInstants => Self::TEXT_FIRST_FORMAT,
+            _ => Self::FIRST_FORMAT,
+        }
+    }
+
+    const ALL: [FramesFunction; 18] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7061,6 +7095,11 @@ impl FramesFunction {
         FramesFunction::ParquetReadColumnsGroups,
         FramesFunction::FileWriteBytes,
         FramesFunction::TimeParseTimestampWith,
+        FramesFunction::TextEntryInts,
+        FramesFunction::TextEntryMap,
+        FramesFunction::TextEntryMask,
+        FramesFunction::TextDictionary,
+        FramesFunction::FormatInstants,
     ];
 
     pub fn code(self) -> u8 {
@@ -7089,6 +7128,11 @@ impl FramesFunction {
             FramesFunction::ParquetReadColumnsGroups => "ParquetReadColumnsGroups",
             FramesFunction::FileWriteBytes => "FileWriteBytes",
             FramesFunction::TimeParseTimestampWith => "TimeParseTimestampWith",
+            FramesFunction::TextEntryInts => "TextEntryInts",
+            FramesFunction::TextEntryMap => "TextEntryMap",
+            FramesFunction::TextEntryMask => "TextEntryMask",
+            FramesFunction::TextDictionary => "TextDictionary",
+            FramesFunction::FormatInstants => "FormatInstants",
         }
     }
 
@@ -7111,6 +7155,11 @@ impl FramesFunction {
                 | FramesFunction::Lz4FrameCompress
                 | FramesFunction::Lz4FrameDecompress
                 | FramesFunction::CsvReadColumnsBytes
+                | FramesFunction::TextEntryInts
+                | FramesFunction::TextEntryMap
+                | FramesFunction::TextEntryMask
+                | FramesFunction::TextDictionary
+                | FramesFunction::FormatInstants
         )
     }
 
@@ -7127,6 +7176,21 @@ impl FramesFunction {
                 vec![Type::List(Box::new(Type::Text)), Type::Text]
             }
             FramesFunction::TimeParseTimestampWith => vec![Type::Text, Type::Text],
+            FramesFunction::TextEntryInts => vec![Type::List(Box::new(Type::Text)), Type::Int],
+            FramesFunction::TextEntryMap => vec![
+                Type::List(Box::new(Type::Text)),
+                Type::Int,
+                Type::Text,
+                Type::Text,
+                Type::List(Box::new(Type::Int)),
+            ],
+            FramesFunction::TextEntryMask => {
+                vec![Type::List(Box::new(Type::Text)), Type::Text, Type::Int]
+            }
+            FramesFunction::TextDictionary => vec![Type::List(Box::new(Type::Text))],
+            FramesFunction::FormatInstants => {
+                vec![Type::Array(ElementType::I64), Type::Text]
+            }
             FramesFunction::Lz4FrameCompress => vec![Type::Bytes],
             FramesFunction::Lz4FrameDecompress => vec![Type::Bytes, Type::Int],
             FramesFunction::CsvReadColumnsWith | FramesFunction::CsvOpenColumns => {
@@ -7166,6 +7230,17 @@ impl FramesFunction {
             ),
             FramesFunction::TimeParseTimestampWith => {
                 Type::Result(Box::new(Type::Record("Instant".into())), time_error())
+            }
+            FramesFunction::TextEntryInts => Type::Array(ElementType::I64),
+            FramesFunction::TextEntryMap | FramesFunction::TextDictionary => {
+                Type::Record("TextMapping".into())
+            }
+            FramesFunction::TextEntryMask => Type::Result(
+                Box::new(Type::Array(ElementType::Bool)),
+                Box::new(Type::Text),
+            ),
+            FramesFunction::FormatInstants => {
+                Type::Option(Box::new(Type::Record("TextMapping".into())))
             }
             FramesFunction::Lz4FrameCompress => Type::Bytes,
             FramesFunction::Lz4FrameDecompress => Type::Result(
@@ -8166,7 +8241,7 @@ impl Artifact {
         if self.format_version < 114 && artifact_uses_format_114_arrays(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
-                "rolling window array instructions require artifact format 114",
+                "the frames package's array kernels (rolling min, max, quantile and moments, ewm, calendar, select, fill index, rank, running extremes and product, group median and distinct count, hash mixer, merge index) require artifact format 114",
             ));
         }
         if self.format_version < 64 && artifact_uses_csv_read_columns(self) {
@@ -8292,6 +8367,14 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 FRAMES_REQUIRES_113,
+            ));
+        }
+        if self.format_version < FramesFunction::TEXT_FIRST_FORMAT
+            && artifact_uses_frames_text(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's text and strftime kernels require artifact format 114",
             ));
         }
         if self.format_version < ParquetFunction::FIRST_FORMAT && artifact_uses_parquet_keyed(self)
@@ -10075,6 +10158,12 @@ impl Artifact {
                             }
                             17 if format_version >= FramesFunction::FIRST_FORMAT => {
                                 match FramesFunction::from_code(code) {
+                                    Some(function) if function.min_format() > format_version => {
+                                        return Err(ArtifactError::new(
+                                            "E_ARTIFACT_VERSION",
+                                            "the frames package's text and strftime kernels require artifact format 114",
+                                        ));
+                                    }
                                     Some(function) => Op::Frames(function),
                                     None => {
                                         return Err(ArtifactError::new(
@@ -11227,6 +11316,14 @@ fn artifact_uses_toml_lists(artifact: &Artifact) -> bool {
 }
 
 const FRAMES_REQUIRES_113: &str = "time zone lookup, batch timestamp parsing, the LZ4 frame format, CSV reading with options, Parquet row groups and byte writers require artifact format 113";
+
+fn artifact_uses_frames_text(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::TEXT_FIRST_FORMAT)
+        })
+    })
+}
 
 fn artifact_uses_frames(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {

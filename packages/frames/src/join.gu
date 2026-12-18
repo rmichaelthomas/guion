@@ -189,6 +189,27 @@ fn pair_rows(left_codes: Array[i64], right_codes: Array[i64], how: Text) -> Pair
         set right_index = array_concat([right_index, only_right])
     return Pairs(left_index, right_index)
 
+# The row pairs of a merge on one integer key with nothing missing, found by `array_merge_index` straight from the
+# key values; `None` when the keys are anything else, or `validate` asks for a check on the codes.
+fn fused_pairs(plan: KeyPlan, how: Text, options: JoinOptions) -> Result[Option[Pairs], StdError]:
+    if len(plan.left) != 1 or options.validate != "":
+        return Ok(None)
+    let pair = coerce_keys(plan.left[0], plan.right[0], plan.left_names[0])?
+    if not column_has_int_view(pair[0]) or not column_has_int_view(pair[1]):
+        return Ok(None)
+    if column_missing(pair[0]) > 0 or column_missing(pair[1]) > 0:
+        return Ok(None)
+    var mode = 0
+    if how == "left" or how == "left_anti":
+        set mode = 1
+    else if how == "right" or how == "right_anti":
+        set mode = 2
+    else if how == "outer":
+        set mode = 3
+    let both = array_merge_index(column_int_view(pair[0]), column_int_view(pair[1]), mode)
+    let count = array_size(both) // 2
+    return Ok(Some(Pairs(array_slice(both, 0, count), array_slice(both, count, 2 * count))))
+
 fn cross_pairs(left_rows: Int, right_rows: Int) -> Pairs:
     if left_rows == 0 or right_rows == 0:
         return Pairs(array_i64_zeros([0]), array_i64_zeros([0]))
@@ -341,9 +362,14 @@ pub fn frame_merge(left: Frame, right: Frame, options: JoinOptions) -> Result[Fr
     let plan = plan_keys(left, right, options)?
     let left_rows = frame_rows(left)
     let right_rows = frame_rows(right)
-    let codes = match_codes(plan, options.nulls_equal, left_rows, right_rows)?
-    let checked = validate_keys(options.validate, codes[0], codes[1])?
-    var pairs = pair_rows(codes[0], codes[1], how)
+    var pairs = Pairs(array_i64_zeros([0]), array_i64_zeros([0]))
+    match fused_pairs(plan, how, options)?:
+        Some(found):
+            set pairs = found
+        None:
+            let codes = match_codes(plan, options.nulls_equal, left_rows, right_rows)?
+            let checked = validate_keys(options.validate, codes[0], codes[1])?
+            set pairs = pair_rows(codes[0], codes[1], how)
     if how == "left_anti" or how == "right_anti":
         var keep = array_lt_scalar(pairs.right, 0)
         if how == "right_anti":

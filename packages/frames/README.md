@@ -1048,19 +1048,22 @@ These sections list every public function added in frames round 2 for `group.gu`
 
 | lane | Guion | pandas 3.1.1 | ratio |
 | --- | --- | --- | --- |
-| groupby sum (1000 keys), `frame_groupby_agg` | 10 | 6.5 | 1.5x |
-| groupby mean (1000 keys) | 11 | 7.6 | 1.4x |
-| groupby two keys, sum and mean | 18 | 23.4 | 0.8x |
-| merge inner, 1M by 100k, `frame_merge` | 67 | 8.9 | 7.5x |
-| merge left, 1M by 100k | 49 | 6.3 | 7.8x |
-| pivot_table, 1000 by 10, sum | 19 | 21.9 | 0.9x |
-| drop_duplicates on 1M distinct floats | 79 | 19.9 | 4.0x |
+| groupby sum (1000 keys), `frame_groupby_agg` | 6 | 6.1 | 1.0x |
+| groupby mean (1000 keys) | 6 | 6.4 | 1.0x |
+| groupby two keys, sum and mean | 17 | 19.6 | 0.9x |
+| merge inner, 1M by 100k, `frame_merge` | 16 | 7.7 | 2.1x |
+| merge left, 1M by 100k | 15 | 5.1 | 3.0x |
+| pivot_table, 1000 by 10, sum | 18 | 17.9 | 1.0x |
+| drop_duplicates on 1M distinct floats | 28 | 13.6 | 2.1x |
 
-Merge and drop_duplicates are more than 3x slower. Both spend their time in `array_factorize` (a hash pass over each key
-column, 1.1M keys for the merge, 1M for drop_duplicates) followed by `array_join_index` and the gather of every output
-column. A fused native `array_merge_index(left_key, right_key, how)` hash join over the raw key arrays, with a parallel
-`array_take` for the gather, would remove the factorize pass and bring merge to pandas' range. The benchmark is
-`evaluation/development/frames/programs_group/` (`group.gu`, `group_pd.py`).
+The speed round (artifact format 114) added `array_merge_index` (a hash join over the raw key arrays, with a parallel
+probe and gather), a parallel `array_take` and a faster `array_factorize`; a single key column no longer has its codes
+renumbered. Other lanes of `evaluation/development/frames/programs_round2/` (Guion, pandas): ffill 5 and 2.0,
+interpolate 31 and 22.4, rank 49 and 121, cummax 15 and 5.4, hash 8 and 4.8, text_len 13 and 5.0, text_slice 20 and
+13.6, text_contains_regex 44 and 53, strftime 220 and 643, describe_all 115 and 63, corr_spearman 103 and 247.
+`text_replace` is about 140 against 36.9 (3.8x, from 172): its 1,000,000 results are all distinct, so the cost is
+building a million texts. Mapping and hashing now run on all cores; about 80 ms of the rest is making the million
+`Text` values (allocator refills and page faults) and dropping them again, which one thread does. The benchmarks are `evaluation/development/frames/programs_group/` (`group.gu`, `group_pd.py`).
 
 ## Batch 4 additions: time zones, windows, time series
 

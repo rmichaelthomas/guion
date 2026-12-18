@@ -133,7 +133,7 @@ pub(crate) const NATIVE_BRIDGE_TEXT_LOWER: i64 = 44;
 pub(crate) const NATIVE_BRIDGE_TEXT_UPPER: i64 = 45;
 pub(crate) const NATIVE_BRIDGE_FRAMES: i64 = 46;
 
-pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 47] = [
+pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 51] = [
     "json_parse",
     "json_try_text",
     "json_try_get",
@@ -180,7 +180,11 @@ pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 47] = [
     "number_to_text",
     "text_lower",
     "text_upper",
+    "frames_1",
     "frames_2",
+    "frames_3",
+    "frames_4",
+    "frames_5",
 ];
 
 pub(crate) const NATIVE_BRIDGE_TAG_INT: i64 = 1;
@@ -342,6 +346,11 @@ pub(crate) fn native_frames_function(function: guion_model::FramesFunction) -> b
         guion_model::FramesFunction::TimeLocalDatetime
             | guion_model::FramesFunction::TimeZoneOffset
             | guion_model::FramesFunction::TimeParseTimestampWith
+            | guion_model::FramesFunction::TextEntryInts
+            | guion_model::FramesFunction::TextEntryMap
+            | guion_model::FramesFunction::TextEntryMask
+            | guion_model::FramesFunction::TextDictionary
+            | guion_model::FramesFunction::FormatInstants
     )
 }
 
@@ -398,7 +407,7 @@ fn native_direct_operation_index(op: &Op) -> Option<usize> {
         Op::NumberToText => Some(43),
         Op::TextLower => Some(44),
         Op::TextUpper => Some(45),
-        Op::Frames(function) if native_frames_function(*function) => Some(46),
+        Op::Frames(function) if native_frames_function(*function) => Some(45 + function.arity()),
         _ => None,
     }
 }
@@ -487,7 +496,7 @@ fn native_direct_argument_count(op: &Op) -> Option<usize> {
         Op::TextCollapseWhitespace => Some(1),
         Op::TimeParseTimestamp => Some(1),
         Op::TimeFormatUtc => Some(1),
-        Op::Frames(function) if native_frames_function(*function) => Some(2),
+        Op::Frames(function) if native_frames_function(*function) => Some(function.arity()),
         Op::TextSlice => Some(3),
         Op::TextFind | Op::TextReplace => Some(3),
         Op::TextSplit | Op::TextJoin => Some(2),
@@ -6097,7 +6106,7 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         Op::TextCollapseWhitespace => (1, 1),
         Op::TimeParseTimestamp => (1, 1),
         Op::TimeFormatUtc => (1, 1),
-        Op::Frames(function) if native_frames_function(*function) => (2, 1),
+        Op::Frames(function) if native_frames_function(*function) => (function.arity(), 1),
         Op::MapKeys => (1, 1),
         Op::JsonIndex => (2, 1),
         Op::JsonGet => (2, 1),

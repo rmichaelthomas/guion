@@ -1416,6 +1416,99 @@
       "operation": "ArraySelect.f64"
     },
     {
+      "name": "array_ffill_index",
+      "parameters": [
+        "Array[bool]",
+        "Int",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayFfillIndex.bool"
+    },
+    {
+      "name": "array_bfill_index",
+      "parameters": [
+        "Array[bool]",
+        "Int",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayBfillIndex.bool"
+    },
+    {
+      "name": "array_rank",
+      "parameters": [
+        "Array[f64]",
+        "Array[bool]",
+        "Int"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayRank.f64"
+    },
+    {
+      "name": "array_cummax",
+      "parameters": [
+        "Array[$N]"
+      ],
+      "result": "Array[$N]",
+      "operation": "ArrayCummax"
+    },
+    {
+      "name": "array_cummin",
+      "parameters": [
+        "Array[$N]"
+      ],
+      "result": "Array[$N]",
+      "operation": "ArrayCummin"
+    },
+    {
+      "name": "array_cumprod",
+      "parameters": [
+        "Array[$N]"
+      ],
+      "result": "Array[$N]",
+      "operation": "ArrayCumprod"
+    },
+    {
+      "name": "array_group_median",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayGroupMedian.f64"
+    },
+    {
+      "name": "array_group_nunique",
+      "parameters": [
+        "Array[$N]",
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayGroupNunique"
+    },
+    {
+      "name": "array_hash_mix",
+      "parameters": [
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayHashMix.i64"
+    },
+    {
+      "name": "array_merge_index",
+      "parameters": [
+        "Array[$N]",
+        "Array[$N]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayMergeIndex"
+    },
+    {
       "name": "bytes_from_ints",
       "parameters": [
         "List[Int]"
@@ -5657,6 +5750,54 @@
       ],
       "result": "Result[Record[Instant], Record[TimeError]]",
       "operation": "TimeParseTimestampWith"
+    },
+    {
+      "name": "native_text_entry_ints",
+      "parameters": [
+        "List[Text]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "TextEntryInts"
+    },
+    {
+      "name": "native_text_entry_map",
+      "parameters": [
+        "List[Text]",
+        "Int",
+        "Text",
+        "Text",
+        "List[Int]"
+      ],
+      "result": "Record[TextMapping]",
+      "operation": "TextEntryMap"
+    },
+    {
+      "name": "native_text_entry_mask",
+      "parameters": [
+        "List[Text]",
+        "Text",
+        "Int"
+      ],
+      "result": "Result[Array[bool], Text]",
+      "operation": "TextEntryMask"
+    },
+    {
+      "name": "native_text_dictionary",
+      "parameters": [
+        "List[Text]"
+      ],
+      "result": "Record[TextMapping]",
+      "operation": "TextDictionary"
+    },
+    {
+      "name": "native_format_instants",
+      "parameters": [
+        "Array[i64]",
+        "Text"
+      ],
+      "result": "Option[Record[TextMapping]]",
+      "operation": "FormatInstants"
     },
     {
       "name": "native_lz4_frame_compress",

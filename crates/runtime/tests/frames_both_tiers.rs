@@ -17,7 +17,7 @@ fn package_root() -> PathBuf {
 }
 
 /// The package's test files: `tests.gu` and every `tests_*.gu`, in name order.
-const TEST_FILES: [&str; 2] = ["tests.gu", "tests_frame.gu"];
+const TEST_FILES: [&str; 3] = ["tests.gu", "tests_frame.gu", "tests_kernels.gu"];
 
 fn artifact(file: &str) -> Artifact {
     let root = package_root().canonicalize().unwrap();
@@ -121,7 +121,7 @@ fn every_frames_test_gives_the_same_result_with_machine_code_on_and_off() {
             .map(|function| function.name.to_string())
             .collect();
         names.sort();
-        assert!(names.len() >= 60, "{file}: {} tests", names.len());
+        assert!(names.len() >= 10, "{file}: {} tests", names.len());
         for name in &names {
             let (native, calls) = run_test(&loaded, name, true, None, None);
             let (vm, _) = run_test(&loaded, name, false, None, None);
