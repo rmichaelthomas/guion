@@ -12,6 +12,7 @@ import "src/options.gu"
 import "src/reduce.gu"
 import "src/kinds_category.gu"
 import "src/kinds_decimal.gu"
+import "src/kinds_interval.gu"
 import "std:text"
 import "std:json"
 
@@ -76,6 +77,31 @@ fn tf_error_code(result: Result[Frame, StdError]) -> Text:
             return "ok"
         Err(problem):
             return problem.code
+
+fn tf_error_code_column(result: Result[Column, StdError]) -> Text:
+    match result:
+        Ok(column):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn tf_close_list(actual: List[Float64], expected: List[Float64]) -> Bool:
+    if len(actual) != len(expected):
+        return false
+    var at = 0
+    while at < len(expected):
+        if not tf_cell_close(float_to_text(actual[at]), float_to_text(expected[at])):
+            return false
+        set at = at + 1
+    return true
+
+fn tf_groups1(a: Text, x: List[Text]) -> Map[Text, List[Text]]:
+    var out: Map[Text, List[Text]] = {}
+    set out = map_set(out, a, x)
+    return out
+
+fn tf_groups2(a: Text, x: List[Text], b: Text, y: List[Text]) -> Map[Text, List[Text]]:
+    return map_set(tf_groups1(a, x), b, y)
 
 fn tf_col(frame: Frame, name: Text) -> Column:
     return unwrap(frame_column(frame, name))
@@ -1820,3 +1846,941 @@ fn test_frame_join_compare_shape_mismatch() -> Unit:
     assert(tf_error_code(frame_compare(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_text_opt("b", [Some("x"), Some("y"), Some("z"), Some("w")]), column_f64_opt("c", [Some(1.0), Some(2.0), Some(3.0), Some(4.0)])])), unwrap(frame_new([column_i64("a", [1])])))) == "E_FRAME_SHAPE")
 
 # <<< join
+
+# >>> reshape
+fn test_frame_reshape_pivot_table_sum_v() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["sum"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "p", "q"], [["x", "y"], ["9.0", "7.0"], ["7.0", "0.0"]]))
+
+fn test_frame_reshape_pivot_table_sum_v_w() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v", "w"], ["sum"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "v_p", "v_q", "w_p", "w_q"], [["x", "y"], ["9.0", "7.0"], ["7.0", "0.0"], ["90", "70"], ["70", "70"]]))
+
+fn test_frame_reshape_pivot_table_mean_v() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["mean"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "p", "q"], [["x", "y"], ["4.5", "3.5"], ["3.5", "NA"]]))
+
+fn test_frame_reshape_pivot_table_mean_v_w() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v", "w"], ["mean"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "v_p", "v_q", "w_p", "w_q"], [["x", "y"], ["4.5", "3.5"], ["3.5", "NA"], ["45.0", "35.0"], ["35.0", "70.0"]]))
+
+fn test_frame_reshape_pivot_table_count_v() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["count"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "p", "q"], [["x", "y"], ["2", "2"], ["2", "0"]]))
+
+fn test_frame_reshape_pivot_table_count_v_w() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v", "w"], ["count"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "v_p", "v_q", "w_p", "w_q"], [["x", "y"], ["2", "2"], ["2", "0"], ["2", "2"], ["2", "1"]]))
+
+fn test_frame_reshape_pivot_table_min_v() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["min"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "p", "q"], [["x", "y"], ["1.0", "3.0"], ["2.0", "NA"]]))
+
+fn test_frame_reshape_pivot_table_min_v_w() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v", "w"], ["min"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "v_p", "v_q", "w_p", "w_q"], [["x", "y"], ["1.0", "3.0"], ["2.0", "NA"], ["10", "30"], ["20", "70"]]))
+
+fn test_frame_reshape_pivot_table_max_v() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["max"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "p", "q"], [["x", "y"], ["8.0", "4.0"], ["5.0", "NA"]]))
+
+fn test_frame_reshape_pivot_table_max_v_w() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v", "w"], ["max"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "v_p", "v_q", "w_p", "w_q"], [["x", "y"], ["8.0", "4.0"], ["5.0", "NA"], ["80", "40"], ["50", "70"]]))
+
+fn test_frame_reshape_pivot_table_std_v() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["std"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "p", "q"], [["x", "y"], ["4.949747468305833", "0.7071067811865476"], ["2.1213203435596424", "NA"]]))
+
+fn test_frame_reshape_pivot_table_std_v_w() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v", "w"], ["std"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "v_p", "v_q", "w_p", "w_q"], [["x", "y"], ["4.949747468305833", "0.7071067811865476"], ["2.1213203435596424", "NA"], ["49.49747468305833", "7.0710678118654755"], ["21.213203435596427", "NA"]]))
+
+fn test_frame_reshape_pivot_table_median_v() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["median"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "p", "q"], [["x", "y"], ["4.5", "3.5"], ["3.5", "NA"]]))
+
+fn test_frame_reshape_pivot_table_median_v_w() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v", "w"], ["median"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "v_p", "v_q", "w_p", "w_q"], [["x", "y"], ["4.5", "3.5"], ["3.5", "NA"], ["45.0", "35.0"], ["35.0", "70.0"]]))
+
+fn test_frame_reshape_pivot_table_nunique_v() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["nunique"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "p", "q"], [["x", "y"], ["2", "2"], ["2", "0"]]))
+
+fn test_frame_reshape_pivot_table_nunique_v_w() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v", "w"], ["nunique"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "v_p", "v_q", "w_p", "w_q"], [["x", "y"], ["2", "2"], ["2", "0"], ["2", "2"], ["2", "1"]]))
+
+fn test_frame_reshape_pivot_table_sum_mean_v() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["sum", "mean"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "sum_p", "sum_q", "mean_p", "mean_q"], [["x", "y"], ["9.0", "7.0"], ["7.0", "0.0"], ["4.5", "3.5"], ["3.5", "NA"]]))
+
+fn test_frame_reshape_pivot_table_sum_mean_v_w() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v", "w"], ["sum", "mean"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "sum_v_p", "sum_v_q", "sum_w_p", "sum_w_q", "mean_v_p", "mean_v_q", "mean_w_p", "mean_w_q"], [["x", "y"], ["9.0", "7.0"], ["7.0", "0.0"], ["90", "70"], ["70", "70"], ["4.5", "3.5"], ["3.5", "NA"], ["45.0", "35.0"], ["35.0", "70.0"]]))
+
+fn test_frame_reshape_pivot_table_first_last_v() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["first", "last"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "first_p", "first_q", "last_p", "last_q"], [["x", "y"], ["1.0", "3.0"], ["2.0", "NA"], ["8.0", "4.0"], ["5.0", "NA"]]))
+
+fn test_frame_reshape_pivot_table_first_last_v_w() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v", "w"], ["first", "last"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "first_v_p", "first_v_q", "first_w_p", "first_w_q", "last_v_p", "last_v_q", "last_w_p", "last_w_q"], [["x", "y"], ["1.0", "3.0"], ["2.0", "NA"], ["10", "30"], ["20", "70"], ["8.0", "4.0"], ["5.0", "NA"], ["80", "40"], ["50", "70"]]))
+
+fn test_frame_reshape_pivot_table_two_columns_sum() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b", "c"], ["v"], ["sum"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "p_1", "p_2", "q_1", "q_2"], [["x", "y"], ["9.0", "3.0"], ["NA", "4.0"], ["5.0", "NA"], ["2.0", "0.0"]]))
+
+fn test_frame_reshape_pivot_table_two_index_sum() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a", "c"], ["b"], ["v"], ["sum"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "c", "p", "q"], [["x", "x", "y", "y"], ["1", "2", "1", "2"], ["9.0", "NA", "3.0", "4.0"], ["5.0", "2.0", "NA", "0.0"]]))
+
+fn test_frame_reshape_pivot_table_no_columns_sum() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], [], ["v"], ["sum"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "v"], [["x", "y", "z"], ["16.0", "7.0", "6.0"]]))
+
+fn test_frame_reshape_pivot_table_no_columns_two_values_sum() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a", "c"], [], ["v", "w"], ["sum"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "c", "v", "w"], [["x", "x", "y", "y", "z"], ["1", "2", "1", "2", "2"], ["14.0", "2.0", "3.0", "4.0", "6.0"], ["140", "20", "30", "110", "60"]]))
+
+fn test_frame_reshape_pivot_table_two_columns_mean_max() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b", "c"], ["v"], ["mean", "max"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "mean_p_1", "mean_p_2", "mean_q_1", "mean_q_2", "max_p_1", "max_p_2", "max_q_1", "max_q_2"], [["x", "y"], ["4.5", "3.0"], ["NA", "4.0"], ["5.0", "NA"], ["2.0", "NA"], ["8.0", "3.0"], ["NA", "4.0"], ["5.0", "NA"], ["2.0", "NA"]]))
+
+fn test_frame_reshape_pivot_table_two_index_mean_max() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a", "c"], ["b"], ["v"], ["mean", "max"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "c", "mean_p", "mean_q", "max_p", "max_q"], [["x", "x", "y", "y"], ["1", "2", "1", "2"], ["4.5", "NA", "3.0", "4.0"], ["5.0", "2.0", "NA", "NA"], ["8.0", "NA", "3.0", "4.0"], ["5.0", "2.0", "NA", "NA"]]))
+
+fn test_frame_reshape_pivot_table_no_columns_mean_max() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], [], ["v"], ["mean", "max"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "mean_v", "max_v"], [["x", "y", "z"], ["4.0", "3.5", "6.0"], ["8.0", "4.0", "6.0"]]))
+
+fn test_frame_reshape_pivot_table_no_columns_two_values_mean_max() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a", "c"], [], ["v", "w"], ["mean", "max"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "c", "mean_v", "mean_w", "max_v", "max_w"], [["x", "x", "y", "y", "z"], ["1", "2", "1", "2", "2"], ["4.666666666666667", "2.0", "3.0", "4.0", "6.0"], ["46.666666666666664", "20.0", "30.0", "55.0", "60.0"], ["8.0", "2.0", "3.0", "4.0", "6.0"], ["80", "20", "30", "70", "60"]]))
+
+fn test_frame_reshape_pivot_table_all_values() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], [], ["sum"], pivot_options()))
+    assert(tf_frame_is(got, ["a", "c_p", "c_q", "v_p", "v_q", "w_p", "w_q"], [["x", "y"], ["2", "3"], ["3", "2"], ["9.0", "7.0"], ["7.0", "0.0"], ["90", "70"], ["70", "70"]]))
+
+fn test_frame_reshape_pivot_table_margins_sum_b() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["sum"], pivot_with_margins(pivot_options(), true)))
+    assert(tf_frame_is(got, ["a", "p", "q", "All"], [["x", "y", "All"], ["9.0", "7.0", "16.0"], ["7.0", "0.0", "7.0"], ["16.0", "7.0", "23.0"]]))
+
+fn test_frame_reshape_pivot_table_margins_sum_b_c() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b", "c"], ["v"], ["sum"], pivot_with_margins(pivot_options(), true)))
+    assert(tf_frame_is(got, ["a", "p_1", "p_2", "q_1", "q_2", "All"], [["x", "y", "All"], ["9.0", "3.0", "12.0"], ["NA", "4.0", "4.0"], ["5.0", "NA", "5.0"], ["2.0", "0.0", "2.0"], ["16.0", "7.0", "23.0"]]))
+
+fn test_frame_reshape_pivot_table_margins_mean_b() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["mean"], pivot_with_margins(pivot_options(), true)))
+    assert(tf_frame_is(got, ["a", "p", "q", "All"], [["x", "y", "All"], ["4.5", "3.5", "4.0"], ["3.5", "NA", "3.5"], ["4.0", "3.5", "3.8333333333333335"]]))
+
+fn test_frame_reshape_pivot_table_margins_mean_b_c() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b", "c"], ["v"], ["mean"], pivot_with_margins(pivot_options(), true)))
+    assert(tf_frame_is(got, ["a", "p_1", "p_2", "q_1", "q_2", "All"], [["x", "y", "All"], ["4.5", "3.0", "4.0"], ["NA", "4.0", "4.0"], ["5.0", "NA", "5.0"], ["2.0", "NA", "2.0"], ["4.0", "3.5", "3.8333333333333335"]]))
+
+fn test_frame_reshape_pivot_table_margins_count_b() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["count"], pivot_with_margins(pivot_options(), true)))
+    assert(tf_frame_is(got, ["a", "p", "q", "All"], [["x", "y", "All"], ["2", "2", "4"], ["2", "0", "2"], ["4", "2", "6"]]))
+
+fn test_frame_reshape_pivot_table_margins_count_b_c() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b", "c"], ["v"], ["count"], pivot_with_margins(pivot_options(), true)))
+    assert(tf_frame_is(got, ["a", "p_1", "p_2", "q_1", "q_2", "All"], [["x", "y", "All"], ["2", "1", "3"], ["NA", "1", "1"], ["1", "NA", "1"], ["1", "0", "1"], ["4", "2", "6"]]))
+
+fn test_frame_reshape_pivot_table_margins_sum_mean_b() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["sum", "mean"], pivot_with_margins(pivot_options(), true)))
+    assert(tf_frame_is(got, ["a", "sum_p", "sum_q", "sum_All", "mean_p", "mean_q", "mean_All"], [["x", "y", "All"], ["9.0", "7.0", "16.0"], ["7.0", "0.0", "7.0"], ["16.0", "7.0", "23.0"], ["4.5", "3.5", "4.0"], ["3.5", "NA", "3.5"], ["4.0", "3.5", "3.8333333333333335"]]))
+
+fn test_frame_reshape_pivot_table_margins_sum_mean_b_c() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b", "c"], ["v"], ["sum", "mean"], pivot_with_margins(pivot_options(), true)))
+    assert(tf_frame_is(got, ["a", "sum_p_1", "sum_p_2", "sum_q_1", "sum_q_2", "sum_All", "mean_p_1", "mean_p_2", "mean_q_1", "mean_q_2", "mean_All"], [["x", "y", "All"], ["9.0", "3.0", "12.0"], ["NA", "4.0", "4.0"], ["5.0", "NA", "5.0"], ["2.0", "0.0", "2.0"], ["16.0", "7.0", "23.0"], ["4.5", "3.0", "4.0"], ["NA", "4.0", "4.0"], ["5.0", "NA", "5.0"], ["2.0", "NA", "2.0"], ["4.0", "3.5", "3.8333333333333335"]]))
+
+fn test_frame_reshape_pivot_table_margins_two_index() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a", "c"], ["b"], ["v"], ["sum"], pivot_with_margins(pivot_options(), true)))
+    assert(tf_frame_is(got, ["a", "c", "p", "q", "All"], [["x", "x", "y", "y", "All"], ["1", "2", "1", "2", ""], ["9.0", "NA", "3.0", "4.0", "16.0"], ["5.0", "2.0", "NA", "0.0", "7.0"], ["14.0", "2.0", "3.0", "4.0", "23.0"]]))
+
+fn test_frame_reshape_pivot_table_margins_two_values() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v", "w"], ["sum"], pivot_with_margins(pivot_options(), true)))
+    assert(tf_frame_is(got, ["a", "v_p", "v_q", "v_All", "w_p", "w_q", "w_All"], [["x", "y", "All"], ["9.0", "7.0", "16.0"], ["7.0", "0.0", "7.0"], ["16.0", "7.0", "23.0"], ["90", "70", "160.0"], ["70", "70", "70.0"], ["160", "70", "230"]]))
+
+fn test_frame_reshape_pivot_table_margins_name() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["sum"], pivot_with_margins_name(pivot_with_margins(pivot_options(), true), "Total")))
+    assert(tf_frame_is(got, ["a", "p", "q", "Total"], [["x", "y", "Total"], ["9.0", "7.0", "16.0"], ["7.0", "0.0", "7.0"], ["16.0", "7.0", "23.0"]]))
+
+fn test_frame_reshape_pivot_table_margins_no_columns() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], [], ["v"], ["sum"], pivot_with_margins(pivot_options(), true)))
+    assert(tf_frame_is(got, ["a", "v"], [["x", "y", "z", "All"], ["16.0", "7.0", "6.0", "29.0"]]))
+
+fn test_frame_reshape_pivot_table_fill_value() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["sum"], pivot_with_fill_value(pivot_with_fill_missing(pivot_options(), true), scalar_i64(0))))
+    assert(tf_frame_is(got, ["a", "p", "q"], [["x", "y"], ["9.0", "7.0"], ["7.0", "0.0"]]))
+
+fn test_frame_reshape_pivot_table_fill_value_margins() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["w"], ["sum"], pivot_with_margins(pivot_with_fill_value(pivot_with_fill_missing(pivot_options(), true), scalar_i64(-1)), true)))
+    assert(tf_frame_is(got, ["a", "p", "q", "All"], [["x", "y", "All"], ["90", "70", "160"], ["70", "70", "140"], ["160", "140", "300"]]))
+
+fn test_frame_reshape_pivot_table_dropna_false() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["mean"], pivot_with_dropna(pivot_options(), false)))
+    assert(tf_frame_is(got, ["a", "p", "q", "NA"], [["x", "y", "z"], ["4.5", "3.5", "NA"], ["3.5", "NA", "NA"], ["NA", "NA", "6.0"]]))
+
+fn test_frame_reshape_pivot_table_sort_false() -> Unit:
+    let got = unwrap(frame_pivot_table_with(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["sum"], pivot_with_sort(pivot_options(), false)))
+    assert(tf_frame_is(got, ["a", "p", "q"], [["x", "y"], ["9.0", "7.0"], ["7.0", "0.0"]]))
+
+fn test_frame_reshape_pivot_table_drops_all_missing_column() -> Unit:
+    let got = unwrap(frame_pivot_table(unwrap(frame_new([column_text_opt("k", [Some("a"), Some("a"), Some("b")]), column_text_opt("l", [Some("u"), Some("v"), Some("u")]), column_f64_opt("x", [Some(1.0), None, Some(3.0)])])), ["k"], ["l"], ["x"], ["sum"]))
+    assert(tf_frame_is(got, ["k", "u", "v"], [["a", "b"], ["1.0", "3.0"], ["0.0", "NA"]]))
+
+fn test_frame_reshape_pivot_table_int_gaps() -> Unit:
+    let got = unwrap(frame_pivot_table(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["w"], ["sum"]))
+    assert(tf_frame_is(got, ["a", "p", "q"], [["x", "y"], ["90", "70"], ["70", "70"]]))
+
+fn test_frame_reshape_pivot_table_errors_no_index() -> Unit:
+    assert(tf_error_code(frame_pivot_table(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), [], ["b"], ["v"], ["sum"])) == "E_FRAME_COLUMN")
+
+fn test_frame_reshape_pivot_table_errors_bad_func() -> Unit:
+    assert(tf_error_code(frame_pivot_table(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v"], ["nope"])) != "ok")
+
+fn test_frame_reshape_pivot_table_errors_missing_column() -> Unit:
+    assert(tf_error_code(frame_pivot_table(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["zz"], ["b"], ["v"], ["sum"])) != "ok")
+
+fn test_frame_reshape_pivot_multi_one_value() -> Unit:
+    let got = unwrap(frame_pivot_multi(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(1), Some(2), Some(2), Some(3)]), column_text_opt("j", [Some("a"), Some("b"), Some("a"), None, Some("b")]), column_text_opt("k", [Some("u"), Some("u"), Some("v"), Some("v"), Some("u")]), column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0)]), column_i64_opt("y", [Some(10), Some(20), Some(30), Some(40), Some(50)])])), ["i"], ["j"], ["x"]))
+    assert(tf_frame_is(got, ["i", "NA", "a", "b"], [["1", "2", "3"], ["NA", "4.0", "NA"], ["1.0", "3.0", "NA"], ["2.0", "NA", "5.0"]]))
+
+fn test_frame_reshape_pivot_multi_two_values() -> Unit:
+    let got = unwrap(frame_pivot_multi(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(1), Some(2), Some(2), Some(3)]), column_text_opt("j", [Some("a"), Some("b"), Some("a"), None, Some("b")]), column_text_opt("k", [Some("u"), Some("u"), Some("v"), Some("v"), Some("u")]), column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0)]), column_i64_opt("y", [Some(10), Some(20), Some(30), Some(40), Some(50)])])), ["i"], ["j"], ["x", "y"]))
+    assert(tf_frame_is(got, ["i", "x_NA", "x_a", "x_b", "y_NA", "y_a", "y_b"], [["1", "2", "3"], ["NA", "4.0", "NA"], ["1.0", "3.0", "NA"], ["2.0", "NA", "5.0"], ["NA", "40", "NA"], ["10", "30", "NA"], ["20", "NA", "50"]]))
+
+fn test_frame_reshape_pivot_multi_two_columns() -> Unit:
+    let got = unwrap(frame_pivot_multi(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(1), Some(2), Some(2), Some(3)]), column_text_opt("j", [Some("a"), Some("b"), Some("a"), None, Some("b")]), column_text_opt("k", [Some("u"), Some("u"), Some("v"), Some("v"), Some("u")]), column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0)]), column_i64_opt("y", [Some(10), Some(20), Some(30), Some(40), Some(50)])])), ["i"], ["j", "k"], ["x"]))
+    assert(tf_frame_is(got, ["i", "a_u", "b_u", "a_v", "NA_v"], [["1", "2", "3"], ["1.0", "NA", "NA"], ["2.0", "NA", "5.0"], ["NA", "3.0", "NA"], ["NA", "4.0", "NA"]]))
+
+fn test_frame_reshape_pivot_multi_two_index() -> Unit:
+    let got = unwrap(frame_pivot_multi(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(1), Some(2), Some(2), Some(3)]), column_text_opt("j", [Some("a"), Some("b"), Some("a"), None, Some("b")]), column_text_opt("k", [Some("u"), Some("u"), Some("v"), Some("v"), Some("u")]), column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0)]), column_i64_opt("y", [Some(10), Some(20), Some(30), Some(40), Some(50)])])), ["i", "k"], ["j"], ["x"]))
+    assert(tf_frame_is(got, ["i", "k", "NA", "a", "b"], [["1", "2", "3"], ["u", "v", "u"], ["NA", "4.0", "NA"], ["1.0", "3.0", "NA"], ["2.0", "NA", "5.0"]]))
+
+fn test_frame_reshape_pivot_multi_duplicates() -> Unit:
+    assert(tf_error_code(frame_pivot_multi(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(1), Some(2), Some(2), Some(3)]), column_text_opt("j", [Some("a"), Some("b"), Some("a"), None, Some("b")]), column_text_opt("k", [Some("u"), Some("u"), Some("v"), Some("v"), Some("u")]), column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0)]), column_i64_opt("y", [Some(10), Some(20), Some(30), Some(40), Some(50)])])), ["k"], ["j"], ["x"])) == "E_FRAME_SHAPE")
+
+fn test_frame_reshape_duplicated_first_all() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), [], "first")), array_bool_zeros([0]))) == ["false", "false", "true", "false", "false", "false", "true", "false"])
+
+fn test_frame_reshape_drop_duplicates_first_all() -> Unit:
+    let got = unwrap(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), [], "first"))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["1", "2", "2", "3", "NA", "1"], ["x", "y", "z", "w", "q", "x"], ["1.5", "2.5", "2.5", "3.5", "NA", "9.0"]]))
+
+fn test_frame_reshape_duplicated_first_a() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["a"], "first")), array_bool_zeros([0]))) == ["false", "false", "true", "true", "false", "false", "true", "true"])
+
+fn test_frame_reshape_drop_duplicates_first_a() -> Unit:
+    let got = unwrap(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["a"], "first"))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["1", "2", "3", "NA"], ["x", "y", "w", "q"], ["1.5", "2.5", "3.5", "NA"]]))
+
+fn test_frame_reshape_duplicated_first_a_b() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["a", "b"], "first")), array_bool_zeros([0]))) == ["false", "false", "true", "false", "false", "false", "true", "true"])
+
+fn test_frame_reshape_drop_duplicates_first_a_b() -> Unit:
+    let got = unwrap(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["a", "b"], "first"))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["1", "2", "2", "3", "NA"], ["x", "y", "z", "w", "q"], ["1.5", "2.5", "2.5", "3.5", "NA"]]))
+
+fn test_frame_reshape_duplicated_first_c() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["c"], "first")), array_bool_zeros([0]))) == ["false", "false", "true", "true", "false", "false", "true", "false"])
+
+fn test_frame_reshape_drop_duplicates_first_c() -> Unit:
+    let got = unwrap(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["c"], "first"))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["1", "2", "3", "NA", "1"], ["x", "y", "w", "q", "x"], ["1.5", "2.5", "3.5", "NA", "9.0"]]))
+
+fn test_frame_reshape_duplicated_last_all() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), [], "last")), array_bool_zeros([0]))) == ["true", "false", "false", "false", "false", "true", "false", "false"])
+
+fn test_frame_reshape_drop_duplicates_last_all() -> Unit:
+    let got = unwrap(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), [], "last"))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["2", "1", "2", "3", "NA", "1"], ["y", "x", "z", "w", "q", "x"], ["2.5", "1.5", "2.5", "3.5", "NA", "9.0"]]))
+
+fn test_frame_reshape_duplicated_last_a() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["a"], "last")), array_bool_zeros([0]))) == ["true", "true", "true", "false", "false", "true", "false", "false"])
+
+fn test_frame_reshape_drop_duplicates_last_a() -> Unit:
+    let got = unwrap(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["a"], "last"))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["2", "3", "NA", "1"], ["z", "w", "q", "x"], ["2.5", "3.5", "NA", "9.0"]]))
+
+fn test_frame_reshape_duplicated_last_a_b() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["a", "b"], "last")), array_bool_zeros([0]))) == ["true", "false", "true", "false", "false", "true", "false", "false"])
+
+fn test_frame_reshape_drop_duplicates_last_a_b() -> Unit:
+    let got = unwrap(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["a", "b"], "last"))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["2", "2", "3", "NA", "1"], ["y", "z", "w", "q", "x"], ["2.5", "2.5", "3.5", "NA", "9.0"]]))
+
+fn test_frame_reshape_duplicated_last_c() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["c"], "last")), array_bool_zeros([0]))) == ["true", "true", "false", "false", "false", "true", "false", "false"])
+
+fn test_frame_reshape_drop_duplicates_last_c() -> Unit:
+    let got = unwrap(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["c"], "last"))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["1", "2", "3", "NA", "1"], ["x", "z", "w", "q", "x"], ["1.5", "2.5", "3.5", "NA", "9.0"]]))
+
+fn test_frame_reshape_duplicated_none_all() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), [], "none")), array_bool_zeros([0]))) == ["true", "false", "true", "false", "false", "true", "true", "false"])
+
+fn test_frame_reshape_drop_duplicates_none_all() -> Unit:
+    let got = unwrap(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), [], "none"))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["2", "2", "3", "1"], ["y", "z", "w", "x"], ["2.5", "2.5", "3.5", "9.0"]]))
+
+fn test_frame_reshape_duplicated_none_a() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["a"], "none")), array_bool_zeros([0]))) == ["true", "true", "true", "true", "false", "true", "true", "true"])
+
+fn test_frame_reshape_drop_duplicates_none_a() -> Unit:
+    let got = unwrap(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["a"], "none"))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["3"], ["w"], ["3.5"]]))
+
+fn test_frame_reshape_duplicated_none_a_b() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["a", "b"], "none")), array_bool_zeros([0]))) == ["true", "false", "true", "false", "false", "true", "true", "true"])
+
+fn test_frame_reshape_drop_duplicates_none_a_b() -> Unit:
+    let got = unwrap(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["a", "b"], "none"))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["2", "2", "3"], ["y", "z", "w"], ["2.5", "2.5", "3.5"]]))
+
+fn test_frame_reshape_duplicated_none_c() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["c"], "none")), array_bool_zeros([0]))) == ["true", "true", "true", "true", "false", "true", "true", "false"])
+
+fn test_frame_reshape_drop_duplicates_none_c() -> Unit:
+    let got = unwrap(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), ["c"], "none"))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["3", "1"], ["w", "x"], ["3.5", "9.0"]]))
+
+fn test_frame_reshape_duplicated_bad_keep() -> Unit:
+    assert(tf_error_code(frame_drop_duplicates_with(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(1), Some(2), Some(3), None, None, Some(1)]), column_text_opt("b", [Some("x"), Some("y"), Some("x"), Some("z"), Some("w"), Some("q"), Some("q"), Some("x")]), column_f64_opt("c", [Some(1.5), Some(2.5), Some(1.5), Some(2.5), Some(3.5), None, None, Some(9.0)])])), [], "middle")) == "E_FRAME_VALUE")
+
+fn test_frame_reshape_duplicated_list_refused() -> Unit:
+    assert(tf_error_code(frame_drop_duplicates_with(unwrap(frame_new([column_list_i64("l", [[1], [1]])])), [], "first")) == "E_FRAME_KIND")
+
+fn test_frame_reshape_duplicated_date_kind() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([unwrap(column_cast(column_text("d", ["2024-01-01", "2024-01-01", "2024-02-01"]), "date")), column_i64("n", [1, 1, 2])])), [], "first")), array_bool_zeros([0]))) == ["false", "true", "false"])
+
+fn test_frame_reshape_duplicated_category_kind() -> Unit:
+    assert(tf_cells(column_from_bool("d", unwrap(frame_duplicated(unwrap(frame_new([unwrap(column_category(column_text("c", ["u", "v", "u"]), ["u", "v"], false)), column_i64("n", [1, 2, 1])])), [], "first")), array_bool_zeros([0]))) == ["false", "false", "true"])
+
+fn test_frame_reshape_value_counts_two() -> Unit:
+    let got = unwrap(frame_value_counts(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("y"), Some("x"), Some("z"), Some("x"), Some("y"), None]), column_i64_opt("b", [Some(1), Some(2), Some(1), Some(3), Some(1), Some(2), Some(1)])])), ["a", "b"], value_counts_options()))
+    assert(tf_frame_is(got, ["a", "b", "count"], [["x", "y", "z"], ["1", "2", "3"], ["3", "2", "1"]]))
+
+fn test_frame_reshape_value_counts_one() -> Unit:
+    let got = unwrap(frame_value_counts(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("y"), Some("x"), Some("z"), Some("x"), Some("y"), None]), column_i64_opt("b", [Some(1), Some(2), Some(1), Some(3), Some(1), Some(2), Some(1)])])), ["a"], value_counts_options()))
+    assert(tf_frame_is(got, ["a", "count"], [["x", "y", "z"], ["3", "2", "1"]]))
+
+fn test_frame_reshape_value_counts_all_columns() -> Unit:
+    let got = unwrap(frame_value_counts(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("y"), Some("x"), Some("z"), Some("x"), Some("y"), None]), column_i64_opt("b", [Some(1), Some(2), Some(1), Some(3), Some(1), Some(2), Some(1)])])), [], value_counts_options()))
+    assert(tf_frame_is(got, ["a", "b", "count"], [["x", "y", "z"], ["1", "2", "3"], ["3", "2", "1"]]))
+
+fn test_frame_reshape_value_counts_ascending() -> Unit:
+    let got = unwrap(frame_value_counts(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("y"), Some("x"), Some("z"), Some("x"), Some("y"), None]), column_i64_opt("b", [Some(1), Some(2), Some(1), Some(3), Some(1), Some(2), Some(1)])])), ["a"], value_counts_with_ascending(value_counts_options(), true)))
+    assert(tf_frame_is(got, ["a", "count"], [["z", "y", "x"], ["1", "2", "3"]]))
+
+fn test_frame_reshape_value_counts_normalize() -> Unit:
+    let got = unwrap(frame_value_counts(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("y"), Some("x"), Some("z"), Some("x"), Some("y"), None]), column_i64_opt("b", [Some(1), Some(2), Some(1), Some(3), Some(1), Some(2), Some(1)])])), ["a", "b"], value_counts_with_normalize(value_counts_options(), true)))
+    assert(tf_frame_is(got, ["a", "b", "proportion"], [["x", "y", "z"], ["1", "2", "3"], ["0.5", "0.3333333333333333", "0.16666666666666666"]]))
+
+fn test_frame_reshape_value_counts_keep_na() -> Unit:
+    let got = unwrap(frame_value_counts(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("y"), Some("x"), Some("z"), Some("x"), Some("y"), None]), column_i64_opt("b", [Some(1), Some(2), Some(1), Some(3), Some(1), Some(2), Some(1)])])), ["a"], value_counts_with_dropna(value_counts_options(), false)))
+    assert(tf_frame_is(got, ["a", "count"], [["x", "y", "z", "NA"], ["3", "2", "1", "1"]]))
+
+fn test_frame_reshape_value_counts_unsorted() -> Unit:
+    let got = unwrap(frame_value_counts(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("y"), Some("x"), Some("z"), Some("x"), Some("y"), None]), column_i64_opt("b", [Some(1), Some(2), Some(1), Some(3), Some(1), Some(2), Some(1)])])), ["a"], value_counts_with_sort(value_counts_options(), false)))
+    assert(tf_frame_is(got, ["a", "count"], [["x", "y", "z"], ["3", "2", "1"]]))
+
+fn test_frame_reshape_transpose_numeric() -> Unit:
+    let got = unwrap(frame_transpose(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.5), Some(5.5), Some(6.5)])]))))
+    assert(tf_frame_is(got, ["index", "0", "1", "2"], [["a", "b"], ["1", "4.5"], ["2", "5.5"], ["3", "6.5"]]))
+
+fn test_frame_reshape_transpose_mixed_names() -> Unit:
+    assert(frame_names(unwrap(frame_transpose(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2)]), column_text_opt("s", [Some("x"), Some("y")]), column_f64_opt("f", [Some(1.5), None])]))))) == ["index", "0", "1"])
+
+fn test_frame_reshape_transpose_mixed_row_labels() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_transpose(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2)]), column_text_opt("s", [Some("x"), Some("y")]), column_f64_opt("f", [Some(1.5), None])])))), "index"), ["a", "s", "f"]))
+
+fn test_frame_reshape_transpose_mixed_cells() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_transpose(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2)]), column_text_opt("s", [Some("x"), Some("y")]), column_f64_opt("f", [Some(1.5), None])])))), "0"), ["1", "\"x\"", "1.5"]))
+
+fn test_frame_reshape_transpose_mixed_missing() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_transpose(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2)]), column_text_opt("s", [Some("x"), Some("y")]), column_f64_opt("f", [Some(1.5), None])])))), "1"), ["2", "\"y\"", "NA"]))
+
+fn test_frame_reshape_transpose_with_index() -> Unit:
+    let got = unwrap(frame_transpose(unwrap(frame_set_index(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.5), Some(5.5), Some(6.5)])])), ["a"]))))
+    assert(tf_frame_is(got, ["index", "1", "2", "3"], [["b"], ["4.5"], ["5.5"], ["6.5"]]))
+
+fn test_frame_reshape_transpose_mixed_is_json() -> Unit:
+    assert(column_kind(tf_col(unwrap(frame_transpose(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2)]), column_text_opt("s", [Some("x"), Some("y")]), column_f64_opt("f", [Some(1.5), None])])))), "0")) == "json")
+
+fn test_frame_reshape_transpose_numeric_keeps_kind() -> Unit:
+    assert(column_kind(tf_col(unwrap(frame_transpose(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.5), Some(5.5), Some(6.5)])])))), "0")) == "f64")
+
+fn test_frame_reshape_transpose_twice_values() -> Unit:
+    let got = unwrap(frame_transpose(unwrap(frame_transpose(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.5), Some(5.5), Some(6.5)])]))))))
+    assert(tf_frame_is(got, ["index", "a", "b"], [["0", "1", "2"], ["1.0", "2.0", "3.0"], ["4.5", "5.5", "6.5"]]))
+
+fn test_frame_reshape_melt_var_value_name() -> Unit:
+    let got = unwrap(frame_melt_with(unwrap(frame_new([column_i64_opt("id", [Some(1), Some(2)]), column_i64_opt("x", [Some(1), Some(2)]), column_f64_opt("y", [Some(3.5), Some(4.5)]), column_text_opt("z", [Some("u"), Some("v")])])), ["id"], ["x", "y"], "k", "val"))
+    assert(tf_frame_is(got, ["id", "k", "val"], [["1", "2", "1", "2"], ["x", "x", "y", "y"], ["1.0", "2.0", "3.5", "4.5"]]))
+
+fn test_frame_reshape_melt_mixed_to_json() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_melt_with(unwrap(frame_new([column_i64_opt("id", [Some(1), Some(2)]), column_i64_opt("x", [Some(1), Some(2)]), column_f64_opt("y", [Some(3.5), Some(4.5)]), column_text_opt("z", [Some("u"), Some("v")])])), ["id"], ["x", "z"], "variable", "value")), "value"), ["1", "2", "\"u\"", "\"v\""]))
+
+fn test_frame_reshape_melt_mixed_variable() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_melt_with(unwrap(frame_new([column_i64_opt("id", [Some(1), Some(2)]), column_i64_opt("x", [Some(1), Some(2)]), column_f64_opt("y", [Some(3.5), Some(4.5)]), column_text_opt("z", [Some("u"), Some("v")])])), ["id"], ["x", "z"], "variable", "value")), "variable"), ["x", "x", "z", "z"]))
+
+fn test_frame_reshape_melt_mixed_kind() -> Unit:
+    assert(column_kind(tf_col(unwrap(frame_melt_with(unwrap(frame_new([column_i64_opt("id", [Some(1), Some(2)]), column_i64_opt("x", [Some(1), Some(2)]), column_f64_opt("y", [Some(3.5), Some(4.5)]), column_text_opt("z", [Some("u"), Some("v")])])), ["id"], ["x", "z"], "variable", "value")), "value")) == "json")
+
+fn test_frame_reshape_melt_all_values() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_melt_with(unwrap(frame_new([column_i64_opt("id", [Some(1), Some(2)]), column_i64_opt("x", [Some(1), Some(2)]), column_f64_opt("y", [Some(3.5), Some(4.5)]), column_text_opt("z", [Some("u"), Some("v")])])), ["id"], [], "variable", "value")), "value"), ["1", "2", "3.5", "4.5", "\"u\"", "\"v\""]))
+
+fn test_frame_reshape_melt_all_values_variable() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_melt_with(unwrap(frame_new([column_i64_opt("id", [Some(1), Some(2)]), column_i64_opt("x", [Some(1), Some(2)]), column_f64_opt("y", [Some(3.5), Some(4.5)]), column_text_opt("z", [Some("u"), Some("v")])])), ["id"], [], "variable", "value")), "variable"), ["x", "x", "y", "y", "z", "z"]))
+
+fn test_frame_reshape_melt_no_ids() -> Unit:
+    let got = unwrap(frame_melt_with(unwrap(frame_new([column_i64_opt("id", [Some(1), Some(2)]), column_i64_opt("x", [Some(1), Some(2)]), column_f64_opt("y", [Some(3.5), Some(4.5)]), column_text_opt("z", [Some("u"), Some("v")])])), [], ["x", "y"], "variable", "value"))
+    assert(tf_frame_is(got, ["variable", "value"], [["x", "x", "y", "y"], ["1.0", "2.0", "3.5", "4.5"]]))
+
+fn test_frame_reshape_melt_int_float_common() -> Unit:
+    let got = unwrap(frame_melt_with(unwrap(frame_new([column_i64_opt("id", [Some(1), Some(2)]), column_i64_opt("x", [Some(1), Some(2)]), column_f64_opt("y", [Some(3.5), Some(4.5)]), column_text_opt("z", [Some("u"), Some("v")])])), ["id"], ["x", "y"], "variable", "value"))
+    assert(tf_frame_is(got, ["id", "variable", "value"], [["1", "2", "1", "2"], ["x", "x", "y", "y"], ["1.0", "2.0", "3.5", "4.5"]]))
+
+fn test_frame_reshape_melt_index_dropped() -> Unit:
+    assert(frame_names(unwrap(frame_melt_with(unwrap(frame_set_index(unwrap(frame_new([column_i64_opt("id", [Some(1), Some(2)]), column_i64_opt("x", [Some(1), Some(2)]), column_f64_opt("y", [Some(3.5), Some(4.5)]), column_text_opt("z", [Some("u"), Some("v")])])), ["id"])), [], [], "variable", "value"))) == ["variable", "value"] and frame_rows(unwrap(frame_melt_with(unwrap(frame_set_index(unwrap(frame_new([column_i64_opt("id", [Some(1), Some(2)]), column_i64_opt("x", [Some(1), Some(2)]), column_f64_opt("y", [Some(3.5), Some(4.5)]), column_text_opt("z", [Some("u"), Some("v")])])), ["id"])), [], [], "variable", "value"))) == 6)
+
+fn test_frame_reshape_melt_keep_index() -> Unit:
+    let got = unwrap(frame_melt_full(unwrap(frame_set_index(unwrap(frame_new([column_i64_opt("id", [Some(1), Some(2)]), column_i64_opt("x", [Some(1), Some(2)]), column_f64_opt("y", [Some(3.5), Some(4.5)]), column_text_opt("z", [Some("u"), Some("v")])])), ["id"])), [], ["x", "y"], "variable", "value", -1, false))
+    assert(tf_frame_is(got, ["id", "variable", "value"], [["1", "2", "1", "2"], ["x", "x", "y", "y"], ["1.0", "2.0", "3.5", "4.5"]]))
+
+fn test_frame_reshape_melt_missing_column() -> Unit:
+    assert(tf_error_code(frame_melt_with(unwrap(frame_new([column_i64_opt("id", [Some(1), Some(2)]), column_i64_opt("x", [Some(1), Some(2)]), column_f64_opt("y", [Some(3.5), Some(4.5)]), column_text_opt("z", [Some("u"), Some("v")])])), ["nope"], [], "variable", "value")) == "E_FRAME_COLUMN")
+
+fn test_frame_reshape_explode_one() -> Unit:
+    let got = unwrap(frame_explode_with(unwrap(frame_select(unwrap(frame_new([column_i64("k", [1, 2, 3, 4]), unwrap(column_from_lists("l", [Some(column_i64("x", [1, 2])), Some(column_i64("x", [])), None, Some(column_i64("x", [3]))])), unwrap(column_from_lists("m", [Some(column_text("x", ["a", "b"])), Some(column_text("x", [])), None, Some(column_text("x", ["c"]))]))])), ["k", "l"])), ["l"], true))
+    assert(tf_frame_is(got, ["k", "l"], [["1", "1", "2", "3", "4"], ["1.0", "2.0", "NA", "NA", "3.0"]]))
+
+fn test_frame_reshape_explode_two() -> Unit:
+    let got = unwrap(frame_explode_with(unwrap(frame_new([column_i64("k", [1, 2, 3, 4]), unwrap(column_from_lists("l", [Some(column_i64("x", [1, 2])), Some(column_i64("x", [])), None, Some(column_i64("x", [3]))])), unwrap(column_from_lists("m", [Some(column_text("x", ["a", "b"])), Some(column_text("x", [])), None, Some(column_text("x", ["c"]))]))])), ["l", "m"], true))
+    assert(tf_frame_is(got, ["k", "l", "m"], [["1", "1", "2", "3", "4"], ["1.0", "2.0", "NA", "NA", "3.0"], ["a", "b", "NA", "NA", "c"]]))
+
+fn test_frame_reshape_explode_mismatch() -> Unit:
+    assert(tf_error_code(frame_explode(unwrap(frame_new([unwrap(column_from_lists("a", [Some(column_i64("x", [1, 2]))])), unwrap(column_from_lists("b", [Some(column_i64("x", [1]))]))])), ["a", "b"])) == "E_FRAME_SHAPE")
+
+fn test_frame_reshape_explode_not_list() -> Unit:
+    assert(tf_error_code(frame_explode(unwrap(frame_new([column_i64("a", [1])])), ["a"])) == "E_FRAME_KIND")
+
+fn test_frame_reshape_explode_column_values() -> Unit:
+    assert(tf_column_is(unwrap(column_explode(unwrap(column_from_lists("l", [Some(column_i64("x", [1, 2])), Some(column_i64("x", [])), None, Some(column_i64("x", [3]))])))), ["1", "2", "NA", "NA", "3"]))
+
+fn test_frame_reshape_explode_keeps_index_repeated() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_explode(unwrap(frame_set_index(unwrap(frame_new([column_i64("k", [1, 2, 3, 4]), unwrap(column_from_lists("l", [Some(column_i64("x", [1, 2])), Some(column_i64("x", [])), None, Some(column_i64("x", [3]))])), unwrap(column_from_lists("m", [Some(column_text("x", ["a", "b"])), Some(column_text("x", [])), None, Some(column_text("x", ["c"]))]))])), ["k"])), ["l"])), "k"), ["1", "1", "2", "3", "4"]))
+
+fn test_frame_reshape_unstack_last() -> Unit:
+    let got = unwrap(frame_unstack_last(unwrap(frame_set_index(unwrap(frame_new([column_i64("a", [1, 1, 2, 2]), column_text("b", ["x", "y", "x", "z"]), column_f64("v", [1.0, 2.0, 3.0, 4.0]), column_i64("w", [10, 20, 30, 40])])), ["a", "b"]))))
+    assert(tf_frame_is(got, ["a", "v_x", "v_y", "v_z", "w_x", "w_y", "w_z"], [["1", "2"], ["1.0", "3.0"], ["2.0", "NA"], ["NA", "4.0"], ["10.0", "30.0"], ["20.0", "NA"], ["NA", "40.0"]]))
+
+fn test_frame_reshape_unstack_first() -> Unit:
+    let got = unwrap(frame_unstack(unwrap(frame_set_index(unwrap(frame_new([column_i64("a", [1, 1, 2, 2]), column_text("b", ["x", "y", "x", "z"]), column_f64("v", [1.0, 2.0, 3.0, 4.0]), column_i64("w", [10, 20, 30, 40])])), ["a", "b"])), "a", None))
+    assert(tf_frame_is(got, ["b", "v_1", "v_2", "w_1", "w_2"], [["x", "y", "z"], ["1.0", "2.0", "NA"], ["3.0", "NA", "4.0"], ["10.0", "20.0", "NA"], ["30.0", "NA", "40.0"]]))
+
+fn test_frame_reshape_unstack_fill() -> Unit:
+    let got = unwrap(frame_unstack(unwrap(frame_set_index(unwrap(frame_new([column_i64("a", [1, 1, 2, 2]), column_text("b", ["x", "y", "x", "z"]), column_f64("v", [1.0, 2.0, 3.0, 4.0]), column_i64("w", [10, 20, 30, 40])])), ["a", "b"])), "b", Some(scalar_i64(0))))
+    assert(tf_frame_is(got, ["a", "v_x", "v_y", "v_z", "w_x", "w_y", "w_z"], [["1", "2"], ["1.0", "3.0"], ["2.0", "0.0"], ["0.0", "4.0"], ["10.0", "30.0"], ["20.0", "0.0"], ["0.0", "40.0"]]))
+
+fn test_frame_reshape_unstack_single_level() -> Unit:
+    assert(tf_error_code(frame_unstack_last(unwrap(frame_set_index(unwrap(frame_new([column_i64("a", [1, 1, 2, 2]), column_text("b", ["x", "y", "x", "z"]), column_f64("v", [1.0, 2.0, 3.0, 4.0]), column_i64("w", [10, 20, 30, 40])])), ["a"])))) == "E_FRAME_SHAPE")
+
+fn test_frame_reshape_unstack_unknown_level() -> Unit:
+    assert(tf_error_code(frame_unstack(unwrap(frame_set_index(unwrap(frame_new([column_i64("a", [1, 1, 2, 2]), column_text("b", ["x", "y", "x", "z"]), column_f64("v", [1.0, 2.0, 3.0, 4.0]), column_i64("w", [10, 20, 30, 40])])), ["a", "b"])), "q", None)) == "E_FRAME_COLUMN")
+
+fn test_frame_reshape_unstack_duplicates() -> Unit:
+    assert(tf_error_code(frame_unstack_last(unwrap(frame_set_index(unwrap(frame_new([column_i64("a", [1, 1]), column_text("b", ["x", "x"]), column_f64("v", [1.0, 2.0])])), ["a", "b"])))) == "E_FRAME_SHAPE")
+
+fn test_frame_reshape_unstack_three_levels_middle() -> Unit:
+    let got = unwrap(frame_unstack(unwrap(frame_set_index(unwrap(frame_new([column_i64("a", [1, 1, 2, 2]), column_text("b", ["x", "y", "x", "y"]), column_text("c", ["p", "p", "q", "q"]), column_f64("v", [1.0, 2.0, 3.0, 4.0])])), ["a", "b", "c"])), "b", None))
+    assert(tf_frame_is(got, ["a", "c", "v_x", "v_y"], [["1", "2"], ["p", "q"], ["1.0", "3.0"], ["2.0", "4.0"]]))
+
+fn test_frame_reshape_stack_plain() -> Unit:
+    let got = unwrap(frame_stack(unwrap(frame_set_index(unwrap(frame_new([column_text("id", ["r1", "r2"]), column_i64("p", [1, 2]), column_f64("q", [3.0, 4.0])])), ["id"])), -1))
+    assert(tf_frame_is(got, ["id", "level_1", "value"], [["r1", "r1", "r2", "r2"], ["p", "q", "p", "q"], ["1.0", "3.0", "2.0", "4.0"]]))
+
+fn test_frame_reshape_stack_mixed_no_index() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_stack(unwrap(frame_new([column_i64("p", [1, 2]), column_text("q", ["u", "v"])])), -1)), "value"), ["1", "\"u\"", "2", "\"v\""]) and tf_column_is(tf_col(unwrap(frame_stack(unwrap(frame_new([column_i64("p", [1, 2]), column_text("q", ["u", "v"])])), -1)), "level_1"), ["p", "q", "p", "q"]))
+
+fn test_frame_reshape_stack_level_zero() -> Unit:
+    let got = unwrap(frame_stack(unwrap(frame_with_column_levels(unwrap(frame_new([column_i64("a_x", [0, 4]), column_i64("a_y", [1, 5]), column_i64("b_x", [2, 6]), column_i64("b_y", [3, 7])])), [["a", "x"], ["a", "y"], ["b", "x"], ["b", "y"]])), 0))
+    assert(tf_frame_is(got, ["level_0", "level_1", "x", "y"], [["0", "0", "1", "1"], ["a", "b", "a", "b"], ["0", "2", "4", "6"], ["1", "3", "5", "7"]]))
+
+fn test_frame_reshape_stack_level_one() -> Unit:
+    let got = unwrap(frame_stack(unwrap(frame_with_column_levels(unwrap(frame_new([column_i64("a_x", [0, 4]), column_i64("a_y", [1, 5]), column_i64("b_x", [2, 6]), column_i64("b_y", [3, 7])])), [["a", "x"], ["a", "y"], ["b", "x"], ["b", "y"]])), 1))
+    assert(tf_frame_is(got, ["level_0", "level_1", "a", "b"], [["0", "0", "1", "1"], ["x", "y", "x", "y"], ["0", "1", "4", "5"], ["2", "3", "6", "7"]]))
+
+fn test_frame_reshape_stack_last_default() -> Unit:
+    let got = unwrap(frame_stack(unwrap(frame_with_column_levels(unwrap(frame_new([column_i64("a_x", [0, 4]), column_i64("a_y", [1, 5]), column_i64("b_x", [2, 6]), column_i64("b_y", [3, 7])])), [["a", "x"], ["a", "y"], ["b", "x"], ["b", "y"]])), -1))
+    assert(tf_frame_is(got, ["level_0", "level_1", "a", "b"], [["0", "0", "1", "1"], ["x", "y", "x", "y"], ["0", "1", "4", "5"], ["2", "3", "6", "7"]]))
+
+fn test_frame_reshape_stack_level_too_deep() -> Unit:
+    assert(tf_error_code(frame_stack(unwrap(frame_with_column_levels(unwrap(frame_new([column_i64("a_x", [0, 4]), column_i64("a_y", [1, 5]), column_i64("b_x", [2, 6]), column_i64("b_y", [3, 7])])), [["a", "x"], ["a", "y"], ["b", "x"], ["b", "y"]])), 3)) == "E_FRAME_VALUE")
+
+fn test_frame_reshape_stack_unstack_round_trip() -> Unit:
+    let got = unwrap(frame_unstack_last(unwrap(frame_stack(unwrap(frame_set_index(unwrap(frame_new([column_text("id", ["r1", "r2"]), column_i64("p", [1, 2]), column_f64("q", [3.0, 4.0])])), ["id"])), -1))))
+    assert(tf_frame_is(got, ["id", "value_p", "value_q"], [["r1", "r2"], ["1.0", "2.0"], ["3.0", "4.0"]]))
+
+fn test_frame_reshape_levels_read() -> Unit:
+    assert(frame_column_levels(unwrap(frame_with_column_levels(unwrap(frame_new([column_i64("k", [1, 2]), column_f64("a_sum", [1.0, 2.0]), column_f64("a_mean", [3.0, 4.0]), column_f64("b_sum", [5.0, 6.0])])), [["k"], ["a", "sum"], ["a", "mean"], ["b", "sum"]]))) == [["k"], ["a", "sum"], ["a", "mean"], ["b", "sum"]])
+
+fn test_frame_reshape_levels_default_to_name() -> Unit:
+    assert(frame_column_levels(unwrap(frame_new([column_i64("k", [1]), column_i64("v", [2])]))) == [["k"], ["v"]])
+
+fn test_frame_reshape_levels_flatten() -> Unit:
+    assert(frame_names(unwrap(frame_flatten_columns(unwrap(frame_with_column_levels(unwrap(frame_new([column_i64("k", [1, 2]), column_f64("a_sum", [1.0, 2.0]), column_f64("a_mean", [3.0, 4.0]), column_f64("b_sum", [5.0, 6.0])])), [["k"], ["a", "sum"], ["a", "mean"], ["b", "sum"]])), "."))) == ["k", "a.sum", "a.mean", "b.sum"])
+
+fn test_frame_reshape_levels_flatten_keeps_values() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_flatten_columns(unwrap(frame_with_column_levels(unwrap(frame_new([column_i64("k", [1, 2]), column_f64("a_sum", [1.0, 2.0]), column_f64("a_mean", [3.0, 4.0]), column_f64("b_sum", [5.0, 6.0])])), [["k"], ["a", "sum"], ["a", "mean"], ["b", "sum"]])), "-")), "b-sum"), ["5.0", "6.0"]))
+
+fn test_frame_reshape_levels_select_level_zero() -> Unit:
+    assert(frame_names(unwrap(frame_select_level(unwrap(frame_with_column_levels(unwrap(frame_new([column_i64("k", [1, 2]), column_f64("a_sum", [1.0, 2.0]), column_f64("a_mean", [3.0, 4.0]), column_f64("b_sum", [5.0, 6.0])])), [["k"], ["a", "sum"], ["a", "mean"], ["b", "sum"]])), 0, "a"))) == ["sum", "mean"])
+
+fn test_frame_reshape_levels_select_level_one() -> Unit:
+    assert(frame_names(unwrap(frame_select_level(unwrap(frame_with_column_levels(unwrap(frame_new([column_i64("k", [1, 2]), column_f64("a_sum", [1.0, 2.0]), column_f64("a_mean", [3.0, 4.0]), column_f64("b_sum", [5.0, 6.0])])), [["k"], ["a", "sum"], ["a", "mean"], ["b", "sum"]])), 1, "sum"))) == ["a", "b"])
+
+fn test_frame_reshape_levels_select_missing_label() -> Unit:
+    assert(tf_error_code(frame_select_level(unwrap(frame_with_column_levels(unwrap(frame_new([column_i64("k", [1, 2]), column_f64("a_sum", [1.0, 2.0]), column_f64("a_mean", [3.0, 4.0]), column_f64("b_sum", [5.0, 6.0])])), [["k"], ["a", "sum"], ["a", "mean"], ["b", "sum"]])), 0, "zzz")) == "E_FRAME_COLUMN")
+
+fn test_frame_reshape_levels_select_bad_level() -> Unit:
+    assert(tf_error_code(frame_select_level(unwrap(frame_with_column_levels(unwrap(frame_new([column_i64("k", [1, 2]), column_f64("a_sum", [1.0, 2.0]), column_f64("a_mean", [3.0, 4.0]), column_f64("b_sum", [5.0, 6.0])])), [["k"], ["a", "sum"], ["a", "mean"], ["b", "sum"]])), 5, "a")) == "E_FRAME_COLUMN")
+
+fn test_frame_reshape_levels_with_wrong_count() -> Unit:
+    assert(frame_rows(unwrap(frame_select_level(unwrap(frame_with_column_levels(unwrap(frame_new([column_i64("k", [1, 2]), column_f64("a_sum", [1.0, 2.0]), column_f64("a_mean", [3.0, 4.0]), column_f64("b_sum", [5.0, 6.0])])), [["k"], ["a", "sum"], ["a", "mean"], ["b", "sum"]])), 0, "a"))) == 2)
+
+fn test_frame_reshape_pivot_table_levels_kept() -> Unit:
+    assert(column_levels(tf_col(unwrap(frame_pivot_table(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["b"], ["v", "w"], ["sum"])), "w_p")) == ["w", "p"])
+
+fn test_frame_reshape_grouped_levels_selectable() -> Unit:
+    assert(frame_names(unwrap(frame_select_level(unwrap(frame_groupby_agg(unwrap(frame_new([column_text_opt("a", [Some("x"), Some("x"), Some("y"), Some("y"), Some("x"), Some("z"), Some("y"), Some("x")]), column_text_opt("b", [Some("p"), Some("q"), Some("p"), Some("p"), Some("q"), None, Some("q"), Some("p")]), column_i64_opt("c", [Some(1), Some(2), Some(1), Some(2), Some(1), Some(2), Some(2), Some(1)]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), None, Some(8.0)]), column_i64_opt("w", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)])])), ["a"], ["v:sum", "v:mean", "w:sum"])), 1, "sum"))) == ["a", "v", "w"])
+
+fn test_frame_reshape_crosstab_counts() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_options()))
+    assert(tf_frame_is(got, ["r", "x", "y"], [["a", "b", "c"], ["2", "2", "0"], ["1", "0", "1"]]))
+
+fn test_frame_reshape_crosstab_margins() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_margins(crosstab_options(), true)))
+    assert(tf_frame_is(got, ["r", "x", "y", "All"], [["a", "b", "c", "All"], ["2", "2", "0", "4"], ["1", "0", "1", "2"], ["3", "2", "1", "6"]]))
+
+fn test_frame_reshape_crosstab_margins_name() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_margins_name(crosstab_with_margins(crosstab_options(), true), "Total")))
+    assert(tf_frame_is(got, ["r", "x", "y", "Total"], [["a", "b", "c", "Total"], ["2", "2", "0", "4"], ["1", "0", "1", "2"], ["3", "2", "1", "6"]]))
+
+fn test_frame_reshape_crosstab_normalize_all() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_normalize(crosstab_options(), "all")))
+    assert(tf_frame_is(got, ["r", "x", "y"], [["a", "b", "c"], ["0.3333333333333333", "0.3333333333333333", "0.0"], ["0.16666666666666666", "0.0", "0.16666666666666666"]]))
+
+fn test_frame_reshape_crosstab_normalize_all_margins() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_margins(crosstab_with_normalize(crosstab_options(), "all"), true)))
+    assert(tf_frame_is(got, ["r", "x", "y", "All"], [["a", "b", "c", "All"], ["0.3333333333333333", "0.3333333333333333", "0.0", "0.6666666666666666"], ["0.16666666666666666", "0.0", "0.16666666666666666", "0.3333333333333333"], ["0.5", "0.3333333333333333", "0.16666666666666666", "1.0"]]))
+
+fn test_frame_reshape_crosstab_normalize_index() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_normalize(crosstab_options(), "index")))
+    assert(tf_frame_is(got, ["r", "x", "y"], [["a", "b", "c"], ["0.6666666666666666", "1.0", "0.0"], ["0.3333333333333333", "0.0", "1.0"]]))
+
+fn test_frame_reshape_crosstab_normalize_index_margins() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_margins(crosstab_with_normalize(crosstab_options(), "index"), true)))
+    assert(tf_frame_is(got, ["r", "x", "y"], [["a", "b", "c", "All"], ["0.6666666666666666", "1.0", "0.0", "0.6666666666666666"], ["0.3333333333333333", "0.0", "1.0", "0.3333333333333333"]]))
+
+fn test_frame_reshape_crosstab_normalize_columns() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_normalize(crosstab_options(), "columns")))
+    assert(tf_frame_is(got, ["r", "x", "y"], [["a", "b", "c"], ["0.5", "0.5", "0.0"], ["0.5", "0.0", "0.5"]]))
+
+fn test_frame_reshape_crosstab_normalize_columns_margins() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_margins(crosstab_with_normalize(crosstab_options(), "columns"), true)))
+    assert(tf_frame_is(got, ["r", "x", "y", "All"], [["a", "b", "c"], ["0.5", "0.5", "0.0"], ["0.5", "0.0", "0.5"], ["0.5", "0.3333333333333333", "0.16666666666666666"]]))
+
+fn test_frame_reshape_crosstab_values_sum() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_values(crosstab_options(), column_f64("n", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]), "sum")))
+    assert(tf_frame_is(got, ["r", "x", "y"], [["a", "b", "c"], ["6.0", "7.0", "NA"], ["2.0", "NA", "6.0"]]))
+
+fn test_frame_reshape_crosstab_values_mean() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_values(crosstab_options(), column_f64("n", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]), "mean")))
+    assert(tf_frame_is(got, ["r", "x", "y"], [["a", "b", "c"], ["3.0", "3.5", "NA"], ["2.0", "NA", "6.0"]]))
+
+fn test_frame_reshape_crosstab_values_max() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_values(crosstab_options(), column_f64("n", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]), "max")))
+    assert(tf_frame_is(got, ["r", "x", "y"], [["a", "b", "c"], ["5.0", "4.0", "NA"], ["2.0", "NA", "6.0"]]))
+
+fn test_frame_reshape_crosstab_values_margins() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_margins(crosstab_with_values(crosstab_options(), column_f64("n", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]), "sum"), true)))
+    assert(tf_frame_is(got, ["r", "x", "y", "All"], [["a", "b", "c", "All"], ["6.0", "7.0", "NA", "13.0"], ["2.0", "NA", "6.0", "8.0"], ["8.0", "7.0", "6.0", "21.0"]]))
+
+fn test_frame_reshape_crosstab_two_index() -> Unit:
+    let got = unwrap(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None]), column_i64("q", [1, 1, 2, 2, 1, 1, 2])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_options()))
+    assert(tf_frame_is(got, ["r", "q", "x", "y"], [["a", "b", "c"], ["1", "2", "1"], ["2", "2", "0"], ["1", "0", "1"]]))
+
+fn test_frame_reshape_crosstab_no_columns() -> Unit:
+    assert(tf_error_code(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [], crosstab_options())) == "E_FRAME_COLUMN")
+
+fn test_frame_reshape_crosstab_bad_normalize() -> Unit:
+    assert(tf_error_code(frame_crosstab([column_text_opt("r", [Some("a"), Some("a"), Some("b"), Some("b"), Some("a"), Some("c"), None])], [column_text("s", ["x", "y", "x", "x", "x", "y", "x"])], crosstab_with_normalize(crosstab_options(), "diag"))) == "E_FRAME_VALUE")
+
+fn test_frame_reshape_dummies_frame() -> Unit:
+    let got = unwrap(frame_dummies(unwrap(frame_new([column_text_opt("c", [Some("b"), Some("a"), None, Some("a"), Some("c")]), column_i64_opt("n", [Some(1), Some(2), Some(3), Some(4), Some(5)])])), ["c"], dummies_options()))
+    assert(tf_frame_is(got, ["n", "c_a", "c_b", "c_c"], [["1", "2", "3", "4", "5"], ["false", "true", "false", "true", "false"], ["true", "false", "false", "false", "false"], ["false", "false", "false", "false", "true"]]))
+
+fn test_frame_reshape_dummies_frame_all_text() -> Unit:
+    let got = unwrap(frame_dummies(unwrap(frame_new([column_text_opt("c", [Some("b"), Some("a"), None, Some("a"), Some("c")]), column_i64_opt("n", [Some(1), Some(2), Some(3), Some(4), Some(5)])])), [], dummies_options()))
+    assert(tf_frame_is(got, ["n", "c_a", "c_b", "c_c"], [["1", "2", "3", "4", "5"], ["false", "true", "false", "true", "false"], ["true", "false", "false", "false", "false"], ["false", "false", "false", "false", "true"]]))
+
+fn test_frame_reshape_dummies_dummy_na() -> Unit:
+    let got = unwrap(frame_dummies(unwrap(frame_new([column_text_opt("c", [Some("b"), Some("a"), None, Some("a"), Some("c")]), column_i64_opt("n", [Some(1), Some(2), Some(3), Some(4), Some(5)])])), ["c"], dummies_with_dummy_na(dummies_options(), true)))
+    assert(tf_frame_is(got, ["n", "c_a", "c_b", "c_c", "c_nan"], [["1", "2", "3", "4", "5"], ["false", "true", "false", "true", "false"], ["true", "false", "false", "false", "false"], ["false", "false", "false", "false", "true"], ["false", "false", "true", "false", "false"]]))
+
+fn test_frame_reshape_dummies_drop_first() -> Unit:
+    let got = unwrap(frame_dummies(unwrap(frame_new([column_text_opt("c", [Some("b"), Some("a"), None, Some("a"), Some("c")]), column_i64_opt("n", [Some(1), Some(2), Some(3), Some(4), Some(5)])])), ["c"], dummies_with_drop_first(dummies_options(), true)))
+    assert(tf_frame_is(got, ["n", "c_b", "c_c"], [["1", "2", "3", "4", "5"], ["true", "false", "false", "false", "false"], ["false", "false", "false", "false", "true"]]))
+
+fn test_frame_reshape_dummies_drop_first_na() -> Unit:
+    let got = unwrap(frame_dummies(unwrap(frame_new([column_text_opt("c", [Some("b"), Some("a"), None, Some("a"), Some("c")]), column_i64_opt("n", [Some(1), Some(2), Some(3), Some(4), Some(5)])])), ["c"], dummies_with_drop_first(dummies_with_dummy_na(dummies_options(), true), true)))
+    assert(tf_frame_is(got, ["n", "c_b", "c_c", "c_nan"], [["1", "2", "3", "4", "5"], ["true", "false", "false", "false", "false"], ["false", "false", "false", "false", "true"], ["false", "false", "true", "false", "false"]]))
+
+fn test_frame_reshape_dummies_prefix_sep() -> Unit:
+    let got = unwrap(frame_dummies(unwrap(frame_new([column_text_opt("c", [Some("b"), Some("a"), None, Some("a"), Some("c")]), column_i64_opt("n", [Some(1), Some(2), Some(3), Some(4), Some(5)])])), ["c"], dummies_with_prefix_sep(dummies_with_prefix(dummies_options(), ["P"]), "-")))
+    assert(tf_frame_is(got, ["n", "P-a", "P-b", "P-c"], [["1", "2", "3", "4", "5"], ["false", "true", "false", "true", "false"], ["true", "false", "false", "false", "false"], ["false", "false", "false", "false", "true"]]))
+
+fn test_frame_reshape_dummies_column() -> Unit:
+    let got = unwrap(column_dummies(unwrap(frame_column(unwrap(frame_new([column_text_opt("c", [Some("b"), Some("a"), None, Some("a"), Some("c")]), column_i64_opt("n", [Some(1), Some(2), Some(3), Some(4), Some(5)])])), "c")), "q"))
+    assert(tf_frame_is(got, ["q_a", "q_b", "q_c"], [["false", "true", "false", "true", "false"], ["true", "false", "false", "false", "false"], ["false", "false", "false", "false", "true"]]))
+
+fn test_frame_reshape_dummies_kind_bool() -> Unit:
+    assert(column_kind(tf_col(unwrap(frame_dummies(unwrap(frame_new([column_text_opt("c", [Some("b"), Some("a"), None, Some("a"), Some("c")]), column_i64_opt("n", [Some(1), Some(2), Some(3), Some(4), Some(5)])])), ["c"], dummies_options())), "c_a")) == "bool")
+
+fn test_frame_reshape_dummies_category_order() -> Unit:
+    let got = unwrap(frame_dummies(unwrap(frame_new([unwrap(column_category(column_text("c", ["b", "a", "b"]), ["c", "b", "a"], false))])), ["c"], dummies_options()))
+    assert(tf_frame_is(got, ["c_c", "c_b", "c_a"], [["false", "false", "false"], ["true", "false", "true"], ["false", "true", "false"]]))
+
+fn test_frame_reshape_dummies_two_columns() -> Unit:
+    let got = unwrap(frame_dummies(unwrap(frame_new([column_text("c", ["x", "y"]), column_text("d", ["u", "u"]), column_i64("n", [1, 2])])), ["c", "d"], dummies_options()))
+    assert(tf_frame_is(got, ["n", "c_x", "c_y", "d_u"], [["1", "2"], ["true", "false"], ["false", "true"], ["true", "true"]]))
+
+fn test_frame_reshape_dummies_default_columns_text_only() -> Unit:
+    let got = unwrap(frame_dummies(unwrap(frame_new([column_text("c", ["x", "y"]), column_text("d", ["u", "u"]), column_i64("n", [1, 2])])), [], dummies_options()))
+    assert(tf_frame_is(got, ["n", "c_x", "c_y", "d_u"], [["1", "2"], ["true", "false"], ["false", "true"], ["true", "true"]]))
+
+fn test_frame_reshape_from_dummies_default() -> Unit:
+    let got = unwrap(frame_from_dummies(unwrap(frame_select(unwrap(frame_dummies(unwrap(frame_new([column_text_opt("c", [Some("b"), Some("a"), None, Some("a"), Some("c")]), column_i64_opt("n", [Some(1), Some(2), Some(3), Some(4), Some(5)])])), ["c"], dummies_options())), ["c_a", "c_b", "c_c"])), "_", "none"))
+    assert(tf_frame_is(got, ["c"], [["b", "a", "none", "a", "c"]]))
+
+fn test_frame_reshape_from_dummies_no_default_fails() -> Unit:
+    assert(tf_error_code(frame_from_dummies(unwrap(frame_select(unwrap(frame_dummies(unwrap(frame_new([column_text_opt("c", [Some("b"), Some("a"), None, Some("a"), Some("c")]), column_i64_opt("n", [Some(1), Some(2), Some(3), Some(4), Some(5)])])), ["c"], dummies_options())), ["c_a", "c_b", "c_c"])), "_", "")) == "E_FRAME_VALUE")
+
+fn test_frame_reshape_from_dummies_two_true_fails() -> Unit:
+    assert(tf_error_code(frame_from_dummies(unwrap(frame_new([column_bool("c_a", [true]), column_bool("c_b", [true])])), "_", "")) == "E_FRAME_VALUE")
+
+fn test_frame_reshape_from_dummies_two_prefixes() -> Unit:
+    let got = unwrap(frame_from_dummies(unwrap(frame_select(unwrap(frame_dummies(unwrap(frame_new([column_text("c", ["x", "y"]), column_text("d", ["u", "u"]), column_i64("n", [1, 2])])), ["c", "d"], dummies_options())), ["c_x", "c_y", "d_u"])), "_", ""))
+    assert(tf_frame_is(got, ["c", "d"], [["x", "y"], ["u", "u"]]))
+
+fn test_frame_reshape_from_dummies_no_sep() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_from_dummies(unwrap(frame_new([column_bool("p", [true, false]), column_bool("q", [false, true])])), "", "")), "category"), ["p", "q"]))
+
+fn test_frame_reshape_from_dummies_not_bool() -> Unit:
+    assert(tf_error_code(frame_from_dummies(unwrap(frame_new([column_i64("c_a", [1])])), "_", "")) == "E_FRAME_KIND")
+
+fn test_frame_reshape_wide_to_long_default() -> Unit:
+    let got = unwrap(frame_wide_to_long(unwrap(frame_new([column_i64("id", [1, 2, 3]), column_f64("x1", [1.0, 2.0, 3.0]), column_f64("x2", [4.0, 5.0, 6.0]), column_i64("y1", [7, 8, 9]), column_i64("y2", [10, 11, 12]), column_text("other", ["a", "b", "c"])])), ["x", "y"], ["id"], "t", "", ""))
+    assert(tf_frame_is(got, ["id", "t", "other", "x", "y"], [["1", "2", "3", "1", "2", "3"], ["1", "1", "1", "2", "2", "2"], ["a", "b", "c", "a", "b", "c"], ["1.0", "2.0", "3.0", "4.0", "5.0", "6.0"], ["7", "8", "9", "10", "11", "12"]]))
+
+fn test_frame_reshape_wide_to_long_one_stub() -> Unit:
+    let got = unwrap(frame_wide_to_long(unwrap(frame_drop(unwrap(frame_new([column_i64("id", [1, 2, 3]), column_f64("x1", [1.0, 2.0, 3.0]), column_f64("x2", [4.0, 5.0, 6.0]), column_i64("y1", [7, 8, 9]), column_i64("y2", [10, 11, 12]), column_text("other", ["a", "b", "c"])])), ["y1", "y2"])), ["x"], ["id"], "t", "", ""))
+    assert(tf_frame_is(got, ["id", "t", "other", "x"], [["1", "2", "3", "1", "2", "3"], ["1", "1", "1", "2", "2", "2"], ["a", "b", "c", "a", "b", "c"], ["1.0", "2.0", "3.0", "4.0", "5.0", "6.0"]]))
+
+fn test_frame_reshape_wide_to_long_sep_pattern() -> Unit:
+    let got = unwrap(frame_wide_to_long(unwrap(frame_new([column_i64("id", [3, 1, 2]), column_f64("x_a", [1.0, 2.0, 3.0]), column_f64("x_b", [4.0, 5.0, 6.0]), column_i64("y_a", [7, 8, 9]), column_i64("y_b", [10, 11, 12])])), ["x", "y"], ["id"], "t", "_", "\\w+"))
+    assert(tf_frame_is(got, ["id", "t", "x", "y"], [["3", "1", "2", "3", "1", "2"], ["a", "a", "a", "b", "b", "b"], ["1.0", "2.0", "3.0", "4.0", "5.0", "6.0"], ["7", "8", "9", "10", "11", "12"]]))
+
+fn test_frame_reshape_wide_to_long_no_match() -> Unit:
+    assert(tf_error_code(frame_wide_to_long(unwrap(frame_new([column_i64("id", [1, 2, 3]), column_f64("x1", [1.0, 2.0, 3.0]), column_f64("x2", [4.0, 5.0, 6.0]), column_i64("y1", [7, 8, 9]), column_i64("y2", [10, 11, 12]), column_text("other", ["a", "b", "c"])])), ["q"], ["id"], "t", "", "")) == "E_FRAME_COLUMN")
+
+fn test_frame_reshape_wide_to_long_bad_id() -> Unit:
+    assert(tf_error_code(frame_wide_to_long(unwrap(frame_new([column_i64("id", [1, 2, 3]), column_f64("x1", [1.0, 2.0, 3.0]), column_f64("x2", [4.0, 5.0, 6.0]), column_i64("y1", [7, 8, 9]), column_i64("y2", [10, 11, 12]), column_text("other", ["a", "b", "c"])])), ["x"], ["nope"], "t", "", "")) == "E_FRAME_COLUMN")
+
+fn test_frame_reshape_wide_to_long_j_is_int() -> Unit:
+    assert(column_kind(tf_col(unwrap(frame_wide_to_long(unwrap(frame_new([column_i64("id", [1, 2, 3]), column_f64("x1", [1.0, 2.0, 3.0]), column_f64("x2", [4.0, 5.0, 6.0]), column_i64("y1", [7, 8, 9]), column_i64("y2", [10, 11, 12]), column_text("other", ["a", "b", "c"])])), ["x"], ["id"], "t", "", "")), "t")) == "i64")
+
+fn test_frame_reshape_wide_to_long_j_is_text() -> Unit:
+    assert(column_kind(tf_col(unwrap(frame_wide_to_long(unwrap(frame_new([column_i64("id", [3, 1, 2]), column_f64("x_a", [1.0, 2.0, 3.0]), column_f64("x_b", [4.0, 5.0, 6.0]), column_i64("y_a", [7, 8, 9]), column_i64("y_b", [10, 11, 12])])), ["x"], ["id"], "t", "_", "\\w+")), "t")) == "text")
+
+fn test_frame_reshape_lreshape_dropna() -> Unit:
+    let got = unwrap(frame_lreshape(unwrap(frame_new([column_i64("id", [1, 2, 3]), column_f64_opt("a1", [Some(1.0), None, Some(3.0)]), column_f64("a2", [4.0, 5.0, 6.0]), column_f64_opt("b1", [Some(7.0), Some(8.0), None]), column_f64("b2", [1.0, 2.0, 3.0]), column_text("z", ["p", "q", "r"])])), tf_groups2("a", ["a1", "a2"], "b", ["b1", "b2"])))
+    assert(tf_frame_is(got, ["id", "z", "a", "b"], [["1", "1", "2", "3"], ["p", "p", "q", "r"], ["1.0", "4.0", "5.0", "6.0"], ["7.0", "1.0", "2.0", "3.0"]]))
+
+fn test_frame_reshape_lreshape_keep() -> Unit:
+    let got = unwrap(frame_lreshape_with(unwrap(frame_new([column_i64("id", [1, 2, 3]), column_f64_opt("a1", [Some(1.0), None, Some(3.0)]), column_f64("a2", [4.0, 5.0, 6.0]), column_f64_opt("b1", [Some(7.0), Some(8.0), None]), column_f64("b2", [1.0, 2.0, 3.0]), column_text("z", ["p", "q", "r"])])), tf_groups2("a", ["a1", "a2"], "b", ["b1", "b2"]), false))
+    assert(tf_frame_is(got, ["id", "z", "a", "b"], [["1", "2", "3", "1", "2", "3"], ["p", "q", "r", "p", "q", "r"], ["1.0", "NA", "3.0", "4.0", "5.0", "6.0"], ["7.0", "8.0", "NA", "1.0", "2.0", "3.0"]]))
+
+fn test_frame_reshape_lreshape_uneven_groups() -> Unit:
+    assert(tf_error_code(frame_lreshape(unwrap(frame_new([column_i64("id", [1, 2, 3]), column_f64_opt("a1", [Some(1.0), None, Some(3.0)]), column_f64("a2", [4.0, 5.0, 6.0]), column_f64_opt("b1", [Some(7.0), Some(8.0), None]), column_f64("b2", [1.0, 2.0, 3.0]), column_text("z", ["p", "q", "r"])])), tf_groups2("a", ["a1", "a2"], "b", ["b1"]))) == "E_FRAME_SHAPE")
+
+fn test_frame_reshape_lreshape_missing_column() -> Unit:
+    assert(tf_error_code(frame_lreshape(unwrap(frame_new([column_i64("id", [1, 2, 3]), column_f64_opt("a1", [Some(1.0), None, Some(3.0)]), column_f64("a2", [4.0, 5.0, 6.0]), column_f64_opt("b1", [Some(7.0), Some(8.0), None]), column_f64("b2", [1.0, 2.0, 3.0]), column_text("z", ["p", "q", "r"])])), tf_groups1("a", ["a1", "zz"]))) == "E_FRAME_COLUMN")
+
+fn test_frame_reshape_cut_0p0_2p0_5p0_10p0_right_nolow() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), true), false))), ["(0.0, 2.0]", "(2.0, 5.0]", "(2.0, 5.0]", "(5.0, 10.0]", "(5.0, 10.0]", "NA", "(0.0, 2.0]", "(2.0, 5.0]"]))
+
+fn test_frame_reshape_cut_0p0_2p0_5p0_10p0_right_nolow_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), true), false)))) == ["(0.0, 2.0]", "(2.0, 5.0]", "(5.0, 10.0]"])
+
+fn test_frame_reshape_cut_0p0_2p0_5p0_10p0_right_low() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), true), true))), ["(-0.001, 2.0]", "(2.0, 5.0]", "(2.0, 5.0]", "(5.0, 10.0]", "(5.0, 10.0]", "NA", "(-0.001, 2.0]", "(2.0, 5.0]"]))
+
+fn test_frame_reshape_cut_0p0_2p0_5p0_10p0_right_low_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), true), true)))) == ["(-0.001, 2.0]", "(2.0, 5.0]", "(5.0, 10.0]"])
+
+fn test_frame_reshape_cut_0p0_2p0_5p0_10p0_left_nolow() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), false), false))), ["[0.0, 2.0)", "[2.0, 5.0)", "[2.0, 5.0)", "[5.0, 10.0)", "NA", "NA", "[0.0, 2.0)", "[5.0, 10.0)"]))
+
+fn test_frame_reshape_cut_0p0_2p0_5p0_10p0_left_nolow_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), false), false)))) == ["[0.0, 2.0)", "[2.0, 5.0)", "[5.0, 10.0)"])
+
+fn test_frame_reshape_cut_0p0_2p0_5p0_10p0_left_low() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), false), true))), ["[0.0, 2.0)", "[2.0, 5.0)", "[2.0, 5.0)", "[5.0, 10.0)", "NA", "NA", "[0.0, 2.0)", "[5.0, 10.0)"]))
+
+fn test_frame_reshape_cut_0p0_2p0_5p0_10p0_left_low_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), false), true)))) == ["[0.0, 2.0)", "[2.0, 5.0)", "[5.0, 10.0)"])
+
+fn test_frame_reshape_cut_0p0_1p0_10p0_right_nolow() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 1.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), true), false))), ["(0.0, 1.0]", "(1.0, 10.0]", "(1.0, 10.0]", "(1.0, 10.0]", "(1.0, 10.0]", "NA", "(0.0, 1.0]", "(1.0, 10.0]"]))
+
+fn test_frame_reshape_cut_0p0_1p0_10p0_right_nolow_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 1.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), true), false)))) == ["(0.0, 1.0]", "(1.0, 10.0]"])
+
+fn test_frame_reshape_cut_0p0_1p0_10p0_right_low() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 1.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), true), true))), ["(-0.001, 1.0]", "(1.0, 10.0]", "(1.0, 10.0]", "(1.0, 10.0]", "(1.0, 10.0]", "NA", "(-0.001, 1.0]", "(1.0, 10.0]"]))
+
+fn test_frame_reshape_cut_0p0_1p0_10p0_right_low_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 1.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), true), true)))) == ["(-0.001, 1.0]", "(1.0, 10.0]"])
+
+fn test_frame_reshape_cut_0p0_1p0_10p0_left_nolow() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 1.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), false), false))), ["[1.0, 10.0)", "[1.0, 10.0)", "[1.0, 10.0)", "[1.0, 10.0)", "NA", "NA", "[0.0, 1.0)", "[1.0, 10.0)"]))
+
+fn test_frame_reshape_cut_0p0_1p0_10p0_left_nolow_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 1.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), false), false)))) == ["[0.0, 1.0)", "[1.0, 10.0)"])
+
+fn test_frame_reshape_cut_0p0_1p0_10p0_left_low() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 1.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), false), true))), ["[1.0, 10.0)", "[1.0, 10.0)", "[1.0, 10.0)", "[1.0, 10.0)", "NA", "NA", "[0.0, 1.0)", "[1.0, 10.0)"]))
+
+fn test_frame_reshape_cut_0p0_1p0_10p0_left_low_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 1.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), false), true)))) == ["[0.0, 1.0)", "[1.0, 10.0)"])
+
+fn test_frame_reshape_cut_m5p0_0p0_100p0_right_nolow() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [-5.0, 0.0, 100.0], cut_with_include_lowest(cut_with_right(cut_options(), true), false))), ["(0.0, 100.0]", "(0.0, 100.0]", "(0.0, 100.0]", "(0.0, 100.0]", "(0.0, 100.0]", "NA", "(0.0, 100.0]", "(0.0, 100.0]"]))
+
+fn test_frame_reshape_cut_m5p0_0p0_100p0_right_nolow_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [-5.0, 0.0, 100.0], cut_with_include_lowest(cut_with_right(cut_options(), true), false)))) == ["(-5.0, 0.0]", "(0.0, 100.0]"])
+
+fn test_frame_reshape_cut_m5p0_0p0_100p0_right_low() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [-5.0, 0.0, 100.0], cut_with_include_lowest(cut_with_right(cut_options(), true), true))), ["(0.0, 100.0]", "(0.0, 100.0]", "(0.0, 100.0]", "(0.0, 100.0]", "(0.0, 100.0]", "NA", "(0.0, 100.0]", "(0.0, 100.0]"]))
+
+fn test_frame_reshape_cut_m5p0_0p0_100p0_right_low_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [-5.0, 0.0, 100.0], cut_with_include_lowest(cut_with_right(cut_options(), true), true)))) == ["(-5.001, 0.0]", "(0.0, 100.0]"])
+
+fn test_frame_reshape_cut_m5p0_0p0_100p0_left_nolow() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [-5.0, 0.0, 100.0], cut_with_include_lowest(cut_with_right(cut_options(), false), false))), ["[0.0, 100.0)", "[0.0, 100.0)", "[0.0, 100.0)", "[0.0, 100.0)", "[0.0, 100.0)", "NA", "[0.0, 100.0)", "[0.0, 100.0)"]))
+
+fn test_frame_reshape_cut_m5p0_0p0_100p0_left_nolow_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [-5.0, 0.0, 100.0], cut_with_include_lowest(cut_with_right(cut_options(), false), false)))) == ["[-5.0, 0.0)", "[0.0, 100.0)"])
+
+fn test_frame_reshape_cut_m5p0_0p0_100p0_left_low() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [-5.0, 0.0, 100.0], cut_with_include_lowest(cut_with_right(cut_options(), false), true))), ["[0.0, 100.0)", "[0.0, 100.0)", "[0.0, 100.0)", "[0.0, 100.0)", "[0.0, 100.0)", "NA", "[0.0, 100.0)", "[0.0, 100.0)"]))
+
+fn test_frame_reshape_cut_m5p0_0p0_100p0_left_low_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [-5.0, 0.0, 100.0], cut_with_include_lowest(cut_with_right(cut_options(), false), true)))) == ["[-5.0, 0.0)", "[0.0, 100.0)"])
+
+fn test_frame_reshape_cut_0p5_3p0_10p0_right_nolow() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.5, 3.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), true), false))), ["(0.5, 3.0]", "(0.5, 3.0]", "(0.5, 3.0]", "(3.0, 10.0]", "(3.0, 10.0]", "NA", "NA", "(3.0, 10.0]"]))
+
+fn test_frame_reshape_cut_0p5_3p0_10p0_right_nolow_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.5, 3.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), true), false)))) == ["(0.5, 3.0]", "(3.0, 10.0]"])
+
+fn test_frame_reshape_cut_0p5_3p0_10p0_right_low() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.5, 3.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), true), true))), ["(0.499, 3.0]", "(0.499, 3.0]", "(0.499, 3.0]", "(3.0, 10.0]", "(3.0, 10.0]", "NA", "(0.499, 3.0]", "(3.0, 10.0]"]))
+
+fn test_frame_reshape_cut_0p5_3p0_10p0_right_low_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.5, 3.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), true), true)))) == ["(0.499, 3.0]", "(3.0, 10.0]"])
+
+fn test_frame_reshape_cut_0p5_3p0_10p0_left_nolow() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.5, 3.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), false), false))), ["[0.5, 3.0)", "[0.5, 3.0)", "[3.0, 10.0)", "[3.0, 10.0)", "NA", "NA", "[0.5, 3.0)", "[3.0, 10.0)"]))
+
+fn test_frame_reshape_cut_0p5_3p0_10p0_left_nolow_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.5, 3.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), false), false)))) == ["[0.5, 3.0)", "[3.0, 10.0)"])
+
+fn test_frame_reshape_cut_0p5_3p0_10p0_left_low() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.5, 3.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), false), true))), ["[0.5, 3.0)", "[0.5, 3.0)", "[3.0, 10.0)", "[3.0, 10.0)", "NA", "NA", "[0.5, 3.0)", "[3.0, 10.0)"]))
+
+fn test_frame_reshape_cut_0p5_3p0_10p0_left_low_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.5, 3.0, 10.0], cut_with_include_lowest(cut_with_right(cut_options(), false), true)))) == ["[0.5, 3.0)", "[3.0, 10.0)"])
+
+fn test_frame_reshape_cut_kind_category() -> Unit:
+    assert(column_kind(unwrap(column_cut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 5.0, 10.0]))) == "category")
+
+fn test_frame_reshape_cut_ordered_default() -> Unit:
+    assert(column_is_ordered(unwrap(column_cut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 5.0, 10.0]))))
+
+fn test_frame_reshape_cut_unordered_with_labels() -> Unit:
+    assert( not column_is_ordered(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 5.0, 10.0], cut_with_ordered(cut_with_labels(cut_options(), ["lo", "hi"]), false)))))
+
+fn test_frame_reshape_cut_labels() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_labels(cut_options(), ["lo", "mid", "hi"]))), ["lo", "mid", "mid", "hi", "hi", "NA", "lo", "mid"]))
+
+fn test_frame_reshape_cut_codes_only() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_codes_only(cut_options(), true))), ["0", "1", "1", "2", "2", "NA", "0", "1"]))
+
+fn test_frame_reshape_cut_codes_kind() -> Unit:
+    assert(column_kind(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_codes_only(cut_options(), true)))) == "i64")
+
+fn test_frame_reshape_cut_bad_label_count() -> Unit:
+    assert(tf_error_code_column(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_labels(cut_options(), ["a"]))) == "E_FRAME_VALUE")
+
+fn test_frame_reshape_cut_edges_not_increasing() -> Unit:
+    assert(tf_error_code_column(column_cut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 5.0, 5.0])) == "E_FRAME_VALUE")
+
+fn test_frame_reshape_cut_one_edge() -> Unit:
+    assert(tf_error_code_column(column_cut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0])) == "E_FRAME_VALUE")
+
+fn test_frame_reshape_cut_not_numeric() -> Unit:
+    assert(tf_error_code_column(column_cut(column_text("t", ["a"]), [0.0, 1.0])) == "E_FRAME_KIND")
+
+fn test_frame_reshape_cut_n_2_right() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 2, cut_with_right(cut_options(), true))), ["(0.49, 5.25]", "(0.49, 5.25]", "(0.49, 5.25]", "(5.25, 10.0]", "(5.25, 10.0]", "NA", "(0.49, 5.25]", "(0.49, 5.25]"]))
+
+fn test_frame_reshape_cut_n_2_right_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 2, cut_with_right(cut_options(), true)))) == ["(0.49, 5.25]", "(5.25, 10.0]"])
+
+fn test_frame_reshape_cut_n_2_left() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 2, cut_with_right(cut_options(), false))), ["[0.5, 5.25)", "[0.5, 5.25)", "[0.5, 5.25)", "[5.25, 10.01)", "[5.25, 10.01)", "NA", "[0.5, 5.25)", "[0.5, 5.25)"]))
+
+fn test_frame_reshape_cut_n_2_left_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 2, cut_with_right(cut_options(), false)))) == ["[0.5, 5.25)", "[5.25, 10.01)"])
+
+fn test_frame_reshape_cut_bins_2() -> Unit:
+    assert(tf_close_list(unwrap(column_cut_bins(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 2)), [0.4905, 5.25, 10.0]))
+
+fn test_frame_reshape_cut_n_3_right() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 3, cut_with_right(cut_options(), true))), ["(0.49, 3.667]", "(0.49, 3.667]", "(0.49, 3.667]", "(6.833, 10.0]", "(6.833, 10.0]", "NA", "(0.49, 3.667]", "(3.667, 6.833]"]))
+
+fn test_frame_reshape_cut_n_3_right_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 3, cut_with_right(cut_options(), true)))) == ["(0.49, 3.667]", "(3.667, 6.833]", "(6.833, 10.0]"])
+
+fn test_frame_reshape_cut_n_3_left() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 3, cut_with_right(cut_options(), false))), ["[0.5, 3.667)", "[0.5, 3.667)", "[0.5, 3.667)", "[6.833, 10.01)", "[6.833, 10.01)", "NA", "[0.5, 3.667)", "[3.667, 6.833)"]))
+
+fn test_frame_reshape_cut_n_3_left_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 3, cut_with_right(cut_options(), false)))) == ["[0.5, 3.667)", "[3.667, 6.833)", "[6.833, 10.01)"])
+
+fn test_frame_reshape_cut_bins_3() -> Unit:
+    assert(tf_close_list(unwrap(column_cut_bins(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 3)), [0.4905, 3.6666666666666665, 6.833333333333333, 10.0]))
+
+fn test_frame_reshape_cut_n_4_right() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 4, cut_with_right(cut_options(), true))), ["(0.49, 2.875]", "(0.49, 2.875]", "(2.875, 5.25]", "(5.25, 7.625]", "(7.625, 10.0]", "NA", "(0.49, 2.875]", "(2.875, 5.25]"]))
+
+fn test_frame_reshape_cut_n_4_right_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 4, cut_with_right(cut_options(), true)))) == ["(0.49, 2.875]", "(2.875, 5.25]", "(5.25, 7.625]", "(7.625, 10.0]"])
+
+fn test_frame_reshape_cut_n_4_left() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 4, cut_with_right(cut_options(), false))), ["[0.5, 2.875)", "[0.5, 2.875)", "[2.875, 5.25)", "[5.25, 7.625)", "[7.625, 10.01)", "NA", "[0.5, 2.875)", "[2.875, 5.25)"]))
+
+fn test_frame_reshape_cut_n_4_left_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 4, cut_with_right(cut_options(), false)))) == ["[0.5, 2.875)", "[2.875, 5.25)", "[5.25, 7.625)", "[7.625, 10.01)"])
+
+fn test_frame_reshape_cut_bins_4() -> Unit:
+    assert(tf_close_list(unwrap(column_cut_bins(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 4)), [0.4905, 2.875, 5.25, 7.625, 10.0]))
+
+fn test_frame_reshape_cut_n_5_right() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 5, cut_with_right(cut_options(), true))), ["(0.49, 2.4]", "(2.4, 4.3]", "(2.4, 4.3]", "(6.2, 8.1]", "(8.1, 10.0]", "NA", "(0.49, 2.4]", "(4.3, 6.2]"]))
+
+fn test_frame_reshape_cut_n_5_right_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 5, cut_with_right(cut_options(), true)))) == ["(0.49, 2.4]", "(2.4, 4.3]", "(4.3, 6.2]", "(6.2, 8.1]", "(8.1, 10.0]"])
+
+fn test_frame_reshape_cut_n_5_left() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 5, cut_with_right(cut_options(), false))), ["[0.5, 2.4)", "[2.4, 4.3)", "[2.4, 4.3)", "[6.2, 8.1)", "[8.1, 10.01)", "NA", "[0.5, 2.4)", "[4.3, 6.2)"]))
+
+fn test_frame_reshape_cut_n_5_left_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_n_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 5, cut_with_right(cut_options(), false)))) == ["[0.5, 2.4)", "[2.4, 4.3)", "[4.3, 6.2)", "[6.2, 8.1)", "[8.1, 10.01)"])
+
+fn test_frame_reshape_cut_bins_5() -> Unit:
+    assert(tf_close_list(unwrap(column_cut_bins(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 5)), [0.4905, 2.4, 4.3, 6.199999999999999, 8.1, 10.0]))
+
+fn test_frame_reshape_cut_n_constant() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_n(column_f64("x", [2.0, 2.0, 2.0]), 2)), ["(1.998, 2.0]", "(1.998, 2.0]", "(1.998, 2.0]"]))
+
+fn test_frame_reshape_cut_n_constant_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_n(column_f64("x", [2.0, 2.0, 2.0]), 2))) == ["(1.998, 2.0]", "(2.0, 2.002]"])
+
+fn test_frame_reshape_cut_n_int_column() -> Unit:
+    assert(tf_column_is(unwrap(column_cut_n(column_i64("x", [1, 5, 9, 12]), 3)), ["(0.989, 4.667]", "(4.667, 8.333]", "(8.333, 12.0]", "(8.333, 12.0]"]))
+
+fn test_frame_reshape_cut_precision_infer() -> Unit:
+    assert(column_dictionary(unwrap(column_cut(column_f64("x", [0.123456, 0.5, 0.7]), [0.1234567, 0.4999, 1.0]))) == ["(0.123, 0.5]", "(0.5, 1.0]"])
+
+fn test_frame_reshape_cut_precision_one() -> Unit:
+    assert(column_dictionary(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_precision(cut_options(), 1)))) == ["(0.0, 2.0]", "(2.0, 5.0]", "(5.0, 10.0]"])
+
+fn test_frame_reshape_cut_precision_close_edges() -> Unit:
+    assert(column_dictionary(unwrap(column_cut(column_f64("x", [1.0, 50.0, 100.0]), [0.0, 0.5, 50.25, 100.0]))) == ["(0.0, 0.5]", "(0.5, 50.25]", "(50.25, 100.0]"])
+
+fn test_frame_reshape_qcut_2() -> Unit:
+    assert(tf_column_is(unwrap(column_qcut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 2)), ["(0.499, 3.0]", "(0.499, 3.0]", "(0.499, 3.0]", "(3.0, 10.0]", "(3.0, 10.0]", "NA", "(0.499, 3.0]", "(3.0, 10.0]"]))
+
+fn test_frame_reshape_qcut_2_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_qcut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 2))) == ["(0.499, 3.0]", "(3.0, 10.0]"])
+
+fn test_frame_reshape_qcut_2_codes() -> Unit:
+    assert(tf_column_is(unwrap(column_qcut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 0.5, 1.0], cut_with_codes_only(cut_options(), true))), ["0", "0", "0", "1", "1", "NA", "0", "1"]))
+
+fn test_frame_reshape_qcut_3() -> Unit:
+    assert(tf_column_is(unwrap(column_qcut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 3)), ["(0.499, 2.5]", "(0.499, 2.5]", "(2.5, 5.0]", "(5.0, 10.0]", "(5.0, 10.0]", "NA", "(0.499, 2.5]", "(2.5, 5.0]"]))
+
+fn test_frame_reshape_qcut_3_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_qcut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 3))) == ["(0.499, 2.5]", "(2.5, 5.0]", "(5.0, 10.0]"])
+
+fn test_frame_reshape_qcut_3_codes() -> Unit:
+    assert(tf_column_is(unwrap(column_qcut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 0.3333333333333333, 0.6666666666666666, 1.0], cut_with_codes_only(cut_options(), true))), ["0", "0", "1", "2", "2", "NA", "0", "1"]))
+
+fn test_frame_reshape_qcut_4() -> Unit:
+    assert(tf_column_is(unwrap(column_qcut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 4)), ["(0.499, 1.75]", "(1.75, 3.0]", "(1.75, 3.0]", "(6.25, 10.0]", "(6.25, 10.0]", "NA", "(0.499, 1.75]", "(3.0, 6.25]"]))
+
+fn test_frame_reshape_qcut_4_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_qcut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 4))) == ["(0.499, 1.75]", "(1.75, 3.0]", "(3.0, 6.25]", "(6.25, 10.0]"])
+
+fn test_frame_reshape_qcut_4_codes() -> Unit:
+    assert(tf_column_is(unwrap(column_qcut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 0.25, 0.5, 0.75, 1.0], cut_with_codes_only(cut_options(), true))), ["0", "1", "1", "3", "3", "NA", "0", "2"]))
+
+fn test_frame_reshape_qcut_5() -> Unit:
+    assert(tf_column_is(unwrap(column_qcut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 5)), ["(0.499, 1.3]", "(1.3, 2.7]", "(2.7, 4.2]", "(7.0, 10.0]", "(7.0, 10.0]", "NA", "(0.499, 1.3]", "(4.2, 7.0]"]))
+
+fn test_frame_reshape_qcut_5_categories() -> Unit:
+    assert(column_dictionary(unwrap(column_qcut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), 5))) == ["(0.499, 1.3]", "(1.3, 2.7]", "(2.7, 4.2]", "(4.2, 7.0]", "(7.0, 10.0]"])
+
+fn test_frame_reshape_qcut_5_codes() -> Unit:
+    assert(tf_column_is(unwrap(column_qcut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 0.2, 0.4, 0.6, 0.8, 1.0], cut_with_codes_only(cut_options(), true))), ["0", "1", "2", "4", "4", "NA", "0", "3"]))
+
+fn test_frame_reshape_qcut_probabilities() -> Unit:
+    assert(tf_column_is(unwrap(column_qcut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 0.1, 0.9, 1.0], cut_options())), ["(0.8, 8.5]", "(0.8, 8.5]", "(0.8, 8.5]", "(0.8, 8.5]", "(8.5, 10.0]", "NA", "(0.499, 0.8]", "(0.8, 8.5]"]))
+
+fn test_frame_reshape_qcut_labels() -> Unit:
+    assert(tf_column_is(unwrap(column_qcut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 0.5, 1.0], cut_with_labels(cut_options(), ["lo", "hi"]))), ["lo", "lo", "lo", "hi", "hi", "NA", "lo", "hi"]))
+
+fn test_frame_reshape_qcut_duplicates_drop() -> Unit:
+    assert(tf_column_is(unwrap(column_qcut_with(column_f64("x", [1.0, 1.0, 1.0, 2.0, 3.0, 4.0]), [0.0, 0.3333333333333333, 0.6666666666666666, 1.0], cut_with_duplicates(cut_options(), "drop"))), ["(0.999, 2.333]", "(0.999, 2.333]", "(0.999, 2.333]", "(0.999, 2.333]", "(2.333, 4.0]", "(2.333, 4.0]"]))
+
+fn test_frame_reshape_qcut_duplicates_raise() -> Unit:
+    assert(tf_error_code_column(column_qcut(column_f64("x", [1.0, 1.0, 1.0, 1.0, 2.0, 3.0]), 4)) == "E_FRAME_VALUE")
+
+fn test_frame_reshape_qcut_bins() -> Unit:
+    assert(tf_close_list(unwrap(column_qcut_bins(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 0.5, 1.0])), [0.5, 3.0, 10.0]))
+
+fn test_frame_reshape_cut_interval_kind() -> Unit:
+    assert(column_kind(unwrap(column_cut_interval(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 5.0, 10.0], true))) == "interval")
+
+fn test_frame_reshape_cut_interval_ends() -> Unit:
+    assert(tf_column_is(unwrap(column_interval_left(unwrap(column_cut_interval(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 5.0, 10.0], true)))), ["0.0", "0.0", "0.0", "5.0", "5.0", "NA", "0.0", "0.0"]))
+
+# <<< reshape

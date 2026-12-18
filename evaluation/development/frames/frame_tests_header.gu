@@ -12,6 +12,7 @@ import "src/options.gu"
 import "src/reduce.gu"
 import "src/kinds_category.gu"
 import "src/kinds_decimal.gu"
+import "src/kinds_interval.gu"
 import "std:text"
 import "std:json"
 
@@ -76,6 +77,31 @@ fn tf_error_code(result: Result[Frame, StdError]) -> Text:
             return "ok"
         Err(problem):
             return problem.code
+
+fn tf_error_code_column(result: Result[Column, StdError]) -> Text:
+    match result:
+        Ok(column):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn tf_close_list(actual: List[Float64], expected: List[Float64]) -> Bool:
+    if len(actual) != len(expected):
+        return false
+    var at = 0
+    while at < len(expected):
+        if not tf_cell_close(float_to_text(actual[at]), float_to_text(expected[at])):
+            return false
+        set at = at + 1
+    return true
+
+fn tf_groups1(a: Text, x: List[Text]) -> Map[Text, List[Text]]:
+    var out: Map[Text, List[Text]] = {}
+    set out = map_set(out, a, x)
+    return out
+
+fn tf_groups2(a: Text, x: List[Text], b: Text, y: List[Text]) -> Map[Text, List[Text]]:
+    return map_set(tf_groups1(a, x), b, y)
 
 fn tf_col(frame: Frame, name: Text) -> Column:
     return unwrap(frame_column(frame, name))
