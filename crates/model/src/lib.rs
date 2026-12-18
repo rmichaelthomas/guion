@@ -1792,6 +1792,62 @@ mod tests {
     }
 
     #[test]
+    fn wide_bit_operations_are_gated_on_format_111() {
+        for (function, code, arity) in [
+            (CodecFunction::IntNot, 25, 1),
+            (CodecFunction::IntBitLength, 26, 1),
+            (CodecFunction::IntBitCount, 27, 1),
+            (CodecFunction::IntToUnsigned, 28, 2),
+            (CodecFunction::IntToSigned, 29, 2),
+            (CodecFunction::IntShiftRightLogical, 30, 3),
+            (CodecFunction::IntRotateLeft, 31, 3),
+            (CodecFunction::IntRotateRight, 32, 3),
+        ] {
+            assert_gated(Op::Codec(function), CodecFunction::WIDE_BITS_FIRST_FORMAT);
+            assert_eq!(function.code(), code);
+            assert_eq!(function.arity(), arity);
+            assert_eq!(CodecFunction::from_code(code), Some(function));
+            assert_eq!(
+                CodecFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+        }
+        assert_eq!(CodecFunction::WIDE_BITS_FIRST_FORMAT, 111);
+        assert_eq!(CodecFunction::from_code(33), None);
+        assert_eq!(CodecFunction::BytesCount.code(), 24);
+    }
+
+    #[test]
+    fn limbs_round_trip_through_decimal() {
+        for text in [
+            "0",
+            "1",
+            "-1",
+            "9223372036854775807",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "-9223372036854775809",
+            "18446744073709551615",
+            "18446744073709551616",
+            "-18446744073709551616",
+            "340282366920938463463374607431768211456",
+            "123456789012345678901234567890123456789012345678901234567890123456789",
+        ] {
+            let value = BigInt::parse(text).unwrap();
+            let limbs = value.magnitude_limbs();
+            let back = BigInt::from_magnitude_limbs(value.is_negative(), &limbs);
+            assert_eq!(back, value, "{text}");
+            assert_eq!(back.to_string(), text);
+        }
+        assert_eq!(
+            BigInt::parse("18446744073709551616")
+                .unwrap()
+                .magnitude_limbs(),
+            vec![0, 1]
+        );
+    }
+
+    #[test]
     fn sleep_instruction_is_gated_on_format_88() {
         assert_gated(Op::Sleep, 88);
     }
@@ -2769,6 +2825,89 @@ impl BigInt {
         }
         reversed.reverse();
         String::from_utf8(reversed).expect("digits are ASCII")
+    }
+
+    /// The magnitude as little-endian 64-bit limbs, with no zero limb at the top (zero is empty).
+    /// The sign is `is_negative`.
+    pub fn magnitude_limbs(&self) -> Vec<u64> {
+        if let Some(value) = self.small() {
+            let magnitude = value.unsigned_abs();
+            return if magnitude == 0 {
+                Vec::new()
+            } else {
+                vec![magnitude]
+            };
+        }
+        let digits = self.decimal_digits();
+        let mut limbs: Vec<u64> = Vec::with_capacity(digits.len() / 19 + 2);
+        // Nineteen decimal digits at a time: limbs = limbs * 10^k + chunk.
+        let mut end = digits.len();
+        while end > 0 {
+            let start = end.saturating_sub(19);
+            let mut chunk = 0u64;
+            for digit in digits[start..end].iter().rev() {
+                chunk = chunk * 10 + u64::from(*digit);
+            }
+            let scale = 10u64.pow((end - start) as u32);
+            let mut carry = u128::from(chunk);
+            for limb in limbs.iter_mut() {
+                let product = u128::from(*limb) * u128::from(scale) + carry;
+                *limb = product as u64;
+                carry = product >> 64;
+            }
+            if carry != 0 {
+                limbs.push(carry as u64);
+            }
+            end = start;
+        }
+        while limbs.last() == Some(&0) {
+            limbs.pop();
+        }
+        limbs
+    }
+
+    /// The integer with the given little-endian 64-bit magnitude limbs, negated when `negative`.
+    pub fn from_magnitude_limbs(negative: bool, limbs: &[u64]) -> Self {
+        let mut limbs = limbs.to_vec();
+        while limbs.last() == Some(&0) {
+            limbs.pop();
+        }
+        match limbs.as_slice() {
+            [] => return Self::zero(),
+            [one] => {
+                return if negative {
+                    if *one == 1u64 << 63 {
+                        Self::from_i64(i64::MIN)
+                    } else if let Ok(small) = i64::try_from(*one) {
+                        Self::from_i64(-small)
+                    } else {
+                        Self::from_parts(-1, u128_to_decimal(u128::from(*one)))
+                    }
+                } else {
+                    Self::from_u64(*one)
+                };
+            }
+            _ => {}
+        }
+        const CHUNK: u64 = 10_000_000_000_000_000_000;
+        let mut digits: Vec<u8> = Vec::with_capacity(limbs.len() * 20);
+        while !limbs.is_empty() {
+            let mut remainder = 0u128;
+            for limb in limbs.iter_mut().rev() {
+                let current = (remainder << 64) | u128::from(*limb);
+                *limb = (current / u128::from(CHUNK)) as u64;
+                remainder = current % u128::from(CHUNK);
+            }
+            while limbs.last() == Some(&0) {
+                limbs.pop();
+            }
+            let mut chunk = remainder as u64;
+            for _ in 0..19 {
+                digits.push((chunk % 10) as u8);
+                chunk /= 10;
+            }
+        }
+        Self::from_parts(if negative { -1 } else { 1 }, digits)
     }
 
     pub fn zero() -> Self {
@@ -5149,13 +5288,35 @@ pub enum CodecFunction {
     BytesFindAny,
     /// Number of non-overlapping matches of a byte string (format 109).
     BytesCount,
+    /// Bitwise complement, `-v - 1` (code 25, format 111).
+    IntNot,
+    /// Bits of the magnitude: 0 for 0 (code 26, format 111).
+    IntBitLength,
+    /// Set bits of the magnitude (code 27, format 111).
+    IntBitCount,
+    /// The value modulo 2^bits, as a non-negative integer (code 28, format 111).
+    IntToUnsigned,
+    /// The value modulo 2^bits read as a signed `bits`-bit integer (code 29, format 111).
+    IntToSigned,
+    /// Logical right shift within a width: the value modulo 2^bits shifted right (code 30, format 111).
+    IntShiftRightLogical,
+    /// Rotate left within a width (code 31, format 111).
+    IntRotateLeft,
+    /// Rotate right within a width (code 32, format 111).
+    IntRotateRight,
 }
 
 impl CodecFunction {
     /// The first format with `bytes_find`, `bytes_find_last`, `bytes_find_any` and `bytes_count`.
     pub const BYTES_SEARCH_FIRST_FORMAT: u32 = 109;
+    /// The first format with arbitrary-width bit operations and `int_not`, `int_bit_length`,
+    /// `int_bit_count`, `int_to_unsigned`, `int_to_signed`, `int_shift_right_logical`,
+    /// `int_rotate_left` and `int_rotate_right`.
+    pub const WIDE_BITS_FIRST_FORMAT: u32 = 111;
+    /// The largest shift count and bit width the bit operations accept.
+    pub const MAX_BIT_WIDTH: usize = 65536;
 
-    const ALL: [CodecFunction; 25] = [
+    const ALL: [CodecFunction; 33] = [
         CodecFunction::Base64Encode,
         CodecFunction::Base64UrlEncode,
         CodecFunction::Base64Decode,
@@ -5181,6 +5342,14 @@ impl CodecFunction {
         CodecFunction::BytesFindLast,
         CodecFunction::BytesFindAny,
         CodecFunction::BytesCount,
+        CodecFunction::IntNot,
+        CodecFunction::IntBitLength,
+        CodecFunction::IntBitCount,
+        CodecFunction::IntToUnsigned,
+        CodecFunction::IntToSigned,
+        CodecFunction::IntShiftRightLogical,
+        CodecFunction::IntRotateLeft,
+        CodecFunction::IntRotateRight,
     ];
 
     pub fn code(self) -> u8 {
@@ -5222,6 +5391,14 @@ impl CodecFunction {
             CodecFunction::BytesFindLast => "CodecBytesFindLast",
             CodecFunction::BytesFindAny => "CodecBytesFindAny",
             CodecFunction::BytesCount => "CodecBytesCount",
+            CodecFunction::IntNot => "CodecIntNot",
+            CodecFunction::IntBitLength => "CodecIntBitLength",
+            CodecFunction::IntBitCount => "CodecIntBitCount",
+            CodecFunction::IntToUnsigned => "CodecIntToUnsigned",
+            CodecFunction::IntToSigned => "CodecIntToSigned",
+            CodecFunction::IntShiftRightLogical => "CodecIntShiftRightLogical",
+            CodecFunction::IntRotateLeft => "CodecIntRotateLeft",
+            CodecFunction::IntRotateRight => "CodecIntRotateRight",
         }
     }
 
@@ -5238,7 +5415,10 @@ impl CodecFunction {
             CodecFunction::BytesSlice
             | CodecFunction::BytesFind
             | CodecFunction::BytesFindLast
-            | CodecFunction::BytesFindAny => 3,
+            | CodecFunction::BytesFindAny
+            | CodecFunction::IntShiftRightLogical
+            | CodecFunction::IntRotateLeft
+            | CodecFunction::IntRotateRight => 3,
             CodecFunction::BytesXor
             | CodecFunction::IntAnd
             | CodecFunction::IntOr
@@ -5246,7 +5426,9 @@ impl CodecFunction {
             | CodecFunction::IntShiftLeft
             | CodecFunction::IntShiftRight
             | CodecFunction::BytesAt
-            | CodecFunction::BytesCount => 2,
+            | CodecFunction::BytesCount
+            | CodecFunction::IntToUnsigned
+            | CodecFunction::IntToSigned => 2,
             _ => 1,
         }
     }
@@ -7360,7 +7542,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 110;
+    pub const CURRENT_VERSION: u32 = 111;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -7927,6 +8109,14 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "bytes_find, bytes_find_last, bytes_find_any and bytes_count require artifact format 109",
+            ));
+        }
+        if self.format_version < CodecFunction::WIDE_BITS_FIRST_FORMAT
+            && artifact_uses_wide_bit_operations(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "int_not, int_bit_length, int_bit_count, int_to_unsigned, int_to_signed, int_shift_right_logical, int_rotate_left and int_rotate_right require artifact format 111",
             ));
         }
         if self.format_version < 89 && artifact_uses_bytes_index(self) {
@@ -9141,7 +9331,15 @@ impl Artifact {
                                 "bytes indexing requires artifact format 89",
                             ));
                         }
-                        if code >= 21 && format_version < CodecFunction::BYTES_SEARCH_FIRST_FORMAT {
+                        if code >= 25 && format_version < CodecFunction::WIDE_BITS_FIRST_FORMAT {
+                            return Err(ArtifactError::new(
+                                "E_ARTIFACT_VERSION",
+                                "int_not, int_bit_length, int_bit_count, int_to_unsigned, int_to_signed, int_shift_right_logical, int_rotate_left and int_rotate_right require artifact format 111",
+                            ));
+                        }
+                        if (21..=24).contains(&code)
+                            && format_version < CodecFunction::BYTES_SEARCH_FIRST_FORMAT
+                        {
                             return Err(ArtifactError::new(
                                 "E_ARTIFACT_VERSION",
                                 "bytes_find, bytes_find_last, bytes_find_any and bytes_count require artifact format 109",
@@ -10807,6 +11005,26 @@ fn artifact_uses_bytes_search(artifact: &Artifact) -> bool {
                         | CodecFunction::BytesFindLast
                         | CodecFunction::BytesFindAny
                         | CodecFunction::BytesCount
+                )
+            )
+        })
+    })
+}
+
+fn artifact_uses_wide_bit_operations(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::Codec(
+                    CodecFunction::IntNot
+                        | CodecFunction::IntBitLength
+                        | CodecFunction::IntBitCount
+                        | CodecFunction::IntToUnsigned
+                        | CodecFunction::IntToSigned
+                        | CodecFunction::IntShiftRightLogical
+                        | CodecFunction::IntRotateLeft
+                        | CodecFunction::IntRotateRight
                 )
             )
         })

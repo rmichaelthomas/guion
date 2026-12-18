@@ -1,4 +1,5 @@
-//! `int_and`, `int_or`, `int_xor`, `int_shift_left` and `int_shift_right` (artifact format 83).
+//! The integer bit operations: `int_and`, `int_or`, `int_xor`, `int_shift_left` and `int_shift_right`
+//! (artifact format 83, any width from 111) and the width functions (format 111).
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -67,13 +68,28 @@ fn shifts_are_arithmetic_and_left_shift_does_not_wrap() {
 }
 
 #[test]
-fn a_negative_or_oversized_shift_count_is_a_typed_error() {
+fn a_negative_or_oversized_shift_count_or_width_is_a_typed_error() {
     for (call, label) in [
         ("int_shift_left(1, -1)", "negative left"),
-        ("int_shift_left(1, 64)", "left 64"),
+        ("int_shift_left(1, 65537)", "left past the bound"),
         ("int_shift_right(1, -1)", "negative right"),
-        ("int_shift_right(1, 64)", "right 64"),
+        ("int_shift_right(1, 65537)", "right past the bound"),
         ("int_shift_right(1, 100000000000000000000)", "huge count"),
+        ("int_shift_right_logical(1, -1, 8)", "negative logical"),
+        (
+            "int_shift_right_logical(1, 65537, 8)",
+            "logical past the bound",
+        ),
+        ("int_rotate_left(1, -1, 8)", "negative rotate"),
+        ("int_rotate_right(1, 65537, 8)", "rotate past the bound"),
+        ("int_to_unsigned(1, 0)", "width zero"),
+        ("int_to_signed(1, -5)", "negative width"),
+        ("int_to_unsigned(1, 65537)", "width past the bound"),
+        ("int_rotate_left(1, 1, 0)", "rotate width zero"),
+        (
+            "int_shift_right_logical(1, 1, 65537)",
+            "logical width past the bound",
+        ),
     ] {
         let err = failure_of(
             "bits-shift-range",
@@ -85,20 +101,83 @@ fn a_negative_or_oversized_shift_count_is_a_typed_error() {
 }
 
 #[test]
-fn an_operand_wider_than_64_bits_is_a_typed_error() {
-    for call in [
-        "int_and(9223372036854775808, 1)",
-        "int_or(1, -9223372036854775809)",
-        "int_xor(100000000000000000000, 1)",
-        "int_shift_right(100000000000000000000, 1)",
-        "int_shift_left(100000000000000000000, 1)",
-    ] {
-        let err = failure_of(
-            "bits-width",
-            &format!("fn main() -> Unit:\n    print({call})\n"),
-        );
-        assert!(err.contains("R_INTEGER_RANGE"), "{call}: {err}");
-        assert!(!err.contains("panicked"), "{call}: {err}");
+fn counts_and_widths_up_to_the_bound_work() {
+    let out = stdout_of(
+        "bits-bound",
+        "fn main() -> Unit:\n    print(int_shift_left(1, 64))\n    print(int_shift_right(int_shift_left(1, 13000), 13000))\n    print(int_bit_length(int_to_unsigned(-1, 13000)))\n    print(int_shift_right(5, 65536))\n    print(int_shift_right(-5, 65536))\n",
+    );
+    assert_eq!(out, "18446744073709551616\n1\n13000\n0\n-1\n");
+}
+
+#[test]
+fn a_result_past_the_integer_digit_limit_is_that_limit_error() {
+    // 2^65536 has 19729 digits; the default limit is 4096.
+    let err = failure_of(
+        "bits-digit-limit",
+        "fn main() -> Unit:\n    print(int_shift_left(1, 65536))\n",
+    );
+    assert!(err.contains("R_INTEGER_LIMIT"), "{err}");
+}
+
+#[test]
+fn operands_wider_than_64_bits_follow_infinite_twos_complement() {
+    let out = stdout_of(
+        "bits-wide",
+        "fn main() -> Unit:\n    print(int_and(18446744073709551616, -1))\n    print(int_or(18446744073709551616, 1))\n    print(int_xor(100000000000000000000, -1))\n    print(int_shift_right(-100000000000000000000, 1))\n    print(int_shift_left(100000000000000000000, 1))\n    print(int_and(-18446744073709551616, 18446744073709551615))\n    print(int_not(100000000000000000000))\n",
+    );
+    assert_eq!(
+        out,
+        "18446744073709551616\n18446744073709551617\n-100000000000000000001\n-50000000000000000000\n200000000000000000000\n0\n-100000000000000000001\n"
+    );
+}
+
+#[test]
+fn the_width_functions_give_python_answers() {
+    let out = stdout_of(
+        "bits-width-fns",
+        "fn main() -> Unit:\n    print(int_bit_length(0))\n    print(int_bit_length(-256))\n    print(int_bit_count(-255))\n    print(int_to_unsigned(-1, 8))\n    print(int_to_unsigned(-1, 100))\n    print(int_to_signed(255, 8))\n    print(int_to_signed(127, 8))\n    print(int_shift_right_logical(-1, 4, 8))\n    print(int_rotate_left(129, 1, 8))\n    print(int_rotate_right(1, 1, 8))\n    print(int_rotate_left(1, 9, 8))\n",
+    );
+    assert_eq!(
+        out,
+        "0\n9\n8\n255\n1267650600228229401496703205375\n-1\n127\n15\n3\n128\n2\n"
+    );
+}
+
+/// Runs the generator, the program it writes, and compares with Python's `int`.
+fn check_against_python(seed: u32, per_function: u32) {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bits/gen_bits.py");
+    let generated = Command::new("python3")
+        .arg(&script)
+        .args([seed.to_string(), per_function.to_string()])
+        .output()
+        .expect("python3 runs");
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    let parsed: guion_json::Value = guion_json::from_slice(&generated.stdout).unwrap();
+    let program = parsed["program"].as_str().unwrap();
+    let expected = parsed["expected"].as_str().unwrap();
+    let out = stdout_of(&format!("bits-python-{seed}"), program);
+    let got = out.trim_end_matches('\n');
+    let want = expected.trim_end_matches('\n');
+    let wrong = got
+        .lines()
+        .zip(want.lines())
+        .position(|(left, right)| left != right);
+    assert!(
+        got == want,
+        "seed {seed}: first difference at case {wrong:?}: got {:?}, python {:?}",
+        wrong.and_then(|i| got.lines().nth(i)),
+        wrong.and_then(|i| want.lines().nth(i))
+    );
+}
+
+#[test]
+fn random_operands_agree_with_python_int() {
+    for seed in 1..=4 {
+        check_against_python(seed, 120);
     }
 }
 
@@ -152,4 +231,56 @@ fn base32_style_packing_round_trips_with_the_operations() {
         "fn main() -> Unit:\n    let word = int_or(int_shift_left(int_and(171, 255), 8), int_and(205, 255))\n    print(word)\n    print(int_and(int_shift_right(word, 3), 31))\n    print(int_and(word, 7))\n",
     );
     assert_eq!(out, "43981\n25\n5\n");
+}
+
+#[test]
+fn format_110_refuses_the_new_functions() {
+    use guion_model::{Artifact, CodecFunction, Op};
+    let scratch = Scratch::new("bits-format-111");
+    for (call, function) in [
+        ("int_not(5)", CodecFunction::IntNot),
+        ("int_bit_length(5)", CodecFunction::IntBitLength),
+        ("int_bit_count(5)", CodecFunction::IntBitCount),
+        ("int_to_unsigned(5, 8)", CodecFunction::IntToUnsigned),
+        ("int_to_signed(5, 8)", CodecFunction::IntToSigned),
+        (
+            "int_shift_right_logical(5, 1, 8)",
+            CodecFunction::IntShiftRightLogical,
+        ),
+        ("int_rotate_left(5, 1, 8)", CodecFunction::IntRotateLeft),
+        ("int_rotate_right(5, 1, 8)", CodecFunction::IntRotateRight),
+    ] {
+        std::fs::write(
+            scratch.0.join("main.gu"),
+            format!("fn main() -> Unit:\n    print({call})\n"),
+        )
+        .unwrap();
+        let built = scratch.0.join("main.gub");
+        let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+            .args(["build", "main.gu", "--output", built.to_str().unwrap()])
+            .current_dir(&scratch.0)
+            .output()
+            .expect("guion starts");
+        assert!(output.status.success(), "{call}");
+        let current = std::fs::read(&built).unwrap();
+        let mut artifact = Artifact::from_bytes(&current).unwrap();
+        assert_eq!(artifact.format_version, Artifact::CURRENT_VERSION);
+        assert!(artifact.functions.iter().any(|f| f
+            .code
+            .iter()
+            .any(|i| matches!(i.op, Op::Codec(found) if found == function))));
+        artifact.format_version = 110;
+        assert_eq!(
+            artifact.to_bytes().unwrap_err().code,
+            "E_ARTIFACT_VERSION",
+            "{call}"
+        );
+        let mut old = current;
+        old[4..8].copy_from_slice(&110u32.to_le_bytes());
+        assert_eq!(
+            Artifact::from_bytes(&old).unwrap_err().code,
+            "E_ARTIFACT_VERSION",
+            "{call}"
+        );
+    }
 }

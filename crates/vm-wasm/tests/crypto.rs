@@ -1,5 +1,5 @@
 //! The beacon cryptography in the browser VM. Every `Crypto` code (0 to 27) and the bit-operation
-//! `Codec` codes (15 to 19) run through the wasm ABI on the same recorded vectors as the native
+//! `Codec` codes (15 to 19, 25 to 32) run through the wasm ABI on the same recorded vectors as the native
 //! runtime, and the two must answer identically, including the error codes.
 
 use guion_compiler::{compile, compile_project_with_roots};
@@ -306,20 +306,21 @@ fn browser_crypto_vectors_match_native() {
 #[test]
 fn browser_bit_op_errors_match_native() {
     let artifact = gub(
-        "fn and_range() -> Int:\n    return int_and(9223372036854775808, 1)\n\
-fn or_range() -> Int:\n    return int_or(1, -9223372036854775809)\n\
-fn xor_range() -> Int:\n    return int_xor(18446744073709551616, 1)\n\
-fn shl_count() -> Int:\n    return int_shift_left(1, 64)\n\
+        "fn shl_count() -> Int:\n    return int_shift_left(1, 65537)\n\
 fn shr_count() -> Int:\n    return int_shift_right(1, 0 - 1)\n\
+fn width_zero() -> Int:\n    return int_to_unsigned(1, 0)\n\
+fn rotate_count() -> Int:\n    return int_rotate_left(1, 0 - 1, 8)\n\
+fn too_wide() -> Int:\n    return int_shift_left(1, 65536)\n\
 fn shl_ok() -> Int:\n    return int_shift_left(1, 63)\n\
+fn wide_ok() -> Int:\n    return int_xor(18446744073709551616, 1)\n\
 fn main() -> Int:\n    return 0\n",
     );
     for (entry, code) in [
-        ("and_range", "R_INTEGER_RANGE"),
-        ("or_range", "R_INTEGER_RANGE"),
-        ("xor_range", "R_INTEGER_RANGE"),
         ("shl_count", "R_SHIFT_RANGE"),
         ("shr_count", "R_SHIFT_RANGE"),
+        ("width_zero", "R_SHIFT_RANGE"),
+        ("rotate_count", "R_SHIFT_RANGE"),
+        ("too_wide", "R_INTEGER_LIMIT"),
     ] {
         let expected = Outcome::Error(code.to_owned());
         assert_eq!(native(&artifact, entry), expected, "native {entry}");
@@ -328,6 +329,9 @@ fn main() -> Int:\n    return 0\n",
     let wide = Outcome::Int("9223372036854775808".to_owned());
     assert_eq!(native(&artifact, "shl_ok"), wide);
     assert_eq!(browser(&artifact, "shl_ok"), wide);
+    let beyond = Outcome::Int("18446744073709551617".to_owned());
+    assert_eq!(native(&artifact, "wide_ok"), beyond);
+    assert_eq!(browser(&artifact, "wide_ok"), beyond);
 }
 
 #[test]

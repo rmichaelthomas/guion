@@ -34,6 +34,7 @@ pub mod brotli;
     clippy::type_complexity
 )]
 pub mod bzip2;
+mod intbits;
 pub mod json_decode;
 mod json_host;
 mod list_host;
@@ -3184,6 +3185,11 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 let value = apply_codec(function, operands).map_err(|(code, message)| {
                     RuntimeError::new(code, message, instruction.span)
                 })?;
+                if matches!(value, Value::Int(_)) {
+                    if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                        return Err(error);
+                    }
+                }
                 charge_allocation(
                     budget.as_ref(),
                     new_value_allocation(&value),
@@ -9427,7 +9433,15 @@ fn codec_signature(function: CodecFunction) -> (Vec<Type>, Type) {
         | CodecFunction::IntOr
         | CodecFunction::IntXor
         | CodecFunction::IntShiftLeft
-        | CodecFunction::IntShiftRight => (vec![Type::Int, Type::Int], Type::Int),
+        | CodecFunction::IntShiftRight
+        | CodecFunction::IntToUnsigned
+        | CodecFunction::IntToSigned => (vec![Type::Int, Type::Int], Type::Int),
+        CodecFunction::IntNot | CodecFunction::IntBitLength | CodecFunction::IntBitCount => {
+            (vec![Type::Int], Type::Int)
+        }
+        CodecFunction::IntShiftRightLogical
+        | CodecFunction::IntRotateLeft
+        | CodecFunction::IntRotateRight => (vec![Type::Int, Type::Int, Type::Int], Type::Int),
         CodecFunction::BytesAt => (vec![Type::Bytes, Type::Int], Type::Int),
         CodecFunction::BytesFind | CodecFunction::BytesFindLast | CodecFunction::BytesFindAny => {
             (vec![Type::Bytes, Type::Bytes, Type::Int], Type::Int)
@@ -9529,45 +9543,6 @@ fn hex_decode(text: &str) -> Option<Vec<u8>> {
         .chunks(2)
         .map(|pair| Some(nibble(pair[0])? << 4 | nibble(pair[1])?))
         .collect()
-}
-
-/// The integer bit operations on 64-bit two's-complement values. An operand outside the 64-bit
-/// range is `R_INTEGER_RANGE`; a shift count below 0 or above 63 is `R_SHIFT_RANGE`. Left shifts
-/// do not wrap: the result is exact, since integers have no fixed width.
-fn apply_int_bits(
-    function: CodecFunction,
-    left: &BigInt,
-    right: &BigInt,
-) -> Result<BigInt, (&'static str, &'static str)> {
-    const RANGE: (&str, &str) = (
-        "R_INTEGER_RANGE",
-        "bit operations require operands within the 64-bit signed integer range",
-    );
-    const SHIFT: (&str, &str) = ("R_SHIFT_RANGE", "a shift count must be between 0 and 63");
-    let left = left.to_i64().ok_or(RANGE)?;
-    match function {
-        CodecFunction::IntShiftLeft | CodecFunction::IntShiftRight => {
-            // A count that does not fit an i64 is just as out of range as a negative one.
-            let count = right.to_i64().ok_or(SHIFT)?;
-            if !(0..64).contains(&count) {
-                return Err(SHIFT);
-            }
-            if function == CodecFunction::IntShiftLeft {
-                let shifted = i128::from(left) << count;
-                BigInt::parse(&shifted.to_string()).map_err(|_| RANGE)
-            } else {
-                Ok(BigInt::from_i64(left >> count))
-            }
-        }
-        _ => {
-            let right = right.to_i64().ok_or(RANGE)?;
-            Ok(BigInt::from_i64(match function {
-                CodecFunction::IntAnd => left & right,
-                CodecFunction::IntOr => left | right,
-                _ => left ^ right,
-            }))
-        }
-    }
 }
 
 /// RFC 3986 component encoding: everything except unreserved characters is percent-encoded.
@@ -9979,20 +9954,17 @@ fn apply_codec(
             )),
         };
     }
-    if matches!(
-        function,
-        CodecFunction::IntAnd
-            | CodecFunction::IntOr
-            | CodecFunction::IntXor
-            | CodecFunction::IntShiftLeft
-            | CodecFunction::IntShiftRight
-    ) {
-        let (Value::Int(right), Value::Int(left)) =
-            (operands.pop().ok_or(TYPE)?, operands.pop().ok_or(TYPE)?)
-        else {
-            return Err(TYPE);
-        };
-        return apply_int_bits(function, &left, &right).map(Value::Int);
+    if intbits::is_bit_function(function) {
+        let mut values = Vec::with_capacity(function.arity());
+        for _ in 0..function.arity() {
+            match operands.pop().ok_or(TYPE)? {
+                Value::Int(value) => values.push(value),
+                _ => return Err(TYPE),
+            }
+        }
+        values.reverse();
+        let refs: Vec<&BigInt> = values.iter().collect();
+        return intbits::apply(function, &refs).map(Value::Int);
     }
     if function == CodecFunction::BytesXor {
         let (Value::Bytes(key), Value::Bytes(data)) =
