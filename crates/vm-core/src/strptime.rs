@@ -144,12 +144,94 @@ impl Format {
             return parse_timestamp(value).map_err(|error| fault(error.code, error.message));
         };
         if value.is_ascii() {
-            read(pieces, value.as_bytes())
+            read_all(pieces, value.as_bytes())
         } else {
             let chars: Vec<char> = value.chars().collect();
-            read(pieces, &chars)
+            read_all(pieces, &chars)
         }
     }
+}
+
+/// How many digits each variable-width number directive of `pieces` may take, for the readings
+/// that `read_all` tries after the greedy one fails.
+fn ambiguous<T: Unit>(pieces: &[Piece]) -> Vec<usize> {
+    let _ = std::marker::PhantomData::<T>;
+    let mut out = Vec::new();
+    for (at, piece) in pieces.iter().enumerate() {
+        let Piece::Directive(d) = *piece else {
+            continue;
+        };
+        if !matches!(
+            d,
+            b'm' | b'd' | b'e' | b'H' | b'I' | b'M' | b'S' | b'U' | b'W' | b'V' | b'j'
+        ) {
+            continue;
+        }
+        let digit_next = match pieces.get(at + 1) {
+            Some(Piece::Directive(next)) => matches!(
+                *next,
+                b'Y' | b'y'
+                    | b'm'
+                    | b'd'
+                    | b'e'
+                    | b'H'
+                    | b'I'
+                    | b'M'
+                    | b'S'
+                    | b'f'
+                    | b'j'
+                    | b'U'
+                    | b'W'
+                    | b'w'
+                    | b'u'
+                    | b'G'
+                    | b'V'
+            ),
+            Some(Piece::Literal(c)) => c.is_ascii_digit(),
+            _ => false,
+        };
+        if digit_next {
+            out.push(at);
+        }
+    }
+    out
+}
+
+/// Reads a value as Python's regular expression for the format would: greedy first, as the error
+/// messages are written for it, then, if that finds no match, every way the one- and two-digit
+/// numbers can split (so that `%Y%m%d` reads `1940528` as 1940-5-28, as `strptime` does), in the
+/// order a backtracking matcher tries them. A value that matches is then checked as one date, so a
+/// day the month does not have is an error and not another reading.
+fn read_all<T: Unit>(pieces: &[Piece], v: &[T]) -> Result<i64, TimeFault> {
+    let greedy = match read(pieces, v, &[]) {
+        Ok(done) => return done,
+        Err(fault) => fault,
+    };
+    let places = ambiguous::<T>(pieces);
+    if places.is_empty() || places.len() > 10 {
+        return Err(greedy);
+    }
+    // Each place takes its full width or one digit less, the full width first.
+    let combinations = 1usize << places.len();
+    for mask in 1..combinations {
+        let caps: Vec<(usize, usize)> = places
+            .iter()
+            .enumerate()
+            .map(|(index, at)| {
+                let Piece::Directive(d) = pieces[*at] else {
+                    unreachable!("a place is a directive")
+                };
+                let full = if d == b'j' { 3 } else { 2 };
+                // Bit set means one digit less; the first place varies slowest.
+                let shorter = mask >> (places.len() - 1 - index) & 1 == 1;
+                (*at, if shorter { full - 1 } else { full })
+            })
+            .collect();
+        if let Ok(done) = read(pieces, v, &caps) {
+            return done;
+        }
+    }
+    Err(greedy)
 }
 
 /// One character of the value: a byte of an ASCII value or a `char`.
@@ -225,6 +307,12 @@ fn name_at<T: Unit>(v: &[T], at: usize, names: &[&str], full: bool) -> Option<(u
     None
 }
 
+fn cap_of(caps: &[(usize, usize)], place: usize, full: usize) -> usize {
+    caps.iter()
+        .find(|(at, _)| *at == place)
+        .map_or(full, |(_, cap)| *cap)
+}
+
 fn leap(year: i64) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
@@ -242,7 +330,14 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     guion_tz::days_from_civil(year, month, day)
 }
 
-fn read<T: Unit>(pieces: &[Piece], v: &[T]) -> Result<i64, TimeFault> {
+/// `Err` is a value the format does not match; `Ok` holds the match's reading, which may still be
+/// refused as a date. `caps` names directives (by place in `pieces`) that take at most that many
+/// digits.
+fn read<T: Unit>(
+    pieces: &[Piece],
+    v: &[T],
+    caps: &[(usize, usize)],
+) -> Result<Result<i64, TimeFault>, TimeFault> {
     let position = |i: usize| i.to_string();
     let mut i = 0usize;
     let mut year = 0i64;
@@ -260,7 +355,7 @@ fn read<T: Unit>(pieces: &[Piece], v: &[T]) -> Result<i64, TimeFault> {
     let mut week_w: Option<i64> = None;
     // Monday is 0, as Python's `weekday`.
     let mut weekday: Option<i64> = None;
-    for piece in pieces {
+    for (place, piece) in pieces.iter().enumerate() {
         match *piece {
             Piece::Space => {
                 let mut spaces = 0;
@@ -276,7 +371,9 @@ fn read<T: Unit>(pieces: &[Piece], v: &[T]) -> Result<i64, TimeFault> {
                 i += spaces;
             }
             Piece::Literal(c) => {
-                if i >= v.len() || v[i].ch() != c {
+                if i >= v.len()
+                    || (v[i].ch() != c && !v[i].ch().to_lowercase().eq(c.to_lowercase()))
+                {
                     return Err(fault(
                         "E_TIME_PARSE",
                         format!("expected `{c}` at position {}", position(i)),
@@ -500,7 +597,7 @@ fn read<T: Unit>(pieces: &[Piece], v: &[T]) -> Result<i64, TimeFault> {
                     i += count;
                 }
                 b'j' => {
-                    let count = digits(v, i, 3);
+                    let count = digits(v, i, cap_of(caps, place, 3));
                     if count == 0 {
                         return Err(fault(
                             "E_TIME_PARSE",
@@ -552,10 +649,20 @@ fn read<T: Unit>(pieces: &[Piece], v: &[T]) -> Result<i64, TimeFault> {
                 }
                 _ => {
                     // %m %d %e %H %I %M %S %U %W %V: one or two digits.
-                    if d == b'e' && i < v.len() && v[i].ch() == ' ' {
+                    // `%e` is a space-padded day; Python's patterns for `%d`, `%H` and `%I` also
+                    // take a space and one digit.
+                    let mut width = cap_of(caps, place, 2);
+                    if matches!(d, b'e' | b'd' | b'H' | b'I')
+                        && i + 1 < v.len()
+                        && v[i].ch() == ' '
+                        && v[i + 1].ch().is_ascii_digit()
+                    {
                         i += 1;
+                        if d != b'e' {
+                            width = 1;
+                        }
                     }
-                    let count = digits(v, i, 2);
+                    let count = digits(v, i, width);
                     if count == 0 {
                         return Err(fault(
                             "E_TIME_PARSE",
@@ -671,62 +778,65 @@ fn read<T: Unit>(pieces: &[Piece], v: &[T]) -> Result<i64, TimeFault> {
             format!("unexpected text at position {}", position(i)),
         ));
     }
-    if twelve_hour {
-        // As Python: with no AM/PM the hour is taken as AM.
-        hour = match pm {
-            Some(true) if hour != 12 => hour + 12,
-            Some(true) => 12,
-            _ if hour == 12 => 0,
-            _ => hour,
-        };
-    }
-    let days;
-    if let (Some(iso_year), Some(iso_week)) = (iso_year, iso_week) {
-        let wd = weekday.unwrap_or(0) + 1;
-        let jan4 = days_from_civil(iso_year, 1, 4);
-        // ISO weekday of January 4th, Monday 1.
-        let jan4_weekday = (jan4 + 3).rem_euclid(7) + 1;
-        let monday_of_week_one = jan4 - (jan4_weekday - 1);
-        days = monday_of_week_one + (iso_week - 1) * 7 + (wd - 1);
-    } else if yday >= 0 {
-        let length = if leap(year) { 366 } else { 365 };
-        if yday > length {
-            return Err(fault(
-                "E_DATE",
-                format!("the year {year} has no day {yday}"),
-            ));
+    let mut finish = || -> Result<i64, TimeFault> {
+        if twelve_hour {
+            // As Python: with no AM/PM the hour is taken as AM.
+            hour = match pm {
+                Some(true) if hour != 12 => hour + 12,
+                Some(true) => 12,
+                _ if hour == 12 => 0,
+                _ => hour,
+            };
         }
-        days = days_from_civil(year, 1, 1) + yday - 1;
-    } else if let (Some(week), Some(wd)) = (week_u.or(week_w), weekday) {
-        let starts_monday = week_u.is_none();
-        let mut first = (days_from_civil(year, 1, 1) + 3).rem_euclid(7);
-        let mut day_of_week = wd;
-        if !starts_monday {
-            first = (first + 1) % 7;
-            day_of_week = (day_of_week + 1) % 7;
-        }
-        let week_0_length = (7 - first) % 7;
-        let julian = if week == 0 {
-            1 + day_of_week - first
+        let days;
+        if let (Some(iso_year), Some(iso_week)) = (iso_year, iso_week) {
+            let wd = weekday.unwrap_or(0) + 1;
+            let jan4 = days_from_civil(iso_year, 1, 4);
+            // ISO weekday of January 4th, Monday 1.
+            let jan4_weekday = (jan4 + 3).rem_euclid(7) + 1;
+            let monday_of_week_one = jan4 - (jan4_weekday - 1);
+            days = monday_of_week_one + (iso_week - 1) * 7 + (wd - 1);
+        } else if yday >= 0 {
+            let length = if leap(year) { 366 } else { 365 };
+            if yday > length {
+                return Err(fault(
+                    "E_DATE",
+                    format!("the year {year} has no day {yday}"),
+                ));
+            }
+            days = days_from_civil(year, 1, 1) + yday - 1;
+        } else if let (Some(week), Some(wd)) = (week_u.or(week_w), weekday) {
+            let starts_monday = week_u.is_none();
+            let mut first = (days_from_civil(year, 1, 1) + 3).rem_euclid(7);
+            let mut day_of_week = wd;
+            if !starts_monday {
+                first = (first + 1) % 7;
+                day_of_week = (day_of_week + 1) % 7;
+            }
+            let week_0_length = (7 - first) % 7;
+            let julian = if week == 0 {
+                1 + day_of_week - first
+            } else {
+                1 + week_0_length + 7 * (week - 1) + day_of_week
+            };
+            days = days_from_civil(year, 1, 1) + julian - 1;
         } else {
-            1 + week_0_length + 7 * (week - 1) + day_of_week
-        };
-        days = days_from_civil(year, 1, 1) + julian - 1;
-    } else {
-        if day > month_days(year, month) {
-            return Err(fault(
-                "E_DATE",
-                format!(
-                    "the day at position {} is not in that month",
-                    position(day_at)
-                ),
-            ));
+            if day > month_days(year, month) {
+                return Err(fault(
+                    "E_DATE",
+                    format!(
+                        "the day at position {} is not in that month",
+                        position(day_at)
+                    ),
+                ));
+            }
+            days = days_from_civil(year, month, day);
         }
-        days = days_from_civil(year, month, day);
-    }
-    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset;
-    seconds
-        .checked_mul(1_000_000)
-        .and_then(|value| value.checked_add(micro))
-        .ok_or_else(|| fault("E_TIME_RANGE", "the instant is outside the supported range"))
+        let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset;
+        seconds
+            .checked_mul(1_000_000)
+            .and_then(|value| value.checked_add(micro))
+            .ok_or_else(|| fault("E_TIME_RANGE", "the instant is outside the supported range"))
+    };
+    Ok(finish())
 }
