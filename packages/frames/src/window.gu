@@ -98,30 +98,11 @@ pub fn column_cumprod_with(column: Column, skipna: Bool) -> Result[Column, StdEr
         return Err(numeric_error(column))
     let rows = column_len(column)
     let valid = column_valid(column)
-    var out: List[Float64] = []
-    var out_ints: List[Int] = []
-    var float_total = 1.0
-    var int_total = 1
-    var row = 0
-    let ints = column_kind(column) == "i64"
-    var values = column_floats(column)
-    var whole = array_i64_zeros([0])
-    if ints:
-        set whole = column_ints(column)
-    while row < rows:
-        if array_get(valid, row):
-            if ints:
-                set int_total = int_total * array_get(whole, row)
-            else:
-                set float_total = float_total * array_get(values, row)
-        if ints:
-            set out_ints = list_push(out_ints, int_total)
-        else:
-            set out = list_push(out, float_total)
-        set row = row + 1
-    var made = column_from_f64(column_name(column), array_f64(out), valid)
-    if ints:
-        set made = column_from_i64(column_name(column), array_i64(out_ints), valid)
+    var made = column_from_f64(column_name(column), array_f64_zeros([0]), valid)
+    if column_kind(column) == "i64":
+        set made = column_from_i64(column_name(column), array_cumprod(array_where(valid, column_ints(column), array_i64_full([rows], 1))), valid)
+    else:
+        set made = column_from_f64(column_name(column), array_cumprod(array_where(valid, column_floats(column), array_f64_full([rows], 1.0))), valid)
     if skipna:
         return Ok(made)
     return Ok(poison_after_first_missing(made, column))
@@ -133,34 +114,31 @@ fn running_extreme(column: Column, largest: Bool, skipna: Bool) -> Result[Column
     let key = order_key(column)?
     let rows = column_len(column)
     let valid = column_valid(column)
-    var picks: List[Int] = []
-    var best = -1
-    var row = 0
-    var poisoned = false
-    while row < rows:
-        if array_get(valid, row):
-            if best < 0:
-                set best = row
-            else if key.is_float:
-                if largest and array_get(key.floats, row) >= array_get(key.floats, best):
-                    set best = row
-                else if not largest and array_get(key.floats, row) <= array_get(key.floats, best):
-                    set best = row
-            else:
-                if largest and array_get(key.ints, row) >= array_get(key.ints, best):
-                    set best = row
-                else if not largest and array_get(key.ints, row) <= array_get(key.ints, best):
-                    set best = row
-            if poisoned:
-                set picks = list_push(picks, -1)
-            else:
-                set picks = list_push(picks, best)
-        else:
-            set picks = list_push(picks, -1)
-            if not skipna:
-                set poisoned = true
-        set row = row + 1
-    return Ok(column_take_or_missing(column, array_i64(picks)))
+    if rows == 0 or not array_any(valid):
+        return Ok(column_take_or_missing(column, array_i64_full([rows], -1)))
+    # A missing row is given the first present value, which cannot change a running extreme, so the
+    # kernel can run over the whole array. A row that sets or ties the extreme is where the answer
+    # moves to; every later present row takes the answer from the last such row.
+    let first = array_argmax(array_to_i64(valid))
+    var record = valid
+    if key.is_float:
+        let filled = array_where(valid, key.floats, array_f64_full([rows], array_get(key.floats, first)))
+        var run = array_cummin(filled)
+        if largest:
+            set run = array_cummax(filled)
+        set record = array_and(valid, array_eq(filled, run))
+    else:
+        let filled = array_where(valid, key.ints, array_i64_full([rows], array_get(key.ints, first)))
+        var run = array_cummin(filled)
+        if largest:
+            set run = array_cummax(filled)
+        set record = array_and(valid, array_eq(filled, run))
+    var picks = array_where(valid, array_ffill_index(record, -1, 0), array_i64_full([rows], -1))
+    if not skipna:
+        let cut = first_missing_row(column)
+        if cut < rows:
+            set picks = array_where(array_lt_scalar(array_i64_range(0, rows, 1), cut), picks, array_i64_full([rows], -1))
+    return Ok(column_take_or_missing(column, picks))
 
 # `cummax(skipna)` / `cummin(skipna)`: the running largest / smallest value, for every kind that has an order
 # (numbers, text, bool, timestamp, date, time, duration, period, decimal, category, interval). A missing row stays

@@ -1348,6 +1348,99 @@
       "operation": "ArrayJoinIndex.i64"
     },
     {
+      "name": "array_ffill_index",
+      "parameters": [
+        "Array[bool]",
+        "Int",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayFfillIndex.bool"
+    },
+    {
+      "name": "array_bfill_index",
+      "parameters": [
+        "Array[bool]",
+        "Int",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayBfillIndex.bool"
+    },
+    {
+      "name": "array_rank",
+      "parameters": [
+        "Array[f64]",
+        "Array[bool]",
+        "Int"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayRank.f64"
+    },
+    {
+      "name": "array_cummax",
+      "parameters": [
+        "Array[$N]"
+      ],
+      "result": "Array[$N]",
+      "operation": "ArrayCummax"
+    },
+    {
+      "name": "array_cummin",
+      "parameters": [
+        "Array[$N]"
+      ],
+      "result": "Array[$N]",
+      "operation": "ArrayCummin"
+    },
+    {
+      "name": "array_cumprod",
+      "parameters": [
+        "Array[$N]"
+      ],
+      "result": "Array[$N]",
+      "operation": "ArrayCumprod"
+    },
+    {
+      "name": "array_group_median",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayGroupMedian.f64"
+    },
+    {
+      "name": "array_group_nunique",
+      "parameters": [
+        "Array[$N]",
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayGroupNunique"
+    },
+    {
+      "name": "array_hash_mix",
+      "parameters": [
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayHashMix.i64"
+    },
+    {
+      "name": "array_merge_index",
+      "parameters": [
+        "Array[$N]",
+        "Array[$N]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayMergeIndex"
+    },
+    {
       "name": "bytes_from_ints",
       "parameters": [
         "List[Int]"

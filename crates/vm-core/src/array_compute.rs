@@ -12,17 +12,17 @@ use crate::array::{float_value, with_element, ArrayError, Charge, Element, Relea
 use crate::matmul;
 use crate::parallel::{for_each_chunk_mut, threads_for_elements};
 
-fn error<T>(code: &'static str, message: impl Into<String>) -> Result<T, ArrayError> {
+pub(crate) fn error<T>(code: &'static str, message: impl Into<String>) -> Result<T, ArrayError> {
     Err((code, message.into()))
 }
 
-fn array_bytes(element: ElementType, rank: usize, size: usize) -> usize {
+pub(crate) fn array_bytes(element: ElementType, rank: usize, size: usize) -> usize {
     std::mem::size_of::<ArrayValue>()
         .saturating_add(rank.saturating_mul(std::mem::size_of::<usize>()))
         .saturating_add(size.saturating_mul(element.width()))
 }
 
-fn finish<T: Element>(shape: Vec<usize>, data: Vec<T>) -> Result<Value, ArrayError> {
+pub(crate) fn finish<T: Element>(shape: Vec<usize>, data: Vec<T>) -> Result<Value, ArrayError> {
     Ok(Value::Array(Shared::new(ArrayValue::new(
         shape,
         T::wrap(data),
@@ -32,7 +32,7 @@ fn finish<T: Element>(shape: Vec<usize>, data: Vec<T>) -> Result<Value, ArrayErr
 /// Builds a vector of `size` elements by letting `fill(offset, chunk)` write each disjoint
 /// chunk of its spare capacity on several threads. The length is set only once every chunk
 /// has succeeded, so an error never exposes an unwritten element.
-fn collect_chunks<T: Element, E: Send>(
+pub(crate) fn collect_chunks<T: Element, E: Send>(
     size: usize,
     threads: usize,
     fill: impl Fn(usize, &mut [std::mem::MaybeUninit<T>]) -> Result<(), E> + Sync,
@@ -103,7 +103,7 @@ fn fill_zipped<T: Numeric>(
     result
 }
 
-fn array_arg(args: &[Value], index: usize) -> Result<&ArrayValue, ArrayError> {
+pub(crate) fn array_arg(args: &[Value], index: usize) -> Result<&ArrayValue, ArrayError> {
     match &args[index] {
         Value::Array(array) => Ok(array),
         other => error(
@@ -113,7 +113,7 @@ fn array_arg(args: &[Value], index: usize) -> Result<&ArrayValue, ArrayError> {
     }
 }
 
-fn int_arg(args: &[Value], index: usize) -> Result<i128, ArrayError> {
+pub(crate) fn int_arg(args: &[Value], index: usize) -> Result<i128, ArrayError> {
     match &args[index] {
         Value::Int(value) => Ok(value
             .to_i64()
@@ -136,7 +136,7 @@ fn float_arg(args: &[Value], index: usize) -> Result<f64, ArrayError> {
 
 /// Arithmetic on one numeric element type. Integer results that leave the type's range and
 /// float results that are not finite are errors.
-trait Numeric: Element {
+pub(crate) trait Numeric: Element {
     fn add(self, other: Self) -> Result<Self, &'static str>;
     fn sub(self, other: Self) -> Result<Self, &'static str>;
     fn mul(self, other: Self) -> Result<Self, &'static str>;
@@ -177,7 +177,7 @@ trait Numeric: Element {
     fn radix_key(self) -> u64;
 }
 
-const OVERFLOW: &str = "R_ARRAY_OVERFLOW";
+pub(crate) const OVERFLOW: &str = "R_ARRAY_OVERFLOW";
 pub(crate) const DIV_ZERO: &str = "R_DIV_ZERO";
 pub(crate) const NONFINITE: &str = "R_FLOAT_NONFINITE";
 
@@ -1123,7 +1123,7 @@ fn reduce_axis<T: Numeric>(
 
 /// Arrays at least this long are ordered with the radix sort; shorter ones keep the
 /// comparison sort.
-const RADIX_MIN_LEN: usize = 1024;
+pub(crate) const RADIX_MIN_LEN: usize = 1024;
 
 /// The byte positions (as shifts) at which the keys of `keys` differ, with each position's
 /// 256-bucket counts. A position whose byte is the same for every element is skipped.
@@ -1197,7 +1197,7 @@ fn radix_sort_stable<T: Numeric>(
 ///
 /// Types of at most four key bytes sort (key, position) packed in one `u64`, so no pass reads
 /// the elements; the rest sort the positions and read each key from the elements.
-fn radix_argsort_stable<T: Numeric>(
+pub(crate) fn radix_argsort_stable<T: Numeric>(
     items: &[T],
     charge: &mut Charge<'_>,
     held: &mut usize,
@@ -1718,7 +1718,7 @@ macro_rules! with_numeric {
 
 /// Charges a transient buffer and notes it in `held`, so `apply` can release it however the
 /// kernel ends.
-fn hold(charge: &mut Charge<'_>, held: &mut usize, bytes: usize) -> Result<(), ArrayError> {
+pub(crate) fn hold(charge: &mut Charge<'_>, held: &mut usize, bytes: usize) -> Result<(), ArrayError> {
     charge(bytes)?;
     *held = held.saturating_add(bytes);
     Ok(())
@@ -1801,6 +1801,19 @@ fn apply_kernel(
             with_numeric!(element, T => reduce_by::<T>(function, args, charge))
         }
         JoinIndex => join_index(args, charge, held),
+        FfillIndex | BfillIndex => crate::array_frames::fill_index(function, args, charge),
+        Rank => crate::array_frames::rank(args, charge, held),
+        Cummax | Cummin | Cumprod => {
+            with_numeric!(element, T => crate::array_frames::cumulative::<T>(function, args, charge))
+        }
+        GroupMedian => crate::array_frames::group_median(args, charge, held),
+        GroupNunique => {
+            with_numeric!(element, T => crate::array_frames::group_nunique::<T>(args, charge, held))
+        }
+        HashMix => crate::array_frames::hash_mix(args, charge),
+        MergeIndex => {
+            with_numeric!(element, T => crate::array_frames::merge_index::<T>(args, charge, held))
+        }
         _ => error(
             "R_TYPE_INVALID",
             format!(
@@ -1815,7 +1828,7 @@ fn apply_kernel(
 /// the default SipHash would dominate their cost. Keys are guest data, but the tables are
 /// per-call and bounded by the allocation budget, so collision flooding only slows one call.
 #[derive(Default)]
-struct KeyHasher(u64);
+pub(crate) struct KeyHasher(u64);
 
 impl std::hash::Hasher for KeyHasher {
     fn finish(&self) -> u64 {
@@ -1841,9 +1854,9 @@ impl std::hash::Hasher for KeyHasher {
     }
 }
 
-type KeyMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<KeyHasher>>;
+pub(crate) type KeyMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<KeyHasher>>;
 
-fn rank1<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a ArrayValue, ArrayError> {
+pub(crate) fn rank1<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a ArrayValue, ArrayError> {
     if array.shape.len() != 1 {
         return error(
             "R_ARRAY_SHAPE",
@@ -1856,7 +1869,7 @@ fn rank1<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a ArrayValue, ArrayE
     Ok(array)
 }
 
-fn i64_items<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a [i64], ArrayError> {
+pub(crate) fn i64_items<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a [i64], ArrayError> {
     let array = rank1(array, name)?;
     match &array.data {
         guion_model::ArrayData::I64(items) => Ok(items),
@@ -1864,7 +1877,7 @@ fn i64_items<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a [i64], ArrayEr
     }
 }
 
-fn group_count(args: &[Value], index: usize, name: &str) -> Result<usize, ArrayError> {
+pub(crate) fn group_count(args: &[Value], index: usize, name: &str) -> Result<usize, ArrayError> {
     let groups = int_arg(args, index)?;
     if groups < 0 || groups > i128::from(u32::MAX) {
         return error(
@@ -1879,7 +1892,7 @@ fn group_count(args: &[Value], index: usize, name: &str) -> Result<usize, ArrayE
 }
 
 /// Checks every code is a group index and returns them as positions.
-fn group_codes(codes: &[i64], groups: usize, name: &str) -> Result<(), ArrayError> {
+pub(crate) fn group_codes(codes: &[i64], groups: usize, name: &str) -> Result<(), ArrayError> {
     for (row, code) in codes.iter().enumerate() {
         if *code < 0 || *code as u64 >= groups as u64 {
             return error(
@@ -1896,29 +1909,40 @@ fn take<T: Element>(args: &[Value], charge: &mut Charge<'_>) -> Result<Value, Ar
     let indices = i64_items(array_arg(args, 1)?, "array_take")?;
     let items = T::items(&source.data);
     charge(array_bytes(T::TYPE, 1, indices.len()))?;
-    let mut out = Vec::with_capacity(indices.len());
-    for (position, index) in indices.iter().enumerate() {
-        match usize::try_from(*index)
-            .ok()
-            .and_then(|index| items.get(index))
-        {
-            Some(item) => out.push(*item),
-            None => {
-                return error(
-                    "R_ARRAY_INDEX",
-                    format!(
-                        "array_take: index {index} at position {position} is outside 0..{}",
-                        items.len()
-                    ),
-                )
+    // Large gathers fill disjoint chunks on several threads; the failure reported is the first
+    // bad index, as in a single pass.
+    let out = collect_chunks::<T, (usize, i64)>(
+        indices.len(),
+        threads_for_elements(indices.len()),
+        |offset, chunk| {
+            for (at, (slot, index)) in chunk.iter_mut().zip(&indices[offset..]).enumerate() {
+                match usize::try_from(*index)
+                    .ok()
+                    .and_then(|index| items.get(index))
+                {
+                    Some(item) => {
+                        slot.write(*item);
+                    }
+                    None => return Err((offset + at, *index)),
+                }
             }
-        }
-    }
+            Ok(())
+        },
+    )
+    .map_err(|(position, index)| {
+        (
+            "R_ARRAY_INDEX",
+            format!(
+                "array_take: index {index} at position {position} is outside 0..{}",
+                items.len()
+            ),
+        )
+    })?;
     finish(vec![indices.len()], out)
 }
 
 /// The hash key of an element: floats by value with `-0.0` equal to `0.0`.
-fn element_key<T: Element>(item: T) -> i128 {
+pub(crate) fn element_key<T: Element>(item: T) -> i128 {
     match item.to_int() {
         Some(int) => int,
         None => i128::from((item.to_f64() + 0.0).to_bits()),
@@ -1933,21 +1957,7 @@ fn factorize<T: Element>(
     let source = rank1(array_arg(args, 0)?, "array_factorize")?;
     let items = T::items(&source.data);
     charge(array_bytes(ElementType::I64, 1, items.len()))?;
-    let mut codes: KeyMap<i128, i64> = KeyMap::default();
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let next = codes.len() as i64;
-        // A new key is charged before it is inserted, so the table never outgrows its charge.
-        let code = match codes.entry(element_key(*item)) {
-            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                hold(charge, held, 48)?;
-                entry.insert(next);
-                next
-            }
-        };
-        out.push(code);
-    }
+    let out = crate::array_frames::factorize_keys(items, charge, held)?;
     finish(vec![items.len()], out)
 }
 

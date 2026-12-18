@@ -399,6 +399,9 @@ array_functions!(
     Sort, Argsort, Cumsum, // Linear algebra.
     Dot, Matmul, // Format 63: gathering, grouping and joining by integer codes.
     Take, Factorize, FirstIndex, CountBy, SumBy, MinBy, MaxBy, MeanBy, JoinIndex,
+    // Format 114: the frames package's kernels.
+    FfillIndex, BfillIndex, Rank, Cummax, Cummin, Cumprod, GroupMedian, GroupNunique, HashMix,
+    MergeIndex,
 );
 
 impl ArrayFunction {
@@ -406,9 +409,14 @@ impl ArrayFunction {
     /// anything after it.
     pub const FIRST_FORMAT_63: ArrayFunction = ArrayFunction::Take;
 
+    /// The first function added in artifact format 114.
+    pub const FIRST_FORMAT_114: ArrayFunction = ArrayFunction::FfillIndex;
+
     /// The artifact format that introduced this function.
     pub fn min_format(self) -> u32 {
-        if self.code() >= Self::FIRST_FORMAT_63.code() {
+        if self.code() >= Self::FIRST_FORMAT_114.code() {
+            114
+        } else if self.code() >= Self::FIRST_FORMAT_63.code() {
             63
         } else {
             62
@@ -509,8 +517,12 @@ impl ArrayFunction {
             | Cosh | Tanh | Floor | Ceil | Round | Pow => ElementClass::Float,
             And | Or | Not | Any | All | Count => ElementClass::Bool,
             Where | Filter | Take | Factorize => ElementClass::Any,
-            FirstIndex | CountBy | JoinIndex => ElementClass::Only(ElementType::I64),
+            FirstIndex | CountBy | JoinIndex | HashMix => ElementClass::Only(ElementType::I64),
             SumBy | MinBy | MaxBy | MeanBy => ElementClass::Numeric,
+            FfillIndex | BfillIndex => ElementClass::Bool,
+            Rank | GroupMedian => ElementClass::Only(ElementType::F64),
+            Cummax | Cummin | Cumprod => ElementClass::Numeric,
+            GroupNunique | MergeIndex => ElementClass::Numeric,
         }
     }
 
@@ -582,6 +594,22 @@ impl ArrayFunction {
                 Type::Array(ElementType::F64),
             ),
             JoinIndex => (vec![a(), a(), Exact(Type::Bool)], array),
+            FfillIndex | BfillIndex => (
+                vec![a(), int(), int()],
+                Type::Array(ElementType::I64),
+            ),
+            Rank => (vec![a(), Exact(mask.clone()), int()], array),
+            Cummax | Cummin | Cumprod => (vec![a()], array),
+            GroupMedian => (
+                vec![a(), Exact(Type::Array(ElementType::I64)), int()],
+                array,
+            ),
+            GroupNunique => (
+                vec![a(), Exact(Type::Array(ElementType::I64)), int()],
+                Type::Array(ElementType::I64),
+            ),
+            HashMix => (vec![a(), int()], array),
+            MergeIndex => (vec![a(), a(), int()], Type::Array(ElementType::I64)),
         }
     }
 

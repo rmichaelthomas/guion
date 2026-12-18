@@ -117,56 +117,22 @@ pub fn frame_fill(frame: Frame, values: Map[Text, Scalar]) -> Result[Frame, StdE
 
 # For each row the row to copy: itself when present, else the last (`forward`) or next present row within
 # `limit` rows and `area` (`inside`: only between present values; `outside`: only beyond them; empty:
-# anywhere); -1 where nothing fills it. (Kernel candidate: `array_ffill_index`.)
+# anywhere); -1 where nothing fills it. `array_ffill_index` and `array_bfill_index` do it in one pass.
 fn fill_picks(valid: Array[bool], forward: Bool, limit: Option[Int], area: Text) -> Array[i64]:
-    let n = array_size(valid)
-    var first_valid = -1
-    var last_valid = -1
-    var i = 0
-    while i < n:
-        if array_get(valid, i):
-            if first_valid < 0:
-                set first_valid = i
-            set last_valid = i
-        set i = i + 1
-    var picks: List[Int] = []
-    var source = -1
-    var run = 0
-    var cap = n + 1
+    var cap = -1
     match limit:
         Some(value):
             set cap = value
         None:
             let nothing = 0
-    var step = 0
-    while step < n:
-        var at = step
-        if not forward:
-            set at = n - 1 - step
-        if array_get(valid, at):
-            set source = at
-            set run = 0
-            set picks = list_push(picks, at)
-        else:
-            set run = run + 1
-            var allowed = source >= 0 and run <= cap
-            if allowed and area == "inside":
-                set allowed = at > first_valid and at < last_valid
-            else if allowed and area == "outside":
-                set allowed = at < first_valid or at > last_valid
-            if allowed:
-                set picks = list_push(picks, source)
-            else:
-                set picks = list_push(picks, -1)
-        set step = step + 1
+    var region = 0
+    if area == "inside":
+        set region = 1
+    else if area == "outside":
+        set region = 2
     if forward:
-        return array_i64(picks)
-    var reversed: List[Int] = []
-    var index = n - 1
-    while index >= 0:
-        set reversed = list_push(reversed, picks[index])
-        set index = index - 1
-    return array_i64(reversed)
+        return array_ffill_index(valid, cap, region)
+    return array_bfill_index(valid, cap, region)
 
 fn directional_fill(column: Column, forward: Bool, limit: Option[Int], area: Text) -> Result[Column, StdError]:
     if area != "" and area != "inside" and area != "outside":

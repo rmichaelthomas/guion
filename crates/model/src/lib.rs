@@ -7873,7 +7873,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 113;
+    pub const CURRENT_VERSION: u32 = 114;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -8161,6 +8161,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "grouping and joining array instructions require artifact format 63",
+            ));
+        }
+        if self.format_version < 114 && artifact_uses_format_114_arrays(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's array kernels (fill index, rank, running extremes, group median and distinct count, hash mixer, merge index) require artifact format 114",
             ));
         }
         if self.format_version < 64 && artifact_uses_csv_read_columns(self) {
@@ -10900,6 +10906,14 @@ fn artifact_uses_format_63_arrays(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function.code.iter().any(|instruction| {
             matches!(instruction.op, Op::Array(array_function, _) if array_function.min_format() >= 63)
+        })
+    })
+}
+
+fn artifact_uses_format_114_arrays(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(instruction.op, Op::Array(array_function, _) if array_function.min_format() >= 114)
         })
     })
 }
