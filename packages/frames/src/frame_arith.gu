@@ -264,7 +264,7 @@ pub fn frame_binary_column(frame: Frame, op: Text, column: Column) -> Result[Fra
 
 # `df > 0`: every data column compared with the scalar (`< <= > >= == !=`), as a frame of `bool` columns (a missing
 # value stays missing); the index columns are kept.
-pub fn frame_compare(frame: Frame, op: Text, scalar: Scalar) -> Result[Frame, StdError]:
+pub fn frame_compare_scalar(frame: Frame, op: Text, scalar: Scalar) -> Result[Frame, StdError]:
     var changed: Map[Text, Column] = {}
     for column in data_columns(frame):
         let constant = column_full(column_name(column), scalar, frame_rows(frame))?

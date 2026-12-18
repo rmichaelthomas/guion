@@ -246,7 +246,7 @@ The functions below were added with the new column kinds (`category`, `date`, `t
 - `frame_binary_scalar(frame: Frame, op: Text, scalar: Scalar, names: List[Text]) -> Result[Frame, StdError]` — `df * 2`: the operator and the scalar applied to the named data columns (all of them that do arithmetic when `names` is empty). Other columns are kept.
 - `frame_binary_row(frame: Frame, op: Text, row: Map[Text, Scalar]) -> Result[Frame, StdError]` — `df - row` (a Series on the columns):
 - `frame_binary_column(frame: Frame, op: Text, column: Column) -> Result[Frame, StdError]` — `df.sub(series, axis=0)`:
-- `frame_compare(frame: Frame, op: Text, scalar: Scalar) -> Result[Frame, StdError]` — `df > 0`: every data column compared with the scalar (`< <= > >= == !=`), as a frame of `bool` columns (a missing value stays missing); the index columns are kept.
+- `frame_compare_scalar(frame: Frame, op: Text, scalar: Scalar) -> Result[Frame, StdError]` — `df > 0`: every data column compared with the scalar (`< <= > >= == !=`), as a frame of `bool` columns (a missing value stays missing); the index columns are kept.
 - `frame_abs(frame: Frame, names: List[Text]) -> Result[Frame, StdError]` — `df.abs()` of the named columns (every column that does arithmetic when `names` is empty).
 - `frame_round(frame: Frame, decimals: Map[Text, Int]) -> Result[Frame, StdError]` — `df.round({column: decimals})`: the columns named in `decimals` rounded, the others kept.
 - `frame_round_all(frame: Frame, decimals: Int) -> Result[Frame, StdError]` — `df.round(decimals)` of every data column that does arithmetic.
@@ -998,7 +998,7 @@ These sections list every public function added in frames round 2 for `group.gu`
   `apply(f, axis=1, result_type="expand")`: `f` returns a map of column names to scalars for each row; the result has one column for each name in order of first appearance (a Guion map is ordered by key, so a row's names are taken alphabetically), missing where a row's map lacks it.
 - `fn frame_apply_columns(frame: Frame, f: fn(Column) -> Result[Column, StdError]) -> Result[Frame, StdError]`
   `apply(f, axis=0)` with a function that returns a column: each data column is replaced by the result (which keeps the column's name and must have the frame's row count, `E_FRAME_SHAPE`). The index columns stay.
-- `fn frame_reduce_columns(frame: Frame, f: fn(Column) -> Scalar) -> Result[Frame, StdError]`
+- `fn frame_apply_reduce(frame: Frame, f: fn(Column) -> Scalar) -> Result[Frame, StdError]`
   `apply(f, axis=0)` with a function that reduces a column to a scalar: a frame of one row with the same column names, each cell the scalar for that column (kind from the scalar).
 - `fn frame_map_f64(frame: Frame, names: List[Text], f: fn(Float64) -> Float64) -> Result[Frame, StdError]`
   `DataFrame.map(f)` for the named columns (every data column when empty), as `column_map_f64`: the listed columns are mapped, the others unchanged. A column of another kind is `E_FRAME_KIND`.

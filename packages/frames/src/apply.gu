@@ -1054,7 +1054,7 @@ pub fn frame_apply_columns(frame: Frame, f: fn(Column) -> Result[Column, StdErro
 
 # `apply(f, axis=0)` with a function that reduces a column to a scalar: a frame of one row with the
 # same column names, each cell the scalar for that column (kind from the scalar).
-pub fn frame_reduce_columns(frame: Frame, f: fn(Column) -> Scalar) -> Result[Frame, StdError]:
+pub fn frame_apply_reduce(frame: Frame, f: fn(Column) -> Scalar) -> Result[Frame, StdError]:
     var out: List[Column] = []
     for column in data_columns_of(frame):
         set out = list_push(out, column_from_scalars(column_name(column), [f(column)])?)

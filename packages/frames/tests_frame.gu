@@ -3559,11 +3559,11 @@ fn test_frame_apply_apply_columns_keeps_index() -> Unit:
     assert(tf_frame_is(got, ["a", "b"], [["3", "1", "2"], ["2.5", "NA", "0.5"]]))
 
 fn test_frame_apply_reduce_columns_count() -> Unit:
-    let got = unwrap(frame_reduce_columns(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ap_count_present))
+    let got = unwrap(frame_apply_reduce(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ap_count_present))
     assert(tf_frame_is(got, ["a", "b"], [["3"], ["2"]]))
 
 fn test_frame_apply_reduce_columns_first() -> Unit:
-    let got = unwrap(frame_reduce_columns(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ap_first_value))
+    let got = unwrap(frame_apply_reduce(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ap_first_value))
     assert(tf_frame_is(got, ["a", "b"], [["3"], ["0.5"]]))
 
 fn test_frame_apply_map_frame_f64() -> Unit:

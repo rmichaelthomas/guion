@@ -5714,16 +5714,16 @@ fn test_farith_pandas_column_mul() -> Unit:
     assert(frame_is(unwrap(frame_binary_column(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "*", column_f64_opt("s", [Some(1.0), Some(2.0), Some(3.0)]))), [["a", "n", "1.0", "4.0", "9.0"], ["b", "n", "4.0", "10.0", "18.0"]]))
 
 fn test_farith_pandas_compare_gt() -> Unit:
-    assert(frame_is(unwrap(frame_compare(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), ">", scalar_f64(2.0))), [["a", "t", "false", "false", "true"], ["b", "t", "true", "true", "true"]]))
+    assert(frame_is(unwrap(frame_compare_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), ">", scalar_f64(2.0))), [["a", "t", "false", "false", "true"], ["b", "t", "true", "true", "true"]]))
 
 fn test_farith_pandas_compare_le() -> Unit:
-    assert(frame_is(unwrap(frame_compare(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "<=", scalar_f64(2.0))), [["a", "t", "true", "true", "false"], ["b", "t", "false", "false", "false"]]))
+    assert(frame_is(unwrap(frame_compare_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "<=", scalar_f64(2.0))), [["a", "t", "true", "true", "false"], ["b", "t", "false", "false", "false"]]))
 
 fn test_farith_pandas_compare_eq() -> Unit:
-    assert(frame_is(unwrap(frame_compare(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "==", scalar_f64(2.0))), [["a", "t", "false", "true", "false"], ["b", "t", "false", "false", "false"]]))
+    assert(frame_is(unwrap(frame_compare_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "==", scalar_f64(2.0))), [["a", "t", "false", "true", "false"], ["b", "t", "false", "false", "false"]]))
 
 fn test_farith_pandas_compare_ne() -> Unit:
-    assert(frame_is(unwrap(frame_compare(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "!=", scalar_f64(2.0))), [["a", "t", "true", "false", "true"], ["b", "t", "true", "true", "true"]]))
+    assert(frame_is(unwrap(frame_compare_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "!=", scalar_f64(2.0))), [["a", "t", "true", "false", "true"], ["b", "t", "true", "true", "true"]]))
 
 fn test_farith_pandas_abs() -> Unit:
     assert(frame_is(unwrap(frame_abs(unwrap(frame_new([column_f64_opt("a", [Some(-1.5), Some(2.25), Some(-3.75)]), column_i64_opt("b", [Some(-1), Some(2), Some(-3)])])), [])), [["a", "n", "1.5", "2.25", "3.75"], ["b", "n", "1", "2", "3"]]))
