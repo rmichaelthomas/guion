@@ -3230,7 +3230,7 @@ fn test_datetime_functions_refuse_other_kinds_and_bad_arguments() -> Unit:
     assert(dt_code(column_floor_time(stamp, "W")) == "E_FRAME_VALUE")
     assert(dt_code(column_floor_time(stamp, "0h")) == "E_FRAME_VALUE")
     assert(dt_code(column_epoch(stamp, "minutes")) == "E_FRAME_VALUE")
-    assert(dt_code(column_day_name_in(stamp, "fr_FR")) == "E_FRAME_VALUE")
+    assert(dt_code(column_day_name_in(stamp, "xx_XX")) == "E_FRAME_VALUE")
     assert(cells(unwrap(column_day_name_in(stamp, "en_US"))) == ["Friday"])
     assert(dt_code(column_duration_days(stamp)) == "E_FRAME_KIND")
 
