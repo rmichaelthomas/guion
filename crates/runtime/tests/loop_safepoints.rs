@@ -162,6 +162,48 @@ fn timestamps_parsed_in_a_callee_loop_match() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn time_zone_lookups_and_one_value_parses_in_a_callee_loop_match() {
+    let source = r#"import "std:time"
+
+fn zones(n: Int, base: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < n:
+        let at = Instant(base + i * 3600000000)
+        match time_local_datetime(at, "Europe/Paris"):
+            Ok(local):
+                set total = total + local.hour + local.day
+            Err(e):
+                set total = total - 1
+        match time_zone_offset(at, "America/New_York"):
+            Ok(offset):
+                set total = total + offset
+            Err(e):
+                set total = total - 1
+        match time_zone_offset(at, "Mars/Olympus"):
+            Ok(offset):
+                set total = total + offset
+            Err(e):
+                set total = total + 1
+        match parse_timestamp_with("15/03/2024 10:11", "%d/%m/%Y %H:%M"):
+            Ok(t):
+                set total = total + 1
+            Err(e):
+                set total = total - 1
+        set i = i + 1
+    return total
+
+fn main() -> Unit:
+    print(zones(200, 1710000000000000))
+    print(zones(3, 4102444800000000))
+    print(format_instant_with(Instant(1710000000000000), "%a %d %b %Y %H:%M %z", "Asia/Kolkata"))
+    print(time_local_datetime(Instant(0), "Nowhere/Land"))
+"#;
+    check("time-zones", source, "zones", false);
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn a_callee_carries_maps_json_and_closures_across_reclamation() {
     let source = "fn churn(n: Int, f: fn(Int) -> Int) -> Int:\n    let doc = json_text(\"kept-json\")\n    let tags = [\"p\", \"q\"]\n    var total = 0\n    var i = 0\n    while i < n:\n        let t = \"k\" + int_to_text(i)\n        set total = total + f(len(t)) + len(json_stringify(doc)) + len(tags[i % 2])\n        set i = i + 1\n    return total + f(2) + len(json_stringify(doc))\n\nfn work() -> Int:\n    let scale = 3\n    let names = [\"x\", \"yy\"]\n    let a = churn(6000, fn(x: Int) -> Int: x * scale + len(names[1]))\n    return a + len(names[0])\n\nfn main() -> Unit:\n    print(work())\n";
     check("maps-json-closures", source, "churn", true);

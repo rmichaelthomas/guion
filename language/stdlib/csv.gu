@@ -25,3 +25,58 @@ pub fn csv_next_row(reader: FileReader) -> Result[Option[CsvRow], FileError]:
 
 pub fn csv_encode_rows(rows: List[List[Text]]) -> Result[Text, FileError]:
     return csv_encode(rows)
+
+# Reading CSV into columns with options (artifact format 113). `csv_read_columns_with(path, options)`,
+# `csv_read_columns_bytes(data, options)` (no grant; the same in the browser VM) and the chunked
+# `csv_open_columns` / `csv_next_columns` read the layout of CsvColumn, as pandas.read_csv reads a
+# file. `options` is a Map[Text, Text]; a key that is absent takes its default, and a key that is
+# not listed is E_CSV_OPTION. A list value (names, na_values, usecols and the like) is its items
+# joined with the unit separator character, U+001F, which `csv_list` builds.
+#
+#   sep            one ASCII character (default ","), or "\s+" for runs of whitespace
+#   quotechar      one character (default "\""), "" for none      doublequote  "true" (default) or "false"
+#   escapechar     one character, default none                    quoting  "minimal" (default), "all", "nonnumeric", "none"
+#   comment        one character; the rest of a line after it is ignored (a line of only a comment is skipped)
+#   lineterminator one character, default any of LF, CR and CRLF   skipinitialspace  "true" or "false"
+#   skip_blank_lines  "true" (default) or "false"
+#   header         the 0-based line holding the names (default "0"), or "none"; "none" is the default when `names` is given
+#   names          the column names, as a list                     usecols  names to keep, as a list      usecols_index  0-based positions to keep, as a list
+#   skiprows       a count of lines to skip before the header      skiprows_lines  a list of 0-based line numbers to skip
+#   skipfooter     a count of lines to drop from the end           nrows  the most data rows to read
+#   na_filter      "true" (default) or "false"                      keep_default_na  "true" (default) or "false"
+#   na_values      extra texts to read as missing, as a list; na_values.NAME gives them for one column
+#   true_values, false_values   extra texts to read as booleans, as a list
+#   thousands      one character removed from numbers              decimal  one character, default "."
+#   encoding       "utf-8" (default), "utf-8-sig", "latin-1", "ascii", or any WHATWG encoding label
+#   encoding_errors  "strict" (default), "replace" or "ignore"
+#   kind.NAME      "i64", "f64", "bool" or "text": the kind of one column, instead of inferring it
+#   default_kind   the kind of every column that has no kind.NAME
+#   on_bad_lines   "error" (default), "skip" or "warn"; a line with more fields than the header is bad, a short one is padded
+#
+# The default missing-value texts are those of pandas: "", "#N/A", "#N/A N/A", "#NA", "-1.#IND",
+# "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN", "<NA>", "N/A", "NA", "NULL", "NaN", "None",
+# "n/a", "nan", "null". A column is read as i64 when every present value is an integer, else f64
+# when every one is a number, else bool when every one is true or false (any case, or in the
+# true_values and false_values), else text; a column with no present value is f64, as pandas has it.
+# A value that cannot be read as a column's fixed kind is E_CSV_VALUE, with the line and column.
+# csv_next_columns(reader, rows) reads the next `rows` data rows (1 or more) as columns, or None at
+# the end; a chunk's columns are inferred from that chunk's rows, a text column's dictionary holds
+# that chunk's values, and every chunk has the same column names. The reader is closed by
+# fs_close_reader, or at the end of the program. The errors: E_CSV_OPTION (an option that is not
+# listed or a value it cannot take), R_CSV_MALFORMED (a quote left open or a line with more fields
+# than the header), R_FILE_UTF8 (bytes that are not in the encoding, strict), E_CSV_VALUE (a value
+# that is not the fixed kind of its column) and E_CSV_EMPTY (no header row to take names from).
+pub fn csv_list(items: List[Text]) -> Text:
+    return text_join_native(items, "\u{1f}")
+
+pub fn csv_read_columns_with(path: Text, options: Map[Text, Text]) -> Result[List[CsvColumn], FileError]:
+    return native_csv_read_columns_with(path, options)
+
+pub fn csv_read_columns_bytes(data: Bytes, options: Map[Text, Text]) -> Result[List[CsvColumn], FileError]:
+    return native_csv_read_columns_bytes(data, options)
+
+pub fn csv_open_columns(path: Text, options: Map[Text, Text]) -> Result[FileReader, FileError]:
+    return native_csv_open_columns(path, options)
+
+pub fn csv_next_columns(reader: FileReader, rows: Int) -> Result[Option[List[CsvColumn]], FileError]:
+    return native_csv_next_columns(reader, rows)

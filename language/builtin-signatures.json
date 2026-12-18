@@ -5553,6 +5553,124 @@
       ],
       "result": "Bytes",
       "operation": "QuotedPrintableEncode"
+    },
+    {
+      "name": "native_time_local_datetime",
+      "parameters": [
+        "Record[Instant]",
+        "Text"
+      ],
+      "result": "Result[Record[LocalDateTime], Record[TimeError]]",
+      "operation": "TimeLocalDatetime"
+    },
+    {
+      "name": "native_time_zone_offset",
+      "parameters": [
+        "Record[Instant]",
+        "Text"
+      ],
+      "result": "Result[Int, Record[TimeError]]",
+      "operation": "TimeZoneOffset"
+    },
+    {
+      "name": "native_time_parse_timestamps",
+      "parameters": [
+        "List[Text]",
+        "Text"
+      ],
+      "result": "Result[Record[TimestampBatch], Record[TimeError]]",
+      "operation": "TimeParseTimestamps"
+    },
+    {
+      "name": "native_time_parse_timestamp_with",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Record[Instant], Record[TimeError]]",
+      "operation": "TimeParseTimestampWith"
+    },
+    {
+      "name": "native_lz4_frame_compress",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Bytes",
+      "operation": "Lz4FrameCompress"
+    },
+    {
+      "name": "native_lz4_frame_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "Lz4FrameDecompress"
+    },
+    {
+      "name": "native_csv_read_columns_with",
+      "parameters": [
+        "Text",
+        "Map[Text, Text]"
+      ],
+      "result": "Result[List[Record[CsvColumn]], FileError]",
+      "operation": "CsvReadColumnsWith"
+    },
+    {
+      "name": "native_csv_read_columns_bytes",
+      "parameters": [
+        "Bytes",
+        "Map[Text, Text]"
+      ],
+      "result": "Result[List[Record[CsvColumn]], FileError]",
+      "operation": "CsvReadColumnsBytes"
+    },
+    {
+      "name": "native_csv_open_columns",
+      "parameters": [
+        "Text",
+        "Map[Text, Text]"
+      ],
+      "result": "Result[FileReader, FileError]",
+      "operation": "CsvOpenColumns"
+    },
+    {
+      "name": "native_csv_next_columns",
+      "parameters": [
+        "FileReader",
+        "Int"
+      ],
+      "result": "Result[Option[List[Record[CsvColumn]]], FileError]",
+      "operation": "CsvNextColumns"
+    },
+    {
+      "name": "native_parquet_row_groups",
+      "parameters": [
+        "Text",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[List[Record[ParquetRowGroup]], FileError]",
+      "operation": "ParquetRowGroups"
+    },
+    {
+      "name": "native_parquet_read_columns_groups",
+      "parameters": [
+        "Text",
+        "List[Text]",
+        "List[Int]",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[List[Record[ParquetColumn]], FileError]",
+      "operation": "ParquetReadColumnsGroups"
+    },
+    {
+      "name": "native_file_write_bytes",
+      "parameters": [
+        "FileWriter",
+        "Bytes"
+      ],
+      "result": "Result[Unit, FileError]",
+      "operation": "FileWriteBytes"
     }
   ]
 }

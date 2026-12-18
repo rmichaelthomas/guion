@@ -2,6 +2,9 @@
 //! `crates/runtime/src/yaml.rs`; these tests run real Guion programs against it and pin the
 //! scalar policy, the rejected features and the typed errors.
 
+#[path = "common/older_ops.rs"]
+mod older_ops;
+
 use guion_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -524,6 +527,7 @@ fn yaml_parse_is_gated_on_format_72() {
 /// the older formats share, so only the instruction gate it tests can refuse it.
 fn before_labels(bytes: &[u8]) -> Vec<u8> {
     let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    older_ops::replace_newer_ops(&mut artifact);
     artifact.format_version = 105;
     artifact
         .to_bytes()

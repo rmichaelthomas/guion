@@ -5016,6 +5016,41 @@ impl NativeListArena {
     }
 
     #[inline(never)]
+    /// The microseconds of an `Instant` argument, whether it crossed as an arena handle or as the
+    /// descriptor of a native-layout record.
+    fn native_instant_argument(
+        &self,
+        arguments: &[i64],
+        argument_tags: &[i64],
+        slot: usize,
+    ) -> Option<i64> {
+        if argument_tags.get(slot) != Some(&4) {
+            return None;
+        }
+        if let Some(Value::Record(name, fields)) =
+            self.bridge_handle_argument(arguments, argument_tags, slot)
+        {
+            if name != "Instant" || fields.len() != 1 {
+                return None;
+            }
+            let Value::Int(microseconds) = &fields[0] else {
+                return None;
+            };
+            return microseconds.to_i64();
+        }
+        let address = usize::try_from(arguments[slot]).ok()?;
+        if address == 0 {
+            return None;
+        }
+        // Native-layout Instant records are passed as stable descriptors owned by the active
+        // JIT invocation. Other representations use arena handles, decoded above.
+        let record = unsafe { (address as *const NativeRecord).as_ref()? };
+        if record.len != 1 || record.fields.is_null() {
+            return None;
+        }
+        Some(unsafe { *record.fields })
+    }
+
     fn execute_native_operation_general(
         &mut self,
         request: NativeOperationRequest<'_>,
@@ -6145,6 +6180,60 @@ impl NativeListArena {
                     return None;
                 }
                 return self.store_value(Value::Text(text.into()));
+            }
+            Op::Frames(function) => {
+                let function = *function;
+                if !native_backend::native_frames_function(function)
+                    || arguments.len() != function.arity()
+                    || result_tag != 4
+                {
+                    return None;
+                }
+                let mut operands = Vec::with_capacity(arguments.len());
+                for (slot, expected) in function.operand_types().iter().enumerate() {
+                    let operand = match expected {
+                        guion_model::Type::Record(name) if name == "Instant" => {
+                            let microseconds =
+                                self.native_instant_argument(arguments, argument_tags, slot)?;
+                            Value::Record(
+                                "Instant".into(),
+                                Shared::new(vec![Value::Int(BigInt::from_i64(microseconds))]),
+                            )
+                        }
+                        guion_model::Type::Text => {
+                            if argument_tags[slot] != 4 {
+                                return None;
+                            }
+                            match self.bridge_handle_argument(arguments, argument_tags, slot)? {
+                                Value::Text(text) => Value::Text(text.clone()),
+                                _ => return None,
+                            }
+                        }
+                        _ => return None,
+                    };
+                    operands.push(operand);
+                }
+                // The charge is taken straight from the budget, as the interpreter does, and
+                // counted so a replay in the interpreter can give it back.
+                let tally = runtime.budget.begin_tally();
+                let outcome = guion_vm_core::frames_host::run_frames(
+                    function,
+                    operands,
+                    &runtime.limits,
+                    0,
+                    runtime.budget.as_ref(),
+                    instruction.span,
+                );
+                let charged = tally.charged();
+                drop(tally);
+                // An error (a limit) leaves machine code, and the interpreter runs the same
+                // instruction and raises it; what was charged goes back first.
+                let Ok(value) = outcome else {
+                    runtime.budget.refund_allocation(charged);
+                    return None;
+                };
+                self.charged_bytes = self.charged_bytes.saturating_add(charged);
+                return self.encode_bridge_value(value, result_tag);
             }
             Op::GetField(record_index, field_index) => {
                 let Value::Record(name, fields) =

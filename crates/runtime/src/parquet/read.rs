@@ -2043,9 +2043,55 @@ pub fn read_columns(
     meter: &mut Meter<'_>,
     keys: &Keys,
 ) -> Result<Vec<Column>, Failure> {
-    let Footer { meta, crypto } = read_footer(source, meter, keys)?;
+    read_columns_in(source, names, None, meter, keys)
+}
+
+/// Reads the named columns of only the row groups listed (by position in the file, in the order
+/// given, repeats allowed): the rows of those groups, one after the other.
+pub fn read_columns_groups(
+    source: &mut Source<'_>,
+    names: &[String],
+    groups: &[usize],
+    meter: &mut Meter<'_>,
+    keys: &Keys,
+) -> Result<Vec<Column>, Failure> {
+    read_columns_in(source, names, Some(groups), meter, keys)
+}
+
+fn read_columns_in(
+    source: &mut Source<'_>,
+    names: &[String],
+    groups: Option<&[usize]>,
+    meter: &mut Meter<'_>,
+    keys: &Keys,
+) -> Result<Vec<Column>, Failure> {
+    let Footer { mut meta, crypto } = read_footer(source, meter, keys)?;
     let layout = parse_layout(&meta)?;
     check_row_counts(&meta)?;
+    if let Some(groups) = groups {
+        let count = meta.row_groups.len();
+        let mut chosen = Vec::with_capacity(groups.len());
+        for &index in groups {
+            let Some(group) = meta.row_groups.get(index) else {
+                return Err(Failure::Code(
+                    "E_PARQUET_ARGUMENT",
+                    format!("row group {index} is out of range: the file has {count}"),
+                ));
+            };
+            let mut group = group.clone();
+            if group.ordinal.is_none() {
+                // An encrypted module is bound to the group's place in the file.
+                group.ordinal = Some(i16::try_from(index).map_err(|_| {
+                    Failure::unsupported(
+                        "a file with more than 32767 row groups cannot be read by group",
+                    )
+                })?);
+            }
+            chosen.push(group);
+        }
+        meta.num_rows = chosen.iter().map(|group| group.num_rows).sum();
+        meta.row_groups = chosen;
+    }
     let selected: Vec<usize> = if names.is_empty() {
         (0..layout.tops.len()).collect()
     } else {
@@ -2181,6 +2227,153 @@ pub fn read_columns(
         }
     }
     Ok(columns)
+}
+
+// ---- row-group statistics -----------------------------------------------------------------
+
+/// A bound the file's statistics give for a column's values in one row group, read as the column's
+/// frames kind: `Int` for `i64`, `Timestamp` in microseconds since the epoch (a date is midnight).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stat {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Timestamp(i64),
+    Text(String),
+}
+
+/// One top-level column in one row group. `kind` is the frames kind (empty when the column is
+/// nested, encrypted or has no kind); `nulls` is -1 when the file does not say.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnStats {
+    pub name: String,
+    pub kind: String,
+    pub nulls: i64,
+    pub min: Option<Stat>,
+    pub max: Option<Stat>,
+}
+
+/// One row group of the footer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupStats {
+    pub index: usize,
+    pub rows: i64,
+    pub bytes: i64,
+    pub columns: Vec<ColumnStats>,
+}
+
+fn scaled(unit: TimeUnit, value: i64) -> Option<i64> {
+    match unit {
+        TimeUnit::Millis => value.checked_mul(1000),
+        TimeUnit::Micros => Some(value),
+        TimeUnit::Nanos => Some(value.div_euclid(1000)),
+    }
+}
+
+fn decode_stat(conv: Conv, physical: i32, bytes: &[u8]) -> Option<Stat> {
+    let le_i64 = || Some(i64::from_le_bytes(bytes.try_into().ok()?));
+    let le_i32 = || Some(i32::from_le_bytes(bytes.try_into().ok()?));
+    match conv {
+        Conv::Bool => (bytes.len() == 1).then(|| Stat::Bool(bytes[0] != 0)),
+        Conv::Signed32 => le_i32().map(|v| Stat::Int(i64::from(v))),
+        Conv::Unsigned32 => Some(Stat::Int(i64::from(u32::from_le_bytes(
+            bytes.try_into().ok()?,
+        )))),
+        Conv::Signed64 => le_i64().map(Stat::Int),
+        Conv::Unsigned64 => i64::try_from(u64::from_le_bytes(bytes.try_into().ok()?))
+            .ok()
+            .map(Stat::Int),
+        Conv::Float32 => {
+            let value = f64::from(f32::from_le_bytes(bytes.try_into().ok()?));
+            value.is_finite().then_some(Stat::Float(value))
+        }
+        Conv::Float64 => {
+            let value = f64::from_le_bytes(bytes.try_into().ok()?);
+            value.is_finite().then_some(Stat::Float(value))
+        }
+        Conv::Float16 => {
+            let value = half_to_f64(u16::from_le_bytes(bytes.try_into().ok()?));
+            value.is_finite().then_some(Stat::Float(value))
+        }
+        Conv::Date => le_i32()
+            .and_then(|days| i64::from(days).checked_mul(MICROS_PER_DAY))
+            .map(Stat::Timestamp),
+        Conv::Timestamp(unit) => le_i64().and_then(|v| scaled(unit, v)).map(Stat::Timestamp),
+        Conv::Time(unit) => {
+            let value = if physical == md::INT32 {
+                i64::from(le_i32()?)
+            } else {
+                le_i64()?
+            };
+            scaled(unit, value).map(Stat::Int)
+        }
+        Conv::Decimal { scale } => {
+            let unscaled = match physical {
+                md::INT32 => i128::from(le_i32()?),
+                md::INT64 => i128::from(le_i64()?),
+                _ => big_endian_i128(bytes, "").ok()?,
+            };
+            let value = decimal_to_f64(unscaled, scale);
+            value.is_finite().then_some(Stat::Float(value))
+        }
+        Conv::Text | Conv::Binary => String::from_utf8(bytes.to_vec()).ok().map(Stat::Text),
+        Conv::Int96 | Conv::Uuid => None,
+    }
+}
+
+/// The footer's row groups with the statistics of each top-level column that has them, without
+/// reading any data page.
+pub fn row_groups(
+    source: &mut Source<'_>,
+    meter: &mut Meter<'_>,
+    keys: &Keys,
+) -> Result<Vec<GroupStats>, Failure> {
+    let Footer { meta, .. } = read_footer(source, meter, keys)?;
+    let layout = parse_layout(&meta)?;
+    check_row_counts(&meta)?;
+    let mut out = Vec::with_capacity(meta.row_groups.len());
+    for (index, group) in meta.row_groups.iter().enumerate() {
+        let mut columns = Vec::with_capacity(layout.tops.len());
+        for top in &layout.tops {
+            let mut stats = ColumnStats {
+                name: top.name.clone(),
+                kind: String::new(),
+                nulls: -1,
+                min: None,
+                max: None,
+            };
+            if !top.nested {
+                let leaf = &layout.leaves[top.leaves.start];
+                let chunk = &group.columns[top.leaves.start];
+                if let (Some(chunk_meta), Ok(conv)) =
+                    (&chunk.meta, conversion(leaf, &meta.schema[leaf.element]))
+                {
+                    stats.kind = conv.kind().name().to_owned();
+                    if let Some(found) = &chunk_meta.statistics {
+                        stats.nulls = found.null_count.unwrap_or(-1);
+                        // Both bounds or neither: one alone cannot rule a group in or out.
+                        if let (Some(low), Some(high)) = (&found.min_value, &found.max_value) {
+                            if let (Some(low), Some(high)) = (
+                                decode_stat(conv, leaf.physical, low),
+                                decode_stat(conv, leaf.physical, high),
+                            ) {
+                                stats.min = Some(low);
+                                stats.max = Some(high);
+                            }
+                        }
+                    }
+                }
+            }
+            columns.push(stats);
+        }
+        out.push(GroupStats {
+            index,
+            rows: group.num_rows,
+            bytes: group.total_byte_size,
+            columns,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

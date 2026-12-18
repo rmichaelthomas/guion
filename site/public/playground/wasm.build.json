@@ -4,16 +4,16 @@
   "adapterCargoLockSha256": "81304492f3852ad530ec3356272ef78d71142f6b95ed658790eb78eb3f247ea4",
   "files": {
     "guion_compiler.wasm": {
-      "bytes": 868780,
-      "sha256": "1298bc4dd2ea954a93d0176977119aa686d137ce5f8156ab4a5ffafbb58eaf18"
+      "bytes": 873276,
+      "sha256": "cadc0eeb3a22469df7040e952a8e52c42edd148e02705bbd874d76e297860e24"
     },
     "guion_vm.wasm": {
-      "bytes": 7431866,
-      "sha256": "b15a0a24b9451382dd16556d44040e4fdee826b8fbe1c75c5f25edddfdca8c9f"
+      "bytes": 7616057,
+      "sha256": "6496ab36bd63662a225fd76564c43704974b5bd5a1d34a42cd626683a3bcfcd8"
     },
     "terms.gub": {
-      "bytes": 476306,
-      "sha256": "df4f37c31ad72d777391140da816fd8b235903203785452a033e14eb42b704dd"
+      "bytes": 459914,
+      "sha256": "c8129778050b3e9dda0040479110a4af6049655abf8337f2a91360f143e88e74"
     }
   }
 }

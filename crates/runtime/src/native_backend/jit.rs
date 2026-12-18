@@ -5333,7 +5333,8 @@ impl NativeBackend {
                     | Op::FileClose
                     | Op::TextCollapseWhitespace
                     | Op::TimeParseTimestamp
-                    | Op::TimeFormatUtc => {
+                    | Op::TimeFormatUtc
+                    | Op::Frames(_) => {
                         let argument_count = native_direct_argument_count(&instruction.op)
                             .ok_or_else(|| "missing direct native argument count".to_owned())?;
                         let input_types = stack_types[ip]

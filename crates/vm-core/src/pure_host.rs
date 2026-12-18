@@ -98,6 +98,21 @@ pub fn run_pure_instruction(
                 instruction.span,
             )?);
         }
+        Op::Frames(function) if !function.needs_host() => {
+            let mut operands = Vec::with_capacity(function.arity());
+            for _ in 0..function.arity() {
+                operands.push(pop!());
+            }
+            operands.reverse();
+            push_stack!(crate::frames_host::run_frames(
+                function,
+                operands,
+                limits,
+                decompress_ceiling,
+                budget.as_ref(),
+                instruction.span,
+            )?);
+        }
         Op::HttpResponseText => {
             let response = pop!();
             push_stack!(http_response_text_value(

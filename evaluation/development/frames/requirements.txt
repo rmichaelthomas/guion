@@ -4,3 +4,4 @@ pyarrow==26.0.1
 duckdb==2.0.1
 zstandard==0.25.0
 scipy==1.18.1
+tzdata==2026.6

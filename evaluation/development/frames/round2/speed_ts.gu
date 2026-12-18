@@ -1,0 +1,26 @@
+import "std:time"
+import "std:fs"
+
+fn main() -> Unit:
+    let format = text_split_native(unwrap(fs_read_text("sfmt.txt")), "\n")[0]
+    let text = unwrap(fs_read_text("svals.txt"))
+    let t0 = unix_time_ms()
+    let values = text_split_native(text, "\n")
+    let t1 = unix_time_ms()
+    let batch = unwrap(time_parse_timestamps(values, format))
+    let t2 = unix_time_ms()
+    var sum = 0
+    var good = 0
+    let n = len(values)
+    let micros = batch.micros
+    print(int_to_text(n) + " values; split " + int_to_text(t1 - t0) + " ms; batch parse " + int_to_text(t2 - t1) + " ms; first_error " + int_to_text(batch.first_error))
+    var i = 0
+    while i < 1000:
+        match parse_timestamp_with(values[i], format):
+            Ok(at):
+                set good = good + 1
+            Err(e):
+                set good = good
+        set i = i + 1
+    let t3 = unix_time_ms()
+    print("1000 single parse_timestamp_with calls " + int_to_text(t3 - t2) + " ms")

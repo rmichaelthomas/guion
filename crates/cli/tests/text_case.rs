@@ -1,5 +1,8 @@
 //! `text_lower` and `text_upper` (artifact format 90): the Unicode default case mappings.
 
+#[path = "common/older_ops.rs"]
+mod older_ops;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -227,6 +230,7 @@ fn doc_lists_the_new_functions() {
 /// the older formats share, so only the instruction gate it tests can refuse it.
 fn before_labels(bytes: &[u8]) -> Vec<u8> {
     let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    older_ops::replace_newer_ops(&mut artifact);
     artifact.format_version = 105;
     artifact
         .to_bytes()

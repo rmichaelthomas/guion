@@ -24,7 +24,7 @@
     }
   ],
   "cli": {
-    "version": "guion 0.13.0 (artifact format 112, timezone data 2026c)",
+    "version": "guion 0.13.0 (artifact format 113, timezone data 2026c)",
     "commands": [
       "new",
       "check",

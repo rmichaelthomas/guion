@@ -881,6 +881,14 @@ pub(crate) fn is_world_operation(op: &guion_model::Op) -> bool {
             | Op::ParquetReadColumns
             | Op::ParquetWriteColumns
             | Op::Parquet(_)
+            | Op::Frames(
+                guion_model::FramesFunction::CsvReadColumnsWith
+                    | guion_model::FramesFunction::CsvOpenColumns
+                    | guion_model::FramesFunction::CsvNextColumns
+                    | guion_model::FramesFunction::ParquetRowGroups
+                    | guion_model::FramesFunction::ParquetReadColumnsGroups
+                    | guion_model::FramesFunction::FileWriteBytes,
+            )
             | Op::CsvOpen
             | Op::CsvNext
             | Op::CsvReadColumns

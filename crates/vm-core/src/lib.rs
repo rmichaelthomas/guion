@@ -47,6 +47,7 @@ pub use text_host::{run_radix_instruction, run_text_case_instruction};
 pub mod compress;
 #[allow(clippy::too_many_arguments)]
 pub mod compress_ops;
+pub mod csv_table;
 pub mod data;
 #[allow(
     clippy::needless_range_loop,
@@ -55,7 +56,9 @@ pub mod data;
     clippy::type_complexity
 )]
 pub mod deflate;
+pub mod frames_host;
 pub mod lz4;
+pub mod lz4_frame;
 #[allow(
     clippy::needless_range_loop,
     clippy::manual_memcpy,
@@ -65,6 +68,7 @@ pub mod lz4;
 pub mod lzma;
 mod pure_host;
 pub mod snappy;
+pub mod strptime;
 pub use pure_host::{
     entropy_error_value, file_error_result, http_error, run_pure_instruction,
     runtime_service_resource, runtime_text_path, service_error_value, service_result_value,
@@ -5764,6 +5768,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Xml(function) => function.op_name(),
         Op::Charset(function) => function.op_name(),
         Op::Parquet(function) => function.op_name(),
+        Op::Frames(function) => function.op_name(),
         Op::Zstd(function) => function.op_name(),
         Op::Brotli(function) => function.op_name(),
         Op::Deflate(function) => function.op_name(),

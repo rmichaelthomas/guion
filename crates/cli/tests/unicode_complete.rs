@@ -1,6 +1,9 @@
 //! The complete `std:unicode` (artifact format 103) run end to end through the compiler and the VM, and the
 //! format gate on its instructions.
 
+#[path = "common/older_ops.rs"]
+mod older_ops;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -132,6 +135,7 @@ fn the_new_instructions_need_format_103() {
 /// the older formats share, so only the instruction gate it tests can refuse it.
 fn before_labels(bytes: &[u8]) -> Vec<u8> {
     let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    older_ops::replace_newer_ops(&mut artifact);
     artifact.format_version = 105;
     artifact
         .to_bytes()

@@ -7,8 +7,8 @@ pub mod resources;
 use std::path::Path;
 
 pub use resources::{
-    CsvError, CsvRow, FileReaderHandle, FileReaderRegistry, ReaderError, ReaderErrorKind,
-    SourceLine, FILE_WRITER_BUFFER_BYTES,
+    ColumnsSource, CsvError, CsvRow, FileReaderHandle, FileReaderRegistry, NextColumnsError,
+    ReaderError, ReaderErrorKind, SourceLine, FILE_WRITER_BUFFER_BYTES,
 };
 
 pub use guion_vm_core::data::*;

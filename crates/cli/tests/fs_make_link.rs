@@ -1,6 +1,9 @@
 //! `fs_make_link` in `std:fs` (artifact format 91): a symbolic link whose target text is stored as
 //! given, created inside the file root.
 
+#[path = "common/older_ops.rs"]
+mod older_ops;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -306,6 +309,7 @@ fn a_recording_replays_without_touching_the_files() {
 /// the older formats share, so only the instruction gate it tests can refuse it.
 fn before_labels(bytes: &[u8]) -> Vec<u8> {
     let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    older_ops::replace_newer_ops(&mut artifact);
     artifact.format_version = 105;
     artifact
         .to_bytes()
