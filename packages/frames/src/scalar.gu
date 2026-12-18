@@ -11,16 +11,24 @@
 #   "text"       text             text
 #   "timestamp"  int              microseconds since 1970-01-01 UTC
 #   "duration"   int              signed microseconds
+#   "date"       int              days since 1970-01-01
+#   "time"       int              microseconds since midnight
+#   "decimal"    text             a decimal number as digits, `-1.50` (precision and scale from the digits)
 #   "bytes"      bytes            bytes
 #   "json"       json             any JSON value (also what a list, struct or map cell reads as)
 #   "missing"    (none)           no value; `missing` is true
 #
 # Every other field of a scalar holds a neutral value (0, 0.0, false, "", empty bytes, JSON null).
 
+import "std:text"
 import "std:time"
 import "std:json"
 import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
 import "frame.gu"
+import "kinds_category.gu"
+import "kinds_decimal.gu"
 
 pub record Scalar:
     kind: Text
@@ -57,6 +65,17 @@ pub fn scalar_timestamp(value: Instant) -> Scalar:
 pub fn scalar_duration(micros: Int) -> Scalar:
     return scalar_of("duration", micros, 0.0, false, "", no_bytes(), json_null(), false)
 
+# A calendar day as days since 1970-01-01, and a time of day as microseconds since midnight.
+pub fn scalar_date(days: Int) -> Scalar:
+    return scalar_of("date", days, 0.0, false, "", no_bytes(), json_null(), false)
+
+pub fn scalar_time(micros: Int) -> Scalar:
+    return scalar_of("time", micros, 0.0, false, "", no_bytes(), json_null(), false)
+
+# A decimal from its digits (`1.50`, `-0.005`, `42`).
+pub fn scalar_decimal(digits: Text) -> Scalar:
+    return scalar_of("decimal", 0, 0.0, false, digits, no_bytes(), json_null(), false)
+
 pub fn scalar_bytes(value: Bytes) -> Scalar:
     return scalar_of("bytes", 0, 0.0, false, "", value, json_null(), false)
 
@@ -92,11 +111,30 @@ pub fn column_get(column: Column, row: Int) -> Scalar:
         return scalar_of("timestamp", array_get(column_ints(column), row), 0.0, false, "", no_bytes(), json_null(), false)
     if kind == "bytes":
         return scalar_bytes(unwrap(column_get_bytes(column, row)))
+    if kind == "date":
+        return scalar_date(array_get(column_ints(column), row))
+    if kind == "time":
+        return scalar_time(array_get(column_ints(column), row))
+    if kind == "duration":
+        return scalar_duration(array_get(column_ints(column), row) * 1000000 // cal_unit_per_second(column_unit(column)))
+    if kind == "decimal":
+        return scalar_decimal(dec_text(decimal_unscaled(column, row), decimal_scale(column)))
+    if kind == "sparse":
+        return column_get(sparse_dense(column), row)
+    if kind == "category":
+        let values = column_category_values(column)
+        return column_get(values, row)
+    if kind_narrow_width(kind) > 0 and kind != "f32":
+        return scalar_i64(array_get(column_int_view(column), row))
+    if kind == "f32":
+        return scalar_f64(array_get(column_float_view(column), row))
+    if kind == "period":
+        return scalar_text(column_cell_text(column, row))
     return scalar_json(unwrap(json_parse(column_json_cell(column, row))))
 
 # A column of `rows` copies of `scalar`. A missing scalar gives an all-missing `f64` column
-# (pandas' all-`NaN` column). A `duration` scalar has no column kind yet and is `E_FRAME_KIND`; a
-# negative `rows` is `E_FRAME_SHAPE`.
+# (pandas' all-`NaN` column); a
+# negative `rows` is `E_FRAME_SHAPE`. `date`, `time`, `duration` and `decimal` scalars give those kinds.
 pub fn column_full(name: Text, scalar: Scalar, rows: Int) -> Result[Column, StdError]:
     if rows < 0:
         return Err(frame_error("E_FRAME_SHAPE", "column `" + name + "` cannot have " + int_to_text(rows) + " rows"))
@@ -108,6 +146,16 @@ pub fn column_full(name: Text, scalar: Scalar, rows: Int) -> Result[Column, StdE
         return Ok(column_from_bool(name, array_bool_full([rows], scalar.flag), array_bool_zeros([0])))
     if scalar.kind == "timestamp":
         return Ok(column_from_timestamp(name, array_i64_full([rows], scalar.int), array_bool_zeros([0])))
+    if scalar.kind == "duration":
+        return Ok(column_from_ints_kind(name, "duration", array_i64_full([rows], scalar.int), array_bool_zeros([0])))
+    if scalar.kind == "date":
+        return Ok(column_from_ints_kind(name, "date", array_i64_full([rows], scalar.int), array_bool_zeros([0])))
+    if scalar.kind == "time":
+        return Ok(column_from_ints_kind(name, "time", array_i64_full([rows], scalar.int), array_bool_zeros([0])))
+    if scalar.kind == "decimal":
+        let shape = decimal_shape(scalar.text)?
+        let one = column_decimal_unscaled(name, [Some(shape[0])], shape[1], shape[2])?
+        return Ok(column_take(one, array_i64_zeros([rows])))
     if scalar.kind == "text":
         return column_from_codes(name, array_i64_zeros([rows]), [scalar.text], array_bool_zeros([0]))
     if scalar.kind == "json":
@@ -123,11 +171,40 @@ pub fn column_full(name: Text, scalar: Scalar, rows: Int) -> Result[Column, StdE
 # The text of a scalar as `frame_show` writes a cell: `NA` when missing, `2.0` for a float, the
 # text itself for text, a timestamp to the second (with its fraction when it has one), `0x` and
 # hexadecimal digits for bytes, the JSON text for a json value, microseconds for a duration.
+# The unscaled integer, precision and scale of a decimal written in digits.
+fn decimal_shape(digits: Text) -> Result[List[Int], StdError]:
+    var text = digits
+    var negative = false
+    if text_starts_with(text, "-"):
+        set negative = true
+        set text = text_slice(text, 1, len(text))
+    var whole = text
+    var fraction = ""
+    match text_index_of(text, "."):
+        Some(at):
+            set whole = text_slice(text, 0, at)
+            set fraction = text_slice(text, at + 1, len(text))
+        None:
+            let nothing = 0
+    match text_parse_integer(whole + fraction):
+        Ok(value):
+            var unscaled = value
+            if negative:
+                set unscaled = -value
+            var precision = len(whole + fraction)
+            if precision < 1:
+                set precision = 1
+            return Ok([unscaled, precision, len(fraction)])
+        Err(problem):
+            return Err(frame_error("E_FRAME_VALUE", "`" + digits + "` is not a decimal number"))
+
 pub fn scalar_text_of(scalar: Scalar) -> Text:
     if scalar.kind == "missing":
         return "NA"
     if scalar.kind == "duration":
         return int_to_text(scalar.int)
+    if scalar.kind == "decimal":
+        return scalar.text
     if scalar.kind == "json":
         return json_stringify(scalar.json)
     let one = unwrap(column_full("", scalar, 1))
@@ -175,6 +252,50 @@ pub fn column_set(column: Column, row: Int, scalar: Scalar) -> Result[Column, St
                 set dictionary = list_push(dictionary, scalar.text)
         let made = column_from_codes(column_name(column), array_set(column_codes(column), row, code), dictionary, now)?
         return Ok(column_with_meta_map(made, column_meta(column)))
+    if kind == "date" and scalar.kind == "date":
+        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), "date", array_set(column_ints(column), row, scalar.int), now), column_meta(column)))
+    if kind == "time" and scalar.kind == "time":
+        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), "time", array_set(column_ints(column), row, scalar.int), now), column_meta(column)))
+    if kind == "duration" and scalar.kind == "duration":
+        let ticks = scalar.int * cal_unit_per_second(column_unit(column)) // 1000000
+        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), "duration", array_set(column_ints(column), row, ticks), now), column_meta(column)))
+    if kind_narrow_width(kind) > 0 and kind != "f32" and scalar.kind == "i64":
+        let made = column_from_narrow(column_name(column), kind, array_set(column_int_view(column), row, scalar.int), now)?
+        return Ok(column_with_meta_map(made, column_meta(column)))
+    if kind == "f32" and (scalar.kind == "f64" or scalar.kind == "i64"):
+        var value = scalar.float
+        if scalar.kind == "i64":
+            set value = int_to_float(scalar.int)
+        return Ok(column_with_meta_map(column_from_f32(column_name(column), array_set(column_float_view(column), row, value), now), column_meta(column)))
+    if kind == "decimal" and (scalar.kind == "decimal" or scalar.kind == "i64"):
+        var digits = scalar.text
+        if scalar.kind == "i64":
+            set digits = int_to_text(scalar.int)
+        let shape = decimal_shape(digits)?
+        let scale = decimal_scale(column)
+        if shape[2] > scale:
+            return Err(frame_error("E_FRAME_VALUE", "`" + digits + "` has more fractional digits than column `" + column_name(column) + "` (scale " + int_to_text(scale) + ")"))
+        var items: List[Option[Int]] = []
+        var slot = 0
+        while slot < rows:
+            if slot == row:
+                set items = list_push(items, Some(decimal_rescale(shape[0], shape[2], scale)))
+            else if array_get(valid, slot):
+                set items = list_push(items, Some(decimal_unscaled(column, slot)))
+            else:
+                set items = list_push(items, None)
+            set slot = slot + 1
+        return column_decimal_unscaled(column_name(column), items, column_decimal_precision(column), scale)
+    if kind == "category":
+        let wanted = scalar_text_of(scalar)
+        let dictionary = column_dictionary(column)
+        match list_index_of(dictionary, wanted):
+            Some(code):
+                return Ok(category_with_codes(column, array_set(column_codes(column), row, code), now))
+            None:
+                return Err(frame_error("E_FRAME_VALUE", "`" + wanted + "` is not a category of column `" + column_name(column) + "`"))
+    if kind == "sparse":
+        return column_set(sparse_dense(column), row, scalar)
     # Another pairing: the column becomes json, and the scalar joins it as a JSON value.
     var plain = scalar
     if scalar.kind == "i64":
@@ -203,6 +324,9 @@ fn set_json(column: Column, row: Int, value: Json) -> Result[Column, StdError]:
             set items = list_push(items, column_get_json(column, at))
         set at = at + 1
     return Ok(column_with_meta_map(column_json_opt(column_name(column), items), column_meta(column)))
+
+fn category_with_codes(column: Column, codes: Array[i64], valid: Array[bool]) -> Column:
+    return column_with_valid(Column(column.name, column.kind, column.ints, column.floats, column.flags, codes, column.dictionary, column.valid, column.offsets, column.data, column.children, column.meta), valid)
 
 # The cell at `row` of the column `name` (`E_FRAME_COLUMN` for an unknown name, `E_FRAME_INDEX` for
 # a row out of range), as `Series.iloc[i]` and `DataFrame.iat`.

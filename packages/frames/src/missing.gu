@@ -1,0 +1,464 @@
+# Missing data: fill, forward and backward fill, drop with options, replace, row counts, combine_first
+# and update. Interpolation is in `interpolate.gu`.
+#
+# Every function works on any column kind. Where a value is put into a column the rule is `kind_common`'s
+# (`fillna(0)` on an `i64` column stays `i64`, `fillna(0.5)` makes it `f64`, a value of another kind
+# makes a `json` column, as pandas' `object`).
+
+import "std:text"
+import "std:regex"
+import "arith.gu"
+import "column.gu"
+import "cast.gu"
+import "common.gu"
+import "convert.gu"
+import "frame.gu"
+import "group.gu"
+import "kinds.gu"
+import "kinds_category.gu"
+import "scalar.gu"
+
+fn pick_rows(column: Column, picks: Array[i64]) -> Column:
+    return column_take_or_missing(column, picks)
+
+fn row_numbers(rows: Int) -> Array[i64]:
+    return array_i64_range(0, rows, 1)
+
+# The two columns as one kind: a column that is all missing takes the other's kind, `i64` and `f64` meet at
+# `f64`, differing kinds at `json` (pandas' `object`).
+fn unify(a: Column, b: Column) -> Result[List[Column], StdError]:
+    if column_kind(a) == column_kind(b):
+        return Ok([a, b])
+    if column_len(b) == column_missing(b):
+        return Ok([a, column_take_or_missing(a, array_i64_full([column_len(b)], -1))])
+    if column_len(a) == column_missing(a):
+        return Ok([column_take_or_missing(b, array_i64_full([column_len(a)], -1)), b])
+    let common = kind_common(column_kind(a), column_kind(b))?
+    if common == "json":
+        return Ok([column_to_json(a), column_to_json(b)])
+    return Ok([column_cast(a, common)?, column_cast(b, common)?])
+
+fn concat_two(a: Column, b: Column) -> Result[Column, StdError]:
+    let both = unify(a, b)?
+    return column_concat([both[0], both[1]])
+
+# `column` where `mask` is false, `other` (a column of the same length) where it is true, whatever the kinds.
+fn choose(column: Column, mask: Array[bool], other: Column) -> Result[Column, StdError]:
+    let rows = column_len(column)
+    if column_len(other) != rows:
+        return Err(frame_error("E_FRAME_SHAPE", "column `" + column_name(other) + "` has " + int_to_text(column_len(other)) + " rows, column `" + column_name(column) + "` has " + int_to_text(rows)))
+    let both = unify(column, other)?
+    let joined = column_concat([both[0], both[1]])?
+    let own = row_numbers(rows)
+    let picks = array_where(mask, array_add_scalar(own, rows), own)
+    return Ok(column_rename(column_take(joined, picks), column_name(column)))
+
+# ---- NA-01: fill ------------------------------------------------------------------------------------------
+
+fn fill_category(column: Column, scalar: Scalar) -> Result[Column, StdError]:
+    var result = column
+    var row = 0
+    while row < column_len(column):
+        if not array_get(column_valid(column), row):
+            set result = column_set(result, row, scalar)?
+        set row = row + 1
+    return Ok(result)
+
+# `fillna(value)`: a missing row takes `scalar`, of any kind. A category column only takes one of its
+# categories (`E_FRAME_VALUE` otherwise, as pandas).
+pub fn column_fill(column: Column, scalar: Scalar) -> Result[Column, StdError]:
+    if column_missing(column) == 0 or scalar_is_missing(scalar):
+        return Ok(column)
+    if column_kind(column) == "category":
+        return fill_category(column, scalar)
+    let constant = column_full(column_name(column), scalar, column_len(column))?
+    return choose(column, array_not(column_valid(column)), constant)
+
+fn choose_missing(column: Column, other: Column) -> Result[Column, StdError]:
+    return choose(column, array_not(column_valid(column)), other)
+
+# `Series.fillna(other)`: a missing row takes the value of `other` at the same position.
+pub fn column_fill_column(column: Column, other: Column) -> Result[Column, StdError]:
+    if column_missing(column) == 0:
+        return Ok(column)
+    let rows = column_len(column)
+    var mask = array_not(column_valid(column))
+    return choose(column, mask, other)
+
+# `fillna(value, limit=n)`: only the first `limit` missing rows are filled.
+pub fn column_fill_limit(column: Column, scalar: Scalar, limit: Int) -> Result[Column, StdError]:
+    if limit < 0:
+        return Err(value_error("limit must be at least 0"))
+    var allowed: List[Bool] = []
+    var seen = 0
+    var row = 0
+    while row < column_len(column):
+        if array_get(column_valid(column), row):
+            set allowed = list_push(allowed, false)
+        else:
+            set seen = seen + 1
+            set allowed = list_push(allowed, seen <= limit)
+        set row = row + 1
+    if column_len(column) == 0:
+        return Ok(column)
+    let constant = column_full(column_name(column), scalar, column_len(column))?
+    return choose(column, array_bool(allowed), constant)
+
+# `DataFrame.fillna({"a": 0, "b": "x"})`: each named column filled with its scalar.
+pub fn frame_fill(frame: Frame, values: Map[Text, Scalar]) -> Result[Frame, StdError]:
+    var result = frame
+    for name in values:
+        let column = frame_column(result, name)?
+        let scalar = unwrap(map_get(values, name))
+        set result = frame_with_column(result, column_fill(column, scalar)?)?
+    return Ok(result)
+
+# ---- NA-02: forward and backward fill ---------------------------------------------------------------------
+
+# For each row the row to copy: itself when present, else the last (`forward`) or next present row within
+# `limit` rows and `area` (`inside`: only between present values; `outside`: only beyond them; empty:
+# anywhere); -1 where nothing fills it. (Kernel candidate: `array_ffill_index`.)
+fn fill_picks(valid: Array[bool], forward: Bool, limit: Option[Int], area: Text) -> Array[i64]:
+    let n = array_size(valid)
+    var first_valid = -1
+    var last_valid = -1
+    var i = 0
+    while i < n:
+        if array_get(valid, i):
+            if first_valid < 0:
+                set first_valid = i
+            set last_valid = i
+        set i = i + 1
+    var picks: List[Int] = []
+    var source = -1
+    var run = 0
+    var cap = n + 1
+    match limit:
+        Some(value):
+            set cap = value
+        None:
+            let nothing = 0
+    var step = 0
+    while step < n:
+        var at = step
+        if not forward:
+            set at = n - 1 - step
+        if array_get(valid, at):
+            set source = at
+            set run = 0
+            set picks = list_push(picks, at)
+        else:
+            set run = run + 1
+            var allowed = source >= 0 and run <= cap
+            if allowed and area == "inside":
+                set allowed = at > first_valid and at < last_valid
+            else if allowed and area == "outside":
+                set allowed = at < first_valid or at > last_valid
+            if allowed:
+                set picks = list_push(picks, source)
+            else:
+                set picks = list_push(picks, -1)
+        set step = step + 1
+    if forward:
+        return array_i64(picks)
+    var reversed: List[Int] = []
+    var index = n - 1
+    while index >= 0:
+        set reversed = list_push(reversed, picks[index])
+        set index = index - 1
+    return array_i64(reversed)
+
+fn directional_fill(column: Column, forward: Bool, limit: Option[Int], area: Text) -> Result[Column, StdError]:
+    if area != "" and area != "inside" and area != "outside":
+        return Err(value_error("limit_area is `inside`, `outside` or empty, got `" + area + "`"))
+    match limit:
+        Some(value):
+            if value < 1:
+                return Err(value_error("limit must be at least 1"))
+        None:
+            let nothing = 0
+    if column_missing(column) == 0:
+        return Ok(column)
+    return Ok(pick_rows(column, fill_picks(column_valid(column), forward, limit, area)))
+
+# `ffill()` and `bfill()`: a missing row takes the last (next) present value.
+pub fn column_ffill(column: Column) -> Result[Column, StdError]:
+    return directional_fill(column, true, None, "")
+
+pub fn column_bfill(column: Column) -> Result[Column, StdError]:
+    return directional_fill(column, false, None, "")
+
+# `ffill(limit=, limit_area=)`: at most `limit` consecutive rows are filled; `limit_area` `inside` fills only
+# between present values, `outside` only beyond the first and last (empty: both).
+pub fn column_ffill_with(column: Column, limit: Option[Int], limit_area: Text) -> Result[Column, StdError]:
+    return directional_fill(column, true, limit, limit_area)
+
+pub fn column_bfill_with(column: Column, limit: Option[Int], limit_area: Text) -> Result[Column, StdError]:
+    return directional_fill(column, false, limit, limit_area)
+
+fn frame_directional(frame: Frame, names: List[Text], forward: Bool) -> Result[Frame, StdError]:
+    var result = frame
+    var chosen = names
+    if len(names) == 0:
+        set chosen = frame_names(frame)
+    for name in chosen:
+        let column = frame_column(result, name)?
+        set result = frame_with_column(result, directional_fill(column, forward, None, "")?)?
+    return Ok(result)
+
+# `DataFrame.ffill()` / `bfill()` over the named columns (all when `names` is empty).
+pub fn frame_ffill(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    return frame_directional(frame, names, true)
+
+pub fn frame_bfill(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    return frame_directional(frame, names, false)
+
+# ---- NA-03: dropna options ----------------------------------------------------------------------------------
+
+fn present_counts(frame: Frame, names: List[Text]) -> Result[Array[i64], StdError]:
+    var counts = array_i64_zeros([frame_rows(frame)])
+    for name in names:
+        let column = frame_column(frame, name)?
+        set counts = array_add(counts, array_to_i64(column_valid(column)))
+    return Ok(counts)
+
+# `dropna(how=, thresh=, subset=)`: rows are kept when they have a value in at least one (`how` `all`) or in
+# every (`any`) column of `names` (all columns when empty), or in at least `thresh` of them when `thresh`
+# is given (it replaces `how`).
+pub fn frame_drop_missing_with(frame: Frame, names: List[Text], how: Text, thresh: Option[Int]) -> Result[Frame, StdError]:
+    if how != "any" and how != "all":
+        return Err(value_error("how is `any` or `all`, got `" + how + "`"))
+    var chosen = names
+    if len(names) == 0:
+        set chosen = frame_names(frame)
+    let counts = present_counts(frame, chosen)?
+    var needed = 1
+    if how == "any":
+        set needed = len(chosen)
+    match thresh:
+        Some(value):
+            set needed = value
+        None:
+            let nothing = 0
+    return frame_filter(frame, array_ge_scalar(counts, needed))
+
+# `dropna(axis=1, how=, thresh=)`: columns kept when they have a value in every row (`any`) or in some row
+# (`all`), or in at least `thresh` rows.
+pub fn frame_drop_missing_columns(frame: Frame, how: Text, thresh: Option[Int]) -> Result[Frame, StdError]:
+    if how != "any" and how != "all":
+        return Err(value_error("how is `any` or `all`, got `" + how + "`"))
+    var keep: List[Text] = []
+    for column in frame.columns:
+        let present = column_len(column) - column_missing(column)
+        var needed = 1
+        if how == "any":
+            set needed = column_len(column)
+        match thresh:
+            Some(value):
+                set needed = value
+            None:
+                let nothing = 0
+        if present >= needed:
+            set keep = list_push(keep, column_name(column))
+    return frame_select(frame, keep)
+
+# ---- NA-07: counts ------------------------------------------------------------------------------------------------
+
+pub fn column_has_missing(column: Column) -> Bool:
+    return column_missing(column) > 0
+
+# `DataFrame.count(axis=1)`: the number of present values among `names` (all columns when empty) in each row.
+pub fn frame_count_rows(frame: Frame, names: List[Text]) -> Result[Column, StdError]:
+    var chosen = names
+    if len(names) == 0:
+        set chosen = frame_names(frame)
+    return Ok(column_from_i64("count", present_counts(frame, chosen)?, array_bool_zeros([0])))
+
+# ---- NA-06: replace -----------------------------------------------------------------------------------------------
+
+fn matches_scalar(column: Column, old: Scalar) -> Result[Array[bool], StdError]:
+    if scalar_is_missing(old):
+        return Ok(array_not(column_valid(column)))
+    let constant = column_full(column_name(column), old, column_len(column))?
+    return column_compare_columns(column, "==", constant)
+
+fn replace_where(column: Column, mask: Array[bool], new: Scalar) -> Result[Column, StdError]:
+    if column_len(column) == 0 or not array_any(mask):
+        return Ok(column)
+    if scalar_is_missing(new):
+        return Ok(column_with_valid(column, array_and(column_valid(column), array_not(mask))))
+    let constant = column_full(column_name(column), new, column_len(column))?
+    return choose(column, mask, constant)
+
+# `replace(old, new)`: every cell equal to `old` becomes `new` (a missing `old` replaces the missing cells).
+pub fn column_replace(column: Column, old: Scalar, new: Scalar) -> Result[Column, StdError]:
+    let mask = matches_scalar(column, old)?
+    return replace_where(column, mask, new)
+
+# `replace([a, b], [x, y])` and `replace({a: x, b: y})`: simultaneous, each cell replaced at most once.
+pub fn column_replace_map(column: Column, olds: List[Scalar], news: List[Scalar]) -> Result[Column, StdError]:
+    if len(olds) != len(news):
+        return Err(value_error("replace needs as many new values as old values"))
+    var result = column
+    var claimed = array_bool_zeros([column_len(column)])
+    var at = 0
+    while at < len(olds):
+        let mask = array_and(matches_scalar(column, olds[at])?, array_not(claimed))
+        set result = replace_where(result, mask, news[at])?
+        set claimed = array_or(claimed, mask)
+        set at = at + 1
+    return Ok(result)
+
+# `replace(pattern, repl, regex=True)`: text cells with `pattern` replaced (`\1` and `\g<name>` in `repl`).
+pub fn column_replace_regex(column: Column, pattern: Text, repl: Text) -> Result[Column, StdError]:
+    if column_kind(column) != "text" and column_kind(column) != "category":
+        return Err(kind_failure(column, "text"))
+    var table: List[Text] = []
+    for entry in column_dictionary(column):
+        match regex_sub(pattern, entry, repl, 0):
+            Ok(done):
+                set table = list_push(table, done)
+            Err(problem):
+                return Err(value_error("invalid pattern: " + problem.message))
+    var out: List[Option[Text]] = []
+    var row = 0
+    while row < column_len(column):
+        if array_get(column_valid(column), row):
+            set out = list_push(out, Some(table[array_get(column_codes(column), row)]))
+        else:
+            set out = list_push(out, None)
+        set row = row + 1
+    return Ok(column_text_opt(column_name(column), out))
+
+# `df.replace({"col": {old: new}})` for one column.
+pub fn frame_replace_column(frame: Frame, name: Text, old: Scalar, new: Scalar) -> Result[Frame, StdError]:
+    let column = frame_column(frame, name)?
+    return frame_with_column(frame, column_replace(column, old, new)?)
+
+# `df.replace(old, new)` over every column (`names` empty) or the named ones.
+pub fn frame_replace(frame: Frame, names: List[Text], old: Scalar, new: Scalar) -> Result[Frame, StdError]:
+    var chosen = names
+    if len(names) == 0:
+        set chosen = frame_names(frame)
+    var result = frame
+    for name in chosen:
+        let column = frame_column(result, name)?
+        set result = frame_with_column(result, column_replace(column, old, new)?)?
+    return Ok(result)
+
+# ---- NA-09: combine_first, update -----------------------------------------------------------------------------------
+
+fn index_key(frame: Frame, row: Int) -> Text:
+    var parts: List[Text] = []
+    for column in frame_index_columns(frame):
+        set parts = list_push(parts, column_cell_text(column, row))
+    return text_join(parts, "\u{1f}")
+
+# The rows of `b` that line up with each row of `a` (-1 for none): by position without an index, by the
+# index columns otherwise (both frames must name the same index columns).
+fn alignment(a: Frame, b: Frame) -> Result[Array[i64], StdError]:
+    var out: List[Int] = []
+    if len(a.index) == 0 and len(b.index) == 0:
+        var row = 0
+        while row < frame_rows(a):
+            if row < frame_rows(b):
+                set out = list_push(out, row)
+            else:
+                set out = list_push(out, -1)
+            set row = row + 1
+        return Ok(array_i64(out))
+    if a.index != b.index:
+        return Err(frame_error("E_FRAME_SHAPE", "the frames have different index columns"))
+    var positions: Map[Text, Int] = {}
+    var row = 0
+    while row < frame_rows(b):
+        set positions = map_set(positions, index_key(b, row), row)
+        set row = row + 1
+    set row = 0
+    while row < frame_rows(a):
+        match map_get(positions, index_key(a, row)):
+            Some(found):
+                set out = list_push(out, found)
+            None:
+                set out = list_push(out, -1)
+        set row = row + 1
+    return Ok(array_i64(out))
+
+# `a.combine_first(b)`: the values of `a`, where missing the values of `b`; the rows and columns of both
+# (rows of `b` that `a` lacks are added at the end, columns of `b` that `a` lacks follow `a`'s).
+pub fn frame_combine_first(a: Frame, b: Frame) -> Result[Frame, StdError]:
+    let lined = alignment(a, b)?
+    var columns: List[Column] = []
+    var extra_rows: List[Int] = []
+    var covered = array_bool_zeros([frame_rows(b)])
+    var row = 0
+    while row < array_size(lined):
+        if array_get(lined, row) >= 0:
+            set covered = array_set(covered, array_get(lined, row), true)
+        set row = row + 1
+    set row = 0
+    while row < frame_rows(b):
+        if not array_get(covered, row):
+            set extra_rows = list_push(extra_rows, row)
+        set row = row + 1
+    var names = frame_names(a)
+    for name in frame_names(b):
+        if not list_contains(names, name):
+            set names = list_push(names, name)
+    for name in names:
+        var own: Option[Column] = None
+        var theirs: Option[Column] = None
+        match frame_column(a, name):
+            Ok(found):
+                set own = Some(found)
+            Err(problem):
+                let nothing = 0
+        match frame_column(b, name):
+            Ok(found):
+                set theirs = Some(found)
+            Err(problem):
+                let nothing = 0
+        let rows_a = frame_rows(a)
+        var base: Column = column_full(name, scalar_missing(), rows_a)?
+        match own:
+            Some(found):
+                set base = found
+            None:
+                let nothing = 0
+        var merged = base
+        match theirs:
+            Some(found):
+                let aligned = pick_rows(found, lined)
+                set merged = choose_missing(base, aligned)?
+                if len(extra_rows) > 0:
+                    let tail = pick_rows(found, array_i64(extra_rows))
+                    set merged = concat_two(merged, column_rename(tail, name))?
+            None:
+                if len(extra_rows) > 0:
+                    let tail = column_full(name, scalar_missing(), len(extra_rows))?
+                    set merged = concat_two(merged, tail)?
+        set columns = list_push(columns, column_rename(merged, name))
+    var result = frame_new(columns)?
+    if len(a.index) > 0:
+        # index columns of the extra rows come from `b`
+        set result = frame_with_index(result, a.index)?
+    return Ok(result)
+
+# `a.update(b, overwrite=)`: in place of `a`'s rows (matched by position or index) the values of `b`
+# that are present; with `overwrite` false only where `a` is missing. Rows and columns of `b` that `a`
+# lacks are ignored.
+pub fn frame_update(frame: Frame, other: Frame, overwrite: Bool) -> Result[Frame, StdError]:
+    let lined = alignment(frame, other)?
+    var result = frame
+    for name in frame_names(frame):
+        match frame_column(other, name):
+            Ok(found):
+                let own = frame_column(frame, name)?
+                let aligned = pick_rows(found, lined)
+                if overwrite:
+                    set result = frame_with_column(result, choose(own, column_valid(aligned), aligned)?)?
+                else:
+                    set result = frame_with_column(result, choose(own, array_and(array_not(column_valid(own)), column_valid(aligned)), aligned)?)?
+            Err(problem):
+                let nothing = 0
+    return Ok(result)

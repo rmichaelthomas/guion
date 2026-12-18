@@ -1,0 +1,824 @@
+# `pd.to_datetime` in full: strptime formats of Python's directives (`%Y %y %m %d %e %H %I %M %S %f %p %a
+# %A %b %B %h %j %z %Z %U %W %w %u %G %g %V %%`, `%T %F %D %R`), ISO 8601, `mixed` (each value read on
+# its own, `dayfirst` and `yearfirst` deciding the order of ambiguous numbers), numbers since an
+# origin in a unit (Excel serial dates are `unit` `D` from `1899-12-30`), a frame of year/month/day
+# columns, `errors` of `raise` or `coerce`. Pure Guion: no dependence on `std:time`'s parser.
+
+import "std:text"
+import "std:regex"
+import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+import "frame.gu"
+
+# `format`: empty (ISO 8601 and the common layouts), `ISO8601`, `mixed` or a strptime format. `errors`:
+# `raise` (the first value that does not read is `E_FRAME_VALUE`) or `coerce` (missing). `dayfirst` /
+# `yearfirst` order ambiguous numbers. `utc` tags the result UTC. `unit` (`D s ms us ns`, empty is `ns`)
+# and `origin` (`unix` or a date text) read numbers. `exact` false lets `format` match anywhere in the text.
+pub record DatetimeOptions:
+    format: Text
+    errors: Text
+    dayfirst: Bool
+    yearfirst: Bool
+    utc: Bool
+    unit: Text
+    origin: Text
+    exact: Bool
+
+pub fn datetime_options() -> DatetimeOptions:
+    return DatetimeOptions("", "raise", false, false, false, "", "unix", true)
+
+pub fn datetime_with_format(options: DatetimeOptions, value: Text) -> DatetimeOptions:
+    return DatetimeOptions(value, options.errors, options.dayfirst, options.yearfirst, options.utc, options.unit, options.origin, options.exact)
+
+pub fn datetime_with_errors(options: DatetimeOptions, value: Text) -> DatetimeOptions:
+    return DatetimeOptions(options.format, value, options.dayfirst, options.yearfirst, options.utc, options.unit, options.origin, options.exact)
+
+pub fn datetime_with_dayfirst(options: DatetimeOptions, value: Bool) -> DatetimeOptions:
+    return DatetimeOptions(options.format, options.errors, value, options.yearfirst, options.utc, options.unit, options.origin, options.exact)
+
+pub fn datetime_with_yearfirst(options: DatetimeOptions, value: Bool) -> DatetimeOptions:
+    return DatetimeOptions(options.format, options.errors, options.dayfirst, value, options.utc, options.unit, options.origin, options.exact)
+
+pub fn datetime_with_utc(options: DatetimeOptions, value: Bool) -> DatetimeOptions:
+    return DatetimeOptions(options.format, options.errors, options.dayfirst, options.yearfirst, value, options.unit, options.origin, options.exact)
+
+pub fn datetime_with_unit(options: DatetimeOptions, value: Text) -> DatetimeOptions:
+    return DatetimeOptions(options.format, options.errors, options.dayfirst, options.yearfirst, options.utc, value, options.origin, options.exact)
+
+pub fn datetime_with_origin(options: DatetimeOptions, value: Text) -> DatetimeOptions:
+    return DatetimeOptions(options.format, options.errors, options.dayfirst, options.yearfirst, options.utc, options.unit, value, options.exact)
+
+pub fn datetime_with_exact(options: DatetimeOptions, value: Bool) -> DatetimeOptions:
+    return DatetimeOptions(options.format, options.errors, options.dayfirst, options.yearfirst, options.utc, options.unit, options.origin, value)
+
+# ---- Fields and their resolution ------------------------------------------------------------------------
+
+# What a text read: nanoseconds since 1970-01-01 in UTC and whether it carried an offset.
+record Reading:
+    nanos: Int
+    aware: Bool
+
+fn field(fields: Map[Text, Int], key: Text, fallback: Int) -> Int:
+    match map_get(fields, key):
+        Some(value):
+            return value
+        None:
+            return fallback
+
+fn has_field(fields: Map[Text, Int], key: Text) -> Bool:
+    return map_has(fields, key)
+
+fn bad(text: Text, why: Text) -> Text:
+    return "`" + text + "` " + why
+
+fn two_digit_year(value: Int) -> Int:
+    if value < 69:
+        return 2000 + value
+    return 1900 + value
+
+# The fields of `Y M D h m s nano offset` and the ISO or week-number extras to a count of nanoseconds.
+fn resolve(fields: Map[Text, Int], text: Text) -> Result[Reading, Text]:
+    var year = field(fields, "year", 1900)
+    var month = field(fields, "month", 1)
+    var day = field(fields, "day", 1)
+    var hour = field(fields, "hour", 0)
+    if has_field(fields, "hour12"):
+        set hour = field(fields, "hour12", 12) % 12
+        if field(fields, "pm", 0) == 1:
+            set hour = hour + 12
+    let minute = field(fields, "minute", 0)
+    let second = field(fields, "second", 0)
+    let nano = field(fields, "nano", 0)
+    if month < 1 or month > 12:
+        return Err(bad(text, "has a month outside 1 to 12"))
+    if hour > 23 or minute > 59 or second > 59:
+        return Err(bad(text, "has a time of day out of range"))
+    var days = 0
+    if has_field(fields, "yday"):
+        let yday = field(fields, "yday", 1)
+        let length = 365 + cal_is_leap_int(year)
+        if yday < 1 or yday > length:
+            return Err(bad(text, "has a day of the year out of range"))
+        set days = cal_days_from_civil(year, 1, 1) + yday - 1
+    else if has_field(fields, "isoweek"):
+        let iso_year = field(fields, "isoyear", year)
+        let jan4 = cal_days_from_civil(iso_year, 1, 4)
+        let monday = jan4 - cal_weekday(jan4)
+        set days = monday + (field(fields, "isoweek", 1) - 1) * 7 + (field(fields, "isoday", 1) - 1)
+    else if has_field(fields, "uweek") or has_field(fields, "wweek"):
+        # Python's _strptime: week 0 is the days before the first Sunday (`%U`) or Monday (`%W`).
+        let jan1 = cal_days_from_civil(year, 1, 1)
+        var weekday = field(fields, "weekday", 0)
+        var week = field(fields, "wweek", 0)
+        var first_weekday = cal_weekday(jan1)
+        if has_field(fields, "uweek"):
+            set week = field(fields, "uweek", 0)
+            set weekday = (weekday + 1) % 7
+            set first_weekday = (first_weekday + 1) % 7
+        let week_zero_length = (7 - first_weekday) % 7
+        if week == 0:
+            set days = jan1 + weekday - first_weekday
+        else:
+            set days = jan1 + week_zero_length + 7 * (week - 1) + weekday
+    else:
+        if day < 1 or day > cal_days_in_month(year, month):
+            return Err(bad(text, "has a day outside the month"))
+        set days = cal_days_from_civil(year, month, day)
+    let offset = field(fields, "offset", 0)
+    let seconds = days * 86400 + hour * 3600 + minute * 60 + second - offset * 60
+    return Ok(Reading(seconds * 1000000000 + nano, has_field(fields, "offset")))
+
+fn cal_is_leap_int(year: Int) -> Int:
+    if cal_is_leap(year):
+        return 1
+    return 0
+
+# ---- strptime ----------------------------------------------------------------------------------------------------
+
+fn is_digit(c: Text) -> Bool:
+    return c >= "0" and c <= "9"
+
+# Up to `most` digits (at least `least`) from `at`; the value and the next position, or -1.
+fn read_digits(chars: List[Text], at: Int, least: Int, most: Int) -> List[Int]:
+    var value = 0
+    var count = 0
+    while at + count < len(chars) and count < most and is_digit(chars[at + count]):
+        set value = value * 10 + digit_value(chars[at + count])
+        set count = count + 1
+    if count < least:
+        return [0, -1]
+    return [value, at + count]
+
+fn digit_value(c: Text) -> Int:
+    var out = 0
+    var at = 0
+    for d in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]:
+        if d == c:
+            set out = at
+        set at = at + 1
+    return out
+
+fn lower_ascii(c: Text) -> Text:
+    return text_lower(c)
+
+fn starts_at(chars: List[Text], at: Int, word: Text) -> Bool:
+    let wanted = text_chars(word)
+    if at + len(wanted) > len(chars):
+        return false
+    var i = 0
+    while i < len(wanted):
+        if text_lower(chars[at + i]) != text_lower(wanted[i]):
+            return false
+        set i = i + 1
+    return true
+
+# The index of the name (full names are tried before abbreviations) matching at `at` and its length.
+fn read_name(chars: List[Text], at: Int, full: List[Text], abbreviated: Bool) -> List[Int]:
+    var index = 0
+    for name in full:
+        if starts_at(chars, at, name):
+            return [index, len(text_chars(name))]
+        set index = index + 1
+    set index = 0
+    for name in full:
+        let short = text_slice(name, 0, 3)
+        if starts_at(chars, at, short):
+            return [index, 3]
+        set index = index + 1
+    return [-1, 0]
+
+fn month_names() -> List[Text]:
+    return ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+fn day_names() -> List[Text]:
+    return ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+fn skip_spaces(chars: List[Text], at: Int) -> Int:
+    var next = at
+    while next < len(chars) and (chars[next] == " " or chars[next] == "\t" or chars[next] == "\n"):
+        set next = next + 1
+    return next
+
+# An offset `Z`, `+HH`, `+HHMM` or `+HH:MM` at `at`: minutes east of UTC and the next position, or the next
+# position -1.
+fn read_offset(chars: List[Text], at: Int) -> List[Int]:
+    if at < len(chars) and (chars[at] == "Z" or chars[at] == "z"):
+        return [0, at + 1]
+    if at >= len(chars) or (chars[at] != "+" and chars[at] != "-"):
+        return [0, -1]
+    var sign = 1
+    if chars[at] == "-":
+        set sign = -1
+    let hours = read_digits(chars, at + 1, 2, 2)
+    if hours[1] < 0:
+        return [0, -1]
+    var next = hours[1]
+    if next < len(chars) and chars[next] == ":":
+        set next = next + 1
+    let minutes = read_digits(chars, next, 2, 2)
+    if minutes[1] < 0:
+        return [sign * hours[0] * 60, hours[1]]
+    return [sign * (hours[0] * 60 + minutes[0]), minutes[1]]
+
+# Reads `format` against `chars` from `start`; the fields and the position after the last directive.
+fn strptime_at(chars: List[Text], start: Int, format: Text) -> Result[List[Map[Text, Int]], Text]:
+    let pattern = text_chars(format)
+    var fields: Map[Text, Int] = {}
+    var at = start
+    var p = 0
+    while p < len(pattern):
+        let c = pattern[p]
+        if c == " " or c == "\t" or c == "\n":
+            set at = skip_spaces(chars, at)
+            set p = p + 1
+        else if c != "%":
+            if at >= len(chars) or chars[at] != c:
+                return Err("does not match the format at position " + int_to_text(at))
+            set at = at + 1
+            set p = p + 1
+        else:
+            if p + 1 >= len(pattern):
+                return Err("the format ends with a lone `%`")
+            let d = pattern[p + 1]
+            set p = p + 2
+            if d == "%":
+                if at >= len(chars) or chars[at] != "%":
+                    return Err("expected `%` at position " + int_to_text(at))
+                set at = at + 1
+            else if d == "Y" or d == "G":
+                let r = read_digits(chars, at, 4, 4)
+                if r[1] < 0:
+                    return Err("expected a four digit year at position " + int_to_text(at))
+                if d == "Y":
+                    set fields = map_set(fields, "year", r[0])
+                else:
+                    set fields = map_set(fields, "isoyear", r[0])
+                set at = r[1]
+            else if d == "y" or d == "g":
+                let r = read_digits(chars, at, 2, 2)
+                if r[1] < 0:
+                    return Err("expected a two digit year at position " + int_to_text(at))
+                if d == "y":
+                    set fields = map_set(fields, "year", two_digit_year(r[0]))
+                else:
+                    set fields = map_set(fields, "isoyear", two_digit_year(r[0]))
+                set at = r[1]
+            else if d == "m" or d == "d" or d == "e" or d == "H" or d == "I" or d == "M" or d == "S" or d == "U" or d == "W" or d == "V":
+                var skipped = at
+                if d == "e":
+                    set skipped = skip_spaces(chars, at)
+                let r = read_digits(chars, skipped, 1, 2)
+                if r[1] < 0:
+                    return Err("expected a number for `%" + d + "` at position " + int_to_text(at))
+                var key = "month"
+                var low = 1
+                var high = 12
+                if d == "d" or d == "e":
+                    set key = "day"
+                    set high = 31
+                else if d == "H":
+                    set key = "hour"
+                    set low = 0
+                    set high = 23
+                else if d == "I":
+                    set key = "hour12"
+                    set high = 12
+                else if d == "M":
+                    set key = "minute"
+                    set low = 0
+                    set high = 59
+                else if d == "S":
+                    set key = "second"
+                    set low = 0
+                    set high = 61
+                else if d == "U":
+                    set key = "uweek"
+                    set low = 0
+                    set high = 53
+                else if d == "W":
+                    set key = "wweek"
+                    set low = 0
+                    set high = 53
+                else if d == "V":
+                    set key = "isoweek"
+                    set high = 53
+                if r[0] < low or r[0] > high:
+                    return Err("`%" + d + "` is out of range at position " + int_to_text(at))
+                var stored = r[0]
+                if d == "S" and stored == 60 or d == "S" and stored == 61:
+                    set stored = 59
+                set fields = map_set(fields, key, stored)
+                set at = r[1]
+            else if d == "j":
+                let r = read_digits(chars, at, 1, 3)
+                if r[1] < 0:
+                    return Err("expected a day of the year at position " + int_to_text(at))
+                set fields = map_set(fields, "yday", r[0])
+                set at = r[1]
+            else if d == "f":
+                let r = read_digits(chars, at, 1, 9)
+                if r[1] < 0:
+                    return Err("expected fractional seconds at position " + int_to_text(at))
+                var digits = r[1] - at
+                var value = r[0]
+                while digits < 9:
+                    set value = value * 10
+                    set digits = digits + 1
+                set fields = map_set(fields, "nano", value)
+                set at = r[1]
+            else if d == "p":
+                if starts_at(chars, at, "am"):
+                    set fields = map_set(fields, "pm", 0)
+                    set at = at + 2
+                else if starts_at(chars, at, "pm"):
+                    set fields = map_set(fields, "pm", 1)
+                    set at = at + 2
+                else:
+                    return Err("expected AM or PM at position " + int_to_text(at))
+            else if d == "b" or d == "B" or d == "h":
+                let r = read_name(chars, at, month_names(), true)
+                if r[0] < 0:
+                    return Err("expected a month name at position " + int_to_text(at))
+                set fields = map_set(fields, "month", r[0] + 1)
+                set at = at + r[1]
+            else if d == "a" or d == "A":
+                let r = read_name(chars, at, day_names(), true)
+                if r[0] < 0:
+                    return Err("expected a weekday name at position " + int_to_text(at))
+                set fields = map_set(fields, "weekday", r[0])
+                set fields = map_set(fields, "isoday", r[0] + 1)
+                set at = at + r[1]
+            else if d == "w" or d == "u":
+                let r = read_digits(chars, at, 1, 1)
+                if r[1] < 0:
+                    return Err("expected a weekday number at position " + int_to_text(at))
+                if d == "w":
+                    set fields = map_set(fields, "weekday", (r[0] + 6) % 7)
+                else:
+                    set fields = map_set(fields, "weekday", r[0] - 1)
+                    set fields = map_set(fields, "isoday", r[0])
+                set at = r[1]
+            else if d == "z":
+                let r = read_offset(chars, at)
+                if r[1] < 0:
+                    return Err("expected a UTC offset at position " + int_to_text(at))
+                set fields = map_set(fields, "offset", r[0])
+                set at = r[1]
+            else if d == "Z":
+                if starts_at(chars, at, "UTC"):
+                    set at = at + 3
+                    set fields = map_set(fields, "offset", 0)
+                else if starts_at(chars, at, "GMT"):
+                    set at = at + 3
+                    set fields = map_set(fields, "offset", 0)
+                else if starts_at(chars, at, "Z"):
+                    set at = at + 1
+                    set fields = map_set(fields, "offset", 0)
+                else:
+                    return Err("expected a time zone name at position " + int_to_text(at))
+            else if d == "F" or d == "T" or d == "D" or d == "R":
+                var expanded = "%Y-%m-%d"
+                if d == "T":
+                    set expanded = "%H:%M:%S"
+                else if d == "D":
+                    set expanded = "%m/%d/%y"
+                else if d == "R":
+                    set expanded = "%H:%M"
+                let inner = strptime_at(chars, at, expanded)?
+                set at = field(inner[0], "__end", at)
+                for key in ["year", "month", "day", "hour", "minute", "second"]:
+                    if has_field(inner[0], key):
+                        set fields = map_set(fields, key, field(inner[0], key, 0))
+            else:
+                return Err("`%" + d + "` is not a directive Guion reads")
+    return Ok([map_set(fields, "__end", at)])
+
+fn strptime(text: Text, format: Text, exact: Bool) -> Result[Reading, Text]:
+    let chars = text_chars(text)
+    var start = 0
+    while true:
+        match strptime_at(chars, start, format):
+            Ok(result):
+                if exact and field(result[0], "__end", 0) != len(chars):
+                    return Err(bad(text, "has unread text after the format"))
+                return resolve(result[0], text)
+            Err(why):
+                if exact or start >= len(chars):
+                    return Err(bad(text, why))
+        set start = start + 1
+    return Err(bad(text, "does not match"))
+
+# ---- Free-form text (ISO 8601 and the common layouts) ---------------------------------------------------------
+
+fn time_tail() -> Text:
+    return "(?:[T ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2})(?:[.,](\\d{1,9}))?)?\\s*([AaPp][Mm])?)?\\s*(Z|z|UTC|GMT|[+-]\\d{2}(?::?\\d{2})?)?\\s*$"
+
+fn group_int(found: RegexMatch, index: Int) -> Option[Int]:
+    if index > len(found.groups):
+        return None
+    match found.groups[index - 1]:
+        Some(group):
+            match text_parse_integer(group.text):
+                Ok(value):
+                    return Some(value)
+                Err(problem):
+                    return None
+        None:
+            return None
+
+fn group_str(found: RegexMatch, index: Int) -> Option[Text]:
+    if index > len(found.groups):
+        return None
+    match found.groups[index - 1]:
+        Some(group):
+            return Some(group.text)
+        None:
+            return None
+
+# Adds the time of day groups starting at `first` (hour, minute, second, fraction, am/pm, offset).
+fn time_fields(found: RegexMatch, first: Int, base: Map[Text, Int]) -> Result[Map[Text, Int], Text]:
+    var fields = base
+    match group_int(found, first):
+        Some(hour):
+            set fields = map_set(fields, "hour", hour)
+        None:
+            let nothing = 0
+    match group_int(found, first + 1):
+        Some(minute):
+            set fields = map_set(fields, "minute", minute)
+        None:
+            let nothing = 0
+    match group_int(found, first + 2):
+        Some(second):
+            set fields = map_set(fields, "second", second)
+        None:
+            let nothing = 0
+    match group_str(found, first + 3):
+        Some(fraction):
+            var digits = text_chars(fraction)
+            var value = 0
+            var count = 0
+            for d in digits:
+                set value = value * 10 + digit_value(d)
+                set count = count + 1
+            while count < 9:
+                set value = value * 10
+                set count = count + 1
+            set fields = map_set(fields, "nano", value)
+        None:
+            let nothing = 0
+    match group_str(found, first + 4):
+        Some(marker):
+            let hour = field(fields, "hour", 0)
+            if hour < 1 or hour > 12:
+                return Err("has an hour outside 1 to 12 next to AM or PM")
+            if text_lower(marker) == "pm":
+                set fields = map_set(fields, "hour", hour % 12 + 12)
+            else:
+                set fields = map_set(fields, "hour", hour % 12)
+        None:
+            let nothing = 0
+    match group_str(found, first + 5):
+        Some(zone):
+            let chars = text_chars(zone)
+            let r = read_offset(chars, 0)
+            if r[1] >= 0:
+                set fields = map_set(fields, "offset", r[0])
+            else:
+                set fields = map_set(fields, "offset", 0)
+        None:
+            let nothing = 0
+    return Ok(fields)
+
+fn month_number(name: Text) -> Int:
+    let chars = text_chars(name)
+    let r = read_name(chars, 0, month_names(), true)
+    if r[0] < 0:
+        return 0
+    return r[0] + 1
+
+fn try_pattern(text: Text, pattern: Text) -> Option[RegexMatch]:
+    match regex_find_match(pattern, text):
+        Ok(found):
+            return found
+        Err(problem):
+            return None
+
+fn flexible(text: Text, dayfirst: Bool, yearfirst: Bool) -> Result[Reading, Text]:
+    let tail = time_tail()
+    var fields: Map[Text, Int] = {}
+    # ISO 8601: 2024-03-01, 20240301, 2024-03-01T10:20:30.5Z (an ordinal date needs the format `%Y-%j`, as pandas)
+    match try_pattern(text, "^\\s*(\\d{4})-?(\\d{2})-?(\\d{2})" + tail):
+        Some(found):
+            set fields = map_set(fields, "year", unwrap(group_int(found, 1)))
+            set fields = map_set(fields, "month", unwrap(group_int(found, 2)))
+            set fields = map_set(fields, "day", unwrap(group_int(found, 3)))
+            match time_fields(found, 4, fields):
+                Ok(done):
+                    return resolve(done, text)
+                Err(why):
+                    return Err(bad(text, why))
+        None:
+            let nothing = 0
+    # numeric with separators: Y-M-D, M/D/Y, D/M/Y, D.M.Y
+    match try_pattern(text, "^\\s*(\\d{1,4})[-/.](\\d{1,2})[-/.](\\d{1,4})" + tail):
+        Some(found):
+            let a = unwrap(group_int(found, 1))
+            let b = unwrap(group_int(found, 2))
+            let c = unwrap(group_int(found, 3))
+            let first_text = unwrap(group_str(found, 1))
+            let last_text = unwrap(group_str(found, 3))
+            var year = 0
+            var month = 0
+            var day = 0
+            if len(first_text) == 4 or (yearfirst and len(first_text) <= 4 and len(last_text) <= 2 and len(first_text) == 2):
+                set year = a
+                set month = b
+                set day = c
+                if len(first_text) != 4:
+                    set year = two_digit_year(a)
+                if dayfirst and len(first_text) == 4:
+                    set month = c
+                    set day = b
+                if month > 12 and day <= 12:
+                    set month = c
+                    set day = b
+            else:
+                set year = c
+                if len(last_text) <= 2:
+                    set year = two_digit_year(c)
+                if dayfirst:
+                    set day = a
+                    set month = b
+                else:
+                    set month = a
+                    set day = b
+                if month > 12 and day <= 12:
+                    set month = b
+                    set day = a
+            set fields = map_set(fields, "year", year)
+            set fields = map_set(fields, "month", month)
+            set fields = map_set(fields, "day", day)
+            match time_fields(found, 4, fields):
+                Ok(done):
+                    return resolve(done, text)
+                Err(why):
+                    return Err(bad(text, why))
+        None:
+            let nothing = 0
+    # a month name: "Mar 5, 2024", "5 March 2024", "Tue, 5 Mar 2024", "5-Mar-2024", "2024 Mar 5"
+    let weekday = "(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\\s+)?"
+    let named = "([A-Za-z]{3,9})"
+    match try_pattern(text, "^\\s*" + weekday + named + "\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})" + tail):
+        Some(found):
+            let month = month_number(unwrap(group_str(found, 1)))
+            if month == 0:
+                return Err(bad(text, "has no month name"))
+            set fields = map_set(fields, "month", month)
+            set fields = map_set(fields, "day", unwrap(group_int(found, 2)))
+            set fields = map_set(fields, "year", unwrap(group_int(found, 3)))
+            match time_fields(found, 4, fields):
+                Ok(done):
+                    return resolve(done, text)
+                Err(why):
+                    return Err(bad(text, why))
+        None:
+            let nothing = 0
+    match try_pattern(text, "^\\s*" + weekday + "(\\d{1,2})(?:st|nd|rd|th)?[-\\s/.]+" + named + "\\.?[-\\s/.,]+(\\d{2,4})" + tail):
+        Some(found):
+            let month = month_number(unwrap(group_str(found, 2)))
+            if month == 0:
+                return Err(bad(text, "has no month name"))
+            set fields = map_set(fields, "day", unwrap(group_int(found, 1)))
+            set fields = map_set(fields, "month", month)
+            var year = unwrap(group_int(found, 3))
+            if len(unwrap(group_str(found, 3))) <= 2:
+                set year = two_digit_year(year)
+            set fields = map_set(fields, "year", year)
+            match time_fields(found, 4, fields):
+                Ok(done):
+                    return resolve(done, text)
+                Err(why):
+                    return Err(bad(text, why))
+        None:
+            let nothing = 0
+    match try_pattern(text, "^\\s*(\\d{4})[-\\s/.]+" + named + "\\.?[-\\s/.]+(\\d{1,2})" + tail):
+        Some(found):
+            let month = month_number(unwrap(group_str(found, 2)))
+            if month == 0:
+                return Err(bad(text, "has no month name"))
+            set fields = map_set(fields, "year", unwrap(group_int(found, 1)))
+            set fields = map_set(fields, "month", month)
+            set fields = map_set(fields, "day", unwrap(group_int(found, 3)))
+            match time_fields(found, 4, fields):
+                Ok(done):
+                    return resolve(done, text)
+                Err(why):
+                    return Err(bad(text, why))
+        None:
+            let nothing = 0
+    return Err(bad(text, "is not a date Guion can read"))
+
+# ---- Columns ----------------------------------------------------------------------------------------------------------
+
+fn unit_nanos(unit: Text) -> Result[Int, StdError]:
+    if unit == "D":
+        return Ok(86400000000000)
+    if unit == "s":
+        return Ok(1000000000)
+    if unit == "ms":
+        return Ok(1000000)
+    if unit == "us":
+        return Ok(1000)
+    if unit == "" or unit == "ns":
+        return Ok(1)
+    return Err(value_error("unit is `D`, `s`, `ms`, `us` or `ns`, got `" + unit + "`"))
+
+fn origin_nanos(origin: Text, dayfirst: Bool) -> Result[Int, StdError]:
+    if origin == "unix" or origin == "":
+        return Ok(0)
+    match flexible(origin, dayfirst, false):
+        Ok(reading):
+            return Ok(reading.nanos)
+        Err(why):
+            return Err(value_error("origin " + why))
+
+fn read_one(text: Text, options: DatetimeOptions) -> Result[Reading, Text]:
+    if options.format == "" or options.format == "mixed":
+        return flexible(text, options.dayfirst, options.yearfirst)
+    if options.format == "ISO8601":
+        return flexible(text, false, false)
+    return strptime(text, options.format, options.exact)
+
+# Packs nanoseconds since the epoch (missing as `None`) into a `timestamp` column: microsecond unit
+# unless some value has nanoseconds, then `ns`.
+fn pack(name: Text, values: List[Option[Int]], utc: Bool) -> Result[Column, StdError]:
+    var needs_ns = false
+    for value in values:
+        match value:
+            Some(nanos):
+                if nanos % 1000 != 0:
+                    set needs_ns = true
+            None:
+                let nothing = 0
+    var ints: List[Int] = []
+    var valid: List[Bool] = []
+    var row = 0
+    for value in values:
+        match value:
+            Some(nanos):
+                if needs_ns:
+                    if nanos > 9223372036854775807 or nanos < -9223372036854775807:
+                        return Err(value_error("row " + int_to_text(row) + " is outside the range of a nanosecond timestamp"))
+                    set ints = list_push(ints, nanos)
+                else:
+                    set ints = list_push(ints, nanos // 1000)
+                set valid = list_push(valid, true)
+            None:
+                set ints = list_push(ints, 0)
+                set valid = list_push(valid, false)
+        set row = row + 1
+    var made = column_from_ints_kind(name, "timestamp", array_i64(ints), array_bool(valid))
+    if needs_ns:
+        set made = column_with_meta(made, "unit", "ns")
+    if utc:
+        set made = column_with_meta(made, "tz", "UTC")
+    return Ok(made)
+
+fn tidy(name: Text, values: List[Option[Int]], utc: Bool, aware: Bool) -> Result[Column, StdError]:
+    return pack(name, values, utc or aware)
+
+# `pd.to_datetime(column, ...)` of a text column (read by `format`), a number column (read by `unit` and
+# `origin`), a `date` column or a `timestamp` column (kept; `utc` tags it).
+pub fn column_to_datetime_with(column: Column, options: DatetimeOptions) -> Result[Column, StdError]:
+    if options.errors != "raise" and options.errors != "coerce" and options.errors != "ignore":
+        return Err(value_error("errors is `raise` or `coerce`, got `" + options.errors + "`"))
+    let kind = column_kind(column)
+    if kind == "timestamp":
+        if options.utc:
+            return Ok(column_with_meta(column, "tz", "UTC"))
+        return Ok(column)
+    if kind == "date":
+        var out: List[Option[Int]] = []
+        var row = 0
+        while row < column_len(column):
+            if array_get(column_valid(column), row):
+                set out = list_push(out, Some(array_get(column_ints(column), row) * 86400000000000))
+            else:
+                set out = list_push(out, None)
+            set row = row + 1
+        return pack(column_name(column), out, options.utc)
+    if kind == "text" or kind == "category":
+        var out: List[Option[Int]] = []
+        var aware = false
+        var table: List[Option[Reading]] = []
+        for entry in column_dictionary(column):
+            match read_one(entry, options):
+                Ok(reading):
+                    set table = list_push(table, Some(reading))
+                    if reading.aware:
+                        set aware = true
+                Err(why):
+                    if options.errors == "raise":
+                        set table = list_push(table, None)
+                        var row = 0
+                        while row < column_len(column):
+                            if array_get(column_valid(column), row) and column_cell_text(column, row) == entry:
+                                return Err(value_error("column `" + column_name(column) + "` row " + int_to_text(row) + ": " + why))
+                            set row = row + 1
+                    set table = list_push(table, None)
+        var at = 0
+        while at < column_len(column):
+            if array_get(column_valid(column), at):
+                match table[array_get(column_codes(column), at)]:
+                    Some(reading):
+                        set out = list_push(out, Some(reading.nanos))
+                    None:
+                        set out = list_push(out, None)
+            else:
+                set out = list_push(out, None)
+            set at = at + 1
+        return tidy(column_name(column), out, options.utc, aware and options.utc)
+    if kind_is_integral(kind) or kind_is_floating(kind):
+        let step = unit_nanos(options.unit)?
+        let base = origin_nanos(options.origin, options.dayfirst)?
+        var out: List[Option[Int]] = []
+        var row = 0
+        let floats = column_float_view(column)
+        let ints = column_int_view(column)
+        while row < column_len(column):
+            if array_get(column_valid(column), row):
+                if kind_is_floating(kind):
+                    let value = array_get(floats, row)
+                    set out = list_push(out, Some(base + float_to_int(value * int_to_float(step) + 0.5 - float_adjust(value * int_to_float(step)))))
+                else:
+                    set out = list_push(out, Some(base + array_get(ints, row) * step))
+            else:
+                set out = list_push(out, None)
+            set row = row + 1
+        return pack(column_name(column), out, options.utc)
+    return Err(kind_failure(column, "text, a number, date or timestamp"))
+
+# Rounds half away from zero the way `+ 0.5` then floor does for negatives.
+fn float_adjust(value: Float64) -> Float64:
+    if value < 0.0:
+        return 1.0
+    return 0.0
+
+# `pd.to_datetime(column)` with pandas' defaults: ISO 8601 and the common layouts, `errors="raise"`.
+pub fn column_to_datetime(column: Column) -> Result[Column, StdError]:
+    return column_to_datetime_with(column, datetime_options())
+
+# `pd.to_datetime(frame)`: a `timestamp` column from the columns of a frame holding `year`, `month`, `day`
+# and optionally `hour`, `minute`, `second`, `millisecond`, `microsecond`, `nanosecond`. `part_names` maps a
+# part to the column that holds it when that column is named differently.
+pub fn frame_to_datetime(frame: Frame, part_names: Map[Text, Text]) -> Result[Column, StdError]:
+    var columns: Map[Text, Column] = {}
+    for part in ["year", "month", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"]:
+        var source = part
+        match map_get(part_names, part):
+            Some(name):
+                set source = name
+            None:
+                let nothing = 0
+        match frame_column(frame, source):
+            Ok(found):
+                set columns = map_set(columns, part, found)
+            Err(problem):
+                if part == "year" or part == "month" or part == "day":
+                    return Err(frame_error("E_FRAME_COLUMN", "to_datetime needs a `" + part + "` column (named `" + source + "`)"))
+    let rows = frame_rows(frame)
+    var out: List[Option[Int]] = []
+    var row = 0
+    while row < rows:
+        var missing = false
+        var fields: Map[Text, Int] = {}
+        for part in ["year", "month", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"]:
+            match map_get(columns, part):
+                Some(column):
+                    if not kind_is_integral(column_kind(column)):
+                        return Err(kind_failure(column, "an integer"))
+                    if array_get(column_valid(column), row):
+                        set fields = map_set(fields, part, array_get(column_int_view(column), row))
+                    else:
+                        set missing = true
+                None:
+                    let nothing = 0
+        if missing:
+            set out = list_push(out, None)
+        else:
+            let nano = field(fields, "millisecond", 0) * 1000000 + field(fields, "microsecond", 0) * 1000 + field(fields, "nanosecond", 0)
+            var parts = map_set(fields, "nano", nano)
+            let text = int_to_text(field(fields, "year", 0)) + "-" + int_to_text(field(fields, "month", 0)) + "-" + int_to_text(field(fields, "day", 0))
+            match resolve(parts, text):
+                Ok(reading):
+                    set out = list_push(out, Some(reading.nanos))
+                Err(why):
+                    return Err(value_error("row " + int_to_text(row) + ": " + why))
+        set row = row + 1
+    return pack("datetime", out, false)
+
+# Excel's serial dates (days since 1899-12-30, a fraction is the time of day) as a `timestamp` column.
+pub fn column_from_excel_dates(column: Column) -> Result[Column, StdError]:
+    return column_to_datetime_with(column, datetime_with_origin(datetime_with_unit(datetime_options(), "D"), "1899-12-30"))

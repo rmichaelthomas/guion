@@ -17,6 +17,12 @@ import "src/kinds_narrow.gu"
 import "src/kinds_sparse.gu"
 import "src/core_calendar.gu"
 import "src/factorize.gu"
+import "src/text.gu"
+import "src/timestamp.gu"
+import "src/timestamp_parse.gu"
+import "src/missing.gu"
+import "src/interpolate.gu"
+import "std:regex"
 import "std:text"
 import "std:time"
 import "std:json"
@@ -1639,7 +1645,7 @@ fn test_column_full_repeats_a_scalar_in_the_scalars_kind() -> Unit:
     assert(column_kind(none) == "f64" and column_missing(none) == 3)
     assert(column_len(unwrap(column_full("a", scalar_i64(1), 0))) == 0)
     assert(column_error_code(column_full("a", scalar_i64(1), -1)) == "E_FRAME_SHAPE")
-    assert(column_error_code(column_full("a", scalar_duration(5), 2)) == "E_FRAME_KIND")
+    assert(column_kind(unwrap(column_full("a", scalar_duration(5), 2))) == "duration")
 
 fn test_scalar_text_of_matches_the_cell_display() -> Unit:
     assert(scalar_text_of(scalar_missing()) == "NA")
@@ -2868,3 +2874,1243 @@ fn test_arith_pandas_decimal_plus_int() -> Unit:
 fn test_arith_pandas_decimal_compare() -> Unit:
     assert(cells(unwrap(column_compare_columns_column(unwrap(column_decimal_unscaled("a", [Some(150), Some(-225), Some(100), None], 10, 2)), "<", unwrap(column_decimal_unscaled("b", [Some(3125), Some(500), Some(3000), Some(1000)], 12, 3))))) == ["true", "true", "true", "NA"])
 # <<< arith
+
+# >>> text
+fn text_code(result: Result[Column, StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn test_text_methods_accept_category_and_refuse_other_kinds() -> Unit:
+    let cat = unwrap(column_as_category(column_text("c", ["ab", "cd", "ab"])))
+    assert(cells(unwrap(column_title(cat))) == ["Ab", "Cd", "Ab"])
+    assert(cells_of_mask(unwrap(column_contains_with(cat, "a", text_options()))) == ["true", "false", "true"])
+    assert(cells(unwrap(column_text_len(cat))) == ["2", "2", "2"])
+    assert(text_code(column_title(column_i64("n", [1]))) == "E_FRAME_KIND")
+    assert(text_code(column_text_len(column_f64("n", [1.0]))) == "E_FRAME_KIND")
+
+fn test_text_errors_name_the_problem() -> Unit:
+    let c = column_text("s", ["abc", "xyz"])
+    assert(text_code(column_replace_pattern(c, "(", "x", -1)) == "E_FRAME_VALUE")
+    assert(text_code(column_index_of(c, "z", None, None)) == "E_FRAME_VALUE")
+    assert(cells(unwrap(column_index_of(column_text("s", ["abc", "xbz"]), "b", None, None))) == ["1", "1"])
+    assert(text_code(column_pad(c, 6, "left", "ab")) == "E_FRAME_VALUE")
+    assert(text_code(column_pad(c, 6, "middle", "*")) == "E_FRAME_VALUE")
+    assert(text_code(column_slice_text(c, None, None, 0)) == "E_FRAME_VALUE")
+    assert(text_code(column_wrap(c, 0)) == "E_FRAME_VALUE")
+    assert(text_code(column_normalize(c, "NFX")) == "E_FRAME_VALUE")
+
+fn test_text_encode_decode_round_trips() -> Unit:
+    let c = column_text_opt("s", [Some("héllo"), None, Some("abc")])
+    let encoded = unwrap(column_encode(c, "utf-8", "strict"))
+    assert(column_kind(encoded) == "bytes")
+    assert(cells(unwrap(column_decode(encoded, "utf-8", "strict"))) == ["héllo", "NA", "abc"])
+    assert(text_code(column_encode(c, "ascii", "strict")) == "E_FRAME_VALUE")
+    let replaced = unwrap(column_encode(c, "ascii", "replace"))
+    assert(cells(unwrap(column_decode(replaced, "ascii", "strict"))) == ["h?llo", "NA", "abc"])
+    let ignored = unwrap(column_encode(c, "latin-1", "ignore"))
+    assert(column_len(ignored) == 3)
+
+fn test_text_replace_pattern_with_function() -> Unit:
+    let c = column_text("s", ["a1b22", "x"])
+    let doubled = unwrap(column_replace_pattern_fn(c, "\\d+", fn(m: RegexMatch) -> Text: m.text + m.text))
+    assert(cells(doubled) == ["a11b2222", "x"])
+
+fn test_text_extract_all_indexes_by_row_and_match() -> Unit:
+    let c = column_text_opt("s", [Some("a1b2"), None, Some("c3")])
+    let frame = unwrap(column_extract_all(c, "([a-z])(\\d)"))
+    assert(cells(gcol(frame, "row")) == ["0", "0", "2"])
+    assert(cells(gcol(frame, "match")) == ["0", "1", "0"])
+    assert(cells(gcol(frame, "0")) == ["a", "b", "c"])
+    assert(cells(gcol(frame, "1")) == ["1", "2", "3"])
+    assert(frame_index_names(frame) == ["row", "match"])
+fn test_text_pandas_contains_regex() -> Unit:
+    assert(cells_of_mask(unwrap(column_contains_with(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "[a-c]\\d", text_options()))) == ["false", "false", "false", "false", "false", "false", "false", "false", "true", "false", "false", "false", "false", "false", "false", "false", "false", "false"])
+
+fn test_text_pandas_contains_literal() -> Unit:
+    assert(cells_of_mask(unwrap(column_contains_with(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "o-b", text_with_regex(text_options(), false)))) == ["false", "true", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false"])
+
+fn test_text_pandas_contains_nocase() -> Unit:
+    assert(cells_of_mask(unwrap(column_contains_with(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "hello", text_with_case_sensitive(text_options(), false)))) == ["true", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false"])
+
+fn test_text_pandas_contains_na_true() -> Unit:
+    assert(cells_of_mask(unwrap(column_contains_with(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "a", text_with_na(text_options(), true)))) == ["false", "true", "true", "true", "false", "false", "false", "true", "true", "true", "false", "false", "false", "false", "false", "false", "false", "true"])
+
+fn test_text_pandas_contains_text_nocase() -> Unit:
+    assert(cells_of_mask(unwrap(column_contains_text_with(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "ABC", false))) == ["false", "false", "false", "false", "false", "true", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false"])
+
+fn test_text_pandas_starts_nocase() -> Unit:
+    assert(cells_of_mask(unwrap(column_starts_with_with(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "HE", false))) == ["true", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false"])
+
+fn test_text_pandas_ends_nocase() -> Unit:
+    assert(cells_of_mask(unwrap(column_ends_with_with(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "D", false))) == ["true", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false"])
+
+fn test_text_pandas_equals_nocase() -> Unit:
+    assert(cells_of_mask(unwrap(column_equals_with(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "abc", false))) == ["false", "false", "false", "false", "false", "true", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false"])
+
+fn test_text_pandas_starts_any() -> Unit:
+    assert(cells_of_mask(unwrap(column_starts_with_any(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), ["He", "fo"]))) == ["true", "true", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false"])
+
+fn test_text_pandas_ends_any() -> Unit:
+    assert(cells_of_mask(unwrap(column_ends_with_any(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), ["ld", "z"]))) == ["true", "true", "false", "false", "false", "false", "false", "false", "false", "false", "true", "false", "false", "false", "false", "false", "false", "false"])
+
+fn test_text_pandas_match() -> Unit:
+    assert(cells_of_mask(unwrap(column_match(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "[a-z]+"))) == ["false", "true", "false", "true", "false", "false", "false", "false", "true", "false", "true", "false", "false", "false", "false", "false", "false", "true"])
+
+fn test_text_pandas_fullmatch() -> Unit:
+    assert(cells_of_mask(unwrap(column_fullmatch(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "[a-z]+"))) == ["false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false"])
+
+fn test_text_pandas_replace_literal() -> Unit:
+    assert(cells(unwrap(column_replace_text(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "o", "0", -1))) == ["Hell0 W0rld", "f00-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x,y,z", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_replace_literal_n() -> Unit:
+    assert(cells(unwrap(column_replace_text(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "o", "0", 1))) == ["Hell0 World", "f0o-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x,y,z", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_replace_empty_old() -> Unit:
+    assert(cells(unwrap(column_replace_text(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "", "-", -1))) == ["-H-e-l-l-o- -W-o-r-l-d-", "-f-o-o---b-a-r- -b-a-z-", "- - -p-a-d-d-e-d- - -", "-s-t-r-a-ß-e-", "-ǆ- -x-", "-A-B-C-", "-", "NA", "-a-1-b-2-c-3-", "-é-a-", "-x-,-y-,-z-", "-1-2-3-", "-²-", "-٣-", "- -\t-", "-A-b- -C-d---e-F-", "-Α-Σ-", "-a-,-b-,-,-c-"])
+
+fn test_text_pandas_replace_pattern() -> Unit:
+    assert(cells(unwrap(column_replace_pattern(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "(\\w)(\\d)", "\\2\\1", -1))) == ["Hello World", "foo-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "1a2b3c", "éa", "x,y,z", "213", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_replace_pattern_n() -> Unit:
+    assert(cells(unwrap(column_replace_pattern(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "[aeiou]", "_", 1))) == ["H_llo World", "f_o-bar baz", "  p_dded  ", "str_ße", "ǆ x", "ABC", "", "NA", "_1b2c3", "é_", "x,y,z", "123", "²", "٣", " \t", "Ab Cd-_F", "ΑΣ", "_,b,,c"])
+
+fn test_text_pandas_split_sep() -> Unit:
+    assert(cells(unwrap(column_list_join(unwrap(column_split(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), ",", -1)), "|"))) == ["Hello World", "foo-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x|y|z", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a|b||c"])
+
+fn test_text_pandas_split_limit() -> Unit:
+    assert(cells(unwrap(column_list_join(unwrap(column_split(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), ",", 1)), "|"))) == ["Hello World", "foo-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x|y,z", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a|b,,c"])
+
+fn test_text_pandas_split_ws() -> Unit:
+    assert(cells(unwrap(column_list_join(unwrap(column_split(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "", -1)), "|"))) == ["Hello|World", "foo-bar|baz", "padded", "straße", "ǆ|x", "ABC", "", "NA", "a1b2c3", "éa", "x,y,z", "123", "²", "٣", "", "Ab|Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_rsplit_limit() -> Unit:
+    assert(cells(unwrap(column_list_join(unwrap(column_rsplit(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), ",", 1)), "|"))) == ["Hello World", "foo-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x,y|z", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a,b,|c"])
+
+fn test_text_pandas_rsplit_ws_limit() -> Unit:
+    assert(cells(unwrap(column_list_join(unwrap(column_rsplit(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "", 1)), "|"))) == ["Hello|World", "foo-bar|baz", "padded", "straße", "ǆ|x", "ABC", "", "NA", "a1b2c3", "éa", "x,y,z", "123", "²", "٣", "", "Ab|Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_split_pattern() -> Unit:
+    assert(cells(unwrap(column_list_join(unwrap(column_split_pattern(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "[,-]", -1)), "|"))) == ["Hello World", "foo|bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x|y|z", "123", "²", "٣", " \t", "Ab Cd|eF", "ΑΣ", "a|b||c"])
+
+fn test_text_pandas_split_expand() -> Unit:
+    let frame = unwrap(column_split_expand(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), ",", -1))
+    assert(cells(gcol(frame, "0")) == ["Hello World", "foo-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a"])
+    assert(cells(gcol(frame, "1")) == ["NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "y", "NA", "NA", "NA", "NA", "NA", "NA", "b"])
+    assert(cells(gcol(frame, "2")) == ["NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "z", "NA", "NA", "NA", "NA", "NA", "NA", ""])
+    assert(cells(gcol(frame, "3")) == ["NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "c"])
+
+fn test_text_pandas_partition() -> Unit:
+    let frame = unwrap(column_partition(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), ","))
+    assert(cells(gcol(frame, "0")) == ["Hello World", "foo-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a"])
+    assert(cells(gcol(frame, "1")) == ["", "", "", "", "", "", "", "NA", "", "", ",", "", "", "", "", "", "", ","])
+    assert(cells(gcol(frame, "2")) == ["", "", "", "", "", "", "", "NA", "", "", "y,z", "", "", "", "", "", "", "b,,c"])
+
+fn test_text_pandas_rpartition() -> Unit:
+    let frame = unwrap(column_rpartition(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), ","))
+    assert(cells(gcol(frame, "0")) == ["", "", "", "", "", "", "", "NA", "", "", "x,y", "", "", "", "", "", "", "a,b,"])
+    assert(cells(gcol(frame, "1")) == ["", "", "", "", "", "", "", "NA", "", "", ",", "", "", "", "", "", "", ","])
+    assert(cells(gcol(frame, "2")) == ["Hello World", "foo-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "z", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "c"])
+
+fn test_text_pandas_extract_groups() -> Unit:
+    let frame = unwrap(column_extract(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "([a-z])(\\d)"))
+    assert(cells(gcol(frame, "0")) == ["NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "a", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+    assert(cells(gcol(frame, "1")) == ["NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "1", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_text_pandas_extract_named() -> Unit:
+    let frame = unwrap(column_extract(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "(?P<letter>[a-z])(?P<digit>\\d)"))
+    assert(cells(gcol(frame, "letter")) == ["NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "a", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+    assert(cells(gcol(frame, "digit")) == ["NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "1", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_text_pandas_findall() -> Unit:
+    assert(cells(unwrap(column_list_join(unwrap(column_findall(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "\\d")), "|"))) == ["", "", "", "", "", "", "", "NA", "1|2|3", "", "", "1|2|3", "", "٣", "", "", "", ""])
+
+fn test_text_pandas_count_pattern() -> Unit:
+    assert(cells(unwrap(column_count_pattern(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "[aeiou]"))) == ["3", "4", "2", "2", "0", "0", "0", "NA", "1", "1", "0", "0", "0", "0", "0", "1", "0", "1"])
+
+fn test_text_pandas_find() -> Unit:
+    assert(cells(unwrap(column_find(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "o", None, None))) == ["4", "1", "-1", "-1", "-1", "-1", "-1", "NA", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1"])
+
+fn test_text_pandas_find_range() -> Unit:
+    assert(cells(unwrap(column_find(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "o", Some(5), Some(9)))) == ["7", "-1", "-1", "-1", "-1", "-1", "-1", "NA", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1"])
+
+fn test_text_pandas_find_negative() -> Unit:
+    assert(cells(unwrap(column_find(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "a", Some(-3), None))) == ["-1", "9", "-1", "3", "-1", "-1", "-1", "NA", "-1", "1", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1"])
+
+fn test_text_pandas_rfind() -> Unit:
+    assert(cells(unwrap(column_rfind(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "o", None, None))) == ["7", "2", "-1", "-1", "-1", "-1", "-1", "NA", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1"])
+
+fn test_text_pandas_text_len() -> Unit:
+    assert(cells(unwrap(column_text_len(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")])))) == ["11", "11", "10", "6", "3", "3", "0", "NA", "6", "2", "5", "3", "1", "1", "2", "8", "2", "6"])
+
+fn test_text_pandas_slice() -> Unit:
+    assert(cells(unwrap(column_slice_text(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), Some(1), Some(4), 1))) == ["ell", "oo-", " pa", "tra", " x", "BC", "", "NA", "1b2", "a", ",y,", "23", "", "", "\t", "b C", "Σ", ",b,"])
+
+fn test_text_pandas_slice_step() -> Unit:
+    assert(cells(unwrap(column_slice_text(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), None, None, 2))) == ["HloWrd", "fobrbz", " pde ", "srß", "ǆx", "AC", "", "NA", "abc", "é", "xyz", "13", "²", "٣", " ", "A de", "Α", "ab,"])
+
+fn test_text_pandas_slice_reverse() -> Unit:
+    assert(cells(unwrap(column_slice_text(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), None, None, -1))) == ["dlroW olleH", "zab rab-oof", "  deddap  ", "eßarts", "x ǆ", "CBA", "", "NA", "3c2b1a", "aé", "z,y,x", "321", "²", "٣", "\t ", "Fe-dC bA", "ΣΑ", "c,,b,a"])
+
+fn test_text_pandas_slice_negative() -> Unit:
+    assert(cells(unwrap(column_slice_text(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), Some(-4), Some(-1), 1))) == ["orl", " ba", "ed ", "raß", "ǆ ", "AB", "", "NA", "b2c", "é", ",y,", "12", "", "", " ", "d-e", "Α", "b,,"])
+
+fn test_text_pandas_char_at() -> Unit:
+    assert(cells(unwrap(column_char_at(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), 2))) == ["l", "o", "p", "r", "x", "C", "NA", "NA", "b", "NA", "y", "3", "NA", "NA", "NA", " ", "NA", "b"])
+
+fn test_text_pandas_char_at_negative() -> Unit:
+    assert(cells(unwrap(column_char_at(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), -1))) == ["d", "z", " ", "e", "x", "C", "NA", "NA", "3", "a", "z", "3", "²", "٣", "\t", "F", "Σ", "c"])
+
+fn test_text_pandas_slice_replace() -> Unit:
+    assert(cells(unwrap(column_slice_replace(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), Some(1), Some(3), "XX"))) == ["HXXlo World", "fXX-bar baz", " XXadded  ", "sXXaße", "ǆXX", "AXX", "XX", "NA", "aXX2c3", "éXX", "xXX,z", "1XX", "²XX", "٣XX", " XX", "AXXCd-eF", "ΑXX", "aXX,,c"])
+
+fn test_text_pandas_lstrip() -> Unit:
+    assert(cells(unwrap(column_lstrip(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")])))) == ["Hello World", "foo-bar baz", "padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x,y,z", "123", "²", "٣", "", "Ab Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_rstrip() -> Unit:
+    assert(cells(unwrap(column_rstrip(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")])))) == ["Hello World", "foo-bar baz", "  padded", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x,y,z", "123", "²", "٣", "", "Ab Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_strip_chars() -> Unit:
+    assert(cells(unwrap(column_strip_chars(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "ad "))) == ["Hello Worl", "foo-bar baz", "padde", "straße", "ǆ x", "ABC", "", "NA", "1b2c3", "é", "x,y,z", "123", "²", "٣", "\t", "Ab Cd-eF", "ΑΣ", ",b,,c"])
+
+fn test_text_pandas_lstrip_chars() -> Unit:
+    assert(cells(unwrap(column_lstrip_chars(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "Hx"))) == ["ello World", "foo-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", ",y,z", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_rstrip_chars() -> Unit:
+    assert(cells(unwrap(column_rstrip_chars(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "dz,"))) == ["Hello Worl", "foo-bar ba", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x,y", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_remove_prefix() -> Unit:
+    assert(cells(unwrap(column_remove_prefix(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "Hel"))) == ["lo World", "foo-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x,y,z", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_remove_suffix() -> Unit:
+    assert(cells(unwrap(column_remove_suffix(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "z"))) == ["Hello World", "foo-bar ba", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x,y,", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_title() -> Unit:
+    assert(cells(unwrap(column_title(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")])))) == ["Hello World", "Foo-Bar Baz", "  Padded  ", "Straße", "ǅ X", "Abc", "", "NA", "A1B2C3", "Éa", "X,Y,Z", "123", "²", "٣", " \t", "Ab Cd-Ef", "Ας", "A,B,,C"])
+
+fn test_text_pandas_capitalize() -> Unit:
+    assert(cells(unwrap(column_capitalize(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")])))) == ["Hello world", "Foo-bar baz", "  padded  ", "Straße", "ǅ x", "Abc", "", "NA", "A1b2c3", "Éa", "X,y,z", "123", "²", "٣", " \t", "Ab cd-ef", "Ας", "A,b,,c"])
+
+fn test_text_pandas_swapcase() -> Unit:
+    assert(cells(unwrap(column_swapcase(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")])))) == ["hELLO wORLD", "FOO-BAR BAZ", "  PADDED  ", "STRASSE", "Ǆ X", "abc", "", "NA", "A1B2C3", "ÉA", "X,Y,Z", "123", "²", "٣", " \t", "aB cD-Ef", "ας", "A,B,,C"])
+
+fn test_text_pandas_casefold() -> Unit:
+    assert(cells(unwrap(column_casefold(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")])))) == ["hello world", "foo-bar baz", "  padded  ", "strasse", "ǆ x", "abc", "", "NA", "a1b2c3", "éa", "x,y,z", "123", "²", "٣", " \t", "ab cd-ef", "ασ", "a,b,,c"])
+
+fn test_text_pandas_pad_left() -> Unit:
+    assert(cells(unwrap(column_pad(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), 8, "left", "*"))) == ["Hello World", "foo-bar baz", "  padded  ", "**straße", "*****ǆ x", "*****ABC", "********", "NA", "**a1b2c3", "******éa", "***x,y,z", "*****123", "*******²", "*******٣", "****** \t", "Ab Cd-eF", "******ΑΣ", "**a,b,,c"])
+
+fn test_text_pandas_pad_right() -> Unit:
+    assert(cells(unwrap(column_pad(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), 8, "right", "*"))) == ["Hello World", "foo-bar baz", "  padded  ", "straße**", "ǆ x*****", "ABC*****", "********", "NA", "a1b2c3**", "éa******", "x,y,z***", "123*****", "²*******", "٣*******", " \t******", "Ab Cd-eF", "ΑΣ******", "a,b,,c**"])
+
+fn test_text_pandas_pad_both() -> Unit:
+    assert(cells(unwrap(column_pad(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), 8, "both", "*"))) == ["Hello World", "foo-bar baz", "  padded  ", "*straße*", "**ǆ x***", "**ABC***", "********", "NA", "*a1b2c3*", "***éa***", "*x,y,z**", "**123***", "***²****", "***٣****", "*** \t***", "Ab Cd-eF", "***ΑΣ***", "*a,b,,c*"])
+
+fn test_text_pandas_center_odd() -> Unit:
+    assert(cells(unwrap(column_center(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), 9, "-"))) == ["Hello World", "foo-bar baz", "  padded  ", "--straße-", "---ǆ x---", "---ABC---", "---------", "NA", "--a1b2c3-", "----éa---", "--x,y,z--", "---123---", "----²----", "----٣----", "---- \t---", "-Ab Cd-eF", "----ΑΣ---", "--a,b,,c-"])
+
+fn test_text_pandas_ljust() -> Unit:
+    assert(cells(unwrap(column_ljust(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), 7, "."))) == ["Hello World", "foo-bar baz", "  padded  ", "straße.", "ǆ x....", "ABC....", ".......", "NA", "a1b2c3.", "éa.....", "x,y,z..", "123....", "²......", "٣......", " \t.....", "Ab Cd-eF", "ΑΣ.....", "a,b,,c."])
+
+fn test_text_pandas_rjust() -> Unit:
+    assert(cells(unwrap(column_rjust(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), 7, "."))) == ["Hello World", "foo-bar baz", "  padded  ", ".straße", "....ǆ x", "....ABC", ".......", "NA", ".a1b2c3", ".....éa", "..x,y,z", "....123", "......²", "......٣", "..... \t", "Ab Cd-eF", ".....ΑΣ", ".a,b,,c"])
+
+fn test_text_pandas_zfill() -> Unit:
+    assert(cells(unwrap(column_zfill(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), 6))) == ["Hello World", "foo-bar baz", "  padded  ", "straße", "000ǆ x", "000ABC", "000000", "NA", "a1b2c3", "0000éa", "0x,y,z", "000123", "00000²", "00000٣", "0000 \t", "Ab Cd-eF", "0000ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_class_isalnum() -> Unit:
+    assert(cells_of_mask(unwrap(column_is_text_class(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "isalnum"))) == ["false", "false", "false", "true", "false", "true", "false", "false", "true", "true", "false", "true", "true", "true", "false", "false", "true", "false"])
+
+fn test_text_pandas_class_isalpha() -> Unit:
+    assert(cells_of_mask(unwrap(column_is_text_class(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "isalpha"))) == ["false", "false", "false", "true", "false", "true", "false", "false", "false", "true", "false", "false", "false", "false", "false", "false", "true", "false"])
+
+fn test_text_pandas_class_isdigit() -> Unit:
+    assert(cells_of_mask(unwrap(column_is_text_class(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "isdigit"))) == ["false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "true", "true", "true", "false", "false", "false", "false"])
+
+fn test_text_pandas_class_isspace() -> Unit:
+    assert(cells_of_mask(unwrap(column_is_text_class(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "isspace"))) == ["false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "true", "false", "false", "false"])
+
+fn test_text_pandas_class_islower() -> Unit:
+    assert(cells_of_mask(unwrap(column_is_text_class(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "islower"))) == ["false", "true", "true", "true", "true", "false", "false", "false", "true", "true", "true", "false", "false", "false", "false", "false", "false", "true"])
+
+fn test_text_pandas_class_isupper() -> Unit:
+    assert(cells_of_mask(unwrap(column_is_text_class(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "isupper"))) == ["false", "false", "false", "false", "false", "true", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "true", "false"])
+
+fn test_text_pandas_class_istitle() -> Unit:
+    assert(cells_of_mask(unwrap(column_is_text_class(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "istitle"))) == ["true", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false"])
+
+fn test_text_pandas_class_isnumeric() -> Unit:
+    assert(cells_of_mask(unwrap(column_is_text_class(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "isnumeric"))) == ["false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "true", "true", "true", "false", "false", "false", "false"])
+
+fn test_text_pandas_class_isdecimal() -> Unit:
+    assert(cells_of_mask(unwrap(column_is_text_class(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "isdecimal"))) == ["false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "false", "true", "false", "true", "false", "false", "false", "false"])
+
+fn test_text_pandas_class_isascii() -> Unit:
+    assert(cells_of_mask(unwrap(column_is_text_class(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "isascii"))) == ["true", "true", "true", "false", "false", "true", "true", "false", "true", "false", "true", "true", "false", "false", "true", "true", "false", "true"])
+
+fn test_text_pandas_repeat() -> Unit:
+    assert(cells(unwrap(column_repeat(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), 2))) == ["Hello WorldHello World", "foo-bar bazfoo-bar baz", "  padded    padded  ", "straßestraße", "ǆ xǆ x", "ABCABC", "", "NA", "a1b2c3a1b2c3", "éaéa", "x,y,zx,y,z", "123123", "²²", "٣٣", " \t \t", "Ab Cd-eFAb Cd-eF", "ΑΣΑΣ", "a,b,,ca,b,,c"])
+
+fn test_text_pandas_concat_text() -> Unit:
+    assert(cells(unwrap(column_concat_text([column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), column_text_opt("o", [Some("1"), None, Some("3"), Some("1"), None, Some("3"), Some("1"), None, Some("3"), Some("1"), None, Some("3"), Some("1"), None, Some("3"), Some("1"), None, Some("3")])], "-", None))) == ["Hello World-1", "NA", "  padded  -3", "straße-1", "NA", "ABC-3", "-1", "NA", "a1b2c3-3", "éa-1", "NA", "123-3", "²-1", "NA", " \t-3", "Ab Cd-eF-1", "NA", "a,b,,c-3"])
+
+fn test_text_pandas_concat_text_na_rep() -> Unit:
+    assert(cells(unwrap(column_concat_text([column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), column_text_opt("o", [Some("1"), None, Some("3"), Some("1"), None, Some("3"), Some("1"), None, Some("3"), Some("1"), None, Some("3"), Some("1"), None, Some("3"), Some("1"), None, Some("3")])], "-", Some("?")))) == ["Hello World-1", "foo-bar baz-?", "  padded  -3", "straße-1", "ǆ x-?", "ABC-3", "-1", "?-?", "a1b2c3-3", "éa-1", "x,y,z-?", "123-3", "²-1", "٣-?", " \t-3", "Ab Cd-eF-1", "ΑΣ-?", "a,b,,c-3"])
+
+fn test_text_pandas_cat_all() -> Unit:
+    assert(unwrap(column_cat_all(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "+")) == "Hello World+foo-bar baz+  padded  +straße+ǆ x+ABC++a1b2c3+éa+x,y,z+123+²+٣+ \t+Ab Cd-eF+ΑΣ+a,b,,c")
+
+fn test_text_pandas_normalize_nfkc() -> Unit:
+    assert(cells(unwrap(column_normalize(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "NFKC"))) == ["Hello World", "foo-bar baz", "  padded  ", "straße", "dž x", "ABC", "", "NA", "a1b2c3", "éa", "x,y,z", "123", "2", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_normalize_nfd() -> Unit:
+    assert(cells(unwrap(column_normalize(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "NFD"))) == ["Hello World", "foo-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x,y,z", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a,b,,c"])
+
+fn test_text_pandas_translate() -> Unit:
+    assert(cells(unwrap(column_translate(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), { "o": "0", "-": "", "a": "AA"}))) == ["Hell0 W0rld", "f00bAAr bAAz", "  pAAdded  ", "strAAße", "ǆ x", "ABC", "", "NA", "AA1b2c3", "éAA", "x,y,z", "123", "²", "٣", " \t", "Ab CdeF", "ΑΣ", "AA,b,,c"])
+
+fn test_text_pandas_wrap_10() -> Unit:
+    assert(cells(unwrap(column_wrap(column_text_opt("w", [Some("The quick brown fox jumps over the lazy dog"), Some("a-well-known state-of-the-art thing"), Some("supercalifragilisticexpialidocious word"), Some("tab\there  two  spaces"), Some("  leading and trailing  "), Some("em--dash and-- more"), None, Some("")]), 10))) == ["The quick\nbrown fox\njumps over\nthe lazy\ndog", "a-well-\nknown\nstate-of-\nthe-art\nthing", "supercalif\nragilistic\nexpialidoc\nious word", "tab\nhere  two\nspaces", "  leading\nand\ntrailing", "em--dash\nand-- more", "NA", ""])
+
+fn test_text_pandas_wrap_16() -> Unit:
+    assert(cells(unwrap(column_wrap(column_text_opt("w", [Some("The quick brown fox jumps over the lazy dog"), Some("a-well-known state-of-the-art thing"), Some("supercalifragilisticexpialidocious word"), Some("tab\there  two  spaces"), Some("  leading and trailing  "), Some("em--dash and-- more"), None, Some("")]), 16))) == ["The quick brown\nfox jumps over\nthe lazy dog", "a-well-known\nstate-of-the-art\nthing", "supercalifragili\nsticexpialidocio\nus word", "tab     here\ntwo  spaces", "  leading and\ntrailing", "em--dash and--\nmore", "NA", ""])
+
+fn test_text_pandas_wrap_25() -> Unit:
+    assert(cells(unwrap(column_wrap(column_text_opt("w", [Some("The quick brown fox jumps over the lazy dog"), Some("a-well-known state-of-the-art thing"), Some("supercalifragilisticexpialidocious word"), Some("tab\there  two  spaces"), Some("  leading and trailing  "), Some("em--dash and-- more"), None, Some("")]), 25))) == ["The quick brown fox jumps\nover the lazy dog", "a-well-known state-of-\nthe-art thing", "supercalifragilisticexpia\nlidocious word", "tab     here  two  spaces", "  leading and trailing", "em--dash and-- more", "NA", ""])
+
+fn test_text_pandas_dummies() -> Unit:
+    let frame = unwrap(column_text_dummies(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), ","))
+    assert(cells(gcol(frame, "")) == ["0", "0", "0", "0", "0", "0", "1", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1"])
+    assert(cells(gcol(frame, " 	")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0"])
+    assert(cells(gcol(frame, "  padded  ")) == ["0", "0", "1", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "123")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "ABC")) == ["0", "0", "0", "0", "0", "1", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "Ab Cd-eF")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0"])
+    assert(cells(gcol(frame, "Hello World")) == ["1", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "a")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1"])
+    assert(cells(gcol(frame, "a1b2c3")) == ["0", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0", "0", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "b")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1"])
+    assert(cells(gcol(frame, "c")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1"])
+    assert(cells(gcol(frame, "foo-bar baz")) == ["0", "1", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "straße")) == ["0", "0", "0", "1", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "x")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "y")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "z")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "²")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "éa")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "ǆ x")) == ["0", "0", "0", "0", "1", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"])
+    assert(cells(gcol(frame, "ΑΣ")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1", "0"])
+    assert(cells(gcol(frame, "٣")) == ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0", "0"])
+# <<< text
+
+# >>> datetime
+fn dt_code(result: Result[Column, StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn test_datetime_functions_refuse_other_kinds_and_bad_arguments() -> Unit:
+    assert(dt_code(column_year(column_i64("n", [1]))) == "E_FRAME_KIND")
+    assert(dt_code(column_quarter(column_text("s", ["a"]))) == "E_FRAME_KIND")
+    let stamp = unwrap(column_cast(column_text("t", ["2024-03-01T10:20:30Z"]), "timestamp"))
+    assert(dt_code(column_strftime(stamp, "%Q")) == "E_FRAME_VALUE")
+    assert(dt_code(column_strftime(stamp, "%")) == "E_FRAME_VALUE")
+    assert(dt_code(column_floor_time(stamp, "W")) == "E_FRAME_VALUE")
+    assert(dt_code(column_floor_time(stamp, "0h")) == "E_FRAME_VALUE")
+    assert(dt_code(column_epoch(stamp, "minutes")) == "E_FRAME_VALUE")
+    assert(dt_code(column_day_name_in(stamp, "fr_FR")) == "E_FRAME_VALUE")
+    assert(cells(unwrap(column_day_name_in(stamp, "en_US"))) == ["Friday"])
+    assert(dt_code(column_duration_days(stamp)) == "E_FRAME_KIND")
+
+fn test_datetime_parts_read_nanosecond_and_date_columns() -> Unit:
+    let ns = unwrap(column_cast(column_text("t", ["2024-03-01T10:20:30Z"]), "timestamp[ns]"))
+    let precise = unwrap(column_from_epoch(column_i64("e", [1709288430123456789]), "ns"))
+    assert(cells(unwrap(column_nanosecond(precise))) == ["789"])
+    assert(cells(unwrap(column_microsecond(precise))) == ["123456"])
+    assert(cells(unwrap(column_second(ns))) == ["30"])
+    let day = unwrap(column_cast(column_text("d", ["2024-02-29"]), "date"))
+    assert(cells(unwrap(column_quarter(day))) == ["1"])
+    assert(cells(unwrap(column_is_leap_year(day))) == ["true"])
+    assert(cells(unwrap(column_day_name(day))) == ["Thursday"])
+    assert(cells(unwrap(column_epoch(precise, "s"))) == ["1709288430"])
+
+fn test_business_calendar_weekmask_and_holidays() -> Unit:
+    let days = unwrap(column_cast(column_text("d", ["2024-03-02", "2024-03-03", "2024-03-04"]), "date"))
+    assert(cells(unwrap(column_is_business_day(days, business_calendar()))) == ["false", "false", "true"])
+    let sunday_to_thursday = calendar_with_weekmask(business_calendar(), [false, false, false, false, false, true, true])
+    assert(cells(unwrap(column_is_business_day(days, sunday_to_thursday))) == ["true", "true", "false"])
+    assert(dt_code(column_is_business_day(days, calendar_with_weekmask(business_calendar(), [true]))) == "E_FRAME_VALUE")
+
+fn test_parse_errors_name_row_and_reason() -> Unit:
+    let c = column_text("t", ["2024-03-01", "banana"])
+    match column_to_datetime(c):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_VALUE")
+            assert(text_contains(problem.message, "row 1"))
+            assert(text_contains(problem.message, "banana"))
+    assert(dt_code(column_to_datetime_with(column_bool("b", [true]), datetime_options())) == "E_FRAME_KIND")
+    assert(dt_code(column_to_datetime_with(c, datetime_with_errors(datetime_options(), "explode"))) == "E_FRAME_VALUE")
+    assert(dt_code(column_to_datetime_with(column_i64("n", [1]), datetime_with_unit(datetime_options(), "weeks"))) == "E_FRAME_VALUE")
+    let utc = unwrap(column_to_datetime_with(c, datetime_with_utc(datetime_with_errors(datetime_options(), "coerce"), true)))
+    assert(map_get(column_meta(utc), "tz") == Some("UTC"))
+    assert(cells(utc) == ["2024-03-01 00:00:00", "NA"] or column_missing(utc) == 1)
+fn test_datetime_pandas_year() -> Unit:
+    assert(cells(unwrap(column_year(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["2024", "2023", "2024", "1969", "2021", "2020", "1900", "NA", "2024", "2026", "2015", "2024", "2100", "1970"])
+
+fn test_datetime_pandas_month() -> Unit:
+    assert(cells(unwrap(column_month(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["3", "12", "2", "12", "1", "12", "3", "NA", "6", "1", "1", "7", "2", "1"])
+
+fn test_datetime_pandas_day() -> Unit:
+    assert(cells(unwrap(column_day(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["1", "31", "29", "31", "3", "31", "1", "NA", "30", "1", "1", "4", "28", "1"])
+
+fn test_datetime_pandas_hour() -> Unit:
+    assert(cells(unwrap(column_hour(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["10", "23", "0", "23", "12", "18", "5", "NA", "0", "0", "1", "15", "23", "0"])
+
+fn test_datetime_pandas_minute() -> Unit:
+    assert(cells(unwrap(column_minute(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["20", "59", "0", "59", "0", "30", "6", "NA", "0", "0", "30", "45", "59", "0"])
+
+fn test_datetime_pandas_second() -> Unit:
+    assert(cells(unwrap(column_second(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["30", "59", "0", "59", "0", "15", "7", "NA", "0", "0", "0", "0", "59", "0"])
+
+fn test_datetime_pandas_weekday() -> Unit:
+    assert(cells(unwrap(column_weekday(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["4", "6", "3", "2", "6", "3", "3", "NA", "6", "3", "3", "3", "6", "3"])
+
+fn test_datetime_pandas_microsecond() -> Unit:
+    assert(cells(unwrap(column_microsecond(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["123456", "999999", "0", "500000", "0", "0", "0", "NA", "0", "0", "0", "500", "0", "0"])
+
+fn test_datetime_pandas_nanosecond() -> Unit:
+    assert(cells(unwrap(column_nanosecond(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["0", "0", "0", "0", "0", "0", "0", "NA", "0", "0", "0", "0", "0", "0"])
+
+fn test_datetime_pandas_day_of_year() -> Unit:
+    assert(cells(unwrap(column_day_of_year(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["61", "365", "60", "365", "3", "366", "60", "NA", "182", "1", "1", "186", "59", "1"])
+
+fn test_datetime_pandas_quarter() -> Unit:
+    assert(cells(unwrap(column_quarter(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["1", "4", "1", "4", "1", "4", "1", "NA", "2", "1", "1", "3", "1", "1"])
+
+fn test_datetime_pandas_days_in_month() -> Unit:
+    assert(cells(unwrap(column_days_in_month(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["31", "31", "29", "31", "31", "31", "31", "NA", "30", "31", "31", "31", "28", "31"])
+
+fn test_datetime_pandas_day_of_week() -> Unit:
+    assert(cells(unwrap(column_day_of_week(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["4", "6", "3", "2", "6", "3", "3", "NA", "6", "3", "3", "3", "6", "3"])
+
+fn test_datetime_pandas_is_leap_year() -> Unit:
+    assert(cells(unwrap(column_is_leap_year(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["true", "false", "true", "false", "false", "true", "false", "NA", "true", "false", "false", "true", "false", "false"])
+
+fn test_datetime_pandas_isocalendar() -> Unit:
+    let frame = unwrap(column_isocalendar(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))
+    assert(cells(gcol(frame, "year")) == ["2024", "2023", "2024", "1970", "2020", "2020", "1900", "NA", "2024", "2026", "2015", "2024", "2100", "1970"])
+    assert(cells(gcol(frame, "week")) == ["9", "52", "9", "1", "53", "53", "9", "NA", "26", "1", "1", "27", "8", "1"])
+    assert(cells(gcol(frame, "day")) == ["5", "7", "4", "3", "7", "4", "4", "NA", "7", "4", "4", "4", "7", "4"])
+
+fn test_datetime_pandas_is_month_start() -> Unit:
+    assert(cells(unwrap(column_is_month_start(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["true", "false", "false", "false", "false", "false", "true", "NA", "false", "true", "true", "false", "false", "true"])
+
+fn test_datetime_pandas_is_month_end() -> Unit:
+    assert(cells(unwrap(column_is_month_end(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["false", "true", "true", "true", "false", "true", "false", "NA", "true", "false", "false", "false", "true", "false"])
+
+fn test_datetime_pandas_is_quarter_start() -> Unit:
+    assert(cells(unwrap(column_is_quarter_start(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["false", "false", "false", "false", "false", "false", "false", "NA", "false", "true", "true", "false", "false", "true"])
+
+fn test_datetime_pandas_is_quarter_end() -> Unit:
+    assert(cells(unwrap(column_is_quarter_end(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["false", "true", "false", "true", "false", "true", "false", "NA", "true", "false", "false", "false", "false", "false"])
+
+fn test_datetime_pandas_is_year_start() -> Unit:
+    assert(cells(unwrap(column_is_year_start(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["false", "false", "false", "false", "false", "false", "false", "NA", "false", "true", "true", "false", "false", "true"])
+
+fn test_datetime_pandas_is_year_end() -> Unit:
+    assert(cells(unwrap(column_is_year_end(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["false", "true", "false", "true", "false", "true", "false", "NA", "false", "false", "false", "false", "false", "false"])
+
+fn test_datetime_pandas_day_name() -> Unit:
+    assert(cells(unwrap(column_day_name(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["Friday", "Sunday", "Thursday", "Wednesday", "Sunday", "Thursday", "Thursday", "NA", "Sunday", "Thursday", "Thursday", "Thursday", "Sunday", "Thursday"])
+
+fn test_datetime_pandas_month_name() -> Unit:
+    assert(cells(unwrap(column_month_name(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["March", "December", "February", "December", "January", "December", "March", "NA", "June", "January", "January", "July", "February", "January"])
+
+fn test_datetime_pandas_strftime_0() -> Unit:
+    assert(cells(unwrap(column_strftime(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "%Y-%m-%d %H:%M:%S.%f"))) == ["2024-03-01 10:20:30.123456", "2023-12-31 23:59:59.999999", "2024-02-29 00:00:00.000000", "1969-12-31 23:59:59.500000", "2021-01-03 12:00:00.000000", "2020-12-31 18:30:15.000000", "1900-03-01 05:06:07.000000", "NA", "2024-06-30 00:00:00.000000", "2026-01-01 00:00:00.000000", "2015-01-01 01:30:00.000000", "2024-07-04 15:45:00.000500", "2100-02-28 23:59:59.000000", "1970-01-01 00:00:00.000000"])
+
+fn test_datetime_pandas_strftime_1() -> Unit:
+    assert(cells(unwrap(column_strftime(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "%y/%m/%d %I:%M %p"))) == ["24/03/01 10:20 AM", "23/12/31 11:59 PM", "24/02/29 12:00 AM", "69/12/31 11:59 PM", "21/01/03 12:00 PM", "20/12/31 06:30 PM", "00/03/01 05:06 AM", "NA", "24/06/30 12:00 AM", "26/01/01 12:00 AM", "15/01/01 01:30 AM", "24/07/04 03:45 PM", "00/02/28 11:59 PM", "70/01/01 12:00 AM"])
+
+fn test_datetime_pandas_strftime_2() -> Unit:
+    assert(cells(unwrap(column_strftime(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "%a %A %b %B %j"))) == ["Fri Friday Mar March 061", "Sun Sunday Dec December 365", "Thu Thursday Feb February 060", "Wed Wednesday Dec December 365", "Sun Sunday Jan January 003", "Thu Thursday Dec December 366", "Thu Thursday Mar March 060", "NA", "Sun Sunday Jun June 182", "Thu Thursday Jan January 001", "Thu Thursday Jan January 001", "Thu Thursday Jul July 186", "Sun Sunday Feb February 059", "Thu Thursday Jan January 001"])
+
+fn test_datetime_pandas_strftime_3() -> Unit:
+    assert(cells(unwrap(column_strftime(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "%U %W %w %u %G %V"))) == ["08 09 5 5 2024 09", "53 52 0 7 2023 52", "08 09 4 4 2024 09", "52 52 3 3 1970 01", "01 00 0 7 2020 53", "52 52 4 4 2020 53", "08 09 4 4 1900 09", "NA", "26 26 0 7 2024 26", "00 00 4 4 2026 01", "00 00 4 4 2015 01", "26 27 4 4 2024 27", "09 08 0 7 2100 08", "00 00 4 4 1970 01"])
+
+fn test_datetime_pandas_strftime_4() -> Unit:
+    assert(cells(unwrap(column_strftime(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "%e|%d|%%|%H%M"))) == [" 1|01|%|1020", "31|31|%|2359", "29|29|%|0000", "31|31|%|2359", " 3|03|%|1200", "31|31|%|1830", " 1|01|%|0506", "NA", "30|30|%|0000", " 1|01|%|0000", " 1|01|%|0130", " 4|04|%|1545", "28|28|%|2359", " 1|01|%|0000"])
+
+fn test_datetime_pandas_strftime_5() -> Unit:
+    assert(cells(unwrap(column_strftime(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "%F %T"))) == ["2024-03-01 10:20:30", "2023-12-31 23:59:59", "2024-02-29 00:00:00", "1969-12-31 23:59:59", "2021-01-03 12:00:00", "2020-12-31 18:30:15", "1900-03-01 05:06:07", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 01:30:00", "2024-07-04 15:45:00", "2100-02-28 23:59:59", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_strftime_6() -> Unit:
+    assert(cells(unwrap(column_strftime(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "%D %R"))) == ["03/01/24 10:20", "12/31/23 23:59", "02/29/24 00:00", "12/31/69 23:59", "01/03/21 12:00", "12/31/20 18:30", "03/01/00 05:06", "NA", "06/30/24 00:00", "01/01/26 00:00", "01/01/15 01:30", "07/04/24 15:45", "02/28/00 23:59", "01/01/70 00:00"])
+
+fn test_datetime_pandas_strftime_7() -> Unit:
+    assert(cells(unwrap(column_strftime(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "%c"))) == ["Fri Mar  1 10:20:30 2024", "Sun Dec 31 23:59:59 2023", "Thu Feb 29 00:00:00 2024", "Wed Dec 31 23:59:59 1969", "Sun Jan  3 12:00:00 2021", "Thu Dec 31 18:30:15 2020", "Thu Mar  1 05:06:07 1900", "NA", "Sun Jun 30 00:00:00 2024", "Thu Jan  1 00:00:00 2026", "Thu Jan  1 01:30:00 2015", "Thu Jul  4 15:45:00 2024", "Sun Feb 28 23:59:59 2100", "Thu Jan  1 00:00:00 1970"])
+
+fn test_datetime_pandas_strftime_8() -> Unit:
+    assert(cells(unwrap(column_strftime(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "%x %X"))) == ["03/01/24 10:20:30", "12/31/23 23:59:59", "02/29/24 00:00:00", "12/31/69 23:59:59", "01/03/21 12:00:00", "12/31/20 18:30:15", "03/01/00 05:06:07", "NA", "06/30/24 00:00:00", "01/01/26 00:00:00", "01/01/15 01:30:00", "07/04/24 15:45:00", "02/28/00 23:59:59", "01/01/70 00:00:00"])
+
+fn test_datetime_pandas_strftime_9() -> Unit:
+    assert(cells(unwrap(column_strftime(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "%C %h %g"))) == ["20 Mar 24", "20 Dec 23", "20 Feb 24", "19 Dec 70", "20 Jan 20", "20 Dec 20", "19 Mar 00", "NA", "20 Jun 24", "20 Jan 26", "20 Jan 15", "20 Jul 24", "21 Feb 00", "19 Jan 70"])
+
+fn test_datetime_pandas_floor_h() -> Unit:
+    assert(cells(unwrap(column_floor_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "h"))) == ["2024-03-01 10:00:00", "2023-12-31 23:00:00", "2024-02-29 00:00:00", "1969-12-31 23:00:00", "2021-01-03 12:00:00", "2020-12-31 18:00:00", "1900-03-01 05:00:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 01:00:00", "2024-07-04 15:00:00", "2100-02-28 23:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_floor_15min() -> Unit:
+    assert(cells(unwrap(column_floor_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "15min"))) == ["2024-03-01 10:15:00", "2023-12-31 23:45:00", "2024-02-29 00:00:00", "1969-12-31 23:45:00", "2021-01-03 12:00:00", "2020-12-31 18:30:00", "1900-03-01 05:00:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 01:30:00", "2024-07-04 15:45:00", "2100-02-28 23:45:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_floor_D() -> Unit:
+    assert(cells(unwrap(column_floor_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "D"))) == ["2024-03-01 00:00:00", "2023-12-31 00:00:00", "2024-02-29 00:00:00", "1969-12-31 00:00:00", "2021-01-03 00:00:00", "2020-12-31 00:00:00", "1900-03-01 00:00:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 00:00:00", "2024-07-04 00:00:00", "2100-02-28 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_floor_s() -> Unit:
+    assert(cells(unwrap(column_floor_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "s"))) == ["2024-03-01 10:20:30", "2023-12-31 23:59:59", "2024-02-29 00:00:00", "1969-12-31 23:59:59", "2021-01-03 12:00:00", "2020-12-31 18:30:15", "1900-03-01 05:06:07", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 01:30:00", "2024-07-04 15:45:00", "2100-02-28 23:59:59", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_floor_2h() -> Unit:
+    assert(cells(unwrap(column_floor_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "2h"))) == ["2024-03-01 10:00:00", "2023-12-31 22:00:00", "2024-02-29 00:00:00", "1969-12-31 22:00:00", "2021-01-03 12:00:00", "2020-12-31 18:00:00", "1900-03-01 04:00:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 00:00:00", "2024-07-04 14:00:00", "2100-02-28 22:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_floor_ms() -> Unit:
+    assert(cells(unwrap(column_floor_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "ms"))) == ["2024-03-01 10:20:30.123000", "2023-12-31 23:59:59.999000", "2024-02-29 00:00:00", "1969-12-31 23:59:59.500000", "2021-01-03 12:00:00", "2020-12-31 18:30:15", "1900-03-01 05:06:07", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 01:30:00", "2024-07-04 15:45:00", "2100-02-28 23:59:59", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_floor_7D() -> Unit:
+    assert(cells(unwrap(column_floor_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "7D"))) == ["2024-02-29 00:00:00", "2023-12-28 00:00:00", "2024-02-29 00:00:00", "1969-12-25 00:00:00", "2020-12-31 00:00:00", "2020-12-31 00:00:00", "1900-03-01 00:00:00", "NA", "2024-06-27 00:00:00", "2026-01-01 00:00:00", "2015-01-01 00:00:00", "2024-07-04 00:00:00", "2100-02-25 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_ceil_h() -> Unit:
+    assert(cells(unwrap(column_ceil_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "h"))) == ["2024-03-01 11:00:00", "2024-01-01 00:00:00", "2024-02-29 00:00:00", "1970-01-01 00:00:00", "2021-01-03 12:00:00", "2020-12-31 19:00:00", "1900-03-01 06:00:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 02:00:00", "2024-07-04 16:00:00", "2100-03-01 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_ceil_15min() -> Unit:
+    assert(cells(unwrap(column_ceil_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "15min"))) == ["2024-03-01 10:30:00", "2024-01-01 00:00:00", "2024-02-29 00:00:00", "1970-01-01 00:00:00", "2021-01-03 12:00:00", "2020-12-31 18:45:00", "1900-03-01 05:15:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 01:30:00", "2024-07-04 16:00:00", "2100-03-01 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_ceil_D() -> Unit:
+    assert(cells(unwrap(column_ceil_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "D"))) == ["2024-03-02 00:00:00", "2024-01-01 00:00:00", "2024-02-29 00:00:00", "1970-01-01 00:00:00", "2021-01-04 00:00:00", "2021-01-01 00:00:00", "1900-03-02 00:00:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-02 00:00:00", "2024-07-05 00:00:00", "2100-03-01 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_ceil_s() -> Unit:
+    assert(cells(unwrap(column_ceil_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "s"))) == ["2024-03-01 10:20:31", "2024-01-01 00:00:00", "2024-02-29 00:00:00", "1970-01-01 00:00:00", "2021-01-03 12:00:00", "2020-12-31 18:30:15", "1900-03-01 05:06:07", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 01:30:00", "2024-07-04 15:45:01", "2100-02-28 23:59:59", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_ceil_2h() -> Unit:
+    assert(cells(unwrap(column_ceil_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "2h"))) == ["2024-03-01 12:00:00", "2024-01-01 00:00:00", "2024-02-29 00:00:00", "1970-01-01 00:00:00", "2021-01-03 12:00:00", "2020-12-31 20:00:00", "1900-03-01 06:00:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 02:00:00", "2024-07-04 16:00:00", "2100-03-01 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_ceil_ms() -> Unit:
+    assert(cells(unwrap(column_ceil_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "ms"))) == ["2024-03-01 10:20:30.124000", "2024-01-01 00:00:00", "2024-02-29 00:00:00", "1969-12-31 23:59:59.500000", "2021-01-03 12:00:00", "2020-12-31 18:30:15", "1900-03-01 05:06:07", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 01:30:00", "2024-07-04 15:45:00.001000", "2100-02-28 23:59:59", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_ceil_7D() -> Unit:
+    assert(cells(unwrap(column_ceil_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "7D"))) == ["2024-03-07 00:00:00", "2024-01-04 00:00:00", "2024-02-29 00:00:00", "1970-01-01 00:00:00", "2021-01-07 00:00:00", "2021-01-07 00:00:00", "1900-03-08 00:00:00", "NA", "2024-07-04 00:00:00", "2026-01-01 00:00:00", "2015-01-08 00:00:00", "2024-07-11 00:00:00", "2100-03-04 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_round_h() -> Unit:
+    assert(cells(unwrap(column_round_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "h"))) == ["2024-03-01 10:00:00", "2024-01-01 00:00:00", "2024-02-29 00:00:00", "1970-01-01 00:00:00", "2021-01-03 12:00:00", "2020-12-31 19:00:00", "1900-03-01 05:00:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 02:00:00", "2024-07-04 16:00:00", "2100-03-01 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_round_15min() -> Unit:
+    assert(cells(unwrap(column_round_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "15min"))) == ["2024-03-01 10:15:00", "2024-01-01 00:00:00", "2024-02-29 00:00:00", "1970-01-01 00:00:00", "2021-01-03 12:00:00", "2020-12-31 18:30:00", "1900-03-01 05:00:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 01:30:00", "2024-07-04 15:45:00", "2100-03-01 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_round_D() -> Unit:
+    assert(cells(unwrap(column_round_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "D"))) == ["2024-03-01 00:00:00", "2024-01-01 00:00:00", "2024-02-29 00:00:00", "1970-01-01 00:00:00", "2021-01-03 00:00:00", "2021-01-01 00:00:00", "1900-03-01 00:00:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 00:00:00", "2024-07-05 00:00:00", "2100-03-01 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_round_s() -> Unit:
+    assert(cells(unwrap(column_round_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "s"))) == ["2024-03-01 10:20:30", "2024-01-01 00:00:00", "2024-02-29 00:00:00", "1970-01-01 00:00:00", "2021-01-03 12:00:00", "2020-12-31 18:30:15", "1900-03-01 05:06:07", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 01:30:00", "2024-07-04 15:45:00", "2100-02-28 23:59:59", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_round_2h() -> Unit:
+    assert(cells(unwrap(column_round_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "2h"))) == ["2024-03-01 10:00:00", "2024-01-01 00:00:00", "2024-02-29 00:00:00", "1970-01-01 00:00:00", "2021-01-03 12:00:00", "2020-12-31 18:00:00", "1900-03-01 06:00:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 02:00:00", "2024-07-04 16:00:00", "2100-03-01 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_round_ms() -> Unit:
+    assert(cells(unwrap(column_round_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "ms"))) == ["2024-03-01 10:20:30.123000", "2024-01-01 00:00:00", "2024-02-29 00:00:00", "1969-12-31 23:59:59.500000", "2021-01-03 12:00:00", "2020-12-31 18:30:15", "1900-03-01 05:06:07", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 01:30:00", "2024-07-04 15:45:00", "2100-02-28 23:59:59", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_round_7D() -> Unit:
+    assert(cells(unwrap(column_round_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "7D"))) == ["2024-02-29 00:00:00", "2024-01-04 00:00:00", "2024-02-29 00:00:00", "1970-01-01 00:00:00", "2021-01-07 00:00:00", "2020-12-31 00:00:00", "1900-03-01 00:00:00", "NA", "2024-06-27 00:00:00", "2026-01-01 00:00:00", "2015-01-01 00:00:00", "2024-07-04 00:00:00", "2100-03-04 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_normalize() -> Unit:
+    assert(cells(unwrap(column_normalize_time(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["2024-03-01 00:00:00", "2023-12-31 00:00:00", "2024-02-29 00:00:00", "1969-12-31 00:00:00", "2021-01-03 00:00:00", "2020-12-31 00:00:00", "1900-03-01 00:00:00", "NA", "2024-06-30 00:00:00", "2026-01-01 00:00:00", "2015-01-01 00:00:00", "2024-07-04 00:00:00", "2100-02-28 00:00:00", "1970-01-01 00:00:00"])
+
+fn test_datetime_pandas_date_part() -> Unit:
+    assert(cells(unwrap(column_date_part(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["2024-03-01", "2023-12-31", "2024-02-29", "1969-12-31", "2021-01-03", "2020-12-31", "1900-03-01", "NA", "2024-06-30", "2026-01-01", "2015-01-01", "2024-07-04", "2100-02-28", "1970-01-01"])
+
+fn test_datetime_pandas_time_part() -> Unit:
+    assert(cells(unwrap(column_time_part(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp"))))) == ["10:20:30.123456", "23:59:59.999999", "00:00:00", "23:59:59.500000", "12:00:00", "18:30:15", "05:06:07", "NA", "00:00:00", "00:00:00", "01:30:00", "15:45:00.000500", "23:59:59", "00:00:00"])
+
+fn test_datetime_pandas_epoch_s() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "s"))) == ["1709288430", "1704067199", "1709164800", "-1", "1609675200", "1609439415", "-2203872833", "NA", "1719705600", "1767225600", "1420075800", "1720107900", "4107542399", "0"])
+
+fn test_datetime_pandas_epoch_ms() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "ms"))) == ["1709288430123", "1704067199999", "1709164800000", "-500", "1609675200000", "1609439415000", "-2203872833000", "NA", "1719705600000", "1767225600000", "1420075800000", "1720107900000", "4107542399000", "0"])
+
+fn test_datetime_pandas_epoch_us() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "us"))) == ["1709288430123456", "1704067199999999", "1709164800000000", "-500000", "1609675200000000", "1609439415000000", "-2203872833000000", "NA", "1719705600000000", "1767225600000000", "1420075800000000", "1720107900000500", "4107542399000000", "0"])
+
+fn test_datetime_pandas_epoch_ns() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), "ns"))) == ["1709288430123456000", "1704067199999999000", "1709164800000000000", "-500000000", "1609675200000000000", "1609439415000000000", "-2203872833000000000", "NA", "1719705600000000000", "1767225600000000000", "1420075800000000000", "1720107900000500000", "4107542399000000000", "0"])
+
+fn test_datetime_pandas_duration_days() -> Unit:
+    assert(cells(unwrap(column_duration_days(column_duration("d", [93784000005, -1000000, 86399999999, 0, -86400000000, 123456789, -90061000001, 3600000000])))) == ["1", "-1", "0", "0", "-1", "0", "-2", "0"])
+
+fn test_datetime_pandas_duration_seconds() -> Unit:
+    assert(cells(unwrap(column_duration_seconds(column_duration("d", [93784000005, -1000000, 86399999999, 0, -86400000000, 123456789, -90061000001, 3600000000])))) == ["7384", "86399", "86399", "0", "0", "123", "82738", "3600"])
+
+fn test_datetime_pandas_duration_microseconds() -> Unit:
+    assert(cells(unwrap(column_duration_microseconds(column_duration("d", [93784000005, -1000000, 86399999999, 0, -86400000000, 123456789, -90061000001, 3600000000])))) == ["5", "0", "999999", "0", "0", "456789", "999999", "0"])
+
+fn test_datetime_pandas_duration_nanoseconds() -> Unit:
+    assert(cells(unwrap(column_duration_nanoseconds(column_duration("d", [93784000005, -1000000, 86399999999, 0, -86400000000, 123456789, -90061000001, 3600000000])))) == ["0", "0", "0", "0", "0", "0", "0", "0"])
+
+fn test_datetime_pandas_duration_components() -> Unit:
+    let frame = unwrap(column_duration_components(column_duration("d", [93784000005, -1000000, 86399999999, 0, -86400000000, 123456789, -90061000001, 3600000000])))
+    assert(cells(gcol(frame, "days")) == ["1", "-1", "0", "0", "-1", "0", "-2", "0"])
+    assert(cells(gcol(frame, "hours")) == ["2", "23", "23", "0", "0", "0", "22", "1"])
+    assert(cells(gcol(frame, "minutes")) == ["3", "59", "59", "0", "0", "2", "58", "0"])
+    assert(cells(gcol(frame, "seconds")) == ["4", "59", "59", "0", "0", "3", "58", "0"])
+    assert(cells(gcol(frame, "milliseconds")) == ["0", "0", "999", "0", "0", "456", "999", "0"])
+    assert(cells(gcol(frame, "microseconds")) == ["5", "0", "999", "0", "0", "789", "999", "0"])
+    assert(cells(gcol(frame, "nanoseconds")) == ["0", "0", "0", "0", "0", "0", "0", "0"])
+
+fn test_datetime_pandas_total_seconds() -> Unit:
+    assert(close_cells(unwrap(column_total_seconds(column_duration("d", [93784000005, -1000000, 86399999999, 0, -86400000000, 123456789, -90061000001, 3600000000]))), ["93784.000005", "-1.0", "86399.999999", "0.0", "-86400.0", "123.456789", "-90061.000001", "3600.0"]))
+
+fn test_datetime_pandas_from_epoch_s() -> Unit:
+    assert(cells(unwrap(column_from_epoch(column_i64("e", [0, 1700000000, -86400, 1234567890]), "s"))) == ["1970-01-01 00:00:00", "2023-11-14 22:13:20", "1969-12-31 00:00:00", "2009-02-13 23:31:30"])
+
+fn test_datetime_pandas_from_epoch_ms() -> Unit:
+    assert(cells(unwrap(column_from_epoch(column_i64("e", [7, 1700000000007, -86399993, 1234567890007]), "ms"))) == ["1970-01-01 00:00:00.007000", "2023-11-14 22:13:20.007000", "1969-12-31 00:00:00.007000", "2009-02-13 23:31:30.007000"])
+
+fn test_datetime_pandas_from_epoch_float_s() -> Unit:
+    assert(cells(unwrap(column_from_epoch(column_f64("e", [1.5, 1700000000.25]), "s"))) == ["1970-01-01 00:00:01.500000", "2023-11-14 22:13:20.250000"])
+
+fn test_datetime_pandas_is_business_day() -> Unit:
+    assert(cells(unwrap(column_is_business_day(unwrap(column_cast(column_text_opt("t", [Some("2024-03-01T10:20:30.123456Z"), Some("2023-12-31T23:59:59.999999Z"), Some("2024-02-29T00:00:00Z"), Some("1969-12-31T23:59:59.5Z"), Some("2021-01-03T12:00:00Z"), Some("2020-12-31T18:30:15Z"), Some("1900-03-01T05:06:07Z"), None, Some("2024-06-30T00:00:00Z"), Some("2026-01-01T00:00:00Z"), Some("2015-01-01T01:30:00Z"), Some("2024-07-04T15:45:00.000500Z"), Some("2100-02-28T23:59:59Z"), Some("1970-01-01T00:00:00Z")]), "timestamp")), calendar_with_holidays(business_calendar(), [19786, 19787])))) == ["true", "false", "true", "true", "false", "true", "true", "NA", "false", "true", "true", "true", "false", "true"])
+# <<< datetime
+
+# >>> parse
+fn test_parse_pandas_fmt_dmy_hm() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("01/03/2024 10:20"), Some("31/12/1999 23:59"), None, Some("29/02/2024 00:00")]), datetime_with_format(datetime_options(), "%d/%m/%Y %H:%M"))), "us"))) == ["1709288400000000", "946684740000000", "NA", "1709164800000000"])
+
+fn test_parse_pandas_fmt_12h() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("2024-03-01 10:20:30 PM"), Some("2024-03-01 12:00:00 AM"), Some("2024-03-01 12:00:00 PM"), Some("2024-03-01 01:05:06 am")]), datetime_with_format(datetime_options(), "%Y-%m-%d %I:%M:%S %p"))), "us"))) == ["1709331630000000", "1709251200000000", "1709294400000000", "1709255106000000"])
+
+fn test_parse_pandas_fmt_month_name() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("March 05, 2024"), Some("December 31, 1999"), Some("february 29, 2024")]), datetime_with_format(datetime_options(), "%B %d, %Y"))), "us"))) == ["1709596800000000", "946598400000000", "1709164800000000"])
+
+fn test_parse_pandas_fmt_abbrev() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("Mar 05 2024"), Some("Dec 31 1999"), Some("sep 1 2020")]), datetime_with_format(datetime_options(), "%b %d %Y"))), "us"))) == ["1709596800000000", "946598400000000", "1598918400000000"])
+
+fn test_parse_pandas_fmt_weekday() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("Tue Mar 05 2024"), Some("Fri Dec 31 1999")]), datetime_with_format(datetime_options(), "%a %b %d %Y"))), "us"))) == ["1709596800000000", "946598400000000"])
+
+fn test_parse_pandas_fmt_compact() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("20240301"), Some("19991231"), Some("20000229")]), datetime_with_format(datetime_options(), "%Y%m%d"))), "us"))) == ["1709251200000000", "946598400000000", "951782400000000"])
+
+fn test_parse_pandas_fmt_yday() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("2024-061"), Some("2023-365"), Some("2024-366")]), datetime_with_format(datetime_options(), "%Y-%j"))), "us"))) == ["1709251200000000", "1703980800000000", "1735603200000000"])
+
+fn test_parse_pandas_fmt_two_digit_year() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("240301"), Some("991231"), Some("680101"), Some("690101")]), datetime_with_format(datetime_options(), "%y%m%d"))), "us"))) == ["1709251200000000", "946598400000000", "3092601600000000", "-31536000000000"])
+
+fn test_parse_pandas_fmt_fraction_offset() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("2024-03-01T10:20:30.123456+02:00"), Some("2024-03-01T10:20:30.5-0530"), Some("2024-03-01T10:20:30.000001Z")]), datetime_with_format(datetime_options(), "%Y-%m-%dT%H:%M:%S.%f%z"))), "us"))) == ["1709281230123456", "1709308230500000", "1709288430000001"])
+
+fn test_parse_pandas_fmt_iso_week() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("2024-W10-5"), Some("2021-W01-1"), Some("2020-W53-7")]), datetime_with_format(datetime_options(), "%G-W%V-%u"))), "us"))) == ["1709856000000000", "1609718400000000", "1609632000000000"])
+
+fn test_parse_pandas_fmt_week_number_sunday() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("2024 10 1"), Some("2024 00 5"), Some("2021 52 0")]), datetime_with_format(datetime_options(), "%Y %U %w"))), "us"))) == ["1710115200000000", "1704412800000000", "1640476800000000"])
+
+fn test_parse_pandas_fmt_week_number_monday() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("2024 10 1"), Some("2024 00 5"), Some("2021 52 0")]), datetime_with_format(datetime_options(), "%Y %W %w"))), "us"))) == ["1709510400000000", "1704412800000000", "1641081600000000"])
+
+fn test_parse_pandas_fmt_literal_percent() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("50% 2024-03-01")]), datetime_with_format(datetime_options(), "50%% %Y-%m-%d"))), "us"))) == ["1709251200000000"])
+
+fn test_parse_pandas_fmt_coerce() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("2024-03-01"), Some("nonsense"), Some("2024-13-01"), None, Some("2024-02-30")]), datetime_with_errors(datetime_with_format(datetime_options(), "%Y-%m-%d"), "coerce"))), "us"))) == ["1709251200000000", "NA", "NA", "NA", "NA"])
+
+fn test_parse_pandas_fmt_not_exact() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("on 2024-03-01 at noon"), Some("2024-03-02")]), datetime_with_exact(datetime_with_format(datetime_options(), "%Y-%m-%d"), false))), "us"))) == ["1709251200000000", "1709337600000000"])
+
+fn test_parse_pandas_iso_default() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("2024-03-01"), Some("2024-03-01T10:20:30"), Some("2024-03-01 10:20:30.123456"), Some("20240301"), Some("2024-03-01T10:20:30Z"), Some("2024-03-01T10:20:30+02:00")]), datetime_options())), "us"))) == ["1709251200000000", "1709288430000000", "1709288430123456", "1709251200000000", "1709288430000000", "1709281230000000"])
+
+fn test_parse_pandas_iso_default_utc_flag() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("2024-03-01T10:20:30+02:00"), Some("2024-03-01T10:20:30")]), datetime_with_utc(datetime_options(), true))), "us"))) == ["1709281230000000", "1709288430000000"])
+
+fn test_parse_pandas_mixed() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("2024-03-01"), Some("Mar 5 2024 10:20"), Some("5 March 2024"), Some("03/04/2024"), Some("2024/03/09 11:12:13")]), datetime_with_format(datetime_options(), "mixed"))), "us"))) == ["1709251200000000", "1709634000000000", "1709596800000000", "1709510400000000", "1709982733000000"])
+
+fn test_parse_pandas_mixed_dayfirst() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("03/04/2024"), Some("13/04/2024"), Some("5-Mar-2024")]), datetime_with_dayfirst(datetime_with_format(datetime_options(), "mixed"), true))), "us"))) == ["1712102400000000", "1712966400000000", "1709596800000000"])
+
+fn test_parse_pandas_mixed_monthfirst() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("03/04/2024"), Some("04/13/2024")]), datetime_with_format(datetime_options(), "mixed"))), "us"))) == ["1709510400000000", "1712966400000000"])
+
+fn test_parse_pandas_ordinal_date_needs_format() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_text_opt("t", [Some("2024-366"), Some("2023-001")]), datetime_with_errors(datetime_options(), "coerce"))), "us"))) == ["NA", "NA"])
+
+fn test_parse_pandas_unit_s() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_i64("n", [0, 1700000000, -86400]), datetime_with_unit(datetime_options(), "s"))), "us"))) == ["0", "1700000000000000", "-86400000000"])
+
+fn test_parse_pandas_unit_ms() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_i64("n", [0, 1700000000123, -1]), datetime_with_unit(datetime_options(), "ms"))), "us"))) == ["0", "1700000000123000", "-1000"])
+
+fn test_parse_pandas_unit_us() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_i64("n", [0, 1700000000123456]), datetime_with_unit(datetime_options(), "us"))), "us"))) == ["0", "1700000000123456"])
+
+fn test_parse_pandas_unit_d() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_i64("n", [0, 19000, -1]), datetime_with_unit(datetime_options(), "D"))), "us"))) == ["0", "1641600000000000", "-86400000000"])
+
+fn test_parse_pandas_unit_d_origin() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_i64("n", [1, 365]), datetime_with_origin(datetime_with_unit(datetime_options(), "D"), "2000-01-01"))), "us"))) == ["946771200000000", "978220800000000"])
+
+fn test_parse_pandas_excel_serial() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_to_datetime_with(column_f64("n", [45000.5, 25569.0, 1.0]), datetime_with_origin(datetime_with_unit(datetime_options(), "D"), "1899-12-30"))), "us"))) == ["1678881600000000", "0", "-2209075200000000"])
+
+fn test_parse_pandas_excel_helper() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(column_from_excel_dates(column_f64("n", [45000.5, 25569.0]))), "us"))) == ["1678881600000000", "0"])
+
+fn test_parse_pandas_frame_parts() -> Unit:
+    assert(cells(unwrap(column_epoch(unwrap(frame_to_datetime(unwrap(frame_new([column_i64("year", [2024, 1999]), column_i64("month", [3, 12]), column_i64("day", [1, 31]), column_i64("hour", [10, 23]), column_i64("minute", [20, 59]), column_i64("second", [30, 59]), column_i64("millisecond", [123, 0])])), {})), "us"))) == ["1709288430123000", "946684799000000"])
+# <<< parse
+
+# >>> missing
+fn missing_code(result: Result[Column, StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn test_missing_functions_check_their_arguments() -> Unit:
+    let c = column_f64_opt("f", [None, Some(1.0)])
+    assert(missing_code(column_ffill_with(c, Some(0), "")) == "E_FRAME_VALUE")
+    assert(missing_code(column_ffill_with(c, None, "sideways")) == "E_FRAME_VALUE")
+    assert(missing_code(column_fill_limit(c, scalar_f64(0.0), -1)) == "E_FRAME_VALUE")
+    assert(missing_code(column_replace_map(c, [scalar_f64(1.0)], [])) == "E_FRAME_VALUE")
+    assert(missing_code(column_replace_regex(c, "a", "b")) == "E_FRAME_KIND")
+    assert(missing_code(column_replace_regex(column_text("t", ["a"]), "(", "b")) == "E_FRAME_VALUE")
+    assert(missing_code(column_fill_column(c, column_f64("o", [1.0]))) == "E_FRAME_SHAPE")
+    assert(column_has_missing(c))
+    assert( not column_has_missing(column_f64("g", [1.0])))
+
+fn test_fill_category_takes_only_existing_categories() -> Unit:
+    let cat = unwrap(column_as_category(column_text_opt("c", [Some("a"), None, Some("b")])))
+    let filled = unwrap(column_fill(cat, scalar_text("a")))
+    assert(column_kind(filled) == "category")
+    assert(cells(filled) == ["a", "a", "b"])
+    assert(missing_code(column_fill(cat, scalar_text("zzz"))) == "E_FRAME_VALUE")
+
+fn test_fill_keeps_kinds_and_widens_by_kind_common() -> Unit:
+    let ints = column_i64_opt("i", [Some(1), None])
+    assert(column_kind(unwrap(column_fill(ints, scalar_i64(0)))) == "i64")
+    assert(column_kind(unwrap(column_fill(ints, scalar_f64(0.5)))) == "f64")
+    assert(column_kind(unwrap(column_fill(ints, scalar_text("x")))) == "json")
+    let durations = unwrap(column_cast(column_text_opt("d", [Some("1"), None]), "i64"))
+    assert(column_kind(unwrap(column_fill(durations, scalar_i64(7)))) == "i64")
+
+fn test_duration_and_other_scalars_make_columns() -> Unit:
+    let d = unwrap(column_full("d", scalar_duration(1500000), 2))
+    assert(column_kind(d) == "duration")
+    assert(cells(d) == ["0 days 00:00:01.500000", "0 days 00:00:01.500000"])
+    assert(column_kind(unwrap(column_full("x", scalar_date(19000), 1))) == "date")
+    assert(cells(unwrap(column_full("x", scalar_date(19000), 1))) == ["2022-01-08"])
+    assert(cells(unwrap(column_full("x", scalar_time(3723000000), 1))) == ["01:02:03"])
+    assert(cells(unwrap(column_full("x", scalar_decimal("-12.50"), 2))) == ["-12.50", "-12.50"])
+    let got = column_get(unwrap(column_full("d", scalar_duration(7), 1)), 0)
+    assert(got.kind == "duration" and got.int == 7)
+    assert(column_get(unwrap(column_full("x", scalar_decimal("1.5"), 1)), 0).text == "1.5")
+    let set_date = unwrap(column_set(unwrap(column_full("x", scalar_date(1), 2)), 1, scalar_date(5)))
+    assert(cells(set_date) == ["1970-01-02", "1970-01-06"])
+    assert(missing_code(column_set(unwrap(column_cast(column_i64("n", [1]), "i8")), 0, scalar_i64(1000))) == "E_FRAME_VALUE")
+fn test_missing_pandas_fill_f64() -> Unit:
+    assert(cells(unwrap(column_fill(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None]), scalar_f64(9.5)))) == ["9.5", "1.0", "9.5", "9.5", "4.0", "9.5", "6.0", "9.5"])
+
+fn test_missing_pandas_fill_i64() -> Unit:
+    assert(cells(unwrap(column_fill(column_i64_opt("i", [None, Some(1), None, None, Some(4), None, Some(6), None]), scalar_i64(0)))) == ["0", "1", "0", "0", "4", "0", "6", "0"])
+
+fn test_missing_pandas_fill_text() -> Unit:
+    assert(cells(unwrap(column_fill(column_text_opt("t", [None, Some("a"), None, None, Some("d"), None, Some("f"), None]), scalar_text("zz")))) == ["zz", "a", "zz", "zz", "d", "zz", "f", "zz"])
+
+fn test_missing_pandas_fill_bool() -> Unit:
+    assert(cells(unwrap(column_fill(column_bool_opt("b", [None, Some(true), None, None, Some(false), None, Some(true), None]), scalar_bool(true)))) == ["true", "true", "true", "true", "false", "true", "true", "true"])
+
+fn test_missing_pandas_fill_limit() -> Unit:
+    assert(cells(unwrap(column_fill_limit(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None]), scalar_f64(0.0), 2))) == ["0.0", "1.0", "0.0", "NA", "4.0", "NA", "6.0", "NA"])
+
+fn test_missing_pandas_fill_column() -> Unit:
+    assert(cells(unwrap(column_fill_column(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None]), column_f64_opt("o", [Some(10.0), Some(20.0), Some(30.0), Some(40.0), Some(50.0), Some(60.0), Some(70.0), Some(80.0)])))) == ["10.0", "1.0", "30.0", "40.0", "4.0", "60.0", "6.0", "80.0"])
+
+fn test_missing_pandas_ffill_f64() -> Unit:
+    assert(cells(unwrap(column_ffill(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None])))) == ["NA", "1.0", "1.0", "1.0", "4.0", "4.0", "6.0", "6.0"])
+
+fn test_missing_pandas_bfill_f64() -> Unit:
+    assert(cells(unwrap(column_bfill(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None])))) == ["1.0", "1.0", "4.0", "4.0", "4.0", "6.0", "6.0", "NA"])
+
+fn test_missing_pandas_ffill_i64() -> Unit:
+    assert(cells(unwrap(column_ffill(column_i64_opt("i", [None, Some(1), None, None, Some(4), None, Some(6), None])))) == ["NA", "1", "1", "1", "4", "4", "6", "6"])
+
+fn test_missing_pandas_bfill_i64() -> Unit:
+    assert(cells(unwrap(column_bfill(column_i64_opt("i", [None, Some(1), None, None, Some(4), None, Some(6), None])))) == ["1", "1", "4", "4", "4", "6", "6", "NA"])
+
+fn test_missing_pandas_ffill_text() -> Unit:
+    assert(cells(unwrap(column_ffill(column_text_opt("t", [None, Some("a"), None, None, Some("d"), None, Some("f"), None])))) == ["NA", "a", "a", "a", "d", "d", "f", "f"])
+
+fn test_missing_pandas_bfill_text() -> Unit:
+    assert(cells(unwrap(column_bfill(column_text_opt("t", [None, Some("a"), None, None, Some("d"), None, Some("f"), None])))) == ["a", "a", "d", "d", "d", "f", "f", "NA"])
+
+fn test_missing_pandas_ffill_limit1() -> Unit:
+    assert(cells(unwrap(column_ffill_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None]), Some(1), ""))) == ["NA", "1.0", "1.0", "NA", "4.0", "4.0", "6.0", "6.0"])
+
+fn test_missing_pandas_bfill_limit1() -> Unit:
+    assert(cells(unwrap(column_bfill_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None]), Some(1), ""))) == ["1.0", "1.0", "NA", "4.0", "4.0", "6.0", "6.0", "NA"])
+
+fn test_missing_pandas_ffill_inside() -> Unit:
+    assert(cells(unwrap(column_ffill_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None]), None, "inside"))) == ["NA", "1.0", "1.0", "1.0", "4.0", "4.0", "6.0", "NA"])
+
+fn test_missing_pandas_ffill_outside() -> Unit:
+    assert(cells(unwrap(column_ffill_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None]), None, "outside"))) == ["NA", "1.0", "NA", "NA", "4.0", "NA", "6.0", "6.0"])
+
+fn test_missing_pandas_bfill_inside() -> Unit:
+    assert(cells(unwrap(column_bfill_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None]), None, "inside"))) == ["NA", "1.0", "4.0", "4.0", "4.0", "6.0", "6.0", "NA"])
+
+fn test_missing_pandas_bfill_outside() -> Unit:
+    assert(cells(unwrap(column_bfill_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None]), None, "outside"))) == ["1.0", "1.0", "NA", "NA", "4.0", "NA", "6.0", "NA"])
+
+fn test_missing_pandas_ffill_limit2_inside() -> Unit:
+    assert(cells(unwrap(column_ffill_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None]), Some(2), "inside"))) == ["NA", "1.0", "1.0", "1.0", "4.0", "4.0", "6.0", "NA"])
+
+fn test_missing_pandas_dropna_any() -> Unit:
+    let frame = unwrap(frame_drop_missing_with(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), [], "any", None))
+    assert(cells(gcol(frame, "a")) == ["4"])
+    assert(cells(gcol(frame, "b")) == ["y"])
+    assert(cells(gcol(frame, "c")) == ["4.0"])
+
+fn test_missing_pandas_dropna_all() -> Unit:
+    let frame = unwrap(frame_drop_missing_with(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), [], "all", None))
+    assert(cells(gcol(frame, "a")) == ["1", "NA", "4"])
+    assert(cells(gcol(frame, "b")) == ["NA", "x", "y"])
+    assert(cells(gcol(frame, "c")) == ["1.0", "3.0", "4.0"])
+
+fn test_missing_pandas_dropna_thresh() -> Unit:
+    let frame = unwrap(frame_drop_missing_with(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), [], "any", Some(2)))
+    assert(cells(gcol(frame, "a")) == ["1", "NA", "4"])
+    assert(cells(gcol(frame, "b")) == ["NA", "x", "y"])
+    assert(cells(gcol(frame, "c")) == ["1.0", "3.0", "4.0"])
+
+fn test_missing_pandas_dropna_subset() -> Unit:
+    let frame = unwrap(frame_drop_missing_with(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), ["a", "c"], "any", None))
+    assert(cells(gcol(frame, "a")) == ["1", "4"])
+    assert(cells(gcol(frame, "b")) == ["NA", "y"])
+    assert(cells(gcol(frame, "c")) == ["1.0", "4.0"])
+
+fn test_missing_pandas_dropna_columns_any() -> Unit:
+    let frame = unwrap(frame_drop_missing_columns(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), "any", None))
+
+fn test_missing_pandas_dropna_columns_thresh() -> Unit:
+    let frame = unwrap(frame_drop_missing_columns(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), "any", Some(3)))
+    assert(cells(gcol(frame, "c")) == ["1.0", "NA", "3.0", "4.0"])
+
+fn test_missing_pandas_ffill_frame() -> Unit:
+    let frame = unwrap(frame_ffill(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), []))
+    assert(cells(gcol(frame, "a")) == ["1", "1", "1", "4"])
+    assert(cells(gcol(frame, "b")) == ["NA", "NA", "x", "y"])
+    assert(cells(gcol(frame, "c")) == ["1.0", "1.0", "3.0", "4.0"])
+
+fn test_missing_pandas_bfill_frame() -> Unit:
+    let frame = unwrap(frame_bfill(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), ["a"]))
+    assert(cells(gcol(frame, "a")) == ["1", "4", "4", "4"])
+    assert(cells(gcol(frame, "b")) == ["NA", "NA", "x", "y"])
+    assert(cells(gcol(frame, "c")) == ["1.0", "NA", "3.0", "4.0"])
+
+fn test_missing_pandas_fill_frame_map() -> Unit:
+    let frame = unwrap(frame_fill(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), { "a": scalar_i64(7), "b": scalar_text("q")}))
+    assert(cells(gcol(frame, "a")) == ["1", "7", "7", "4"])
+    assert(cells(gcol(frame, "b")) == ["q", "q", "x", "y"])
+    assert(cells(gcol(frame, "c")) == ["1.0", "NA", "3.0", "4.0"])
+
+fn test_missing_pandas_count_rows() -> Unit:
+    assert(cells(unwrap(frame_count_rows(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), []))) == ["2", "0", "2", "3"])
+
+fn test_missing_pandas_count_rows_subset() -> Unit:
+    assert(cells(unwrap(frame_count_rows(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), ["a", "b"]))) == ["1", "0", "1", "2"])
+
+fn test_missing_pandas_replace_scalar() -> Unit:
+    assert(cells(unwrap(column_replace(column_i64_opt("r", [Some(1), Some(2), Some(3), Some(2), None, Some(1)]), scalar_i64(2), scalar_i64(20)))) == ["1", "20", "3", "20", "NA", "1"])
+
+fn test_missing_pandas_replace_to_missing() -> Unit:
+    assert(cells(unwrap(column_replace(column_i64_opt("r", [Some(1), Some(2), Some(3), Some(2), None, Some(1)]), scalar_i64(2), scalar_missing()))) == ["1", "NA", "3", "NA", "NA", "1"])
+
+fn test_missing_pandas_replace_missing_with() -> Unit:
+    assert(cells(unwrap(column_replace(column_i64_opt("r", [Some(1), Some(2), Some(3), Some(2), None, Some(1)]), scalar_missing(), scalar_i64(-1)))) == ["1", "2", "3", "2", "-1", "1"])
+
+fn test_missing_pandas_replace_map() -> Unit:
+    assert(cells(unwrap(column_replace_map(column_i64_opt("r", [Some(1), Some(2), Some(3), Some(2), None, Some(1)]), [scalar_i64(1), scalar_i64(2)], [scalar_i64(2), scalar_i64(1)]))) == ["2", "1", "3", "1", "NA", "2"])
+
+fn test_missing_pandas_replace_list_one_value() -> Unit:
+    assert(cells(unwrap(column_replace_map(column_i64_opt("r", [Some(1), Some(2), Some(3), Some(2), None, Some(1)]), [scalar_i64(1), scalar_i64(3)], [scalar_i64(0), scalar_i64(0)]))) == ["0", "2", "0", "2", "NA", "0"])
+
+fn test_missing_pandas_replace_text() -> Unit:
+    assert(cells(unwrap(column_replace(column_text_opt("t", [Some("apple pie"), Some("banana split"), None, Some("cherry pie")]), scalar_text("banana split"), scalar_text("sundae")))) == ["apple pie", "sundae", "NA", "cherry pie"])
+
+fn test_missing_pandas_replace_regex() -> Unit:
+    assert(cells(unwrap(column_replace_regex(column_text_opt("t", [Some("apple pie"), Some("banana split"), None, Some("cherry pie")]), "(\\w+) pie", "pie of \\1"))) == ["pie of apple", "banana split", "NA", "pie of cherry"])
+
+fn test_missing_pandas_replace_float_with_text_makes_json() -> Unit:
+    assert(cells(unwrap(column_replace(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(6.0), None]), scalar_f64(4.0), scalar_text("four")))) == ["NA", "1.0", "NA", "NA", "\"four\"", "NA", "6.0", "NA"])
+
+fn test_missing_pandas_combine_first() -> Unit:
+    let frame = unwrap(frame_combine_first(unwrap(frame_new([column_f64_opt("x", [Some(1.0), None, Some(3.0)]), column_text_opt("y", [Some("a"), None, None])])), unwrap(frame_new([column_f64_opt("x", [Some(10.0), Some(20.0), Some(30.0), Some(40.0)]), column_i64_opt("z", [Some(1), Some(2), Some(3), Some(4)])]))))
+    assert(cells(gcol(frame, "x")) == ["1.0", "20.0", "3.0", "40.0"])
+    assert(cells(gcol(frame, "y")) == ["a", "NA", "NA", "NA"])
+    assert(cells(gcol(frame, "z")) == ["1", "2", "3", "4"])
+
+fn test_missing_pandas_update_overwrite_true() -> Unit:
+    let frame = unwrap(frame_update(unwrap(frame_new([column_f64_opt("x", [Some(1.0), None, Some(3.0), Some(5.0)]), column_text_opt("y", [Some("a"), Some("b"), None, Some("d")])])), unwrap(frame_new([column_f64_opt("x", [None, Some(9.0), None, Some(8.0)]), column_text_opt("y", [None, None, Some("c"), Some("dd")])])), true))
+    assert(cells(gcol(frame, "x")) == ["1.0", "9.0", "3.0", "8.0"])
+    assert(cells(gcol(frame, "y")) == ["a", "b", "c", "dd"])
+
+fn test_missing_pandas_update_overwrite_false() -> Unit:
+    let frame = unwrap(frame_update(unwrap(frame_new([column_f64_opt("x", [Some(1.0), None, Some(3.0), Some(5.0)]), column_text_opt("y", [Some("a"), Some("b"), None, Some("d")])])), unwrap(frame_new([column_f64_opt("x", [None, Some(9.0), None, Some(8.0)]), column_text_opt("y", [None, None, Some("c"), Some("dd")])])), false))
+    assert(cells(gcol(frame, "x")) == ["1.0", "9.0", "3.0", "5.0"])
+    assert(cells(gcol(frame, "y")) == ["a", "b", "c", "d"])
+# <<< missing
+
+# >>> interpolate
+fn interp_code(result: Result[Column, StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn test_interpolate_turns_integers_into_floats_and_refuses_other_kinds() -> Unit:
+    let ints = column_i64_opt("i", [Some(1), None, Some(3)])
+    let filled = unwrap(column_interpolate(ints, "linear"))
+    assert(column_kind(filled) == "f64")
+    assert(cells(filled) == ["1.0", "2.0", "3.0"])
+    assert(interp_code(column_interpolate(column_text("t", ["a"]), "linear")) == "E_FRAME_KIND")
+    let whole = column_f64("f", [1.0, 2.0])
+    assert(cells(unwrap(column_interpolate(whole, "cubic"))) == ["1.0", "2.0"])
+
+fn test_interpolate_errors_name_the_problem() -> Unit:
+    let c = column_f64_opt("f", [Some(1.0), None, Some(3.0), None, Some(5.0)])
+    assert(interp_code(column_interpolate(c, "wavelet")) == "E_FRAME_VALUE")
+    assert(interp_code(column_interpolate(c, "cubic")) == "E_FRAME_VALUE")
+    assert(interp_code(column_interpolate_with(c, column_f64("x", []), interpolate_with_method(interpolate_with_order(interpolate_options(), 0), "spline"))) == "E_FRAME_VALUE")
+    assert(interp_code(column_interpolate_with(c, column_f64("x", []), interpolate_with_limit(interpolate_options(), 0))) == "E_FRAME_VALUE")
+    assert(interp_code(column_interpolate_with(c, column_f64("x", []), interpolate_with_limit_direction(interpolate_options(), "sideways"))) == "E_FRAME_VALUE")
+    assert(interp_code(column_interpolate_with(c, column_f64("x", []), interpolate_with_limit_area(interpolate_options(), "middle"))) == "E_FRAME_VALUE")
+    let decreasing = column_f64("x", [5.0, 4.0, 3.0, 2.0, 1.0])
+    assert(interp_code(column_interpolate_with(c, decreasing, interpolate_with_method(interpolate_options(), "index"))) == "E_FRAME_VALUE")
+
+fn test_interpolate_time_uses_the_timestamps_as_x() -> Unit:
+    let c = column_f64_opt("f", [Some(0.0), None, None, Some(30.0)])
+    let x = unwrap(column_cast(column_text("t", ["2024-01-01T00:00:00Z", "2024-01-01T00:10:00Z", "2024-01-01T00:20:00Z", "2024-01-01T00:30:00Z"]), "timestamp"))
+    let filled = unwrap(column_interpolate_with(c, x, interpolate_with_method(interpolate_options(), "time")))
+    assert(cells(filled) == ["0.0", "10.0", "20.0", "30.0"])
+
+fn test_frame_interpolate_fills_numeric_columns_only() -> Unit:
+    let frame = unwrap(frame_new([column_f64_opt("a", [Some(0.0), None, Some(2.0)]), column_text_opt("t", [Some("x"), None, Some("z")])]))
+    let done = unwrap(frame_interpolate(frame, [], interpolate_options()))
+    assert(cells(gcol(done, "a")) == ["0.0", "1.0", "2.0"])
+    assert(cells(gcol(done, "t")) == ["x", "NA", "z"])
+fn test_interpolate_pandas_linear_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "linear"))), ["NA", "1.0", "2.0", "3.0", "4.0", "6.5", "9.0", "9.0"]))
+
+fn test_interpolate_pandas_nearest_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "nearest"))), ["NA", "1.0", "1.0", "4.0", "4.0", "4.0", "9.0", "NA"]))
+
+fn test_interpolate_pandas_zero_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "zero"))), ["NA", "1.0", "1.0", "1.0", "4.0", "4.0", "9.0", "NA"]))
+
+fn test_interpolate_pandas_slinear_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "slinear"))), ["NA", "1.0", "2.0", "3.0", "4.0", "6.5", "9.0", "NA"]))
+
+fn test_interpolate_pandas_pchip_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "pchip"))), ["NA", "1.0", "1.4954248366013072", "2.590849673202614", "4.0", "6.0926470588235295", "9.0", "12.077941176470587"]))
+
+fn test_interpolate_pandas_akima_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "akima"))), ["NA", "1.0", "1.5", "2.5", "4.0", "6.125", "9.0", "NA"]))
+
+fn test_interpolate_pandas_cubicspline_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "cubicspline"))), ["NA", "1.0", "1.4", "2.4", "4.0", "6.2", "9.0", "12.399999999999999"]))
+
+fn test_interpolate_pandas_barycentric_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "barycentric"))), ["NA", "1.0", "1.3999999999999997", "2.3999999999999995", "4.0", "6.2", "9.0", "12.399999999999999"]))
+
+fn test_interpolate_pandas_krogh_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "krogh"))), ["NA", "1.0", "1.4", "2.4", "4.0", "6.2", "9.0", "12.4"]))
+
+fn test_interpolate_pandas_from_derivatives_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "from_derivatives"))), ["NA", "1.0", "2.0", "3.0", "4.0", "6.5", "9.0", "NA"]))
+
+fn test_interpolate_pandas_pad_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "pad"))), ["NA", "1.0", "1.0", "1.0", "4.0", "4.0", "9.0", "9.0"]))
+
+fn test_interpolate_pandas_bfill_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "bfill"))), ["1.0", "1.0", "4.0", "4.0", "4.0", "9.0", "9.0", "NA"]))
+
+fn test_interpolate_pandas_ffill_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "ffill"))), ["NA", "1.0", "1.0", "1.0", "4.0", "4.0", "9.0", "9.0"]))
+
+fn test_interpolate_pandas_backfill_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "backfill"))), ["1.0", "1.0", "4.0", "4.0", "4.0", "9.0", "9.0", "NA"]))
+
+fn test_interpolate_pandas_quadratic_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "quadratic"))), ["NA", "1.0", "1.3999999999999995", "2.399999999999999", "4.0", "6.199999999999999", "9.0", "NA"]))
+
+fn test_interpolate_pandas_spline1_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "spline"), 1))), ["NA", "1.0", "2.0", "3.0", "4.0", "6.5", "9.0", "11.5"]))
+
+fn test_interpolate_pandas_polynomial1_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "polynomial"), 1))), ["NA", "1.0", "2.0", "3.0", "4.0", "6.5", "9.0", "NA"]))
+
+fn test_interpolate_pandas_spline2_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "spline"), 2))), ["NA", "1.0", "1.3999999999999992", "2.399999999999999", "4.0", "6.199999999999999", "9.0", "12.400000000000004"]))
+
+fn test_interpolate_pandas_polynomial2_a() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, Some(1.0), None, None, Some(4.0), None, Some(9.0), None]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "polynomial"), 2))), ["NA", "1.0", "1.3999999999999995", "2.399999999999999", "4.0", "6.199999999999999", "9.0", "NA"]))
+
+fn test_interpolate_pandas_linear_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "linear"))), ["0.5", "1.3333333333333335", "2.166666666666667", "3.0", "2.5", "2.0", "4.0", "6.0", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_nearest_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "nearest"))), ["0.5", "0.5", "3.0", "3.0", "3.0", "2.0", "2.0", "8.0", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_zero_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "zero"))), ["0.5", "0.5", "0.5", "3.0", "3.0", "2.0", "2.0", "2.0", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_slinear_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "slinear"))), ["0.5", "1.3333333333333333", "2.1666666666666665", "3.0", "2.5", "2.0", "4.0", "6.0", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_pchip_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "pchip"))), ["0.5", "1.8740740740740744", "2.714814814814815", "3.0", "2.5", "2.0", "3.5555555555555554", "6.444444444444445", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_akima_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "akima"))), ["0.5", "1.7326892109500807", "2.5209339774557167", "3.0", "2.5", "2.0", "3.5531400966183577", "6.193236714975845", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_cubicspline_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "cubicspline"))), ["0.5", "3.428138528138528", "3.8711038961038957", "3.0", "1.985930735930736", "2.0", "3.7717532467532466", "6.264502164502164", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_barycentric_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "barycentric"))), ["0.5", "4.396296296296297", "4.408333333333334", "3.0", "1.8796296296296295", "2.0", "3.5583333333333327", "5.996296296296297", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_krogh_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "krogh"))), ["0.5", "4.396296296296296", "4.408333333333333", "3.0", "1.8796296296296298", "2.0", "3.5583333333333322", "5.996296296296295", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_from_derivatives_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "from_derivatives"))), ["0.5", "1.3333333333333335", "2.1666666666666665", "3.0", "2.5", "2.0", "4.0", "6.0", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_pad_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "pad"))), ["0.5", "0.5", "0.5", "3.0", "3.0", "2.0", "2.0", "2.0", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_bfill_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "bfill"))), ["0.5", "3.0", "3.0", "3.0", "2.0", "2.0", "8.0", "8.0", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_ffill_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "ffill"))), ["0.5", "0.5", "0.5", "3.0", "3.0", "2.0", "2.0", "2.0", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_backfill_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "backfill"))), ["0.5", "3.0", "3.0", "3.0", "2.0", "2.0", "8.0", "8.0", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_quadratic_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "quadratic"))), ["0.5", "2.1294498381877025", "2.9627831715210355", "3.0", "2.2411003236245954", "2.0", "3.590614886731391", "6.538834951456309", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_cubic_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "cubic"))), ["0.5", "3.4281385281385286", "3.8711038961038966", "3.0", "1.9859307359307365", "2.0", "3.7717532467532457", "6.264502164502163", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_spline1_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "spline"), 1))), ["0.5", "1.3333333333333333", "2.1666666666666665", "3.0", "2.5", "2.0", "4.0", "6.0", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_polynomial1_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "polynomial"), 1))), ["0.5", "1.3333333333333333", "2.1666666666666665", "3.0", "2.5", "2.0", "4.0", "6.0", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_spline2_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "spline"), 2))), ["0.5", "2.129449838187703", "2.962783171521036", "3.0", "2.241100323624596", "2.0", "3.590614886731391", "6.53883495145631", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_polynomial2_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "polynomial"), 2))), ["0.5", "2.1294498381877025", "2.9627831715210355", "3.0", "2.2411003236245954", "2.0", "3.590614886731391", "6.538834951456309", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_spline3_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "spline"), 3))), ["0.5", "3.4281385281385277", "3.871103896103896", "3.0", "1.9859307359307365", "2.0", "3.771753246753246", "6.264502164502163", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_polynomial3_b() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(0.5), None, None, Some(3.0), None, Some(2.0), None, None, Some(8.0), Some(7.5)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "polynomial"), 3))), ["0.5", "3.4281385281385286", "3.8711038961038966", "3.0", "1.9859307359307365", "2.0", "3.7717532467532457", "6.264502164502163", "8.0", "7.5"]))
+
+fn test_interpolate_pandas_linear_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "linear"))), ["NA", "NA", "2.0", "2.75", "3.5", "4.25", "5.0", "4.0", "3.0", "3.0", "3.0"]))
+
+fn test_interpolate_pandas_nearest_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "nearest"))), ["NA", "NA", "2.0", "2.0", "2.0", "5.0", "5.0", "5.0", "3.0", "NA", "NA"]))
+
+fn test_interpolate_pandas_zero_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "zero"))), ["NA", "NA", "2.0", "2.0", "2.0", "2.0", "5.0", "5.0", "3.0", "NA", "NA"]))
+
+fn test_interpolate_pandas_slinear_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "slinear"))), ["NA", "NA", "2.0", "2.75", "3.5", "4.25", "5.0", "4.0", "3.0", "NA", "NA"]))
+
+fn test_interpolate_pandas_pchip_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "pchip"))), ["NA", "NA", "2.0", "3.546875", "4.458333333333333", "4.890625", "5.0", "4.395833333333334", "3.0", "1.4375000000000004", "0.3333333333333339"]))
+
+fn test_interpolate_pandas_akima_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "akima"))), ["NA", "NA", "2.0", "3.40625", "4.375", "4.90625", "5.0", "4.4375", "3.0", "NA", "NA"]))
+
+fn test_interpolate_pandas_cubicspline_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "cubicspline"))), ["NA", "NA", "2.0", "3.625", "4.666666666666667", "5.125", "5.0", "4.291666666666666", "3.0", "1.1250000000000004", "-1.333333333333333"]))
+
+fn test_interpolate_pandas_barycentric_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "barycentric"))), ["NA", "NA", "2.0", "3.625", "4.666666666666667", "5.125", "5.0", "4.291666666666666", "3.0", "1.1250000000000002", "-1.3333333333333333"]))
+
+fn test_interpolate_pandas_krogh_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "krogh"))), ["NA", "NA", "2.0", "3.625", "4.666666666666667", "5.125", "5.0", "4.291666666666666", "3.0", "1.125", "-1.333333333333334"]))
+
+fn test_interpolate_pandas_from_derivatives_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "from_derivatives"))), ["NA", "NA", "2.0", "2.75", "3.5", "4.25", "5.0", "4.0", "3.0", "NA", "NA"]))
+
+fn test_interpolate_pandas_pad_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "pad"))), ["NA", "NA", "2.0", "2.0", "2.0", "2.0", "5.0", "5.0", "3.0", "3.0", "3.0"]))
+
+fn test_interpolate_pandas_bfill_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "bfill"))), ["2.0", "2.0", "2.0", "5.0", "5.0", "5.0", "5.0", "3.0", "3.0", "NA", "NA"]))
+
+fn test_interpolate_pandas_ffill_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "ffill"))), ["NA", "NA", "2.0", "2.0", "2.0", "2.0", "5.0", "5.0", "3.0", "3.0", "3.0"]))
+
+fn test_interpolate_pandas_backfill_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "backfill"))), ["2.0", "2.0", "2.0", "5.0", "5.0", "5.0", "5.0", "3.0", "3.0", "NA", "NA"]))
+
+fn test_interpolate_pandas_quadratic_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_method(interpolate_options(), "quadratic"))), ["NA", "NA", "2.0", "3.625", "4.666666666666667", "5.125", "5.0", "4.291666666666666", "3.0", "NA", "NA"]))
+
+fn test_interpolate_pandas_spline1_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "spline"), 1))), ["NA", "NA", "2.0", "2.75", "3.5", "4.25", "5.0", "4.0", "3.0", "2.0", "1.0"]))
+
+fn test_interpolate_pandas_polynomial1_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "polynomial"), 1))), ["NA", "NA", "2.0", "2.75", "3.5", "4.25", "5.0", "4.0", "3.0", "NA", "NA"]))
+
+fn test_interpolate_pandas_spline2_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "spline"), 2))), ["NA", "NA", "2.0", "3.625", "4.666666666666667", "5.125000000000001", "5.0", "4.291666666666667", "3.0", "1.1249999999999993", "-1.3333333333333348"]))
+
+fn test_interpolate_pandas_polynomial2_c() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "polynomial"), 2))), ["NA", "NA", "2.0", "3.625", "4.666666666666667", "5.125", "5.0", "4.291666666666666", "3.0", "NA", "NA"]))
+
+fn test_interpolate_pandas_linear_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "linear"))), ["1.0", "2.5", "4.0", "3.0", "2.0", "5.0", "8.0", "7.5", "7.0", "4.0", "1.0", "3.0", "5.0"]))
+
+fn test_interpolate_pandas_nearest_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "nearest"))), ["1.0", "1.0", "4.0", "4.0", "2.0", "2.0", "8.0", "8.0", "7.0", "7.0", "1.0", "1.0", "5.0"]))
+
+fn test_interpolate_pandas_zero_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "zero"))), ["1.0", "1.0", "4.0", "4.0", "2.0", "2.0", "8.0", "8.0", "7.0", "7.0", "1.0", "1.0", "5.0"]))
+
+fn test_interpolate_pandas_slinear_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "slinear"))), ["1.0", "2.5", "4.0", "3.0", "2.0", "5.0", "8.0", "7.5", "7.0", "4.0", "1.0", "3.0", "5.0"]))
+
+fn test_interpolate_pandas_pchip_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "pchip"))), ["1.0", "3.1875", "4.0", "3.0", "2.0", "5.0", "8.0", "7.714285714285714", "7.0", "3.7857142857142856", "1.0", "1.875", "5.0"]))
+
+fn test_interpolate_pandas_akima_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "akima"))), ["1.0", "3.0528846153846154", "4.0", "2.967948717948718", "2.0", "4.955128205128204", "8.0", "8.093891402714933", "7.0", "3.950980392156863", "1.0", "1.5416666666666665", "5.0"]))
+
+fn test_interpolate_pandas_cubicspline_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "cubicspline"))), ["1.0", "4.467633928571429", "4.0", "2.2823660714285716", "2.0", "4.777901785714286", "8.0", "8.731026785714285", "7.0", "3.7979910714285716", "1.0", "0.7020089285714286", "5.0"]))
+
+fn test_interpolate_pandas_barycentric_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "barycentric"))), ["1.0", "7.2666015624999964", "4.0", "1.2939453125000007", "2.0", "5.047851562499999", "8.0", "8.840820312500002", "7.0", "3.6103515624999996", "1.0", "1.4189453124999987", "5.0"]))
+
+fn test_interpolate_pandas_krogh_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "krogh"))), ["1.0", "7.2666015625000036", "4.0", "1.293945312499999", "2.0", "5.047851562500002", "8.0", "8.840820312500002", "7.0", "3.6103515625000093", "1.0", "1.4189453125000195", "5.0"]))
+
+fn test_interpolate_pandas_from_derivatives_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "from_derivatives"))), ["1.0", "2.5", "4.0", "3.0", "2.0", "5.0", "8.0", "7.5", "7.0", "4.0", "1.0", "3.0", "5.0"]))
+
+fn test_interpolate_pandas_pad_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "pad"))), ["1.0", "1.0", "4.0", "4.0", "2.0", "2.0", "8.0", "8.0", "7.0", "7.0", "1.0", "1.0", "5.0"]))
+
+fn test_interpolate_pandas_bfill_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "bfill"))), ["1.0", "4.0", "4.0", "2.0", "2.0", "8.0", "8.0", "7.0", "7.0", "1.0", "1.0", "5.0", "5.0"]))
+
+fn test_interpolate_pandas_ffill_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "ffill"))), ["1.0", "1.0", "4.0", "4.0", "2.0", "2.0", "8.0", "8.0", "7.0", "7.0", "1.0", "1.0", "5.0"]))
+
+fn test_interpolate_pandas_backfill_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "backfill"))), ["1.0", "4.0", "4.0", "2.0", "2.0", "8.0", "8.0", "7.0", "7.0", "1.0", "1.0", "5.0", "5.0"]))
+
+fn test_interpolate_pandas_quadratic_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "quadratic"))), ["1.0", "3.458683767872161", "4.0", "2.6239486963835157", "2.0", "4.797624053826746", "8.0", "8.590306980656013", "7.0", "3.6605340622371743", "1.0", "1.446488645920942", "5.0"]))
+
+fn test_interpolate_pandas_cubic_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_method(interpolate_options(), "cubic"))), ["1.0", "4.467633928571429", "4.0", "2.2823660714285716", "2.0", "4.7779017857142865", "8.0", "8.731026785714286", "7.0", "3.797991071428571", "1.0", "0.7020089285714286", "5.0"]))
+
+fn test_interpolate_pandas_spline1_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "spline"), 1))), ["1.0", "2.5", "4.0", "3.0", "2.0", "5.0", "8.0", "7.5", "7.0", "4.0", "1.0", "3.0", "5.0"]))
+
+fn test_interpolate_pandas_polynomial1_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "polynomial"), 1))), ["1.0", "2.5", "4.0", "3.0", "2.0", "5.0", "8.0", "7.5", "7.0", "4.0", "1.0", "3.0", "5.0"]))
+
+fn test_interpolate_pandas_spline2_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "spline"), 2))), ["1.0", "3.4586837678721616", "4.0", "2.6239486963835157", "2.0", "4.797624053826746", "8.0", "8.590306980656015", "7.0", "3.6605340622371756", "1.0", "1.4464886459209418", "5.0"]))
+
+fn test_interpolate_pandas_polynomial2_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "polynomial"), 2))), ["1.0", "3.458683767872161", "4.0", "2.6239486963835157", "2.0", "4.797624053826746", "8.0", "8.590306980656013", "7.0", "3.6605340622371743", "1.0", "1.446488645920942", "5.0"]))
+
+fn test_interpolate_pandas_spline3_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "spline"), 3))), ["1.0", "4.46763392857143", "4.0", "2.2823660714285725", "2.0", "4.777901785714286", "8.0", "8.731026785714285", "7.0", "3.797991071428571", "1.0", "0.7020089285714286", "5.0"]))
+
+fn test_interpolate_pandas_polynomial3_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "polynomial"), 3))), ["1.0", "4.467633928571429", "4.0", "2.2823660714285716", "2.0", "4.7779017857142865", "8.0", "8.731026785714286", "7.0", "3.797991071428571", "1.0", "0.7020089285714286", "5.0"]))
+
+fn test_interpolate_pandas_spline5_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "spline"), 5))), ["1.0", "6.780835700757577", "4.0", "1.4113991477272743", "2.0", "5.014500473484849", "8.0", "8.807469223484844", "7.0", "3.727805397727271", "1.0", "0.9331794507575777", "5.0"]))
+
+fn test_interpolate_pandas_polynomial5_d() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_order(interpolate_with_method(interpolate_options(), "polynomial"), 5))), ["1.0", "6.780835700757572", "4.0", "1.4113991477272736", "2.0", "5.0145004734848495", "8.0", "8.807469223484844", "7.0", "3.7278053977272734", "1.0", "0.9331794507575748", "5.0"]))
+
+fn test_interpolate_pandas_linear_limit1_forward() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_limit(interpolate_with_method(interpolate_options(), "linear"), 1))), ["1.0", "2.5", "4.0", "3.0", "2.0", "5.0", "8.0", "7.5", "7.0", "4.0", "1.0", "3.0", "5.0"]))
+
+fn test_interpolate_pandas_linear_limit2_both() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", []), interpolate_with_limit_direction(interpolate_with_limit(interpolate_with_method(interpolate_options(), "linear"), 2), "both"))), ["1.0", "2.5", "4.0", "3.0", "2.0", "5.0", "8.0", "7.5", "7.0", "4.0", "1.0", "3.0", "5.0"]))
+
+fn test_interpolate_pandas_linear_limit1_backward() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_limit_direction(interpolate_with_limit(interpolate_with_method(interpolate_options(), "linear"), 1), "backward"))), ["NA", "2.0", "2.0", "NA", "NA", "4.25", "5.0", "4.0", "3.0", "NA", "NA"]))
+
+fn test_interpolate_pandas_linear_inside() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_limit_area(interpolate_with_method(interpolate_options(), "linear"), "inside"))), ["NA", "NA", "2.0", "2.75", "3.5", "4.25", "5.0", "4.0", "3.0", "NA", "NA"]))
+
+fn test_interpolate_pandas_linear_outside() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_limit_area(interpolate_with_method(interpolate_options(), "linear"), "outside"))), ["NA", "NA", "2.0", "NA", "NA", "NA", "5.0", "NA", "3.0", "3.0", "3.0"]))
+
+fn test_interpolate_pandas_linear_both() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_limit_direction(interpolate_with_method(interpolate_options(), "linear"), "both"))), ["2.0", "2.0", "2.0", "2.75", "3.5", "4.25", "5.0", "4.0", "3.0", "3.0", "3.0"]))
+
+fn test_interpolate_pandas_pad_limit1() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [None, None, Some(2.0), None, None, None, Some(5.0), None, Some(3.0), None, None]), column_f64("x", []), interpolate_with_limit(interpolate_with_method(interpolate_options(), "pad"), 1))), ["NA", "NA", "2.0", "2.0", "NA", "NA", "5.0", "5.0", "3.0", "3.0", "NA"]))
+
+fn test_interpolate_pandas_index_uneven() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", [0.0, 0.5, 2.0, 2.5, 4.0, 7.0, 7.5, 9.0, 12.0, 12.5, 13.0, 15.0, 16.0]), interpolate_with_method(interpolate_options(), "index"))), ["1.0", "1.75", "4.0", "3.5", "2.0", "7.142857142857142", "8.0", "7.666666666666667", "7.0", "4.0", "1.0", "3.6666666666666665", "5.0"]))
+
+fn test_interpolate_pandas_values_uneven() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", [0.0, 0.5, 2.0, 2.5, 4.0, 7.0, 7.5, 9.0, 12.0, 12.5, 13.0, 15.0, 16.0]), interpolate_with_method(interpolate_options(), "values"))), ["1.0", "1.75", "4.0", "3.5", "2.0", "7.142857142857142", "8.0", "7.666666666666667", "7.0", "4.0", "1.0", "3.6666666666666665", "5.0"]))
+
+fn test_interpolate_pandas_cubicspline_uneven() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", [0.0, 0.5, 2.0, 2.5, 4.0, 7.0, 7.5, 9.0, 12.0, 12.5, 13.0, 15.0, 16.0]), interpolate_with_method(interpolate_options(), "cubicspline"))), ["1.0", "2.881926227950122", "4.0", "3.495052694321342", "2.0", "6.741601339440885", "8.0", "11.099146608156646", "7.0", "4.137448993815896", "1.0", "-4.08536452902329", "5.0"]))
+
+fn test_interpolate_pandas_pchip_uneven() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", [0.0, 0.5, 2.0, 2.5, 4.0, 7.0, 7.5, 9.0, 12.0, 12.5, 13.0, 15.0, 16.0]), interpolate_with_method(interpolate_options(), "pchip"))), ["1.0", "2.2421875", "4.0", "3.6875", "2.0", "7.667638483965013", "8.0", "7.9186383148647295", "7.0", "3.933288409703504", "1.0", "2.185185185185185", "5.0"]))
+
+fn test_interpolate_pandas_akima_uneven() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", [0.0, 0.5, 2.0, 2.5, 4.0, 7.0, 7.5, 9.0, 12.0, 12.5, 13.0, 15.0, 16.0]), interpolate_with_method(interpolate_options(), "akima"))), ["1.0", "2.213934075342466", "4.0", "3.7226180557257336", "2.0", "7.297692833626902", "8.0", "8.947366724040645", "7.0", "4.167392229703584", "1.0", "1.12554927809165", "5.0"]))
+
+fn test_interpolate_pandas_quadratic_uneven() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", [0.0, 0.5, 2.0, 2.5, 4.0, 7.0, 7.5, 9.0, 12.0, 12.5, 13.0, 15.0, 16.0]), interpolate_with_method(interpolate_options(), "quadratic"))), ["1.0", "2.3706104243491004", "4.0", "3.715649292751499", "2.0", "6.966775108979702", "8.0", "10.618044935042862", "7.0", "3.9283847182507667", "1.0", "-0.4419634875246845", "5.0"]))
+
+fn test_interpolate_pandas_spline3_uneven() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", [0.0, 0.5, 2.0, 2.5, 4.0, 7.0, 7.5, 9.0, 12.0, 12.5, 13.0, 15.0, 16.0]), interpolate_with_order(interpolate_with_method(interpolate_options(), "spline"), 3))), ["1.0", "2.881926227950122", "4.0", "3.495052694321342", "2.0", "6.7416013394408845", "8.0", "11.099146608156646", "7.0", "4.137448993815898", "1.0", "-4.08536452902329", "5.0"]))
+
+fn test_interpolate_pandas_nearest_uneven() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", [0.0, 0.5, 2.0, 2.5, 4.0, 7.0, 7.5, 9.0, 12.0, 12.5, 13.0, 15.0, 16.0]), interpolate_with_method(interpolate_options(), "nearest"))), ["1.0", "1.0", "4.0", "4.0", "2.0", "8.0", "8.0", "8.0", "7.0", "7.0", "1.0", "5.0", "5.0"]))
+
+fn test_interpolate_pandas_linear_ignores_index() -> Unit:
+    assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", [0.0, 0.5, 2.0, 2.5, 4.0, 7.0, 7.5, 9.0, 12.0, 12.5, 13.0, 15.0, 16.0]), interpolate_with_method(interpolate_options(), "linear"))), ["1.0", "2.5", "4.0", "3.0", "2.0", "5.0", "8.0", "7.5", "7.0", "4.0", "1.0", "3.0", "5.0"]))
+# <<< interpolate

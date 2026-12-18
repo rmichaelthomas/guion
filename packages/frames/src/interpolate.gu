@@ -1,0 +1,662 @@
+# `Series.interpolate`: the NaN-filling methods of pandas and the spline family of SciPy, in Guion.
+#
+#   linear                      a straight line on the row position (`index`, `values` and `time` use the
+#                               given `x`); the ends are held at the first and last value
+#   nearest zero slinear quadratic cubic polynomial   `scipy.interpolate.interp1d`: the given `x`; no value
+#                               outside the first and last present point
+#   spline                      `UnivariateSpline(s=0)` of `order` (an interpolating spline); continues past the
+#                               ends. pandas 3.1.1 leaves SciPy's default smoothing `s` on, which fits a smoothing
+#                               spline unless there are at most `order + 2` present values; Guion's `spline` equals
+#                               pandas' `spline(order=k, s=0)`
+#   pchip cubicspline barycentric krogh   continue past the ends
+#   akima from_derivatives      no value outside the present points
+#   pad ffill bfill backfill    the present value before (after)
+#
+# `limit`, `limit_direction` and `limit_area` select which missing rows are filled, as pandas. An integer
+# column gives an `f64` column. A column with no present value, or none missing, is returned as `f64`.
+
+import "column.gu"
+import "common.gu"
+import "frame.gu"
+import "missing.gu"
+
+pub record InterpolateOptions:
+    method: Text
+    order: Int
+    limit: Int
+    limit_direction: Text
+    limit_area: Text
+
+# method `linear`, no limit (-1), direction `forward`, area unrestricted (empty).
+pub fn interpolate_options() -> InterpolateOptions:
+    return InterpolateOptions("linear", 0, -1, "", "")
+
+pub fn interpolate_with_method(options: InterpolateOptions, value: Text) -> InterpolateOptions:
+    return InterpolateOptions(value, options.order, options.limit, options.limit_direction, options.limit_area)
+
+# order: the degree of `spline` and `polynomial` (`order`).
+pub fn interpolate_with_order(options: InterpolateOptions, value: Int) -> InterpolateOptions:
+    return InterpolateOptions(options.method, value, options.limit, options.limit_direction, options.limit_area)
+
+# limit: the most consecutive missing rows filled, -1 for no limit (`limit`).
+pub fn interpolate_with_limit(options: InterpolateOptions, value: Int) -> InterpolateOptions:
+    return InterpolateOptions(options.method, options.order, value, options.limit_direction, options.limit_area)
+
+# limit_direction: `forward`, `backward` or `both` (`limit_direction`); empty is `forward` (`backward` for `bfill`).
+pub fn interpolate_with_limit_direction(options: InterpolateOptions, value: Text) -> InterpolateOptions:
+    return InterpolateOptions(options.method, options.order, options.limit, value, options.limit_area)
+
+# limit_area: `inside` fills only between present values, `outside` only beyond them (`limit_area`).
+pub fn interpolate_with_limit_area(options: InterpolateOptions, value: Text) -> InterpolateOptions:
+    return InterpolateOptions(options.method, options.order, options.limit, options.limit_direction, value)
+
+fn is_defined(value: Float64) -> Bool:
+    return value < 1.0e308 and value > -1.0e308
+
+# ---- Banded solve and B-splines ---------------------------------------------------------------------------
+
+fn find_span(t: Array[f64], k: Int, n: Int, x: Float64) -> Int:
+    # t[span] <= x < t[span + 1] with k <= span <= n - 1; the ends continue the first and last piece.
+    if x >= array_get(t, n):
+        return n - 1
+    if x <= array_get(t, k):
+        return k
+    var low = k
+    var high = n
+    while high - low > 1:
+        let mid = (low + high) // 2
+        if x < array_get(t, mid):
+            set high = mid
+        else:
+            set low = mid
+    return low
+
+# The k + 1 nonzero B-spline values at `x` in `span` (de Boor / Piegl-Tiller A2.2).
+fn basis(t: Array[f64], k: Int, span: Int, x: Float64) -> List[Float64]:
+    var values: List[Float64] = [1.0]
+    var left: List[Float64] = [0.0]
+    var right: List[Float64] = [0.0]
+    var j = 1
+    while j <= k:
+        set left = list_push(left, x - array_get(t, span + 1 - j))
+        set right = list_push(right, array_get(t, span + j) - x)
+        var saved = 0.0
+        var next: List[Float64] = []
+        var r = 0
+        while r < j:
+            let temp = values[r] / (right[r + 1] + left[j - r])
+            set next = list_push(next, saved + right[r + 1] * temp)
+            set saved = left[j - r] * temp
+            set r = r + 1
+        set next = list_push(next, saved)
+        set values = next
+        set j = j + 1
+    return values
+
+fn spline_knots(xs: Array[f64], k: Int) -> Array[f64]:
+    let m = array_size(xs)
+    var knots: List[Float64] = []
+    var i = 0
+    while i <= k:
+        set knots = list_push(knots, array_get(xs, 0))
+        set i = i + 1
+    if k % 2 == 1:
+        let skip = (k + 1) // 2
+        set i = skip
+        while i < m - skip:
+            set knots = list_push(knots, array_get(xs, i))
+            set i = i + 1
+    else:
+        let skip = k // 2
+        set i = skip
+        while i < m - 1 - skip:
+            set knots = list_push(knots, (array_get(xs, i) + array_get(xs, i + 1)) / 2.0)
+            set i = i + 1
+    set i = 0
+    while i <= k:
+        set knots = list_push(knots, array_get(xs, m - 1))
+        set i = i + 1
+    return array_f64(knots)
+
+# The coefficients of the degree `k` spline through (xs, ys): collocation matrix, banded elimination without
+# pivoting (the matrix is totally positive).
+fn spline_coefficients(xs: Array[f64], ys: Array[f64], t: Array[f64], k: Int) -> List[Float64]:
+    let n = array_size(xs)
+    let width = 2 * k + 1
+    # rows[i] holds columns i - k .. i + k of row i (offset c - (i - k))
+    var window: List[List[Float64]] = []
+    var rhs: List[Float64] = []
+    var upper: List[List[Float64]] = []
+    var upper_rhs: List[Float64] = []
+    var next_row = 0
+    var j = 0
+    while j < n:
+        while next_row < n and next_row <= j + k:
+            let span = find_span(t, k, n, array_get(xs, next_row))
+            let values = basis(t, k, span, array_get(xs, next_row))
+            var row: List[Float64] = []
+            var c = 0
+            while c < width:
+                set row = list_push(row, 0.0)
+                set c = c + 1
+            var b = 0
+            while b <= k:
+                let column = span - k + b
+                let slot = column - (next_row - k)
+                if slot >= 0 and slot < width:
+                    set row = replace_at(row, slot, values[b])
+                set b = b + 1
+            set window = list_push(window, row)
+            set rhs = list_push(rhs, array_get(ys, next_row))
+            set next_row = next_row + 1
+        # eliminate column j from the rows below in the window
+        let pivot_row = window[0]
+        let pivot = pivot_row[k]
+        var rows_after: List[List[Float64]] = []
+        var rhs_after: List[Float64] = []
+        var r = 1
+        while r < len(window):
+            let row = window[r]
+            # row r of the window is matrix row j + r: column j sits at slot j - (j + r - k) = k - r
+            let at = k - r
+            var updated = row
+            var b_value = rhs[r]
+            if at >= 0 and at < width and row[at] != 0.0:
+                let factor = row[at] / pivot
+                var fresh: List[Float64] = []
+                var c = 0
+                while c < width:
+                    # column of slot c in row j + r is (j + r - k) + c; in the pivot row it is slot (j + r - k + c) - (j - k) = r + c
+                    var take = 0.0
+                    if r + c < width:
+                        set take = pivot_row[r + c]
+                    set fresh = list_push(fresh, row[c] - factor * take)
+                    set c = c + 1
+                set updated = fresh
+                set b_value = rhs[r] - factor * rhs[0]
+            set rows_after = list_push(rows_after, updated)
+            set rhs_after = list_push(rhs_after, b_value)
+            set r = r + 1
+        set upper = list_push(upper, pivot_row)
+        set upper_rhs = list_push(upper_rhs, rhs[0])
+        set window = rows_after
+        set rhs = rhs_after
+        set j = j + 1
+    # back substitution; upper[j] holds columns j - k .. j + k, so column j + d is at slot k + d
+    var solution: List[Float64] = []
+    var done = 0
+    while done < n:
+        let row_index = n - 1 - done
+        let row = upper[row_index]
+        var total = upper_rhs[row_index]
+        var d = 1
+        while d <= k and row_index + d < n:
+            set total = total - row[k + d] * solution[done - d]
+            set d = d + 1
+        set solution = list_push(solution, total / row[k])
+        set done = done + 1
+    var forward: List[Float64] = []
+    var back = n - 1
+    while back >= 0:
+        set forward = list_push(forward, solution[back])
+        set back = back - 1
+    return forward
+
+fn replace_at(values: List[Float64], at: Int, value: Float64) -> List[Float64]:
+    var out: List[Float64] = []
+    var i = 0
+    while i < len(values):
+        if i == at:
+            set out = list_push(out, value)
+        else:
+            set out = list_push(out, values[i])
+        set i = i + 1
+    return out
+
+fn spline_value(t: Array[f64], c: List[Float64], k: Int, n: Int, x: Float64) -> Float64:
+    let span = find_span(t, k, n, x)
+    let values = basis(t, k, span, x)
+    var total = 0.0
+    var b = 0
+    while b <= k:
+        set total = total + c[span - k + b] * values[b]
+        set b = b + 1
+    return total
+
+# ---- Hermite cubics (pchip, akima) -----------------------------------------------------------------------------
+
+fn sign_of(value: Float64) -> Float64:
+    if value > 0.0:
+        return 1.0
+    if value < 0.0:
+        return -1.0
+    return 0.0
+
+fn abs_of(value: Float64) -> Float64:
+    if value < 0.0:
+        return -value
+    return value
+
+fn edge_case(h0: Float64, h1: Float64, m0: Float64, m1: Float64) -> Float64:
+    var d = ((2.0 * h0 + h1) * m0 - h0 * m1) / (h0 + h1)
+    if sign_of(d) != sign_of(m0):
+        set d = 0.0
+    else if sign_of(m0) != sign_of(m1) and abs_of(d) > 3.0 * abs_of(m0):
+        set d = 3.0 * m0
+    return d
+
+fn pchip_slopes(xs: Array[f64], ys: Array[f64]) -> List[Float64]:
+    let n = array_size(xs)
+    var h: List[Float64] = []
+    var m: List[Float64] = []
+    var i = 0
+    while i < n - 1:
+        let step = array_get(xs, i + 1) - array_get(xs, i)
+        set h = list_push(h, step)
+        set m = list_push(m, (array_get(ys, i + 1) - array_get(ys, i)) / step)
+        set i = i + 1
+    if n == 2:
+        return [m[0], m[0]]
+    var d: List[Float64] = [edge_case(h[0], h[1], m[0], m[1])]
+    set i = 1
+    while i < n - 1:
+        if sign_of(m[i]) != sign_of(m[i - 1]) or m[i] == 0.0 or m[i - 1] == 0.0:
+            set d = list_push(d, 0.0)
+        else:
+            let w1 = 2.0 * h[i] + h[i - 1]
+            let w2 = h[i] + 2.0 * h[i - 1]
+            set d = list_push(d, (w1 + w2) / (w1 / m[i - 1] + w2 / m[i]))
+        set i = i + 1
+    set d = list_push(d, edge_case(h[n - 2], h[n - 3], m[n - 2], m[n - 3]))
+    return d
+
+fn akima_slopes(xs: Array[f64], ys: Array[f64]) -> List[Float64]:
+    let n = array_size(xs)
+    var m: List[Float64] = []
+    var i = 0
+    while i < n - 1:
+        set m = list_push(m, (array_get(ys, i + 1) - array_get(ys, i)) / (array_get(xs, i + 1) - array_get(xs, i)))
+        set i = i + 1
+    if n == 2:
+        return [m[0], m[0]]
+    # extended slopes e[0..n+2]: two before, the n - 1 slopes, two after
+    let e1 = 2.0 * m[0] - m[1]
+    let e0 = 2.0 * e1 - m[0]
+    let f1 = 2.0 * m[n - 2] - m[n - 3]
+    let f2 = 2.0 * f1 - m[n - 2]
+    var e: List[Float64] = [e0, e1]
+    for slope in m:
+        set e = list_push(e, slope)
+    set e = list_push(e, f1)
+    set e = list_push(e, f2)
+    var f12: List[Float64] = []
+    var biggest = 0.0
+    set i = 0
+    while i < n:
+        let a = abs_of(e[i + 3] - e[i + 2])
+        let b = abs_of(e[i + 1] - e[i])
+        set f12 = list_push(f12, a + b)
+        if a + b > biggest:
+            set biggest = a + b
+        set i = i + 1
+    var t: List[Float64] = []
+    set i = 0
+    while i < n:
+        if f12[i] > 1.0e-9 * biggest:
+            set t = list_push(t, e[i + 1] + (abs_of(e[i + 1] - e[i]) / f12[i]) * (e[i + 2] - e[i + 1]))
+        else:
+            set t = list_push(t, 0.5 * (e[i + 3] + e[i]))
+        set i = i + 1
+    return t
+
+fn interval_of(xs: Array[f64], x: Float64) -> Int:
+    let n = array_size(xs)
+    if x <= array_get(xs, 0):
+        return 0
+    if x >= array_get(xs, n - 1):
+        return n - 2
+    var low = 0
+    var high = n - 1
+    while high - low > 1:
+        let mid = (low + high) // 2
+        if x < array_get(xs, mid):
+            set high = mid
+        else:
+            set low = mid
+    return low
+
+fn hermite_value(xs: Array[f64], ys: Array[f64], d: List[Float64], x: Float64) -> Float64:
+    let j = interval_of(xs, x)
+    let h = array_get(xs, j + 1) - array_get(xs, j)
+    let s = (x - array_get(xs, j)) / h
+    let s2 = s * s
+    let s3 = s2 * s
+    return (2.0 * s3 - 3.0 * s2 + 1.0) * array_get(ys, j) + (s3 - 2.0 * s2 + s) * h * d[j] + (-2.0 * s3 + 3.0 * s2) * array_get(ys, j + 1) + (s3 - s2) * h * d[j + 1]
+
+# ---- Polynomial through all points (barycentric, krogh) ----------------------------------------------------------------------
+
+fn barycentric_weights(xs: Array[f64]) -> List[Float64]:
+    let n = array_size(xs)
+    let scale = 4.0 / (array_get(xs, n - 1) - array_get(xs, 0))
+    var weights: List[Float64] = []
+    var j = 0
+    while j < n:
+        var product = 1.0
+        var i = 0
+        while i < n:
+            if i != j:
+                set product = product * ((array_get(xs, j) - array_get(xs, i)) * scale)
+            set i = i + 1
+        set weights = list_push(weights, 1.0 / product)
+        set j = j + 1
+    return weights
+
+fn barycentric_value(xs: Array[f64], ys: Array[f64], w: List[Float64], x: Float64) -> Float64:
+    var numerator = 0.0
+    var denominator = 0.0
+    var j = 0
+    while j < array_size(xs):
+        let gap = x - array_get(xs, j)
+        if gap == 0.0:
+            return array_get(ys, j)
+        let term = w[j] / gap
+        set numerator = numerator + term * array_get(ys, j)
+        set denominator = denominator + term
+        set j = j + 1
+    return numerator / denominator
+
+# ---- Evaluation at the missing rows ------------------------------------------------------------------------------------------
+
+fn linear_values(xs: Array[f64], ys: Array[f64], queries: Array[f64], clamp: Bool) -> Array[f64]:
+    let n = array_size(xs)
+    var out: List[Float64] = []
+    var j = 0
+    for x in array_to_list(queries):
+        if x < array_get(xs, 0):
+            if clamp:
+                set out = list_push(out, array_get(ys, 0))
+            else:
+                set out = list_push(out, undefined())
+        else if x > array_get(xs, n - 1):
+            if clamp:
+                set out = list_push(out, array_get(ys, n - 1))
+            else:
+                set out = list_push(out, undefined())
+        else:
+            while j < n - 2 and array_get(xs, j + 1) < x:
+                set j = j + 1
+            let x0 = array_get(xs, j)
+            let x1 = array_get(xs, j + 1)
+            let slope = (array_get(ys, j + 1) - array_get(ys, j)) / (x1 - x0)
+            set out = list_push(out, array_get(ys, j) + slope * (x - x0))
+    return array_f64(out)
+
+# Float64 has no NaN: a value that is not defined (outside the present points for most scipy methods) is this
+# largest finite number, and the rows that hold it stay missing.
+fn undefined() -> Float64:
+    return 1.7976931348623157e308
+
+fn evaluate(method: Text, order: Int, xs: Array[f64], ys: Array[f64], queries: Array[f64]) -> Result[Array[f64], StdError]:
+    let m = array_size(xs)
+    let n = array_size(queries)
+    if method == "linear" or method == "index" or method == "values" or method == "time":
+        return Ok(linear_values(xs, ys, queries, true))
+    if method == "slinear" or method == "from_derivatives":
+        if m < 2 and method == "slinear":
+            return Err(value_error("slinear needs at least 2 present values"))
+        if m < 2:
+            return Err(value_error("from_derivatives needs at least 2 present values"))
+        return Ok(linear_values(xs, ys, queries, false))
+    var out: List[Float64] = []
+    if method == "nearest" or method == "zero":
+        for x in array_to_list(queries):
+            if x < array_get(xs, 0) or x > array_get(xs, m - 1):
+                set out = list_push(out, undefined())
+            else:
+                var at = 0
+                if method == "zero":
+                    set at = interval_of_floor(xs, x)
+                else:
+                    set at = nearest_index(xs, x)
+                set out = list_push(out, array_get(ys, at))
+        return Ok(array_f64(out))
+    if method == "quadratic" or method == "cubic" or method == "polynomial" or method == "spline" or method == "cubicspline":
+        var k = 2
+        if method == "cubic" or method == "cubicspline":
+            set k = 3
+        else if method == "polynomial" or method == "spline":
+            set k = order
+        if k < 1 or k > 5:
+            return Err(value_error(method + " needs an order from 1 to 5, got " + int_to_text(order)))
+        if method == "cubicspline" and m < 4:
+            if m < 2:
+                return Err(value_error("cubicspline needs at least 2 present values"))
+            if m == 2:
+                set k = 1
+            else:
+                set k = 2
+        if method == "polynomial" and k % 2 == 0 and k != 2:
+            return Err(value_error("polynomial of even order " + int_to_text(k) + " is not supported by SciPy (use 1, 2, 3, 5)"))
+        if m < k + 1:
+            return Err(value_error(method + " of order " + int_to_text(k) + " needs at least " + int_to_text(k + 1) + " present values, found " + int_to_text(m)))
+        var tied = k
+        let knots = spline_knots(xs, tied)
+        if method == "cubicspline" and m == 3:
+            # a parabola through the three points: the quadratic interpolant with its single interior knot dropped
+            set tied = 2
+        let t = spline_knots(xs, tied)
+        let c = spline_coefficients(xs, ys, t, tied)
+        let extend = method == "spline" or method == "cubicspline"
+        for x in array_to_list(queries):
+            if not extend and (x < array_get(xs, 0) or x > array_get(xs, m - 1)):
+                set out = list_push(out, undefined())
+            else:
+                set out = list_push(out, spline_value(t, c, tied, m, x))
+        return Ok(array_f64(out))
+    if method == "pchip" or method == "akima":
+        if m < 2:
+            return Err(value_error(method + " needs at least 2 present values"))
+        var d = pchip_slopes(xs, ys)
+        if method == "akima":
+            set d = akima_slopes(xs, ys)
+        for x in array_to_list(queries):
+            if method == "akima" and (x < array_get(xs, 0) or x > array_get(xs, m - 1)):
+                set out = list_push(out, undefined())
+            else:
+                set out = list_push(out, hermite_value(xs, ys, d, x))
+        return Ok(array_f64(out))
+    if method == "barycentric" or method == "krogh":
+        if m < 1:
+            return Err(value_error(method + " needs a present value"))
+        if m == 1:
+            for x in array_to_list(queries):
+                set out = list_push(out, array_get(ys, 0))
+            return Ok(array_f64(out))
+        let w = barycentric_weights(xs)
+        for x in array_to_list(queries):
+            set out = list_push(out, barycentric_value(xs, ys, w, x))
+        return Ok(array_f64(out))
+    return Err(value_error("`" + method + "` is not an interpolation method (linear index values time nearest zero slinear quadratic cubic polynomial spline pchip akima cubicspline barycentric krogh from_derivatives pad ffill bfill backfill)"))
+
+fn interval_of_floor(xs: Array[f64], x: Float64) -> Int:
+    var best = 0
+    var j = 0
+    while j < array_size(xs) and array_get(xs, j) <= x:
+        set best = j
+        set j = j + 1
+    return best
+
+# The index of the present point nearest `x`; a tie goes to the lower point (SciPy's `nearest`).
+fn nearest_index(xs: Array[f64], x: Float64) -> Int:
+    let upper = interval_of_floor(xs, x)
+    if upper + 1 >= array_size(xs):
+        return upper
+    let below = x - array_get(xs, upper)
+    let above = array_get(xs, upper + 1) - x
+    if above < below:
+        return upper + 1
+    return upper
+
+# ---- Which missing rows are kept missing ---------------------------------------------------------------------------------------------
+
+fn preserved(valid: Array[bool], direction: Text, limit: Int, area: Text) -> Array[bool]:
+    let n = array_size(valid)
+    var first = -1
+    var last = -1
+    var i = 0
+    while i < n:
+        if array_get(valid, i):
+            if first < 0:
+                set first = i
+            set last = i
+        set i = i + 1
+    # distance to the previous and next present row
+    var since: List[Int] = []
+    var run = 0
+    var seen = false
+    set i = 0
+    while i < n:
+        if array_get(valid, i):
+            set seen = true
+            set run = 0
+            set since = list_push(since, 0)
+        else:
+            set run = run + 1
+            if seen:
+                set since = list_push(since, run)
+            else:
+                set since = list_push(since, -1)
+        set i = i + 1
+    var until_reversed: List[Int] = []
+    set run = 0
+    set seen = false
+    set i = n - 1
+    while i >= 0:
+        if array_get(valid, i):
+            set seen = true
+            set run = 0
+            set until_reversed = list_push(until_reversed, 0)
+        else:
+            set run = run + 1
+            if seen:
+                set until_reversed = list_push(until_reversed, run)
+            else:
+                set until_reversed = list_push(until_reversed, -1)
+        set i = i - 1
+    var keep: List[Bool] = []
+    set i = 0
+    while i < n:
+        if array_get(valid, i):
+            set keep = list_push(keep, false)
+        else:
+            let behind = since[i]
+            let ahead = until_reversed[n - 1 - i]
+            var beyond_forward = behind < 0
+            var beyond_backward = ahead < 0
+            if limit >= 0:
+                set beyond_forward = behind < 0 or behind > limit
+                set beyond_backward = ahead < 0 or ahead > limit
+            var drop = false
+            if direction == "forward":
+                set drop = beyond_forward
+            else if direction == "backward":
+                set drop = beyond_backward
+            else:
+                set drop = beyond_forward and beyond_backward
+            if area == "inside" and (i < first or i > last):
+                set drop = true
+            if area == "outside" and i > first and i < last:
+                set drop = true
+            set keep = list_push(keep, drop)
+        set i = i + 1
+    return array_bool(keep)
+
+# `Series.interpolate(method, limit, limit_direction, limit_area)` with `x` the index values for the methods that
+# use them (an empty column, or any column of another length, means the row positions 0, 1, 2, ...). A
+# `timestamp` or `date` `x` is read as numbers of its unit.
+pub fn column_interpolate_with(column: Column, x: Column, options: InterpolateOptions) -> Result[Column, StdError]:
+    if not column_is_numeric_value(column):
+        return Err(kind_failure(column, "a number"))
+    let method = options.method
+    var direction = options.limit_direction
+    if direction == "":
+        set direction = "forward"
+        if method == "bfill" or method == "backfill":
+            set direction = "backward"
+    if direction != "forward" and direction != "backward" and direction != "both":
+        return Err(value_error("limit_direction is `forward`, `backward` or `both`, got `" + direction + "`"))
+    if options.limit_area != "" and options.limit_area != "inside" and options.limit_area != "outside":
+        return Err(value_error("limit_area is `inside`, `outside` or empty, got `" + options.limit_area + "`"))
+    if options.limit == 0 or options.limit < -1:
+        return Err(value_error("limit must be at least 1 (-1 for none)"))
+    let rows = column_len(column)
+    let values = column_float_view(column)
+    let valid = column_valid(column)
+    let as_float = column_from_f64(column_name(column), values, valid)
+    if column_missing(column) == 0 or column_missing(column) == rows:
+        return Ok(as_float)
+    var limit_option: Option[Int] = None
+    if options.limit >= 1:
+        set limit_option = Some(options.limit)
+    if method == "pad" or method == "ffill":
+        return column_ffill_with(as_float, limit_option, options.limit_area)
+    if method == "bfill" or method == "backfill":
+        return column_bfill_with(as_float, limit_option, options.limit_area)
+    var positions = array_to_f64(array_i64_range(0, rows, 1))
+    if method != "linear" and column_len(x) == rows:
+        if column_kind(x) == "timestamp":
+            set positions = array_to_f64(ts_micros_array(x))
+        else if column_is_numeric_value(x) or column_kind(x) == "date":
+            set positions = column_float_view(x)
+        else:
+            return Err(kind_failure(x, "a number, date or timestamp"))
+        if column_missing(x) > 0:
+            return Err(value_error("the index has missing values"))
+    var i = 1
+    while i < rows:
+        if array_get(positions, i) <= array_get(positions, i - 1):
+            return Err(value_error("the index must be strictly increasing to interpolate (row " + int_to_text(i) + ")"))
+        set i = i + 1
+    let xs = array_filter(positions, valid)
+    let ys = array_filter(values, valid)
+    let queries = array_filter(positions, array_not(valid))
+    let computed = evaluate(method, options.order, xs, ys, queries)?
+    let keep = preserved(valid, direction, options.limit, options.limit_area)
+    # scatter the computed values to the missing rows
+    var out: List[Float64] = []
+    var out_valid: List[Bool] = []
+    var at = 0
+    var row = 0
+    while row < rows:
+        if array_get(valid, row):
+            set out = list_push(out, array_get(values, row))
+            set out_valid = list_push(out_valid, true)
+        else:
+            let value = array_get(computed, at)
+            set at = at + 1
+            if array_get(keep, row) or not is_defined(value):
+                set out = list_push(out, 0.0)
+                set out_valid = list_push(out_valid, false)
+            else:
+                set out = list_push(out, value)
+                set out_valid = list_push(out_valid, true)
+        set row = row + 1
+    return Ok(column_from_f64(column_name(column), array_f64(out), array_bool(out_valid)))
+
+# `interpolate(method)` on the row positions with no limit.
+pub fn column_interpolate(column: Column, method: Text) -> Result[Column, StdError]:
+    return column_interpolate_with(column, column_f64("x", []), interpolate_with_method(interpolate_options(), method))
+
+# `DataFrame.interpolate(method)` over the named numeric columns (all the numeric columns when `names` is empty).
+pub fn frame_interpolate(frame: Frame, names: List[Text], options: InterpolateOptions) -> Result[Frame, StdError]:
+    var result = frame
+    var chosen = names
+    if len(names) == 0:
+        set chosen = []
+        for column in frame.columns:
+            if column_is_numeric_value(column):
+                set chosen = list_push(chosen, column_name(column))
+    for name in chosen:
+        let column = frame_column(result, name)?
+        set result = frame_with_column(result, column_interpolate_with(column, column_f64("x", []), options)?)?
+    return Ok(result)

@@ -175,6 +175,19 @@ pub fn column_f64_opt(name: Text, values: List[Option[Float64]]) -> Column:
                 set valid = list_push(valid, false)
     return column_from_f64(name, array_f64(items), array_bool(valid))
 
+pub fn column_bool_opt(name: Text, values: List[Option[Bool]]) -> Column:
+    var items: List[Bool] = []
+    var valid: List[Bool] = []
+    for value in values:
+        match value:
+            Some(item):
+                set items = list_push(items, item)
+                set valid = list_push(valid, true)
+            None:
+                set items = list_push(items, false)
+                set valid = list_push(valid, false)
+    return column_from_bool(name, array_bool(items), array_bool(valid))
+
 pub fn column_text_opt(name: Text, values: List[Option[Text]]) -> Column:
     var codes: List[Int] = []
     var valid: List[Bool] = []
