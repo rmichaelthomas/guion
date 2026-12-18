@@ -395,6 +395,7 @@ native_bzip2_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_calendar_parse(Text) -> Result[List[Record[CalendarEvent]], Record[StdError]]
 native_charset_decode(Bytes, Text, Bool) -> Result[Text, Record[StdError]]
 native_charset_name(Text) -> Result[Text, Record[StdError]]
+native_crypto_argon2id(Bytes, Bytes, Int, Int, Int, Int) -> Result[Bytes, Record[StdError]]
 native_crypto_bls12381_verify_g1(Bytes, Bytes, Bytes, Bytes) -> Result[Bool, Record[StdError]]
 native_crypto_dagcbor_decode(Bytes) -> Result[Json, Record[StdError]]
 native_crypto_dagcbor_encode(Json) -> Result[Bytes, Record[StdError]]
@@ -402,6 +403,7 @@ native_crypto_ecdsa_p256_verify(Bytes, Bytes, Bytes) -> Result[Bool, Record[StdE
 native_crypto_ed25519_public_key(Bytes) -> Result[Bytes, Record[StdError]]
 native_crypto_ed25519_sign(Bytes, Bytes) -> Result[Bytes, Record[StdError]]
 native_crypto_ed25519_verify(Bytes, Bytes, Bytes) -> Result[Bool, Record[StdError]]
+native_crypto_hkdf_sha256(Bytes, Bytes, Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_crypto_hmac_sha256(Bytes, Bytes) -> Bytes
 native_crypto_open(Bytes, Bytes, Bytes) -> Result[Bytes, Record[StdError]]
 native_crypto_random_bytes(Int) -> Result[Bytes, Record[StdError]]
@@ -419,6 +421,8 @@ native_crypto_tsa_request(Bytes, Bytes) -> Result[Bytes, Record[StdError]]
 native_crypto_tsa_response_token(Bytes) -> Result[Bytes, Record[StdError]]
 native_crypto_tsa_verify(Bytes, Bytes, Bytes, Bytes) -> Result[Json, Record[StdError]]
 native_crypto_verify_hmac_sha256(Bytes, Bytes, Bytes) -> Bool
+native_crypto_x25519(Bytes, Bytes) -> Result[Bytes, Record[StdError]]
+native_crypto_x25519_public_key(Bytes) -> Result[Bytes, Record[StdError]]
 native_crypto_x509_dns_names(Bytes) -> Result[List[Text], Record[StdError]]
 native_crypto_x509_rsa_public_key(Bytes) -> Result[List[Bytes], Record[StdError]]
 native_crypto_x509_validity(Bytes) -> Result[List[Int], Record[StdError]]
@@ -846,6 +850,10 @@ std:crypto — pub fn crypto_x509_validity(der: Bytes) -> Result[List[Int], StdE
 std:crypto — pub fn crypto_ed25519_public_key(seed: Bytes) -> Result[Bytes, StdError]
 std:crypto — pub fn crypto_ed25519_sign(seed: Bytes, message: Bytes) -> Result[Bytes, StdError]
 std:crypto — pub fn crypto_ed25519_verify(public_key: Bytes, message: Bytes, signature: Bytes) -> Result[Bool, StdError]
+std:crypto — pub fn crypto_x25519_public_key(seed: Bytes) -> Result[Bytes, StdError]
+std:crypto — pub fn crypto_x25519(seed: Bytes, public_key: Bytes) -> Result[Bytes, StdError]
+std:crypto — pub fn crypto_hkdf_sha256(ikm: Bytes, salt: Bytes, info: Bytes, length: Int) -> Result[Bytes, StdError]
+std:crypto — pub fn crypto_argon2id(passphrase: Bytes, salt: Bytes, memory_kib: Int, passes: Int, lanes: Int, length: Int) -> Result[Bytes, StdError]
 std:crypto — pub fn crypto_tsa_request(digest: Bytes, nonce: Bytes) -> Result[Bytes, StdError]
 std:crypto — pub fn crypto_tsa_response_token(response: Bytes) -> Result[Bytes, StdError]
 std:crypto — pub fn crypto_tsa_certificates(token: Bytes) -> Result[List[Bytes], StdError]
@@ -2487,4 +2495,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:669c59c76506cce37d657a609690f6ba76dd4875a5e5f55c3539378977716cca. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:ca23bc2ab8ab020b39850bf0e05e6a4d851b24cffbb86bde9f812622bfe46eb0. Validated by `cargo xtask agent-reference --check`. -->
