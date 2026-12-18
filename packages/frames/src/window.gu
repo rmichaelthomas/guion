@@ -547,6 +547,14 @@ fn window_slice(input: WindowInput, row: Int) -> Array[f64]:
     return array_filter(part, array_slice(input.ok, low, high))
 
 # Median, quantile, rank, number of distinct values: each window's present values sorted, one window at a time.
+# The bounds the rolling kernels take: window starts, window ends, then 1 for each row that holds a value.
+fn kernel_bounds(input: WindowInput) -> Array[i64]:
+    return array_concat([input.bounds.starts, input.bounds.ends, array_to_i64(input.ok)])
+
+# A kernel's result: the values of the windows, then 1 for the windows that have one.
+fn kernel_out(raw: Array[f64], rows: Int) -> Result[WindowOut, StdError]:
+    return finish(array_slice(raw, 0, rows), array_gt_scalar(array_slice(raw, rows, rows * 2), 0.5))
+
 fn window_ordered(input: WindowInput, func: Text, args: List[Text]) -> Result[WindowOut, StdError]:
     var q = 0.5
     var interpolation = "linear"
@@ -561,6 +569,17 @@ fn window_ordered(input: WindowInput, func: Text, args: List[Text]) -> Result[Wi
             set interpolation = args[1]
         if interpolation != "linear" and interpolation != "lower" and interpolation != "higher" and interpolation != "midpoint" and interpolation != "nearest":
             return Err(value_error("interpolation must be linear, lower, higher, midpoint or nearest, not `" + interpolation + "`"))
+    if func == "quantile" and input.rows > 0:
+        var how = 0.0
+        if interpolation == "lower":
+            set how = 1.0
+        if interpolation == "higher":
+            set how = 2.0
+        if interpolation == "midpoint":
+            set how = 3.0
+        if interpolation == "nearest":
+            set how = 4.0
+        return kernel_out(array_rolling_quantile(input.x, kernel_bounds(input), array_f64([1.0, q, how])), input.rows)
     if func == "rank":
         if len(args) > 0:
             set method = args[0]
@@ -676,6 +695,10 @@ fn window_reduce(input: WindowInput, func: Text, args: List[Text]) -> Result[Win
         var neutral = neutral_high()
         if largest:
             set neutral = 0.0 - neutral_high()
+        if rows > 0:
+            if largest:
+                return kernel_out(array_rolling_max(input.x, kernel_bounds(input), array_f64([1.0])), rows)
+            return kernel_out(array_rolling_min(input.x, kernel_bounds(input), array_f64([1.0])), rows)
         let masked = array_where(input.ok, input.x, array_f64_full([rows], neutral))
         return finish(range_extreme(masked, input.bounds, largest), array_gt_scalar(input.nobs, 0))
     if func == "var" or func == "std" or func == "sem":

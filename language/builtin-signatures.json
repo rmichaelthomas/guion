@@ -1348,6 +1348,36 @@
       "operation": "ArrayJoinIndex.i64"
     },
     {
+      "name": "array_rolling_min",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]",
+        "Array[f64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayRollingMin.f64"
+    },
+    {
+      "name": "array_rolling_max",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]",
+        "Array[f64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayRollingMax.f64"
+    },
+    {
+      "name": "array_rolling_quantile",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]",
+        "Array[f64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayRollingQuantile.f64"
+    },
+    {
       "name": "bytes_from_ints",
       "parameters": [
         "List[Int]"

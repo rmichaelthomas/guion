@@ -1801,6 +1801,7 @@ fn apply_kernel(
             with_numeric!(element, T => reduce_by::<T>(function, args, charge))
         }
         JoinIndex => join_index(args, charge, held),
+        RollingMin | RollingMax | RollingQuantile => rolling(function, args, charge),
         _ => error(
             "R_TYPE_INVALID",
             format!(
@@ -2068,6 +2069,213 @@ fn reduce_by<T: Numeric>(
             finish(vec![groups], out)
         }
     }
+}
+
+fn f64_items<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a [f64], ArrayError> {
+    let array = rank1(array, name)?;
+    match &array.data {
+        guion_model::ArrayData::F64(items) => Ok(items),
+        _ => error("R_TYPE_INVALID", format!("{name} needs an Array[f64]")),
+    }
+}
+
+/// The value at quantile `q` of the sorted, non-empty `sorted`, as `quantile_sorted` in the frames
+/// package computes it; `how` is 0 linear, 1 lower, 2 higher, 3 midpoint, 4 nearest.
+fn quantile_of_sorted(sorted: &[f64], q: f64, how: i64) -> f64 {
+    let last = sorted.len() - 1;
+    let position = q * last as f64;
+    let below = position as usize;
+    let above = (below + 1).min(last);
+    let fraction = position - below as f64;
+    let low = sorted[below];
+    let high = sorted[above];
+    match how {
+        1 => low,
+        2 => {
+            if fraction > 0.0 {
+                high
+            } else {
+                low
+            }
+        }
+        3 => {
+            if fraction > 0.0 {
+                (low + high) / 2.0
+            } else {
+                low
+            }
+        }
+        4 => {
+            if fraction > 0.5 || (fraction == 0.5 && above % 2 == 0) {
+                high
+            } else {
+                low
+            }
+        }
+        _ => {
+            let gap = high - low;
+            if fraction >= 0.5 {
+                high - gap * (1.0 - fraction)
+            } else {
+                low + gap * fraction
+            }
+        }
+    }
+}
+
+/// `array_rolling_min`, `array_rolling_max` and `array_rolling_quantile`: `(values, bounds, params)`
+/// where `bounds` is the window starts, then the window ends, then 1 for each row that holds a
+/// value and 0 for a missing one (`3 * n` entries), and `params` is `[min_periods]` for min and
+/// max and `[min_periods, q, how]` for the quantile. The result has `2 * n` entries: the value of
+/// each window (0 where there is none), then 1 for each window that has one and 0 for the others.
+fn rolling(
+    function: ArrayFunction,
+    args: &[Value],
+    charge: &mut Charge<'_>,
+) -> Result<Value, ArrayError> {
+    use std::collections::VecDeque;
+    let name = function.static_guest_name();
+    let values = f64_items(array_arg(args, 0)?, name)?;
+    let bounds = i64_items(array_arg(args, 1)?, name)?;
+    let params = f64_items(array_arg(args, 2)?, name)?;
+    let n = values.len();
+    if bounds.len() != n.saturating_mul(3) {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!(
+                "{name} needs 3 bounds per value (starts, ends, present), got {} values and {} bounds",
+                n,
+                bounds.len()
+            ),
+        );
+    }
+    let quantile = function == ArrayFunction::RollingQuantile;
+    if params.len() != if quantile { 3 } else { 1 } {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!(
+                "{name} needs {} parameters, got {}",
+                if quantile { "3" } else { "1" },
+                params.len()
+            ),
+        );
+    }
+    charge(array_bytes(ElementType::F64, 1, n.saturating_mul(2)))?;
+    charge(n.saturating_mul(16).saturating_add(64))?;
+    let min_periods = params[0].max(0.0) as usize;
+    let q = if quantile { params[1] } else { 0.0 };
+    let how = if quantile { params[2] as i64 } else { 0 };
+    let clamp = |value: i64| value.clamp(0, n as i64) as usize;
+    let starts: Vec<usize> = bounds[..n].iter().map(|v| clamp(*v)).collect();
+    let ends: Vec<usize> = bounds[n..2 * n]
+        .iter()
+        .zip(&starts)
+        .map(|(e, s)| clamp(*e).max(*s))
+        .collect();
+    let present = &bounds[2 * n..];
+    // Windows that only move forward can be slid; any other set is rebuilt row by row.
+    let monotone = (1..n).all(|row| starts[row] >= starts[row - 1] && ends[row] >= ends[row - 1]);
+    let mut counts = Vec::with_capacity(n + 1);
+    counts.push(0usize);
+    for flag in present {
+        counts.push(counts.last().copied().unwrap_or(0) + usize::from(*flag != 0));
+    }
+    let mut out = vec![0.0f64; 2 * n];
+    let is_min = function == ArrayFunction::RollingMin;
+    if !quantile {
+        let better = |new: f64, old: f64| if is_min { new <= old } else { new >= old };
+        if monotone {
+            let mut deque: VecDeque<usize> = VecDeque::new();
+            let mut high = 0usize;
+            for row in 0..n {
+                while high < ends[row] {
+                    if present[high] != 0 {
+                        while let Some(back) = deque.back() {
+                            if better(values[high], values[*back]) {
+                                deque.pop_back();
+                            } else {
+                                break;
+                            }
+                        }
+                        deque.push_back(high);
+                    }
+                    high += 1;
+                }
+                while let Some(front) = deque.front() {
+                    if *front < starts[row] {
+                        deque.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                let seen = counts[ends[row]] - counts[starts[row]];
+                if seen > 0 && seen >= min_periods {
+                    if let Some(front) = deque.front() {
+                        out[row] = values[*front];
+                        out[n + row] = 1.0;
+                    }
+                }
+            }
+        } else {
+            for row in 0..n {
+                let seen = counts[ends[row]] - counts[starts[row]];
+                if seen == 0 || seen < min_periods {
+                    continue;
+                }
+                let mut best: Option<f64> = None;
+                for at in starts[row]..ends[row] {
+                    if present[at] != 0 {
+                        best = Some(match best {
+                            Some(old) if !better(values[at], old) => old,
+                            _ => values[at],
+                        });
+                    }
+                }
+                if let Some(value) = best {
+                    out[row] = value;
+                    out[n + row] = 1.0;
+                }
+            }
+        }
+    } else {
+        let mut sorted: Vec<f64> = Vec::new();
+        let mut low = 0usize;
+        let mut high = 0usize;
+        for row in 0..n {
+            if monotone {
+                while high < ends[row] {
+                    if present[high] != 0 {
+                        let value = values[high];
+                        let at = sorted.partition_point(|item| item.total_cmp(&value).is_lt());
+                        sorted.insert(at, value);
+                    }
+                    high += 1;
+                }
+                while low < starts[row] {
+                    if present[low] != 0 {
+                        let value = values[low];
+                        let at = sorted.partition_point(|item| item.total_cmp(&value).is_lt());
+                        sorted.remove(at);
+                    }
+                    low += 1;
+                }
+            } else {
+                sorted.clear();
+                for at in starts[row]..ends[row] {
+                    if present[at] != 0 {
+                        sorted.push(values[at]);
+                    }
+                }
+                sorted.sort_by(|a, b| a.total_cmp(b));
+            }
+            let seen = counts[ends[row]] - counts[starts[row]];
+            if seen > 0 && seen >= min_periods && !sorted.is_empty() {
+                out[row] = quantile_of_sorted(&sorted, q, how);
+                out[n + row] = 1.0;
+            }
+        }
+    }
+    finish(vec![2 * n], out)
 }
 
 fn join_index(

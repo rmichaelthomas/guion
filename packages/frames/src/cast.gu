@@ -77,6 +77,15 @@ fn parse_entries(column: Column, how: Text, format: Text) -> Result[List[Int], S
     return Ok(parsed)
 
 fn text_to_i64(column: Column, how: Text, format: Text) -> Result[Column, StdError]:
+    if how == "time" and len(column_dictionary(column)) > 0:
+        # One native call reads every distinct text; a text that does not read falls back to the per-entry loop below, which
+        # words the error for the first bad row.
+        match time_parse_timestamps(column_dictionary(column), format):
+            Ok(batch):
+                if batch.first_error < 0:
+                    return Ok(column_from_timestamp(column_name(column), array_take(batch.micros, column_codes(column)), column_valid(column)))
+            Err(problem):
+                let nothing = 0
     let parsed = parse_entries(column, how, format)?
     var values = array_i64_zeros([column_len(column)])
     if len(parsed) > 0:
