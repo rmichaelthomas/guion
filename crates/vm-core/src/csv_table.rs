@@ -18,9 +18,9 @@ use std::io::BufRead;
 pub const LIST_SEPARATOR: char = '\u{1f}';
 
 /// The strings `read_csv` reads as missing when `keep_default_na` is true.
-pub const DEFAULT_NA: [&str; 18] = [
+pub const DEFAULT_NA: [&str; 19] = [
     "", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN",
-    "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan",
+    "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -535,6 +535,8 @@ pub fn is_utf8(encoding: &str) -> bool {
 // ---- The tokenizer ------------------------------------------------------------------------
 
 const NO_FIELD: u32 = u32::MAX;
+/// The top bit of a span's start says the field was written in quotes.
+const QUOTED: u32 = 1 << 31;
 /// Rows between checks of the cancel flag and the allocation budget.
 const CHECK_ROWS: usize = 2048;
 
@@ -585,6 +587,7 @@ struct Tokenizer {
     /// The 1-based physical line the next byte is on.
     line: usize,
     field_start: usize,
+    field_quoted: bool,
     spans: Vec<(u32, u32)>,
     record_line: usize,
     eof: bool,
@@ -626,6 +629,7 @@ impl Tokenizer {
             skip_lf: false,
             line: 1,
             field_start: 0,
+            field_quoted: false,
             spans: Vec::new(),
             record_line: 1,
             eof: false,
@@ -633,8 +637,9 @@ impl Tokenizer {
     }
 
     fn end_field(&mut self, arena: &[u8]) {
-        self.spans
-            .push((self.field_start as u32, arena.len() as u32));
+        let start = self.field_start as u32 | if self.field_quoted { QUOTED } else { 0 };
+        self.spans.push((start, arena.len() as u32));
+        self.field_quoted = false;
         self.field_start = arena.len();
     }
 
@@ -700,6 +705,7 @@ impl Tokenizer {
                         QUOTE => {
                             at += 1;
                             self.field_start = arena.len();
+                            self.field_quoted = true;
                             self.state = State::InQuoted;
                         }
                         ESC => {
@@ -954,10 +960,53 @@ fn parse_int(bytes: &[u8], thousands: Option<u8>) -> Option<(i64, bool)> {
     Some((value, negative))
 }
 
+/// Plain decimals of at most 15 digits (`-12.375`, `.5`, `7.`), by the exact fast path: the digits
+/// are an integer below 2^53 and a power of ten up to 10^15 is exact, so one division rounds
+/// correctly, as `str::parse` does. Anything else (an exponent, a thousands separator, more
+/// digits) is left to the general reader.
+fn parse_float_short(token: &[u8], decimal: u8) -> Option<f64> {
+    const POWERS: [f64; 16] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    let (negative, body) = match token.first()? {
+        b'-' => (true, &token[1..]),
+        b'+' => (false, &token[1..]),
+        _ => (false, token),
+    };
+    let mut mantissa = 0u64;
+    let mut digits = 0usize;
+    let mut fraction = 0usize;
+    let mut point = false;
+    for &byte in body {
+        if byte.is_ascii_digit() {
+            mantissa = mantissa * 10 + u64::from(byte - b'0');
+            digits += 1;
+            if point {
+                fraction += 1;
+            }
+            if digits > 15 {
+                return None;
+            }
+        } else if byte == decimal && !point && byte != b'e' {
+            point = true;
+        } else {
+            return None;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    let value = mantissa as f64 / POWERS[fraction];
+    Some(if negative { -value } else { value })
+}
+
 fn parse_float(bytes: &[u8], decimal: u8, thousands: Option<u8>) -> Option<f64> {
     let token = trim_blanks(bytes);
     if token.is_empty() || token.len() > 64 {
         return None;
+    }
+    if let Some(value) = parse_float_short(token, decimal) {
+        return Some(value);
     }
     let mut text = String::with_capacity(token.len());
     let mut digit = false;
@@ -996,6 +1045,8 @@ pub struct ColumnsReader<R: BufRead> {
     used: Vec<usize>,
     na_sets: Vec<NaSet>,
     fixed: Vec<Option<Kind>>,
+    /// The data is UTF-8 that must be valid, so each record is checked as it is read.
+    strict_utf8: bool,
     data_rows: usize,
     exhausted: bool,
     handed_out: bool,
@@ -1012,19 +1063,62 @@ impl<R: BufRead> std::fmt::Debug for ColumnsReader<R> {
     }
 }
 
+/// A fast hash for the dictionary of a text column: the keys are the file's own fields, so there
+/// is no one to choose them against the hash.
+#[derive(Default)]
+struct FieldHasher(u64);
+
+impl std::hash::Hasher for FieldHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut hash = self.0 ^ 0xcbf2_9ce4_8422_2325;
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            hash = (hash.rotate_left(5) ^ u64::from_le_bytes(word))
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+        self.0 = hash ^ (hash >> 32);
+    }
+}
+
 struct NaSet {
     values: Vec<Vec<u8>>,
     longest: usize,
+    /// Whether any value starts with this byte, so that most fields are cleared by one look.
+    starts: [bool; 256],
+    has_empty: bool,
 }
 
 impl NaSet {
     fn new(values: Vec<Vec<u8>>) -> NaSet {
         let longest = values.iter().map(Vec::len).max().unwrap_or(0);
-        NaSet { values, longest }
+        let mut starts = [false; 256];
+        for value in &values {
+            if let Some(&first) = value.first() {
+                starts[first as usize] = true;
+            }
+        }
+        let has_empty = values.iter().any(Vec::is_empty);
+        NaSet {
+            values,
+            longest,
+            starts,
+            has_empty,
+        }
     }
     #[inline]
     fn contains(&self, field: &[u8]) -> bool {
-        field.len() <= self.longest && self.values.iter().any(|value| value.as_slice() == field)
+        match field.first() {
+            None => self.has_empty,
+            Some(&first) => {
+                self.starts[first as usize]
+                    && field.len() <= self.longest
+                    && self.values.iter().any(|value| value.as_slice() == field)
+            }
+        }
     }
 }
 
@@ -1039,6 +1133,8 @@ impl<R: BufRead> ColumnsReader<R> {
             }
         }
         let tokenizer = Tokenizer::new(&options);
+        let strict_utf8 =
+            is_utf8(&options.encoding) && options.encoding_errors == EncodingErrors::Strict;
         let mut reader = ColumnsReader {
             source,
             options,
@@ -1049,6 +1145,7 @@ impl<R: BufRead> ColumnsReader<R> {
             used: Vec::new(),
             na_sets: Vec::new(),
             fixed: Vec::new(),
+            strict_utf8,
             data_rows: 0,
             exhausted: false,
             handed_out: false,
@@ -1109,7 +1206,8 @@ impl<R: BufRead> ColumnsReader<R> {
         fields
             .iter()
             .map(|&(start, end)| {
-                String::from_utf8_lossy(&arena[start as usize..end as usize]).into_owned()
+                String::from_utf8_lossy(&arena[(start & !QUOTED) as usize..end as usize])
+                    .into_owned()
             })
             .collect()
     }
@@ -1253,8 +1351,7 @@ impl<R: BufRead> ColumnsReader<R> {
                 )),
             };
         }
-        if is_utf8(&self.options.encoding) && self.options.encoding_errors == EncodingErrors::Strict
-        {
+        if self.strict_utf8 {
             if let Err(error) = std::str::from_utf8(&self.store.arena[record_start..]) {
                 return Err(fault(
                     "R_FILE_UTF8",
@@ -1263,6 +1360,10 @@ impl<R: BufRead> ColumnsReader<R> {
                     error.valid_up_to() + 1,
                 ));
             }
+        }
+        if self.store.arena.len() >= (QUOTED - 1) as usize {
+            // Field offsets are 31 bits: a read this large goes in chunks.
+            return Err(CsvError::Allocation(self.store.arena.len()));
         }
         for &i in &self.used {
             self.store.spans.push(match fields.get(i) {
@@ -1378,12 +1479,47 @@ impl<R: BufRead> ColumnsReader<R> {
     }
 
     fn convert(&self, meter: &mut Meter<'_>) -> Result<Vec<ColumnData>, CsvError> {
-        let mut columns = Vec::with_capacity(self.used.len());
-        for (j, &index) in self.used.iter().enumerate() {
-            if (meter.cancelled)() {
-                return Err(CsvError::Cancelled);
+        let converter = Converter {
+            store: &self.store,
+            options: &self.options,
+            used: &self.used,
+            na_sets: &self.na_sets,
+            fixed: &self.fixed,
+            names: &self.names,
+        };
+        let count = self.used.len();
+        let mut built: Vec<Option<Result<ColumnData, CsvError>>> = Vec::with_capacity(count);
+        let threads = convert_threads(count, self.store.rows);
+        if threads > 1 {
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<Option<Result<ColumnData, CsvError>>>> =
+                (0..count).map(|_| std::sync::Mutex::new(None)).collect();
+            crate::parallel::run_on_pool(threads, &|| loop {
+                let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if at >= count {
+                    break;
+                }
+                let column = converter.convert_column(at, converter.used[at]);
+                *slots[at].lock().unwrap_or_else(|e| e.into_inner()) = Some(column);
+            });
+            for slot in slots {
+                built.push(slot.into_inner().unwrap_or_else(|e| e.into_inner()));
             }
-            let column = self.convert_column(j, index, meter)?;
+        } else {
+            for (j, &index) in self.used.iter().enumerate() {
+                if (meter.cancelled)() {
+                    return Err(CsvError::Cancelled);
+                }
+                built.push(Some(converter.convert_column(j, index)));
+            }
+        }
+        if (meter.cancelled)() {
+            return Err(CsvError::Cancelled);
+        }
+        let mut columns = Vec::with_capacity(count);
+        for column in built {
+            // The first column, in file order, that fails is the one reported.
+            let column = column.ok_or_else(|| CsvError::Io("a column was not built".into()))??;
             let size = column.ints.len() * 8
                 + column.floats.len() * 8
                 + column.flags.len()
@@ -1402,23 +1538,56 @@ impl<R: BufRead> ColumnsReader<R> {
         }
         Ok(columns)
     }
+}
 
+/// How many threads build the columns of a chunk: one in the browser VM and for small chunks.
+fn convert_threads(columns: usize, rows: usize) -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (columns, rows);
+        1
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if columns < 2 || columns * rows < 100_000 {
+            return 1;
+        }
+        std::thread::available_parallelism()
+            .map_or(1, |count| count.get())
+            .min(columns)
+            .min(8)
+    }
+}
+
+/// The parts of a reader that turning rows into columns needs, so that columns can be built on
+/// several threads at once (they share the rows and nothing else).
+struct Converter<'a> {
+    store: &'a Store,
+    options: &'a Options,
+    used: &'a [usize],
+    na_sets: &'a [NaSet],
+    fixed: &'a [Option<Kind>],
+    names: &'a [String],
+}
+
+impl Converter<'_> {
     #[inline]
     fn field(&self, row: usize, j: usize) -> Option<&[u8]> {
         let (start, end) = self.store.spans[row * self.used.len() + j];
         if start == NO_FIELD {
             None
         } else {
-            Some(&self.store.arena[start as usize..end as usize])
+            Some(&self.store.arena[(start & !QUOTED) as usize..end as usize])
         }
     }
 
-    fn convert_column(
-        &self,
-        j: usize,
-        index: usize,
-        meter: &mut Meter<'_>,
-    ) -> Result<ColumnData, CsvError> {
+    /// Whether the field was written in quotes.
+    fn field_quoted(&self, row: usize, j: usize) -> bool {
+        let (start, _) = self.store.spans[row * self.used.len() + j];
+        start != NO_FIELD && start & QUOTED != 0
+    }
+
+    fn convert_column(&self, j: usize, index: usize) -> Result<ColumnData, CsvError> {
         let rows = self.store.rows;
         let name = self.names[index].clone();
         let na = &self.na_sets[j];
@@ -1478,6 +1647,16 @@ impl<R: BufRead> ColumnsReader<R> {
         }
         if all_missing && fixed.is_none() {
             order = vec![Kind::F64];
+        }
+        if fixed.is_none() && rows == 0 {
+            // No value to read a kind from: pandas has an object column, here text.
+            order = vec![Kind::Text];
+        }
+        if fixed.is_none() && self.options.quoting == Quoting::NonNumeric && !all_missing {
+            // As QUOTE_NONNUMERIC: a field in quotes is text and one outside them is a number
+            // (a float, as pandas has it); a column with any quoted value is text.
+            let quoted = (0..rows).any(|r| self.field_quoted(r, j) && !missing(self.field(r, j)));
+            order = vec![if quoted { Kind::Text } else { Kind::F64 }];
         }
         'kinds: for kind in order {
             let last = fixed.is_some();
@@ -1552,7 +1731,8 @@ impl<R: BufRead> ColumnsReader<R> {
                 }
                 Kind::Text => {
                     column.codes.reserve(rows);
-                    let mut seen: HashMap<&[u8], i64> = HashMap::new();
+                    let mut seen: HashMap<&[u8], i64, std::hash::BuildHasherDefault<FieldHasher>> =
+                        HashMap::default();
                     for r in 0..rows {
                         let field = self.field(r, j);
                         if missing(field) {
@@ -1572,9 +1752,6 @@ impl<R: BufRead> ColumnsReader<R> {
                         column.codes.push(code);
                     }
                 }
-            }
-            if let (Some(_), true) = (Some(()), (meter.cancelled)()) {
-                return Err(CsvError::Cancelled);
             }
             return Ok(column);
         }
