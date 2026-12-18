@@ -14,6 +14,11 @@ pub import "cast.gu"
 pub import "timestamp.gu"
 pub import "apply.gu"
 pub import "parquet.gu"
+pub import "scalar.gu"
+pub import "kinds.gu"
+pub import "options.gu"
+pub import "convert.gu"
+pub import "reduce.gu"
 
 pub fn frames_version() -> Text:
     return "0.4.0"
