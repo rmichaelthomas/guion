@@ -1,0 +1,219 @@
+# A value of any kind, and reading and writing single cells.
+#
+# pandas lets a Python scalar stand for a cell of any dtype (`fillna(0)`, `where(m, "x")`,
+# `reindex(fill_value=...)`, `df.at[3, "a"]`). Guion has no payload enums, so a cell is a record:
+# `kind` names which field holds the value.
+#
+#   kind         field            the value
+#   "i64"        int              an integer
+#   "f64"        float            a finite Float64
+#   "bool"       flag             true or false
+#   "text"       text             text
+#   "timestamp"  int              microseconds since 1970-01-01 UTC
+#   "duration"   int              signed microseconds
+#   "bytes"      bytes            bytes
+#   "json"       json             any JSON value (also what a list, struct or map cell reads as)
+#   "missing"    (none)           no value; `missing` is true
+#
+# Every other field of a scalar holds a neutral value (0, 0.0, false, "", empty bytes, JSON null).
+
+import "std:time"
+import "std:json"
+import "column.gu"
+import "frame.gu"
+
+pub record Scalar:
+    kind: Text
+    int: Int
+    float: Float64
+    flag: Bool
+    text: Text
+    bytes: Bytes
+    json: Json
+    missing: Bool
+
+fn no_bytes() -> Bytes:
+    return bytes_from_text("")
+
+fn scalar_of(kind: Text, int: Int, float: Float64, flag: Bool, text: Text, bytes: Bytes, json: Json, missing: Bool) -> Scalar:
+    return Scalar(kind, int, float, flag, text, bytes, json, missing)
+
+pub fn scalar_i64(value: Int) -> Scalar:
+    return scalar_of("i64", value, 0.0, false, "", no_bytes(), json_null(), false)
+
+pub fn scalar_f64(value: Float64) -> Scalar:
+    return scalar_of("f64", 0, value, false, "", no_bytes(), json_null(), false)
+
+pub fn scalar_bool(value: Bool) -> Scalar:
+    return scalar_of("bool", 0, 0.0, value, "", no_bytes(), json_null(), false)
+
+pub fn scalar_text(value: Text) -> Scalar:
+    return scalar_of("text", 0, 0.0, false, value, no_bytes(), json_null(), false)
+
+pub fn scalar_timestamp(value: Instant) -> Scalar:
+    return scalar_of("timestamp", value.unix_microseconds, 0.0, false, "", no_bytes(), json_null(), false)
+
+# A span of time as signed microseconds.
+pub fn scalar_duration(micros: Int) -> Scalar:
+    return scalar_of("duration", micros, 0.0, false, "", no_bytes(), json_null(), false)
+
+pub fn scalar_bytes(value: Bytes) -> Scalar:
+    return scalar_of("bytes", 0, 0.0, false, "", value, json_null(), false)
+
+# Any JSON value; a JSON `null` is `scalar_missing()`.
+pub fn scalar_json(value: Json) -> Scalar:
+    if json_is_null(value):
+        return scalar_missing()
+    return scalar_of("json", 0, 0.0, false, "", no_bytes(), value, false)
+
+# No value (pandas' `pd.NA` / `NaN` / `None`).
+pub fn scalar_missing() -> Scalar:
+    return scalar_of("missing", 0, 0.0, false, "", no_bytes(), json_null(), true)
+
+pub fn scalar_is_missing(scalar: Scalar) -> Bool:
+    return scalar.missing
+
+# The cell at `row` of `column`, as a scalar: missing for a missing row. A `list`, `struct` or
+# `map` cell is a `json` scalar (an array or an object, as `column_json_cell` writes it) and a
+# `json` column's cell its value. `row` must be in range.
+pub fn column_get(column: Column, row: Int) -> Scalar:
+    if not array_get(column_valid(column), row):
+        return scalar_missing()
+    let kind = column_kind(column)
+    if kind == "i64":
+        return scalar_i64(array_get(column_ints(column), row))
+    if kind == "f64":
+        return scalar_f64(array_get(column_floats(column), row))
+    if kind == "bool":
+        return scalar_bool(array_get(column_flags(column), row))
+    if kind == "text":
+        return scalar_text(column_dictionary(column)[array_get(column_codes(column), row)])
+    if kind == "timestamp":
+        return scalar_of("timestamp", array_get(column_ints(column), row), 0.0, false, "", no_bytes(), json_null(), false)
+    if kind == "bytes":
+        return scalar_bytes(unwrap(column_get_bytes(column, row)))
+    return scalar_json(unwrap(json_parse(column_json_cell(column, row))))
+
+# A column of `rows` copies of `scalar`. A missing scalar gives an all-missing `f64` column
+# (pandas' all-`NaN` column). A `duration` scalar has no column kind yet and is `E_FRAME_KIND`; a
+# negative `rows` is `E_FRAME_SHAPE`.
+pub fn column_full(name: Text, scalar: Scalar, rows: Int) -> Result[Column, StdError]:
+    if rows < 0:
+        return Err(frame_error("E_FRAME_SHAPE", "column `" + name + "` cannot have " + int_to_text(rows) + " rows"))
+    if scalar.kind == "i64":
+        return Ok(column_from_i64(name, array_i64_full([rows], scalar.int), array_bool_zeros([0])))
+    if scalar.kind == "f64":
+        return Ok(column_from_f64(name, array_f64_full([rows], scalar.float), array_bool_zeros([0])))
+    if scalar.kind == "bool":
+        return Ok(column_from_bool(name, array_bool_full([rows], scalar.flag), array_bool_zeros([0])))
+    if scalar.kind == "timestamp":
+        return Ok(column_from_timestamp(name, array_i64_full([rows], scalar.int), array_bool_zeros([0])))
+    if scalar.kind == "text":
+        return column_from_codes(name, array_i64_zeros([rows]), [scalar.text], array_bool_zeros([0]))
+    if scalar.kind == "json":
+        let one = column_json(name, [scalar.json])
+        return Ok(column_take(one, array_i64_zeros([rows])))
+    if scalar.kind == "bytes":
+        let one = column_bytes(name, [scalar.bytes])
+        return Ok(column_take(one, array_i64_zeros([rows])))
+    if scalar.kind == "missing":
+        return Ok(column_from_f64(name, array_f64_zeros([rows]), array_bool_zeros([rows])))
+    return Err(frame_error("E_FRAME_KIND", "a " + scalar.kind + " scalar has no column kind yet"))
+
+# The text of a scalar as `frame_show` writes a cell: `NA` when missing, `2.0` for a float, the
+# text itself for text, a timestamp to the second (with its fraction when it has one), `0x` and
+# hexadecimal digits for bytes, the JSON text for a json value, microseconds for a duration.
+pub fn scalar_text_of(scalar: Scalar) -> Text:
+    if scalar.kind == "missing":
+        return "NA"
+    if scalar.kind == "duration":
+        return int_to_text(scalar.int)
+    if scalar.kind == "json":
+        return json_stringify(scalar.json)
+    let one = unwrap(column_full("", scalar, 1))
+    return column_cell_text(one, 0)
+
+fn numeric(kind: Text) -> Bool:
+    return kind == "i64" or kind == "f64"
+
+# One row replaced. The scalar must fit the column: the same kind, a missing scalar in any column,
+# an `i64` scalar in an `f64` column, or an `f64` scalar in an `i64` column (the whole column
+# becomes `f64`, as pandas upcasts). A column of any other kind takes a scalar of another kind
+# by becoming a `json` column (pandas' `object`), as `kind_common` says. A row out of range is
+# `E_FRAME_INDEX`.
+pub fn column_set(column: Column, row: Int, scalar: Scalar) -> Result[Column, StdError]:
+    let rows = column_len(column)
+    if row < 0 or row >= rows:
+        return Err(frame_error("E_FRAME_INDEX", "row " + int_to_text(row) + " is outside column `" + column_name(column) + "` of " + int_to_text(rows) + " rows"))
+    let kind = column_kind(column)
+    let at = array_eq_scalar(array_i64_range(0, rows, 1), row)
+    let valid = column_valid(column)
+    if scalar.kind == "missing":
+        return Ok(column_with_valid(column, array_where(at, array_bool_zeros([rows]), valid)))
+    let now = array_where(at, array_bool_full([rows], true), valid)
+    if kind == "i64" and scalar.kind == "i64":
+        return Ok(column_with_meta_map(column_from_i64(column_name(column), array_set(column_ints(column), row, scalar.int), now), column_meta(column)))
+    if kind == "timestamp" and scalar.kind == "timestamp":
+        return Ok(column_with_meta_map(column_from_timestamp(column_name(column), array_set(column_ints(column), row, scalar.int), now), column_meta(column)))
+    if kind == "f64" and (scalar.kind == "f64" or scalar.kind == "i64"):
+        var value = scalar.float
+        if scalar.kind == "i64":
+            set value = int_to_float(scalar.int)
+        return Ok(column_with_meta_map(column_from_f64(column_name(column), array_set(column_floats(column), row, value), now), column_meta(column)))
+    if kind == "i64" and scalar.kind == "f64":
+        let widened = array_set(array_to_f64(column_ints(column)), row, scalar.float)
+        return Ok(column_with_meta_map(column_from_f64(column_name(column), widened, now), column_meta(column)))
+    if kind == "bool" and scalar.kind == "bool":
+        return Ok(column_with_meta_map(column_from_bool(column_name(column), array_set(column_flags(column), row, scalar.flag), now), column_meta(column)))
+    if kind == "text" and scalar.kind == "text":
+        var dictionary = column_dictionary(column)
+        var code = len(dictionary)
+        match list_index_of(dictionary, scalar.text):
+            Some(found):
+                set code = found
+            None:
+                set dictionary = list_push(dictionary, scalar.text)
+        let made = column_from_codes(column_name(column), array_set(column_codes(column), row, code), dictionary, now)?
+        return Ok(column_with_meta_map(made, column_meta(column)))
+    # Another pairing: the column becomes json, and the scalar joins it as a JSON value.
+    var plain = scalar
+    if scalar.kind == "i64":
+        set plain = scalar_json(json_int(scalar.int))
+    if scalar.kind == "f64":
+        set plain = scalar_json(json_float(scalar.float))
+    if scalar.kind == "bool":
+        set plain = scalar_json(json_bool(scalar.flag))
+    if scalar.kind == "text":
+        set plain = scalar_json(json_text(scalar.text))
+    if scalar.kind == "timestamp":
+        set plain = scalar_json(json_text(scalar_text_of(scalar)))
+    if scalar.kind == "bytes":
+        set plain = scalar_json(json_text("0x" + scalar_text_of(scalar_bytes(scalar.bytes))))
+    if scalar.kind == "duration":
+        set plain = scalar_json(json_int(scalar.int))
+    return set_json(column_to_json(column), row, plain.json)
+
+fn set_json(column: Column, row: Int, value: Json) -> Result[Column, StdError]:
+    var items: List[Option[Json]] = []
+    var at = 0
+    while at < column_len(column):
+        if at == row:
+            set items = list_push(items, Some(value))
+        else:
+            set items = list_push(items, column_get_json(column, at))
+        set at = at + 1
+    return Ok(column_with_meta_map(column_json_opt(column_name(column), items), column_meta(column)))
+
+# The cell at `row` of the column `name` (`E_FRAME_COLUMN` for an unknown name, `E_FRAME_INDEX` for
+# a row out of range), as `Series.iloc[i]` and `DataFrame.iat`.
+pub fn frame_get(frame: Frame, row: Int, name: Text) -> Result[Scalar, StdError]:
+    let column = frame_column(frame, name)?
+    if row < 0 or row >= frame_rows(frame):
+        return Err(frame_error("E_FRAME_INDEX", "row " + int_to_text(row) + " is outside the frame's " + int_to_text(frame_rows(frame)) + " rows"))
+    return Ok(column_get(column, row))
+
+# The frame with the cell at `row` of the column `name` replaced (see `column_set` for what a
+# scalar of another kind does to the column).
+pub fn frame_set(frame: Frame, row: Int, name: Text, scalar: Scalar) -> Result[Frame, StdError]:
+    let column = frame_column(frame, name)?
+    return frame_with_column(frame, column_set(column, row, scalar)?)

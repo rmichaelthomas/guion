@@ -79,7 +79,11 @@ fn parquet_parts_of(columns: List[Column]) -> List[ParquetColumn]:
         set parts = list_push(parts, parquet_part_of(column))
     return parts
 
+# A `json` column is written as the text of its values (a string stays a string, anything else is
+# its JSON text), so it reads back as `text`.
 fn parquet_part_of(column: Column) -> ParquetColumn:
+    if column.kind == "json":
+        return parquet_part_of(column_json_to_text(column))
     return ParquetColumn(column.name, column.kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column_valid(column), column_offsets(column), column_data(column), parquet_parts_of(column_children(column)))
 
 # Writes the frame as a Parquet file compressed with Snappy, as pandas and pyarrow do. Returns

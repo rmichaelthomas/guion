@@ -107,7 +107,30 @@ fn to_text(column: Column) -> Column:
     let built = column_text(column_name(column), texts)
     return unwrap(column_from_codes(column_name(column), column_codes(built), column_dictionary(built), column_valid(column)))
 
-# Changes the kind of `column` to `kind` (`i64`, `f64`, `bool` or `text`), keeping missing rows
+# The truthiness of one dictionary entry of a json column: false for `false`, `0`, `0.0`, `""`, `[]`
+# and `{}`, true for everything else.
+fn json_truthy(entry: Text) -> Bool:
+    return entry != "false" and entry != "0" and entry != "0.0" and entry != "\"\"" and entry != "[]" and entry != "{}"
+
+# A column of `bool` from a mask over its dictionary entries (`flags` per entry).
+fn flags_of_entries(column: Column, entry_flags: List[Bool]) -> Column:
+    if len(entry_flags) == 0:
+        return column_from_bool(column_name(column), array_bool_zeros([column_len(column)]), column_valid(column))
+    return column_from_bool(column_name(column), array_take(array_bool(entry_flags), column_codes(column)), column_valid(column))
+
+fn text_to_bool(column: Column) -> Column:
+    var entry_flags: List[Bool] = []
+    for entry in column_dictionary(column):
+        set entry_flags = list_push(entry_flags, entry != "")
+    return flags_of_entries(column, entry_flags)
+
+fn json_to_bool(column: Column) -> Column:
+    var entry_flags: List[Bool] = []
+    for entry in column_dictionary(column):
+        set entry_flags = list_push(entry_flags, json_truthy(entry))
+    return flags_of_entries(column, entry_flags)
+
+# Changes the kind of `column` to `kind` (`i64`, `f64`, `bool`, `text`, `timestamp` or `json`), keeping missing rows
 # missing. Supported:
 #   i64 to f64, and f64 to i64 (truncating toward zero, as pandas' `astype`; a value outside the
 #   64-bit range, or not finite, is `E_FRAME_VALUE` with the row);
@@ -118,18 +141,40 @@ fn to_text(column: Column) -> Column:
 #   timestamp to i64 (microseconds since 1970-01-01 UTC) and i64 to timestamp, timestamp to text
 #   (as `frame_show` writes the column, `2024-03-01 10:20:30`, the date only when every value is
 #   midnight, as pandas' `astype(str)`), and text to timestamp (RFC 3339, as an empty format of
-#   `column_parse_timestamp`).
-# Any other pair, such as text to bool or f64 to bool, is `E_FRAME_KIND`; the same kind returns
-# the column unchanged.
+#   `column_parse_timestamp`);
+#   text to bool as pandas' `astype(bool)` on strings: an empty text is false and any other text,
+#   `"false"` and `"0"` too, is true; f64 to bool (nonzero is true) and bool to f64 (0.0 or 1.0);
+#   any kind to `json` (every cell as a JSON value: numbers, booleans, strings, a timestamp as ISO
+#   8601 text, a list, struct or map as an array or an object), and `json` to `text` (a string as
+#   itself, any other value as its JSON text), to `i64`, `f64` and `timestamp` (through the text, a
+#   value that does not read being `E_FRAME_VALUE`) and to `bool` (false for `false`, `0`, `""`,
+#   `[]` and `{}`, true otherwise, as Python's truthiness).
+# Any other pair is `E_FRAME_KIND`; the same kind returns the column unchanged. A missing row stays
+# missing in every cast (pandas turns a missing value into `True` in `astype(bool)`; frames keeps
+# it missing).
 pub fn column_cast(column: Column, kind: Text) -> Result[Column, StdError]:
     let from = column_kind(column)
     let name = column_name(column)
-    if kind != "i64" and kind != "f64" and kind != "bool" and kind != "text" and kind != "timestamp":
+    if kind != "i64" and kind != "f64" and kind != "bool" and kind != "text" and kind != "timestamp" and kind != "json":
         return Err(frame_error("E_FRAME_KIND", "unknown column kind `" + kind + "`"))
     if from == kind:
         return Ok(column)
+    if kind == "json":
+        return Ok(column_to_json(column))
+    if from == "json":
+        if kind == "text":
+            return Ok(column_json_to_text(column))
+        if kind == "bool":
+            return Ok(json_to_bool(column))
+        return column_cast(column_json_to_text(column), kind)
     if kind == "text":
         return Ok(to_text(column))
+    if from == "text" and kind == "bool":
+        return Ok(text_to_bool(column))
+    if from == "f64" and kind == "bool":
+        return Ok(column_from_bool(name, array_ne_scalar(column_floats(column), 0.0), column_valid(column)))
+    if from == "bool" and kind == "f64":
+        return Ok(column_from_f64(name, array_to_f64(array_to_i64(column_flags(column))), column_valid(column)))
     if from == "i64" and kind == "f64":
         return Ok(column_from_f64(name, array_to_f64(column_ints(column)), column_valid(column)))
     if from == "f64" and kind == "i64":

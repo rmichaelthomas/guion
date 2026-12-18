@@ -1,14 +1,25 @@
-# Frames: named columns of equal length.
+# Frames: named columns of equal length, and optionally the names of the columns that act as
+# the row labels (the index).
 
 import "std:time"
 import "column.gu"
 
+# `index` names the columns that label the rows: none (the default, rows are their positions), one
+# (an `Index`) or several (a `MultiIndex`, in order). The index columns are ordinary columns of
+# `columns`, so every function that reads columns keeps working; the functions that read the
+# index (`frame_index_names`, `frame_has_index`) and the ones that keep it through selection,
+# renaming, filtering, taking and concatenation are below.
 pub record Frame:
     columns: List[Column]
     rows: Int
+    index: List[Text]
 
 fn no_columns() -> List[Column]:
     let none: List[Column] = []
+    return none
+
+fn no_names() -> List[Text]:
+    let none: List[Text] = []
     return none
 
 fn unknown_column(name: Text) -> StdError:
@@ -25,10 +36,10 @@ pub fn frame_new(columns: List[Column]) -> Result[Frame, StdError]:
         set seen = map_set(seen, column_name(column), 1)
         if column_len(column) != rows:
             return Err(frame_error("E_FRAME_SHAPE", "column `" + column_name(column) + "` has " + int_to_text(column_len(column)) + " rows, expected " + int_to_text(rows)))
-    return Ok(Frame(columns, rows))
+    return Ok(Frame(columns, rows, no_names()))
 
 pub fn frame_empty() -> Frame:
-    return Frame(no_columns(), 0)
+    return Frame(no_columns(), 0, no_names())
 
 pub fn frame_rows(frame: Frame) -> Int:
     return frame.rows
@@ -44,6 +55,44 @@ pub fn frame_names(frame: Frame) -> List[Text]:
     for column in frame.columns:
         set names = list_push(names, column_name(column))
     return names
+
+# The names of the columns that act as the row labels, in order; empty when the rows are their
+# positions.
+pub fn frame_index_names(frame: Frame) -> List[Text]:
+    return frame.index
+
+pub fn frame_has_index(frame: Frame) -> Bool:
+    return len(frame.index) > 0
+
+# The index columns, in index order.
+pub fn frame_index_columns(frame: Frame) -> List[Column]:
+    var columns: List[Column] = []
+    for name in frame.index:
+        set columns = list_push(columns, frame.columns[frame_index(frame, name)])
+    return columns
+
+# The frame with `names` as its index (an empty list clears it). A name that is not a column is
+# `E_FRAME_COLUMN`; a name twice is `E_FRAME_COLUMN`. The columns are not moved.
+pub fn frame_with_index(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    var seen: Map[Text, Int] = {}
+    for name in names:
+        if not frame_has(frame, name):
+            return Err(unknown_column(name))
+        if map_has(seen, name):
+            return Err(frame_error("E_FRAME_COLUMN", "index column `" + name + "` named twice"))
+        set seen = map_set(seen, name, 1)
+    return Ok(Frame(frame.columns, frame.rows, names))
+
+# The names of `index` that are columns of `columns`.
+fn index_in(index: List[Text], columns: List[Column]) -> List[Text]:
+    var present: Map[Text, Int] = {}
+    for column in columns:
+        set present = map_set(present, column_name(column), 1)
+    var kept: List[Text] = []
+    for name in index:
+        if map_has(present, name):
+            set kept = list_push(kept, name)
+    return kept
 
 # The position of a column, or -1.
 pub fn frame_index(frame: Frame, name: Text) -> Int:
@@ -63,11 +112,20 @@ pub fn frame_column(frame: Frame, name: Text) -> Result[Column, StdError]:
         return Err(unknown_column(name))
     return Ok(frame.columns[index])
 
+# The columns named, in that order. The index columns that are not named stay, in front of the
+# others, and stay the index.
 pub fn frame_select(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
     var columns: List[Column] = []
+    var wanted: Map[Text, Int] = {}
+    for name in names:
+        set wanted = map_set(wanted, name, 1)
+    for name in frame.index:
+        if not map_has(wanted, name):
+            set columns = list_push(columns, frame_column(frame, name)?)
     for name in names:
         set columns = list_push(columns, frame_column(frame, name)?)
-    return frame_new(columns)
+    let built = frame_new(columns)?
+    return Ok(Frame(built.columns, built.rows, frame.index))
 
 pub fn frame_drop(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
     var dropped: Map[Text, Int] = {}
@@ -79,7 +137,7 @@ pub fn frame_drop(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
     for column in frame.columns:
         if not map_has(dropped, column_name(column)):
             set columns = list_push(columns, column)
-    return Ok(Frame(columns, frame.rows))
+    return Ok(Frame(columns, frame.rows, index_in(frame.index, columns)))
 
 pub fn frame_rename(frame: Frame, old: Text, new: Text) -> Result[Frame, StdError]:
     let index = frame_index(frame, old)
@@ -87,7 +145,13 @@ pub fn frame_rename(frame: Frame, old: Text, new: Text) -> Result[Frame, StdErro
         return Err(unknown_column(old))
     if old != new and frame_has(frame, new):
         return Err(frame_error("E_FRAME_COLUMN", "a column named `" + new + "` already exists"))
-    return Ok(Frame(list_set(frame.columns, index, column_rename(frame.columns[index], new)), frame.rows))
+    var labels: List[Text] = []
+    for name in frame.index:
+        if name == old:
+            set labels = list_push(labels, new)
+        else:
+            set labels = list_push(labels, name)
+    return Ok(Frame(list_set(frame.columns, index, column_rename(frame.columns[index], new)), frame.rows, labels))
 
 # Replaces the column with the same name, or appends it.
 pub fn frame_with_column(frame: Frame, column: Column) -> Result[Frame, StdError]:
@@ -95,8 +159,8 @@ pub fn frame_with_column(frame: Frame, column: Column) -> Result[Frame, StdError
         return Err(frame_error("E_FRAME_SHAPE", "column `" + column_name(column) + "` has " + int_to_text(column_len(column)) + " rows, the frame has " + int_to_text(frame.rows)))
     let index = frame_index(frame, column_name(column))
     if index < 0:
-        return Ok(Frame(list_push(frame.columns, column), column_len(column)))
-    return Ok(Frame(list_set(frame.columns, index, column), frame.rows))
+        return Ok(Frame(list_push(frame.columns, column), column_len(column), frame.index))
+    return Ok(Frame(list_set(frame.columns, index, column), frame.rows, frame.index))
 
 pub fn frame_filter(frame: Frame, mask: Array[bool]) -> Result[Frame, StdError]:
     if array_size(mask) != frame.rows or array_ndim(mask) != 1:
@@ -104,14 +168,14 @@ pub fn frame_filter(frame: Frame, mask: Array[bool]) -> Result[Frame, StdError]:
     var columns: List[Column] = []
     for column in frame.columns:
         set columns = list_push(columns, column_filter(column, mask))
-    return Ok(Frame(columns, array_count(mask)))
+    return Ok(Frame(columns, array_count(mask), frame.index))
 
 # Rows by index, in the given order; an index out of range raises R_ARRAY_INDEX.
 pub fn frame_take(frame: Frame, rows: Array[i64]) -> Frame:
     var columns: List[Column] = []
     for column in frame.columns:
         set columns = list_push(columns, column_take(column, rows))
-    return Frame(columns, array_size(rows))
+    return Frame(columns, array_size(rows), frame.index)
 
 pub fn frame_slice(frame: Frame, start: Int, end: Int) -> Frame:
     var low = start
@@ -131,10 +195,10 @@ pub fn frame_tail(frame: Frame, count: Int) -> Frame:
     return frame_slice(frame, frame.rows - count, frame.rows)
 
 # Remaps text codes from several dictionaries onto one merged dictionary, in first-seen order.
-# A column that can be a sort, group or join key: not `bytes` and not nested.
+# A column that can be a sort, group or join key: not `bytes`, not `json` and not nested.
 pub fn frame_key_column(frame: Frame, name: Text) -> Result[Column, StdError]:
     let column = frame_column(frame, name)?
-    if column_kind(column) == "bytes" or column_is_nested(column):
+    if column_kind(column) == "bytes" or column_kind(column) == "json" or column_is_nested(column):
         return Err(frame_error("E_FRAME_KIND", "column `" + name + "` is " + column_kind(column) + ", which cannot be a sort, group or join key"))
     return Ok(column)
 
@@ -217,7 +281,34 @@ fn concat_nested(columns: List[Column], valid: Array[bool]) -> Result[Column, St
         return column_from_map(name, concat_offsets(columns), kids[0], kids[1], valid)
     return column_from_struct(name, kids, valid)
 
+# The parameters (meta) the columns to concatenate agree on: a key with the same value in every
+# column.
+fn shared_meta(columns: List[Column]) -> Map[Text, Text]:
+    var shared: Map[Text, Text] = {}
+    let first = column_meta(columns[0])
+    for key in first:
+        var same = true
+        for column in columns:
+            match map_get(column_meta(column), key):
+                Some(value):
+                    if value != unwrap(map_get(first, key)):
+                        set same = false
+                None:
+                    set same = false
+        if same:
+            set shared = map_set(shared, key, unwrap(map_get(first, key)))
+    return shared
+
 fn concat_columns(columns: List[Column]) -> Result[Column, StdError]:
+    let joined = concat_plain(columns)?
+    var result = joined
+    if column_kind(joined) != column_kind(columns[0]):
+        set result = column_retag_dictionary(joined, column_kind(columns[0]))
+    if len(column_meta(columns[0])) > 0:
+        set result = column_with_meta_map(result, shared_meta(columns))
+    return Ok(result)
+
+fn concat_plain(columns: List[Column]) -> Result[Column, StdError]:
     let first = columns[0]
     for column in columns:
         if column_kind(column) != column_kind(first) or len(column_children(column)) != len(column_children(first)):
@@ -273,7 +364,11 @@ pub fn frame_concat(frames: List[Frame]) -> Result[Frame, StdError]:
             set parts = list_push(parts, frame.columns[index])
         set columns = list_push(columns, concat_columns(parts)?)
         set index = index + 1
-    return Ok(Frame(columns, rows))
+    var labels = first.index
+    for frame in frames:
+        if frame.index != first.index:
+            set labels = no_names()
+    return Ok(Frame(columns, rows, labels))
 
 # Drops rows with a missing value in any of `names` (every column when `names` is empty).
 pub fn frame_drop_missing(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
@@ -330,3 +425,78 @@ pub fn frame_fill_text(frame: Frame, name: Text, value: Text) -> Result[Frame, S
         set dictionary = list_push(dictionary, value)
     let filled = array_where(column_valid(column), column_codes(column), array_i64_full([frame.rows], code))
     return frame_with_column(frame, column_from_codes(name, filled, dictionary, no_mask())?)
+
+# Whether two frames are equal: the same columns in the same order (name, kind, parameters and
+# values, a missing value equal to a missing value) and the same index.
+pub fn frame_equal(a: Frame, b: Frame) -> Bool:
+    if a.rows != b.rows or len(a.columns) != len(b.columns) or a.index != b.index:
+        return false
+    var at = 0
+    while at < len(a.columns):
+        if not column_equal(a.columns[at], b.columns[at]):
+            return false
+        set at = at + 1
+    return true
+
+fn nothing() -> Unit:
+    let finished = 0
+
+fn is_number_kind(kind: Text) -> Bool:
+    return kind == "i64" or kind == "f64"
+
+# The first row where two columns of the same length differ, or -1. Floats differ when
+# `|a - b| > atol + rtol * |b|`; every other kind when the values are not equal.
+fn first_difference(a: Column, b: Column, rtol: Float64, atol: Float64) -> Int:
+    var row = 0
+    while row < column_len(a):
+        let here = column_valid(a)
+        let there = column_valid(b)
+        if array_get(here, row) != array_get(there, row):
+            return row
+        if array_get(here, row):
+            if column_kind(a) == "f64" or column_kind(b) == "f64":
+                let x = unwrap(column_get_f64(a, row))
+                let y = unwrap(column_get_f64(b, row))
+                var gap = x - y
+                if gap < 0.0:
+                    set gap = -gap
+                var size = y
+                if size < 0.0:
+                    set size = -size
+                if gap > atol + rtol * size:
+                    return row
+            else:
+                if not column_cell_equal(a, row, b, row):
+                    return row
+        set row = row + 1
+    return -1
+
+# Checks two frames are equal, as `pd.testing.assert_frame_equal`: `Ok` when they are, otherwise
+# an error naming the first thing that differs. `check_kind` true needs every column to have the
+# same kind in both (false lets `i64` meet `f64`); `rtol` and `atol` set how far two floats may
+# differ (`|a - b| <= atol + rtol * |b|`; 0.0 and 0.0 for exact). The names, their order, the
+# number of rows and the index must match (`E_FRAME_SHAPE`), the kinds when `check_kind`
+# (`E_FRAME_KIND`), and the values (`E_FRAME_VALUE`, with the column and the row).
+pub fn frame_assert_equal(a: Frame, b: Frame, check_kind: Bool, rtol: Float64, atol: Float64) -> Result[Unit, StdError]:
+    if len(a.columns) != len(b.columns):
+        return Err(frame_error("E_FRAME_SHAPE", "frames differ: " + int_to_text(len(a.columns)) + " columns and " + int_to_text(len(b.columns))))
+    if a.rows != b.rows:
+        return Err(frame_error("E_FRAME_SHAPE", "frames differ: " + int_to_text(a.rows) + " rows and " + int_to_text(b.rows)))
+    if a.index != b.index:
+        return Err(frame_error("E_FRAME_SHAPE", "frames differ: their indexes are not the same columns"))
+    var at = 0
+    while at < len(a.columns):
+        let x = a.columns[at]
+        let y = b.columns[at]
+        if column_name(x) != column_name(y):
+            return Err(frame_error("E_FRAME_SHAPE", "frames differ at column " + int_to_text(at) + ": `" + column_name(x) + "` and `" + column_name(y) + "`"))
+        let loose = not check_kind and is_number_kind(column_kind(x)) and is_number_kind(column_kind(y))
+        if column_kind(x) != column_kind(y) and not loose:
+            return Err(frame_error("E_FRAME_KIND", "column `" + column_name(x) + "` differs: " + column_kind(x) + " and " + column_kind(y)))
+        if column_meta(x) != column_meta(y):
+            return Err(frame_error("E_FRAME_KIND", "column `" + column_name(x) + "` differs in its parameters (meta)"))
+        let row = first_difference(x, y, rtol, atol)
+        if row >= 0:
+            return Err(frame_error("E_FRAME_VALUE", "column `" + column_name(x) + "` differs at row " + int_to_text(row) + ": " + column_cell_text(x, row) + " and " + column_cell_text(y, row)))
+        set at = at + 1
+    return Ok(nothing())

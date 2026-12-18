@@ -30,6 +30,7 @@ pub record Column:
     offsets: Array[i64]
     data: Bytes
     children: List[Column]
+    meta: Text
 
 pub fn frame_error(code: Text, message: Text) -> StdError:
     return StdError(code, message, "", 0, 0)
@@ -54,6 +55,9 @@ fn no_children() -> List[Column]:
     let none: List[Column] = []
     return none
 
+fn no_meta() -> Text:
+    return ""
+
 # Normalizes a mask: an all-true mask is stored as the empty mask.
 fn tidy_valid(valid: Array[bool]) -> Array[bool]:
     if array_size(valid) == 0 or array_all(valid):
@@ -61,25 +65,25 @@ fn tidy_valid(valid: Array[bool]) -> Array[bool]:
     return valid
 
 pub fn column_from_i64(name: Text, values: Array[i64], valid: Array[bool]) -> Column:
-    return Column(name, "i64", values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children())
+    return Column(name, "i64", values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children(), no_meta())
 
 pub fn column_from_f64(name: Text, values: Array[f64], valid: Array[bool]) -> Column:
-    return Column(name, "f64", no_ints(), values, no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children())
+    return Column(name, "f64", no_ints(), values, no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children(), no_meta())
 
 pub fn column_from_bool(name: Text, values: Array[bool], valid: Array[bool]) -> Column:
-    return Column(name, "bool", no_ints(), no_floats(), values, no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children())
+    return Column(name, "bool", no_ints(), no_floats(), values, no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children(), no_meta())
 
 # A timestamp column: microseconds since 1970-01-01 00:00:00 UTC, with the missing-value mask.
 pub fn column_from_timestamp(name: Text, values: Array[i64], valid: Array[bool]) -> Column:
-    return Column(name, "timestamp", values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children())
+    return Column(name, "timestamp", values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children(), no_meta())
 
 # A column of the integer-stored kind `kind` (`i64` or `timestamp`).
 fn ints_column(name: Text, kind: Text, values: Array[i64], valid: Array[bool]) -> Column:
-    return Column(name, kind, values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children())
+    return Column(name, kind, values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children(), no_meta())
 
 # A text column from codes known to be in range.
 fn text_column(name: Text, codes: Array[i64], dictionary: List[Text], valid: Array[bool]) -> Column:
-    return Column(name, "text", no_ints(), no_floats(), no_flags(), codes, dictionary, tidy_valid(valid), no_ints(), no_data(), no_children())
+    return Column(name, "text", no_ints(), no_floats(), no_flags(), codes, dictionary, tidy_valid(valid), no_ints(), no_data(), no_children(), no_meta())
 
 # A text column from codes into `dictionary`; a missing slot holds code 0 (whatever code is
 # passed there is replaced by 0). A present row whose code is outside `0..len(dictionary)`,
@@ -191,6 +195,102 @@ pub fn column_text_opt(name: Text, values: List[Option[Text]]) -> Column:
                 set valid = list_push(valid, false)
     return text_column(name, array_i64(codes), dictionary, array_bool(valid))
 
+# A `json` column: each cell is a `Json` value (any mix of numbers, text, booleans, arrays and
+# objects), kept like a `text` column as codes into a dictionary of the values' canonical JSON
+# text (`json_stringify`, keys in ascending order). A JSON `null` is a missing value.
+pub fn column_json_opt(name: Text, values: List[Option[Json]]) -> Column:
+    var codes: List[Int] = []
+    var valid: List[Bool] = []
+    var seen: Map[Text, Int] = {}
+    var dictionary: List[Text] = []
+    for value in values:
+        match value:
+            Some(item):
+                if json_is_null(item):
+                    set codes = list_push(codes, 0)
+                    set valid = list_push(valid, false)
+                else:
+                    let canonical = json_stringify(item)
+                    set valid = list_push(valid, true)
+                    match map_get(seen, canonical):
+                        Some(code):
+                            set codes = list_push(codes, code)
+                        None:
+                            set seen = map_set(seen, canonical, len(dictionary))
+                            set codes = list_push(codes, len(dictionary))
+                            set dictionary = list_push(dictionary, canonical)
+            None:
+                set codes = list_push(codes, 0)
+                set valid = list_push(valid, false)
+    return Column(name, "json", no_ints(), no_floats(), no_flags(), array_i64(codes), dictionary, tidy_valid(array_bool(valid)), no_ints(), no_data(), no_children(), no_meta())
+
+pub fn column_json(name: Text, values: List[Json]) -> Column:
+    var items: List[Option[Json]] = []
+    for value in values:
+        set items = list_push(items, Some(value))
+    return column_json_opt(name, items)
+
+# The value at `row` of a `json` column; `None` for a missing row or another kind.
+pub fn column_get_json(column: Column, row: Int) -> Option[Json]:
+    if column.kind != "json" or not present(column, row):
+        return None
+    return Some(unwrap(json_parse(column.dictionary[array_get(column.codes, row)])))
+
+# A dictionary-coded column (`text` or `json`) with the other of the two kinds' tag; the codes and
+# the dictionary are the same.
+pub fn column_retag_dictionary(column: Column, kind: Text) -> Column:
+    return Column(column.name, kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column.valid, column.offsets, column.data, column.children, column.meta)
+
+# The column as a `json` column: every cell as the `Json` value the cell's JSON text reads as
+# (a number, a boolean, a string, an array or an object; a timestamp as its ISO 8601 string, `bytes`
+# as `"0x"` and its hexadecimal digits), a missing cell missing.
+pub fn column_to_json(column: Column) -> Column:
+    if column.kind == "json":
+        return column
+    var items: List[Option[Json]] = []
+    var row = 0
+    let rows = column_len(column)
+    while row < rows:
+        if present(column, row):
+            set items = list_push(items, Some(unwrap(json_parse(column_json_cell(column, row)))))
+        else:
+            set items = list_push(items, None)
+        set row = row + 1
+    return column_with_meta_map(column_json_opt(column.name, items), column_meta(column))
+
+fn json_entry_text(entry: Text) -> Text:
+    match json_parse(entry):
+        Ok(value):
+            match json_try_text(value):
+                Ok(text):
+                    return text
+                Err(problem):
+                    return entry
+        Err(problem):
+            return entry
+
+# A `json` column as a `text` column: a string value is its text, any other value its JSON text
+# (`{"a":1}`, `2.5`, `true`). A missing cell stays missing.
+pub fn column_json_to_text(column: Column) -> Column:
+    if column.kind != "json":
+        return column
+    var seen: Map[Text, Int] = {}
+    var dictionary: List[Text] = []
+    var mapping: List[Int] = []
+    for entry in column.dictionary:
+        let shown = json_entry_text(entry)
+        match map_get(seen, shown):
+            Some(code):
+                set mapping = list_push(mapping, code)
+            None:
+                set seen = map_set(seen, shown, len(dictionary))
+                set mapping = list_push(mapping, len(dictionary))
+                set dictionary = list_push(dictionary, shown)
+    var codes = column.codes
+    if len(mapping) > 0:
+        set codes = array_take(array_i64(mapping), column.codes)
+    return Column(column.name, "text", no_ints(), no_floats(), no_flags(), codes, dictionary, column.valid, no_ints(), no_data(), no_children(), column.meta)
+
 pub fn column_name(column: Column) -> Text:
     return column.name
 
@@ -222,7 +322,41 @@ pub fn column_missing(column: Column) -> Int:
     return column_len(column) - array_count(column.valid)
 
 pub fn column_rename(column: Column, name: Text) -> Column:
-    return Column(name, column.kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column.valid, column.offsets, column.data, column.children)
+    return Column(name, column.kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column.valid, column.offsets, column.data, column.children, column.meta)
+
+# The column with `valid` as its missing-value mask (true where a value is present; the length of
+# the column, or empty for none missing) and everything else as it was.
+pub fn column_with_valid(column: Column, valid: Array[bool]) -> Column:
+    return Column(column.name, column.kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, tidy_valid(valid), column.offsets, column.data, column.children, column.meta)
+
+# The dtype parameters of a column: key to value (`tz`, `unit`, `ordered`, `freq`, `precision`,
+# `scale`, `closed`, `fill`, ...). Empty for a column with none. (A column keeps them as one text,
+# so a column without any costs nothing to build: `key`, U+0001, `value`, U+0002 for each, keys
+# in ascending order.)
+pub fn column_meta(column: Column) -> Map[Text, Text]:
+    var meta: Map[Text, Text] = {}
+    if column.meta == "":
+        return meta
+    for entry in text_split_native(column.meta, "\u{2}"):
+        let pair = text_split_native(entry, "\u{1}")
+        if len(pair) == 2:
+            set meta = map_set(meta, pair[0], pair[1])
+    return meta
+
+# The column with the parameter `key` set to `value` (replacing one already there). A key or value
+# holds no U+0001 or U+0002 character (they are dropped).
+pub fn column_with_meta(column: Column, key: Text, value: Text) -> Column:
+    return column_with_meta_map(column, map_set(column_meta(column), key, value))
+
+fn clean(text: Text) -> Text:
+    return text_replace_native(text_replace_native(text, "\u{1}", ""), "\u{2}", "")
+
+# The column with `meta` as its parameters.
+pub fn column_with_meta_map(column: Column, meta: Map[Text, Text]) -> Column:
+    var entries: List[Text] = []
+    for key in meta:
+        set entries = list_push(entries, clean(key) + "\u{1}" + clean(unwrap(map_get(meta, key))))
+    return Column(column.name, column.kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column.valid, column.offsets, column.data, column.children, text_join_native(entries, "\u{2}"))
 
 pub fn column_ints(column: Column) -> Array[i64]:
     return column.ints
@@ -486,6 +620,8 @@ pub fn column_json_cell(column: Column, row: Int) -> Text:
         return "false"
     if column.kind == "text":
         return json_stringify(json_text(column.dictionary[array_get(column.codes, row)]))
+    if column.kind == "json":
+        return column.dictionary[array_get(column.codes, row)]
     if column.kind == "timestamp":
         var style = 2
         if array_get(column.ints, row) % 1000 != 0:
@@ -549,7 +685,7 @@ fn range_picks(offsets: Array[i64], rows: Array[i64]) -> Array[i64]:
     return array_concat(parts)
 
 fn nested_column(name: Text, kind: Text, valid: Array[bool], offsets: Array[i64], data: Bytes, children: List[Column]) -> Column:
-    return Column(name, kind, no_ints(), no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), offsets, data, children)
+    return Column(name, kind, no_ints(), no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), offsets, data, children, no_meta())
 
 fn take_nested(column: Column, rows: Array[i64]) -> Column:
     let valid = take_mask(column.valid, rows)
@@ -572,8 +708,18 @@ fn take_nested(column: Column, rows: Array[i64]) -> Column:
         set kids = list_push(kids, column_take(child, picks))
     return nested_column(column.name, column.kind, valid, offsets, no_data(), kids)
 
-# Rows by index; every index must be in range.
+# A column built from `source` keeps its kind and its meta: the dictionary-coded kinds are built
+# as `text`, and a new column starts with no meta.
+fn restore(result: Column, source: Column) -> Column:
+    if source.meta == "" and result.kind == source.kind:
+        return result
+    return Column(result.name, source.kind, result.ints, result.floats, result.flags, result.codes, result.dictionary, result.valid, result.offsets, result.data, result.children, source.meta)
+
+# Rows by index; every index must be in range. The kind and the meta are kept.
 pub fn column_take(column: Column, rows: Array[i64]) -> Column:
+    return restore(take_rows(column, rows), column)
+
+fn take_rows(column: Column, rows: Array[i64]) -> Column:
     if nested_kind(column.kind):
         return take_nested(column, rows)
     if column.kind == "i64" or column.kind == "timestamp":
@@ -600,8 +746,12 @@ fn take_or_missing_nested(column: Column, rows: Array[i64], found: Array[bool]) 
     let taken = column_take(column, safe)
     return nested_column(column.name, column.kind, array_and(found, column_valid(taken)), taken.offsets, taken.data, taken.children)
 
-# Rows by index where -1 gives a missing value (unmatched rows of a left join).
+# Rows by index where -1 gives a missing value (unmatched rows of a left join). The kind and the
+# meta are kept.
 pub fn column_take_or_missing(column: Column, rows: Array[i64]) -> Column:
+    return restore(take_or_missing_rows(column, rows), column)
+
+fn take_or_missing_rows(column: Column, rows: Array[i64]) -> Column:
     let found = array_ge_scalar(rows, 0)
     if array_all(found):
         return column_take(column, rows)
@@ -633,7 +783,11 @@ fn filter_mask(valid: Array[bool], mask: Array[bool]) -> Array[bool]:
         return valid
     return array_filter(valid, mask)
 
+# The rows where `mask` is true. The kind and the meta are kept.
 pub fn column_filter(column: Column, mask: Array[bool]) -> Column:
+    return restore(filter_rows(column, mask), column)
+
+fn filter_rows(column: Column, mask: Array[bool]) -> Column:
     if nested_kind(column.kind):
         return take_nested(column, array_filter(array_i64_range(0, column_len(column), 1), mask))
     if column.kind == "i64" or column.kind == "timestamp":
@@ -941,7 +1095,7 @@ fn element_equal(a: Column, i: Int, b: Column, j: Int) -> Bool:
         return array_get(a.floats, i) == array_get(b.floats, j)
     if a.kind == "bool":
         return array_get(a.flags, i) == array_get(b.flags, j)
-    if a.kind == "text":
+    if a.kind == "text" or a.kind == "json":
         return a.dictionary[array_get(a.codes, i)] == b.dictionary[array_get(b.codes, j)]
     if a.kind == "bytes":
         return bytes_slice(a.data, array_get(a.offsets, i), array_get(a.offsets, i + 1)) == bytes_slice(b.data, array_get(b.offsets, j), array_get(b.offsets, j + 1))
@@ -969,11 +1123,16 @@ fn element_equal(a: Column, i: Int, b: Column, j: Int) -> Bool:
         set step = step + 1
     return true
 
-# Whether two columns have the same name, kind, length and values. A missing value equals a
+# Whether row `i` of `a` equals row `j` of `b`: the same kind and the same value, a missing value
+# equal to a missing value.
+pub fn column_cell_equal(a: Column, i: Int, b: Column, j: Int) -> Bool:
+    return element_equal(a, i, b, j)
+
+# Whether two columns have the same name, kind, meta, length and values. A missing value equals a
 # missing value, whatever a missing row holds underneath; a struct's fields must have the same
 # names in the same order, and a list, map or struct is compared value by value, to any depth.
 pub fn column_equal(a: Column, b: Column) -> Bool:
-    if a.name != b.name or a.kind != b.kind or column_len(a) != column_len(b):
+    if a.name != b.name or a.kind != b.kind or column_len(a) != column_len(b) or a.meta != b.meta:
         return false
     if not array_equal(column_valid(a), column_valid(b)):
         return false

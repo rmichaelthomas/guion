@@ -8,3 +8,4 @@ chunks.jsonl
 parquet-out-*.parquet
 nested.csv
 nested.jsonl
+json_kind.*
