@@ -32,6 +32,7 @@ use std::{
 };
 mod compress;
 mod entry_work;
+mod frames_ops;
 mod fs_ops;
 mod grants;
 mod tar;
@@ -3969,6 +3970,9 @@ impl Instance {
                         push_stack!(file_error_result(error));
                     }
                 }
+            }
+            Op::Frames(function) if function.needs_host() => {
+                self.frames_host_op(function, instruction, stack, budget)?;
             }
             Op::ParquetSchema
             | Op::ParquetRows

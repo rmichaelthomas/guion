@@ -12,6 +12,7 @@ guion-xml.workspace = true
 guion-encodings.workspace = true
 guion-crypto.workspace = true
 guion-unicode.workspace = true
+guion-tz.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 

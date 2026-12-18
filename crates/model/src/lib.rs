@@ -126,10 +126,10 @@ mod tests {
     use super::{
         ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
         CharsetFunction, CodecFunction, CryptoFunction, DeflateFunction, ExternalFunction,
-        ExternalKind, FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue,
-        ListFunction, NetFunction, Op, PackageIdentity, ParquetFunction, ProcessFunction,
-        RegexFunction, ResourceLimits, SharedJson, Span, TlsFunction, Type, Value, XmlFunction,
-        XzFunction, ZstdFunction,
+        ExternalKind, FileErrorValue, FramesFunction, FsFunction, Function, Instruction,
+        JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity, ParquetFunction,
+        ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span, TlsFunction, Type, Value,
+        XmlFunction, XzFunction, ZstdFunction,
     };
 
     #[test]
@@ -1879,6 +1879,23 @@ mod tests {
                 assert_gated(Op::Parquet(function), 112);
             }
         }
+    }
+
+    #[test]
+    fn the_frames_operations_are_gated_on_format_113() {
+        let mut seen = 0;
+        for code in 0..=u8::MAX {
+            if let Some(function) = FramesFunction::from_code(code) {
+                assert_eq!(
+                    FramesFunction::from_op_name(function.op_name()),
+                    Some(function)
+                );
+                assert_eq!(function.code(), code);
+                assert_gated(Op::Frames(function), 113);
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 12);
     }
 
     #[test]
@@ -6990,6 +7007,177 @@ impl ParquetFunction {
     }
 }
 
+/// Runtime support for the frames package (artifact format 113, written in group 17 of tag 254):
+/// time zone lookup, batch timestamp parsing, the LZ4 frame format, CSV into columns with options,
+/// Parquet row groups and a byte-stream file writer. Codes are append-only. The first five and
+/// `CsvReadColumnsBytes` are pure and run in the browser VM too; the rest read or write files and
+/// are native only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FramesFunction {
+    /// `(instant: Record[Instant], zone: Text)` -> `Result[Record[LocalDateTime], Record[TimeError]]`.
+    TimeLocalDatetime,
+    /// `(instant: Record[Instant], zone: Text)` -> `Result[Int, Record[TimeError]]`: seconds east of UTC.
+    TimeZoneOffset,
+    /// `(texts: List[Text], format: Text)` -> `Result[Record[TimestampBatch], Record[TimeError]]`.
+    TimeParseTimestamps,
+    /// `(data: Bytes)` -> `Bytes`.
+    Lz4FrameCompress,
+    /// `(data: Bytes, max_output: Int)` -> `Result[Bytes, Record[StdError]]`.
+    Lz4FrameDecompress,
+    /// `(path: Text, options: Map[Text, Text])` -> `Result[List[Record[CsvColumn]], FileError]`.
+    CsvReadColumnsWith,
+    /// `(data: Bytes, options: Map[Text, Text])` -> `Result[List[Record[CsvColumn]], FileError]`.
+    CsvReadColumnsBytes,
+    /// `(path: Text, options: Map[Text, Text])` -> `Result[FileReader, FileError]`.
+    CsvOpenColumns,
+    /// `(reader: FileReader, rows: Int)` -> `Result[Option[List[Record[CsvColumn]]], FileError]`.
+    CsvNextColumns,
+    /// `(path: Text, keys: Record[ParquetKeys])` -> `Result[List[Record[ParquetRowGroup]], FileError]`.
+    ParquetRowGroups,
+    /// `(path: Text, columns: List[Text], groups: List[Int], keys: Record[ParquetKeys])` ->
+    /// `Result[List[Record[ParquetColumn]], FileError]`.
+    ParquetReadColumnsGroups,
+    /// `(writer: FileWriter, data: Bytes)` -> `Result[Unit, FileError]`.
+    FileWriteBytes,
+}
+
+impl FramesFunction {
+    pub const FIRST_FORMAT: u32 = 113;
+
+    const ALL: [FramesFunction; 12] = [
+        FramesFunction::TimeLocalDatetime,
+        FramesFunction::TimeZoneOffset,
+        FramesFunction::TimeParseTimestamps,
+        FramesFunction::Lz4FrameCompress,
+        FramesFunction::Lz4FrameDecompress,
+        FramesFunction::CsvReadColumnsWith,
+        FramesFunction::CsvReadColumnsBytes,
+        FramesFunction::CsvOpenColumns,
+        FramesFunction::CsvNextColumns,
+        FramesFunction::ParquetRowGroups,
+        FramesFunction::ParquetReadColumnsGroups,
+        FramesFunction::FileWriteBytes,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every frames function has a code") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(code as usize).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            FramesFunction::TimeLocalDatetime => "TimeLocalDatetime",
+            FramesFunction::TimeZoneOffset => "TimeZoneOffset",
+            FramesFunction::TimeParseTimestamps => "TimeParseTimestamps",
+            FramesFunction::Lz4FrameCompress => "Lz4FrameCompress",
+            FramesFunction::Lz4FrameDecompress => "Lz4FrameDecompress",
+            FramesFunction::CsvReadColumnsWith => "CsvReadColumnsWith",
+            FramesFunction::CsvReadColumnsBytes => "CsvReadColumnsBytes",
+            FramesFunction::CsvOpenColumns => "CsvOpenColumns",
+            FramesFunction::CsvNextColumns => "CsvNextColumns",
+            FramesFunction::ParquetRowGroups => "ParquetRowGroups",
+            FramesFunction::ParquetReadColumnsGroups => "ParquetReadColumnsGroups",
+            FramesFunction::FileWriteBytes => "FileWriteBytes",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    /// Whether the function touches the host's files (and so needs a grant, and is refused by the
+    /// browser VM) rather than being a pure function of its operands.
+    pub fn needs_host(self) -> bool {
+        !matches!(
+            self,
+            FramesFunction::TimeLocalDatetime
+                | FramesFunction::TimeZoneOffset
+                | FramesFunction::TimeParseTimestamps
+                | FramesFunction::Lz4FrameCompress
+                | FramesFunction::Lz4FrameDecompress
+                | FramesFunction::CsvReadColumnsBytes
+        )
+    }
+
+    pub fn operand_types(self) -> Vec<Type> {
+        let instant = Type::Record("Instant".into());
+        let options = Type::Map(Box::new(Type::Text));
+        let reader = Type::NativeResource("FileReader".into());
+        let keys = Type::Record("ParquetKeys".into());
+        match self {
+            FramesFunction::TimeLocalDatetime | FramesFunction::TimeZoneOffset => {
+                vec![instant, Type::Text]
+            }
+            FramesFunction::TimeParseTimestamps => {
+                vec![Type::List(Box::new(Type::Text)), Type::Text]
+            }
+            FramesFunction::Lz4FrameCompress => vec![Type::Bytes],
+            FramesFunction::Lz4FrameDecompress => vec![Type::Bytes, Type::Int],
+            FramesFunction::CsvReadColumnsWith | FramesFunction::CsvOpenColumns => {
+                vec![Type::Text, options]
+            }
+            FramesFunction::CsvReadColumnsBytes => vec![Type::Bytes, options],
+            FramesFunction::CsvNextColumns => vec![reader, Type::Int],
+            FramesFunction::ParquetRowGroups => vec![Type::Text, keys],
+            FramesFunction::ParquetReadColumnsGroups => vec![
+                Type::Text,
+                Type::List(Box::new(Type::Text)),
+                Type::List(Box::new(Type::Int)),
+                keys,
+            ],
+            FramesFunction::FileWriteBytes => {
+                vec![Type::NativeResource("FileWriter".into()), Type::Bytes]
+            }
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        self.operand_types().len()
+    }
+
+    pub fn result_type(self) -> Type {
+        let time_error = || Box::new(Type::Record("TimeError".into()));
+        let file = |ok: Type| Type::Result(Box::new(ok), Box::new(Type::FileError));
+        let columns = || Type::List(Box::new(Type::Record("CsvColumn".into())));
+        match self {
+            FramesFunction::TimeLocalDatetime => {
+                Type::Result(Box::new(Type::Record("LocalDateTime".into())), time_error())
+            }
+            FramesFunction::TimeZoneOffset => Type::Result(Box::new(Type::Int), time_error()),
+            FramesFunction::TimeParseTimestamps => Type::Result(
+                Box::new(Type::Record("TimestampBatch".into())),
+                time_error(),
+            ),
+            FramesFunction::Lz4FrameCompress => Type::Bytes,
+            FramesFunction::Lz4FrameDecompress => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::CsvReadColumnsWith | FramesFunction::CsvReadColumnsBytes => {
+                file(columns())
+            }
+            FramesFunction::CsvOpenColumns => file(Type::NativeResource("FileReader".into())),
+            FramesFunction::CsvNextColumns => file(Type::Option(Box::new(columns()))),
+            FramesFunction::ParquetRowGroups => {
+                file(Type::List(Box::new(Type::Record("ParquetRowGroup".into()))))
+            }
+            FramesFunction::ParquetReadColumnsGroups => {
+                file(Type::List(Box::new(Type::Record("ParquetColumn".into()))))
+            }
+            FramesFunction::FileWriteBytes => file(Type::Unit),
+        }
+    }
+}
+
 /// Subprocess and signal operations behind `Op::Process`. `run` needs the host's command grant;
 /// codes are part of artifact format 56.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7353,6 +7541,8 @@ pub enum Op {
     Charset(CharsetFunction),
     /// `std:parquet` with keys and nested columns (format 112).
     Parquet(ParquetFunction),
+    /// Runtime support for the frames package (format 113).
+    Frames(FramesFunction),
     Zstd(ZstdFunction),
     Brotli(BrotliFunction),
     Deflate(DeflateFunction),
@@ -7673,7 +7863,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 112;
+    pub const CURRENT_VERSION: u32 = 113;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -8080,6 +8270,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "data labels on record fields (`labelled`) require artifact format 106",
+            ));
+        }
+        if self.format_version < FramesFunction::FIRST_FORMAT && artifact_uses_frames(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                FRAMES_REQUIRES_113,
             ));
         }
         if self.format_version < ParquetFunction::FIRST_FORMAT && artifact_uses_parquet_keyed(self)
@@ -8595,6 +8791,11 @@ impl Artifact {
                     Op::Parquet(function) => {
                         w.u8(254);
                         w.u8(16);
+                        w.u8(function.code());
+                    }
+                    Op::Frames(function) => {
+                        w.u8(254);
+                        w.u8(17);
                         w.u8(function.code());
                     }
                     Op::Regex(function) if function.is_group5() => {
@@ -9856,6 +10057,25 @@ impl Artifact {
                                     PARQUET_KEYED_REQUIRES_112,
                                 ));
                             }
+                            17 if format_version >= FramesFunction::FIRST_FORMAT => {
+                                match FramesFunction::from_code(code) {
+                                    Some(function) => Op::Frames(function),
+                                    None => {
+                                        return Err(ArtifactError::new(
+                                            "E_ARTIFACT_ENCODING",
+                                            format!(
+                                                "frames instruction has unknown function code {code}"
+                                            ),
+                                        ));
+                                    }
+                                }
+                            }
+                            17 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    FRAMES_REQUIRES_113,
+                                ));
+                            }
                             _ => {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_ENCODING",
@@ -10982,6 +11202,17 @@ fn artifact_uses_toml_lists(artifact: &Artifact) -> bool {
     })
 }
 
+const FRAMES_REQUIRES_113: &str = "time zone lookup, batch timestamp parsing, the LZ4 frame format, CSV reading with options, Parquet row groups and byte writers require artifact format 113";
+
+fn artifact_uses_frames(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function
+            .code
+            .iter()
+            .any(|instruction| matches!(instruction.op, Op::Frames(_)))
+    })
+}
+
 const PARQUET_KEYED_REQUIRES_112: &str = "std:parquet with nested columns, bytes columns and encryption keys requires artifact format 112";
 
 fn artifact_uses_parquet_keyed(artifact: &Artifact) -> bool {
@@ -11817,6 +12048,14 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                         | Op::ParquetReadColumns
                         | Op::ParquetWriteColumns
                         | Op::Parquet(_)
+                        | Op::Frames(
+                            FramesFunction::CsvReadColumnsWith
+                            | FramesFunction::CsvOpenColumns
+                            | FramesFunction::CsvNextColumns
+                            | FramesFunction::ParquetRowGroups
+                            | FramesFunction::ParquetReadColumnsGroups
+                            | FramesFunction::FileWriteBytes,
+                        )
                         | Op::CsvOpen
                         | Op::CsvNext
                         | Op::CsvReadColumns
@@ -12578,6 +12817,8 @@ pub fn is_outside_effect(op: &Op) -> bool {
         | Op::WriteTextAtomic
         | Op::WriteBytes
         | Op::ParquetWriteColumns
+        | Op::Parquet(ParquetFunction::WriteColumns)
+        | Op::Frames(FramesFunction::FileWriteBytes)
         | Op::PythonCall(..)
         | Op::PythonCallKw(..)
         | Op::HostCall(..)

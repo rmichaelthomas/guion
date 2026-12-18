@@ -39,6 +39,11 @@ pub fn fs_open_writer(path: Text) -> Result[FileWriter, FileError]:
 pub fn fs_write(writer: FileWriter, text: Text) -> Result[Unit, FileError]:
     return file_write(writer, text)
 
+# Appends `data` to the writer's file, as fs_write does for text, with the same limit and errors.
+# Text and bytes may be mixed on one writer, in order (artifact format 113).
+pub fn fs_write_bytes(writer: FileWriter, data: Bytes) -> Result[Unit, FileError]:
+    return native_file_write_bytes(writer, data)
+
 # Writes out what is buffered and closes the writer; a later call on it is R_RESOURCE_CLOSED.
 pub fn fs_close_writer(writer: FileWriter) -> Result[Unit, FileError]:
     return file_close_writer(writer)
