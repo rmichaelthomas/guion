@@ -101,3 +101,551 @@ Not yet provided: time zones other than a fixed offset in the text; regular-expr
 ## Speed
 
 On a seeded 1,000,000-row frame (Apple M1 Pro, pandas 3.1.1, outputs checked against pandas; method and every lane in [evaluation/development/frames](../../evaluation/development/frames/README.md)): group `std` and `var` take 0.7 of pandas' time, a right join 0.75, `drop_duplicates` on two keys 0.3, `melt` 0.7, `cumsum` 0.6, `value_counts` 0.08 and the text methods 0.02 to 0.1 (text works once per distinct value); `group` `median` is 1.8 times pandas, `nunique` 1.4, an outer join 1.3, `rolling` mean level, `drop_duplicates` on a column of mostly distinct floats 2.9, `pivot` 3.1, `describe` 3.0 and `column_year` 2.9. Two are slower still: `column_parse_timestamp` (33.8 times, 3.3 s for a million distinct values, one `parse_timestamp_with` call of about 3.1 microseconds per value) and `frame_write_jsonl` (5.8 times, 3.8 s against 0.65 s). Results: `evaluation/development/frames/results_breadth.json`.
+
+## Batch 4 additions: grouping, index, join, reshape, apply, query
+
+These sections list every public function added in frames round 2 for `group.gu`, `index.gu`, `join.gu`, `reshape.gu`, `apply.gu` and `query.gu`, with the signature and the first lines of its doc comment. `frame_groupby` and `frame_merge` follow pandas' defaults (sorted keys, missing keys dropped from groups and matching in merges, `_x` and `_y` suffixes); the older `frame_group` and `frame_join` keep their own rules. Every kernel here carries `Frame.index` through.
+
+### Grouping, aggregation and sorting (`group.gu`)
+
+- `fn column_from_scalars(name: Text, items: List[Scalar]) -> Result[Column, StdError]`
+  One column from a list of scalars, as pandas builds a column from a list of Python values. The kind is the kind of the present scalars (`i64` and `f64` together give `f64`); scalars of other kinds that do not agree give a `json` column; all-missing gives an all-missing `f64` column.
+- `fn column_scalars(column: Column) -> List[Scalar]`
+  The scalars of a column, one per row.
+- `fn column_key_codes(column: Column) -> Result[Array[i64], StdError]`
+  Dense first-seen codes of a column of any key kind (`bytes`, `json` and nested kinds cannot be keys). A missing value is its own group, as in `column_group_codes`.
+- `fn columns_key_codes(columns: List[Column], rows: Int) -> Result[Array[i64], StdError]`
+  Dense first-seen codes for the combination of several columns, over every key kind.
+- `fn frame_order(frame: Frame, keys: List[Text], ascending: List[Bool], na_first: Bool) -> Result[Array[i64], StdError]`
+  The row order that sorts `frame` by `keys` (first key most significant), stable, for every orderable kind: `ascending` gives each key's direction and `na_first` puts missing values first.
+- `fn frame_sort_with(frame: Frame, keys: List[Text], ascending: List[Bool], options: SortOptions) -> Result[Frame, StdError]`
+  Pandas' `sort_values(by, ascending, na_position, ignore_index)`: sorts by `keys` (any orderable kind) with `options.na_first` placing missing values first and `options.ignore_index` clearing the row index. The sort is stable.
+- `fn frame_sort_by_key(frame: Frame, name: Text, ascending: Bool, f: fn(Scalar) -> Scalar) -> Result[Frame, StdError]`
+  `sort_values(key=f)`: sorts by the column `name` after `f` has mapped each value to a scalar; the column itself is unchanged.
+- `fn frame_sort_by_column_key(frame: Frame, name: Text, ascending: Bool, f: fn(Column) -> Column) -> Result[Frame, StdError]`
+  `sort_values(key=f)` with a vectorised key: `f` maps the whole column to a column of the same length (`E_FRAME_SHAPE` otherwise).
+- `fn column_scalar_mask(column: Column, scalar: Scalar) -> Result[Array[bool], StdError]`
+  The rows of `column` equal to `scalar`: a missing scalar matches the missing rows, an `i64` and an `f64` compare as numbers.
+- `record Grouped`
+  A frame cut into groups by key columns. `frame` holds the rows that have a group (every row unless `dropna` removed rows with a missing key), `codes` each of those rows' group, `kept` where each came from in `source`, and `key_frame` one row of key values per group, in group order.
+- `fn frame_groupby(frame: Frame, keys: List[Text]) -> Result[Grouped, StdError]`
+  `DataFrame.groupby(keys)` with pandas' defaults: groups sorted by key, rows with a missing key dropped, the keys the index of results.
+- `fn frame_groupby_with(frame: Frame, keys: List[Text], options: GroupOptions) -> Result[Grouped, StdError]`
+  `groupby` with options: `sort` orders groups by key (missing last), otherwise they follow first appearance; `dropna` false makes a missing key a group; `as_index` false keeps the keys out of the result's index; `observed` false adds a group for every combination of categories.
+- `fn grouped_ngroups(grouped: Grouped) -> Int`
+  The number of groups.
+- `fn grouped_groups(grouped: Grouped) -> Frame`
+  One row of key values for each group, in group order.
+- `fn grouped_indices(grouped: Grouped) -> List[Array[i64]]`
+  The rows of the source frame in each group (positions, in row order), in group order.
+- `record GroupRows`
+  Rows of `grouped.frame` ordered by group (stable), with where each group starts.
+- `fn group_rows(grouped: Grouped) -> GroupRows`
+- `fn grouped_frame_at(grouped: Grouped, parts: GroupRows, g: Int) -> Frame`
+  The rows of group `g` (a position in group order) as a frame, index kept.
+- `fn grouped_get_group(grouped: Grouped, key: List[Scalar]) -> Result[Frame, StdError]`
+  `get_group(key)`: the rows whose key values are `key` (one scalar per key column, in order).
+- `record AggSpec`
+  One aggregation: the result column name, the source column and the function.
+- `fn agg_specs(specs: List[Text]) -> Result[List[AggSpec], StdError]`
+  Reads `"column:function"` and the named form `"total=column:function"`.
+- `fn grouped_agg(grouped: Grouped, specs: List[Text]) -> Result[Frame, StdError]`
+  Aggregates each group. A spec is `"column:function"` or `"name=column:function"`; the functions are those of `frame_group` plus `prod`, `sem`, `skew`, `kurt`, `q0.25` (a quantile, linear interpolation), `any`, `all`, `idxmin`, `idxmax` (the index label, or the row position when the
+- `fn frame_group_with(frame: Frame, keys: List[Text], aggregations: List[Text], options: GroupOptions) -> Result[Frame, StdError]`
+  `groupby(...).agg(...)` in one call, with options.
+- `fn frame_groupby_agg(frame: Frame, keys: List[Text], aggregations: List[Text]) -> Result[Frame, StdError]`
+  `groupby(...).agg(...)` with pandas' defaults.
+- `fn grouped_quantile(grouped: Grouped, name: Text, q: Float64, interpolation: Text) -> Result[Frame, StdError]`
+  A quantile of one column of each group, with any of numpy's interpolation rules.
+- `fn grouped_agg_scalar(grouped: Grouped, name: Text, f: fn(Column) -> Scalar) -> Result[Frame, StdError]`
+  Aggregates one column per group with a function of the group's column: `f64`, `i64`, `text` and scalar results (`agg(func)`).
+- `fn grouped_agg_f64(grouped: Grouped, name: Text, f: fn(Column) -> Float64) -> Result[Frame, StdError]`
+- `fn grouped_agg_i64(grouped: Grouped, name: Text, f: fn(Column) -> Int) -> Result[Frame, StdError]`
+- `fn grouped_agg_text(grouped: Grouped, name: Text, f: fn(Column) -> Text) -> Result[Frame, StdError]`
+- `fn grouped_agg_frame(grouped: Grouped, f: fn(Frame) -> Map[Text, Scalar]) -> Result[Frame, StdError]`
+  Aggregation by a function of the whole group frame returning a column-name-to-scalar map (`groupby().agg(func)` where `func` reads several columns). The first group's map fixes the column names and their order; a later group missing a name gets a missing value.
+- `fn column_levels(column: Column) -> List[Text]`
+  The labels of a column's levels (`("a", "min")` is `["a", "min"]`); the column's name when it has none. The flat name stays the column's name.
+- `fn column_with_levels(column: Column, levels: List[Text]) -> Column`
+- `fn grouped_transform(grouped: Grouped, spec: Text) -> Result[Column, StdError]`
+  `groupby().transform("column:function")`: the aggregate of each row's group, in the source frame's row order (missing for a row with no group), named as the column.
+- `fn grouped_transform_fn(grouped: Grouped, name: Text, f: fn(Column) -> Result[Column, StdError]) -> Result[Column, StdError]`
+  `groupby().transform(func)`: `f` maps each group's column to a column of the same length (or of one row, which repeats); the results go back to the source rows in their original order.
+- `fn grouped_filter(grouped: Grouped, f: fn(Frame) -> Bool) -> Result[Frame, StdError]`
+  `groupby().filter(f)`: the rows (original order, index kept) of the groups for which `f` is true.
+- `fn grouped_apply(grouped: Grouped, f: fn(Frame) -> Result[Frame, StdError]) -> Result[Frame, StdError]`
+  `groupby().apply(f)` (pandas 3: the group frame passed to `f` has no key columns): the results are stacked in group order; with the `group_keys` option the key columns come first and the result is indexed by them.
+- `fn grouped_cumulative(grouped: Grouped, name: Text, how: Text) -> Result[Column, StdError]`
+  `groupby().cumsum()`, `cumprod()`, `cummax()` and `cummin()` of one column, in the source rows' order; a missing value stays missing and does not break the running value.
+- `fn grouped_cumcount(grouped: Grouped, ascending: Bool) -> Column`
+  `groupby().cumcount(ascending)`: 0, 1, 2, ... within each group (reversed when not ascending).
+- `fn grouped_ngroup(grouped: Grouped) -> Column`
+  `groupby().ngroup()`: the number of each row's group (missing for a row with no group).
+- `fn grouped_head(grouped: Grouped, n: Int) -> Frame`
+  `groupby().head(n)`: the first `n` rows of each group, in the original row order, index kept.
+- `fn grouped_tail(grouped: Grouped, n: Int) -> Frame`
+  `groupby().tail(n)`: the last `n` rows of each group.
+- `fn grouped_nth(grouped: Grouped, n: Int) -> Frame`
+  `groupby().nth(n)`: row `n` of each group (negative counts from the end); groups too short give no row.
+- `fn grouped_shift(grouped: Grouped, name: Text, periods: Int) -> Result[Column, StdError]`
+  `groupby().shift(periods)`: each group's column moved down `periods` rows (up when negative).
+- `fn grouped_diff(grouped: Grouped, name: Text, periods: Int) -> Result[Column, StdError]`
+  `groupby().diff(periods)`: the change from `periods` rows earlier within the group, as floats.
+- `fn grouped_pct_change(grouped: Grouped, name: Text, periods: Int) -> Result[Column, StdError]`
+  `groupby().pct_change(periods)`: the relative change from `periods` rows earlier; a change from 0 is missing (Guion floats cannot be infinite).
+- `fn grouped_ffill(grouped: Grouped, name: Text) -> Result[Column, StdError]`
+  `groupby().ffill()` and `bfill()`: missing values filled from the previous (next) present value of the same group.
+- `fn grouped_bfill(grouped: Grouped, name: Text) -> Result[Column, StdError]`
+- `fn grouped_rank(grouped: Grouped, name: Text, options: RankOptions) -> Result[Column, StdError]`
+  `groupby().rank(...)`: the rank of each value within its group.
+- `fn grouped_size(grouped: Grouped) -> Result[Frame, StdError]`
+  `groupby().size()`: the number of rows of each group, with the keys.
+- `fn grouped_describe(grouped: Grouped, name: Text) -> Result[Frame, StdError]`
+  `groupby().describe()` of one numeric column: count, mean, std, min, 25%, 50%, 75% and max.
+- `fn grouped_value_counts(grouped: Grouped, names: List[Text], options: ValueCountsOptions) -> Result[Frame, StdError]`
+  `groupby(keys)[names].value_counts(...)`: how often each combination of `names` occurs in each group, as a `count` column (or `proportion` with `normalize`), groups in key order and the combinations by count (descending unless `ascending`, ties by first appearance) when `sort`.
+- `fn grouped_corr(grouped: Grouped, names: List[Text], method: Text) -> Result[Frame, StdError]`
+  `groupby().corr(method)` of the numeric columns `names`: for each group a block of rows, one per column (the `column` column), holding the correlation with every column. `method` is `pearson`, `spearman` or `kendall`; pairs with a missing value are left out.
+- `fn grouped_cov(grouped: Grouped, names: List[Text]) -> Result[Frame, StdError]`
+  `groupby().cov()`: the covariance matrix of each group (divisor n - 1).
+- `fn sample_positions(count: Int, n: Int, replace: Bool, seed: Int) -> Result[Array[i64], StdError]`
+  `n` distinct positions out of `count`, drawn with SplitMix64 (a partial Fisher-Yates shuffle), or `n` positions with replacement; in ascending order. Results differ from numpy's generator.
+- `fn grouped_sample(grouped: Grouped, n: Int, seed: Int) -> Result[Frame, StdError]`
+  `groupby().sample(n)`: `n` rows of each group (all of a smaller group when `replace` is false and `n` is larger is `E_FRAME_VALUE`, as pandas), in the original row order.
+- `fn frame_groupby_columns(frame: Frame, keys: List[Column]) -> Result[Grouped, StdError]`
+  `groupby(Series)`: groups by key columns that need not be columns of the frame. A key column whose name is a different column of the frame is `E_FRAME_COLUMN`.
+- `fn frame_groupby_index(frame: Frame, levels: List[Text]) -> Result[Grouped, StdError]`
+  `groupby(level=...)`: groups by index levels (all of them when `levels` is empty).
+- `fn frame_groupby_time(frame: Frame, name: Text, freq: Text, options: GroupOptions) -> Result[Grouped, StdError]`
+  `groupby(pd.Grouper(key, freq))`: groups the timestamp column `name` into periods of `freq` (`D`, `W`, `M`, `Q`, `Y` or the clock frequencies `h`, `min`, `s`, `ms`, `us`); each group is labelled by the start of its period.
+- `fn frame_nlargest(frame: Frame, n: Int, names: List[Text], keep: Text) -> Result[Frame, StdError]`
+  `nlargest(n, columns, keep)`: the `n` rows with the largest values of `names` (the first name decides, ties go to the next), largest first, index kept. Rows with a missing value in `names` are left out. `keep` is `first` (ties by position), `last` (later rows first) or `all` (every
+- `fn frame_nsmallest(frame: Frame, n: Int, names: List[Text], keep: Text) -> Result[Frame, StdError]`
+- `fn column_nlargest(column: Column, n: Int, keep: Text) -> Result[Column, StdError]`
+  `Series.nlargest(n, keep)` and `nsmallest`.
+- `fn column_nsmallest(column: Column, n: Int, keep: Text) -> Result[Column, StdError]`
+
+### Index operations and frame attributes (`index.gu`)
+
+- `fn frame_set_index(frame: Frame, names: List[Text]) -> Result[Frame, StdError]`
+  `DataFrame.set_index(names)`: the columns `names` become the index (in front of the others).
+- `fn frame_set_index_with(frame: Frame, names: List[Text], append: Bool, verify: Bool) -> Result[Frame, StdError]`
+  `set_index(names, append, verify_integrity)`: `append` keeps the current index levels and adds `names`; `verify` makes a duplicate label `E_FRAME_INDEX`.
+- `fn frame_reset_index(frame: Frame) -> Result[Frame, StdError]`
+  `reset_index()`: the index levels become ordinary columns, the rows are positions again. A frame with no index gets an `index` column of 0..n (`level_0` when `index` is taken).
+- `fn frame_reset_index_drop(frame: Frame, levels: List[Text]) -> Result[Frame, StdError]`
+  `reset_index(drop=True)` of the levels `levels` (every level when empty): the columns go.
+- `fn frame_reset_index_with(frame: Frame, levels: List[Text], drop: Bool) -> Result[Frame, StdError]`
+  `reset_index(level=levels, drop=drop)`: the named levels (all when empty) leave the index; with `drop` their columns are removed, otherwise they stay as columns. Levels left stay the index.
+- `fn frame_index_levels(frame: Frame) -> Int`
+  The number of index levels.
+- `fn frame_index_level(frame: Frame, level: Text) -> Result[Column, StdError]`
+  `get_level_values(level)`: the labels of one level as a column (the first level for "").
+- `fn frame_drop_level(frame: Frame, level: Text) -> Result[Frame, StdError]`
+  `droplevel(level)`: removes the level (and its column) from the index.
+- `fn frame_reorder_levels(frame: Frame, order: List[Text]) -> Result[Frame, StdError]`
+  `reorder_levels(order)`: the index levels in the order given (every level exactly once).
+- `fn frame_swap_levels(frame: Frame, a: Text, b: Text) -> Result[Frame, StdError]`
+  `swaplevel(a, b)`: two index levels trade places.
+- `fn frame_rename_index(frame: Frame, old: Text, new: Text) -> Result[Frame, StdError]`
+  `rename_axis` / `Index.set_names`: renames one level (or any column).
+- `fn frame_from_product(columns: List[Column]) -> Result[Frame, StdError]`
+  `MultiIndex.from_product`: every combination of the columns' values, the first column varying slowest, as a frame whose index is those columns.
+- `fn frame_sort_index(frame: Frame, ascending: List[Bool]) -> Result[Frame, StdError]`
+  `sort_index(ascending)`: sorts by the index levels, one direction each (missing labels last).
+- `fn frame_sort_index_with(frame: Frame, ascending: List[Bool], options: SortOptions) -> Result[Frame, StdError]`
+- `fn frame_loc(frame: Frame, labels: List[Scalar]) -> Result[Frame, StdError]`
+  `df.loc[[labels]]` on the first index level: for each label in turn, every row with it (in row order); an absent label is `E_FRAME_INDEX`.
+- `fn frame_loc_tuple(frame: Frame, labels: List[Scalar]) -> Result[Frame, StdError]`
+  `df.loc[a, b, ...]` on a MultiIndex: the rows whose leading levels equal `labels` (a partial key gives every row under it).
+- `fn frame_loc_range(frame: Frame, low: Scalar, high: Scalar) -> Result[Frame, StdError]`
+  `df.loc[low:high]` on a sorted first index level: the rows from the first label not below `low` to the last not above `high`, both ends included. A missing `low` or `high` leaves that end open. An unsorted index with a bound not in it is `E_FRAME_INDEX`.
+- `fn frame_loc_date(frame: Frame, text: Text) -> Result[Frame, StdError]`
+  `df.loc["2024-03"]` on a timestamp index: the rows whose label falls in the year, month, day, hour or minute named by a partial date (`2024`, `2024-03`, `2024-03-05`, `2024-03-05T10`, `2024-03-05T10:30`).
+- `fn frame_iloc(frame: Frame, rows: List[Int]) -> Result[Frame, StdError]`
+  `df.iloc[[rows]]`: rows by position, in the order given; a negative position counts from the end, one out of range is `E_FRAME_INDEX`.
+- `fn frame_slice_step(frame: Frame, start: Int, end: Int, step: Int) -> Result[Frame, StdError]`
+  `df.iloc[start:end:step]` with Python's slice rules: negative bounds count from the end, bounds are clamped, a negative step walks backwards (use `-1` and `-(rows + 1)` to open both ends). A step of 0 is `E_FRAME_VALUE`.
+- `fn frame_slice_open(frame: Frame, start: Option[Int], end: Option[Int], step: Int) -> Result[Frame, StdError]`
+  `df.iloc[start:end:step]` with open ends: `None` leaves an end open.
+- `fn frame_filter_column(frame: Frame, mask: Column) -> Result[Frame, StdError]`
+  `df[mask]` where `mask` is a nullable `bool` column: a missing entry selects nothing.
+- `fn frame_xs(frame: Frame, key: Scalar, level: Text, drop: Bool) -> Result[Frame, StdError]`
+  `df.xs(key, level, drop_level)`: the rows whose index level `level` ("" for the first) is `key`; `drop` removes that level from the index (and the column).
+- `fn column_union(a: Column, b: Column) -> Result[Column, StdError]`
+  `Index.union(other)`: the values of both, sorted; a value repeated in one of them is repeated as often as it is in the one with more (pandas' multiset union).
+- `fn column_intersection(a: Column, b: Column) -> Result[Column, StdError]`
+  `Index.intersection(other)`: the distinct values of `a` that are also in `b`, in `a`'s order.
+- `fn column_difference(a: Column, b: Column) -> Result[Column, StdError]`
+  `Index.difference(other)`: the distinct values of `a` not in `b`, sorted.
+- `fn column_symmetric_difference(a: Column, b: Column) -> Result[Column, StdError]`
+  `Index.symmetric_difference(other)`: the values in exactly one of the two, sorted.
+- `fn column_get_indexer(column: Column, targets: Column) -> Result[Array[i64], StdError]`
+  `Index.get_indexer(targets)`: the position in `column` of each target, -1 for one that is absent. `column` must have no duplicate values (`E_FRAME_INDEX`).
+- `fn column_position(column: Column, label: Scalar) -> Result[Option[Int], StdError]`
+  `Index.get_loc(label)`: the position of the label, `None` when absent (the first when repeated).
+- `fn column_first_valid(column: Column) -> Option[Int]`
+  `first_valid_index` and `last_valid_index`: the position of the first and last present value.
+- `fn column_last_valid(column: Column) -> Option[Int]`
+- `fn frame_truncate(frame: Frame, before: Scalar, after: Scalar) -> Result[Frame, StdError]`
+  `df.truncate(before, after)` on a sorted first index level; a missing bound leaves that end open.
+- `record ReindexOptions`
+  How `frame_reindex_with` fills a label the index lacks: `method` is "" (leave missing), `ffill` (the previous label's row), `bfill` (the next) or `nearest`; `fill_value` replaces what is still missing when `has_fill`; `limit` caps the rows filled in a row from one source row
+- `fn reindex_options() -> ReindexOptions`
+- `fn reindex_with_method(options: ReindexOptions, value: Text) -> ReindexOptions`
+- `fn reindex_with_fill_value(options: ReindexOptions, value: Scalar) -> ReindexOptions`
+- `fn reindex_with_limit(options: ReindexOptions, value: Int) -> ReindexOptions`
+- `fn reindex_with_tolerance(options: ReindexOptions, value: Float64) -> ReindexOptions`
+- `fn frame_reindex(frame: Frame, labels: Column) -> Result[Frame, StdError]`
+  `df.reindex(labels)` on a single-level index: the rows whose label is in `labels`, in that order; a label the index lacks gives a row of missing values. A repeated label in the index is `E_FRAME_INDEX`.
+- `fn frame_reindex_with(frame: Frame, labels: Column, options: ReindexOptions) -> Result[Frame, StdError]`
+- `fn frame_reindex_like(frame: Frame, other: Frame) -> Result[Frame, StdError]`
+  `df.reindex_like(other)`: reindexes to the labels of the other frame's index.
+- `fn frame_reindex_columns(frame: Frame, names: List[Text]) -> Result[Frame, StdError]`
+  `df.reindex(columns=names)`: exactly these columns in this order (the index kept); a name the frame lacks is an all-missing `f64` column.
+- `record Aligned`
+  The two frames aligned on index and columns.
+- `fn frame_align(a: Frame, b: Frame, join: Text) -> Result[Aligned, StdError]`
+  `df.align(other, join)` with `join` `outer`, `inner`, `left` or `right`: both frames get the same index (the union, intersection, or one side's labels; sorted when they differ) and the same columns; a row or column one lacks is missing.
+- `fn frame_select_like(frame: Frame, text: Text) -> Result[Frame, StdError]`
+  `df.filter(like=text, axis=1)`: the columns whose name contains `text` (the index kept).
+- `fn frame_select_regex(frame: Frame, pattern: Text) -> Result[Frame, StdError]`
+  `df.filter(regex=pattern, axis=1)`: the columns whose name matches the regular expression.
+- `fn frame_filter_index_like(frame: Frame, text: Text) -> Result[Frame, StdError]`
+  `df.filter(like=text, axis=0)`: the rows whose (first-level) index label contains `text`.
+- `fn frame_filter_index_regex(frame: Frame, pattern: Text) -> Result[Frame, StdError]`
+  `df.filter(regex=pattern, axis=0)`: the rows whose index label matches.
+- `fn frame_insert(frame: Frame, position: Int, column: Column) -> Result[Frame, StdError]`
+  `df.insert(loc, column)`: the column at `position` among the data columns (after the index).
+- `record Popped`
+- `fn frame_pop(frame: Frame, name: Text) -> Result[Popped, StdError]`
+  `df.pop(name)`: the frame without the column, and the column.
+- `fn frame_add_prefix(frame: Frame, text: Text) -> Result[Frame, StdError]`
+  `add_prefix(text)`: every data column's name gets the prefix (index levels keep theirs).
+- `fn frame_add_suffix(frame: Frame, text: Text) -> Result[Frame, StdError]`
+- `fn frame_rename_with(frame: Frame, f: fn(Text) -> Text) -> Result[Frame, StdError]`
+  `rename(columns=function)`: each data column's name through `f`.
+- `fn frame_rename_map(frame: Frame, mapping: Map[Text, Text]) -> Result[Frame, StdError]`
+  `rename(columns=mapping)`: names in the mapping change, others stay; a clash is `E_FRAME_COLUMN`.
+- `fn frame_set_names(frame: Frame, names: List[Text]) -> Result[Frame, StdError]`
+  `set_axis(names, axis=1)`: new names for the data columns, by position.
+- `fn column_where(column: Column, mask: Column, other: Scalar) -> Result[Column, StdError]`
+  `Series.where(cond, other)`: keeps the values where `mask` is true and puts `other` where it is false or missing. The result takes the common kind (`i64` with an `f64` gives `f64`; unrelated kinds give `json`).
+- `fn column_where_column(column: Column, mask: Column, other: Column) -> Result[Column, StdError]`
+  `where` with a column of replacements (the same length).
+- `fn column_mask(column: Column, mask: Column, other: Scalar) -> Result[Column, StdError]`
+  `Series.mask(cond, other)`: puts `other` where `mask` is true, keeps the values elsewhere.
+- `fn column_mask_column(column: Column, mask: Column, other: Column) -> Result[Column, StdError]`
+- `fn frame_where(frame: Frame, masks: Frame, other: Scalar) -> Result[Frame, StdError]`
+  `DataFrame.where(cond, other)`: `masks` has a `bool` column for each data column (same names); a column with no mask column is unchanged.
+- `fn frame_mask(frame: Frame, masks: Frame, other: Scalar) -> Result[Frame, StdError]`
+- `fn frame_set_where(frame: Frame, mask: Column, name: Text, value: Scalar) -> Result[Frame, StdError]`
+  `df.loc[mask, name] = value`: the column with `value` where `mask` is true (a missing mask entry is `E_FRAME_VALUE`). A column that does not exist is created, missing elsewhere.
+- `fn frame_assign_column_where(frame: Frame, mask: Column, name: Text, values: Column) -> Result[Frame, StdError]`
+  `df.loc[mask, name] = values`: `values` has one row for every row of the frame (its value is used where `mask` is true) or one row for every true entry of the mask, in order.
+- `fn column_isin(column: Column, values: List[Scalar]) -> Result[Array[bool], StdError]`
+  `Series.isin(values)` for every kind: true for a row equal to one of the values (a missing value in the list matches the missing rows).
+- `fn column_isin_column(column: Column, values: Column) -> Result[Array[bool], StdError]`
+  `Series.isin(other_column)`.
+- `fn frame_isin(frame: Frame, values: Map[Text, List[Scalar]]) -> Result[Frame, StdError]`
+  `DataFrame.isin(dict)`: a `bool` column for every column of the frame; a column not in the map is all false. The index columns are kept.
+- `record SampleOptions`
+  `DataFrame.sample` options: `n` rows or the fraction `frac` of them (-1 and -1.0 leave one unset; exactly one must be set), `replace`, `weights` the name of a column of weights ("" for equal), `seed`, `ignore_index`.
+- `fn sample_options() -> SampleOptions`
+- `fn sample_with_n(options: SampleOptions, value: Int) -> SampleOptions`
+- `fn sample_with_frac(options: SampleOptions, value: Float64) -> SampleOptions`
+- `fn sample_with_replace(options: SampleOptions, value: Bool) -> SampleOptions`
+- `fn sample_with_weights(options: SampleOptions, value: Text) -> SampleOptions`
+- `fn sample_with_seed(options: SampleOptions, value: Int) -> SampleOptions`
+- `fn sample_with_ignore_index(options: SampleOptions, value: Bool) -> SampleOptions`
+- `fn frame_sample(frame: Frame, n: Int, seed: Int) -> Result[Frame, StdError]`
+  `df.sample(n=n, random_state=seed)`: `n` rows without replacement, in a random order. The generator is SplitMix64, so the rows differ from numpy's.
+- `fn frame_sample_with(frame: Frame, options: SampleOptions) -> Result[Frame, StdError]`
+  `df.sample(...)` with options. Unweighted draws are returned in the order drawn.
+
+### Merge, join, concat, asof, ordered and compare (`join.gu`)
+
+- `fn frame_merge(left: Frame, right: Frame, options: JoinOptions) -> Result[Frame, StdError]`
+  Joins `right` onto `left` as `pandas.merge` does. `options.how` is `inner`, `left`, `right`, `outer` (rows sorted by key, as pandas), `cross`, `left_anti` or `right_anti` (the rows that have no match, with only their own side's columns). The keys are `on` (the same names in both),
+- `fn frame_cross_join(left: Frame, right: Frame, suffix_right: Text) -> Result[Frame, StdError]`
+  `merge(how="cross")` with the suffix for right columns whose names the left has (`_x`, `_y` in pandas; `frame_join` passes `_right`).
+- `fn frame_semi_join(left: Frame, right: Frame, keys: List[Text]) -> Result[Frame, StdError]`
+  A semi join: the left rows that have a match in `right` on `keys`, once each, in the left order.
+- `fn frame_join_index(left: Frame, others: List[Frame], how: Text) -> Result[Frame, StdError]`
+  `left.join([others], how=how)`: joins on the index, one frame after another. Overlapping column names are `E_FRAME_COLUMN` (pandas' "columns overlap"); see `frame_join_index_with`.
+- `fn frame_join_index_with(left: Frame, others: List[Frame], how: Text, suffix_left: Text, suffix_right: Text) -> Result[Frame, StdError]`
+- `fn frame_join_on(left: Frame, right: Frame, on: List[Text], how: Text) -> Result[Frame, StdError]`
+  `left.join(right, on=names, how=how)`: the left columns `on` are looked up in the right frame's index; the result keeps the left frame's index.
+- `fn frame_merge_asof(left: Frame, right: Frame, options: AsofOptions) -> Result[Frame, StdError]`
+  `pd.merge_asof`: for each left row the right row (in the same `by` group) whose key is the nearest at or before (`backward`), at or after (`forward`) or closest to (`nearest`, ties going backward) the left key, within `tolerance` (in the key's units, microseconds for timestamps)
+- `fn frame_merge_ordered(left: Frame, right: Frame, options: OrderedOptions) -> Result[Frame, StdError]`
+  `pd.merge_ordered`: an outer (or `inner`, `left`, `right`) merge on the sorted keys `on`, rows in key order; `fill_method` `ffill` fills each column's gaps from the row above. With `left_by` (or `right_by`) the merge is made for each group of that side separately, groups in
+- `fn frame_concat_with(inputs: List[Frame], options: ConcatOptions) -> Result[Frame, StdError]`
+  `pd.concat(frames, axis, join, ignore_index, keys, names, verify_integrity, sort)`. Axis 0 stacks the frames: `join` `outer` keeps every column (missing where a frame lacks it, kinds made common), `inner` only the columns all have, `sort` orders the columns by name; the index is kept when
+- `fn frame_concat_columns(frames: List[Frame]) -> Result[Frame, StdError]`
+  `pd.concat(frames, axis=1)`: the frames side by side, aligned on a single-level index (the union of the labels in order of appearance), or by position when they have none. A column name in two frames is `E_FRAME_COLUMN`.
+- `record CompareOptions`
+  `DataFrame.compare` options: `align_axis` 1 puts each column's two versions side by side as `column_self` and `column_other` (named by `self_name` and `other_name`), 0 puts them in rows under a `level_1`; `keep_shape` keeps rows and columns with no difference; `keep_equal` shows
+- `fn compare_options() -> CompareOptions`
+- `fn compare_with_align_axis(options: CompareOptions, value: Int) -> CompareOptions`
+- `fn compare_with_keep_shape(options: CompareOptions, value: Bool) -> CompareOptions`
+- `fn compare_with_keep_equal(options: CompareOptions, value: Bool) -> CompareOptions`
+- `fn compare_with_names(options: CompareOptions, self_name: Text, other_name: Text) -> CompareOptions`
+- `fn frame_compare_with(a: Frame, b: Frame, options: CompareOptions) -> Result[Frame, StdError]`
+  `a.compare(b, ...)`: the cells that differ between two identically labelled frames, as a frame of the rows and columns that have a difference (see `CompareOptions`). Frames with different columns or row counts are `E_FRAME_SHAPE`.
+- `fn frame_compare(a: Frame, b: Frame) -> Result[Frame, StdError]`
+  `a.compare(b)` with the defaults.
+
+### Reshape: pivot, stack, explode, crosstab, dummies, cut (`reshape.gu`)
+
+- `fn frame_duplicated(frame: Frame, subset: List[Text], keep: Text) -> Result[Array[bool], StdError]`
+  `DataFrame.duplicated(subset, keep)`: true for each row that repeats an earlier row (`keep` `first`), a later row (`last`), or any other row (`none`, pandas' `keep=False`) on the `subset` columns (every column when empty). A missing value equals another missing value. Date, time,
+- `fn frame_drop_duplicates_with(frame: Frame, subset: List[Text], keep: Text) -> Result[Frame, StdError]`
+  `drop_duplicates(subset, keep)`: the rows `frame_duplicated` does not flag.
+- `fn frame_value_counts(frame: Frame, names: List[Text], options: ValueCountsOptions) -> Result[Frame, StdError]`
+  `DataFrame.value_counts(subset, normalize, sort, ascending, dropna)`: one row for each distinct combination of the `names` columns with a `count` column (`proportion` when `normalize`), sorted by count (descending unless `ascending`, ties in first-appearance order) when `sort`, otherwise in
+- `fn frame_transpose(frame: Frame) -> Result[Frame, StdError]`
+  `DataFrame.T`: the columns become rows. The first column, `index`, holds the old column names and is the index; the other columns are named by the text of the old index labels (`0`, `1`, ... when the frame has no index; several levels join with `_`). The columns are brought to one kind first
+- `fn frame_melt_full(frame: Frame, id_vars: List[Text], value_vars: List[Text], var_name: Text, value_name: Text, col_level: Int, ignore_index: Bool) -> Result[Frame, StdError]`
+  `melt(id_vars, value_vars, var_name, value_name, col_level, ignore_index)`: like `frame_melt`, with the result columns named `var_name` and `value_name`, value columns of unrelated kinds brought to their common kind (`json` when they have none), `col_level` (when 0 or more) naming the level of
+- `fn frame_melt_with(frame: Frame, id_vars: List[Text], value_vars: List[Text], var_name: Text, value_name: Text) -> Result[Frame, StdError]`
+  `melt(id_vars, value_vars, var_name, value_name)`, the index dropped.
+- `fn frame_pivot_multi(frame: Frame, index: List[Text], columns: List[Text], values: List[Text]) -> Result[Frame, StdError]`
+  `pivot` with several index and column keys and values; a missing label is a label (`NA`, last). The index keys come first as columns (and are the index); a wide column is named by the text of its column labels joined with `_`, with the value's name first when `values` has several. Two
+- `fn frame_pivot_table(frame: Frame, index: List[Text], columns: List[Text], values: List[Text], aggs: List[Text]) -> Result[Frame, StdError]`
+  `pivot_table(values, index, columns, aggfunc)` with the defaults of `pivot_options()`.
+- `fn frame_pivot_table_with(source: Frame, index: List[Text], columns: List[Text], values: List[Text], aggs: List[Text], options: PivotOptions) -> Result[Frame, StdError]`
+  `pivot_table(values, index, columns, aggfunc, fill_value, margins, margins_name, dropna, observed, sort)`: groups by `index` and `columns`, aggregates each of `values` with each of `aggs` (the names of `grouped_agg`; `mean` when empty; every column that is not a key when `values` is
+- `fn frame_column_levels(frame: Frame) -> List[List[Text]]`
+  The labels of each column's levels (`column_levels`), in column order, index columns left out.
+- `fn frame_with_column_levels(frame: Frame, levels: List[List[Text]]) -> Result[Frame, StdError]`
+  Gives the data columns, in order, the level labels `levels` (one list of labels for each column).
+- `fn frame_flatten_columns(frame: Frame, sep: Text) -> Result[Frame, StdError]`
+  Names every column by its level labels joined with `sep` (`("a", "min")` becomes `a_min`); the levels are dropped, as pandas' `columns.to_flat_index()` then join. Index columns keep their names.
+- `fn frame_select_level(frame: Frame, level: Int, label: Text) -> Result[Frame, StdError]`
+  `df.xs(label, level=level, axis=1)`: the columns whose labels at `level` are `label`, named by their other labels joined with `_` (and keeping them as levels); the index columns stay.
+- `fn column_explode(column: Column) -> Result[Column, StdError]`
+  `Series.explode()`: the elements of each list as one row each; an empty or missing list gives one missing row. The result is as long as the elements plus the empty lists.
+- `fn frame_explode(frame: Frame, names: List[Text]) -> Result[Frame, StdError]`
+  `DataFrame.explode(names)`: each element of the list columns `names` becomes a row, the other columns repeating; an empty or missing list gives one row with a missing value. Several columns are exploded together and must have the same number of elements in each row (`E_FRAME_SHAPE`). The
+- `fn frame_explode_with(frame: Frame, names: List[Text], ignore_index: Bool) -> Result[Frame, StdError]`
+- `fn frame_unstack(frame: Frame, level: Text, fill: Option[Scalar]) -> Result[Frame, StdError]`
+  `unstack(level, fill_value)`: moves the index level `level` (the last one when empty) into the columns. The other levels stay the index, sorted; each data column is repeated for every label of the level, named `column_label` with both as levels, labels sorted. A combination with no
+- `fn frame_unstack_last(frame: Frame) -> Result[Frame, StdError]`
+  `unstack()` of the last level, leaving gaps missing.
+- `fn frame_stack(frame: Frame, level: Int) -> Result[Frame, StdError]`
+  `stack(level)`: moves the column labels at `level` (the last one when negative) into the index. The result has the index columns repeated for each label (or a `level_0` position when the frame has none), a column `level_N` holding the labels (N the number of index levels, at least 1)
+- `record CrosstabOptions`
+  `pd.crosstab` options: `values` (zero or one column of the source rows to aggregate with `aggfunc`; without it the rows are counted), `margins` and `margins_name`, `normalize` (`all`, `index`, `columns`, or empty for none) and `dropna`.
+- `fn crosstab_options() -> CrosstabOptions`
+- `fn crosstab_with_values(options: CrosstabOptions, values: Column, aggfunc: Text) -> CrosstabOptions`
+- `fn crosstab_with_margins(options: CrosstabOptions, value: Bool) -> CrosstabOptions`
+- `fn crosstab_with_margins_name(options: CrosstabOptions, value: Text) -> CrosstabOptions`
+- `fn crosstab_with_normalize(options: CrosstabOptions, value: Text) -> CrosstabOptions`
+- `fn crosstab_with_dropna(options: CrosstabOptions, value: Bool) -> CrosstabOptions`
+- `fn frame_crosstab(index: List[Column], columns: List[Column], options: CrosstabOptions) -> Result[Frame, StdError]`
+  `pd.crosstab(index, columns, values, aggfunc, margins, normalize)`: a table of how often (or the `aggfunc` of `values`) each combination of the `index` columns' and `columns` columns' values occurs, rows and columns sorted. The index columns come first (and are the index); the table's
+- `record DummiesOptions`
+  `get_dummies` options: `prefix` (one per encoded column, the column's name when empty or short), `prefix_sep`, `dummy_na` (a column for the missing values, named `prefix` `sep` `nan`) and `drop_first` (leave out the first category).
+- `fn dummies_options() -> DummiesOptions`
+- `fn dummies_with_prefix(options: DummiesOptions, value: List[Text]) -> DummiesOptions`
+- `fn dummies_with_prefix_sep(options: DummiesOptions, value: Text) -> DummiesOptions`
+- `fn dummies_with_dummy_na(options: DummiesOptions, value: Bool) -> DummiesOptions`
+- `fn dummies_with_drop_first(options: DummiesOptions, value: Bool) -> DummiesOptions`
+- `fn column_dummies_with(column: Column, prefix: Text, options: DummiesOptions) -> Result[List[Column], StdError]`
+  The indicator columns of one column: one bool column for each category (sorted; a category kind's own order), named `prefix` `sep` category, true where the row has it and false for a missing value. With `drop_first` the first category is left out, with `dummy_na` a final column marks
+- `fn column_dummies(column: Column, prefix: Text) -> Result[Frame, StdError]`
+  `pd.get_dummies(series, prefix=prefix)` with the default options (`dummies_options()`), as a frame.
+- `fn frame_dummies(frame: Frame, names: List[Text], options: DummiesOptions) -> Result[Frame, StdError]`
+  `pd.get_dummies(frame, columns=names, ...)`: the columns that are not encoded come first, then the indicator columns of each named column in turn (`names` empty encodes every text and category column). The encoded columns are removed.
+- `fn frame_from_dummies(frame: Frame, sep: Text, default_category: Text) -> Result[Frame, StdError]`
+  `pd.from_dummies(frame, sep, default_category)`: the inverse of `frame_dummies`. Columns named `prefix` `sep` category are grouped by prefix (first appearance) into one text column named `prefix` holding the category of the true cell. A row with none true takes `default_category`
+- `fn frame_wide_to_long(frame: Frame, stubnames: List[Text], i: List[Text], j: Text, sep: Text, suffix_pattern: Text) -> Result[Frame, StdError]`
+  `pd.wide_to_long(frame, stubnames, i, j, sep, suffix)`: columns named `stub` `sep` suffix (the suffix matching the regular expression `suffix_pattern`, `\d+` when empty) become rows: one block of rows for each suffix (in order of first appearance), each holding the `i` columns, a column `j` with
+- `fn frame_lreshape_with(frame: Frame, groups: Map[Text, List[Text]], dropna: Bool) -> Result[Frame, StdError]`
+  `pd.lreshape(frame, groups)`: each group names the wide columns that become one long column (the key); the columns in no group repeat for every position of the groups, which must all have the same length. The result has the columns in no group, then the group columns in key order (a
+- `fn frame_lreshape(frame: Frame, groups: Map[Text, List[Text]]) -> Result[Frame, StdError]`
+- `record CutOptions`
+  `pd.cut` and `pd.qcut` options: `right` (the intervals are open on the left and closed on the right), `include_lowest` (the first interval also holds its left end), `labels` (names for the bins; empty gives interval texts), `codes_only` (return the bin number, pandas' `labels=False`),
+- `fn cut_options() -> CutOptions`
+- `fn cut_with_right(options: CutOptions, value: Bool) -> CutOptions`
+- `fn cut_with_include_lowest(options: CutOptions, value: Bool) -> CutOptions`
+- `fn cut_with_labels(options: CutOptions, value: List[Text]) -> CutOptions`
+- `fn cut_with_codes_only(options: CutOptions, value: Bool) -> CutOptions`
+- `fn cut_with_precision(options: CutOptions, value: Int) -> CutOptions`
+- `fn cut_with_ordered(options: CutOptions, value: Bool) -> CutOptions`
+- `fn cut_with_duplicates(options: CutOptions, value: Text) -> CutOptions`
+- `fn column_cut_with(column: Column, edges: List[Float64], options: CutOptions) -> Result[Column, StdError]`
+  `pd.cut(column, edges, ...)`: puts each value in the bin between consecutive `edges` (open on the left, closed on the right unless `right` is false), as a `category` column whose categories are the bins, named `(0.0, 2.0]` as pandas, or the given `labels`. A value outside the bins, or missing,
+- `fn column_cut(column: Column, edges: List[Float64]) -> Result[Column, StdError]`
+- `fn column_cut_bins(column: Column, bins: Int) -> Result[List[Float64], StdError]`
+  The edges `column_cut_n(column, bins)` uses: `bins` equal-width bins over the range of the data, the outer edge widened by 0.1% of the range (pandas' rule), a constant column widened on both sides.
+- `fn column_cut_n_with(column: Column, bins: Int, options: CutOptions) -> Result[Column, StdError]`
+  `pd.cut(column, bins)` with a number of equal-width bins.
+- `fn column_cut_n(column: Column, bins: Int) -> Result[Column, StdError]`
+- `fn column_cut_interval(column: Column, edges: List[Float64], right: Bool) -> Result[Column, StdError]`
+  `pd.cut(column, edges)` as an `interval` column (the bin's two ends) rather than a category.
+- `fn column_qcut_bins(column: Column, probabilities: List[Float64]) -> Result[List[Float64], StdError]`
+  The edges `column_qcut_with(column, probabilities, ...)` uses: the data's quantiles (linear interpolation) at each probability.
+- `fn column_qcut_with(column: Column, probabilities: List[Float64], options: CutOptions) -> Result[Column, StdError]`
+  `pd.qcut(column, probabilities, ...)`: like `column_cut_with` with the quantiles as edges and the first bin holding its left end. Repeated quantile edges are `E_FRAME_VALUE`, or dropped when `options.duplicates` is `drop`.
+- `fn column_qcut(column: Column, q: Int) -> Result[Column, StdError]`
+  `pd.qcut(column, q)` with `q` equal-probability bins.
+
+### Map, apply, pipe, assign, agg and transform (`apply.gu`)
+
+- `fn column_map_scalar_with(column: Column, f: fn(Scalar) -> Scalar, ignore_missing: Bool) -> Result[Column, StdError]`
+  `Series.map(f)` for any kind: `f` gets each cell as a scalar (a missing cell too unless `ignore_missing`) and returns a scalar; the result takes the common kind of the scalars returned (`i64` with `f64` gives `f64`, unrelated kinds give `json`, all missing gives `f64`).
+- `fn column_map_scalar(column: Column, f: fn(Scalar) -> Scalar) -> Result[Column, StdError]`
+- `fn column_map_i64_to_f64(column: Column, f: fn(Int) -> Float64) -> Result[Column, StdError]`
+  Maps `f` over an `i64` column, giving a `f64` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_i64_to_bool(column: Column, f: fn(Int) -> Bool) -> Result[Column, StdError]`
+  Maps `f` over an `i64` column, giving a `bool` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_i64_to_text(column: Column, f: fn(Int) -> Text) -> Result[Column, StdError]`
+  Maps `f` over an `i64` column, giving a `text` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_i64_to_timestamp(column: Column, f: fn(Int) -> Instant) -> Result[Column, StdError]`
+  Maps `f` over an `i64` column, giving a `timestamp` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_i64_to_json(column: Column, f: fn(Int) -> Json) -> Result[Column, StdError]`
+  Maps `f` over an `i64` column, giving a `json` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_f64_to_text(column: Column, f: fn(Float64) -> Text) -> Result[Column, StdError]`
+  Maps `f` over a `f64` column (an `i64` column is read as `Float64`), giving a `text` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_f64_to_timestamp(column: Column, f: fn(Float64) -> Instant) -> Result[Column, StdError]`
+  Maps `f` over a `f64` column (an `i64` column is read as `Float64`), giving a `timestamp` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_f64_to_json(column: Column, f: fn(Float64) -> Json) -> Result[Column, StdError]`
+  Maps `f` over a `f64` column (an `i64` column is read as `Float64`), giving a `json` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_bool_to_i64(column: Column, f: fn(Bool) -> Int) -> Result[Column, StdError]`
+  Maps `f` over a `bool` column, giving a `i64` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_bool_to_f64(column: Column, f: fn(Bool) -> Float64) -> Result[Column, StdError]`
+  Maps `f` over a `bool` column, giving a `f64` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_bool_to_bool(column: Column, f: fn(Bool) -> Bool) -> Result[Column, StdError]`
+  Maps `f` over a `bool` column, giving a `bool` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_bool_to_text(column: Column, f: fn(Bool) -> Text) -> Result[Column, StdError]`
+  Maps `f` over a `bool` column, giving a `text` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_bool_to_timestamp(column: Column, f: fn(Bool) -> Instant) -> Result[Column, StdError]`
+  Maps `f` over a `bool` column, giving a `timestamp` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_bool_to_json(column: Column, f: fn(Bool) -> Json) -> Result[Column, StdError]`
+  Maps `f` over a `bool` column, giving a `json` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_text_to_f64(column: Column, f: fn(Text) -> Float64) -> Result[Column, StdError]`
+  Maps `f` over a `text` column, giving a `f64` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_text_to_bool(column: Column, f: fn(Text) -> Bool) -> Result[Column, StdError]`
+  Maps `f` over a `text` column, giving a `bool` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_text_to_timestamp(column: Column, f: fn(Text) -> Instant) -> Result[Column, StdError]`
+  Maps `f` over a `text` column, giving a `timestamp` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_text_to_json(column: Column, f: fn(Text) -> Json) -> Result[Column, StdError]`
+  Maps `f` over a `text` column, giving a `json` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_timestamp_to_i64(column: Column, f: fn(Instant) -> Int) -> Result[Column, StdError]`
+  Maps `f` over a `timestamp` column, giving a `i64` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_timestamp_to_f64(column: Column, f: fn(Instant) -> Float64) -> Result[Column, StdError]`
+  Maps `f` over a `timestamp` column, giving a `f64` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_timestamp_to_bool(column: Column, f: fn(Instant) -> Bool) -> Result[Column, StdError]`
+  Maps `f` over a `timestamp` column, giving a `bool` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_timestamp_to_text(column: Column, f: fn(Instant) -> Text) -> Result[Column, StdError]`
+  Maps `f` over a `timestamp` column, giving a `text` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_timestamp_to_timestamp(column: Column, f: fn(Instant) -> Instant) -> Result[Column, StdError]`
+  Maps `f` over a `timestamp` column, giving a `timestamp` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_timestamp_to_json(column: Column, f: fn(Instant) -> Json) -> Result[Column, StdError]`
+  Maps `f` over a `timestamp` column, giving a `json` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_json_to_i64(column: Column, f: fn(Json) -> Int) -> Result[Column, StdError]`
+  Maps `f` over a `json` column, giving a `i64` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_json_to_f64(column: Column, f: fn(Json) -> Float64) -> Result[Column, StdError]`
+  Maps `f` over a `json` column, giving a `f64` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_json_to_bool(column: Column, f: fn(Json) -> Bool) -> Result[Column, StdError]`
+  Maps `f` over a `json` column, giving a `bool` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_json_to_text(column: Column, f: fn(Json) -> Text) -> Result[Column, StdError]`
+  Maps `f` over a `json` column, giving a `text` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_json_to_timestamp(column: Column, f: fn(Json) -> Instant) -> Result[Column, StdError]`
+  Maps `f` over a `json` column, giving a `timestamp` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_json_to_json(column: Column, f: fn(Json) -> Json) -> Result[Column, StdError]`
+  Maps `f` over a `json` column, giving a `json` column of the same name. A missing row stays missing and `f` is not called for it. Another kind of column is `E_FRAME_KIND`.
+- `fn column_map_dict_with(column: Column, keys: List[Scalar], values: List[Scalar], ignore_missing: Bool) -> Result[Column, StdError]`
+  `Series.map(dict, na_action)`: each value is replaced by the entry of `values` at the position of its key in `keys` (numbers match by value); a value with no key is missing. A missing cell looks up a missing key, unless `ignore_missing` (pandas' `na_action="ignore"`) leaves it missing.
+- `fn column_map_dict(column: Column, keys: List[Scalar], values: List[Scalar]) -> Result[Column, StdError]`
+- `fn column_map_column(column: Column, keys: Column, values: Column) -> Result[Column, StdError]`
+  `Series.map(series)`: the lookup Series is given as its labels, `keys`, and its `values`, two columns of the same length (a column carries no index of its own here).
+- `fn column_map_series(column: Column, lookup: Frame) -> Result[Column, StdError]`
+  `Series.map(series)` with the lookup Series as a frame: its single-level index gives the keys and its first data column the values.
+- `record FrameRow`
+  One row of a frame, read by column name: what `apply(axis=1)` passes to its function.
+- `fn row_position(row: FrameRow) -> Int`
+  The row's position in the frame.
+- `fn row_get(row: FrameRow, name: Text) -> Scalar`
+  The cell of column `name` as a scalar (missing for a missing cell or an unknown column).
+- `fn row_has(row: FrameRow, name: Text) -> Bool`
+- `fn row_i64(row: FrameRow, name: Text) -> Option[Int]`
+- `fn row_f64(row: FrameRow, name: Text) -> Option[Float64]`
+- `fn row_text(row: FrameRow, name: Text) -> Option[Text]`
+- `fn row_bool(row: FrameRow, name: Text) -> Option[Bool]`
+- `fn row_timestamp(row: FrameRow, name: Text) -> Option[Instant]`
+- `fn frame_apply_rows_scalar(frame: Frame, f: fn(FrameRow) -> Scalar) -> Result[Column, StdError]`
+  `apply(f, axis=1)` giving a scalar of any kind for each row (the result column is named `apply`; kinds combine as `column_from_scalars`). `f` runs for every row, missing cells included.
+- `fn frame_apply_rows_f64(frame: Frame, f: fn(FrameRow) -> Float64) -> Result[Column, StdError]`
+- `fn frame_apply_rows_i64(frame: Frame, f: fn(FrameRow) -> Int) -> Result[Column, StdError]`
+- `fn frame_apply_rows_bool(frame: Frame, f: fn(FrameRow) -> Bool) -> Result[Column, StdError]`
+- `fn frame_apply_rows_text(frame: Frame, f: fn(FrameRow) -> Text) -> Result[Column, StdError]`
+- `fn frame_apply_rows_expand(frame: Frame, f: fn(FrameRow) -> Map[Text, Scalar]) -> Result[Frame, StdError]`
+  `apply(f, axis=1, result_type="expand")`: `f` returns a map of column names to scalars for each row; the result has one column for each name in order of first appearance (a Guion map is ordered by key, so a row's names are taken alphabetically), missing where a row's map lacks it.
+- `fn frame_apply_columns(frame: Frame, f: fn(Column) -> Result[Column, StdError]) -> Result[Frame, StdError]`
+  `apply(f, axis=0)` with a function that returns a column: each data column is replaced by the result (which keeps the column's name and must have the frame's row count, `E_FRAME_SHAPE`). The index columns stay.
+- `fn frame_reduce_columns(frame: Frame, f: fn(Column) -> Scalar) -> Result[Frame, StdError]`
+  `apply(f, axis=0)` with a function that reduces a column to a scalar: a frame of one row with the same column names, each cell the scalar for that column (kind from the scalar).
+- `fn frame_map_f64(frame: Frame, names: List[Text], f: fn(Float64) -> Float64) -> Result[Frame, StdError]`
+  `DataFrame.map(f)` for the named columns (every data column when empty), as `column_map_f64`: the listed columns are mapped, the others unchanged. A column of another kind is `E_FRAME_KIND`.
+- `fn frame_map_i64(frame: Frame, names: List[Text], f: fn(Int) -> Int) -> Result[Frame, StdError]`
+- `fn frame_map_text(frame: Frame, names: List[Text], f: fn(Text) -> Text) -> Result[Frame, StdError]`
+- `fn frame_map_scalar(frame: Frame, names: List[Text], f: fn(Scalar) -> Scalar, ignore_missing: Bool) -> Result[Frame, StdError]`
+  `DataFrame.map(f)` for a function of scalars, any kind; a missing cell is passed unless `ignore_missing`.
+- `fn frame_pipe(frame: Frame, f: fn(Frame) -> Result[Frame, StdError]) -> Result[Frame, StdError]`
+  `df.pipe(f)`.
+- `fn frame_pipe_all(frame: Frame, steps: List[fn(Frame) -> Result[Frame, StdError]]) -> Result[Frame, StdError]`
+  `df.pipe(f).pipe(g)...`: each step's result is the next step's input; the first error stops.
+- `fn frame_assign(frame: Frame, name: Text, f: fn(Frame) -> Result[Column, StdError]) -> Result[Frame, StdError]`
+  `df.assign(name=lambda d: ...)`: the column `f` builds from the frame, named `name`, added at the end or replacing the column of that name. It must have the frame's row count (`E_FRAME_SHAPE`).
+- `fn frame_agg(frame: Frame, specs: List[Text]) -> Result[Frame, StdError]`
+  `DataFrame.agg` with `column:function` specs (the functions of `grouped_agg`): a frame with a row for each function (in order of first appearance, named in the `index` column) and a column for each aggregated column; a cell with no spec is missing. A column whose functions give different
+- `fn frame_agg_all(frame: Frame, funcs: List[Text]) -> Result[Frame, StdError]`
+  `DataFrame.agg(["f", "g"])`: every function on every data column (see `frame_agg`).
+- `fn frame_transform(frame: Frame, specs: List[Text]) -> Result[Frame, StdError]`
+  `DataFrame.transform` with `column:function` specs: each named column through a function that keeps its length (`cumsum`, `cumprod`, `cummax`, `cummin`, `diff`, `pct_change`, `shift`, `ffill`, `bfill`, `rank`; a reduction is `E_FRAME_SHAPE`, as pandas' "Function did not transform"). The
+- `fn frame_transform_fn(frame: Frame, name: Text, f: fn(Column) -> Result[Column, StdError]) -> Result[Column, StdError]`
+  `Series.transform(f)`: `f` maps the column to a column of the same length (`E_FRAME_SHAPE` otherwise), named as the source.
+
+### Query and eval (`query.gu`)
+
+- `record QueryVars`
+  What the expression can see: the frame, further frames by name (`frames_eval`), the variables.
+- `fn query_vars() -> QueryVars`
+- `fn query_vars_scalar(vars: QueryVars, name: Text, value: Scalar) -> QueryVars`
+- `fn query_vars_list(vars: QueryVars, name: Text, items: List[Scalar]) -> QueryVars`
+- `fn query_vars_column(vars: QueryVars, name: Text, column: Column) -> QueryVars`
+- `fn frame_query(frame: Frame, expr: Text) -> Result[Frame, StdError]`
+  `DataFrame.query(expr)`: the rows where the boolean expression holds. A row whose condition is missing is dropped. An expression that is not boolean is `E_FRAME_EXPR`.
+- `fn frame_query_with(frame: Frame, expr: Text, vars: Map[Text, Scalar]) -> Result[Frame, StdError]`
+  `query` with `@name` variables: numbers and text (`vars`).
+- `fn frame_query_vars(frame: Frame, expr: Text, vars: QueryVars) -> Result[Frame, StdError]`
+  `query` with scalar, list and column variables.
+- `fn frame_eval(frame: Frame, expr: Text) -> Result[Column, StdError]`
+  `DataFrame.eval(expr)`: the expression as a column (a scalar repeats for every row), named `result`.
+- `fn frame_eval_vars(frame: Frame, expr: Text, vars: QueryVars) -> Result[Column, StdError]`
+- `fn frame_eval_assign(frame: Frame, exprs: List[Text]) -> Result[Frame, StdError]`
+  `DataFrame.eval("c = a + b")`: each line assigns an expression to a column (added at the end or replacing the column of that name), later lines seeing earlier ones. A string may hold several lines, and the list several strings; a line with no assignment is `E_FRAME_EXPR`.
+- `fn frame_eval_assign_vars(frame: Frame, exprs: List[Text], vars: QueryVars) -> Result[Frame, StdError]`
+- `fn frames_eval(frames: Map[Text, Frame], expr: Text) -> Result[Column, StdError]`
+  `pd.eval(expr)` over several frames: `name.column` reads a column of the frame called `name` (the keys of `frames`); the columns must all have the same number of rows (`E_FRAME_SHAPE`). The result is a column named `result`.
+
+### Speed of the new kernels (1,000,000 rows, release build, best of three, milliseconds)
+
+| lane | Guion | pandas 3.1.1 | ratio |
+| --- | --- | --- | --- |
+| groupby sum (1000 keys), `frame_groupby_agg` | 10 | 6.5 | 1.5x |
+| groupby mean (1000 keys) | 11 | 7.6 | 1.4x |
+| groupby two keys, sum and mean | 18 | 23.4 | 0.8x |
+| merge inner, 1M by 100k, `frame_merge` | 67 | 8.9 | 7.5x |
+| merge left, 1M by 100k | 49 | 6.3 | 7.8x |
+| pivot_table, 1000 by 10, sum | 19 | 21.9 | 0.9x |
+| drop_duplicates on 1M distinct floats | 79 | 19.9 | 4.0x |
+
+Merge and drop_duplicates are more than 3x slower. Both spend their time in `array_factorize` (a hash pass over each key
+column, 1.1M keys for the merge, 1M for drop_duplicates) followed by `array_join_index` and the gather of every output
+column. A fused native `array_merge_index(left_key, right_key, how)` hash join over the raw key arrays, with a parallel
+`array_take` for the gather, would remove the factorize pass and bring merge to pandas' range. The benchmark is
+`evaluation/development/frames/programs_group/` (`group.gu`, `group_pd.py`).
