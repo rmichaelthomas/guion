@@ -1,0 +1,928 @@
+# Building frames from JSON, arrays and records, and converting columns and frames between kinds.
+
+import "std:json"
+import "std:text"
+import "std:time"
+import "column.gu"
+import "frame.gu"
+import "scalar.gu"
+import "cast.gu"
+
+fn fits_i64(value: Int) -> Bool:
+    return value >= -9223372036854775808 and value <= 9223372036854775807
+
+fn value_error(message: Text) -> StdError:
+    return frame_error("E_FRAME_VALUE", message)
+
+fn no_names() -> List[Text]:
+    let none: List[Text] = []
+    return none
+
+# ---------------------------------------------------------------------------------------------
+# JSON reading helpers
+
+# 0 JSON null, "i64", "f64", "bool", "text", or "nested" for an array, an object or an integer too
+# big for 64 bits.
+fn json_item_kind(value: Json) -> Text:
+    if json_is_null(value):
+        return "null"
+    let whole = json_try_int(value)
+    if is_ok(whole):
+        if fits_i64(unwrap(whole)):
+            return "i64"
+        return "nested"
+    if is_ok(json_try_float(value)):
+        return "f64"
+    if is_ok(json_try_bool(value)):
+        return "bool"
+    if is_ok(json_try_text(value)):
+        return "text"
+    return "nested"
+
+fn widen_kind(current: Text, next: Text) -> Text:
+    if current == "" or current == next:
+        return next
+    if (current == "i64" and next == "f64") or (current == "f64" and next == "i64"):
+        return "f64"
+    return "json"
+
+# One column from JSON values, the way pandas builds one from Python objects: all integers `i64`,
+# integers and floats `f64`, all booleans `bool`, all strings `text`, and anything else (strings
+# with numbers, arrays, objects) `json`, pandas' `object`. `null` is missing; a column of nothing
+# but nulls is `f64` (all missing), as pandas' `NaN` column.
+fn infer_json_column(name: Text, values: List[Json]) -> Column:
+    var kind = ""
+    for value in values:
+        let item = json_item_kind(value)
+        if item == "nested":
+            set kind = "json"
+        else if item != "null" and kind != "json":
+            set kind = widen_kind(kind, item)
+    if kind == "":
+        return column_f64_opt(name, null_floats(len(values)))
+    if kind == "json":
+        var items: List[Option[Json]] = []
+        for value in values:
+            set items = list_push(items, Some(value))
+        return column_json_opt(name, items)
+    if kind == "i64":
+        var items: List[Option[Int]] = []
+        for value in values:
+            if json_is_null(value):
+                set items = list_push(items, None)
+            else:
+                set items = list_push(items, Some(json_as_int(value)))
+        return column_i64_opt(name, items)
+    if kind == "f64":
+        var items: List[Option[Float64]] = []
+        for value in values:
+            if json_is_null(value):
+                set items = list_push(items, None)
+            else:
+                set items = list_push(items, Some(json_as_float(value)))
+        return column_f64_opt(name, items)
+    if kind == "bool":
+        var flags: List[Bool] = []
+        var present: List[Bool] = []
+        for value in values:
+            set present = list_push(present, not json_is_null(value))
+            set flags = list_push(flags, not json_is_null(value) and json_as_bool(value))
+        return column_from_bool(name, array_bool(flags), array_bool(present))
+    var items: List[Option[Text]] = []
+    for value in values:
+        if json_is_null(value):
+            set items = list_push(items, None)
+        else:
+            set items = list_push(items, Some(json_as_text(value)))
+    return column_text_opt(name, items)
+
+fn null_floats(count: Int) -> List[Option[Float64]]:
+    var items: List[Option[Float64]] = []
+    var at = 0
+    while at < count:
+        set items = list_push(items, None)
+        set at = at + 1
+    return items
+
+# "object", "array" or "scalar".
+fn json_shape(value: Json) -> Text:
+    if json_is_null(value):
+        return "scalar"
+    if is_ok(json_try_text(value)) or is_ok(json_try_float(value)) or is_ok(json_try_bool(value)):
+        return "scalar"
+    if text_slice(json_stringify(value), 0, 1) == "[":
+        return "array"
+    return "object"
+
+fn json_items(value: Json) -> List[Json]:
+    var items: List[Json] = []
+    var at = 0
+    let count = json_len(value)
+    while at < count:
+        set items = list_push(items, json_index(value, at))
+        set at = at + 1
+    return items
+
+fn ordered_keys(value: Json) -> Result[List[Text], StdError]:
+    match json_keys_ordered(value):
+        Ok(keys):
+            return Ok(keys)
+        Err(problem):
+            return Err(value_error("expected a JSON object: " + json_error_message(problem)))
+
+fn field_or_null(object: Json, key: Text) -> Json:
+    if json_has(object, key):
+        return json_get(object, key)
+    return json_null()
+
+# The frame the columns make, with the row labels first as the index column `label_name` when
+# `labels` is not empty.
+fn with_labels(label_name: Text, labels: List[Json], columns: List[Column]) -> Result[Frame, StdError]:
+    if len(labels) == 0:
+        return frame_new(columns)
+    var all: List[Column] = [infer_json_column(label_name, labels)]
+    for column in columns:
+        set all = list_push(all, column)
+    let frame = frame_new(all)?
+    return frame_with_index(frame, [label_name])
+
+# Builds a frame from a list of JSON objects, one per row (`DataFrame(list of dicts)`,
+# `DataFrame.from_records`). The columns are the keys of all the objects in the order they are first
+# seen; a key an object lacks, or `null`, is a missing value. A column's kind follows its values as
+# pandas reads Python objects: integers `i64`, integers with floats `f64`, booleans `bool`, strings
+# `text`, and a mix of kinds, an array or an object `json`. An element that is not an object is
+# `E_FRAME_VALUE`; two keys alike cannot happen in one object.
+pub fn frame_from_json_records(records: List[Json]) -> Result[Frame, StdError]:
+    var keys: List[Text] = []
+    var known: Map[Text, Int] = {}
+    for record in records:
+        for key in ordered_keys(record)?:
+            if not map_has(known, key):
+                set known = map_set(known, key, 1)
+                set keys = list_push(keys, key)
+    var columns: List[Column] = []
+    for key in keys:
+        var values: List[Json] = []
+        for record in records:
+            set values = list_push(values, field_or_null(record, key))
+        set columns = list_push(columns, infer_json_column(key, values))
+    return frame_new(columns)
+
+fn rows_to_columns(names: List[Text], rows: List[Json]) -> Result[List[Column], StdError]:
+    var columns: List[Column] = []
+    var at = 0
+    while at < len(names):
+        var values: List[Json] = []
+        for row in rows:
+            if json_shape(row) != "array":
+                return Err(value_error("a row of data is not an array"))
+            if json_len(row) != len(names):
+                return Err(frame_error("E_FRAME_SHAPE", "a row of data has " + int_to_text(json_len(row)) + " values and there are " + int_to_text(len(names)) + " columns"))
+            set values = list_push(values, json_index(row, at))
+        set columns = list_push(columns, infer_json_column(names[at], values))
+        set at = at + 1
+    return Ok(columns)
+
+fn texts_of(value: Json) -> Result[List[Text], StdError]:
+    var names: List[Text] = []
+    for item in json_items(value):
+        if is_ok(json_try_text(item)):
+            set names = list_push(names, json_as_text(item))
+        else:
+            set names = list_push(names, json_stringify(item))
+    return Ok(names)
+
+fn key_labels(keys: List[Text]) -> List[Json]:
+    var labels: List[Json] = []
+    for key in keys:
+        set labels = list_push(labels, json_text(key))
+    return labels
+
+fn from_columns_object(value: Json) -> Result[Frame, StdError]:
+    let names = ordered_keys(value)?
+    var labels: List[Text] = []
+    var known: Map[Text, Int] = {}
+    var labelled = false
+    for name in names:
+        let column = json_get(value, name)
+        let shape = json_shape(column)
+        if shape == "object":
+            set labelled = true
+            for key in ordered_keys(column)?:
+                if not map_has(known, key):
+                    set known = map_set(known, key, 1)
+                    set labels = list_push(labels, key)
+        else if shape == "scalar":
+            return Err(value_error("column `" + name + "` is a single value; give a list or an object of values"))
+    var columns: List[Column] = []
+    for name in names:
+        let column = json_get(value, name)
+        var values: List[Json] = []
+        if json_shape(column) == "object":
+            for key in labels:
+                set values = list_push(values, field_or_null(column, key))
+        else:
+            set values = json_items(column)
+        set columns = list_push(columns, infer_json_column(name, values))
+    if labelled:
+        return with_labels("index", key_labels(labels), columns)
+    return frame_new(columns)
+
+fn from_index_object(value: Json) -> Result[Frame, StdError]:
+    let labels = ordered_keys(value)?
+    var records: List[Json] = []
+    for label in labels:
+        set records = list_push(records, json_get(value, label))
+    let body = frame_from_json_records(records)?
+    return with_labels("index", key_labels(labels), frame_columns(body))
+
+fn from_split(value: Json, tight: Bool) -> Result[Frame, StdError]:
+    if not json_has(value, "columns") or not json_has(value, "data"):
+        return Err(value_error("orient split needs `columns` and `data`"))
+    let names = texts_of(json_get(value, "columns"))?
+    let columns = rows_to_columns(names, json_items(json_get(value, "data")))?
+    if not json_has(value, "index"):
+        return frame_new(columns)
+    let labels = json_items(json_get(value, "index"))
+    if len(labels) != frame_rows_of(columns):
+        return Err(frame_error("E_FRAME_SHAPE", "the index has " + int_to_text(len(labels)) + " labels and the data " + int_to_text(frame_rows_of(columns)) + " rows"))
+    var label_name = "index"
+    if tight and json_has(value, "index_names"):
+        let given = json_items(json_get(value, "index_names"))
+        if len(given) == 1 and is_ok(json_try_text(given[0])):
+            set label_name = json_as_text(given[0])
+    return with_labels(label_name, labels, columns)
+
+fn frame_rows_of(columns: List[Column]) -> Int:
+    if len(columns) == 0:
+        return 0
+    return column_len(columns[0])
+
+fn from_values(value: Json) -> Result[Frame, StdError]:
+    let rows = json_items(value)
+    var width = 0
+    if len(rows) > 0:
+        if json_shape(rows[0]) != "array":
+            return Err(value_error("orient values needs an array of arrays"))
+        set width = json_len(rows[0])
+    var names: List[Text] = []
+    var at = 0
+    while at < width:
+        set names = list_push(names, int_to_text(at))
+        set at = at + 1
+    return frame_new(rows_to_columns(names, rows)?)
+
+# Builds a frame from one JSON value as `DataFrame.from_dict` and `pd.read_json` read it, `orient`
+# naming the layout:
+#   `records`  an array of objects (see `frame_from_json_records`);
+#   `columns`  an object of columns, each an array of values or an object of label to value
+#              (`list` and `dict` are the same); labels become the index column `index`;
+#   `index`    an object of row label to an object of column to value; labels become `index`;
+#   `split`    `{"columns": [...], "data": [[...]], "index": [...]}`, `index` optional;
+#   `tight`    as `split`, with `index_names` naming the index column;
+#   `values`   an array of arrays, the columns named `0`, `1`, ...
+# Kinds are inferred as `frame_from_json_records` does. An unknown orient or a value that does not
+# fit it is `E_FRAME_VALUE`; rows of different lengths are `E_FRAME_SHAPE`.
+pub fn frame_from_json(value: Json, orient: Text) -> Result[Frame, StdError]:
+    if orient == "records":
+        if json_shape(value) != "array":
+            return Err(value_error("orient records needs an array of objects"))
+        return frame_from_json_records(json_items(value))
+    if orient == "columns" or orient == "list" or orient == "dict":
+        if json_shape(value) != "object":
+            return Err(value_error("orient " + orient + " needs an object of columns"))
+        return from_columns_object(value)
+    if orient == "index":
+        if json_shape(value) != "object":
+            return Err(value_error("orient index needs an object of rows"))
+        return from_index_object(value)
+    if orient == "split" or orient == "tight":
+        if json_shape(value) != "object":
+            return Err(value_error("orient " + orient + " needs an object"))
+        return from_split(value, orient == "tight")
+    if orient == "values":
+        if json_shape(value) != "array":
+            return Err(value_error("orient values needs an array of arrays"))
+        return from_values(value)
+    return Err(value_error("unknown orient `" + orient + "`; use records, columns, index, split, tight or values"))
+
+# ---------------------------------------------------------------------------------------------
+# Frame to JSON and rows
+
+fn cell_json(column: Column, row: Int) -> Json:
+    return unwrap(json_parse(column_json_cell(column, row)))
+
+# The columns that are not index columns, in order.
+fn data_columns(frame: Frame) -> List[Column]:
+    var columns: List[Column] = []
+    let labels = frame_index_names(frame)
+    for column in frame_columns(frame):
+        if not list_contains(labels, column_name(column)):
+            set columns = list_push(columns, column)
+    return columns
+
+# The text that labels each row: the position for a frame with no index, the cell for one index
+# column, `(a, b)` for several.
+fn row_labels(frame: Frame) -> List[Text]:
+    var labels: List[Text] = []
+    let index = frame_index_columns(frame)
+    var row = 0
+    while row < frame_rows(frame):
+        if len(index) == 0:
+            set labels = list_push(labels, int_to_text(row))
+        else if len(index) == 1:
+            set labels = list_push(labels, column_cell_text(index[0], row))
+        else:
+            var parts: List[Text] = []
+            for column in index:
+                set parts = list_push(parts, column_cell_text(column, row))
+            set labels = list_push(labels, "(" + text_join_native(parts, ", ") + ")")
+        set row = row + 1
+    return labels
+
+fn row_object(columns: List[Column], row: Int) -> Json:
+    var object = json_object()
+    for column in columns:
+        set object = json_set(object, column_name(column), cell_json(column, row))
+    return object
+
+fn unique_labels(labels: List[Text], orient: Text) -> Result[Unit, StdError]:
+    var seen: Map[Text, Int] = {}
+    for label in labels:
+        if map_has(seen, label):
+            return Err(frame_error("E_FRAME_INDEX", "orient " + orient + " needs unique row labels; `" + label + "` is there twice"))
+        set seen = map_set(seen, label, 1)
+    return Ok(nothing())
+
+fn nothing() -> Unit:
+    let finished = 0
+
+# Every row as a JSON object of column to value, the columns that are not index columns, a missing
+# value `null` (`DataFrame.to_dict("records")`).
+pub fn frame_rows_json(frame: Frame) -> List[Json]:
+    var rows: List[Json] = []
+    let columns = data_columns(frame)
+    var row = 0
+    while row < frame_rows(frame):
+        set rows = list_push(rows, row_object(columns, row))
+        set row = row + 1
+    return rows
+
+# The row at `row` as column name to scalar, the columns that are not index columns
+# (`DataFrame.iloc[i]`). A row out of range is `E_FRAME_INDEX`.
+pub fn frame_row(frame: Frame, row: Int) -> Result[Map[Text, Scalar], StdError]:
+    if row < 0 or row >= frame_rows(frame):
+        return Err(frame_error("E_FRAME_INDEX", "row " + int_to_text(row) + " is outside the frame's " + int_to_text(frame_rows(frame)) + " rows"))
+    var cells: Map[Text, Scalar] = {}
+    for column in data_columns(frame):
+        set cells = map_set(cells, column_name(column), column_get(column, row))
+    return Ok(cells)
+
+# The frame as one JSON value, `orient` naming the layout as `DataFrame.to_dict` does:
+#   `dict`     `{column: {row label: value}}`;
+#   `list`     `{column: [values]}` (`series` is the same);
+#   `split`    `{"index": [labels], "columns": [names], "data": [[values]]}`;
+#   `tight`    as `split`, plus `index_names` and `column_names` (`[null]` when there is none);
+#   `records`  `[{column: value}]`;
+#   `index`    `{row label: {column: value}}`.
+# A row label is the position (`"0"`) when the frame has no index (`split` and `tight` list the
+# index as numbers, or as the index cells, a tuple of them for several index columns); the index
+# columns are not among the columns. `dict` and `index` need unique labels (`E_FRAME_INDEX`); a missing value is `null`,
+# a timestamp its ISO 8601 text. An unknown orient is `E_FRAME_VALUE`.
+pub fn frame_to_json(frame: Frame, orient: Text) -> Result[Json, StdError]:
+    let columns = data_columns(frame)
+    let labels = row_labels(frame)
+    if orient == "records":
+        var rows = json_array()
+        for row in frame_rows_json(frame):
+            set rows = json_push(rows, row)
+        return Ok(rows)
+    if orient == "list" or orient == "series":
+        var result = json_object()
+        for column in columns:
+            var values = json_array()
+            var row = 0
+            while row < column_len(column):
+                set values = json_push(values, cell_json(column, row))
+                set row = row + 1
+            set result = json_set(result, column_name(column), values)
+        return Ok(result)
+    if orient == "dict":
+        let checked = unique_labels(labels, orient)?
+        var result = json_object()
+        for column in columns:
+            var cells = json_object()
+            var row = 0
+            while row < column_len(column):
+                set cells = json_set(cells, labels[row], cell_json(column, row))
+                set row = row + 1
+            set result = json_set(result, column_name(column), cells)
+        return Ok(result)
+    if orient == "index":
+        let checked = unique_labels(labels, orient)?
+        var result = json_object()
+        var row = 0
+        while row < frame_rows(frame):
+            set result = json_set(result, labels[row], row_object(columns, row))
+            set row = row + 1
+        return Ok(result)
+    if orient == "split" or orient == "tight":
+        var result = json_object()
+        var index = json_array()
+        let index_columns = frame_index_columns(frame)
+        var row = 0
+        while row < frame_rows(frame):
+            if len(index_columns) == 0:
+                set index = json_push(index, json_int(row))
+            else if len(index_columns) == 1:
+                set index = json_push(index, cell_json(index_columns[0], row))
+            else:
+                var tuple = json_array()
+                for column in index_columns:
+                    set tuple = json_push(tuple, cell_json(column, row))
+                set index = json_push(index, tuple)
+            set row = row + 1
+        var names = json_array()
+        for column in columns:
+            set names = json_push(names, json_text(column_name(column)))
+        var data = json_array()
+        set row = 0
+        while row < frame_rows(frame):
+            var cells = json_array()
+            for column in columns:
+                set cells = json_push(cells, cell_json(column, row))
+            set data = json_push(data, cells)
+            set row = row + 1
+        set result = json_set(json_set(json_set(result, "index", index), "columns", names), "data", data)
+        if orient == "tight":
+            var index_names = json_array()
+            for name in frame_index_names(frame):
+                set index_names = json_push(index_names, json_text(name))
+            if len(frame_index_names(frame)) == 0:
+                set index_names = json_push(index_names, json_null())
+            set result = json_set(json_set(result, "index_names", index_names), "column_names", json_push(json_array(), json_null()))
+        return Ok(result)
+    return Err(value_error("unknown orient `" + orient + "`; use dict, list, series, split, tight, records or index"))
+
+# ---------------------------------------------------------------------------------------------
+# Arrays
+
+fn array_error(column: Column, row: Int) -> StdError:
+    return value_error("column `" + column_name(column) + "` has a missing value at row " + int_to_text(row) + "; use the _fill form to replace it")
+
+fn column_floats_filled(column: Column, fill: Option[Float64]) -> Result[Array[f64], StdError]:
+    var values = array_f64_zeros([0])
+    if column_kind(column) == "f64":
+        set values = column_floats(column)
+    else if column_kind(column) == "i64":
+        set values = array_to_f64(column_ints(column))
+    else if column_kind(column) == "bool":
+        set values = array_to_f64(array_to_i64(column_flags(column)))
+    else:
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected i64, f64 or bool"))
+    if column_missing(column) == 0:
+        return Ok(values)
+    match fill:
+        Some(value):
+            return Ok(array_where(column_valid(column), values, array_f64_full([column_len(column)], value)))
+        None:
+            let bad = array_not(column_valid(column))
+            return Err(array_error(column, array_argmax(array_to_i64(bad))))
+
+# The values of an `i64`, `f64` or `bool` column as an array of floats (`Series.to_numpy(float)`); a
+# missing value is `E_FRAME_VALUE` naming the row.
+pub fn column_to_array_f64(column: Column) -> Result[Array[f64], StdError]:
+    let none: Option[Float64] = None
+    return column_floats_filled(column, none)
+
+# As `column_to_array_f64`, a missing value becoming `fill`.
+pub fn column_to_array_f64_fill(column: Column, fill: Float64) -> Result[Array[f64], StdError]:
+    return column_floats_filled(column, Some(fill))
+
+fn column_ints_filled(column: Column, fill: Option[Int]) -> Result[Array[i64], StdError]:
+    var values = array_i64_zeros([0])
+    if column_kind(column) == "i64" or column_kind(column) == "timestamp":
+        set values = column_ints(column)
+    else if column_kind(column) == "bool":
+        set values = array_to_i64(column_flags(column))
+    else:
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected i64, bool or timestamp"))
+    if column_missing(column) == 0:
+        return Ok(values)
+    match fill:
+        Some(value):
+            return Ok(array_where(column_valid(column), values, array_i64_full([column_len(column)], value)))
+        None:
+            let bad = array_not(column_valid(column))
+            return Err(array_error(column, array_argmax(array_to_i64(bad))))
+
+# The values of an `i64`, `bool` (0 or 1) or `timestamp` (microseconds) column as an array of
+# integers; a missing value is `E_FRAME_VALUE`.
+pub fn column_to_array_i64(column: Column) -> Result[Array[i64], StdError]:
+    let none: Option[Int] = None
+    return column_ints_filled(column, none)
+
+pub fn column_to_array_i64_fill(column: Column, fill: Int) -> Result[Array[i64], StdError]:
+    return column_ints_filled(column, Some(fill))
+
+fn frame_named(frame: Frame, names: List[Text]) -> Result[List[Column], StdError]:
+    var columns: List[Column] = []
+    for name in names:
+        set columns = list_push(columns, frame_column(frame, name)?)
+    return Ok(columns)
+
+# The named columns as a two-dimensional array of floats, one row per frame row and one column per
+# name (`DataFrame[names].to_numpy(float)`). Columns may be `i64`, `f64` or `bool`; a missing
+# value is `E_FRAME_VALUE`, an unknown name `E_FRAME_COLUMN`.
+pub fn frame_to_array_f64(frame: Frame, names: List[Text]) -> Result[Array[f64], StdError]:
+    var parts: List[Array[f64]] = []
+    for column in frame_named(frame, names)?:
+        set parts = list_push(parts, column_to_array_f64(column)?)
+    return Ok(stack_columns_f64(parts, frame_rows(frame)))
+
+fn stack_columns_f64(parts: List[Array[f64]], rows: Int) -> Array[f64]:
+    if len(parts) == 0:
+        return array_f64_zeros([rows, 0])
+    return array_transpose(array_stack(parts))
+
+# As `frame_to_array_f64`, a missing value becoming `fill`.
+pub fn frame_to_array_f64_fill(frame: Frame, names: List[Text], fill: Float64) -> Result[Array[f64], StdError]:
+    var parts: List[Array[f64]] = []
+    for column in frame_named(frame, names)?:
+        set parts = list_push(parts, column_to_array_f64_fill(column, fill)?)
+    return Ok(stack_columns_f64(parts, frame_rows(frame)))
+
+# The named columns as a two-dimensional array of integers (`i64`, `bool` or `timestamp` columns).
+pub fn frame_to_array_i64(frame: Frame, names: List[Text]) -> Result[Array[i64], StdError]:
+    var parts: List[Array[i64]] = []
+    for column in frame_named(frame, names)?:
+        set parts = list_push(parts, column_to_array_i64(column)?)
+    if len(parts) == 0:
+        return Ok(array_i64_zeros([frame_rows(frame), 0]))
+    return Ok(array_transpose(array_stack(parts)))
+
+fn array_shape_ok(array: Array[f64], names: List[Text]) -> Result[Int, StdError]:
+    let shape = array_shape(array)
+    if len(shape) != 2:
+        return Err(frame_error("E_FRAME_SHAPE", "expected a two-dimensional array, got " + int_to_text(len(shape)) + " dimensions"))
+    if shape[1] != len(names):
+        return Err(frame_error("E_FRAME_SHAPE", "the array has " + int_to_text(shape[1]) + " columns and " + int_to_text(len(names)) + " names were given"))
+    return Ok(shape[0])
+
+# A frame of `f64` columns from a two-dimensional array of floats, one column per name
+# (`DataFrame(ndarray, columns=names)`). The array's second dimension must equal the number of names
+# (`E_FRAME_SHAPE`).
+pub fn frame_from_array_f64(array: Array[f64], names: List[Text]) -> Result[Frame, StdError]:
+    let rows = array_shape_ok(array, names)?
+    var columns: List[Column] = []
+    var at = 0
+    while at < len(names):
+        let column = array_flatten(array_slice_column(array, at))
+        set columns = list_push(columns, column_from_f64(names[at], column, array_bool_zeros([0])))
+        set at = at + 1
+    return frame_new(columns)
+
+fn array_slice_column(array: Array[f64], at: Int) -> Array[f64]:
+    return array_take(array_flatten(array), array_column_positions(array, at))
+
+fn array_column_positions(array: Array[f64], at: Int) -> Array[i64]:
+    let shape = array_shape(array)
+    return array_add_scalar(array_mul_scalar(array_i64_range(0, shape[0], 1), shape[1]), at)
+
+# A frame of `i64` columns from a two-dimensional array of integers.
+pub fn frame_from_array_i64(array: Array[i64], names: List[Text]) -> Result[Frame, StdError]:
+    let shape = array_shape(array)
+    if len(shape) != 2:
+        return Err(frame_error("E_FRAME_SHAPE", "expected a two-dimensional array, got " + int_to_text(len(shape)) + " dimensions"))
+    if shape[1] != len(names):
+        return Err(frame_error("E_FRAME_SHAPE", "the array has " + int_to_text(shape[1]) + " columns and " + int_to_text(len(names)) + " names were given"))
+    var columns: List[Column] = []
+    var at = 0
+    while at < len(names):
+        let positions = array_add_scalar(array_mul_scalar(array_i64_range(0, shape[0], 1), shape[1]), at)
+        set columns = list_push(columns, column_from_i64(names[at], array_take(array_flatten(array), positions), array_bool_zeros([0])))
+        set at = at + 1
+    return frame_new(columns)
+
+# ---------------------------------------------------------------------------------------------
+# Changing kinds
+
+# The dictionary entries (or rows, for a column with no dictionary) of `column` whose cast to
+# `kind` fails, as a mask over the rows: a row is bad when it is present and casting that one
+# row alone is `E_FRAME_VALUE`.
+fn rows_that_do_not_cast(column: Column, kind: Text) -> Array[bool]:
+    let rows = column_len(column)
+    let valid = column_valid(column)
+    var bad: List[Bool] = []
+    let dictionary_coded = column_kind(column) == "text" or column_kind(column) == "json"
+    var verdicts: List[Int] = []
+    if dictionary_coded:
+        var at = 0
+        while at < len(column_dictionary(column)):
+            set verdicts = list_push(verdicts, -1)
+            set at = at + 1
+    var row = 0
+    while row < rows:
+        if not array_get(valid, row):
+            set bad = list_push(bad, false)
+        else if dictionary_coded:
+            let code = array_get(column_codes(column), row)
+            if verdicts[code] < 0:
+                var failed = 0
+                if not is_ok(column_cast(column_take(column, array_i64([row])), kind)):
+                    set failed = 1
+                set verdicts = list_set(verdicts, code, failed)
+            set bad = list_push(bad, verdicts[code] == 1)
+        else:
+            set bad = list_push(bad, not is_ok(column_cast(column_take(column, array_i64([row])), kind)))
+        set row = row + 1
+    return array_bool(bad)
+
+# `column_cast` with a choice of what an unreadable value does, as `astype(errors=)` and
+# `to_numeric(errors=)`: `raise` is `column_cast`; `coerce` turns every value that does not convert
+# (`E_FRAME_VALUE` for that row) into a missing value; `ignore` returns the column unchanged when
+# any value does not convert. A kind that cannot be cast (`E_FRAME_KIND`) is an error whatever
+# `errors` says. Any other `errors` is `E_FRAME_VALUE`.
+pub fn column_cast_with(column: Column, kind: Text, errors: Text) -> Result[Column, StdError]:
+    if errors != "raise" and errors != "coerce" and errors != "ignore":
+        return Err(value_error("errors must be raise, coerce or ignore, not `" + errors + "`"))
+    match column_cast(column, kind):
+        Ok(done):
+            return Ok(done)
+        Err(problem):
+            if problem.code != "E_FRAME_VALUE" or errors == "raise":
+                return Err(problem)
+            if errors == "ignore":
+                return Ok(column)
+            let bad = rows_that_do_not_cast(column, kind)
+            return column_cast(column_with_valid(column, array_and(column_valid(column), array_not(bad))), kind)
+
+# `DataFrame.astype({column: kind})`: the named columns cast with `column_cast_with(..., errors)`
+# (`raise` or `ignore`; `coerce` also works). A name that is not a column is `E_FRAME_COLUMN`.
+pub fn frame_cast_with(frame: Frame, kinds: Map[Text, Text], errors: Text) -> Result[Frame, StdError]:
+    for name in kinds:
+        if not frame_has(frame, name):
+            return Err(frame_error("E_FRAME_COLUMN", "no column named `" + name + "`"))
+    var result = frame
+    for name in kinds:
+        let column = frame_column(frame, name)?
+        set result = unwrap(frame_with_column(result, column_cast_with(column, unwrap(map_get(kinds, name)), errors)?))
+    return Ok(result)
+
+# `DataFrame.astype({column: kind})`: the named columns cast with `column_cast`, the others kept. The
+# error of the first column (in name order) that does not cast is returned.
+pub fn frame_cast(frame: Frame, kinds: Map[Text, Text]) -> Result[Frame, StdError]:
+    return frame_cast_with(frame, kinds, "raise")
+
+fn is_nan_text(entry: Text) -> Bool:
+    let lower = text_lower_native(entry)
+    return lower == "nan" or lower == "<na>" or lower == "none" or lower == "null" or lower == ""
+
+# `pd.to_numeric`: a column of numbers. An `i64`, `f64` or `bool` column is returned as it is, a
+# `timestamp` column becomes `i64` (microseconds), and `text` or `json` is read as numbers after
+# trimming spaces: `i64` when every value is an integer in the 64-bit range, otherwise `f64`. The
+# texts `nan`, `NaN`, `<NA>`, `None`, `null` and the empty text are missing. A value that does not
+# read is `E_FRAME_VALUE` naming the first bad row (`errors` `raise`) or a missing value (`coerce`);
+# any other `errors` is `E_FRAME_VALUE` (pandas 3 dropped `ignore`). `downcast` is `""` (keep the
+# widest kind), `integer`, `signed`, `unsigned` or `float`; any other value is `E_FRAME_VALUE`.
+# Another kind is `E_FRAME_KIND`.
+pub fn column_to_numeric(column: Column, errors: Text, downcast: Text) -> Result[Column, StdError]:
+    if errors != "raise" and errors != "coerce":
+        return Err(value_error("errors must be raise or coerce, not `" + errors + "`"))
+    if downcast != "" and downcast != "integer" and downcast != "signed" and downcast != "unsigned" and downcast != "float":
+        return Err(value_error("downcast must be integer, signed, unsigned or float, not `" + downcast + "`"))
+    let kind = column_kind(column)
+    if kind == "i64" or kind == "f64" or kind == "bool":
+        return Ok(column)
+    if kind == "timestamp":
+        return column_cast(column, "i64")
+    if kind != "text" and kind != "json":
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + ", expected text, json or a number"))
+    var text = column
+    if kind == "json":
+        set text = column_json_to_text(column)
+    var ints: List[Int] = []
+    var floats: List[Float64] = []
+    var status: List[Int] = []
+    for entry in column_dictionary(text):
+        let trimmed = text_trim_native(entry)
+        var done = false
+        if is_nan_text(trimmed):
+            set status = list_push(status, 2)
+            set ints = list_push(ints, 0)
+            set floats = list_push(floats, 0.0)
+            set done = true
+        if not done:
+            match text_parse_integer(trimmed):
+                Ok(number):
+                    if fits_i64(number):
+                        set status = list_push(status, 0)
+                        set ints = list_push(ints, number)
+                        set floats = list_push(floats, int_to_float(number))
+                        set done = true
+                Err(problem):
+                    set done = false
+        if not done:
+            match text_parse_decimal(trimmed):
+                Ok(number):
+                    set status = list_push(status, 1)
+                    set ints = list_push(ints, 0)
+                    set floats = list_push(floats, number)
+                Err(problem):
+                    set status = list_push(status, 3)
+                    set ints = list_push(ints, 0)
+                    set floats = list_push(floats, 0.0)
+    let rows = column_len(text)
+    let valid = column_valid(text)
+    var mask = valid
+    if len(status) == 0:
+        return Ok(column_from_f64(column_name(column), array_f64_zeros([rows]), valid))
+    let per_row = array_take(array_i64(status), column_codes(text))
+    let unreadable = array_and(valid, array_eq_scalar(per_row, 3))
+    if array_any(unreadable):
+        if errors == "raise":
+            let row = array_argmax(array_to_i64(unreadable))
+            return Err(frame_error("E_FRAME_VALUE", "column `" + column_name(column) + "` row " + int_to_text(row) + ": `" + column_cell_text(text, row) + "` is not a number"))
+        set mask = array_and(mask, array_not(unreadable))
+    set mask = array_and(mask, array_ne_scalar(per_row, 2))
+    if array_any(array_and(mask, array_eq_scalar(per_row, 1))):
+        return Ok(column_from_f64(column_name(column), array_take(array_f64(floats), column_codes(text)), mask))
+    return Ok(column_from_i64(column_name(column), array_take(array_i64(ints), column_codes(text)), mask))
+
+# Narrows a text or json column to the narrowest kind every value reads as, as pandas'
+# `infer_objects` and `convert_dtypes` do: `i64`, then `f64`, then `bool` (`true` and `false` in
+# any case), then `timestamp` (RFC 3339). A `json` column becomes `i64`, `f64`, `bool` or `text`
+# when all its present values are of that JSON type (integers and floats together `f64`), and stays
+# `json` when they are mixed or nested. A column with no present value, a column of another kind
+# and a text column of which one value reads as none of the kinds are returned as they are.
+pub fn column_infer_kind(column: Column) -> Column:
+    if column_kind(column) == "json":
+        var values: List[Json] = []
+        var row = 0
+        while row < column_len(column):
+            match column_get_json(column, row):
+                Some(value):
+                    set values = list_push(values, value)
+                None:
+                    set values = list_push(values, json_null())
+            set row = row + 1
+        if column_count(column) == 0:
+            return column
+        let inferred = infer_json_column(column_name(column), values)
+        if column_kind(inferred) == "json":
+            return column
+        return inferred
+    if column_kind(column) != "text" or column_count(column) == 0:
+        return column
+    var used: Map[Text, Int] = {}
+    var row = 0
+    while row < column_len(column):
+        if array_get(column_valid(column), row):
+            set used = map_set(used, column_dictionary(column)[array_get(column_codes(column), row)], 1)
+        set row = row + 1
+    var all_int = true
+    var all_float = true
+    var all_bool = true
+    var all_time = true
+    for entry in used:
+        let trimmed = text_trim_native(entry)
+        match text_parse_integer(trimmed):
+            Ok(number):
+                if not fits_i64(number):
+                    set all_int = false
+            Err(problem):
+                set all_int = false
+        if not is_ok(text_parse_decimal(trimmed)):
+            set all_float = false
+        if entry != "true" and entry != "false" and entry != "True" and entry != "False" and entry != "TRUE" and entry != "FALSE":
+            set all_bool = false
+        if not is_ok(parse_timestamp(entry)):
+            set all_time = false
+    if all_int:
+        return unwrap(column_cast(column, "i64"))
+    if all_float:
+        return unwrap(column_cast(column, "f64"))
+    if all_bool:
+        var entry_flags: List[Bool] = []
+        for entry in column_dictionary(column):
+            set entry_flags = list_push(entry_flags, entry == "true" or entry == "True" or entry == "TRUE")
+        return column_from_bool(column_name(column), array_take(array_bool(entry_flags), column_codes(column)), column_valid(column))
+    if all_time:
+        return unwrap(column_cast(column, "timestamp"))
+    return column
+
+# `column_infer_kind` on every column of the frame.
+pub fn frame_infer_kinds(frame: Frame) -> Frame:
+    var result = frame
+    for column in frame_columns(frame):
+        let inferred = column_infer_kind(column)
+        if column_kind(inferred) != column_kind(column):
+            set result = unwrap(frame_with_column(result, inferred))
+    return result
+
+# ---------------------------------------------------------------------------------------------
+# Series and frames, and the top-level helpers
+
+# A frame of the one column (`Series.to_frame`).
+pub fn column_to_frame(column: Column) -> Frame:
+    return unwrap(frame_new([column]))
+
+# The one column of a frame that has exactly one column besides its index columns
+# (`DataFrame.squeeze(axis=1)`); any other number is `E_FRAME_SHAPE`.
+pub fn frame_squeeze(frame: Frame) -> Result[Column, StdError]:
+    let columns = data_columns(frame)
+    if len(columns) != 1:
+        return Err(frame_error("E_FRAME_SHAPE", "squeeze needs a frame with one column, this one has " + int_to_text(len(columns))))
+    return Ok(columns[0])
+
+# The result of `column_factorize`: `codes` is an `i64` column of positions into `uniques`, -1 for a
+# missing value; `uniques` has each distinct present value once.
+pub record Factorized:
+    codes: Column
+    uniques: Column
+
+# `pd.factorize`: each value's position among the distinct values, as codes. `uniques` lists the
+# distinct values in the order they first appear (ascending when `sort`), a missing value getting
+# the code -1 and no place in `uniques`. The kinds that can be keys (`i64`, `f64`, `bool`,
+# `timestamp`, `text`, `json`) work; another kind is `E_FRAME_KIND`.
+pub fn column_factorize(column: Column, sort: Bool) -> Result[Factorized, StdError]:
+    let kind = column_kind(column)
+    if kind != "i64" and kind != "f64" and kind != "bool" and kind != "timestamp" and kind != "text" and kind != "json":
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + ", which cannot be factorized"))
+    let rows = column_len(column)
+    let valid = column_valid(column)
+    var positions = array_filter(array_i64_range(0, rows, 1), valid)
+    var found = array_i64_zeros([0])
+    if kind == "f64":
+        set found = array_factorize(array_filter(column_floats(column), valid))
+    else if kind == "bool":
+        set found = array_factorize(array_filter(array_to_i64(column_flags(column)), valid))
+    else if kind == "text" or kind == "json":
+        set found = array_factorize(array_filter(column_codes(column), valid))
+    else:
+        set found = array_factorize(array_filter(column_ints(column), valid))
+    var first: List[Int] = []
+    var at = 0
+    while at < array_size(found):
+        if array_get(found, at) == len(first):
+            set first = list_push(first, array_get(positions, at))
+        set at = at + 1
+    var uniques = column_take(column, array_i64(first))
+    if sort and len(first) > 1:
+        var order = array_i64_zeros([0])
+        if kind == "f64":
+            set order = array_argsort(column_floats(uniques))
+        else if kind == "bool":
+            set order = array_argsort(array_to_i64(column_flags(uniques)))
+        else if kind == "text" or kind == "json":
+            var entries: List[Text] = []
+            var item = 0
+            while item < column_len(uniques):
+                set entries = list_push(entries, column_dictionary(uniques)[array_get(column_codes(uniques), item)])
+                set item = item + 1
+            set order = array_i64(list_argsort(entries))
+        else:
+            set order = array_argsort(column_ints(uniques))
+        let rank = array_argsort(order)
+        set found = array_take(rank, found)
+        set uniques = column_take(uniques, order)
+    var codes = array_i64_full([rows], -1)
+    if array_size(found) > 0:
+        let index = array_clip(array_sub_scalar(array_cumsum(array_to_i64(valid)), 1), 0, array_size(found) - 1)
+        set codes = array_where(valid, array_take(found, index), codes)
+    return Ok(Factorized(column_from_i64(column_name(column), codes, array_bool_zeros([0])), uniques))
+
+# A mask of the rows that hold a value: the opposite of `column_is_missing`.
+pub fn column_not_missing(column: Column) -> Array[bool]:
+    return column_valid(column)
+
+fn mask_frame(frame: Frame, present: Bool) -> Frame:
+    var columns: List[Column] = []
+    for name in frame_index_names(frame):
+        set columns = list_push(columns, unwrap(frame_column(frame, name)))
+    for column in data_columns(frame):
+        var mask = column_valid(column)
+        if not present:
+            set mask = array_not(mask)
+        set columns = list_push(columns, column_from_bool(column_name(column), mask, array_bool_zeros([0])))
+    return unwrap(frame_with_index(unwrap(frame_new(columns)), frame_index_names(frame)))
+
+# A frame of `bool` columns, true where the frame has no value (`DataFrame.isna()`); the index
+# columns are kept as they are.
+pub fn frame_is_missing(frame: Frame) -> Frame:
+    return mask_frame(frame, false)
+
+# `DataFrame.notna()`: true where the frame has a value.
+pub fn frame_not_missing(frame: Frame) -> Frame:
+    return mask_frame(frame, true)
+
+# The columns one after another as one column named like the first (`pd.concat` of Series): the
+# same kind in every one (`E_FRAME_SHAPE` otherwise), the parameters they agree on kept. No column
+# is `E_FRAME_SHAPE`.
+pub fn column_concat(columns: List[Column]) -> Result[Column, StdError]:
+    if len(columns) == 0:
+        return Err(frame_error("E_FRAME_SHAPE", "column_concat needs at least one column"))
+    var frames: List[Frame] = []
+    for column in columns:
+        set frames = list_push(frames, column_to_frame(column_rename(column, column_name(columns[0]))))
+    return frame_column(frame_concat(frames)?, column_name(columns[0]))

@@ -1,4 +1,6 @@
 import "src/lib.gu"
+import "src/reduce.gu"
+import "src/convert.gu"
 import "src/options.gu"
 import "src/kinds.gu"
 import "src/scalar.gu"
@@ -1933,3 +1935,647 @@ fn test_json_column_writes_to_csv_jsonl_parquet_and_show() -> Unit:
     assert(column_kind(j) == "text")
     assert(column_get_text(j, 0) == st("1") and column_get_text(j, 1) == st("a b") and not is_some(column_get_text(j, 2)) and column_get_text(j, 3) == st("{\"k\":2}"))
     assert(len(frame_show(frame, 10)) > 0)
+
+fn cell_texts(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn parsed(text: Text) -> Json:
+    return unwrap(json_parse(text))
+
+fn canon(text: Text) -> Text:
+    return json_stringify(parsed(text))
+
+fn json_cells_of(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_json_cell(column, row))
+        set row = row + 1
+    return out
+
+fn frame_code(result: Result[Frame, StdError]) -> Text:
+    match result:
+        Ok(frame):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn column_code(result: Result[Column, StdError]) -> Text:
+    match result:
+        Ok(column):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn json_code(result: Result[Json, StdError]) -> Text:
+    match result:
+        Ok(value):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn array_f64_code(result: Result[Array[f64], StdError]) -> Text:
+    match result:
+        Ok(value):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn array_i64_code(result: Result[Array[i64], StdError]) -> Text:
+    match result:
+        Ok(value):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn gc(frame: Frame, name: Text) -> Column:
+    return unwrap(frame_column(frame, name))
+
+fn from_text(text: Text, orient: Text) -> Result[Frame, StdError]:
+    return frame_from_json(parsed(text), orient)
+
+fn mixed_frame() -> Frame:
+    let b = column_text_opt("b", [Some("x"), None])
+    return unwrap(frame_new([column_i64("a", [1, 2]), b, column_f64("c", [1.5, 2.5])]))
+
+# CON-01 from records and dicts
+
+fn test_from_json_records_infers_kinds_as_pandas() -> Unit:
+    # pandas: a float64 [1.0, 2.5, NaN], b str [x, NaN, y], c object [NaN, True, False]
+    let frame = unwrap(frame_from_json_records(json_items_of("[{\"a\":1,\"b\":\"x\"},{\"a\":2.5,\"c\":true},{\"b\":\"y\",\"c\":false}]")))
+    assert(frame_names(frame) == ["a", "b", "c"])
+    assert(column_kind(gc(frame, "a")) == "f64" and cell_texts(gc(frame, "a")) == ["1.0", "2.5", "NA"])
+    assert(column_kind(gc(frame, "b")) == "text" and cell_texts(gc(frame, "b")) == ["x", "NA", "y"])
+    assert(column_kind(gc(frame, "c")) == "bool" and cell_texts(gc(frame, "c")) == ["NA", "true", "false"])
+    # pandas: a float64 [1.0, 2.0, NaN]; frames keeps integers with a gap as i64
+    let gap = unwrap(frame_from_json_records(json_items_of("[{\"a\":1},{\"a\":2},{\"a\":null}]")))
+    assert(column_kind(gc(gap, "a")) == "i64" and cell_texts(gc(gap, "a")) == ["1", "2", "NA"])
+    # pandas: object columns
+    let mixed = unwrap(frame_from_json_records(json_items_of("[{\"a\":1},{\"a\":\"x\"}]")))
+    assert(column_kind(gc(mixed, "a")) == "json" and json_cells_of(gc(mixed, "a")) == ["1", "\"x\""])
+    let nested = unwrap(frame_from_json_records(json_items_of("[{\"a\":[1]},{\"a\":{\"k\":1}}]")))
+    assert(column_kind(gc(nested, "a")) == "json" and json_cells_of(gc(nested, "a")) == ["[1]", "{\"k\":1}"])
+    assert(frame_code(frame_from_json_records(json_items_of("[1, 2]"))) == "E_FRAME_VALUE")
+    assert(frame_rows(unwrap(frame_from_json_records([]))) == 0)
+
+fn json_items_of(text: Text) -> List[Json]:
+    var out: List[Json] = []
+    let value = parsed(text)
+    var at = 0
+    while at < json_len(value):
+        set out = list_push(out, json_index(value, at))
+        set at = at + 1
+    return out
+
+fn test_from_json_columns_and_dict_of_dicts() -> Unit:
+    let lists = unwrap(from_text("{\"a\":[1,2],\"b\":[\"x\",\"y\"]}", "columns"))
+    assert(column_kind(gc(lists, "a")) == "i64" and cell_texts(gc(lists, "a")) == ["1", "2"])
+    assert(cell_texts(gc(lists, "b")) == ["x", "y"] and not frame_has_index(lists))
+    # pandas: index [y, x, z]; a [2, 1, NaN]; b [NaN, 3, 4]
+    let dicts = unwrap(from_text("{\"a\":{\"y\":2,\"x\":1},\"b\":{\"z\":4,\"x\":3}}", "dict"))
+    assert(frame_names(dicts) == ["index", "a", "b"] and frame_index_names(dicts) == ["index"])
+    assert(cell_texts(gc(dicts, "index")) == ["y", "x", "z"])
+    assert(cell_texts(gc(dicts, "a")) == ["2", "1", "NA"] and cell_texts(gc(dicts, "b")) == ["NA", "3", "4"])
+    assert(frame_code(from_text("{\"a\":1}", "columns")) == "E_FRAME_VALUE")
+    assert(frame_code(from_text("[1]", "columns")) == "E_FRAME_VALUE")
+    assert(frame_code(from_text("{\"a\":[1,2],\"b\":[1]}", "columns")) == "E_FRAME_SHAPE")
+
+fn test_from_json_index_split_tight_and_values() -> Unit:
+    let by_row = unwrap(from_text("{\"r1\":{\"a\":1,\"b\":\"x\"},\"r2\":{\"a\":2,\"b\":\"y\"}}", "index"))
+    assert(frame_index_names(by_row) == ["index"] and cell_texts(gc(by_row, "index")) == ["r1", "r2"])
+    assert(cell_texts(gc(by_row, "a")) == ["1", "2"] and cell_texts(gc(by_row, "b")) == ["x", "y"])
+    let split = unwrap(from_text("{\"data\":[[1,\"x\"],[2,\"y\"]],\"columns\":[\"a\",\"b\"],\"index\":[\"r1\",\"r2\"]}", "split"))
+    assert(frame_equal(split, by_row))
+    let bare = unwrap(from_text("{\"data\":[[1,\"x\"],[2,\"y\"]],\"columns\":[\"a\",\"b\"]}", "split"))
+    assert(frame_names(bare) == ["a", "b"] and not frame_has_index(bare))
+    let tight = unwrap(from_text("{\"data\":[[1,\"x\"]],\"columns\":[\"a\",\"b\"],\"index\":[7],\"index_names\":[\"id\"],\"column_names\":[null]}", "tight"))
+    assert(frame_names(tight) == ["id", "a", "b"] and frame_index_names(tight) == ["id"] and cell_texts(gc(tight, "id")) == ["7"])
+    # pandas DataFrame([[1, 2.5], [3, 4.5]]): columns 0 int64 [1, 3], 1 float64 [2.5, 4.5]
+    let values = unwrap(from_text("[[1,2.5],[3,4.5]]", "values"))
+    assert(frame_names(values) == ["0", "1"] and column_kind(gc(values, "0")) == "i64" and column_kind(gc(values, "1")) == "f64")
+    assert(cell_texts(gc(values, "1")) == ["2.5", "4.5"])
+    assert(frame_code(from_text("{\"data\":[[1,2,3]],\"columns\":[\"a\",\"b\"]}", "split")) == "E_FRAME_SHAPE")
+    assert(frame_code(from_text("{\"data\":[[1]],\"columns\":[\"a\"],\"index\":[1,2]}", "split")) == "E_FRAME_SHAPE")
+    assert(frame_code(from_text("{\"columns\":[\"a\"]}", "split")) == "E_FRAME_VALUE")
+    assert(frame_code(from_text("[]", "nonsense")) == "E_FRAME_VALUE")
+    assert(frame_code(from_text("{}", "records")) == "E_FRAME_VALUE")
+
+# CON-02 to records, dicts and rows
+
+fn test_frame_to_json_matches_pandas_to_dict() -> Unit:
+    let frame = mixed_frame()
+    assert(json_stringify(unwrap(frame_to_json(frame, "dict"))) == canon("{\"a\":{\"0\":1,\"1\":2},\"b\":{\"0\":\"x\",\"1\":null},\"c\":{\"0\":1.5,\"1\":2.5}}"))
+    assert(json_stringify(unwrap(frame_to_json(frame, "list"))) == canon("{\"a\":[1,2],\"b\":[\"x\",null],\"c\":[1.5,2.5]}"))
+    assert(json_stringify(unwrap(frame_to_json(frame, "series"))) == canon("{\"a\":[1,2],\"b\":[\"x\",null],\"c\":[1.5,2.5]}"))
+    assert(json_stringify(unwrap(frame_to_json(frame, "records"))) == canon("[{\"a\":1,\"b\":\"x\",\"c\":1.5},{\"a\":2,\"b\":null,\"c\":2.5}]"))
+    assert(json_stringify(unwrap(frame_to_json(frame, "index"))) == canon("{\"0\":{\"a\":1,\"b\":\"x\",\"c\":1.5},\"1\":{\"a\":2,\"b\":null,\"c\":2.5}}"))
+    assert(json_stringify(unwrap(frame_to_json(frame, "split"))) == canon("{\"columns\":[\"a\",\"b\",\"c\"],\"data\":[[1,\"x\",1.5],[2,null,2.5]],\"index\":[0,1]}"))
+    assert(json_stringify(unwrap(frame_to_json(frame, "tight"))) == canon("{\"column_names\":[null],\"columns\":[\"a\",\"b\",\"c\"],\"data\":[[1,\"x\",1.5],[2,null,2.5]],\"index\":[0,1],\"index_names\":[null]}"))
+    assert(json_code(frame_to_json(frame, "nonsense")) == "E_FRAME_VALUE")
+
+fn test_frame_to_json_with_an_index() -> Unit:
+    # pandas: frame.set_index("b").to_dict("records") drops the index; "split" lists it
+    let keyed = unwrap(frame_with_index(mixed_frame(), ["b"]))
+    assert(json_stringify(unwrap(frame_to_json(keyed, "records"))) == canon("[{\"a\":1,\"c\":1.5},{\"a\":2,\"c\":2.5}]"))
+    assert(json_stringify(unwrap(frame_to_json(keyed, "split"))) == canon("{\"columns\":[\"a\",\"c\"],\"data\":[[1,1.5],[2,2.5]],\"index\":[\"x\",null]}"))
+    let named = unwrap(frame_with_index(unwrap(frame_new([column_text("k", ["p", "q"]), column_i64("v", [1, 2])])), ["k"]))
+    assert(json_stringify(unwrap(frame_to_json(named, "dict"))) == canon("{\"v\":{\"p\":1,\"q\":2}}"))
+    assert(json_stringify(unwrap(frame_to_json(named, "index"))) == canon("{\"p\":{\"v\":1},\"q\":{\"v\":2}}"))
+    assert(json_stringify(unwrap(frame_to_json(named, "tight"))) == canon("{\"column_names\":[null],\"columns\":[\"v\"],\"data\":[[1],[2]],\"index\":[\"p\",\"q\"],\"index_names\":[\"k\"]}"))
+    let twice = unwrap(frame_with_index(unwrap(frame_new([column_text("k", ["p", "p"]), column_i64("v", [1, 2])])), ["k"]))
+    assert(json_code(frame_to_json(twice, "dict")) == "E_FRAME_INDEX")
+    assert(json_code(frame_to_json(twice, "index")) == "E_FRAME_INDEX")
+    assert(json_code(frame_to_json(twice, "records")) == "ok")
+    let pair = unwrap(frame_with_index(unwrap(frame_new([column_text("k", ["p", "q"]), column_i64("j", [1, 2]), column_i64("v", [1, 2])])), ["k", "j"]))
+    assert(json_stringify(unwrap(frame_to_json(pair, "split"))) == canon("{\"columns\":[\"v\"],\"data\":[[1],[2]],\"index\":[[\"p\",1],[\"q\",2]]}"))
+    assert(json_stringify(unwrap(frame_to_json(pair, "dict"))) == canon("{\"v\":{\"(p, 1)\":1,\"(q, 2)\":2}}"))
+
+fn test_frame_json_round_trips() -> Unit:
+    let frame = mixed_frame()
+    assert(frame_equal(unwrap(frame_from_json(unwrap(frame_to_json(frame, "records")), "records")), frame))
+    assert(frame_equal(unwrap(frame_from_json(unwrap(frame_to_json(frame, "list")), "columns")), frame))
+    let keyed = unwrap(frame_new([column_text("id", ["r1", "r2"]), column_i64("a", [1, 2])]))
+    let indexed = unwrap(frame_with_index(keyed, ["id"]))
+    let back = unwrap(frame_from_json(unwrap(frame_to_json(indexed, "index")), "index"))
+    assert(cell_texts(gc(back, "a")) == ["1", "2"] and cell_texts(gc(back, "index")) == ["r1", "r2"])
+    let split = unwrap(frame_from_json(unwrap(frame_to_json(indexed, "split")), "split"))
+    assert(cell_texts(gc(split, "a")) == ["1", "2"] and cell_texts(gc(split, "index")) == ["r1", "r2"])
+    assert(len(frame_rows_json(frame)) == 2)
+    assert(json_stringify(frame_rows_json(frame)[1]) == canon("{\"a\":2,\"b\":null,\"c\":2.5}"))
+    let when = unwrap(frame_new([column_timestamp("t", [Instant(1709288430000000)])]))
+    assert(json_stringify(unwrap(frame_to_json(when, "records"))) == canon("[{\"t\":\"2024-03-01T10:20:30.000\"}]"))
+
+fn test_frame_row_reads_the_cells_of_one_row() -> Unit:
+    let frame = mixed_frame()
+    let row = unwrap(frame_row(frame, 1))
+    assert(len(row) == 3)
+    assert(unwrap(map_get(row, "a")).int == 2 and unwrap(map_get(row, "b")).missing and unwrap(map_get(row, "c")).float == 2.5)
+    let keyed = unwrap(frame_with_index(frame, ["a"]))
+    assert(len(unwrap(frame_row(keyed, 0))) == 2)
+    match frame_row(frame, 2):
+        Ok(cells):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_INDEX")
+
+# CON-03 arrays
+
+fn numbers_frame() -> Frame:
+    return unwrap(frame_new([column_i64("a", [1, 2, 3]), column_f64("b", [0.5, 1.5, 2.5]), column_bool("c", [true, false, true])]))
+
+fn test_to_array_matches_pandas_to_numpy() -> Unit:
+    # pandas to_numpy(float): [[1, .5, 1], [2, 1.5, 0], [3, 2.5, 1]]
+    let floats = unwrap(frame_to_array_f64(numbers_frame(), ["a", "b", "c"]))
+    assert(array_shape(floats) == [3, 3])
+    assert(array_to_list(array_flatten(floats)) == [1.0, 0.5, 1.0, 2.0, 1.5, 0.0, 3.0, 2.5, 1.0])
+    # pandas to_numpy(int64) of a and c: [[1, 1], [2, 0], [3, 1]]
+    let ints = unwrap(frame_to_array_i64(numbers_frame(), ["a", "c"]))
+    assert(array_shape(ints) == [3, 2])
+    assert(array_to_list(array_flatten(ints)) == [1, 1, 2, 0, 3, 1])
+    assert(array_shape(unwrap(frame_to_array_f64(numbers_frame(), ["b"]))) == [3, 1])
+    assert(array_shape(unwrap(frame_to_array_f64(numbers_frame(), []))) == [3, 0])
+    assert(array_to_list(unwrap(column_to_array_f64(gc(numbers_frame(), "a")))) == [1.0, 2.0, 3.0])
+    assert(array_to_list(unwrap(column_to_array_i64(gc(numbers_frame(), "c")))) == [1, 0, 1])
+    let stamps = unwrap(frame_new([column_timestamp("t", [Instant(5), Instant(7)])]))
+    assert(array_to_list(array_flatten(unwrap(frame_to_array_i64(stamps, ["t"])))) == [5, 7])
+
+fn test_to_array_refuses_missing_and_wrong_kinds_unless_filled() -> Unit:
+    let gappy = unwrap(frame_new([column_f64_opt("x", [Some(1.0), None, Some(3.0)]), column_text("t", ["a", "b", "c"])]))
+    assert(array_f64_code(frame_to_array_f64(gappy, ["x"])) == "E_FRAME_VALUE")
+    assert(array_to_list(array_flatten(unwrap(frame_to_array_f64_fill(gappy, ["x"], -1.0)))) == [1.0, -1.0, 3.0])
+    assert(array_f64_code(frame_to_array_f64(gappy, ["t"])) == "E_FRAME_KIND")
+    assert(array_f64_code(frame_to_array_f64(gappy, ["nope"])) == "E_FRAME_COLUMN")
+    assert(array_i64_code(frame_to_array_i64(numbers_frame(), ["b"])) == "E_FRAME_KIND")
+    assert(array_to_list(unwrap(column_to_array_i64_fill(column_i64_opt("n", [Some(4), None]), 0))) == [4, 0])
+    assert(array_f64_code(column_to_array_f64(column_i64_opt("n", [Some(4), None]))) == "E_FRAME_VALUE")
+
+fn test_from_array_builds_one_column_per_name() -> Unit:
+    let grid = array_reshape(array_f64([1.0, 0.5, 2.0, 1.5, 3.0, 2.5]), [3, 2])
+    let frame = unwrap(frame_from_array_f64(grid, ["x", "y"]))
+    assert(frame_rows(frame) == 3 and frame_names(frame) == ["x", "y"])
+    assert(cell_texts(gc(frame, "x")) == ["1.0", "2.0", "3.0"] and cell_texts(gc(frame, "y")) == ["0.5", "1.5", "2.5"])
+    assert(frame_equal(unwrap(frame_from_array_f64(unwrap(frame_to_array_f64(frame, ["x", "y"])), ["x", "y"])), frame))
+    assert(frame_code(frame_from_array_f64(grid, ["x"])) == "E_FRAME_SHAPE")
+    assert(frame_code(frame_from_array_f64(array_f64([1.0, 2.0]), ["x"])) == "E_FRAME_SHAPE")
+    let whole = array_reshape(array_i64([1, 2, 3, 4]), [2, 2])
+    let ints = unwrap(frame_from_array_i64(whole, ["p", "q"]))
+    assert(cell_texts(gc(ints, "p")) == ["1", "3"] and cell_texts(gc(ints, "q")) == ["2", "4"])
+    assert(frame_code(frame_from_array_i64(whole, ["p"])) == "E_FRAME_SHAPE")
+
+# CON-04, CON-06, CON-07 casts
+
+fn test_cast_pairs_match_pandas_astype() -> Unit:
+    # pandas astype(bool): ["a", "", "False", "0"] -> true false true true
+    assert(cell_texts(unwrap(column_cast(column_text("t", ["a", "", "False", "0"]), "bool"))) == ["true", "false", "true", "true"])
+    assert(cell_texts(unwrap(column_cast(column_text_opt("t", [Some("a"), None]), "bool"))) == ["true", "NA"])
+    # [0.0, 1.5, -2.0] -> false true true
+    assert(cell_texts(unwrap(column_cast(column_f64("f", [0.0, 1.5, -2.0]), "bool"))) == ["false", "true", "true"])
+    # [True, False] -> 1.0 0.0
+    assert(cell_texts(unwrap(column_cast(column_bool("b", [true, false]), "f64"))) == ["1.0", "0.0"])
+    assert(column_code(column_cast(column_f64("f", [1.0]), "timestamp")) == "E_FRAME_KIND")
+
+fn test_cast_to_and_from_json() -> Unit:
+    let nested = column_list_i64("l", [[1, 2], []])
+    let json = unwrap(column_cast(nested, "json"))
+    assert(column_kind(json) == "json" and json_cells_of(json) == ["[1,2]", "[]"])
+    let numbers = unwrap(column_cast(column_f64("f", [1.5, 2.0]), "json"))
+    assert(json_cells_of(numbers) == ["1.5", "2.0"])
+    let stamps = unwrap(column_cast(column_timestamp("t", [Instant(1709288430000000)]), "json"))
+    assert(json_cells_of(stamps) == ["\"2024-03-01T10:20:30.000\""])
+    let mixed = column_json("j", [json_int(1), json_text("2"), json_bool(true), json_text("")])
+    assert(cell_texts(unwrap(column_cast(mixed, "text"))) == ["1", "2", "true", ""])
+    assert(cell_texts(unwrap(column_cast(mixed, "bool"))) == ["true", "true", "true", "false"])
+    let truthy = column_json("j", [json_int(0), json_int(1), json_text(""), json_text("a"), json_array(), json_bool(false), json_float(0.0)])
+    assert(cell_texts(unwrap(column_cast(truthy, "bool"))) == ["false", "true", "false", "true", "false", "false", "false"])
+    assert(cell_texts(unwrap(column_cast(column_json("j", [json_int(1), json_text("2")]), "i64"))) == ["1", "2"])
+    assert(cell_texts(unwrap(column_cast(column_json("j", [json_float(1.5), json_text("2")]), "f64"))) == ["1.5", "2.0"])
+    assert(column_code(column_cast(column_json("j", [json_int(1), json_text("x")]), "i64")) == "E_FRAME_VALUE")
+    assert(column_kind(unwrap(column_cast(column_json("j", [json_text("2024-03-01T10:20:30Z")]), "timestamp"))) == "timestamp")
+    assert(column_equal(unwrap(column_cast(unwrap(column_cast(column_i64("n", [1, 2]), "json")), "i64")), column_i64("n", [1, 2])))
+    assert(column_kind(unwrap(column_cast(column_json("j", [json_int(1)]), "json"))) == "json")
+
+fn test_frame_cast_maps_names_to_kinds() -> Unit:
+    # pandas astype({"a": "float64"})
+    let frame = mixed_frame()
+    let cast = unwrap(frame_cast(frame, kinds_of("a", "f64")))
+    assert(column_kind(gc(cast, "a")) == "f64" and cell_texts(gc(cast, "a")) == ["1.0", "2.0"] and column_kind(gc(cast, "c")) == "f64")
+    assert(frame_code(frame_cast(frame, kinds_of("nope", "f64"))) == "E_FRAME_COLUMN")
+    assert(frame_code(frame_cast(frame, kinds_of("b", "i64"))) == "E_FRAME_VALUE")
+    assert(frame_code(frame_cast(frame, kinds_of("a", "decimal"))) == "E_FRAME_KIND")
+    # errors="ignore" returns the column unchanged when a value does not convert
+    let texts = unwrap(frame_new([column_text("t", ["1", "bad"])]))
+    let ignored = unwrap(frame_cast_with(texts, kinds_of("t", "i64"), "ignore"))
+    assert(frame_equal(ignored, texts))
+    let coerced = unwrap(frame_cast_with(texts, kinds_of("t", "i64"), "coerce"))
+    assert(cell_texts(gc(coerced, "t")) == ["1", "NA"] and column_kind(gc(coerced, "t")) == "i64")
+    assert(frame_code(frame_cast_with(texts, kinds_of("t", "i64"), "sometimes")) == "E_FRAME_VALUE")
+    assert(frame_code(frame_cast_with(texts, kinds_of("t", "decimal"), "coerce")) == "E_FRAME_KIND")
+
+fn kinds_of(name: Text, kind: Text) -> Map[Text, Text]:
+    let none: Map[Text, Text] = {}
+    return map_set(none, name, kind)
+
+fn test_column_cast_with_coerces_per_value() -> Unit:
+    # pandas to_numeric(["7", "bad"], errors="coerce") -> 7.0, NaN
+    assert(cell_texts(unwrap(column_cast_with(column_text("t", ["7", "bad", "7", "9"]), "i64", "coerce"))) == ["7", "NA", "7", "9"])
+    assert(cell_texts(unwrap(column_cast_with(column_f64("f", [1.5, 1.0e30, -2.5]), "i64", "coerce"))) == ["1", "NA", "-2"])
+    assert(cell_texts(unwrap(column_cast_with(column_text_opt("t", [Some("2"), None, Some("x")]), "f64", "coerce"))) == ["2.0", "NA", "NA"])
+    assert(column_code(column_cast_with(column_text("t", ["x"]), "i64", "raise")) == "E_FRAME_VALUE")
+    assert(column_equal(unwrap(column_cast_with(column_text("t", ["x"]), "i64", "ignore")), column_text("t", ["x"])))
+    assert(column_code(column_cast_with(column_text("t", ["x"]), "i64", "never")) == "E_FRAME_VALUE")
+
+fn test_to_numeric_matches_pandas() -> Unit:
+    # pandas: ["1", " 2 ", "-3"] -> int64; ["1", "2.5", "1e3"] -> float64 1.0 2.5 1000.0
+    let ints = unwrap(column_to_numeric(column_text("t", ["1", " 2 ", "-3"]), "raise", ""))
+    assert(column_kind(ints) == "i64" and cell_texts(ints) == ["1", "2", "-3"])
+    let floats = unwrap(column_to_numeric(column_text("t", ["1", "2.5", "1e3"]), "raise", ""))
+    assert(column_kind(floats) == "f64" and cell_texts(floats) == ["1.0", "2.5", "1000.0"])
+    # coerce: ["1", "x", "3", None, "nan"] -> 1.0 NaN 3.0 NaN NaN
+    let coerced = unwrap(column_to_numeric(column_text_opt("t", [Some("1"), Some("x"), Some("3"), None, Some("nan")]), "coerce", ""))
+    assert(cell_texts(coerced) == ["1", "NA", "3", "NA", "NA"])
+    # raise: ValueError for a bad value, naming the row
+    match column_to_numeric(column_text("t", ["1", "x"]), "raise", ""):
+        Ok(column):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_VALUE" and text_find(problem.message, "row 1", 0) >= 0)
+    # pandas 3 dropped errors="ignore"
+    assert(column_code(column_to_numeric(column_text("t", ["1"]), "ignore", "")) == "E_FRAME_VALUE")
+    assert(column_code(column_to_numeric(column_text("t", ["1"]), "raise", "tiny")) == "E_FRAME_VALUE")
+    for mode in ["", "integer", "signed", "unsigned", "float"]:
+        assert(column_code(column_to_numeric(column_text("t", ["1"]), "raise", mode)) == "ok")
+    assert(column_equal(unwrap(column_to_numeric(column_i64("n", [1, 2]), "raise", "")), column_i64("n", [1, 2])))
+    assert(column_kind(unwrap(column_to_numeric(column_timestamp("t", [Instant(5)]), "raise", ""))) == "i64")
+    assert(column_kind(unwrap(column_to_numeric(column_bool("b", [true]), "raise", ""))) == "bool")
+    assert(cell_texts(unwrap(column_to_numeric(column_json("j", [json_int(1), json_text("2")]), "raise", ""))) == ["1", "2"])
+    assert(column_code(column_to_numeric(column_bytes("b", [bytes_from_text("a")]), "raise", "")) == "E_FRAME_KIND")
+    assert(column_code(column_to_numeric(column_text("t", ["99999999999999999999"]), "raise", "")) == "ok")
+    assert(column_kind(unwrap(column_to_numeric(column_text("t", ["99999999999999999999"]), "raise", ""))) == "f64")
+
+# CON-05 inference
+
+fn test_infer_kinds_narrows_text_and_json_columns() -> Unit:
+    # pandas read_csv: i int64, f float64, b bool, t str, m str
+    let csv = unwrap(frame_new([column_text("i", ["1", "2", "-3"]), column_text("f", ["1.5", "2", "1e3"]), column_text("b", ["true", "False", "TRUE"]), column_text("t", ["a", "b", "c"]), column_text("m", ["1", "x", "2.5"])]))
+    let inferred = frame_infer_kinds(csv)
+    assert(frame_kinds(inferred) == kinds_map(["i", "f", "b", "t", "m"], ["i64", "f64", "bool", "text", "text"]))
+    assert(cell_texts(gc(inferred, "i")) == ["1", "2", "-3"] and cell_texts(gc(inferred, "f")) == ["1.5", "2.0", "1000.0"])
+    assert(cell_texts(gc(inferred, "b")) == ["true", "false", "true"])
+    let stamps = column_infer_kind(column_text("t", ["2024-03-01T10:20:30Z", "2024-03-02T00:00:00Z"]))
+    assert(column_kind(stamps) == "timestamp")
+    let gap = column_infer_kind(column_text_opt("t", [Some("4"), None]))
+    assert(column_kind(gap) == "i64" and cell_texts(gap) == ["4", "NA"])
+    assert(column_kind(column_infer_kind(column_text_opt("t", [None, None]))) == "text")
+    assert(column_kind(column_infer_kind(column_i64("n", [1]))) == "i64")
+
+fn kinds_map(names: List[Text], kinds: List[Text]) -> Map[Text, Text]:
+    var out: Map[Text, Text] = {}
+    var at = 0
+    while at < len(names):
+        set out = map_set(out, names[at], kinds[at])
+        set at = at + 1
+    return out
+
+fn test_infer_kinds_on_json_columns_matches_infer_objects() -> Unit:
+    # pandas infer_objects: [1, 2, 3] int64, [1, 2.5] float64, [True, False] bool, ["a", "b"] str, [1, "a"] object
+    assert(column_kind(column_infer_kind(column_json("j", [json_int(1), json_int(2), json_int(3)]))) == "i64")
+    assert(column_kind(column_infer_kind(column_json("j", [json_int(1), json_float(2.5)]))) == "f64")
+    assert(column_kind(column_infer_kind(column_json("j", [json_bool(true), json_bool(false)]))) == "bool")
+    assert(column_kind(column_infer_kind(column_json("j", [json_text("a"), json_text("b")]))) == "text")
+    assert(column_kind(column_infer_kind(column_json("j", [json_int(1), json_text("a")]))) == "json")
+    assert(column_kind(column_infer_kind(column_json("j", [json_array()]))) == "json")
+    let gap = column_infer_kind(column_json_opt("j", [Some(json_int(1)), None]))
+    assert(column_kind(gap) == "i64" and cell_texts(gap) == ["1", "NA"])
+
+# CON-08, CON-09
+
+fn test_to_frame_and_squeeze() -> Unit:
+    let frame = column_to_frame(column_i64("a", [1, 2]))
+    assert(frame_names(frame) == ["a"] and frame_rows(frame) == 2)
+    assert(column_equal(unwrap(frame_squeeze(frame)), column_i64("a", [1, 2])))
+    assert(column_code(frame_squeeze(mixed_frame())) == "E_FRAME_SHAPE")
+    assert(column_code(frame_squeeze(frame_empty())) == "E_FRAME_SHAPE")
+    let keyed = unwrap(frame_with_index(mixed_frame(), ["a", "b"]))
+    assert(column_name(unwrap(frame_squeeze(unwrap(frame_select(keyed, ["c"]))))) == "c")
+
+fn codes_of(result: Factorized) -> List[Text]:
+    return cell_texts(result.codes)
+
+fn test_factorize_matches_pandas() -> Unit:
+    # pd.factorize([3, 1, 3, None, 2]): codes 0 1 0 -1 2, uniques 3 1 2; sorted: 2 0 2 -1 1, 1 2 3
+    let ints = column_i64_opt("n", [Some(3), Some(1), Some(3), None, Some(2)])
+    let plain = unwrap(column_factorize(ints, false))
+    assert(codes_of(plain) == ["0", "1", "0", "-1", "2"] and cell_texts(plain.uniques) == ["3", "1", "2"])
+    assert(column_kind(plain.codes) == "i64" and column_missing(plain.codes) == 0)
+    let sorted = unwrap(column_factorize(ints, true))
+    assert(codes_of(sorted) == ["2", "0", "2", "-1", "1"] and cell_texts(sorted.uniques) == ["1", "2", "3"])
+    let texts = column_text_opt("t", [Some("b"), Some("a"), Some("b"), None, Some("c")])
+    assert(codes_of(unwrap(column_factorize(texts, false))) == ["0", "1", "0", "-1", "2"])
+    assert(cell_texts(unwrap(column_factorize(texts, false)).uniques) == ["b", "a", "c"])
+    assert(codes_of(unwrap(column_factorize(texts, true))) == ["1", "0", "1", "-1", "2"])
+    assert(cell_texts(unwrap(column_factorize(texts, true)).uniques) == ["a", "b", "c"])
+    let floats = column_f64("f", [2.5, 1.5, 2.5])
+    assert(codes_of(unwrap(column_factorize(floats, false))) == ["0", "1", "0"] and cell_texts(unwrap(column_factorize(floats, false)).uniques) == ["2.5", "1.5"])
+    assert(codes_of(unwrap(column_factorize(floats, true))) == ["1", "0", "1"] and cell_texts(unwrap(column_factorize(floats, true)).uniques) == ["1.5", "2.5"])
+    let flags = unwrap(column_factorize(column_bool("b", [true, false, true]), false))
+    assert(codes_of(flags) == ["0", "1", "0"] and cell_texts(flags.uniques) == ["true", "false"])
+    assert(cell_texts(unwrap(column_factorize(column_bool("b", [true, false, true]), true)).uniques) == ["false", "true"])
+    let none = unwrap(column_factorize(column_i64_opt("n", [None, None]), false))
+    assert(codes_of(none) == ["-1", "-1"] and column_len(none.uniques) == 0)
+    assert(column_code(Ok(unwrap(column_factorize(column_json("j", [json_int(1), json_text("a"), json_int(1)]), false)).codes)) == "ok")
+    assert(codes_of(unwrap(column_factorize(column_json("j", [json_int(1), json_text("a"), json_int(1)]), false))) == ["0", "1", "0"])
+    assert(len(codes_of(unwrap(column_factorize(column_timestamp("t", [Instant(5), Instant(5), Instant(1)]), true)))) == 3)
+    match column_factorize(column_list_i64("l", [[1]]), false):
+        Ok(done):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_KIND")
+
+fn test_missing_masks_and_column_concat() -> Unit:
+    # pandas isna / notna on {"a": [1.0, None], "b": ["x", None]}
+    let gaps = unwrap(frame_new([column_f64_opt("a", [Some(1.0), None]), column_text_opt("b", [Some("x"), None])]))
+    let missing = frame_is_missing(gaps)
+    assert(cell_texts(gc(missing, "a")) == ["false", "true"] and cell_texts(gc(missing, "b")) == ["false", "true"])
+    assert(column_kind(gc(missing, "a")) == "bool" and column_missing(gc(missing, "a")) == 0)
+    assert(cell_texts(gc(frame_not_missing(gaps), "a")) == ["true", "false"])
+    assert(array_to_list(column_not_missing(gc(gaps, "b"))) == [true, false])
+    let keyed = unwrap(frame_with_index(unwrap(frame_new([column_text("k", ["p", "q"]), column_f64_opt("a", [Some(1.0), None])])), ["k"]))
+    let masked = frame_is_missing(keyed)
+    assert(frame_names(masked) == ["k", "a"] and frame_index_names(masked) == ["k"] and cell_texts(gc(masked, "k")) == ["p", "q"])
+    assert(cell_texts(gc(masked, "a")) == ["false", "true"])
+    # pandas concat([Series([1, 2]), Series([3])]) -> 1 2 3
+    let joined = unwrap(column_concat([column_i64("a", [1, 2]), column_i64("b", [3])]))
+    assert(column_name(joined) == "a" and cell_texts(joined) == ["1", "2", "3"])
+    assert(column_code(column_concat([column_i64("a", [1]), column_text("b", ["x"])])) == "E_FRAME_SHAPE")
+    assert(column_code(column_concat([])) == "E_FRAME_SHAPE")
+    let tagged = unwrap(column_concat([column_with_meta(column_i64("a", [1]), "unit", "s"), column_with_meta(column_i64("a", [2]), "unit", "s")]))
+    assert(map_get(column_meta(tagged), "unit") == Some("s"))
+
+fn table_array(name: Text) -> Array[f64]:
+    if name == "a":
+        return array_f64([2.0, 1.0, 4.0, 7.0, 3.0, 3.0, 9.0])
+    if name == "b":
+        return array_f64([1.0, 2.0, 3.0, 4.0])
+    if name == "c":
+        return array_f64([0.5, -1.25, 3.75, 8.0, 2.0, 2.0, -4.5, 1.0, 6.25, 0.1])
+    if name == "d":
+        return array_f64([5.0])
+    if name == "e":
+        return array_f64([1.0, 2.0])
+    if name == "f":
+        return array_f64([1.0, 2.0, 3.0])
+    if name == "g":
+        return array_f64([3.0, 3.0, 3.0, 3.0])
+    if name == "h":
+        return array_f64([100000001.0, 100000002.0, 100000004.0, 100000007.0])
+    return array_f64_zeros([0])
+
+fn close(a: Float64, b: Float64) -> Bool:
+    var gap = a - b
+    if gap < 0.0:
+        set gap = -gap
+    var size = b
+    if size < 0.0:
+        set size = -size
+    return gap <= 0.000000001 * (1.0 + size)
+
+# Whether a result matches pandas' printed value: `NA` is `None`, a number is within 1e-9 relative.
+
+fn matches(result: Option[Float64], expected: Text) -> Bool:
+    match result:
+        Some(value):
+            if expected == "NA":
+                return false
+            return close(value, unwrap(float_text(expected)))
+        None:
+            return expected == "NA"
+
+fn float_text(text: Text) -> Option[Float64]:
+    match text_parse_decimal(text):
+        Ok(value):
+            return Some(value)
+        Err(problem):
+            return None
+
+fn after_equals(line: Text) -> Text:
+    let parts = text_split_native(line, " = ")
+    return parts[1]
+
+fn before_equals(line: Text) -> List[Text]:
+    return text_split_native(text_split_native(line, " = ")[0], " ")
+
+fn run_reduce(array: Array[f64], func: Text, options: ReduceOptions) -> Option[Float64]:
+    match reduce_values(array, false, func, options):
+        Ok(result):
+            return result
+        Err(problem):
+            assert(false)
+            return None
+
+# reductions
+
+fn test_reduce_values_match_pandas_for_every_reduction() -> Unit:
+    let lines = ["a sum 1 = 29.0", "a prod 1 = 4536.0", "a mean 1 = 4.142857142857143", "a median 1 = 3.0", "a min 1 = 1.0", "a max 1 = 9.0", "a std 0 = 2.641891715558133", "a std 1 = 2.853569193634026", "a std 2 = 3.1259284335103663", "a var 0 = 6.979591836734694", "a var 1 = 8.142857142857144", "a var 2 = 9.771428571428572", "a sem 0 = 0.9985412100183729", "a sem 1 = 1.07854777646725", "a sem 2 = 1.1814898930363047", "a skew 1 = 0.9443390572469387", "a kurt 1 = -0.15469375192366996", "a count 1 = 7.0", "a nunique 1 = 6.0", "b sum 1 = 10.0", "b prod 1 = 24.0", "b mean 1 = 2.5", "b median 1 = 2.5", "b min 1 = 1.0", "b max 1 = 4.0", "b std 0 = 1.118033988749895", "b std 1 = 1.2909944487358056", "b std 2 = 1.5811388300841898", "b var 0 = 1.25", "b var 1 = 1.6666666666666667", "b var 2 = 2.5", "b sem 0 = 0.5590169943749475", "b sem 1 = 0.6454972243679028", "b sem 2 = 0.7905694150420949", "b skew 1 = 0.0", "b kurt 1 = -1.200000000000001", "b count 1 = 4.0", "b nunique 1 = 4.0", "c sum 1 = 17.85", "c prod 1 = 210.9375", "c mean 1 = 1.7850000000000001", "c median 1 = 1.5", "c min 1 = -4.5", "c max 1 = 8.0", "c std 0 = 3.4107953617888014", "c std 1 = 3.595293991996884", "c std 2 = 3.813385143150374", "c var 0 = 11.633525", "c var 1 = 12.92613888888889", "c var 2 = 14.54190625", "c sem 0 = 1.0785881975990652", "c sem 1 = 1.1369317872629339", "c sem 2 = 1.2058982647802425", "c skew 1 = 0.1586141631819464", "c kurt 1 = 0.31187590843889434", "c count 1 = 10.0", "c nunique 1 = 9.0", "d sum 1 = 5.0", "d prod 1 = 5.0", "d mean 1 = 5.0", "d median 1 = 5.0", "d min 1 = 5.0", "d max 1 = 5.0", "d std 0 = 0.0", "d std 1 = NA", "d std 2 = NA", "d var 0 = 0.0", "d var 1 = NA", "d var 2 = NA", "d sem 0 = 0.0", "d sem 1 = NA", "d sem 2 = NA", "d skew 1 = NA", "d kurt 1 = NA", "d count 1 = 1.0", "d nunique 1 = 1.0", "e sum 1 = 3.0", "e prod 1 = 2.0", "e mean 1 = 1.5", "e median 1 = 1.5", "e min 1 = 1.0", "e max 1 = 2.0", "e std 0 = 0.5", "e std 1 = 0.7071067811865476", "e std 2 = NA", "e var 0 = 0.25", "e var 1 = 0.5", "e var 2 = NA", "e sem 0 = 0.35355339059327373", "e sem 1 = 0.5", "e sem 2 = NA", "e skew 1 = NA", "e kurt 1 = NA", "e count 1 = 2.0", "e nunique 1 = 2.0", "f sum 1 = 6.0", "f prod 1 = 6.0", "f mean 1 = 2.0", "f median 1 = 2.0", "f min 1 = 1.0", "f max 1 = 3.0", "f std 0 = 0.816496580927726", "f std 1 = 1.0", "f std 2 = 1.4142135623730951", "f var 0 = 0.6666666666666666", "f var 1 = 1.0", "f var 2 = 2.0", "f sem 0 = 0.47140452079103173", "f sem 1 = 0.5773502691896258", "f sem 2 = 0.8164965809277261", "f skew 1 = 0.0", "f kurt 1 = NA", "f count 1 = 3.0", "f nunique 1 = 3.0", "g sum 1 = 12.0", "g prod 1 = 81.0", "g mean 1 = 3.0", "g median 1 = 3.0", "g min 1 = 3.0", "g max 1 = 3.0", "g std 0 = 0.0", "g std 1 = 0.0", "g std 2 = 0.0", "g var 0 = 0.0", "g var 1 = 0.0", "g var 2 = 0.0", "g sem 0 = 0.0", "g sem 1 = 0.0", "g sem 2 = 0.0", "g skew 1 = NA", "g kurt 1 = NA", "g count 1 = 4.0", "g nunique 1 = 1.0", "h sum 1 = 400000014.0", "h prod 1 = 1.0000001400000063e+32", "h mean 1 = 100000003.5", "h median 1 = 100000003.0", "h min 1 = 100000001.0", "h max 1 = 100000007.0", "h std 0 = 2.29128784747792", "h std 1 = 2.6457513110645907", "h std 2 = 3.24037034920393", "h var 0 = 5.25", "h var 1 = 7.0", "h var 2 = 10.5", "h sem 0 = 1.14564392373896", "h sem 1 = 1.3228756555322954", "h sem 2 = 1.620185174601965", "h skew 1 = 0.8639187954496622", "h kurt 1 = -0.2857142857142847", "h count 1 = 4.0", "h nunique 1 = 4.0", "i sum 1 = 0.0", "i prod 1 = 1.0", "i mean 1 = NA", "i median 1 = NA", "i min 1 = NA", "i max 1 = NA", "i std 0 = NA", "i std 1 = NA", "i std 2 = NA", "i var 0 = NA", "i var 1 = NA", "i var 2 = NA", "i sem 0 = NA", "i sem 1 = NA", "i sem 2 = NA", "i skew 1 = NA", "i kurt 1 = NA", "i count 1 = 0.0", "i nunique 1 = 0.0"]
+    for line in lines:
+        let head = before_equals(line)
+        let options = reduce_with_ddof(reduce_options(), unwrap(int_of(head[2])))
+        let result = run_reduce(table_array(head[0]), head[1], options)
+        assert(matches(result, after_equals(line)))
+
+fn int_of(text: Text) -> Option[Int]:
+    match text_parse_integer(text):
+        Ok(value):
+            return Some(value)
+        Err(problem):
+            return None
+
+fn test_reduce_values_follow_skipna_and_min_count() -> Unit:
+    # pandas on [1, NaN, 3, 5]: sum 9 / NaN, mean 3 / NaN, min 1 / NaN, std 2 / NaN, median 3 / NaN
+    let present = array_f64([1.0, 3.0, 5.0])
+    let skip = reduce_options()
+    let keep = reduce_with_skipna(reduce_options(), false)
+    for func in ["sum", "mean", "min", "std", "median"]:
+        assert(run_with_missing(present, func, skip) != None_float())
+        assert(run_with_missing(present, func, keep) == None_float())
+    assert(matches(run_with_missing(present, "sum", skip), "9.0"))
+    assert(matches(run_with_missing(present, "mean", skip), "3.0"))
+    assert(matches(run_with_missing(present, "std", skip), "2.0"))
+    assert(matches(run_with_missing(present, "median", skip), "3.0"))
+    # count and nunique ignore skipna
+    assert(matches(run_with_missing(present, "count", keep), "3.0"))
+    let two = array_f64([1.0, 2.0])
+    let none = array_f64_zeros([0])
+    # min_count 0 gives 3.0; 2 gives 3.0; 3 gives NaN; prod likewise
+    assert(matches(run_reduce(two, "sum", reduce_with_min_count(reduce_options(), 0)), "3.0"))
+    assert(matches(run_reduce(two, "sum", reduce_with_min_count(reduce_options(), 2)), "3.0"))
+    assert(matches(run_reduce(two, "sum", reduce_with_min_count(reduce_options(), 3)), "NA"))
+    assert(matches(run_reduce(two, "prod", reduce_with_min_count(reduce_options(), 3)), "NA"))
+    assert(matches(run_reduce(array_f64([1.0, 2.0, 3.0]), "prod", reduce_with_min_count(reduce_options(), 2)), "6.0"))
+    assert(matches(run_reduce(none, "sum", reduce_options()), "0.0"))
+    assert(matches(run_reduce(none, "sum", reduce_with_min_count(reduce_options(), 1)), "NA"))
+    assert(matches(run_reduce(none, "prod", reduce_options()), "1.0"))
+    assert(matches(run_reduce(none, "mean", reduce_options()), "NA"))
+    match reduce_values(two, false, "bogus", reduce_options()):
+        Ok(result):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_VALUE")
+
+fn None_float() -> Option[Float64]:
+    return None
+
+fn run_with_missing(array: Array[f64], func: Text, options: ReduceOptions) -> Option[Float64]:
+    match reduce_values(array, true, func, options):
+        Ok(result):
+            return result
+        Err(problem):
+            assert(false)
+            return None
+
+fn test_column_reduce_reads_numeric_columns() -> Unit:
+    let gappy = column_f64_opt("x", [Some(1.0), None, Some(3.0), Some(5.0)])
+    assert(matches(unwrap(column_reduce(gappy, "sum", reduce_options())), "9.0"))
+    assert(matches(unwrap(column_reduce(gappy, "sum", reduce_with_skipna(reduce_options(), false))), "NA"))
+    assert(matches(unwrap(column_reduce(column_i64("n", [1, 2, 3, 4]), "var", reduce_options())), "1.6666666666666667"))
+    assert(matches(unwrap(column_reduce(column_bool("b", [true, false, true]), "sum", reduce_options())), "2.0"))
+    match column_reduce(column_text("t", ["a"]), "sum", reduce_options()):
+        Ok(result):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_KIND")
+
+# quantile
+
+fn test_reduce_quantile_matches_pandas_for_every_interpolation() -> Unit:
+    let qs = [0.0, 0.1, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.9, 1.0]
+    let lines = ["a linear = 1.0 1.6 1.75 2.5 3.0 3.0 3.75 5.5 7.800000000000001 9.0", "a lower = 1.0 1.0 1.0 2.0 3.0 3.0 3.0 4.0 7.0 9.0", "a higher = 1.0 2.0 2.0 3.0 3.0 3.0 4.0 7.0 9.0 9.0", "a midpoint = 1.0 1.5 1.5 2.5 3.0 3.0 3.5 5.5 8.0 9.0", "a nearest = 1.0 2.0 2.0 3.0 3.0 3.0 4.0 4.0 7.0 9.0", "b linear = 1.0 1.3 1.375 1.75 2.125 2.5 2.875 3.25 3.7 4.0", "b lower = 1.0 1.0 1.0 1.0 2.0 2.0 2.0 3.0 3.0 4.0", "b higher = 1.0 2.0 2.0 2.0 3.0 3.0 3.0 4.0 4.0 4.0", "b midpoint = 1.0 1.5 1.5 1.5 2.5 2.5 2.5 3.5 3.5 4.0", "b nearest = 1.0 1.0 1.0 2.0 2.0 3.0 3.0 3.0 4.0 4.0", "c linear = -4.5 -1.575 -1.08125 0.2 0.6875 1.5 2.0 3.3125 6.424999999999999 8.0", "c lower = -4.5 -4.5 -1.25 0.1 0.5 1.0 2.0 2.0 6.25 8.0", "c higher = -4.5 -1.25 0.1 0.5 1.0 2.0 2.0 3.75 8.0 8.0", "c midpoint = -4.5 -2.875 -0.5750000000000001 0.3 0.75 1.5 2.0 2.875 7.125 8.0", "c nearest = -4.5 -1.25 -1.25 0.1 0.5 1.0 2.0 3.75 6.25 8.0", "d linear = 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0", "d lower = 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0", "d higher = 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0", "d midpoint = 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0", "d nearest = 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0 5.0", "e linear = 1.0 1.1 1.125 1.25 1.375 1.5 1.625 1.75 1.9 2.0", "e lower = 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 2.0", "e higher = 1.0 2.0 2.0 2.0 2.0 2.0 2.0 2.0 2.0 2.0", "e midpoint = 1.0 1.5 1.5 1.5 1.5 1.5 1.5 1.5 1.5 2.0", "e nearest = 1.0 1.0 1.0 1.0 1.0 1.0 2.0 2.0 2.0 2.0"]
+    for line in lines:
+        let head = before_equals(line)
+        let expected = text_split_native(after_equals(line), " ")
+        var at = 0
+        while at < len(qs):
+            let result = reduce_quantile(table_array(head[0]), qs[at], head[1])
+            assert(matches(Some(unwrap(result)), expected[at]))
+            set at = at + 1
+
+fn test_reduce_quantile_refuses_bad_arguments() -> Unit:
+    assert( not is_ok(reduce_quantile(array_f64([1.0]), 1.5, "linear")))
+    assert( not is_ok(reduce_quantile(array_f64([1.0]), -0.1, "linear")))
+    assert( not is_ok(reduce_quantile(array_f64([1.0]), 0.5, "sideways")))
+    assert( not is_ok(reduce_quantile(array_f64_zeros([0]), 0.5, "linear")))
+
+# mode
+
+fn test_reduce_mode_lists_every_most_frequent_value() -> Unit:
+    let lines = ["m1 = 1.0 2.0", "m2 = 1.0 2.0", "m3 = 4.0", "m4 = 1.5", "m5 = "]
+    let inputs = [array_f64([2.0, 1.0, 2.0, 1.0, 3.0]), array_f64([1.0, 2.0]), array_f64([4.0, 4.0, 1.0]), array_f64([1.5, 1.5, 1.5, 2.5, 2.5]), array_f64_zeros([0])]
+    var at = 0
+    while at < len(lines):
+        let expected = text_trim_native(text_split_native(lines[at], " =")[1])
+        var texts: List[Text] = []
+        for value in array_to_list(reduce_mode(inputs[at])):
+            set texts = list_push(texts, float_cell(value))
+        assert(text_join_native(texts, " ") == expected)
+        set at = at + 1
+
+# rank
+
+fn rank_data() -> Array[f64]:
+    return array_f64([3.0, 1.0, 0.0, 3.0, 2.0, 0.0, 1.0])
+
+fn rank_valid() -> Array[bool]:
+    return array_bool([true, true, false, true, true, false, true])
+
+fn rank_texts(ranked: Ranked) -> List[Text]:
+    var out: List[Text] = []
+    var at = 0
+    while at < array_size(ranked.ranks):
+        if array_get(ranked.valid, at):
+            set out = list_push(out, float_cell(array_get(ranked.ranks, at)))
+        else:
+            set out = list_push(out, "NA")
+        set at = at + 1
+    return out
+
+fn rank_matches(ranked: Ranked, expected: List[Text]) -> Bool:
+    if array_size(ranked.ranks) != len(expected):
+        return false
+    var at = 0
+    while at < len(expected):
+        if expected[at] == "NA":
+            if array_get(ranked.valid, at):
+                return false
+        else:
+            if not array_get(ranked.valid, at):
+                return false
+            if not close(array_get(ranked.ranks, at), unwrap(float_text(expected[at]))):
+                return false
+        set at = at + 1
+    return true
+
+fn test_rank_values_match_pandas_for_every_method_and_na_option() -> Unit:
+    let lines = ["average true keep false = 4.5 1.5 NA 4.5 3.0 NA 1.5", "average true keep true = 0.9 0.3 NA 0.9 0.6 NA 0.3", "average true top false = 6.5 3.5 1.5 6.5 5.0 1.5 3.5", "average true top true = 0.9285714285714286 0.5 0.21428571428571427 0.9285714285714286 0.7142857142857143 0.21428571428571427 0.5", "average true bottom false = 4.5 1.5 6.5 4.5 3.0 6.5 1.5", "average true bottom true = 0.6428571428571429 0.21428571428571427 0.9285714285714286 0.6428571428571429 0.42857142857142855 0.9285714285714286 0.21428571428571427", "average false keep false = 1.5 4.5 NA 1.5 3.0 NA 4.5", "average false keep true = 0.3 0.9 NA 0.3 0.6 NA 0.9", "average false top false = 3.5 6.5 1.5 3.5 5.0 1.5 6.5", "average false top true = 0.5 0.9285714285714286 0.21428571428571427 0.5 0.7142857142857143 0.21428571428571427 0.9285714285714286", "average false bottom false = 1.5 4.5 6.5 1.5 3.0 6.5 4.5", "average false bottom true = 0.21428571428571427 0.6428571428571429 0.9285714285714286 0.21428571428571427 0.42857142857142855 0.9285714285714286 0.6428571428571429", "min true keep false = 4.0 1.0 NA 4.0 3.0 NA 1.0", "min true keep true = 0.8 0.2 NA 0.8 0.6 NA 0.2", "min true top false = 6.0 3.0 1.0 6.0 5.0 1.0 3.0", "min true top true = 0.8571428571428571 0.42857142857142855 0.14285714285714285 0.8571428571428571 0.7142857142857143 0.14285714285714285 0.42857142857142855", "min true bottom false = 4.0 1.0 6.0 4.0 3.0 6.0 1.0", "min true bottom true = 0.5714285714285714 0.14285714285714285 0.8571428571428571 0.5714285714285714 0.42857142857142855 0.8571428571428571 0.14285714285714285", "min false keep false = 1.0 4.0 NA 1.0 3.0 NA 4.0", "min false keep true = 0.2 0.8 NA 0.2 0.6 NA 0.8", "min false top false = 3.0 6.0 1.0 3.0 5.0 1.0 6.0", "min false top true = 0.42857142857142855 0.8571428571428571 0.14285714285714285 0.42857142857142855 0.7142857142857143 0.14285714285714285 0.8571428571428571", "min false bottom false = 1.0 4.0 6.0 1.0 3.0 6.0 4.0", "min false bottom true = 0.14285714285714285 0.5714285714285714 0.8571428571428571 0.14285714285714285 0.42857142857142855 0.8571428571428571 0.5714285714285714", "max true keep false = 5.0 2.0 NA 5.0 3.0 NA 2.0", "max true keep true = 1.0 0.4 NA 1.0 0.6 NA 0.4", "max true top false = 7.0 4.0 2.0 7.0 5.0 2.0 4.0", "max true top true = 1.0 0.5714285714285714 0.2857142857142857 1.0 0.7142857142857143 0.2857142857142857 0.5714285714285714", "max true bottom false = 5.0 2.0 7.0 5.0 3.0 7.0 2.0", "max true bottom true = 0.7142857142857143 0.2857142857142857 1.0 0.7142857142857143 0.42857142857142855 1.0 0.2857142857142857", "max false keep false = 2.0 5.0 NA 2.0 3.0 NA 5.0", "max false keep true = 0.4 1.0 NA 0.4 0.6 NA 1.0", "max false top false = 4.0 7.0 2.0 4.0 5.0 2.0 7.0", "max false top true = 0.5714285714285714 1.0 0.2857142857142857 0.5714285714285714 0.7142857142857143 0.2857142857142857 1.0", "max false bottom false = 2.0 5.0 7.0 2.0 3.0 7.0 5.0", "max false bottom true = 0.2857142857142857 0.7142857142857143 1.0 0.2857142857142857 0.42857142857142855 1.0 0.7142857142857143", "first true keep false = 4.0 1.0 NA 5.0 3.0 NA 2.0", "first true keep true = 0.8 0.2 NA 1.0 0.6 NA 0.4", "first true top false = 6.0 3.0 1.0 7.0 5.0 2.0 4.0", "first true top true = 0.8571428571428571 0.42857142857142855 0.14285714285714285 1.0 0.7142857142857143 0.2857142857142857 0.5714285714285714", "first true bottom false = 4.0 1.0 6.0 5.0 3.0 7.0 2.0", "first true bottom true = 0.5714285714285714 0.14285714285714285 0.8571428571428571 0.7142857142857143 0.42857142857142855 1.0 0.2857142857142857", "first false keep false = 1.0 4.0 NA 2.0 3.0 NA 5.0", "first false keep true = 0.2 0.8 NA 0.4 0.6 NA 1.0", "first false top false = 3.0 6.0 1.0 4.0 5.0 2.0 7.0", "first false top true = 0.42857142857142855 0.8571428571428571 0.14285714285714285 0.5714285714285714 0.7142857142857143 0.2857142857142857 1.0", "first false bottom false = 1.0 4.0 6.0 2.0 3.0 7.0 5.0", "first false bottom true = 0.14285714285714285 0.5714285714285714 0.8571428571428571 0.2857142857142857 0.42857142857142855 1.0 0.7142857142857143", "dense true keep false = 3.0 1.0 NA 3.0 2.0 NA 1.0", "dense true keep true = 1.0 0.3333333333333333 NA 1.0 0.6666666666666666 NA 0.3333333333333333", "dense true top false = 4.0 2.0 1.0 4.0 3.0 1.0 2.0", "dense true top true = 1.0 0.5 0.25 1.0 0.75 0.25 0.5", "dense true bottom false = 3.0 1.0 4.0 3.0 2.0 4.0 1.0", "dense true bottom true = 0.75 0.25 1.0 0.75 0.5 1.0 0.25", "dense false keep false = 1.0 3.0 NA 1.0 2.0 NA 3.0", "dense false keep true = 0.3333333333333333 1.0 NA 0.3333333333333333 0.6666666666666666 NA 1.0", "dense false top false = 2.0 4.0 1.0 2.0 3.0 1.0 4.0", "dense false top true = 0.5 1.0 0.25 0.5 0.75 0.25 1.0", "dense false bottom false = 1.0 3.0 4.0 1.0 2.0 4.0 3.0", "dense false bottom true = 0.25 0.75 1.0 0.25 0.5 1.0 0.75"]
+    for line in lines:
+        let head = before_equals(line)
+        let options = rank_with_pct(rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), head[0]), head[1] == "true"), head[2]), head[3] == "true")
+        assert(rank_matches(unwrap(rank_values(rank_data(), rank_valid(), options)), text_split_native(after_equals(line), " ")))
+
+fn test_rank_values_without_missing_values() -> Unit:
+    let lines = ["average true = 4.0 1.5 4.0 8.0 1.5 4.0 6.5 6.5", "average false = 5.0 7.5 5.0 1.0 7.5 5.0 2.5 2.5", "min true = 3.0 1.0 3.0 8.0 1.0 3.0 6.0 6.0", "min false = 4.0 7.0 4.0 1.0 7.0 4.0 2.0 2.0", "max true = 5.0 2.0 5.0 8.0 2.0 5.0 7.0 7.0", "max false = 6.0 8.0 6.0 1.0 8.0 6.0 3.0 3.0", "first true = 3.0 1.0 4.0 8.0 2.0 5.0 6.0 7.0", "first false = 4.0 7.0 5.0 1.0 8.0 6.0 2.0 3.0", "dense true = 2.0 1.0 2.0 4.0 1.0 2.0 3.0 3.0", "dense false = 3.0 4.0 3.0 1.0 4.0 3.0 2.0 2.0"]
+    let data = array_f64([0.5, -2.0, 0.5, 9.0, -2.0, 0.5, 4.0, 4.0])
+    for line in lines:
+        let head = before_equals(line)
+        let options = rank_with_ascending(rank_with_method(rank_options(), head[0]), head[1] == "true")
+        let ranked = unwrap(rank_values(data, array_bool_full([8], true), options))
+        assert(rank_matches(ranked, text_split_native(after_equals(line), " ")))
+
+fn test_rank_values_refuses_unknown_options() -> Unit:
+    assert( not is_ok(rank_values(rank_data(), rank_valid(), rank_with_method(rank_options(), "median"))))
+    assert( not is_ok(rank_values(rank_data(), rank_valid(), rank_with_na_option(rank_options(), "middle"))))
+    let empty = unwrap(rank_values(array_f64_zeros([0]), array_bool_zeros([0]), rank_options()))
+    assert(array_size(empty.ranks) == 0)
