@@ -506,17 +506,30 @@ fn join_sides(
         fill[*slot as usize] += 1;
     }
     drop(fill);
-    let mut drive_slot = Vec::with_capacity(drive.keys.len());
+    // The probe reads the finished table only, so large drives are split across threads.
+    let drive_slot = collect_chunks::<u32, ArrayError>(
+        drive.keys.len(),
+        threads_for_elements(drive.keys.len()),
+        |offset, chunk| {
+            for (slot, key) in chunk.iter_mut().zip(&drive.keys[offset..]) {
+                slot.write(table.find(*key));
+            }
+            Ok(())
+        },
+    )?;
     let mut reached = vec![false; slots];
     let mut pairs = 0usize;
-    for key in &drive.keys {
-        let slot = table.find(*key);
-        let found = if slot == EMPTY {
+    // Every drive row finding exactly one build row (a lookup into a table of unique keys) is
+    // by far the commonest join, and its pairs need no counting pass.
+    let mut one_each = true;
+    for slot in &drive_slot {
+        let found = if *slot == EMPTY {
             0
         } else {
-            reached[slot as usize] = true;
-            counts[slot as usize] as usize
+            reached[*slot as usize] = true;
+            counts[*slot as usize] as usize
         };
+        one_each &= found == 1;
         pairs = pairs
             .checked_add(if found == 0 && keep_unmatched { 1 } else { found })
             .ok_or_else(|| {
@@ -525,9 +538,37 @@ fn join_sides(
                     "array_merge_index: the join has too many rows".to_string(),
                 )
             })?;
-        drive_slot.push(slot);
     }
     charge(pairs.saturating_mul(16).saturating_add(64))?;
+    if one_each {
+        let rows = drive_slot.len();
+        let out_drive = collect_chunks::<i64, ArrayError>(
+            rows,
+            threads_for_elements(rows),
+            |offset, chunk| {
+                for (at, slot) in chunk.iter_mut().enumerate() {
+                    slot.write((offset + at) as i64);
+                }
+                Ok(())
+            },
+        )?;
+        let out_build = collect_chunks::<i64, ArrayError>(
+            rows,
+            threads_for_elements(rows),
+            |offset, chunk| {
+                for (slot, found) in chunk.iter_mut().zip(&drive_slot[offset..]) {
+                    slot.write(i64::from(grouped[starts[*found as usize]]));
+                }
+                Ok(())
+            },
+        )?;
+        return Ok(Joined {
+            drive_rows: out_drive,
+            build_rows: out_build,
+            build_slot,
+            reached,
+        });
+    }
     let mut out_drive = Vec::with_capacity(pairs);
     let mut out_build = Vec::with_capacity(pairs);
     for (row, slot) in drive_slot.iter().enumerate() {

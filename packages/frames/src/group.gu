@@ -103,6 +103,9 @@ fn group_total(codes: Array[i64]) -> Int:
 # Dense first-seen codes for the combination of several columns.
 pub fn frame_group_codes(frame: Frame, keys: List[Text]) -> Result[Array[i64], StdError]:
     var codes = array_i64_zeros([frame_rows(frame)])
+    # one key's codes are already dense in first-seen order, so renumbering them would change nothing
+    if len(keys) == 1:
+        return Ok(column_group_codes(frame_key_column(frame, keys[0])?))
     for key in keys:
         let next = column_group_codes(frame_key_column(frame, key)?)
         let width = group_total(next)
@@ -396,6 +399,9 @@ pub fn column_key_codes(column: Column) -> Result[Array[i64], StdError]:
 # Dense first-seen codes for the combination of several columns, over every key kind.
 pub fn columns_key_codes(columns: List[Column], rows: Int) -> Result[Array[i64], StdError]:
     var codes = array_i64_zeros([rows])
+    # one column's codes are already dense in first-seen order, so renumbering them would change nothing
+    if len(columns) == 1:
+        return column_key_codes(columns[0])
     for column in columns:
         let next = column_key_codes(column)?
         let width = total_of(next)
