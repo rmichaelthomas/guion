@@ -77,6 +77,18 @@ pub struct Footer {
     pub crypto: Option<FileCrypto>,
 }
 
+/// Whether two byte strings are equal, taking the same time wherever they differ.
+fn same_bytes(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        difference |= a ^ b;
+    }
+    std::hint::black_box(difference) == 0
+}
+
 /// Reads and checks the footer of a file. An encrypted footer is opened with the footer key; a
 /// plaintext footer of a file with encrypted columns is read as it is, and its signature is
 /// checked when the footer key is given.
@@ -152,7 +164,17 @@ pub fn read_footer(
         }
         let meta = decode(&bytes)?;
         let crypto = match &meta.encryption {
-            None => None,
+            None => {
+                // Keys for a file that says nothing about encryption would be ignored; reading it
+                // anyway would let anyone who can replace an encrypted file with a plaintext one
+                // feed the reader data it never authenticated. parquet-mr and Arrow C++ refuse.
+                if !keys.is_empty() {
+                    return Err(Failure::key(
+                        "keys were given, but this file is not encrypted (it has no encryption metadata); an encrypted file may have been replaced by a plaintext one",
+                    ));
+                }
+                None
+            }
             Some(algorithm) => {
                 let crypto = FileCrypto::new(algorithm, keys)?;
                 if let Some(key) = &crypto.footer_key {
@@ -171,7 +193,7 @@ pub fn read_footer(
                         body,
                     )
                     .map_err(|error| Failure::key(error.message))?;
-                    if expected[expected.len() - 16..] != signature[12..] {
+                    if !same_bytes(&expected[expected.len() - 16..], &signature[12..]) {
                         return Err(Failure::key(
                             "the footer's signature does not verify: the footer key, the AAD prefix or the file is wrong",
                         ));

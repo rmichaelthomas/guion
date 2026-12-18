@@ -254,6 +254,13 @@ impl Builder2<'_> {
             fields.push(field);
             at = next;
         }
+        if self.next_leaf == first {
+            // A group with no field holds no values, so its rows have no levels to read.
+            return Err(Failure::unsupported(format!(
+                "`{}` is a group with no fields, which holds no values",
+                element.name
+            )));
+        }
         Ok((
             Node {
                 name: element.name.clone(),

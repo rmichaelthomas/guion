@@ -51,11 +51,11 @@ pub import "std:http_types"
 # a plaintext footer, one key for the file or a key for each column, and an AAD prefix stored in
 # the file or supplied by the reader) are read and written with the `_with` functions and a
 # ParquetKeys value; see ParquetKeys below. The keys are the caller's: Guion holds no key store.
-# A wrong or missing key, a wrong AAD prefix and a file that fails its authentication tag are
+# A wrong or missing key, a wrong AAD prefix, keys given for a file that is not encrypted and a file that fails its authentication tag are
 # E_PARQUET_KEY, naming what is missing where it can. AES_GCM_CTR_V1 does not authenticate page
 # bodies (the format's own property); its headers, metadata and footer are authenticated.
 #
-# Refused: any other encoding or codec, a column of only nulls (UNKNOWN), BSON and INTERVAL
+# Refused: any other encoding or codec, a group with no field, a column of only nulls (UNKNOWN), BSON and INTERVAL
 # (E_PARQUET_UNSUPPORTED, naming the column); a file that is not Parquet
 # or is damaged (E_PARQUET_FORMAT, naming the file); a column that is not in the file
 # (E_PARQUET_COLUMN); a value that cannot be read as its kind (E_PARQUET_VALUE). A page that

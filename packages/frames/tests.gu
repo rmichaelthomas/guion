@@ -1394,3 +1394,50 @@ fn test_parquet_writes_encrypted_files_that_read_back_only_with_the_keys() -> Un
         set number = number + 1
     let bad = frame_write_parquet_keyed(source, "fixtures/parquet-out-bad-key.parquet", "zstd", parquet_keys(bytes_from_text("short")))
     assert(error(bad).code == "E_PARQUET_KEY")
+
+fn struct_of(name: Text, fields: List[Column]) -> Column:
+    return unwrap(column_from_struct(name, fields, array_bool([true])))
+
+fn concat_pair(a: Column, b: Column) -> Result[Frame, StdError]:
+    return frame_concat([unwrap(frame_new([a])), unwrap(frame_new([b]))])
+
+fn test_concat_matches_struct_fields_by_name() -> Unit:
+    let a = struct_of("r", [column_i64("x", [1]), column_text("y", ["a"])])
+    let b = struct_of("r", [column_text("y", ["b"]), column_i64("x", [2])])
+    let joined = unwrap(concat_pair(a, b))
+    let r = gcol(joined, "r")
+    assert(column_cell_text(r, 0) == "{x: 1, y: \"a\"}")
+    assert(column_cell_text(r, 1) == "{x: 2, y: \"b\"}")
+    # A field with another name is refused, not matched by its place.
+    let renamed = struct_of("r", [column_i64("x", [2]), column_text("z", ["b"])])
+    assert(error_code(concat_pair(a, renamed)) == "E_FRAME_SHAPE")
+    # The same name with another kind is refused.
+    let kind = struct_of("r", [column_f64("x", [2.0]), column_text("y", ["b"])])
+    assert(error_code(concat_pair(a, kind)) == "E_FRAME_SHAPE")
+    # Fewer or more fields are refused.
+    let fewer = struct_of("r", [column_i64("x", [2])])
+    assert(error_code(concat_pair(a, fewer)) == "E_FRAME_SHAPE")
+    assert(error_code(concat_pair(fewer, a)) == "E_FRAME_SHAPE")
+
+fn test_concat_matches_nested_struct_fields_by_name_in_lists_and_maps() -> Unit:
+    let inner_a = struct_of("item", [column_i64("x", [1]), column_text("y", ["a"])])
+    let inner_b = struct_of("item", [column_text("y", ["b"]), column_i64("x", [2])])
+    let list_a = unwrap(column_from_list("l", array_i64([0, 1]), inner_a, array_bool([true])))
+    let list_b = unwrap(column_from_list("l", array_i64([0, 1]), inner_b, array_bool([true])))
+    let joined = gcol(unwrap(concat_pair(list_a, list_b)), "l")
+    assert(column_cell_text(joined, 0) == "[{x: 1, y: \"a\"}]")
+    assert(column_cell_text(joined, 1) == "[{x: 2, y: \"b\"}]")
+    let inner_c = struct_of("item", [column_i64("x", [3]), column_text("w", ["c"])])
+    let list_c = unwrap(column_from_list("l", array_i64([0, 1]), inner_c, array_bool([true])))
+    assert(error_code(concat_pair(list_a, list_c)) == "E_FRAME_SHAPE")
+    let kind_list = unwrap(column_from_list("l", array_i64([0, 1]), column_f64("item", [1.5]), array_bool([true])))
+    let int_list = unwrap(column_from_list("l", array_i64([0, 1]), column_i64("item", [1]), array_bool([true])))
+    assert(error_code(concat_pair(int_list, kind_list)) == "E_FRAME_SHAPE")
+    let map_a = unwrap(column_from_map("m", array_i64([0, 1]), column_text("key", ["k"]), inner_a, array_bool([true])))
+    let map_b = unwrap(column_from_map("m", array_i64([0, 1]), column_text("key", ["k"]), inner_b, array_bool([true])))
+    let map_c = unwrap(column_from_map("m", array_i64([0, 1]), column_text("key", ["k"]), inner_c, array_bool([true])))
+    let both = gcol(unwrap(concat_pair(map_a, map_b)), "m")
+    assert(column_cell_text(both, 1) == "{\"k\": {x: 2, y: \"b\"}}")
+    assert(error_code(concat_pair(map_a, map_c)) == "E_FRAME_SHAPE")
+    let int_keys = unwrap(column_from_map("m", array_i64([0, 1]), column_i64("key", [1]), inner_a, array_bool([true])))
+    assert(error_code(concat_pair(map_a, int_keys)) == "E_FRAME_SHAPE")

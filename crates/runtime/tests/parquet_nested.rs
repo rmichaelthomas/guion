@@ -670,3 +670,93 @@ fn an_encrypted_write_with_a_bad_key_is_a_typed_error() {
         "{result:?}"
     );
 }
+
+// ---- a group with no field ---------------------------------------------------------------------
+
+#[test]
+fn a_group_with_no_field_is_refused_wherever_it_is_and_never_panics() {
+    // Written by `evaluation/development/frames/craft_parquet_edges.py`: a top-level empty group,
+    // and an empty group first, in the middle and last in a struct.
+    for name in [
+        "empty_group_top",
+        "empty_group_first",
+        "empty_group_middle",
+        "empty_group_last",
+    ] {
+        let path = fixtures().join(format!("parquet/{name}.parquet"));
+        match read_file(&path, &Keys::default()) {
+            Err(Failure::Code("E_PARQUET_UNSUPPORTED", message)) => {
+                assert!(message.contains("no fields"), "{name}: {message}");
+            }
+            other => panic!("{name}: {}", failure_code(other)),
+        }
+    }
+    // The schema still lists the fields, and the columns beside an empty group read.
+    let top = fixtures().join("parquet/empty_group_top.parquet");
+    let fields =
+        with_meter(|meter| read::schema(&mut Source::open(&top)?, meter, &Keys::default()))
+            .unwrap();
+    assert_eq!(fields.len(), 2);
+    let only = with_meter(|meter| {
+        read::read_columns(
+            &mut Source::open(&top)?,
+            &["id".to_string()],
+            meter,
+            &Keys::default(),
+        )
+    })
+    .unwrap();
+    assert_eq!(only[0].ints, [1, 2, 3]);
+    // The same writer's file with no empty group reads.
+    let plain = fixtures().join("parquet/plain_ids.parquet");
+    assert_eq!(failure_code(read_file(&plain, &Keys::default())), "ok:1");
+}
+
+// ---- keys for a file that is not encrypted -------------------------------------------------------
+
+#[test]
+fn keys_given_for_a_plaintext_file_are_refused_not_ignored() {
+    let plain = fixtures().join("parquet/types.zstd.parquet");
+    assert!(failure_code(read_file(&plain, &Keys::default())).starts_with("ok:"));
+    let footer = Keys {
+        footer: vec![7; 16],
+        ..Keys::default()
+    };
+    let column = Keys {
+        columns: vec![("id".to_string(), vec![7; 16])],
+        ..Keys::default()
+    };
+    let prefix = Keys {
+        aad_prefix: b"prefix".to_vec(),
+        ..Keys::default()
+    };
+    for (what, keys) in [
+        ("footer key", &footer),
+        ("column key", &column),
+        ("aad prefix", &prefix),
+    ] {
+        assert_eq!(
+            failure_code(read_file(&plain, keys)),
+            "E_PARQUET_KEY",
+            "{what}"
+        );
+        match with_meter(|meter| read::rows(&mut Source::open(&plain)?, meter, keys)) {
+            Err(Failure::Code("E_PARQUET_KEY", message)) => {
+                assert!(message.contains("not encrypted"), "{what}: {message}");
+            }
+            other => panic!("{what}: {other:?}"),
+        }
+        assert!(
+            with_meter(|meter| read::schema(&mut Source::open(&plain)?, meter, keys)).is_err(),
+            "{what}"
+        );
+    }
+    // An encrypted file still reads with its keys, so the check is only for plaintext files.
+    let encrypted = fixtures().join("parquet/encrypted_uniform.parquet");
+    let keys = keys_of("encrypted_uniform.parquet");
+    let uniform = Keys {
+        footer: keys[0].clone(),
+        ..Keys::default()
+    };
+    assert!(failure_code(read_file(&encrypted, &uniform)).starts_with("ok:"));
+}

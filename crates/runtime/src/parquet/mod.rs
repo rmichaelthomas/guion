@@ -210,6 +210,13 @@ pub struct Keys {
     pub aad_prefix: Vec<u8>,
 }
 
+impl Keys {
+    /// Whether the caller gave no key and no AAD prefix at all.
+    pub fn is_empty(&self) -> bool {
+        self.footer.is_empty() && self.columns.is_empty() && self.aad_prefix.is_empty()
+    }
+}
+
 /// What a read or write reports to and asks of its host.
 pub struct Meter<'a> {
     /// Charges this many bytes to the allocation budget; false when it is exhausted.
