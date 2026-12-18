@@ -207,6 +207,9 @@ array_or(Array[bool], Array[bool]) -> Array[bool]
 array_pow(Array[$F], Float64) -> Array[$F]
 array_prod(Array[$N]) -> Elem[$N]
 array_reshape(Array[$A], List[Int]) -> Array[$A]
+array_rolling_max(Array[f64], Array[i64], Array[f64]) -> Array[f64]
+array_rolling_min(Array[f64], Array[i64], Array[f64]) -> Array[f64]
+array_rolling_quantile(Array[f64], Array[i64], Array[f64]) -> Array[f64]
 array_round(Array[$F]) -> Array[$F]
 array_set(Array[$A], Int, Elem[$A]) -> Array[$A]
 array_set_at(Array[$A], List[Int], Elem[$A]) -> Array[$A]
@@ -1855,9 +1858,14 @@ E_FORMULA_SYNTAX
 E_FORMULA_TYPE
 E_FORMULA_VERSION
 E_FRAME_COLUMN
+E_FRAME_EXPR
+E_FRAME_INDEX
 E_FRAME_KIND
+E_FRAME_MERGE
+E_FRAME_NAME
 E_FRAME_PARSE
 E_FRAME_SHAPE
+E_FRAME_TZ
 E_FRAME_VALUE
 E_FSTRING_HOLE
 E_FSTRING_TYPE
@@ -2556,4 +2564,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:9167fd04ad3f7d003b33eab33dfdc6e7fa2aec8aa4bb4e2c7336252f71d7167c. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:66db1248de217456324d8418c97e2fecb96158d56525beaf197cd7b4ce3c8156. Validated by `cargo xtask agent-reference --check`. -->
