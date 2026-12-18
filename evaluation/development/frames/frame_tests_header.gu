@@ -13,8 +13,10 @@ import "src/reduce.gu"
 import "src/kinds_category.gu"
 import "src/kinds_decimal.gu"
 import "src/kinds_interval.gu"
+import "src/common.gu"
 import "std:text"
 import "std:json"
+import "std:time"
 
 fn main() -> Int:
     return 0

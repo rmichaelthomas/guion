@@ -13,8 +13,10 @@ import "src/reduce.gu"
 import "src/kinds_category.gu"
 import "src/kinds_decimal.gu"
 import "src/kinds_interval.gu"
+import "src/common.gu"
 import "std:text"
 import "std:json"
+import "std:time"
 
 fn main() -> Int:
     return 0
@@ -2784,3 +2786,917 @@ fn test_frame_reshape_cut_interval_ends() -> Unit:
     assert(tf_column_is(unwrap(column_interval_left(unwrap(column_cut_interval(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 5.0, 10.0], true)))), ["0.0", "0.0", "0.0", "5.0", "5.0", "NA", "0.0", "0.0"]))
 
 # <<< reshape
+
+# >>> apply
+fn ap_i64_to_i64(x: Int) -> Int:
+    if x > 2:
+        return 10
+    return 20
+
+fn ap_i64_to_f64(x: Int) -> Float64:
+    if x > 2:
+        return 1.5
+    return 2.5
+
+fn ap_i64_to_bool(x: Int) -> Bool:
+    if x > 2:
+        return true
+    return false
+
+fn ap_i64_to_text(x: Int) -> Text:
+    if x > 2:
+        return "p"
+    return "q"
+
+fn ap_i64_to_timestamp(x: Int) -> Instant:
+    if x > 2:
+        return Instant(1000000)
+    return Instant(2000000)
+
+fn ap_i64_to_json(x: Int) -> Json:
+    if x > 2:
+        return json_int(10)
+    return json_int(20)
+
+fn ap_f64_to_i64(x: Float64) -> Int:
+    if x > 2.0:
+        return 10
+    return 20
+
+fn ap_f64_to_f64(x: Float64) -> Float64:
+    if x > 2.0:
+        return 1.5
+    return 2.5
+
+fn ap_f64_to_bool(x: Float64) -> Bool:
+    if x > 2.0:
+        return true
+    return false
+
+fn ap_f64_to_text(x: Float64) -> Text:
+    if x > 2.0:
+        return "p"
+    return "q"
+
+fn ap_f64_to_timestamp(x: Float64) -> Instant:
+    if x > 2.0:
+        return Instant(1000000)
+    return Instant(2000000)
+
+fn ap_f64_to_json(x: Float64) -> Json:
+    if x > 2.0:
+        return json_int(10)
+    return json_int(20)
+
+fn ap_bool_to_i64(x: Bool) -> Int:
+    if x:
+        return 10
+    return 20
+
+fn ap_bool_to_f64(x: Bool) -> Float64:
+    if x:
+        return 1.5
+    return 2.5
+
+fn ap_bool_to_bool(x: Bool) -> Bool:
+    if x:
+        return true
+    return false
+
+fn ap_bool_to_text(x: Bool) -> Text:
+    if x:
+        return "p"
+    return "q"
+
+fn ap_bool_to_timestamp(x: Bool) -> Instant:
+    if x:
+        return Instant(1000000)
+    return Instant(2000000)
+
+fn ap_bool_to_json(x: Bool) -> Json:
+    if x:
+        return json_int(10)
+    return json_int(20)
+
+fn ap_text_to_i64(x: Text) -> Int:
+    if x == "b":
+        return 10
+    return 20
+
+fn ap_text_to_f64(x: Text) -> Float64:
+    if x == "b":
+        return 1.5
+    return 2.5
+
+fn ap_text_to_bool(x: Text) -> Bool:
+    if x == "b":
+        return true
+    return false
+
+fn ap_text_to_text(x: Text) -> Text:
+    if x == "b":
+        return "p"
+    return "q"
+
+fn ap_text_to_timestamp(x: Text) -> Instant:
+    if x == "b":
+        return Instant(1000000)
+    return Instant(2000000)
+
+fn ap_text_to_json(x: Text) -> Json:
+    if x == "b":
+        return json_int(10)
+    return json_int(20)
+
+fn ap_timestamp_to_i64(x: Instant) -> Int:
+    if x.unix_microseconds >= 2000000:
+        return 10
+    return 20
+
+fn ap_timestamp_to_f64(x: Instant) -> Float64:
+    if x.unix_microseconds >= 2000000:
+        return 1.5
+    return 2.5
+
+fn ap_timestamp_to_bool(x: Instant) -> Bool:
+    if x.unix_microseconds >= 2000000:
+        return true
+    return false
+
+fn ap_timestamp_to_text(x: Instant) -> Text:
+    if x.unix_microseconds >= 2000000:
+        return "p"
+    return "q"
+
+fn ap_timestamp_to_timestamp(x: Instant) -> Instant:
+    if x.unix_microseconds >= 2000000:
+        return Instant(1000000)
+    return Instant(2000000)
+
+fn ap_timestamp_to_json(x: Instant) -> Json:
+    if x.unix_microseconds >= 2000000:
+        return json_int(10)
+    return json_int(20)
+
+fn ap_json_to_i64(x: Json) -> Int:
+    if json_stringify(x) == "2":
+        return 10
+    return 20
+
+fn ap_json_to_f64(x: Json) -> Float64:
+    if json_stringify(x) == "2":
+        return 1.5
+    return 2.5
+
+fn ap_json_to_bool(x: Json) -> Bool:
+    if json_stringify(x) == "2":
+        return true
+    return false
+
+fn ap_json_to_text(x: Json) -> Text:
+    if json_stringify(x) == "2":
+        return "p"
+    return "q"
+
+fn ap_json_to_timestamp(x: Json) -> Instant:
+    if json_stringify(x) == "2":
+        return Instant(1000000)
+    return Instant(2000000)
+
+fn ap_json_to_json(x: Json) -> Json:
+    if json_stringify(x) == "2":
+        return json_int(10)
+    return json_int(20)
+
+fn ap_count_calls(x: Int) -> Int:
+    return x + 1
+
+fn ap_scalar_double(x: Scalar) -> Scalar:
+    if x.missing:
+        return scalar_i64(0)
+    if x.kind == "i64":
+        return scalar_i64(x.int * 2)
+    return scalar_text("other")
+
+fn ap_opt_f(value: Option[Float64]) -> Float64:
+    match value:
+        Some(x):
+            return x
+        None:
+            return -1.0
+
+fn ap_opt_i(value: Option[Int]) -> Int:
+    match value:
+        Some(x):
+            return x
+        None:
+            return -1
+
+fn ap_opt_t(value: Option[Text]) -> Text:
+    match value:
+        Some(x):
+            return x
+        None:
+            return "-"
+
+fn ap_opt_b(value: Option[Bool]) -> Bool:
+    match value:
+        Some(x):
+            return x
+        None:
+            return false
+
+fn ap_row_f64(row: FrameRow) -> Float64:
+    return ap_opt_f(row_f64(row, "b")) * int_to_float(ap_opt_i(row_i64(row, "a")))
+
+fn ap_row_i64(row: FrameRow) -> Int:
+    return ap_opt_i(row_i64(row, "a")) + len(ap_opt_t(row_text(row, "s")))
+
+fn ap_row_text(row: FrameRow) -> Text:
+    return ap_opt_t(row_text(row, "s")) + "/" + int_to_text(ap_opt_i(row_i64(row, "a")))
+
+fn ap_row_bool(row: FrameRow) -> Bool:
+    return ap_opt_b(row_bool(row, "t")) and ap_opt_i(row_i64(row, "a")) > 1
+
+fn ap_row_scalar(row: FrameRow) -> Scalar:
+    if row_position(row) % 2 == 0:
+        return scalar_i64(ap_opt_i(row_i64(row, "a")))
+    return scalar_f64(ap_opt_f(row_f64(row, "b")))
+
+fn ap_row_mixed(row: FrameRow) -> Scalar:
+    if row_position(row) == 0:
+        return scalar_text("first")
+    return scalar_i64(row_position(row))
+
+fn ap_row_expand(row: FrameRow) -> Map[Text, Scalar]:
+    var out: Map[Text, Scalar] = {}
+    set out = map_set(out, "total", scalar_f64(ap_opt_f(row_f64(row, "b")) + 1.0))
+    set out = map_set(out, "label", row_get(row, "s"))
+    if row_position(row) == 1:
+        set out = map_set(out, "extra", scalar_i64(99))
+    return out
+
+fn ap_probe(row: FrameRow) -> Text:
+    var out = ""
+    if row_has(row, "a"):
+        set out = out + "a"
+    if not row_has(row, "zz"):
+        set out = out + "!"
+    if scalar_is_missing(row_get(row, "zz")):
+        set out = out + "?"
+    match row_timestamp(row, "a"):
+        Some(at):
+            set out = out + "T"
+        None:
+            set out = out + "t"
+    return out
+
+fn ap_ts_row(row: FrameRow) -> Int:
+    match row_timestamp(row, "ts"):
+        Some(at):
+            return at.unix_microseconds
+        None:
+            return -1
+
+fn ap_reverse(column: Column) -> Result[Column, StdError]:
+    let count = column_len(column)
+    return Ok(column_take(column, array_sub(array_i64_full([count], count - 1), array_i64_range(0, count, 1))))
+
+fn ap_short(column: Column) -> Result[Column, StdError]:
+    return Ok(column_take(column, array_i64_range(0, 1, 1)))
+
+fn ap_count_present(column: Column) -> Scalar:
+    return scalar_i64(column_len(column) - column_missing(column))
+
+fn ap_first_value(column: Column) -> Scalar:
+    return column_get(column, 0)
+
+fn ap_double(x: Float64) -> Float64:
+    return x * 2.0
+
+fn ap_double_i(x: Int) -> Int:
+    return x * 2
+
+fn ap_shout(x: Text) -> Text:
+    return text_upper(x) + "!"
+
+fn ap_to_scalar(x: Scalar) -> Scalar:
+    if x.missing:
+        return scalar_text("gap")
+    return scalar_text(scalar_text_of(x))
+
+fn ap_step_one(frame: Frame) -> Result[Frame, StdError]:
+    return frame_with_column(frame, column_from_i64("one", array_i64_full([frame_rows(frame)], 1), array_bool_zeros([0])))
+
+fn ap_step_drop_a(frame: Frame) -> Result[Frame, StdError]:
+    return frame_drop(frame, ["a"])
+
+fn ap_step_fail(frame: Frame) -> Result[Frame, StdError]:
+    return Err(frame_error("E_TEST", "stop"))
+
+fn ap_step_filter(frame: Frame) -> Result[Frame, StdError]:
+    return frame_filter(frame, array_gt_scalar(column_ints(unwrap(frame_column(frame, "a"))), 1))
+
+fn ap_sum_ab(frame: Frame) -> Result[Column, StdError]:
+    let a = unwrap(frame_column(frame, "a"))
+    let b = unwrap(frame_column(frame, "b"))
+    return Ok(column_from_f64("tmp", array_add(column_float_view(a), column_float_view(b)), array_and(column_valid(a), column_valid(b))))
+
+fn ap_one_row(frame: Frame) -> Result[Column, StdError]:
+    return Ok(column_i64("tmp", [1]))
+
+fn ap_demean(column: Column) -> Result[Column, StdError]:
+    return Ok(column_from_f64(column_name(column), array_sub(column_float_view(column), array_f64_full([column_len(column)], 2.5)), column_valid(column)))
+
+fn ap_head(column: Column) -> Result[Column, StdError]:
+    return Ok(column_take(column, array_i64_range(0, 2, 1)))
+
+fn test_frame_apply_map_i64_to_i64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_i64(column_i64_opt("c", [Some(1), Some(2), Some(3), None]), ap_i64_to_i64)), ["20", "20", "10", "NA"]))
+
+fn test_frame_apply_map_i64_to_i64_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_i64(column_i64_opt("c", [Some(1), Some(2), Some(3), None]), ap_i64_to_i64))) == "c")
+
+fn test_frame_apply_map_i64_to_i64_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_i64(column_text_opt("c", [Some("zz")]), ap_i64_to_i64)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_i64_to_f64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_i64_to_f64(column_i64_opt("c", [Some(1), Some(2), Some(3), None]), ap_i64_to_f64)), ["2.5", "2.5", "1.5", "NA"]))
+
+fn test_frame_apply_map_i64_to_f64_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_i64_to_f64(column_i64_opt("c", [Some(1), Some(2), Some(3), None]), ap_i64_to_f64))) == "c")
+
+fn test_frame_apply_map_i64_to_f64_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_i64_to_f64(column_text_opt("c", [Some("zz")]), ap_i64_to_f64)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_i64_to_bool() -> Unit:
+    assert(tf_column_is(unwrap(column_map_i64_to_bool(column_i64_opt("c", [Some(1), Some(2), Some(3), None]), ap_i64_to_bool)), ["false", "false", "true", "NA"]))
+
+fn test_frame_apply_map_i64_to_bool_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_i64_to_bool(column_i64_opt("c", [Some(1), Some(2), Some(3), None]), ap_i64_to_bool))) == "c")
+
+fn test_frame_apply_map_i64_to_bool_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_i64_to_bool(column_text_opt("c", [Some("zz")]), ap_i64_to_bool)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_i64_to_text() -> Unit:
+    assert(tf_column_is(unwrap(column_map_i64_to_text(column_i64_opt("c", [Some(1), Some(2), Some(3), None]), ap_i64_to_text)), ["q", "q", "p", "NA"]))
+
+fn test_frame_apply_map_i64_to_text_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_i64_to_text(column_i64_opt("c", [Some(1), Some(2), Some(3), None]), ap_i64_to_text))) == "c")
+
+fn test_frame_apply_map_i64_to_text_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_i64_to_text(column_text_opt("c", [Some("zz")]), ap_i64_to_text)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_i64_to_timestamp() -> Unit:
+    assert(tf_column_is(unwrap(column_map_i64_to_timestamp(column_i64_opt("c", [Some(1), Some(2), Some(3), None]), ap_i64_to_timestamp)), ["1970-01-01 00:00:02", "1970-01-01 00:00:02", "1970-01-01 00:00:01", "NA"]))
+
+fn test_frame_apply_map_i64_to_timestamp_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_i64_to_timestamp(column_i64_opt("c", [Some(1), Some(2), Some(3), None]), ap_i64_to_timestamp))) == "c")
+
+fn test_frame_apply_map_i64_to_timestamp_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_i64_to_timestamp(column_text_opt("c", [Some("zz")]), ap_i64_to_timestamp)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_i64_to_json() -> Unit:
+    assert(tf_column_is(unwrap(column_map_i64_to_json(column_i64_opt("c", [Some(1), Some(2), Some(3), None]), ap_i64_to_json)), ["20", "20", "10", "NA"]))
+
+fn test_frame_apply_map_i64_to_json_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_i64_to_json(column_i64_opt("c", [Some(1), Some(2), Some(3), None]), ap_i64_to_json))) == "c")
+
+fn test_frame_apply_map_i64_to_json_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_i64_to_json(column_text_opt("c", [Some("zz")]), ap_i64_to_json)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_f64_to_i64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_f64_to_i64(column_f64_opt("c", [Some(1.0), Some(2.5), Some(3.0), None]), ap_f64_to_i64)), ["20", "10", "10", "NA"]))
+
+fn test_frame_apply_map_f64_to_i64_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_f64_to_i64(column_f64_opt("c", [Some(1.0), Some(2.5), Some(3.0), None]), ap_f64_to_i64))) == "c")
+
+fn test_frame_apply_map_f64_to_i64_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_f64_to_i64(column_text_opt("c", [Some("zz")]), ap_f64_to_i64)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_f64_to_f64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_f64(column_f64_opt("c", [Some(1.0), Some(2.5), Some(3.0), None]), ap_f64_to_f64)), ["2.5", "1.5", "1.5", "NA"]))
+
+fn test_frame_apply_map_f64_to_f64_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_f64(column_f64_opt("c", [Some(1.0), Some(2.5), Some(3.0), None]), ap_f64_to_f64))) == "c")
+
+fn test_frame_apply_map_f64_to_f64_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_f64(column_text_opt("c", [Some("zz")]), ap_f64_to_f64)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_f64_to_bool() -> Unit:
+    assert(tf_column_is(unwrap(column_map_f64_to_bool(column_f64_opt("c", [Some(1.0), Some(2.5), Some(3.0), None]), ap_f64_to_bool)), ["false", "true", "true", "NA"]))
+
+fn test_frame_apply_map_f64_to_bool_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_f64_to_bool(column_f64_opt("c", [Some(1.0), Some(2.5), Some(3.0), None]), ap_f64_to_bool))) == "c")
+
+fn test_frame_apply_map_f64_to_bool_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_f64_to_bool(column_text_opt("c", [Some("zz")]), ap_f64_to_bool)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_f64_to_text() -> Unit:
+    assert(tf_column_is(unwrap(column_map_f64_to_text(column_f64_opt("c", [Some(1.0), Some(2.5), Some(3.0), None]), ap_f64_to_text)), ["q", "p", "p", "NA"]))
+
+fn test_frame_apply_map_f64_to_text_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_f64_to_text(column_f64_opt("c", [Some(1.0), Some(2.5), Some(3.0), None]), ap_f64_to_text))) == "c")
+
+fn test_frame_apply_map_f64_to_text_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_f64_to_text(column_text_opt("c", [Some("zz")]), ap_f64_to_text)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_f64_to_timestamp() -> Unit:
+    assert(tf_column_is(unwrap(column_map_f64_to_timestamp(column_f64_opt("c", [Some(1.0), Some(2.5), Some(3.0), None]), ap_f64_to_timestamp)), ["1970-01-01 00:00:02", "1970-01-01 00:00:01", "1970-01-01 00:00:01", "NA"]))
+
+fn test_frame_apply_map_f64_to_timestamp_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_f64_to_timestamp(column_f64_opt("c", [Some(1.0), Some(2.5), Some(3.0), None]), ap_f64_to_timestamp))) == "c")
+
+fn test_frame_apply_map_f64_to_timestamp_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_f64_to_timestamp(column_text_opt("c", [Some("zz")]), ap_f64_to_timestamp)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_f64_to_json() -> Unit:
+    assert(tf_column_is(unwrap(column_map_f64_to_json(column_f64_opt("c", [Some(1.0), Some(2.5), Some(3.0), None]), ap_f64_to_json)), ["20", "10", "10", "NA"]))
+
+fn test_frame_apply_map_f64_to_json_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_f64_to_json(column_f64_opt("c", [Some(1.0), Some(2.5), Some(3.0), None]), ap_f64_to_json))) == "c")
+
+fn test_frame_apply_map_f64_to_json_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_f64_to_json(column_text_opt("c", [Some("zz")]), ap_f64_to_json)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_bool_to_i64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_bool_to_i64(column_bool_opt("c", [Some(true), Some(false), Some(true), None]), ap_bool_to_i64)), ["10", "20", "10", "NA"]))
+
+fn test_frame_apply_map_bool_to_i64_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_bool_to_i64(column_bool_opt("c", [Some(true), Some(false), Some(true), None]), ap_bool_to_i64))) == "c")
+
+fn test_frame_apply_map_bool_to_i64_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_bool_to_i64(column_text_opt("c", [Some("zz")]), ap_bool_to_i64)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_bool_to_f64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_bool_to_f64(column_bool_opt("c", [Some(true), Some(false), Some(true), None]), ap_bool_to_f64)), ["1.5", "2.5", "1.5", "NA"]))
+
+fn test_frame_apply_map_bool_to_f64_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_bool_to_f64(column_bool_opt("c", [Some(true), Some(false), Some(true), None]), ap_bool_to_f64))) == "c")
+
+fn test_frame_apply_map_bool_to_f64_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_bool_to_f64(column_text_opt("c", [Some("zz")]), ap_bool_to_f64)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_bool_to_bool() -> Unit:
+    assert(tf_column_is(unwrap(column_map_bool_to_bool(column_bool_opt("c", [Some(true), Some(false), Some(true), None]), ap_bool_to_bool)), ["true", "false", "true", "NA"]))
+
+fn test_frame_apply_map_bool_to_bool_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_bool_to_bool(column_bool_opt("c", [Some(true), Some(false), Some(true), None]), ap_bool_to_bool))) == "c")
+
+fn test_frame_apply_map_bool_to_bool_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_bool_to_bool(column_text_opt("c", [Some("zz")]), ap_bool_to_bool)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_bool_to_text() -> Unit:
+    assert(tf_column_is(unwrap(column_map_bool_to_text(column_bool_opt("c", [Some(true), Some(false), Some(true), None]), ap_bool_to_text)), ["p", "q", "p", "NA"]))
+
+fn test_frame_apply_map_bool_to_text_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_bool_to_text(column_bool_opt("c", [Some(true), Some(false), Some(true), None]), ap_bool_to_text))) == "c")
+
+fn test_frame_apply_map_bool_to_text_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_bool_to_text(column_text_opt("c", [Some("zz")]), ap_bool_to_text)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_bool_to_timestamp() -> Unit:
+    assert(tf_column_is(unwrap(column_map_bool_to_timestamp(column_bool_opt("c", [Some(true), Some(false), Some(true), None]), ap_bool_to_timestamp)), ["1970-01-01 00:00:01", "1970-01-01 00:00:02", "1970-01-01 00:00:01", "NA"]))
+
+fn test_frame_apply_map_bool_to_timestamp_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_bool_to_timestamp(column_bool_opt("c", [Some(true), Some(false), Some(true), None]), ap_bool_to_timestamp))) == "c")
+
+fn test_frame_apply_map_bool_to_timestamp_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_bool_to_timestamp(column_text_opt("c", [Some("zz")]), ap_bool_to_timestamp)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_bool_to_json() -> Unit:
+    assert(tf_column_is(unwrap(column_map_bool_to_json(column_bool_opt("c", [Some(true), Some(false), Some(true), None]), ap_bool_to_json)), ["10", "20", "10", "NA"]))
+
+fn test_frame_apply_map_bool_to_json_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_bool_to_json(column_bool_opt("c", [Some(true), Some(false), Some(true), None]), ap_bool_to_json))) == "c")
+
+fn test_frame_apply_map_bool_to_json_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_bool_to_json(column_text_opt("c", [Some("zz")]), ap_bool_to_json)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_text_to_i64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_text_to_i64(column_text_opt("c", [Some("a"), Some("b"), Some("c"), None]), ap_text_to_i64)), ["20", "10", "20", "NA"]))
+
+fn test_frame_apply_map_text_to_i64_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_text_to_i64(column_text_opt("c", [Some("a"), Some("b"), Some("c"), None]), ap_text_to_i64))) == "c")
+
+fn test_frame_apply_map_text_to_i64_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_text_to_i64(column_bool_opt("c", [Some(true)]), ap_text_to_i64)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_text_to_f64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_text_to_f64(column_text_opt("c", [Some("a"), Some("b"), Some("c"), None]), ap_text_to_f64)), ["2.5", "1.5", "2.5", "NA"]))
+
+fn test_frame_apply_map_text_to_f64_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_text_to_f64(column_text_opt("c", [Some("a"), Some("b"), Some("c"), None]), ap_text_to_f64))) == "c")
+
+fn test_frame_apply_map_text_to_f64_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_text_to_f64(column_bool_opt("c", [Some(true)]), ap_text_to_f64)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_text_to_bool() -> Unit:
+    assert(tf_column_is(unwrap(column_map_text_to_bool(column_text_opt("c", [Some("a"), Some("b"), Some("c"), None]), ap_text_to_bool)), ["false", "true", "false", "NA"]))
+
+fn test_frame_apply_map_text_to_bool_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_text_to_bool(column_text_opt("c", [Some("a"), Some("b"), Some("c"), None]), ap_text_to_bool))) == "c")
+
+fn test_frame_apply_map_text_to_bool_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_text_to_bool(column_bool_opt("c", [Some(true)]), ap_text_to_bool)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_text_to_text() -> Unit:
+    assert(tf_column_is(unwrap(column_map_text(column_text_opt("c", [Some("a"), Some("b"), Some("c"), None]), ap_text_to_text)), ["q", "p", "q", "NA"]))
+
+fn test_frame_apply_map_text_to_text_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_text(column_text_opt("c", [Some("a"), Some("b"), Some("c"), None]), ap_text_to_text))) == "c")
+
+fn test_frame_apply_map_text_to_text_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_text(column_bool_opt("c", [Some(true)]), ap_text_to_text)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_text_to_timestamp() -> Unit:
+    assert(tf_column_is(unwrap(column_map_text_to_timestamp(column_text_opt("c", [Some("a"), Some("b"), Some("c"), None]), ap_text_to_timestamp)), ["1970-01-01 00:00:02", "1970-01-01 00:00:01", "1970-01-01 00:00:02", "NA"]))
+
+fn test_frame_apply_map_text_to_timestamp_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_text_to_timestamp(column_text_opt("c", [Some("a"), Some("b"), Some("c"), None]), ap_text_to_timestamp))) == "c")
+
+fn test_frame_apply_map_text_to_timestamp_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_text_to_timestamp(column_bool_opt("c", [Some(true)]), ap_text_to_timestamp)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_text_to_json() -> Unit:
+    assert(tf_column_is(unwrap(column_map_text_to_json(column_text_opt("c", [Some("a"), Some("b"), Some("c"), None]), ap_text_to_json)), ["20", "10", "20", "NA"]))
+
+fn test_frame_apply_map_text_to_json_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_text_to_json(column_text_opt("c", [Some("a"), Some("b"), Some("c"), None]), ap_text_to_json))) == "c")
+
+fn test_frame_apply_map_text_to_json_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_text_to_json(column_bool_opt("c", [Some(true)]), ap_text_to_json)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_timestamp_to_i64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_timestamp_to_i64(column_timestamp_opt("c", [Some(Instant(1000000)), Some(Instant(2000000)), Some(Instant(3000000)), None]), ap_timestamp_to_i64)), ["20", "10", "10", "NA"]))
+
+fn test_frame_apply_map_timestamp_to_i64_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_timestamp_to_i64(column_timestamp_opt("c", [Some(Instant(1000000)), Some(Instant(2000000)), Some(Instant(3000000)), None]), ap_timestamp_to_i64))) == "c")
+
+fn test_frame_apply_map_timestamp_to_i64_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_timestamp_to_i64(column_text_opt("c", [Some("zz")]), ap_timestamp_to_i64)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_timestamp_to_f64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_timestamp_to_f64(column_timestamp_opt("c", [Some(Instant(1000000)), Some(Instant(2000000)), Some(Instant(3000000)), None]), ap_timestamp_to_f64)), ["2.5", "1.5", "1.5", "NA"]))
+
+fn test_frame_apply_map_timestamp_to_f64_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_timestamp_to_f64(column_timestamp_opt("c", [Some(Instant(1000000)), Some(Instant(2000000)), Some(Instant(3000000)), None]), ap_timestamp_to_f64))) == "c")
+
+fn test_frame_apply_map_timestamp_to_f64_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_timestamp_to_f64(column_text_opt("c", [Some("zz")]), ap_timestamp_to_f64)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_timestamp_to_bool() -> Unit:
+    assert(tf_column_is(unwrap(column_map_timestamp_to_bool(column_timestamp_opt("c", [Some(Instant(1000000)), Some(Instant(2000000)), Some(Instant(3000000)), None]), ap_timestamp_to_bool)), ["false", "true", "true", "NA"]))
+
+fn test_frame_apply_map_timestamp_to_bool_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_timestamp_to_bool(column_timestamp_opt("c", [Some(Instant(1000000)), Some(Instant(2000000)), Some(Instant(3000000)), None]), ap_timestamp_to_bool))) == "c")
+
+fn test_frame_apply_map_timestamp_to_bool_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_timestamp_to_bool(column_text_opt("c", [Some("zz")]), ap_timestamp_to_bool)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_timestamp_to_text() -> Unit:
+    assert(tf_column_is(unwrap(column_map_timestamp_to_text(column_timestamp_opt("c", [Some(Instant(1000000)), Some(Instant(2000000)), Some(Instant(3000000)), None]), ap_timestamp_to_text)), ["q", "p", "p", "NA"]))
+
+fn test_frame_apply_map_timestamp_to_text_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_timestamp_to_text(column_timestamp_opt("c", [Some(Instant(1000000)), Some(Instant(2000000)), Some(Instant(3000000)), None]), ap_timestamp_to_text))) == "c")
+
+fn test_frame_apply_map_timestamp_to_text_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_timestamp_to_text(column_text_opt("c", [Some("zz")]), ap_timestamp_to_text)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_timestamp_to_timestamp() -> Unit:
+    assert(tf_column_is(unwrap(column_map_timestamp_to_timestamp(column_timestamp_opt("c", [Some(Instant(1000000)), Some(Instant(2000000)), Some(Instant(3000000)), None]), ap_timestamp_to_timestamp)), ["1970-01-01 00:00:02", "1970-01-01 00:00:01", "1970-01-01 00:00:01", "NA"]))
+
+fn test_frame_apply_map_timestamp_to_timestamp_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_timestamp_to_timestamp(column_timestamp_opt("c", [Some(Instant(1000000)), Some(Instant(2000000)), Some(Instant(3000000)), None]), ap_timestamp_to_timestamp))) == "c")
+
+fn test_frame_apply_map_timestamp_to_timestamp_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_timestamp_to_timestamp(column_text_opt("c", [Some("zz")]), ap_timestamp_to_timestamp)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_timestamp_to_json() -> Unit:
+    assert(tf_column_is(unwrap(column_map_timestamp_to_json(column_timestamp_opt("c", [Some(Instant(1000000)), Some(Instant(2000000)), Some(Instant(3000000)), None]), ap_timestamp_to_json)), ["20", "10", "10", "NA"]))
+
+fn test_frame_apply_map_timestamp_to_json_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_timestamp_to_json(column_timestamp_opt("c", [Some(Instant(1000000)), Some(Instant(2000000)), Some(Instant(3000000)), None]), ap_timestamp_to_json))) == "c")
+
+fn test_frame_apply_map_timestamp_to_json_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_timestamp_to_json(column_text_opt("c", [Some("zz")]), ap_timestamp_to_json)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_json_to_i64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_json_to_i64(column_json_opt("c", [Some(json_int(1)), Some(json_int(2)), Some(json_text("z")), None]), ap_json_to_i64)), ["20", "10", "20", "NA"]))
+
+fn test_frame_apply_map_json_to_i64_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_json_to_i64(column_json_opt("c", [Some(json_int(1)), Some(json_int(2)), Some(json_text("z")), None]), ap_json_to_i64))) == "c")
+
+fn test_frame_apply_map_json_to_i64_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_json_to_i64(column_text_opt("c", [Some("zz")]), ap_json_to_i64)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_json_to_f64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_json_to_f64(column_json_opt("c", [Some(json_int(1)), Some(json_int(2)), Some(json_text("z")), None]), ap_json_to_f64)), ["2.5", "1.5", "2.5", "NA"]))
+
+fn test_frame_apply_map_json_to_f64_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_json_to_f64(column_json_opt("c", [Some(json_int(1)), Some(json_int(2)), Some(json_text("z")), None]), ap_json_to_f64))) == "c")
+
+fn test_frame_apply_map_json_to_f64_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_json_to_f64(column_text_opt("c", [Some("zz")]), ap_json_to_f64)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_json_to_bool() -> Unit:
+    assert(tf_column_is(unwrap(column_map_json_to_bool(column_json_opt("c", [Some(json_int(1)), Some(json_int(2)), Some(json_text("z")), None]), ap_json_to_bool)), ["false", "true", "false", "NA"]))
+
+fn test_frame_apply_map_json_to_bool_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_json_to_bool(column_json_opt("c", [Some(json_int(1)), Some(json_int(2)), Some(json_text("z")), None]), ap_json_to_bool))) == "c")
+
+fn test_frame_apply_map_json_to_bool_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_json_to_bool(column_text_opt("c", [Some("zz")]), ap_json_to_bool)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_json_to_text() -> Unit:
+    assert(tf_column_is(unwrap(column_map_json_to_text(column_json_opt("c", [Some(json_int(1)), Some(json_int(2)), Some(json_text("z")), None]), ap_json_to_text)), ["q", "p", "q", "NA"]))
+
+fn test_frame_apply_map_json_to_text_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_json_to_text(column_json_opt("c", [Some(json_int(1)), Some(json_int(2)), Some(json_text("z")), None]), ap_json_to_text))) == "c")
+
+fn test_frame_apply_map_json_to_text_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_json_to_text(column_text_opt("c", [Some("zz")]), ap_json_to_text)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_json_to_timestamp() -> Unit:
+    assert(tf_column_is(unwrap(column_map_json_to_timestamp(column_json_opt("c", [Some(json_int(1)), Some(json_int(2)), Some(json_text("z")), None]), ap_json_to_timestamp)), ["1970-01-01 00:00:02", "1970-01-01 00:00:01", "1970-01-01 00:00:02", "NA"]))
+
+fn test_frame_apply_map_json_to_timestamp_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_json_to_timestamp(column_json_opt("c", [Some(json_int(1)), Some(json_int(2)), Some(json_text("z")), None]), ap_json_to_timestamp))) == "c")
+
+fn test_frame_apply_map_json_to_timestamp_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_json_to_timestamp(column_text_opt("c", [Some("zz")]), ap_json_to_timestamp)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_json_to_json() -> Unit:
+    assert(tf_column_is(unwrap(column_map_json_to_json(column_json_opt("c", [Some(json_int(1)), Some(json_int(2)), Some(json_text("z")), None]), ap_json_to_json)), ["20", "10", "20", "NA"]))
+
+fn test_frame_apply_map_json_to_json_name_kept() -> Unit:
+    assert(column_name(unwrap(column_map_json_to_json(column_json_opt("c", [Some(json_int(1)), Some(json_int(2)), Some(json_text("z")), None]), ap_json_to_json))) == "c")
+
+fn test_frame_apply_map_json_to_json_wrong_kind() -> Unit:
+    assert(tf_error_code_column(column_map_json_to_json(column_text_opt("c", [Some("zz")]), ap_json_to_json)) == "E_FRAME_KIND")
+
+fn test_frame_apply_map_f64_accepts_i64() -> Unit:
+    assert(tf_column_is(unwrap(column_map_f64_to_text(column_i64("c", [1, 3]), ap_f64_to_text)), ["q", "p"]))
+
+fn test_frame_apply_map_missing_not_called() -> Unit:
+    assert(tf_column_is(unwrap(column_map_i64(column_i64_opt("c", [Some(1), None]), ap_count_calls)), ["2", "NA"]))
+
+fn test_frame_apply_map_scalar_calls_missing() -> Unit:
+    assert(tf_column_is(unwrap(column_map_scalar(column_i64_opt("c", [Some(1), None, Some(3)]), ap_scalar_double)), ["2", "0", "6"]))
+
+fn test_frame_apply_map_scalar_ignore_missing() -> Unit:
+    assert(tf_column_is(unwrap(column_map_scalar_with(column_i64_opt("c", [Some(1), None, Some(3)]), ap_scalar_double, true)), ["2", "NA", "6"]))
+
+fn test_frame_apply_map_scalar_mixed_json() -> Unit:
+    assert(column_kind(unwrap(column_map_scalar(column_text("c", ["a"]), ap_scalar_double))) == "text")
+
+fn test_frame_apply_dict_int_to_text() -> Unit:
+    assert(tf_column_is(unwrap(column_map_dict(column_i64_opt("c", [Some(1), Some(2), Some(3), None, Some(2)]), [scalar_i64(1), scalar_i64(2)], [scalar_text("one"), scalar_text("two")])), ["one", "two", "NA", "NA", "two"]))
+
+fn test_frame_apply_dict_int_to_float() -> Unit:
+    assert(tf_column_is(unwrap(column_map_dict(column_i64_opt("c", [Some(1), Some(2), Some(3), None, Some(2)]), [scalar_i64(1), scalar_i64(2), scalar_i64(3)], [scalar_f64(1.5), scalar_f64(2.5), scalar_f64(3.5)])), ["1.5", "2.5", "3.5", "NA", "2.5"]))
+
+fn test_frame_apply_dict_missing_key_maps_missing() -> Unit:
+    assert(tf_column_is(unwrap(column_map_dict(column_i64_opt("c", [Some(1), Some(2), Some(3), None, Some(2)]), [scalar_i64(1), scalar_missing()], [scalar_text("one"), scalar_text("none")])), ["one", "NA", "NA", "none", "NA"]))
+
+fn test_frame_apply_dict_ignore_missing() -> Unit:
+    assert(tf_column_is(unwrap(column_map_dict_with(column_i64_opt("c", [Some(1), Some(2), Some(3), None, Some(2)]), [scalar_i64(1), scalar_missing()], [scalar_text("one"), scalar_text("none")], true)), ["one", "NA", "NA", "NA", "NA"]))
+
+fn test_frame_apply_dict_float_key_matches_int() -> Unit:
+    assert(tf_column_is(unwrap(column_map_dict(column_i64_opt("c", [Some(1), Some(2), Some(3), None, Some(2)]), [scalar_f64(1.0), scalar_f64(2.0)], [scalar_text("one"), scalar_text("two")])), ["one", "two", "NA", "NA", "two"]))
+
+fn test_frame_apply_dict_text_to_int() -> Unit:
+    assert(tf_column_is(unwrap(column_map_dict(column_text_opt("c", [Some("a"), Some("b"), None, Some("c")]), [scalar_text("a"), scalar_text("b")], [scalar_i64(1), scalar_i64(2)])), ["1.0", "2.0", "NA", "NA"]))
+
+fn test_frame_apply_dict_bool_keys() -> Unit:
+    assert(tf_column_is(unwrap(column_map_dict(column_bool("c", [true, false]), [scalar_bool(true), scalar_bool(false)], [scalar_text("y"), scalar_text("n")])), ["y", "n"]))
+
+fn test_frame_apply_dict_kinds_unify_to_float() -> Unit:
+    assert(column_kind(unwrap(column_map_dict(column_i64_opt("c", [Some(1), Some(2), Some(3), None, Some(2)]), [scalar_i64(1), scalar_i64(2)], [scalar_i64(7), scalar_f64(8.5)]))) == "f64")
+
+fn test_frame_apply_dict_length_mismatch() -> Unit:
+    assert(tf_error_code_column(column_map_dict(column_i64_opt("c", [Some(1), Some(2), Some(3), None, Some(2)]), [scalar_i64(1)], [])) == "E_FRAME_SHAPE")
+
+fn test_frame_apply_dict_empty_keys() -> Unit:
+    assert(tf_column_is(unwrap(column_map_dict(column_i64_opt("c", [Some(1), Some(2), Some(3), None, Some(2)]), [], [])), ["NA", "NA", "NA", "NA", "NA"]))
+
+fn test_frame_apply_map_column_lookup() -> Unit:
+    assert(tf_column_is(unwrap(column_map_column(column_i64_opt("c", [Some(1), Some(2), Some(3), None, Some(2)]), column_i64("k", [1, 2]), column_text("v", ["one", "two"]))), ["one", "two", "NA", "NA", "two"]))
+
+fn test_frame_apply_map_series_lookup() -> Unit:
+    assert(tf_column_is(unwrap(column_map_series(column_i64_opt("c", [Some(1), Some(2), Some(3), None, Some(2)]), unwrap(frame_set_index(unwrap(frame_new([column_i64("k", [1, 2]), column_f64("v", [0.5, 1.5])])), ["k"])))), ["0.5", "1.5", "NA", "NA", "1.5"]))
+
+fn test_frame_apply_map_series_needs_index() -> Unit:
+    assert(tf_error_code_column(column_map_series(column_i64_opt("c", [Some(1), Some(2), Some(3), None, Some(2)]), unwrap(frame_new([column_i64("k", [1])])))) == "E_FRAME_SHAPE")
+
+fn test_frame_apply_rows_f64() -> Unit:
+    assert(tf_column_is(unwrap(frame_apply_rows_f64(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_row_f64)), ["0.5", "-2.0", "7.5", "14.0"]))
+
+fn test_frame_apply_rows_i64() -> Unit:
+    assert(tf_column_is(unwrap(frame_apply_rows_i64(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_row_i64)), ["2", "4", "4", "7"]))
+
+fn test_frame_apply_rows_text() -> Unit:
+    assert(tf_column_is(unwrap(frame_apply_rows_text(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_row_text)), ["x/1", "yy/2", "-/3", "zzz/4"]))
+
+fn test_frame_apply_rows_bool() -> Unit:
+    assert(tf_column_is(unwrap(frame_apply_rows_bool(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_row_bool)), ["false", "false", "true", "false"]))
+
+fn test_frame_apply_rows_scalar_unify_f64() -> Unit:
+    assert(tf_column_is(unwrap(frame_apply_rows_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_row_scalar)), ["1.0", "-1.0", "3.0", "3.5"]))
+
+fn test_frame_apply_rows_scalar_kind() -> Unit:
+    assert(column_kind(unwrap(frame_apply_rows_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_row_scalar))) == "f64")
+
+fn test_frame_apply_rows_scalar_mixed_json() -> Unit:
+    assert(column_kind(unwrap(frame_apply_rows_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_row_mixed))) == "json")
+
+fn test_frame_apply_rows_result_named_apply() -> Unit:
+    assert(column_name(unwrap(frame_apply_rows_f64(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_row_f64))) == "apply")
+
+fn test_frame_apply_rows_expand_names() -> Unit:
+    assert(frame_names(unwrap(frame_apply_rows_expand(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_row_expand))) == ["label", "total", "extra"])
+
+fn test_frame_apply_rows_expand_total() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_apply_rows_expand(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_row_expand)), "total"), ["1.5", "0.0", "3.5", "4.5"]))
+
+fn test_frame_apply_rows_expand_label_missing() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_apply_rows_expand(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_row_expand)), "label"), ["x", "yy", "NA", "zzz"]))
+
+fn test_frame_apply_rows_expand_extra_sparse() -> Unit:
+    assert(tf_column_is(tf_col(unwrap(frame_apply_rows_expand(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_row_expand)), "extra"), ["NA", "99", "NA", "NA"]))
+
+fn test_frame_apply_rows_probe_helpers() -> Unit:
+    assert(tf_column_is(unwrap(frame_apply_rows_text(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(0.5), None, Some(2.5), Some(3.5)]), column_text_opt("s", [Some("x"), Some("yy"), None, Some("zzz")]), column_bool_opt("t", [Some(true), Some(false), Some(true), None])])), ap_probe)), ["a!?t", "a!?t", "a!?t", "a!?t"]))
+
+fn test_frame_apply_rows_timestamp_reader() -> Unit:
+    assert(tf_column_is(unwrap(frame_apply_rows_i64(unwrap(frame_new([column_timestamp_opt("ts", [Some(Instant(5)), None])])), ap_ts_row)), ["5", "-1"]))
+
+fn test_frame_apply_apply_columns_reverse() -> Unit:
+    let got = unwrap(frame_apply_columns(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ap_reverse))
+    assert(tf_frame_is(got, ["a", "b"], [["2", "1", "3"], ["2.5", "NA", "0.5"]]))
+
+fn test_frame_apply_apply_columns_wrong_length() -> Unit:
+    assert(tf_error_code(frame_apply_columns(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ap_short)) == "E_FRAME_SHAPE")
+
+fn test_frame_apply_apply_columns_keeps_index() -> Unit:
+    let got = unwrap(frame_apply_columns(unwrap(frame_set_index(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ["a"])), ap_reverse))
+    assert(tf_frame_is(got, ["a", "b"], [["3", "1", "2"], ["2.5", "NA", "0.5"]]))
+
+fn test_frame_apply_reduce_columns_count() -> Unit:
+    let got = unwrap(frame_reduce_columns(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ap_count_present))
+    assert(tf_frame_is(got, ["a", "b"], [["3"], ["2"]]))
+
+fn test_frame_apply_reduce_columns_first() -> Unit:
+    let got = unwrap(frame_reduce_columns(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ap_first_value))
+    assert(tf_frame_is(got, ["a", "b"], [["3"], ["0.5"]]))
+
+fn test_frame_apply_map_frame_f64() -> Unit:
+    let got = unwrap(frame_map_f64(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ["b"], ap_double))
+    assert(tf_frame_is(got, ["a", "b"], [["3", "1", "2"], ["1.0", "NA", "5.0"]]))
+
+fn test_frame_apply_map_frame_f64_all_default() -> Unit:
+    let got = unwrap(frame_map_f64(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), [], ap_double))
+    assert(tf_frame_is(got, ["a", "b"], [["6.0", "2.0", "4.0"], ["1.0", "NA", "5.0"]]))
+
+fn test_frame_apply_map_frame_i64() -> Unit:
+    let got = unwrap(frame_map_i64(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ["a"], ap_double_i))
+    assert(tf_frame_is(got, ["a", "b"], [["6", "2", "4"], ["0.5", "NA", "2.5"]]))
+
+fn test_frame_apply_map_frame_text() -> Unit:
+    let got = unwrap(frame_map_text(unwrap(frame_new([column_text_opt("s", [Some("a"), None, Some("c")])])), ["s"], ap_shout))
+    assert(tf_frame_is(got, ["s"], [["A!", "NA", "C!"]]))
+
+fn test_frame_apply_map_frame_scalar() -> Unit:
+    let got = unwrap(frame_map_scalar(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ["a"], ap_to_scalar, false))
+    assert(tf_frame_is(got, ["a", "b"], [["3", "1", "2"], ["0.5", "NA", "2.5"]]))
+
+fn test_frame_apply_map_frame_scalar_missing_passed() -> Unit:
+    let got = unwrap(frame_map_scalar(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ["b"], ap_to_scalar, false))
+    assert(tf_frame_is(got, ["a", "b"], [["3", "1", "2"], ["0.5", "gap", "2.5"]]))
+
+fn test_frame_apply_map_frame_scalar_ignore_missing() -> Unit:
+    let got = unwrap(frame_map_scalar(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ["b"], ap_to_scalar, true))
+    assert(tf_frame_is(got, ["a", "b"], [["3", "1", "2"], ["0.5", "NA", "2.5"]]))
+
+fn test_frame_apply_map_frame_unknown_column() -> Unit:
+    assert(tf_error_code(frame_map_f64(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ["zz"], ap_double)) == "E_FRAME_COLUMN")
+
+fn test_frame_apply_map_frame_wrong_kind() -> Unit:
+    assert(tf_error_code(frame_map_f64(unwrap(frame_new([column_text("s", ["a"])])), ["s"], ap_double)) == "E_FRAME_KIND")
+
+fn test_frame_apply_pipe_one() -> Unit:
+    let got = unwrap(frame_pipe(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ap_step_one))
+    assert(tf_frame_is(got, ["a", "b", "one"], [["3", "1", "2"], ["0.5", "NA", "2.5"], ["1", "1", "1"]]))
+
+fn test_frame_apply_pipe_all_chain() -> Unit:
+    let got = unwrap(frame_pipe_all(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), [ap_step_one, ap_step_drop_a]))
+    assert(tf_frame_is(got, ["b", "one"], [["0.5", "NA", "2.5"], ["1", "1", "1"]]))
+
+fn test_frame_apply_pipe_all_order_matters() -> Unit:
+    let got = unwrap(frame_pipe_all(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), [ap_step_filter, ap_step_one]))
+    assert(tf_frame_is(got, ["a", "b", "one"], [["3", "2"], ["0.5", "2.5"], ["1", "1"]]))
+
+fn test_frame_apply_pipe_all_empty() -> Unit:
+    let got = unwrap(frame_pipe_all(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), []))
+    assert(tf_frame_is(got, ["a", "b"], [["3", "1", "2"], ["0.5", "NA", "2.5"]]))
+
+fn test_frame_apply_pipe_error_stops() -> Unit:
+    assert(tf_error_code(frame_pipe_all(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), [ap_step_one, ap_step_fail, ap_step_drop_a])) == "E_TEST")
+
+fn test_frame_apply_pipe_error_single() -> Unit:
+    assert(tf_error_code(frame_pipe(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), ap_step_fail)) == "E_TEST")
+
+fn test_frame_apply_assign_new_column() -> Unit:
+    let got = unwrap(frame_assign(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), "c", ap_sum_ab))
+    assert(tf_frame_is(got, ["a", "b", "c"], [["3", "1", "2"], ["0.5", "NA", "2.5"], ["3.5", "NA", "4.5"]]))
+
+fn test_frame_apply_assign_replaces_column() -> Unit:
+    let got = unwrap(frame_assign(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), "a", ap_sum_ab))
+    assert(tf_frame_is(got, ["a", "b"], [["3.5", "NA", "4.5"], ["0.5", "NA", "2.5"]]))
+
+fn test_frame_apply_assign_wrong_length() -> Unit:
+    assert(tf_error_code(frame_assign(unwrap(frame_new([column_i64_opt("a", [Some(3), Some(1), Some(2)]), column_f64_opt("b", [Some(0.5), None, Some(2.5)])])), "c", ap_one_row)) == "E_FRAME_SHAPE")
+
+fn test_frame_apply_agg_two_funcs() -> Unit:
+    let got = unwrap(frame_agg(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)]), column_i64_opt("c", [Some(10), Some(20), Some(30), Some(40)])])), ["a:sum", "a:mean", "b:sum", "b:mean", "c:sum", "c:mean"]))
+    assert(tf_frame_is(got, ["index", "a", "b", "c"], [["sum", "mean"], ["10.0", "2.5"], ["8.0", "2.6666666666666665"], ["100.0", "25.0"]]))
+
+fn test_frame_apply_agg_all_funcs() -> Unit:
+    let got = unwrap(frame_agg_all(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)]), column_i64_opt("c", [Some(10), Some(20), Some(30), Some(40)])])), ["min", "max", "count"]))
+    assert(tf_frame_is(got, ["index", "a", "b", "c"], [["min", "max", "count"], ["1", "4", "4"], ["1.5", "4.0", "3.0"], ["10", "40", "4"]]))
+
+fn test_frame_apply_agg_partial_specs() -> Unit:
+    let got = unwrap(frame_agg(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)]), column_i64_opt("c", [Some(10), Some(20), Some(30), Some(40)])])), ["a:sum", "b:mean", "b:max"]))
+    assert(tf_frame_is(got, ["index", "a", "b"], [["sum", "mean", "max"], ["10.0", "NA", "NA"], ["NA", "2.6666666666666665", "4.0"]]))
+
+fn test_frame_apply_agg_one_func_all() -> Unit:
+    let got = unwrap(frame_agg_all(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)]), column_i64_opt("c", [Some(10), Some(20), Some(30), Some(40)])])), ["sum"]))
+    assert(tf_frame_is(got, ["index", "a", "b", "c"], [["sum"], ["10"], ["8.0"], ["100"]]))
+
+fn test_frame_apply_agg_median_std() -> Unit:
+    let got = unwrap(frame_agg_all(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)]), column_i64_opt("c", [Some(10), Some(20), Some(30), Some(40)])])), ["median", "std"]))
+    assert(tf_frame_is(got, ["index", "a", "b", "c"], [["median", "std"], ["2.5", "1.2909944487358056"], ["2.5", "1.2583057392117916"], ["25.0", "12.909944487358056"]]))
+
+fn test_frame_apply_agg_count_mean_unify_float() -> Unit:
+    assert(column_kind(tf_col(unwrap(frame_agg(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)]), column_i64_opt("c", [Some(10), Some(20), Some(30), Some(40)])])), ["c:count", "c:mean"])), "c")) == "f64")
+
+fn test_frame_apply_agg_all_int_keeps_int() -> Unit:
+    assert(column_kind(tf_col(unwrap(frame_agg(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)]), column_i64_opt("c", [Some(10), Some(20), Some(30), Some(40)])])), ["c:sum", "c:count"])), "c")) == "i64")
+
+fn test_frame_apply_agg_unknown_column() -> Unit:
+    assert(tf_error_code(frame_agg(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)]), column_i64_opt("c", [Some(10), Some(20), Some(30), Some(40)])])), ["zz:sum"])) == "E_FRAME_COLUMN")
+
+fn test_frame_apply_agg_unknown_function() -> Unit:
+    assert(tf_error_code(frame_agg(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)]), column_i64_opt("c", [Some(10), Some(20), Some(30), Some(40)])])), ["a:nope"])) != "ok")
+
+fn test_frame_apply_agg_empty_frame() -> Unit:
+    assert(tf_error_code(frame_agg(unwrap(frame_new([column_i64("a", [])])), ["a:sum"])) == "E_FRAME_SHAPE")
+
+fn test_frame_apply_transform_cumsum() -> Unit:
+    let got = unwrap(frame_transform(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), ["a:cumsum"]))
+    assert(tf_frame_is(got, ["a"], [["1", "3", "6", "10"]]))
+
+fn test_frame_apply_transform_two_columns() -> Unit:
+    let got = unwrap(frame_transform(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), ["a:cumsum", "b:cummax"]))
+    assert(tf_frame_is(got, ["a", "b"], [["1", "3", "6", "10"], ["1.5", "NA", "2.5", "4.0"]]))
+
+fn test_frame_apply_transform_diff() -> Unit:
+    let got = unwrap(frame_transform(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), ["a:diff", "b:diff"]))
+    assert(tf_frame_is(got, ["a", "b"], [["NA", "1", "1", "1"], ["NA", "NA", "NA", "1.5"]]))
+
+fn test_frame_apply_transform_shift() -> Unit:
+    let got = unwrap(frame_transform(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), ["b:shift"]))
+    assert(tf_frame_is(got, ["b"], [["NA", "1.5", "NA", "2.5"]]))
+
+fn test_frame_apply_transform_pct_change() -> Unit:
+    let got = unwrap(frame_transform(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), ["a:pct_change"]))
+    assert(tf_frame_is(got, ["a"], [["NA", "1.0", "0.5", "0.33333333333333326"]]))
+
+fn test_frame_apply_transform_ffill_bfill() -> Unit:
+    let got = unwrap(frame_transform(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), ["b:ffill"]))
+    assert(tf_frame_is(got, ["b"], [["1.5", "1.5", "2.5", "4.0"]]))
+
+fn test_frame_apply_transform_rank() -> Unit:
+    let got = unwrap(frame_transform(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), ["b:rank"]))
+    assert(tf_frame_is(got, ["b"], [["1.0", "NA", "2.0", "3.0"]]))
+
+fn test_frame_apply_transform_cumprod_cummin() -> Unit:
+    let got = unwrap(frame_transform(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), ["a:cumprod", "a:cummin"]))
+    assert(tf_frame_is(got, ["a_cumprod", "a_cummin"], [["1", "2", "6", "24"], ["1", "1", "1", "1"]]))
+
+fn test_frame_apply_transform_reduction_refused() -> Unit:
+    assert(tf_error_code(frame_transform(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), ["a:sum"])) == "E_FRAME_SHAPE")
+
+fn test_frame_apply_transform_unknown_column() -> Unit:
+    assert(tf_error_code(frame_transform(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), ["zz:cumsum"])) == "E_FRAME_COLUMN")
+
+fn test_frame_apply_transform_fn() -> Unit:
+    assert(tf_column_is(unwrap(frame_transform_fn(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), "a", ap_demean)), ["-1.5", "-0.5", "0.5", "1.5"]))
+
+fn test_frame_apply_transform_fn_wrong_length() -> Unit:
+    assert(tf_error_code_column(frame_transform_fn(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), "a", ap_head)) == "E_FRAME_SHAPE")
+
+fn test_frame_apply_transform_fn_keeps_name() -> Unit:
+    assert(column_name(unwrap(frame_transform_fn(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("b", [Some(1.5), None, Some(2.5), Some(4.0)])])), "a", ap_demean))) == "a")
+
+# <<< apply

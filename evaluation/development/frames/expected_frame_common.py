@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 CASES = []
+RAW = []
 
 
 def g(text):
@@ -113,6 +114,8 @@ def check(name, expr):
 
 
 def emit(prefix):
+    for text in RAW:
+        print(text)
     for name, expr in CASES:
         name = name.replace("-", "m").replace(".", "_")
         if isinstance(expr, tuple):
