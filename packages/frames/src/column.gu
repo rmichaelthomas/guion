@@ -615,6 +615,23 @@ pub fn column_timestamp_texts(column: Column, joiner: Text) -> List[Text]:
         return column_timestamp_texts_plain(column, joiner)
     return rich_timestamp_texts(column, joiner)
 
+# The wall-clock texts of `micros` (rows where `valid`) in one style chosen from the present values, at least `least` (see
+# `timestamp_style`; 1 shows the time even when every value is midnight, as pandas does for an aware column). A missing
+# row is `NA`.
+pub fn timestamp_wall_texts(micros: Array[i64], valid: Array[bool], joiner: Text, least: Int) -> List[Text]:
+    var style = timestamp_style(array_filter(micros, valid))
+    if style < least:
+        set style = least
+    var texts: List[Text] = []
+    var row = 0
+    while row < array_size(micros):
+        if array_get(valid, row):
+            set texts = list_push(texts, timestamp_text(array_get(micros, row), style, joiner))
+        else:
+            set texts = list_push(texts, "NA")
+        set row = row + 1
+    return texts
+
 # A timestamp column with no parameters (microseconds, no zone): runs as machine code.
 fn column_timestamp_texts_plain(column: Column, joiner: Text) -> List[Text]:
     let rows = array_size(column.ints)

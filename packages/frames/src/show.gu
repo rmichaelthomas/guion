@@ -2,6 +2,7 @@
 
 import "column.gu"
 import "frame.gu"
+import "timestamp.gu"
 import "std:unicode"
 
 fn spaces(count: Int) -> Text:
@@ -75,7 +76,7 @@ pub fn frame_show(frame: Frame, max_rows: Int) -> Text:
         # A timestamp column shows every value in one style, chosen from the rows shown (as pandas).
         var stamps: List[Text] = []
         if column_kind(column) == "timestamp":
-            set stamps = column_timestamp_texts(column_take(column, array_i64(visible(rows))), " ")
+            set stamps = column_timestamp_display(column_take(column, array_i64(visible(rows))), " ")
         var at = 0
         for row in rows:
             var cell = "…"

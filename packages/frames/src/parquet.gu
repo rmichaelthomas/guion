@@ -21,7 +21,11 @@ fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
     if part.kind == "bool":
         return Ok(column_from_bool(part.name, part.flags, part.valid))
     if part.kind == "timestamp":
-        return Ok(column_from_timestamp(part.name, part.ints, part.valid))
+        let made = column_from_timestamp(part.name, part.ints, part.valid)
+        # The file's zone (the one dictionary entry) is the column's `tz`, as pandas reads a timezone-aware file.
+        if len(part.dictionary) > 0:
+            return Ok(column_with_meta(made, "tz", part.dictionary[0]))
+        return Ok(made)
     if part.kind == "bytes":
         return column_from_bytes(part.name, part.offsets, part.data, part.valid)
     if part.kind == "list":
@@ -84,7 +88,15 @@ fn parquet_parts_of(columns: List[Column]) -> List[ParquetColumn]:
 fn parquet_part_of(column: Column) -> ParquetColumn:
     if column.kind == "json":
         return parquet_part_of(column_json_to_text(column))
-    return ParquetColumn(column.name, column.kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column_valid(column), column_offsets(column), column_data(column), parquet_parts_of(column_children(column)))
+    var dictionary = column.dictionary
+    if column.kind == "timestamp":
+        match map_get(column_meta(column), "tz"):
+            Some(zone):
+                if zone != "":
+                    set dictionary = [zone]
+            None:
+                let nothing = 0
+    return ParquetColumn(column.name, column.kind, column.ints, column.floats, column.flags, column.codes, dictionary, column_valid(column), column_offsets(column), column_data(column), parquet_parts_of(column_children(column)))
 
 # Writes the frame as a Parquet file compressed with Snappy, as pandas and pyarrow do. Returns
 # the number of rows written.

@@ -379,32 +379,54 @@ pub fn frame_tz_convert(frame: Frame, names: List[Text], zone: Text) -> Result[F
 pub fn column_tz_texts(column: Column) -> Result[List[Text], StdError]:
     let source = tz_naive(column)?
     let zone = zone_of(column)
+    let valid = column_valid(column)
     let local = local_view(column)?
-    let offsets = zone_offsets(micros_view(column)?, column_valid(column), zone)?
-    let rows = column_len(column)
+    var least = 0
+    if zone != "":
+        set least = 1
+    let base = timestamp_wall_texts(local, valid, " ", least)
+    if zone == "":
+        return Ok(base)
+    let offsets = zone_offsets(micros_view(column)?, valid, zone)?
     var out: List[Text] = []
     var row = 0
-    while row < rows:
-        if not array_get(column_valid(column), row):
+    while row < column_len(column):
+        if not array_get(valid, row):
             set out = list_push(out, "NA")
         else:
-            let micros = array_get(local, row)
-            let days = micros // 86400000000
-            let within = micros - days * 86400000000
-            var shown = cal_date_text(days) + " " + cal_time_text(within - within % 1000000)
-            if within % 1000000 != 0:
-                set shown = shown + "." + cal_zpad(within % 1000000, 6)
-            if zone != "":
-                let seconds = array_get(offsets, row) // 1000000
-                var magnitude = seconds
-                var sign = "+"
-                if seconds < 0:
-                    set sign = "-"
-                    set magnitude = 0 - seconds
-                set shown = shown + sign + cal_zpad(magnitude // 3600, 2) + ":" + cal_zpad((magnitude // 60) % 60, 2)
-            set out = list_push(out, shown)
+            let seconds = array_get(offsets, row) // 1000000
+            var magnitude = seconds
+            var sign = "+"
+            if seconds < 0:
+                set sign = "-"
+                set magnitude = 0 - seconds
+            set out = list_push(out, base[row] + sign + cal_zpad(magnitude // 3600, 2) + ":" + cal_zpad((magnitude // 60) % 60, 2))
         set row = row + 1
     return Ok(out)
+
+# The text of every row of a `timestamp` column for a file or a table: an aware column shows its wall clock with the
+# offset (`2024-03-01 11:20:30+01:00`, the time always, as pandas shows and writes it) when `joiner` is a space, and
+# its UTC instant with a `Z` (`2024-03-01T10:20:30.000Z`, as `to_json(date_format="iso")`) when it is `T`; a naive
+# column is `column_timestamp_texts`.
+pub fn column_timestamp_display(column: Column, joiner: Text) -> List[Text]:
+    match column_tz(column):
+        Some(zone):
+            if joiner == " ":
+                match column_tz_texts(column):
+                    Ok(texts):
+                        return texts
+                    Err(problem):
+                        return column_timestamp_texts(column, joiner)
+            let plain = column_timestamp_texts(column_with_meta(column, "tz", ""), joiner)
+            var out: List[Text] = []
+            for text in plain:
+                if text == "NA":
+                    set out = list_push(out, text)
+                else:
+                    set out = list_push(out, text + "Z")
+            return out
+        None:
+            return column_timestamp_texts(column, joiner)
 
 # `what` is one of year, month, day, hour, minute, second or weekday.
 fn part(column: Column, what: Text) -> Result[Column, StdError]:
