@@ -64,6 +64,9 @@ pub fn frame_sort(frame: Frame, keys: List[Text], ascending: List[Bool]) -> Resu
     var columns: List[Column] = []
     for key in keys:
         set columns = list_push(columns, frame_key_column(frame, key)?)
+    for column in columns:
+        if not fast_sort_kind(column_kind(column)):
+            return Ok(frame_take(frame, frame_order(frame, keys, ascending, false)?))
     var order = array_i64_range(0, frame_rows(frame), 1)
     var index = len(keys) - 1
     while index >= 0:
