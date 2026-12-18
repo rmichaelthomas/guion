@@ -39,9 +39,10 @@ fn total(codes: Array[i64]) -> Int:
 # The result has the left frame's columns (a key column takes the other frame's value for a
 # row only the right frame has), then the right frame's other columns; a right column whose name
 # is already taken gets the suffix `_right` (`_right_2`, `_right_3`, ... when that is taken too).
-# `how` `"cross"` pairs every left row with every right row (the keys are not used).
+# `how` `"cross"` pairs every left row with every right row; it takes no keys (`E_FRAME_KIND` when
+# keys are given, as before).
 pub fn frame_join(left: Frame, right: Frame, keys: List[Text], how: Text) -> Result[Frame, StdError]:
-    if how == "cross":
+    if how == "cross" and len(keys) == 0:
         return frame_cross_join(left, right, "_right")
     if how != "inner" and how != "left" and how != "right" and how != "outer":
         return Err(frame_error("E_FRAME_KIND", "join kind `" + how + "` is not `inner`, `left`, `right` or `outer`"))
