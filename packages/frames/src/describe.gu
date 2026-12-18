@@ -358,32 +358,42 @@ pub fn frame_row_reduce(frame: Frame, names: List[Text], func: Text, options: Re
     var floats: List[Option[Float64]] = []
     var flags: List[Option[Bool]] = []
     var labels: List[Option[Text]] = []
+    var views: List[Array[f64]] = []
+    var valids: List[Array[bool]] = []
+    for column in columns:
+        set views = list_push(views, column_float_view(column))
+        set valids = list_push(valids, column_valid(column))
+    let width = len(columns)
+    if width > 0 and options.skipna and options.min_count == 0 and (func == "sum" or func == "count" or func == "mean" or func == "min" or func == "max"):
+        return Ok(row_reduce_arrays(func, views, valids, rows))
     var row = 0
     while row < rows:
         var values: List[Float64] = []
         var first_label = ""
         var best_label = ""
         var holes = false
-        for column in columns:
-            if array_get(column_valid(column), row):
-                set values = list_push(values, array_get(column_float_view(column), row))
+        var slot = 0
+        while slot < width:
+            if array_get(valids[slot], row):
+                set values = list_push(values, array_get(views[slot], row))
             else:
                 set holes = true
+            set slot = slot + 1
         if func == "idxmax" or func == "idxmin":
             var at = -1
             var cursor = 0
-            for column in columns:
-                if array_get(column_valid(column), row):
-                    let here = array_get(column_float_view(column), row)
+            while cursor < width:
+                if array_get(valids[cursor], row):
+                    let here = array_get(views[cursor], row)
                     if at < 0:
                         set at = cursor
-                        set best_label = column_name(column)
-                    else if func == "idxmax" and here > best_value(columns, row, at):
+                        set best_label = column_name(columns[cursor])
+                    else if func == "idxmax" and here > array_get(views[at], row):
                         set at = cursor
-                        set best_label = column_name(column)
-                    else if func == "idxmin" and here < best_value(columns, row, at):
+                        set best_label = column_name(columns[cursor])
+                    else if func == "idxmin" and here < array_get(views[at], row):
                         set at = cursor
-                        set best_label = column_name(column)
+                        set best_label = column_name(columns[cursor])
                 set cursor = cursor + 1
             if at < 0 or (holes and not options.skipna):
                 set labels = list_push(labels, None)
@@ -413,8 +423,37 @@ pub fn frame_row_reduce(frame: Frame, names: List[Text], func: Text, options: Re
         return Ok(column_bool_opt(func, flags))
     return Ok(column_f64_opt(func, floats))
 
-fn best_value(columns: List[Column], row: Int, at: Int) -> Float64:
-    return array_get(column_float_view(columns[at]), row)
+# The common row reductions over whole arrays: `sum`, `count`, `mean`, `min` and `max` skipping missing values.
+fn row_reduce_arrays(func: Text, views: List[Array[f64]], valids: List[Array[bool]], rows: Int) -> Column:
+    let zero = array_f64_zeros([rows])
+    let one = array_f64_full([rows], 1.0)
+    var total = array_where(valids[0], views[0], zero)
+    var count = array_where(valids[0], one, zero)
+    var best = views[0]
+    var have = valids[0]
+    var slot = 1
+    while slot < len(views):
+        let here = views[slot]
+        let ok = valids[slot]
+        set total = array_add(total, array_where(ok, here, zero))
+        set count = array_add(count, array_where(ok, one, zero))
+        if func == "min":
+            let take = array_and(ok, array_or(array_not(have), array_lt(here, best)))
+            set best = array_where(take, here, best)
+        else if func == "max":
+            let take = array_and(ok, array_or(array_not(have), array_gt(here, best)))
+            set best = array_where(take, here, best)
+        set have = array_or(have, ok)
+        set slot = slot + 1
+    let all_present = array_f64_full([rows], 1.0)
+    if func == "sum":
+        return column_from_f64(func, total, array_bool_full([rows], true))
+    if func == "count":
+        return column_from_f64(func, count, array_bool_full([rows], true))
+    if func == "mean":
+        let has_any = array_gt_scalar(count, 0.0)
+        return column_from_f64(func, array_div(total, array_where(has_any, count, all_present)), has_any)
+    return column_from_f64(func, best, have)
 
 # ---- STAT-14: memory, size and info ----------------------------------------------------------------------------------------------
 

@@ -1,0 +1,147 @@
+import "pkg:frames/src/lib.gu"
+import "pkg:frames/src/arith.gu"
+import "pkg:frames/src/missing.gu"
+import "pkg:frames/src/interpolate.gu"
+import "pkg:frames/src/rank.gu"
+import "pkg:frames/src/stats.gu"
+import "pkg:frames/src/correlate.gu"
+import "pkg:frames/src/describe.gu"
+import "pkg:frames/src/hash.gu"
+import "pkg:frames/src/frame_arith.gu"
+import "pkg:frames/src/window.gu"
+import "pkg:frames/src/text.gu"
+import "pkg:frames/src/timestamp.gu"
+import "pkg:frames/src/scalar.gu"
+import "pkg:frames/src/options.gu"
+import "pkg:frames/src/reduce.gu"
+
+# Times the functions added in round 2 on the 1,000,000-row benchmark CSV. Each lane prints
+# `label median_ms checksum`: the median of seven timed calls after one warm-up call.
+
+fn total_of(column: Column) -> Float64:
+    return column_sum(column)
+
+fn valid_total(column: Column) -> Float64:
+    return column_sum(column) + int_to_float(column_count(column))
+
+fn near(value: Option[Float64]) -> Float64:
+    match value:
+        Some(found):
+            return found
+        None:
+            return 0.0
+
+fn lane(index: Int, x: Column, y: Column, group: Column, stamps: Column, stamp_text: Column, rows: Frame, holes: Column) -> Float64:
+    if index == 0:
+        return total_of(unwrap(column_binary(x, "+", y)))
+    else if index == 1:
+        return total_of(unwrap(column_floordiv_f64(y, 7.0)))
+    else if index == 2:
+        return total_of(unwrap(column_abs(y)))
+    else if index == 3:
+        return total_of(unwrap(column_round(x, 2)))
+    else if index == 4:
+        return valid_total(unwrap(column_ffill(holes)))
+    else if index == 5:
+        return valid_total(unwrap(column_fill(holes, scalar_f64(0.5))))
+    else if index == 6:
+        return valid_total(unwrap(column_interpolate(holes, "linear")))
+    else if index == 7:
+        return total_of(unwrap(column_rank(x, rank_options())))
+    else if index == 8:
+        return total_of(unwrap(column_sort(x, true, false)))
+    else if index == 9:
+        return int_to_float(array_sum(unwrap(column_argsort(x, true))))
+    else if index == 10:
+        return valid_total(unwrap(column_shift(y, 1, None)))
+    else if index == 11:
+        return valid_total(unwrap(column_diff(y, 1)))
+    else if index == 12:
+        return total_of(unwrap(column_cummax(y)))
+    else if index == 13:
+        return total_of(unwrap(column_quantiles(x, [0.1, 0.5, 0.9], "linear")))
+    else if index == 14:
+        return int_to_float(column_len(unwrap(column_mode(group, true))))
+    else if index == 15:
+        return int_to_float(unwrap(column_nunique(x, true)))
+    else if index == 16:
+        return int_to_float(array_count(unwrap(column_duplicated(x, "first"))))
+    else if index == 17:
+        return near(unwrap(column_corr(x, y, "pearson")))
+    else if index == 18:
+        return near(unwrap(column_skew(x)))
+    else if index == 19:
+        return int_to_float(array_sum(array_to_i64(array_and(unwrap(column_between_with(y, scalar_f64(-5.0), scalar_f64(5.0), "both")).flags, array_bool_full([column_len(y)], true)))))
+    else if index == 20:
+        return int_to_float(array_sum(array_div_scalar(unwrap(column_hash(x)), 1000000000000)))
+    else if index == 21:
+        return total_of(unwrap(column_text_len(stamp_text)))
+    else if index == 22:
+        return total_of(unwrap(column_text_len(unwrap(column_replace_text(stamp_text, "-", "/", 0)))))
+    else if index == 23:
+        return total_of(unwrap(column_text_len(unwrap(column_slice_text(stamp_text, Some(0), Some(4), 1)))))
+    else if index == 24:
+        return int_to_float(array_count(unwrap(column_contains_with(stamp_text, "[0-9]{4}-1[0-2]-", text_with_regex(text_options(), true)))))
+    else if index == 25:
+        return total_of(unwrap(column_month(stamps)))
+    else if index == 26:
+        return total_of(unwrap(column_day_of_week(stamps)))
+    else if index == 27:
+        return total_of(unwrap(column_text_len(unwrap(column_strftime(stamps, "%Y/%m/%d %H:%M")))))
+    else if index == 28:
+        return int_to_float(array_sum(array_div_scalar(column_ints(unwrap(column_floor_time(stamps, "D"))), 1000000)))
+    else if index == 29:
+        let both = unwrap(frame_select(rows, ["x", "y"]))
+        return total_of(unwrap(frame_column(unwrap(frame_binary(both, "*", both)), "y")))
+    else if index == 30:
+        return total_of(unwrap(frame_row_reduce(rows, ["x", "y"], "sum", reduce_options())))
+    else if index == 31:
+        let counts = unwrap(column_value_counts_with(group, value_counts_with_normalize(value_counts_options(), true)))
+        return total_of(unwrap(frame_column(counts, "proportion")))
+    else if index == 32:
+        let described = unwrap(frame_describe_with(rows, describe_with_include(describe_options(), ["all"])))
+        return int_to_float(frame_rows(described))
+    else if index == 33:
+        return total_of(unwrap(column_rolling_mean(y, 10)))
+    else:
+        return near(unwrap(column_corr(x, y, "spearman")))
+
+fn timed(label: Text, index: Int, x: Column, y: Column, group: Column, stamps: Column, stamp_text: Column, rows: Frame, holes: Column) -> Unit:
+    var check = lane(index, x, y, group, stamps, stamp_text, rows, holes)
+    var samples: List[Float64] = []
+    var reps = 7
+    if index == 34 or index == 24 or index == 22:
+        set reps = 3
+    var round = 0
+    while round < reps:
+        let start = unix_time_ms()
+        set check = lane(index, x, y, group, stamps, stamp_text, rows, holes)
+        let end = unix_time_ms()
+        set samples = list_push(samples, int_to_float(end - start))
+        set round = round + 1
+    let ordered = sort(samples)
+    print(label + " " + float_to_text(ordered[reps / 2]) + " " + float_to_text(check))
+
+fn main() -> Unit:
+    let rows = unwrap(frame_read_csv("data/rows.csv"))
+    let x = unwrap(frame_column(rows, "x"))
+    let y = unwrap(frame_column(rows, "y"))
+    let group = unwrap(frame_column(rows, "group"))
+    let ids = column_ints(unwrap(frame_column(rows, "id")))
+    let none = array_bool_zeros([0])
+    let micros = array_add_scalar(array_mul_scalar(ids, 37000000), 1700000000000000)
+    let stamps = column_from_timestamp("t", micros, none)
+    let stamp_text = unwrap(column_cast(stamps, "text"))
+    let holes = column_with_valid(y, array_and(column_valid(y), array_ne_scalar(array_sub(ids, array_mul_scalar(array_div_scalar(ids, 5), 5)), 0)))
+    let names = ["add", "floordiv", "abs", "round", "ffill", "fillna", "interpolate", "rank", "sort", "argsort", "shift", "diff", "cummax", "quantile", "mode", "nunique", "duplicated", "corr_pearson", "skew", "between", "hash", "text_len", "text_replace", "text_slice", "text_contains_regex", "month", "day_of_week", "strftime", "floor_day", "frame_binary", "row_sum", "value_counts_normalize", "describe_all", "rolling_mean", "corr_spearman"]
+    var only = ""
+    match env("LANE"):
+        Some(name):
+            set only = name
+        None:
+            set only = ""
+    var index = 0
+    while index < 35:
+        if only == "" or only == names[index]:
+            timed(names[index], index, x, y, group, stamps, stamp_text, rows, holes)
+        set index = index + 1

@@ -28,14 +28,13 @@ pub fn column_factorize(column: Column, sort: Bool) -> Result[Factorized, StdErr
         set found = array_factorize(array_filter(column_codes(column), valid))
     else:
         set found = array_factorize(array_filter(column_int_view(column), valid))
-    var first: List[Int] = []
-    var at = 0
-    while at < array_size(found):
-        if array_get(found, at) == len(first):
-            set first = list_push(first, array_get(positions, at))
-        set at = at + 1
-    var uniques = column_take(column, array_i64(first))
-    if sort and len(first) > 1:
+    var first = array_i64_zeros([0])
+    var distinct = 0
+    if array_size(found) > 0:
+        set distinct = array_max(found) + 1
+        set first = array_take(positions, array_first_index(found, distinct))
+    var uniques = column_take(column, first)
+    if sort and distinct > 1:
         var order = array_i64_zeros([0])
         if kind == "f64" or kind == "f32":
             set order = array_argsort(column_float_view(uniques))

@@ -13,3 +13,4 @@ programs_breadth/out_*.jsonl
 programs_parquet/data/
 programs_parquet/guion.lock
 programs_parquet/.guion/
+programs_round2/data/

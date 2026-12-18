@@ -7081,3 +7081,50 @@ fn test_hash_pandas_rows_one() -> Unit:
 fn test_hash_pandas_error() -> Unit:
     assert(hash_code(column_hash(column_list_i64("l", [[1]]))) == "E_FRAME_KIND")
 # <<< hash
+
+# >>> strftime_long
+fn long_stamps() -> Column:
+    let idx = array_sub(array_cumsum(array_i64_full([25000], 1)), array_i64_full([25000], 1))
+    let micros = array_add(array_mul_scalar(array_sub(idx, array_i64_full([25000], 12000)), 12342857142), array_mul_scalar(array_sub(idx, array_mul_scalar(array_div_scalar(idx, 5), 5)), 1234567))
+    return column_from_timestamp("t", micros, array_bool_zeros([0]))
+
+fn test_strftime_long_column_matches_pandas_0() -> Unit:
+    let shown = unwrap(column_strftime(long_stamps(), "%Y/%m/%d %H:%M"))
+    assert(column_len(shown) == 25000)
+    assert(column_cell_text(shown, 0) == "1965/04/22 17:08")
+    assert(column_cell_text(shown, 1) == "1965/04/22 20:34")
+    assert(column_cell_text(shown, 11999) == "1969/12/31 20:34")
+    assert(column_cell_text(shown, 12000) == "1970/01/01 00:00")
+    assert(column_cell_text(shown, 12001) == "1970/01/01 03:25")
+    assert(column_cell_text(shown, 24999) == "1975/02/01 00:00")
+
+fn test_strftime_long_column_matches_pandas_1() -> Unit:
+    let shown = unwrap(column_strftime(long_stamps(), "%a %d %b %Y %I:%M:%S %p"))
+    assert(column_len(shown) == 25000)
+    assert(column_cell_text(shown, 0) == "Thu 22 Apr 1965 05:08:34 PM")
+    assert(column_cell_text(shown, 1) == "Thu 22 Apr 1965 08:34:18 PM")
+    assert(column_cell_text(shown, 11999) == "Wed 31 Dec 1969 08:34:22 PM")
+    assert(column_cell_text(shown, 12000) == "Thu 01 Jan 1970 12:00:00 AM")
+    assert(column_cell_text(shown, 12001) == "Thu 01 Jan 1970 03:25:44 AM")
+    assert(column_cell_text(shown, 24999) == "Sat 01 Feb 1975 12:00:04 AM")
+
+fn test_strftime_long_column_matches_pandas_2() -> Unit:
+    let shown = unwrap(column_strftime(long_stamps(), "%j-%U-%W %G-%V-%u"))
+    assert(column_len(shown) == 25000)
+    assert(column_cell_text(shown, 0) == "112-16-16 1965-16-4")
+    assert(column_cell_text(shown, 1) == "112-16-16 1965-16-4")
+    assert(column_cell_text(shown, 11999) == "365-52-52 1970-01-3")
+    assert(column_cell_text(shown, 12000) == "001-00-00 1970-01-4")
+    assert(column_cell_text(shown, 12001) == "001-00-00 1970-01-4")
+    assert(column_cell_text(shown, 24999) == "032-04-04 1975-05-6")
+
+fn test_strftime_long_column_matches_pandas_3() -> Unit:
+    let shown = unwrap(column_strftime(long_stamps(), "[%y%%] %B %e"))
+    assert(column_len(shown) == 25000)
+    assert(column_cell_text(shown, 0) == "[65%] April 22")
+    assert(column_cell_text(shown, 1) == "[65%] April 22")
+    assert(column_cell_text(shown, 11999) == "[69%] December 31")
+    assert(column_cell_text(shown, 12000) == "[70%] January  1")
+    assert(column_cell_text(shown, 12001) == "[70%] January  1")
+    assert(column_cell_text(shown, 24999) == "[75%] February  1")
+# <<< strftime_long

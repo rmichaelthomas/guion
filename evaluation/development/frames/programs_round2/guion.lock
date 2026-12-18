@@ -1,0 +1,39 @@
+format_version = 2
+
+[native.frames]
+entry = "src/lib.gu"
+exports = [
+    "src/lib.gu",
+    "src/column.gu",
+    "src/math.gu",
+    "src/frame.gu",
+    "src/io.gu",
+    "src/show.gu",
+    "src/group.gu",
+    "src/summary.gu",
+    "src/join.gu",
+    "src/window.gu",
+    "src/reshape.gu",
+    "src/text.gu",
+    "src/cast.gu",
+    "src/timestamp.gu",
+    "src/apply.gu",
+    "src/parquet.gu",
+    "src/scalar.gu",
+    "src/kinds.gu",
+    "src/options.gu",
+    "src/convert.gu",
+    "src/reduce.gu",
+]
+sha256 = "1c2a65d6f100f958e35001216b51f8cd150a797308a23f66f8c3f89395dfe387"
+source = "../../../../packages/frames"
+source_kind = "path"
+version = "0.4.0"
+
+[native.frames.capabilities]
+files = [
+    "read",
+    "write",
+]
+
+[native.frames.dependencies]

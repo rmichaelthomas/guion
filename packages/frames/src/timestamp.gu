@@ -396,10 +396,67 @@ fn format_micros(micros: Int, format: Text, zone: Text, offset: Int) -> Result[T
                 return Err(value_error("`%" + d + "` is not a strftime directive Guion formats"))
     return Ok(out)
 
+fn directive_class(d: Text) -> Text:
+    if d == "Y" or d == "y" or d == "C" or d == "m" or d == "d" or d == "e" or d == "a" or d == "A" or d == "b" or d == "h" or d == "B" or d == "j" or d == "U" or d == "W" or d == "w" or d == "u" or d == "G" or d == "g" or d == "V" or d == "F" or d == "D" or d == "x":
+        return "date"
+    if d == "H" or d == "I" or d == "M" or d == "S" or d == "p" or d == "T" or d == "R" or d == "X":
+        return "time"
+    if d == "%" or d == "n" or d == "t":
+        return "literal"
+    return "other"
+
+# The format cut into runs of directives that depend only on the day (`date`) or only on the second of the day
+# (`time`); a literal stays with the run it follows. An empty list means the format needs the slow per-row path
+# (`%f`, `%z`, `%Z`, `%c`, an unknown directive, or a lone `%`).
+fn format_runs(format: Text) -> List[Text]:
+    let chars = text_chars(format)
+    var runs: List[Text] = []
+    var current = ""
+    var current_class = ""
+    var at = 0
+    while at < len(chars):
+        var piece = chars[at]
+        var kind = "literal"
+        if chars[at] == "%":
+            if at + 1 >= len(chars):
+                return []
+            set piece = "%" + chars[at + 1]
+            set kind = directive_class(chars[at + 1])
+            if kind == "other":
+                return []
+            set at = at + 1
+        set at = at + 1
+        if kind == "literal":
+            set current = current + piece
+        else if current_class == "" or current_class == kind:
+            set current = current + piece
+            set current_class = kind
+        else:
+            set runs = list_push(runs, current_class + ":" + current)
+            set current = piece
+            set current_class = kind
+    if current != "":
+        if current_class == "":
+            set current_class = "date"
+        set runs = list_push(runs, current_class + ":" + current)
+    return runs
+
+fn run_table(kind: Text, format: Text, low: Int, high: Int) -> Result[List[Text], StdError]:
+    var table: List[Text] = []
+    var key = low
+    while key <= high:
+        if kind == "date":
+            set table = list_push(table, format_micros(key * 86400000000, format, "", 0)?)
+        else:
+            set table = list_push(table, format_micros(key * 1000000, format, "", 0)?)
+        set key = key + 1
+    return Ok(table)
+
 # `dt.strftime(format)` with Python's directives (`%Y %y %C %m %d %e %H %I %M %S %f %p %a %A %b %B %h %j %U
 # %W %w %u %G %g %V %z %Z %% %n %t %F %D %T %R %c %x %X`; `%c %x %X` as the C locale). A `timestamp`
 # column is UTC unless its `tz` meta says otherwise: `%Z` gives the zone name and `%z` its offset only
-# for a column tagged `UTC`; a naive column gives empty text for both, as pandas.
+# for a column tagged `UTC`; a naive column gives empty text for both, as pandas. A long column with a format
+# of date and time directives is formatted once for each distinct day and second of the day.
 pub fn column_strftime(column: Column, format: Text) -> Result[Column, StdError]:
     let micros = micros_view(column)?
     var zone = ""
@@ -408,11 +465,51 @@ pub fn column_strftime(column: Column, format: Text) -> Result[Column, StdError]
             set zone = name
         None:
             let nothing = 0
+    let rows = column_len(column)
+    let valid = column_valid(column)
+    let runs = format_runs(format)
+    if rows >= 20000 and len(runs) > 0:
+        let day_array = array_div_scalar(micros, 86400000000)
+        let low = array_min(day_array)
+        let high = array_max(day_array)
+        if high - low <= 400000:
+            return strftime_by_runs(column, runs, micros, day_array, low, high)
     var out: List[Option[Text]] = []
     var row = 0
-    while row < column_len(column):
-        if array_get(column_valid(column), row):
+    while row < rows:
+        if array_get(valid, row):
             set out = list_push(out, Some(format_micros(array_get(micros, row), format, zone, 0)?))
+        else:
+            set out = list_push(out, None)
+        set row = row + 1
+    return Ok(column_text_opt(column_name(column), out))
+
+fn strftime_by_runs(column: Column, runs: List[Text], micros: Array[i64], day_array: Array[i64], low: Int, high: Int) -> Result[Column, StdError]:
+    let valid = column_valid(column)
+    let rows = column_len(column)
+    let second_array = array_div_scalar(array_sub(micros, array_mul_scalar(day_array, 86400000000)), 1000000)
+    var tables: List[List[Text]] = []
+    var offsets: List[Array[i64]] = []
+    for run in runs:
+        let kind = text_slice(run, 0, 4)
+        let format = text_slice(run, 5, len(run))
+        if kind == "date":
+            set tables = list_push(tables, run_table("date", format, low, high)?)
+            set offsets = list_push(offsets, array_sub(day_array, array_i64_full([rows], low)))
+        else:
+            set tables = list_push(tables, run_table("time", format, 0, 86399)?)
+            set offsets = list_push(offsets, second_array)
+    let count = len(runs)
+    var out: List[Option[Text]] = []
+    var row = 0
+    while row < rows:
+        if array_get(valid, row):
+            var text = ""
+            var part = 0
+            while part < count:
+                set text = text + tables[part][array_get(offsets[part], row)]
+                set part = part + 1
+            set out = list_push(out, Some(text))
         else:
             set out = list_push(out, None)
         set row = row + 1
