@@ -286,6 +286,13 @@ pub fn run_frames(
                 ]),
             )))
         }
+        FramesFunction::TextEntryInts
+        | FramesFunction::TextEntryMap
+        | FramesFunction::TextEntryMask
+        | FramesFunction::TextDictionary
+        | FramesFunction::FormatInstants => {
+            crate::frames_text::run_text(function, &operands, budget, span)?
+        }
         FramesFunction::TimeParseTimestampWith => {
             let text = text_of(&operands[0], span)?;
             let format = text_of(&operands[1], span)?;

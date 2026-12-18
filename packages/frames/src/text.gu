@@ -132,20 +132,32 @@ fn mask_entries(column: Column, missing: Bool, f: fn(Text) -> Result[Bool, StdEr
     var hits: List[Bool] = []
     for entry in column_dictionary(column):
         set hits = list_push(hits, f(entry)?)
-    if len(hits) == 0:
-        var all: List[Bool] = []
-        var row = 0
-        while row < column_len(column):
-            set all = list_push(all, missing)
-            set row = row + 1
-        return Ok(array_bool(all))
-    let found = array_take(array_bool(hits), column_codes(column))
+    return Ok(mask_of_hits(column, missing, array_bool(hits)))
+
+# The rows whose text is one of the `hits` (a flag for each distinct text); a missing row takes `missing`.
+fn mask_of_hits(column: Column, missing: Bool, hits: Array[bool]) -> Array[bool]:
+    if array_size(hits) == 0:
+        return array_bool_full([column_len(column)], missing)
+    let found = array_take(hits, column_codes(column))
     if column_missing(column) == 0:
-        return Ok(found)
+        return found
     let valid = column_valid(column)
     if missing:
-        return Ok(array_or(found, array_not(valid)))
-    return Ok(array_and(found, valid))
+        return array_or(found, array_not(valid))
+    return array_and(found, valid)
+
+# A text column from what each distinct entry of `column` became (`mapped`, a code for each entry).
+fn column_of_mapped(column: Column, mapped: TextMapping) -> Result[Column, StdError]:
+    if array_size(mapped.codes) == 0:
+        return Ok(no_text_rows(column))
+    return column_from_codes(column_name(column), array_take(mapped.codes, column_codes(column)), mapped.unique, column_valid(column))
+
+# An `i64` column from a number for each distinct entry of `column`; a missing row is missing.
+fn column_of_entry_ints(column: Column, table: Array[i64]) -> Column:
+    if array_size(table) == 0:
+        return column_from_i64(column_name(column), array_i64_zeros([column_len(column)]), array_bool_full([column_len(column)], false))
+    let valid = column_valid(column)
+    return column_from_i64(column_name(column), array_where(valid, array_take(table, column_codes(column)), array_i64_zeros([column_len(column)])), valid)
 
 # `f` on each distinct text as an `i64` column; `None` and missing rows are missing.
 fn ints_entries(column: Column, f: fn(Text) -> Result[Option[Int], StdError]) -> Result[Column, StdError]:
@@ -289,7 +301,12 @@ fn try_regex_bool(result: Result[Bool, StdError]) -> Result[Bool, StdError]:
 pub fn column_contains_with(column: Column, pattern: Text, options: TextOptions) -> Result[Array[bool], StdError]:
     if options.regex:
         let re = compiled(pattern, options)?
-        return mask_entries(column, options.na, fn(entry: Text) -> Result[Bool, StdError]: try_regex_bool(regex_compiled_is_match(re, entry)))
+        let checked = require_text_like(column)?
+        match native_text_entry_mask(column_dictionary(column), pattern, combined_flags(options)):
+            Ok(hits):
+                return Ok(mask_of_hits(column, options.na, hits))
+            Err(message):
+                return Err(value_error("invalid pattern: " + message))
     if options.case_sensitive:
         return mask_entries(column, options.na, fn(entry: Text) -> Result[Bool, StdError]: Ok(text_find(entry, pattern, 0) >= 0))
     let folded = unicode_casefold(pattern)
@@ -397,7 +414,8 @@ fn replace_literal(entry: Text, old: Text, new: Text, count: Int) -> Text:
 # `str.replace(old, new, n, regex=False)`: every occurrence, or the first `count` (a negative `count`
 # is all). An empty `old` inserts `new` between the scalars and at both ends, as Python.
 pub fn column_replace_text(column: Column, old: Text, new: Text, count: Int) -> Result[Column, StdError]:
-    return map_entries_plain(column, fn(entry: Text) -> Text: replace_literal(entry, old, new, count))
+    let checked = require_text_like(column)?
+    return column_of_mapped(column, native_text_entry_map(column_dictionary(column), 0, old, new, [count]))
 
 fn pattern_count(count: Int) -> Int:
     if count < 0:
@@ -876,7 +894,8 @@ pub fn column_rindex_of(column: Column, sub: Text, start: Option[Int], stop: Opt
 
 # `str.len()`: the number of Unicode scalars of each row.
 pub fn column_text_len(column: Column) -> Result[Column, StdError]:
-    return ints_entries(column, fn(entry: Text) -> Result[Option[Int], StdError]: Ok(Some(len(entry))))
+    let checked = require_text_like(column)?
+    return Ok(column_of_entry_ints(column, native_text_entry_ints(column_dictionary(column), 0)))
 
 fn step_slice(entry: Text, start: Option[Int], stop: Option[Int], step: Int) -> Text:
     let chars = text_chars(entry)
@@ -920,7 +939,21 @@ fn step_slice(entry: Text, start: Option[Int], stop: Option[Int], step: Int) -> 
 pub fn column_slice_text(column: Column, start: Option[Int], stop: Option[Int], step: Int) -> Result[Column, StdError]:
     if step == 0:
         return Err(value_error("slice step cannot be zero"))
-    return map_entries_plain(column, fn(entry: Text) -> Text: step_slice(entry, start, stop, step))
+    let checked = require_text_like(column)?
+    var bounds = [0, 0, 0, 0, step]
+    match start:
+        Some(value):
+            set bounds = list_set(bounds, 0, 1)
+            set bounds = list_set(bounds, 1, value)
+        None:
+            let nothing = 0
+    match stop:
+        Some(value):
+            set bounds = list_set(bounds, 2, 1)
+            set bounds = list_set(bounds, 3, value)
+        None:
+            let nothing = 0
+    return column_of_mapped(column, native_text_entry_map(column_dictionary(column), 1, "", "", bounds))
 
 # `str.get(i)` / `str[i]`: the scalar at `index` (negative counts from the end); missing when out of range.
 pub fn column_char_at(column: Column, index: Int) -> Result[Column, StdError]:

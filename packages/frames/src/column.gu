@@ -116,19 +116,27 @@ pub fn column_f64(name: Text, values: List[Float64]) -> Column:
 pub fn column_bool(name: Text, values: List[Bool]) -> Column:
     return column_from_bool(name, array_bool(values), no_flags())
 
+# What the text kernels return: the distinct texts in order of first appearance (`unique`) and, for each text
+# put in, its position in `unique` (`codes`).
+pub record TextMapping:
+    codes: Array[i64]
+    unique: List[Text]
+
 pub fn column_text(name: Text, values: List[Text]) -> Column:
-    var codes: List[Int] = []
-    var seen: Map[Text, Int] = {}
-    var dictionary: List[Text] = []
-    for value in values:
-        match map_get(seen, value):
-            Some(code):
-                set codes = list_push(codes, code)
-            None:
-                set seen = map_set(seen, value, len(dictionary))
-                set codes = list_push(codes, len(dictionary))
-                set dictionary = list_push(dictionary, value)
-    return text_column(name, array_i64(codes), dictionary, no_flags())
+    let found = native_text_dictionary(values)
+    return text_column(name, found.codes, found.unique, no_flags())
+
+# A text column of `valid`'s length from the text of each present row (`found` of the present rows, in row order),
+# a missing row code 0.
+pub fn column_text_present(name: Text, found: TextMapping, valid: Array[bool]) -> Column:
+    let rows = array_size(valid)
+    let present = array_size(found.codes)
+    if present == 0:
+        return text_column(name, array_i64_zeros([rows]), [], valid)
+    if present == rows:
+        return text_column(name, found.codes, found.unique, valid)
+    let at = array_clip(array_sub(array_cumsum(array_to_i64(valid)), array_i64_full([rows], 1)), 0, present - 1)
+    return text_column(name, array_where(valid, array_take(found.codes, at), array_i64_zeros([rows])), found.unique, valid)
 
 pub fn column_timestamp(name: Text, values: List[Instant]) -> Column:
     var micros: List[Int] = []

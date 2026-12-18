@@ -49,12 +49,19 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
     let all = text(&tested);
     let first = all.find("1466 tests passed").expect("tests.gu ran");
     let second = all.find("1084 tests passed").expect("tests_frame.gu ran");
-    assert!(first < second, "{all}");
+    let third = all.find("12 tests passed").expect("tests_kernels.gu ran");
+    assert!(first < second && second < third, "{all}");
     let mut named = guion(&package(), &["test", "."]);
     assert!(named.status.success(), "{}", text(&named));
     named = guion(&package(), &["test", "tests_frame.gu"]);
     assert!(
         text(&named).contains("1084 tests passed"),
+        "{}",
+        text(&named)
+    );
+    named = guion(&package(), &["test", "tests_kernels.gu"]);
+    assert!(
+        text(&named).contains("12 tests passed"),
         "{}",
         text(&named)
     );
