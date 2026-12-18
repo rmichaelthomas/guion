@@ -1,3 +1,5 @@
+#[path = "common/older_ops.rs"]
+mod older_ops;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1111,6 +1113,7 @@ fn before_labels(bytes: &[u8]) -> Vec<u8> {
             }
         }
     }
+    older_ops::replace_newer_ops(&mut artifact);
     artifact.format_version = 105;
     artifact
         .to_bytes()
@@ -1192,6 +1195,7 @@ fn old_format_rejects_seal_ops() {
     assert_success(&output);
     let current = std::fs::read(&built).unwrap();
     let mut artifact = Artifact::from_bytes(&current).unwrap();
+    older_ops::replace_newer_ops(&mut artifact);
     let previous = SEAL_FIRST_FORMAT - 1;
     artifact.format_version = previous;
     let error = artifact.to_bytes().unwrap_err();
@@ -1297,6 +1301,7 @@ fn old_format_rejects_x25519_hkdf_and_argon2id_ops() {
         Artifact::CURRENT_VERSION
     );
     let mut artifact = Artifact::from_bytes(&current).unwrap();
+    older_ops::replace_newer_ops(&mut artifact);
     let previous = SYNC_FIRST_FORMAT - 1;
     artifact.format_version = previous;
     let error = artifact.to_bytes().unwrap_err();

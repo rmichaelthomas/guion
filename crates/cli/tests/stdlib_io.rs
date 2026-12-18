@@ -1,5 +1,8 @@
 //! `std:io`: the program's own standard input (artifact format 77).
 
+#[path = "common/older_ops.rs"]
+mod older_ops;
+
 use guion_model::{Artifact, Op};
 use std::fs;
 use std::io::Write;
@@ -305,6 +308,7 @@ fn old_format_rejects_stdin_ops() {
 /// the older formats share, so only the instruction gate it tests can refuse it.
 fn before_labels(bytes: &[u8]) -> Vec<u8> {
     let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    older_ops::replace_newer_ops(&mut artifact);
     artifact.format_version = 105;
     artifact
         .to_bytes()
