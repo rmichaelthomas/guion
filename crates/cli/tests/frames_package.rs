@@ -35,6 +35,29 @@ fn package_checks_cleanly() {
 fn package_tests_pass() {
     let tested = guion(&package(), &["test", "tests.gu"]);
     assert!(tested.status.success(), "{}", text(&tested));
+    assert!(
+        text(&tested).contains("1466 tests passed"),
+        "{}",
+        text(&tested)
+    );
+}
+
+#[test]
+fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
+    let tested = guion(&package(), &["test"]);
+    assert!(tested.status.success(), "{}", text(&tested));
+    let all = text(&tested);
+    let first = all.find("1466 tests passed").expect("tests.gu ran");
+    let second = all.find("1084 tests passed").expect("tests_frame.gu ran");
+    assert!(first < second, "{all}");
+    let mut named = guion(&package(), &["test", "."]);
+    assert!(named.status.success(), "{}", text(&named));
+    named = guion(&package(), &["test", "tests_frame.gu"]);
+    assert!(
+        text(&named).contains("1084 tests passed"),
+        "{}",
+        text(&named)
+    );
 }
 
 #[test]

@@ -381,11 +381,10 @@ pub(crate) fn program_hash(artifact: &guion_model::Artifact) -> String {
 impl Tape {
     pub(crate) fn open(
         mode: &TapeMode,
-        artifact: &guion_model::Artifact,
+        hash: String,
         redact: &[String],
     ) -> Result<Tape, RuntimeError> {
         let fail = |message: String| RuntimeError::new("R_TAPE", message, Span::default());
-        let hash = program_hash(artifact);
         let (state, notice) = match mode {
             TapeMode::Record(path) => (
                 TapeState::Recording {
