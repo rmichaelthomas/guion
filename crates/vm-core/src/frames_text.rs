@@ -561,6 +561,9 @@ fn format_one(micros: i64, format: &str, out: &mut String) -> bool {
     true
 }
 
+/// What one text operation does to an entry, writing the result to the buffer.
+type Mapper = Box<dyn Fn(&str, &mut String) + Sync>;
+
 /// The results of `mapper` over each entry, in a dictionary of the distinct ones. Large inputs
 /// are mapped and hashed on several threads in chunks; one thread then puts the chunks into the
 /// dictionary in order, so the codes are those of a single pass.
@@ -670,7 +673,7 @@ pub fn run_text(
             let second = text_arg(&operands[3], span)?;
             let ints = ints_arg(&operands[4], span)?;
             let release = working_space(budget, entries.len().saturating_mul(64), span)?;
-            let mapper: Box<dyn Fn(&str, &mut String) + Sync> = match (op, ints.as_slice()) {
+            let mapper: Mapper = match (op, ints.as_slice()) {
                 (0, [count]) => {
                     let count = *count;
                     Box::new(move |entry, out| replace_literal(entry, &first, &second, count, out))

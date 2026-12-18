@@ -366,3 +366,41 @@ fn json_built_in_machine_code_is_handed_back_with_the_rest_when_a_run_leaves_it(
     let source = "fn churn(n: Int) -> Int:\n    let doc = json_text(\"kept-json\")\n    let obj = json_object()\n    var total = 0\n    var i = 0\n    while i < n:\n        set total = total + len(json_stringify(doc)) + len(json_stringify(obj)) + len(json_stringify(json_int(i)))\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(churn(300))\n";
     check("json-charges", source, "churn", false);
 }
+
+#[cfg(feature = "jit")]
+#[test]
+fn text_kernels_of_frames_in_a_callee_loop_match() {
+    let source = r#"record TextMapping:
+    codes: Array[i64]
+    unique: List[Text]
+
+fn kernels(n: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < n:
+        let words = ["ab-" + int_to_text(i), "cd-e", "ab-" + int_to_text(i), "x"]
+        let found = native_text_dictionary(words)
+        set total = total + array_size(found.codes) + len(found.unique)
+        let lengths = native_text_entry_ints(words, 0)
+        set total = total + array_get(lengths, 0)
+        let mapped = native_text_entry_map(words, 0, "-", "+", [-1])
+        set total = total + len(mapped.unique[0])
+        match native_text_entry_mask(words, "^ab", 0):
+            Ok(hits):
+                set total = total + array_count(hits)
+            Err(message):
+                set total = total - 1
+        match native_format_instants(array_i64([i * 86400000000, 0]), "%Y-%m-%d"):
+            Some(dates):
+                set total = total + len(dates.unique)
+            None:
+                set total = total - 1
+        set i = i + 1
+    return total
+
+fn main() -> Unit:
+    print(kernels(300))
+    print(kernels(3))
+"#;
+    check("text-kernels", source, "kernels", false);
+}

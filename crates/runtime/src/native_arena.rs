@@ -6209,6 +6209,12 @@ impl NativeListArena {
                                 _ => return None,
                             }
                         }
+                        // Integers, lists and arrays cross as the machine-code tier holds them.
+                        guion_model::Type::Int
+                        | guion_model::Type::List(_)
+                        | guion_model::Type::Array(_) => {
+                            self.decode_bridge_value(arguments[slot], argument_tags[slot])?
+                        }
                         _ => return None,
                     };
                     operands.push(operand);
