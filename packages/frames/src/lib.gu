@@ -42,6 +42,8 @@ pub import "stats.gu"
 pub import "correlate.gu"
 pub import "describe.gu"
 pub import "hash.gu"
+pub import "index.gu"
+pub import "query.gu"
 
 pub fn frames_version() -> Text:
     return "0.4.0"

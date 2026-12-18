@@ -13,6 +13,7 @@ pub record Frame:
     columns: List[Column]
     rows: Int
     index: List[Text]
+    attrs: Map[Text, Text]
 
 fn no_columns() -> List[Column]:
     let none: List[Column] = []
@@ -20,6 +21,10 @@ fn no_columns() -> List[Column]:
 
 fn no_names() -> List[Text]:
     let none: List[Text] = []
+    return none
+
+fn no_attrs() -> Map[Text, Text]:
+    let none: Map[Text, Text] = {}
     return none
 
 fn unknown_column(name: Text) -> StdError:
@@ -36,10 +41,10 @@ pub fn frame_new(columns: List[Column]) -> Result[Frame, StdError]:
         set seen = map_set(seen, column_name(column), 1)
         if column_len(column) != rows:
             return Err(frame_error("E_FRAME_SHAPE", "column `" + column_name(column) + "` has " + int_to_text(column_len(column)) + " rows, expected " + int_to_text(rows)))
-    return Ok(Frame(columns, rows, no_names()))
+    return Ok(Frame(columns, rows, no_names(), no_attrs()))
 
 pub fn frame_empty() -> Frame:
-    return Frame(no_columns(), 0, no_names())
+    return Frame(no_columns(), 0, no_names(), no_attrs())
 
 pub fn frame_rows(frame: Frame) -> Int:
     return frame.rows
@@ -55,6 +60,19 @@ pub fn frame_names(frame: Frame) -> List[Text]:
     for column in frame.columns:
         set names = list_push(names, column_name(column))
     return names
+
+# The notes kept with a frame (`DataFrame.attrs`): text to text. Selecting, filtering, renaming,
+# taking and concatenating keep them (concatenating keeps them only when every frame has the same).
+pub fn frame_attrs(frame: Frame) -> Map[Text, Text]:
+    return frame.attrs
+
+# The frame with the note `key` set to `value`.
+pub fn frame_with_attr(frame: Frame, key: Text, value: Text) -> Frame:
+    return Frame(frame.columns, frame.rows, frame.index, map_set(frame.attrs, key, value))
+
+# The frame with every note replaced by `attrs`.
+pub fn frame_with_attrs(frame: Frame, attrs: Map[Text, Text]) -> Frame:
+    return Frame(frame.columns, frame.rows, frame.index, attrs)
 
 # The names of the columns that act as the row labels, in order; empty when the rows are their
 # positions.
@@ -81,7 +99,7 @@ pub fn frame_with_index(frame: Frame, names: List[Text]) -> Result[Frame, StdErr
         if map_has(seen, name):
             return Err(frame_error("E_FRAME_COLUMN", "index column `" + name + "` named twice"))
         set seen = map_set(seen, name, 1)
-    return Ok(Frame(frame.columns, frame.rows, names))
+    return Ok(Frame(frame.columns, frame.rows, names, frame.attrs))
 
 # The names of `index` that are columns of `columns`.
 fn index_in(index: List[Text], columns: List[Column]) -> List[Text]:
@@ -125,7 +143,7 @@ pub fn frame_select(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
     for name in names:
         set columns = list_push(columns, frame_column(frame, name)?)
     let built = frame_new(columns)?
-    return Ok(Frame(built.columns, built.rows, frame.index))
+    return Ok(Frame(built.columns, built.rows, frame.index, frame.attrs))
 
 pub fn frame_drop(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
     var dropped: Map[Text, Int] = {}
@@ -137,7 +155,7 @@ pub fn frame_drop(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
     for column in frame.columns:
         if not map_has(dropped, column_name(column)):
             set columns = list_push(columns, column)
-    return Ok(Frame(columns, frame.rows, index_in(frame.index, columns)))
+    return Ok(Frame(columns, frame.rows, index_in(frame.index, columns), frame.attrs))
 
 pub fn frame_rename(frame: Frame, old: Text, new: Text) -> Result[Frame, StdError]:
     let index = frame_index(frame, old)
@@ -151,7 +169,7 @@ pub fn frame_rename(frame: Frame, old: Text, new: Text) -> Result[Frame, StdErro
             set labels = list_push(labels, new)
         else:
             set labels = list_push(labels, name)
-    return Ok(Frame(list_set(frame.columns, index, column_rename(frame.columns[index], new)), frame.rows, labels))
+    return Ok(Frame(list_set(frame.columns, index, column_rename(frame.columns[index], new)), frame.rows, labels, frame.attrs))
 
 # Replaces the column with the same name, or appends it.
 pub fn frame_with_column(frame: Frame, column: Column) -> Result[Frame, StdError]:
@@ -159,8 +177,8 @@ pub fn frame_with_column(frame: Frame, column: Column) -> Result[Frame, StdError
         return Err(frame_error("E_FRAME_SHAPE", "column `" + column_name(column) + "` has " + int_to_text(column_len(column)) + " rows, the frame has " + int_to_text(frame.rows)))
     let index = frame_index(frame, column_name(column))
     if index < 0:
-        return Ok(Frame(list_push(frame.columns, column), column_len(column), frame.index))
-    return Ok(Frame(list_set(frame.columns, index, column), frame.rows, frame.index))
+        return Ok(Frame(list_push(frame.columns, column), column_len(column), frame.index, frame.attrs))
+    return Ok(Frame(list_set(frame.columns, index, column), frame.rows, frame.index, frame.attrs))
 
 pub fn frame_filter(frame: Frame, mask: Array[bool]) -> Result[Frame, StdError]:
     if array_size(mask) != frame.rows or array_ndim(mask) != 1:
@@ -168,14 +186,14 @@ pub fn frame_filter(frame: Frame, mask: Array[bool]) -> Result[Frame, StdError]:
     var columns: List[Column] = []
     for column in frame.columns:
         set columns = list_push(columns, column_filter(column, mask))
-    return Ok(Frame(columns, array_count(mask), frame.index))
+    return Ok(Frame(columns, array_count(mask), frame.index, frame.attrs))
 
 # Rows by index, in the given order; an index out of range raises R_ARRAY_INDEX.
 pub fn frame_take(frame: Frame, rows: Array[i64]) -> Frame:
     var columns: List[Column] = []
     for column in frame.columns:
         set columns = list_push(columns, column_take(column, rows))
-    return Frame(columns, array_size(rows), frame.index)
+    return Frame(columns, array_size(rows), frame.index, frame.attrs)
 
 pub fn frame_slice(frame: Frame, start: Int, end: Int) -> Frame:
     var low = start
@@ -414,7 +432,11 @@ pub fn frame_concat(frames: List[Frame]) -> Result[Frame, StdError]:
     for frame in frames:
         if frame.index != first.index:
             set labels = no_names()
-    return Ok(Frame(columns, rows, labels))
+    var kept: Map[Text, Text] = first.attrs
+    for frame in frames:
+        if frame.attrs != first.attrs:
+            set kept = no_attrs()
+    return Ok(Frame(columns, rows, labels, kept))
 
 # Drops rows with a missing value in any of `names` (every column when `names` is empty).
 pub fn frame_drop_missing(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:

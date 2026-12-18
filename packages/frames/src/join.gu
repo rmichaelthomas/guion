@@ -1,8 +1,18 @@
 # Joining two frames on key columns.
 
+import "std:text"
 import "column.gu"
 import "frame.gu"
 import "group.gu"
+import "common.gu"
+import "scalar.gu"
+import "options.gu"
+import "kinds.gu"
+import "cast.gu"
+import "convert.gu"
+import "kinds_category.gu"
+import "rank.gu"
+import "index.gu"
 
 fn key_values(column: Column) -> Array[i64]:
     if column_kind(column) == "i64" or column_kind(column) == "timestamp":
@@ -29,7 +39,11 @@ fn total(codes: Array[i64]) -> Int:
 # The result has the left frame's columns (a key column takes the other frame's value for a
 # row only the right frame has), then the right frame's other columns; a right column whose name
 # is already taken gets the suffix `_right` (`_right_2`, `_right_3`, ... when that is taken too).
+# `how` `"cross"` pairs every left row with every right row; it takes no keys (`E_FRAME_KIND` when
+# keys are given, as before).
 pub fn frame_join(left: Frame, right: Frame, keys: List[Text], how: Text) -> Result[Frame, StdError]:
+    if how == "cross" and len(keys) == 0:
+        return frame_cross_join(left, right, "_right")
     if how != "inner" and how != "left" and how != "right" and how != "outer":
         return Err(frame_error("E_FRAME_KIND", "join kind `" + how + "` is not `inner`, `left`, `right` or `outer`"))
     if len(keys) == 0:
@@ -107,3 +121,963 @@ fn column_frame_concat(a: Column, b: Column) -> Result[Column, StdError]:
     let renamed = column_rename(b, column_name(a))
     let joined = frame_concat([frame_new([a])?, frame_new([renamed])?])?
     return Ok(frame_columns(joined)[0])
+
+# ---------------------------------------------------------------------------------------------
+# merge: pandas' defaults
+# ---------------------------------------------------------------------------------------------
+
+fn merge_error(message: Text) -> StdError:
+    return frame_error("E_FRAME_MERGE", message)
+
+fn no_columns() -> List[Column]:
+    let none: List[Column] = []
+    return none
+
+fn int_view_column(column: Column) -> Column:
+    return column_from_i64(column_name(column), column_int_view(column), column_valid(column))
+
+fn float_view_column(column: Column) -> Column:
+    return column_from_f64(column_name(column), column_float_view(column), column_valid(column))
+
+# The two key columns brought to one kind so their values can be compared: equal kinds stay,
+# integers of different widths meet as `i64`, integers and floats as `f64`, categories as text; any
+# other pairing is `E_FRAME_KIND`, as pandas refuses to merge text with numbers.
+fn coerce_keys(a: Column, b: Column, label: Text) -> Result[List[Column], StdError]:
+    let ka = column_kind(a)
+    let kb = column_kind(b)
+    if ka == kb and ka != "category":
+        if column_kind_text(a) == column_kind_text(b):
+            return Ok([a, b])
+        let common = column_kind_common(a, b)?
+        return Ok([column_cast(a, common)?, column_cast(b, common)?])
+    if ka == "category" or kb == "category":
+        var x = a
+        var y = b
+        if ka == "category":
+            set x = column_retag_dictionary(a, "text")
+        if kb == "category":
+            set y = column_retag_dictionary(b, "text")
+        if column_kind(x) != column_kind(y):
+            return Err(frame_error("E_FRAME_KIND", "key `" + label + "` is " + ka + " on the left and " + kb + " on the right"))
+        return Ok([x, y])
+    if column_is_numeric_value(a) and column_is_numeric_value(b):
+        if kind_is_integral(ka) and kind_is_integral(kb):
+            return Ok([int_view_column(a), int_view_column(b)])
+        return Ok([float_view_column(a), float_view_column(b)])
+    return Err(frame_error("E_FRAME_KIND", "key `" + label + "` is " + ka + " on the left and " + kb + " on the right"))
+
+# The row pairs of a join: `left` and `right` positions (-1 where a side has no row).
+record Pairs:
+    left: Array[i64]
+    right: Array[i64]
+
+fn pair_rows(left_codes: Array[i64], right_codes: Array[i64], how: Text) -> Pairs:
+    if how == "right" or how == "right_anti":
+        let flipped = array_join_index(right_codes, left_codes, true)
+        let count = array_size(flipped) // 2
+        return Pairs(array_slice(flipped, count, 2 * count), array_slice(flipped, 0, count))
+    let forward = array_join_index(left_codes, right_codes, how != "inner")
+    let count = array_size(forward) // 2
+    var left_index = array_slice(forward, 0, count)
+    var right_index = array_slice(forward, count, 2 * count)
+    if how == "outer":
+        let reverse = array_join_index(right_codes, left_codes, true)
+        let half = array_size(reverse) // 2
+        let only_right = array_filter(array_slice(reverse, 0, half), array_lt_scalar(array_slice(reverse, half, 2 * half), 0))
+        set left_index = array_concat([left_index, array_i64_full([array_size(only_right)], -1)])
+        set right_index = array_concat([right_index, only_right])
+    return Pairs(left_index, right_index)
+
+fn cross_pairs(left_rows: Int, right_rows: Int) -> Pairs:
+    if left_rows == 0 or right_rows == 0:
+        return Pairs(array_i64_zeros([0]), array_i64_zeros([0]))
+    let total = left_rows * right_rows
+    let all = array_i64_range(0, total, 1)
+    return Pairs(array_div_scalar(all, right_rows), ints_mod_scalar(all, right_rows))
+
+fn key_position(names: List[Text], name: Text) -> Int:
+    match list_index_of(names, name):
+        Some(at):
+            return at
+        None:
+            return -1
+
+fn names_of(columns: List[Column]) -> List[Text]:
+    var out: List[Text] = []
+    for column in columns:
+        set out = list_push(out, column_name(column))
+    return out
+
+# Where the key columns of each side come from.
+record KeyPlan:
+    left: List[Column]
+    right: List[Column]
+    left_names: List[Text]
+    right_names: List[Text]
+    left_index: Bool
+    right_index: Bool
+
+fn common_names(left: Frame, right: Frame) -> List[Text]:
+    var out: List[Text] = []
+    for name in frame_names(left):
+        if frame_has(right, name):
+            set out = list_push(out, name)
+    return out
+
+fn plan_keys(left: Frame, right: Frame, options: JoinOptions) -> Result[KeyPlan, StdError]:
+    var left_names = options.left_on
+    var right_names = options.right_on
+    if len(options.on) > 0:
+        if len(options.left_on) > 0 or len(options.right_on) > 0:
+            return Err(merge_error("give `on`, or `left_on` and `right_on`, not both"))
+        set left_names = options.on
+        set right_names = options.on
+    var left_keys: List[Column] = []
+    var right_keys: List[Column] = []
+    if options.left_index:
+        set left_keys = frame_index_columns(left)
+        if len(left_keys) == 0:
+            return Err(merge_error("left_index needs the left frame to have an index"))
+        set left_names = names_of(left_keys)
+    else:
+        for name in left_names:
+            set left_keys = list_push(left_keys, frame_key_column(left, name)?)
+    if options.right_index:
+        set right_keys = frame_index_columns(right)
+        if len(right_keys) == 0:
+            return Err(merge_error("right_index needs the right frame to have an index"))
+        set right_names = names_of(right_keys)
+    else:
+        for name in right_names:
+            set right_keys = list_push(right_keys, frame_key_column(right, name)?)
+    if len(left_names) == 0 and len(right_names) == 0:
+        set left_names = common_names(left, right)
+        set right_names = left_names
+        if len(left_names) == 0:
+            return Err(frame_error("E_FRAME_COLUMN", "no common columns to merge on"))
+        for name in left_names:
+            set left_keys = list_push(left_keys, frame_key_column(left, name)?)
+            set right_keys = list_push(right_keys, frame_key_column(right, name)?)
+    if len(left_keys) != len(right_keys):
+        return Err(merge_error("the left side has " + int_to_text(len(left_keys)) + " keys and the right " + int_to_text(len(right_keys))))
+    return Ok(KeyPlan(left_keys, right_keys, left_names, right_names, options.left_index, options.right_index))
+
+# The code of every left row then every right row for the combination of the key columns, -1
+# where a key is missing and missing keys must not match.
+fn match_codes(plan: KeyPlan, nulls_equal: Bool, left_rows: Int, right_rows: Int) -> Result[List[Array[i64]], StdError]:
+    var joined: List[Column] = []
+    var missing = array_bool_zeros([left_rows + right_rows])
+    var at = 0
+    while at < len(plan.left):
+        let pair = coerce_keys(plan.left[at], plan.right[at], plan.left_names[at])?
+        let both = column_frame_concat(pair[0], pair[1])?
+        set joined = list_push(joined, both)
+        if column_missing(both) > 0:
+            set missing = array_or(missing, array_not(column_valid(both)))
+        set at = at + 1
+    let codes = columns_key_codes(joined, left_rows + right_rows)?
+    var matched = codes
+    if not nulls_equal:
+        set matched = array_where(missing, array_i64_full([left_rows + right_rows], -1), codes)
+    return Ok([array_slice(matched, 0, left_rows), array_slice(matched, left_rows, left_rows + right_rows)])
+
+fn codes_unique(codes: Array[i64]) -> Bool:
+    if array_size(codes) == 0:
+        return true
+    return array_max(array_factorize(codes)) + 1 == array_size(codes)
+
+fn validate_keys(validate: Text, left_codes: Array[i64], right_codes: Array[i64]) -> Result[Bool, StdError]:
+    if validate == "":
+        return Ok(true)
+    var one_left = false
+    var one_right = false
+    if validate == "one_to_one" or validate == "1:1":
+        set one_left = true
+        set one_right = true
+    else if validate == "one_to_many" or validate == "1:m":
+        set one_left = true
+    else if validate == "many_to_one" or validate == "m:1":
+        set one_right = true
+    else if validate == "many_to_many" or validate == "m:m":
+        return Ok(true)
+    else:
+        return Err(frame_error("E_FRAME_VALUE", "validate must be one_to_one, one_to_many, many_to_one or many_to_many, not `" + validate + "`"))
+    if one_left and not codes_unique(left_codes):
+        return Err(merge_error("merge keys are not unique in the left frame; not a " + validate + " merge"))
+    if one_right and not codes_unique(right_codes):
+        return Err(merge_error("merge keys are not unique in the right frame; not a " + validate + " merge"))
+    return Ok(true)
+
+# The result column of `column` for the rows `rows` (-1 gives a missing value).
+fn gather(column: Column, rows: Array[i64]) -> Column:
+    return column_take_or_missing(column, rows)
+
+fn indicator_column(name: Text, left_index: Array[i64], right_index: Array[i64]) -> Result[Column, StdError]:
+    let both = array_and(array_ge_scalar(left_index, 0), array_ge_scalar(right_index, 0))
+    let left_only = array_and(array_ge_scalar(left_index, 0), array_lt_scalar(right_index, 0))
+    let codes = array_where(both, array_i64_full([array_size(both)], 2), array_where(left_only, array_i64_zeros([array_size(both)]), array_i64_full([array_size(both)], 1)))
+    return column_category_from_codes(name, codes, ["left_only", "right_only", "both"], false)
+
+# Joins `right` onto `left` as `pandas.merge` does. `options.how` is `inner`, `left`, `right`,
+# `outer` (rows sorted by key, as pandas), `cross`, `left_anti` or `right_anti` (the rows that
+# have no match, with only their own side's columns). The keys are `on` (the same names in both),
+# `left_on` and `right_on` (different names; both columns stay), or an index (`left_index`,
+# `right_index`: an index level is a column named by `frame_index_names`), and with none of those
+# the columns the frames share. Unlike `frame_join` a missing key matches another missing key
+# (`nulls_equal`, as pandas), the right frame's columns whose names the left already has get the
+# suffixes `_x` and `_y` (`suffix_left`, `suffix_right`), and keys of different but compatible
+# kinds (`i64` with `f64`, `category` with `text`) match. `sort` orders the result by key,
+# `indicator` adds a `category` column of that name saying `left_only`, `right_only` or `both`,
+# and `validate` (`one_to_one`, `one_to_many`, `many_to_one`, `many_to_many`) checks the keys
+# (`E_FRAME_MERGE`). With `left_index` and `right_index` the result is indexed by the key; with
+# one index and one set of columns it takes the index of the frame that had columns, as pandas.
+pub fn frame_merge(left: Frame, right: Frame, options: JoinOptions) -> Result[Frame, StdError]:
+    let how = options.how
+    if how != "inner" and how != "left" and how != "right" and how != "outer" and how != "cross" and how != "left_anti" and how != "right_anti":
+        return Err(frame_error("E_FRAME_VALUE", "join kind `" + how + "` is not inner, left, right, outer, cross, left_anti or right_anti"))
+    if how == "cross":
+        return frame_cross_with(left, right, options)
+    let plan = plan_keys(left, right, options)?
+    let left_rows = frame_rows(left)
+    let right_rows = frame_rows(right)
+    let codes = match_codes(plan, options.nulls_equal, left_rows, right_rows)?
+    let checked = validate_keys(options.validate, codes[0], codes[1])?
+    var pairs = pair_rows(codes[0], codes[1], how)
+    if how == "left_anti" or how == "right_anti":
+        var keep = array_lt_scalar(pairs.right, 0)
+        if how == "right_anti":
+            set keep = array_lt_scalar(pairs.left, 0)
+        set pairs = Pairs(array_filter(pairs.left, keep), array_filter(pairs.right, keep))
+        if how == "left_anti":
+            return Ok(frame_take(left, pairs.left))
+        return Ok(frame_take(right, pairs.right))
+    var rows = pairs
+    if options.sort or how == "outer":
+        let ordered = sorted_pairs(plan, left_rows, pairs)?
+        set rows = ordered
+    return merge_assemble(left, right, plan, rows, options)
+
+# Reorders row pairs by the key values (missing last), keeping ties in pair order.
+fn sorted_pairs(plan: KeyPlan, left_rows: Int, pairs: Pairs) -> Result[Pairs, StdError]:
+    var columns: List[Column] = []
+    var at = 0
+    while at < len(plan.left):
+        let pair = coerce_keys(plan.left[at], plan.right[at], plan.left_names[at])?
+        let both = column_frame_concat(pair[0], pair[1])?
+        let source = array_where(array_ge_scalar(pairs.left, 0), pairs.left, array_add_scalar(pairs.right, left_rows))
+        set columns = list_push(columns, column_rename(column_take(both, source), "k" + int_to_text(at)))
+        set at = at + 1
+    if array_size(pairs.left) == 0:
+        return Ok(pairs)
+    let keyed = frame_new(columns)?
+    let order = frame_order(keyed, frame_names(keyed), all_true_flags(len(columns)), false)?
+    return Ok(Pairs(array_take(pairs.left, order), array_take(pairs.right, order)))
+
+fn all_true_flags(count: Int) -> List[Bool]:
+    var out: List[Bool] = []
+    var at = 0
+    while at < count:
+        set out = list_push(out, true)
+        set at = at + 1
+    return out
+
+fn taken_name(names: List[Text], name: Text) -> Bool:
+    return list_contains(names, name)
+
+# The frame for the row pairs: the left columns, then the right ones, key columns that are one
+# column on both sides kept once (the right frame's value filling a row only it has), overlapping
+# names suffixed. With both indexes the result is indexed by the key; with one the other frame's
+# index is the result's, and the index of the side used as a key is dropped.
+fn merge_assemble(left: Frame, right: Frame, plan: KeyPlan, pairs: Pairs, options: JoinOptions) -> Result[Frame, StdError]:
+    let left_rows = frame_rows(left)
+    let both_index = plan.left_index and plan.right_index
+    let left_only = plan.left_index and not plan.right_index
+    let right_only = plan.right_index and not plan.left_index
+    # key pairs that are one column: equal names, or the two indexes
+    var partner: Map[Text, Column] = {}
+    var dropped_right: List[Text] = []
+    var dropped_left: List[Text] = []
+    var at = 0
+    while at < len(plan.left_names):
+        if both_index or (plan.left_names[at] == plan.right_names[at] and not left_only and not right_only):
+            set partner = map_set(partner, plan.left_names[at], plan.right[at])
+            set dropped_right = list_push(dropped_right, plan.right_names[at])
+        set at = at + 1
+    if left_only:
+        set dropped_left = plan.left_names
+    if right_only:
+        set dropped_right = plan.right_names
+    var left_columns: List[Column] = []
+    for column in frame_columns(left):
+        if not list_contains(dropped_left, column_name(column)):
+            set left_columns = list_push(left_columns, column)
+    var right_columns: List[Column] = []
+    for column in frame_columns(right):
+        if not list_contains(dropped_right, column_name(column)):
+            set right_columns = list_push(right_columns, column)
+    let left_taken = names_of(left_columns)
+    let right_taken = names_of(right_columns)
+    let widen = options.how == "right" or options.how == "outer"
+    var out: List[Column] = []
+    var index_names: List[Text] = []
+    for column in left_columns:
+        var made = gather(column, pairs.left)
+        var name = column_name(column)
+        match map_get(partner, name):
+            Some(other):
+                if widen:
+                    let pair = coerce_keys(column, other, name)?
+                    let both = column_frame_concat(pair[0], pair[1])?
+                    let source = array_where(array_ge_scalar(pairs.left, 0), pairs.left, array_add_scalar(pairs.right, left_rows))
+                    set made = column_take(both, source)
+            None:
+                if list_contains(right_taken, name):
+                    set name = name + options.suffix_left
+        if right_only:
+            let at_key = key_position(plan.left_names, column_name(column))
+            if at_key >= 0 and widen:
+                let pair = coerce_keys(column, plan.right[at_key], column_name(column))?
+                let both = column_frame_concat(pair[0], pair[1])?
+                let source = array_where(array_ge_scalar(pairs.left, 0), pairs.left, array_add_scalar(pairs.right, left_rows))
+                set made = column_take(both, source)
+        if (both_index or right_only) and list_contains(frame_index_names(left), column_name(column)):
+            set index_names = list_push(index_names, name)
+        set out = list_push(out, column_rename(made, name))
+    for column in right_columns:
+        var name = column_name(column)
+        if list_contains(left_taken, name):
+            set name = name + options.suffix_right
+        var made = gather(column, pairs.right)
+        if left_only:
+            let at_key = key_position(plan.right_names, column_name(column))
+            if at_key >= 0 and (options.how == "left" or options.how == "outer"):
+                let pair = coerce_keys(plan.left[at_key], column, column_name(column))?
+                let both = column_frame_concat(pair[1], pair[0])?
+                let right_rows = frame_rows(right)
+                let source = array_where(array_ge_scalar(pairs.right, 0), pairs.right, array_add_scalar(pairs.left, right_rows))
+                set made = column_take(both, source)
+        if left_only and list_contains(frame_index_names(right), column_name(column)):
+            set index_names = list_push(index_names, name)
+        set out = list_push(out, column_rename(made, name))
+    if options.indicator != "":
+        set out = list_push(out, indicator_column(options.indicator, pairs.left, pairs.right)?)
+    let built = frame_new(out)?
+    if len(index_names) > 0:
+        return frame_with_index(built, index_names)
+    return Ok(built)
+
+# The pairs of a cross join: every left row with every right row, the right varying fastest.
+fn frame_cross_with(left: Frame, right: Frame, options: JoinOptions) -> Result[Frame, StdError]:
+    let pairs = cross_pairs(frame_rows(left), frame_rows(right))
+    var out: List[Column] = []
+    let left_names = frame_names(left)
+    let right_names = frame_names(right)
+    for column in frame_columns(left):
+        var name = column_name(column)
+        if list_contains(right_names, name):
+            set name = name + options.suffix_left
+        set out = list_push(out, column_rename(column_take(column, pairs.left), name))
+    for column in frame_columns(right):
+        var name = column_name(column)
+        if list_contains(left_names, name):
+            set name = name + options.suffix_right
+        set out = list_push(out, column_rename(column_take(column, pairs.right), name))
+    return frame_new(out)
+
+# `merge(how="cross")` with the suffix for right columns whose names the left has (`_x`, `_y` in
+# pandas; `frame_join` passes `_right`).
+pub fn frame_cross_join(left: Frame, right: Frame, suffix_right: Text) -> Result[Frame, StdError]:
+    return frame_cross_with(left, right, join_with_suffix_right(join_with_suffix_left(join_options("cross"), ""), suffix_right))
+
+# A semi join: the left rows that have a match in `right` on `keys`, once each, in the left order.
+pub fn frame_semi_join(left: Frame, right: Frame, keys: List[Text]) -> Result[Frame, StdError]:
+    let plan = plan_keys(left, right, join_with_on(join_options("inner"), keys))?
+    let codes = match_codes(plan, true, frame_rows(left), frame_rows(right))?
+    let pairs = pair_rows(codes[0], codes[1], "inner")
+    let matched = array_gt_scalar(array_count_by(pairs.left, frame_rows(left)), 0)
+    return frame_filter(left, matched)
+
+# ---------------------------------------------------------------------------------------------
+# DataFrame.join
+# ---------------------------------------------------------------------------------------------
+
+fn join_index_pair(left: Frame, right: Frame, how: Text, suffix_left: Text, suffix_right: Text) -> Result[Frame, StdError]:
+    let options = join_with_suffix_right(join_with_suffix_left(join_with_right_index(join_with_left_index(join_options(how), true), true), suffix_left), suffix_right)
+    return frame_merge(left, right, options)
+
+# `left.join([others], how=how)`: joins on the index, one frame after another. Overlapping column
+# names are `E_FRAME_COLUMN` (pandas' "columns overlap"); see `frame_join_index_with`.
+pub fn frame_join_index(left: Frame, others: List[Frame], how: Text) -> Result[Frame, StdError]:
+    return frame_join_index_with(left, others, how, "", "")
+
+pub fn frame_join_index_with(left: Frame, others: List[Frame], how: Text, suffix_left: Text, suffix_right: Text) -> Result[Frame, StdError]:
+    var result = left
+    for other in others:
+        set result = join_index_pair(result, other, how, suffix_left, suffix_right)?
+    return Ok(result)
+
+# `left.join(right, on=names, how=how)`: the left columns `on` are looked up in the right frame's
+# index; the result keeps the left frame's index.
+pub fn frame_join_on(left: Frame, right: Frame, on: List[Text], how: Text) -> Result[Frame, StdError]:
+    let options = join_with_suffix_right(join_with_suffix_left(join_with_right_index(join_with_left_on(join_options(how), on), true), ""), "")
+    return frame_merge(left, right, options)
+
+# ---------------------------------------------------------------------------------------------
+# merge_asof and merge_ordered
+# ---------------------------------------------------------------------------------------------
+
+fn asof_values(column: Column) -> Result[Array[f64], StdError]:
+    let kind = column_kind(column)
+    if kind != "i64" and kind != "f64" and kind != "timestamp" and kind != "date" and kind != "duration" and not column_is_numeric_value(column):
+        return Err(frame_error("E_FRAME_KIND", "merge_asof needs a number or a time as key, column `" + column_name(column) + "` is " + kind))
+    if column_missing(column) > 0:
+        return Err(frame_error("E_FRAME_VALUE", "merge_asof keys cannot have missing values (column `" + column_name(column) + "`)"))
+    if kind == "timestamp" or kind == "date" or kind == "duration":
+        return Ok(array_to_f64(column_ints(column)))
+    return Ok(column_float_view(column))
+
+fn non_decreasing(values: Array[f64]) -> Bool:
+    let count = array_size(values)
+    if count < 2:
+        return true
+    return array_all(array_le(array_slice(values, 0, count - 1), array_slice(values, 1, count)))
+
+# The first position in values[start..stop] (sorted) whose value is above `needle` (`or_equal`
+# makes it at-or-above); `stop` when none.
+fn first_at_or_above(values: Array[f64], start: Int, stop: Int, needle: Float64, strictly: Bool) -> Int:
+    var low = start
+    var high = stop
+    while low < high:
+        let middle = (low + high) // 2
+        let value = array_get(values, middle)
+        var goes_left = value >= needle
+        if strictly:
+            set goes_left = value > needle
+        if goes_left:
+            set high = middle
+        else:
+            set low = middle + 1
+    return low
+
+# `pd.merge_asof`: for each left row the right row (in the same `by` group) whose key is the
+# nearest at or before (`backward`), at or after (`forward`) or closest to (`nearest`, ties going
+# backward) the left key, within `tolerance` (in the key's units, microseconds for timestamps)
+# when set; `allow_exact_matches` false skips equal keys. Both frames must be sorted by the key
+# (`E_FRAME_VALUE`). Every left row is kept; a row with no match has missing right columns.
+pub fn frame_merge_asof(left: Frame, right: Frame, options: AsofOptions) -> Result[Frame, StdError]:
+    var left_on = options.left_on
+    var right_on = options.right_on
+    if options.on != "":
+        set left_on = options.on
+        set right_on = options.on
+    if left_on == "" or right_on == "":
+        return Err(frame_error("E_FRAME_COLUMN", "merge_asof needs `on`, or `left_on` and `right_on`"))
+    var left_by = options.left_by
+    var right_by = options.right_by
+    if len(options.by) > 0:
+        set left_by = options.by
+        set right_by = options.by
+    if options.direction != "backward" and options.direction != "forward" and options.direction != "nearest":
+        return Err(frame_error("E_FRAME_VALUE", "direction must be backward, forward or nearest, not `" + options.direction + "`"))
+    let left_key = frame_column(left, left_on)?
+    let right_key = frame_column(right, right_on)?
+    let pair = coerce_keys(left_key, right_key, left_on)?
+    let lv = asof_values(pair[0])?
+    let rv = asof_values(pair[1])?
+    if not non_decreasing(lv):
+        return Err(frame_error("E_FRAME_VALUE", "left keys must be sorted"))
+    if not non_decreasing(rv):
+        return Err(frame_error("E_FRAME_VALUE", "right keys must be sorted"))
+    var keys: List[Column] = []
+    var rkeys: List[Column] = []
+    var key_names = left_by
+    set key_names = list_push(key_names, left_on)
+    var right_key_names = right_by
+    set right_key_names = list_push(right_key_names, right_on)
+    let left_rows = frame_rows(left)
+    let right_rows = frame_rows(right)
+    var left_codes = array_i64_zeros([left_rows])
+    var right_codes = array_i64_zeros([right_rows])
+    if len(left_by) > 0:
+        if len(left_by) != len(right_by):
+            return Err(frame_error("E_FRAME_SHAPE", "left_by and right_by name a different number of columns"))
+        for name in left_by:
+            set keys = list_push(keys, frame_key_column(left, name)?)
+        for name in right_by:
+            set rkeys = list_push(rkeys, frame_key_column(right, name)?)
+        let plan = KeyPlan(keys, rkeys, left_by, right_by, false, false)
+        let both = match_codes(plan, true, left_rows, right_rows)?
+        set left_codes = both[0]
+        set right_codes = both[1]
+    let groups = array_max(array_concat([left_codes, right_codes, array_i64_zeros([1])])) + 1
+    let order = array_argsort(right_codes)
+    let counts = array_count_by(right_codes, groups)
+    let starts = array_sub(array_cumsum(counts), counts)
+    let ordered_values = array_take(rv, order)
+    var picked: List[Int] = []
+    var at = 0
+    while at < left_rows:
+        let group = array_get(left_codes, at)
+        let from = array_get(starts, group)
+        let to = from + array_get(counts, group)
+        let wanted = array_get(lv, at)
+        var back = -1
+        var ahead = -1
+        # backward: the last value at or below (or strictly below) the key
+        let above = first_at_or_above(ordered_values, from, to, wanted, options.allow_exact_matches)
+        if above > from:
+            set back = above - 1
+        # forward: the first value at or above (or strictly above)
+        let beyond = first_at_or_above(ordered_values, from, to, wanted, not options.allow_exact_matches)
+        if beyond < to:
+            set ahead = beyond
+        var choice = back
+        if options.direction == "forward":
+            set choice = ahead
+        if options.direction == "nearest":
+            if back >= 0 and ahead >= 0:
+                if wanted - array_get(ordered_values, back) <= array_get(ordered_values, ahead) - wanted:
+                    set choice = back
+                else:
+                    set choice = ahead
+            else if ahead >= 0:
+                set choice = ahead
+        if choice >= 0 and options.has_tolerance:
+            var gap = wanted - array_get(ordered_values, choice)
+            if gap < 0.0:
+                set gap = -gap
+            if gap > options.tolerance:
+                set choice = -1
+        if choice >= 0:
+            set picked = list_push(picked, array_get(order, choice))
+        else:
+            set picked = list_push(picked, -1)
+        set at = at + 1
+    var all_left = left_by
+    set all_left = list_push(all_left, left_on)
+    var all_right = right_by
+    set all_right = list_push(all_right, right_on)
+    var lcols: List[Column] = []
+    var rcols: List[Column] = []
+    for name in all_left:
+        set lcols = list_push(lcols, frame_column(left, name)?)
+    for name in all_right:
+        set rcols = list_push(rcols, frame_column(right, name)?)
+    let plan = KeyPlan(lcols, rcols, all_left, all_right, false, false)
+    let join = join_with_suffix_right(join_with_suffix_left(join_options("left"), options.suffix_left), options.suffix_right)
+    return merge_assemble(left, right, plan, Pairs(array_i64_range(0, left_rows, 1), array_i64(picked)), join)
+
+fn ffill_columns(frame: Frame, skip: List[Text]) -> Result[Frame, StdError]:
+    var out: List[Column] = []
+    for column in frame_columns(frame):
+        if list_contains(skip, column_name(column)):
+            set out = list_push(out, column)
+        else:
+            set out = list_push(out, fill_forward(column))
+    return frame_with_index(frame_new(out)?, frame_index_names(frame))
+
+fn fill_forward(column: Column) -> Column:
+    let rows = column_len(column)
+    if column_missing(column) == 0 or rows == 0:
+        return column
+    var at: List[Int] = []
+    var last = -1
+    var row = 0
+    while row < rows:
+        if array_get(column_valid(column), row):
+            set last = row
+        set at = list_push(at, last)
+        set row = row + 1
+    return column_take_or_missing(column, array_i64(at))
+
+fn ordered_merge_once(left: Frame, right: Frame, options: OrderedOptions) -> Result[Frame, StdError]:
+    let join = join_with_sort(join_with_suffix_right(join_with_suffix_left(join_with_on(join_options(options.how), options.on), options.suffix_left), options.suffix_right), true)
+    var merged = frame_merge(left, right, join)?
+    if options.fill_method == "ffill":
+        set merged = ffill_columns(merged, options.on)?
+    return Ok(merged)
+
+# `pd.merge_ordered`: an outer (or `inner`, `left`, `right`) merge on the sorted keys `on`, rows
+# in key order; `fill_method` `ffill` fills each column's gaps from the row above. With
+# `left_by` (or `right_by`) the merge is made for each group of that side separately, groups in
+# key order, and the group's values are added as columns.
+pub fn frame_merge_ordered(left: Frame, right: Frame, options: OrderedOptions) -> Result[Frame, StdError]:
+    if len(options.on) == 0:
+        return Err(frame_error("E_FRAME_COLUMN", "merge_ordered needs `on`"))
+    if options.fill_method != "" and options.fill_method != "ffill":
+        return Err(frame_error("E_FRAME_VALUE", "fill_method must be ffill or empty, not `" + options.fill_method + "`"))
+    if len(options.left_by) == 0 and len(options.right_by) == 0:
+        return ordered_merge_once(left, right, options)
+    var by = options.left_by
+    var grouped_side = left
+    var other = right
+    var flipped = false
+    if len(options.left_by) == 0:
+        set by = options.right_by
+        set grouped_side = right
+        set other = left
+        set flipped = true
+    let grouped = frame_groupby(grouped_side, by)?
+    let parts = group_rows(grouped)
+    var pieces: List[Frame] = []
+    var g = 0
+    while g < grouped.groups:
+        let sub = grouped_frame_at(grouped, parts, g)
+        var merged = sub
+        # pandas keeps only the other frame's rows of the group when it has the `by` columns
+        var partner = other
+        for name in by:
+            if frame_has(other, name):
+                let wanted = column_get(frame_column(grouped.key_frame, name)?, g)
+                set partner = frame_filter(partner, column_scalar_mask(frame_column(partner, name)?, wanted)?)?
+        if flipped:
+            set merged = ordered_merge_once(partner, sub, options)?
+        else:
+            set merged = ordered_merge_once(sub, partner, options)?
+        for name in by:
+            let value = column_take(frame_column(grouped.key_frame, name)?, array_i64_full([frame_rows(merged)], g))
+            set merged = frame_with_column(merged, value)?
+        set pieces = list_push(pieces, merged)
+        set g = g + 1
+    if len(pieces) == 0:
+        return Ok(frame_empty())
+    return frame_concat(pieces)
+
+# ---------------------------------------------------------------------------------------------
+# concat with options
+# ---------------------------------------------------------------------------------------------
+
+fn name_list_union(frames: List[Frame]) -> List[Text]:
+    var out: List[Text] = []
+    for frame in frames:
+        for name in frame_names(frame):
+            if not list_contains(out, name):
+                set out = list_push(out, name)
+    return out
+
+fn name_list_common(frames: List[Frame]) -> List[Text]:
+    var out: List[Text] = []
+    for name in frame_names(frames[0]):
+        var everywhere = true
+        for frame in frames:
+            if not frame_has(frame, name):
+                set everywhere = false
+        if everywhere:
+            set out = list_push(out, name)
+    return out
+
+fn sorted_names(names: List[Text]) -> List[Text]:
+    return list_take(names, list_argsort(names))
+
+# The parts of one column across the frames brought to one kind (missing where a frame lacks the
+# column): equal kinds stay, otherwise the common kind of `kind_common`.
+fn unified_parts(frames: List[Frame], name: Text) -> Result[List[Column], StdError]:
+    var present: List[Column] = []
+    for frame in frames:
+        if frame_has(frame, name):
+            set present = list_push(present, unwrap(frame_column(frame, name)))
+    var common = column_kind_text(present[0])
+    for column in present:
+        set common = kind_common(common, column_kind_text(column))?
+    var reference = present[0]
+    if column_kind_text(reference) != common:
+        set reference = column_cast_common(reference, common)?
+    var out: List[Column] = []
+    for frame in frames:
+        if frame_has(frame, name):
+            let column = unwrap(frame_column(frame, name))
+            if column_kind_text(column) == common:
+                set out = list_push(out, column)
+            else:
+                set out = list_push(out, column_cast_common(column, common)?)
+        else:
+            set out = list_push(out, column_rename(column_take_or_missing(reference, array_i64_full([frame_rows(frame)], -1)), name))
+    return Ok(out)
+
+fn column_cast_common(column: Column, kind: Text) -> Result[Column, StdError]:
+    if kind == "json":
+        return Ok(column_to_json(column))
+    return column_cast(column, kind)
+
+fn same_index_names(frames: List[Frame]) -> Bool:
+    for frame in frames:
+        if frame_index_names(frame) != frame_index_names(frames[0]):
+            return false
+    return true
+
+# `pd.concat(frames, axis, join, ignore_index, keys, names, verify_integrity, sort)`. Axis 0 stacks
+# the frames: `join` `outer` keeps every column (missing where a frame lacks it, kinds made common),
+# `inner` only the columns all have, `sort` orders the columns by name; the index is kept when
+# every frame has the same one. `keys` adds an outer index level (named `names[0]`, `level_0`
+# by default) holding each frame's key, and with no index a `level_1` of positions; `ignore_index`
+# drops the index; `verify_integrity` makes a repeated index label `E_FRAME_INDEX`. Axis 1 is
+# `frame_concat_columns`.
+pub fn frame_concat_with(inputs: List[Frame], options: ConcatOptions) -> Result[Frame, StdError]:
+    var frames = inputs
+    if options.ignore_index and options.axis == 0:
+        set frames = []
+        for frame in inputs:
+            if len(frame_index_names(frame)) > 0:
+                set frames = list_push(frames, frame_reset_index_drop(frame, no_names_list())?)
+            else:
+                set frames = list_push(frames, frame)
+    if options.axis == 1:
+        return frame_concat_columns_with(frames, options)
+    if options.axis != 0:
+        return Err(frame_error("E_FRAME_VALUE", "concat axis must be 0 or 1"))
+    if options.join != "outer" and options.join != "inner":
+        return Err(frame_error("E_FRAME_VALUE", "concat join must be outer or inner, not `" + options.join + "`"))
+    if len(frames) == 0:
+        return Ok(frame_empty())
+    if len(options.keys) > 0 and len(options.keys) != len(frames):
+        return Err(frame_error("E_FRAME_SHAPE", "concat has " + int_to_text(len(frames)) + " frames and " + int_to_text(len(options.keys)) + " keys"))
+    var names = name_list_union(frames)
+    if options.join == "inner":
+        set names = name_list_common(frames)
+    if options.sort:
+        set names = sorted_names(names)
+    var aligned: List[Frame] = []
+    var parts_by_name: List[List[Column]] = []
+    for name in names:
+        set parts_by_name = list_push(parts_by_name, unified_parts(frames, name)?)
+    var at = 0
+    var keep_index = same_index_names(frames) and not options.ignore_index
+    var index = frame_index_names(frames[0])
+    if options.join == "inner" or options.sort:
+        for name in index:
+            if not list_contains(names, name):
+                set keep_index = false
+    while at < len(frames):
+        var columns: List[Column] = []
+        var column_at = 0
+        while column_at < len(names):
+            set columns = list_push(columns, parts_by_name[column_at][at])
+            set column_at = column_at + 1
+        var made = frame_new(columns)?
+        if keep_index:
+            set made = frame_with_index(made, index)?
+        set aligned = list_push(aligned, made)
+        set at = at + 1
+    var joined = frame_concat(aligned)?
+    if len(options.keys) > 0:
+        var key_name = "level_0"
+        if len(options.names) > 0:
+            set key_name = options.names[0]
+        var key_parts: List[Option[Text]] = []
+        var positions: List[Int] = []
+        var frame_at = 0
+        while frame_at < len(frames):
+            var row = 0
+            while row < frame_rows(frames[frame_at]):
+                set key_parts = list_push(key_parts, Some(options.keys[frame_at]))
+                set positions = list_push(positions, row)
+                set row = row + 1
+            set frame_at = frame_at + 1
+        var lead: List[Column] = [column_text_opt(key_name, key_parts)]
+        var labels: List[Text] = [key_name]
+        if not keep_index or len(index) == 0:
+            var second = "level_1"
+            if len(options.names) > 1:
+                set second = options.names[1]
+            set lead = list_push(lead, column_from_i64(second, array_i64(positions), array_bool_zeros([0])))
+            set labels = list_push(labels, second)
+        else:
+            set labels = list_concat(labels, index)
+        var rest: List[Column] = []
+        for column in frame_columns(joined):
+            if not list_contains(labels, column_name(column)):
+                set rest = list_push(rest, column)
+        let keyed = frame_new(list_concat(lead, rest))?
+        if keep_index and len(index) > 0:
+            var reordered: List[Column] = [lead[0]]
+            for name in index:
+                set reordered = list_push(reordered, unwrap(frame_column(joined, name)))
+            for column in rest:
+                if not list_contains(index, column_name(column)):
+                    set reordered = list_push(reordered, column)
+            set joined = frame_with_index(frame_new(reordered)?, labels)?
+        else:
+            set joined = frame_with_index(keyed, labels)?
+    if options.verify_integrity and len(frame_index_names(joined)) > 0:
+        let codes = columns_key_codes(frame_index_columns(joined), frame_rows(joined))?
+        if frame_rows(joined) > 0 and array_max(codes) + 1 < frame_rows(joined):
+            return Err(frame_error("E_FRAME_INDEX", "the concatenated index has duplicate labels"))
+    return Ok(joined)
+
+# `pd.concat(frames, axis=1)`: the frames side by side, aligned on a single-level index (the union
+# of the labels in order of appearance), or by position when they have none. A column name in two
+# frames is `E_FRAME_COLUMN`.
+pub fn frame_concat_columns(frames: List[Frame]) -> Result[Frame, StdError]:
+    return frame_concat_columns_with(frames, concat_with_axis(concat_options(), 1))
+
+fn frame_concat_columns_with(frames: List[Frame], options: ConcatOptions) -> Result[Frame, StdError]:
+    if len(frames) == 0:
+        return Ok(frame_empty())
+    if options.join != "outer" and options.join != "inner":
+        return Err(frame_error("E_FRAME_VALUE", "concat join must be outer or inner, not `" + options.join + "`"))
+    var indexed = true
+    for frame in frames:
+        if len(frame_index_names(frame)) != 1:
+            set indexed = false
+    var prepared: List[Frame] = []
+    if not indexed:
+        var tallest = 0
+        for frame in frames:
+            if frame_rows(frame) > tallest:
+                set tallest = frame_rows(frame)
+        for frame in frames:
+            var rows = array_i64_range(0, frame_rows(frame), 1)
+            let labelled = frame_with_column(frame_reset_index_drop(frame, [])?, column_from_i64("__row", rows, array_bool_zeros([0])))?
+            set prepared = list_push(prepared, frame_with_index(labelled, ["__row"])?)
+    else:
+        set prepared = frames
+    let first_index = frame_index_names(prepared[0])[0]
+    var labels = unwrap(frame_column(prepared[0], first_index))
+    var at = 1
+    while at < len(prepared):
+        let other = unwrap(frame_column(prepared[at], frame_index_names(prepared[at])[0]))
+        if not column_equal(labels, column_rename(other, column_name(labels))):
+            if options.join == "inner":
+                set labels = column_intersection(labels, column_rename(other, column_name(labels)))?
+            else:
+                set labels = first_seen_union(labels, column_rename(other, column_name(labels)))?
+        set at = at + 1
+    if options.sort:
+        set labels = column_sort(labels, true, false)?
+    var columns: List[Column] = [labels]
+    for frame in prepared:
+        let moved = frame_reindex(frame, column_rename(labels, frame_index_names(frame)[0]))?
+        for column in frame_columns(moved):
+            if column_name(column) != frame_index_names(frame)[0]:
+                set columns = list_push(columns, column)
+    let built = frame_new(columns)?
+    if indexed:
+        return frame_with_index(built, [column_name(labels)])
+    return frame_drop(built, [column_name(labels)])
+
+# The values of `a` then those of `b` not in `a`, each once.
+fn first_seen_union(a: Column, b: Column) -> Result[Column, StdError]:
+    let extra = column_difference_unsorted(b, a)?
+    return column_concat([a, extra])
+
+fn column_difference_unsorted(b: Column, a: Column) -> Result[Column, StdError]:
+    let pair = coerce_keys(b, a, column_name(b))?
+    let found = column_lookup(pair[0], pair[1])
+    let codes = column_key_codes(pair[0])?
+    let keep = array_lt_scalar(found, 0)
+    let firsts = array_first_index(codes, array_max(codes) + 1)
+    let wanted = array_gt_scalar(array_count_by(array_take(codes, array_filter(array_i64_range(0, column_len(b), 1), keep)), array_max(codes) + 1), 0)
+    return Ok(column_take(b, array_filter(firsts, wanted)))
+
+# ---------------------------------------------------------------------------------------------
+# compare
+# ---------------------------------------------------------------------------------------------
+
+# `DataFrame.compare` options: `align_axis` 1 puts each column's two versions side by side as
+# `column_self` and `column_other` (named by `self_name` and `other_name`), 0 puts them in rows
+# under a `level_1`; `keep_shape` keeps rows and columns with no difference; `keep_equal` shows
+# values that are equal.
+pub record CompareOptions:
+    align_axis: Int
+    keep_shape: Bool
+    keep_equal: Bool
+    self_name: Text
+    other_name: Text
+
+pub fn compare_options() -> CompareOptions:
+    return CompareOptions(1, false, false, "self", "other")
+
+pub fn compare_with_align_axis(options: CompareOptions, value: Int) -> CompareOptions:
+    return CompareOptions(value, options.keep_shape, options.keep_equal, options.self_name, options.other_name)
+
+pub fn compare_with_keep_shape(options: CompareOptions, value: Bool) -> CompareOptions:
+    return CompareOptions(options.align_axis, value, options.keep_equal, options.self_name, options.other_name)
+
+pub fn compare_with_keep_equal(options: CompareOptions, value: Bool) -> CompareOptions:
+    return CompareOptions(options.align_axis, options.keep_shape, value, options.self_name, options.other_name)
+
+pub fn compare_with_names(options: CompareOptions, self_name: Text, other_name: Text) -> CompareOptions:
+    return CompareOptions(options.align_axis, options.keep_shape, options.keep_equal, self_name, other_name)
+
+fn differing_rows(a: Column, b: Column) -> Array[bool]:
+    var flags: List[Bool] = []
+    var row = 0
+    while row < column_len(a):
+        let here = array_get(column_valid(a), row)
+        let there = array_get(column_valid(b), row)
+        if here != there:
+            set flags = list_push(flags, true)
+        else if here:
+            set flags = list_push(flags, not column_cell_equal(a, row, b, row))
+        else:
+            set flags = list_push(flags, false)
+        set row = row + 1
+    return array_bool(flags)
+
+# `a.compare(b, ...)`: the cells that differ between two identically labelled frames, as a frame
+# of the rows and columns that have a difference (see `CompareOptions`). Frames with different
+# columns or row counts are `E_FRAME_SHAPE`.
+pub fn frame_compare_with(a: Frame, b: Frame, options: CompareOptions) -> Result[Frame, StdError]:
+    if frame_names(a) != frame_names(b) or frame_rows(a) != frame_rows(b):
+        return Err(frame_error("E_FRAME_SHAPE", "can only compare identically labelled frames"))
+    let rows = frame_rows(a)
+    var any_row = array_bool_zeros([rows])
+    var kept: List[Text] = []
+    var masks: List[Array[bool]] = []
+    for column in frame_columns(a):
+        if not list_contains(frame_index_names(a), column_name(column)):
+            let mask = differing_rows(column, unwrap(frame_column(b, column_name(column))))
+            if array_any(mask) or options.keep_shape:
+                set kept = list_push(kept, column_name(column))
+                set masks = list_push(masks, mask)
+            set any_row = array_or(any_row, mask)
+    var rows_kept = array_filter(array_i64_range(0, rows, 1), any_row)
+    if options.keep_shape:
+        set rows_kept = array_i64_range(0, rows, 1)
+    let count = array_size(rows_kept)
+    var interleave: List[Int] = []
+    var level: List[Text] = []
+    var row = 0
+    while row < count:
+        set interleave = list_push(interleave, row)
+        set interleave = list_push(interleave, row + count)
+        set level = list_push(level, options.self_name)
+        set level = list_push(level, options.other_name)
+        set row = row + 1
+    var data: List[Column] = []
+    var at = 0
+    while at < len(kept):
+        let mine = unwrap(frame_column(a, kept[at]))
+        let theirs = unwrap(frame_column(b, kept[at]))
+        var show = masks[at]
+        if options.keep_equal:
+            set show = array_bool_full([rows], true)
+        let hide = array_where(show, array_i64_range(0, rows, 1), array_i64_full([rows], -1))
+        let mine_taken = column_take_or_missing(mine, array_take(hide, rows_kept))
+        let theirs_taken = column_take_or_missing(theirs, array_take(hide, rows_kept))
+        if options.align_axis == 1:
+            set data = list_push(data, column_rename(mine_taken, kept[at] + "_" + options.self_name))
+            set data = list_push(data, column_rename(theirs_taken, kept[at] + "_" + options.other_name))
+        else:
+            set data = list_push(data, column_rename(column_take(unwrap(column_concat([mine_taken, theirs_taken])), array_i64(interleave)), kept[at]))
+        set at = at + 1
+    var out: List[Column] = []
+    if options.align_axis == 1:
+        for name in frame_index_names(a):
+            set out = list_push(out, column_take(unwrap(frame_column(a, name)), rows_kept))
+        return frame_with_index(frame_new(list_concat(out, data))?, frame_index_names(a))
+    let twice = array_take(rows_kept, array_div_scalar(array_i64_range(0, 2 * count, 1), 2))
+    for name in frame_index_names(a):
+        set out = list_push(out, column_take(unwrap(frame_column(a, name)), twice))
+    set out = list_push(out, column_text("level_1", level))
+    var labels = frame_index_names(a)
+    set labels = list_push(labels, "level_1")
+    return frame_with_index(frame_new(list_concat(out, data))?, labels)
+
+# `a.compare(b)` with the defaults.
+pub fn frame_compare(a: Frame, b: Frame) -> Result[Frame, StdError]:
+    return frame_compare_with(a, b, compare_options())
+
+fn no_names_list() -> List[Text]:
+    let none: List[Text] = []
+    return none
