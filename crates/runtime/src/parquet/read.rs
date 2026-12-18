@@ -2215,7 +2215,15 @@ fn read_columns_in(
     let mut columns = Vec::with_capacity(selected.len());
     for (position, &index) in selected.iter().enumerate() {
         match builders[position].take() {
-            Some(builder) => columns.push(builder.finish()),
+            Some(builder) => {
+                let mut column = builder.finish();
+                if column.kind == Kind::Timestamp {
+                    if let Some(zone) = timestamp_zone(&meta, &layout, &layout.tops[index]) {
+                        column.dictionary = vec![zone];
+                    }
+                }
+                columns.push(column);
+            }
             None => columns.push(super::nested::read_top(
                 source,
                 &meta,
@@ -2227,6 +2235,42 @@ fn read_columns_in(
         }
     }
     Ok(columns)
+}
+
+/// The time zone a flat timestamp column reads in: the zone the `pandas` metadata gives it, or UTC
+/// when the file says the values are adjusted to UTC (the file's own statement about an instant);
+/// `None` for a wall-clock reading (no zone), an INT96 or a date.
+fn timestamp_zone(meta: &FileMetaData, layout: &Layout, top: &Top) -> Option<String> {
+    let leaf = &layout.leaves[top.leaves.start];
+    let element = &meta.schema[leaf.element];
+    let adjusted = match (&element.logical, element.converted) {
+        (Some(LogicalType::Timestamp { utc, .. }), _) => *utc,
+        (None, Some(md::CONVERTED_TIMESTAMP_MILLIS | md::CONVERTED_TIMESTAMP_MICROS)) => true,
+        _ => false,
+    };
+    if !adjusted {
+        return None;
+    }
+    for (key, value) in &meta.key_value {
+        if key != "pandas" {
+            continue;
+        }
+        let Ok(document) = guion_json::from_str::<guion_json::Value>(value) else {
+            continue;
+        };
+        if let Some(entries) = document["columns"].as_array() {
+            for entry in entries {
+                if entry["name"].as_str() == Some(top.name.as_str()) {
+                    if let Some(zone) = entry["metadata"]["timezone"].as_str() {
+                        if !zone.is_empty() {
+                            return Some(zone.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some("UTC".to_owned())
 }
 
 // ---- row-group statistics -----------------------------------------------------------------

@@ -6,6 +6,7 @@ import "std:json"
 import "std:jsonl"
 import "column.gu"
 import "frame.gu"
+import "timestamp.gu"
 
 # Rows of a JSONL file built into one text before it is written out.
 fn jsonl_chunk_rows() -> Int:
@@ -106,7 +107,7 @@ pub fn frame_write_csv(frame: Frame, path: Text) -> Result[Int, StdError]:
     for column in columns:
         var stamp_texts: List[Text] = []
         if column_kind(column) == "timestamp":
-            set stamp_texts = column_timestamp_texts(column, " ")
+            set stamp_texts = column_timestamp_display(column, " ")
         set stamps = list_push(stamps, stamp_texts)
         set masks = list_push(masks, column_valid(column))
         set gaps = list_push(gaps, column_missing(column) > 0)
@@ -326,7 +327,7 @@ fn json_dictionary(column: Column) -> List[Text]:
 # chosen from the whole column, so it is worked out once and not per chunk of rows.
 fn json_stamps(column: Column) -> List[Text]:
     if column_kind(column) == "timestamp":
-        return column_timestamp_texts(column, "T")
+        return column_timestamp_display(column, "T")
     return []
 
 # The JSON text of the cells of rows `start` up to `stop` of a column, `null` for a missing one. A

@@ -244,8 +244,10 @@ fn leaf_element(view: &Column<'_>, name: &str, repetition: i32) -> SchemaElement
         Kind::Timestamp => {
             element.physical = Some(md::INT64);
             element.converted = Some(md::CONVERTED_TIMESTAMP_MICROS);
+            // A column with a zone (its name is the one dictionary entry) is an instant, adjusted to
+            // UTC; one without is a wall-clock reading, as pandas writes a naive column.
             element.logical = Some(LogicalType::Timestamp {
-                utc: true,
+                utc: !view.dictionary.is_empty(),
                 unit: TimeUnit::Micros,
             });
         }
@@ -1085,6 +1087,40 @@ fn leaf_key<'e>(encryption: &'e Encryption, path: &[String]) -> Option<LeafKey<'
     None
 }
 
+/// The `pandas` key-value entry that names the time zone of each top-level timestamp column that has
+/// one, as pandas and pyarrow write it, so a reader gives back a column in that zone. Empty when no
+/// column has a zone.
+fn pandas_metadata(columns: &[Column<'_>]) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    for column in columns {
+        if column.kind == Kind::Timestamp {
+            if let Some(zone) = column.dictionary.first() {
+                entries.push(guion_json::json!({
+                    "name": column.name,
+                    "field_name": column.name,
+                    "pandas_type": "datetimetz",
+                    "numpy_type": "datetime64[ns]",
+                    "metadata": { "timezone": *zone },
+                }));
+            }
+        }
+    }
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let document = guion_json::json!({
+        "index_columns": [],
+        "column_indexes": [],
+        "columns": entries,
+        "creator": { "library": "guion", "version": "1" },
+        "pandas_version": "3.0.0",
+    });
+    match guion_json::to_string(&document) {
+        Ok(text) => vec![("pandas".to_owned(), text)],
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Writes `columns` to `destination` through a sibling temporary file that is renamed into
 /// place on success; a failed write leaves nothing behind. Returns the number of rows.
 pub fn write_columns(
@@ -1360,6 +1396,7 @@ pub fn write_columns(
         schema,
         num_rows: rows as i64,
         row_groups,
+        key_value: pandas_metadata(columns),
         created_by: Some(created_by.to_owned()),
         encryption: if encryption.is_some_and(|e| e.plaintext_footer) {
             algorithm.clone()

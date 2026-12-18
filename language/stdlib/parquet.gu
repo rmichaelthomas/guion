@@ -42,6 +42,13 @@ pub import "std:http_types"
 #                                                     microsecond, a DATE is midnight UTC
 #   TIME ........................................... i64 microseconds since midnight
 #
+# Time zones. A timestamp column's `dictionary` holds its zone name when it has one, as one entry. On a read,
+# a TIMESTAMP the file says is adjusted to UTC has the zone the file's `pandas` metadata names for the column
+# (`Europe/Paris`, `UTC+05:30`), or `UTC` when it names none; a TIMESTAMP that is not adjusted to UTC, an INT96
+# and a DATE have no zone (`dictionary` is empty). On a write, a timestamp column with an entry is written adjusted
+# to UTC and its zone is recorded in the `pandas` key-value metadata (as pandas and pyarrow record it, so they
+# read a timezone-aware column); one without is written not adjusted to UTC, as pandas writes a naive column.
+#
 # Codecs: UNCOMPRESSED, SNAPPY, GZIP, ZSTD, BROTLI, LZ4_RAW, the Hadoop-framed LZ4, and LZO (raw
 # LZO1X streams and Hadoop's block framing, both read). Encodings: PLAIN, RLE, dictionary,
 # DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY and BYTE_STREAM_SPLIT. Data pages

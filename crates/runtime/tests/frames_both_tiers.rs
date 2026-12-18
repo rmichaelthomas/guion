@@ -8,7 +8,7 @@
 
 use guion_compiler::compile_project_with_roots;
 use guion_model::Artifact;
-use guion_runtime::{HostPolicy, Runtime};
+use guion_runtime::{HostPolicy, Prototype, Runtime};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -16,22 +16,38 @@ fn package_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/frames")
 }
 
-fn artifact() -> Artifact {
+/// The package's test files: `tests.gu` and every `tests_*.gu`, in name order.
+const TEST_FILES: [&str; 2] = ["tests.gu", "tests_frame.gu"];
+
+fn artifact(file: &str) -> Artifact {
     let root = package_root().canonicalize().unwrap();
     let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../language/stdlib");
-    compile_project_with_roots(
-        &root.join("tests.gu"),
-        &root,
-        Some(&stdlib),
-        &HashMap::new(),
-    )
-    .unwrap_or_else(|error| panic!("{} {}", error.code, error.message))
+    compile_project_with_roots(&root.join(file), &root, Some(&stdlib), &HashMap::new())
+        .unwrap_or_else(|error| panic!("{} {}", error.code, error.message))
+}
+
+/// A program loaded, verified and compiled once, to make one instance per test from.
+struct Loaded {
+    artifact: Artifact,
+    prototype: Prototype,
+}
+
+fn loaded(file: &str) -> Loaded {
+    let artifact = artifact(file);
+    let mut prototype = Runtime::new()
+        .load_prototype(artifact.clone(), HostPolicy::default())
+        .expect("loads");
+    prototype.prepare();
+    Loaded {
+        artifact,
+        prototype,
+    }
 }
 
 type Outcome = Result<String, (String, String)>;
 
 fn run_test(
-    artifact: &Artifact,
+    loaded: &Loaded,
     name: &str,
     native: bool,
     allocation: Option<u64>,
@@ -57,7 +73,7 @@ fn run_test(
     } else {
         Runtime::vm_only()
     };
-    let mut instance = runtime.load(artifact.clone(), policy).expect("loads");
+    let mut instance = runtime.fork(&loaded.prototype, policy).expect("loads");
     let outcome = match instance.invoke(name, vec![]) {
         Ok(_) => Ok(instance.take_output()),
         Err(error) => Err((error.code.to_string(), error.message)),
@@ -68,7 +84,7 @@ fn run_test(
 }
 
 fn smallest(
-    artifact: &Artifact,
+    loaded: &Loaded,
     name: &str,
     native: bool,
     make: &dyn Fn(u64) -> (Option<u64>, Option<u64>),
@@ -76,9 +92,7 @@ fn smallest(
 ) -> u64 {
     let run = |limit: u64| {
         let (allocation, steps) = make(limit);
-        run_test(artifact, name, native, allocation, steps)
-            .0
-            .is_ok()
+        run_test(loaded, name, native, allocation, steps).0.is_ok()
     };
     assert!(run(ceiling), "{name} fails at the ceiling");
     let (mut low, mut high) = (0, ceiling);
@@ -95,32 +109,34 @@ fn smallest(
 
 #[test]
 fn every_frames_test_gives_the_same_result_with_machine_code_on_and_off() {
-    let artifact = artifact();
-    let mut names: Vec<String> = artifact
-        .functions
-        .iter()
-        .filter(|function| function.name.starts_with("test_"))
-        .map(|function| function.name.to_string())
-        .collect();
-    names.sort();
-    assert!(names.len() >= 60, "{} tests", names.len());
+    let mut total = 0;
     let mut native_calls = 0;
-    for name in &names {
-        let (native, calls) = run_test(&artifact, name, true, None, None);
-        let (vm, _) = run_test(&artifact, name, false, None, None);
-        assert_eq!(native, vm, "{name}");
-        assert!(vm.is_ok(), "{name}: {vm:?}");
-        native_calls += calls;
+    for file in TEST_FILES {
+        let loaded = loaded(file);
+        let mut names: Vec<String> = loaded
+            .artifact
+            .functions
+            .iter()
+            .filter(|function| function.name.starts_with("test_"))
+            .map(|function| function.name.to_string())
+            .collect();
+        names.sort();
+        assert!(names.len() >= 60, "{file}: {} tests", names.len());
+        for name in &names {
+            let (native, calls) = run_test(&loaded, name, true, None, None);
+            let (vm, _) = run_test(&loaded, name, false, None, None);
+            assert_eq!(native, vm, "{file}: {name}");
+            assert!(vm.is_ok(), "{file}: {name}: {vm:?}");
+            native_calls += calls;
+        }
+        total += names.len();
     }
-    eprintln!(
-        "frames tests: {} tests, {native_calls} machine-code calls",
-        names.len()
-    );
+    eprintln!("frames tests: {total} tests, {native_calls} machine-code calls");
 }
 
 #[test]
 fn frames_tests_that_map_and_apply_match_on_every_limit() {
-    let artifact = artifact();
+    let loaded = loaded("tests.gu");
     for name in [
         "test_column_map_and_apply_cross_chunk_boundaries",
         "test_frame_apply_reads_the_named_columns_per_row",
@@ -136,16 +152,16 @@ fn frames_tests_that_map_and_apply_match_on_every_limit() {
             ("instruction", &|limit| (None, Some(limit))),
         ] {
             // The interpreter's smallest limit, then machine code at it and one below it.
-            let a = smallest(&artifact, name, false, make, 1 << 28);
+            let a = smallest(&loaded, name, false, make, 1 << 28);
             let (allocation, steps) = make(a);
             assert!(
-                run_test(&artifact, name, true, allocation, steps).0.is_ok(),
+                run_test(&loaded, name, true, allocation, steps).0.is_ok(),
                 "{name}: machine code fails at the interpreter's smallest {label} limit"
             );
             if a > 0 {
                 let (allocation, steps) = make(a - 1);
-                let native = run_test(&artifact, name, true, allocation, steps).0;
-                let vm = run_test(&artifact, name, false, allocation, steps).0;
+                let native = run_test(&loaded, name, true, allocation, steps).0;
+                let vm = run_test(&loaded, name, false, allocation, steps).0;
                 assert!(vm.is_err(), "{name}: one below {label} succeeds");
                 assert_eq!(native, vm, "{name}: one below the {label} limit");
             }
@@ -156,7 +172,7 @@ fn frames_tests_that_map_and_apply_match_on_every_limit() {
 #[cfg(feature = "jit")]
 #[test]
 fn the_cell_text_and_json_cell_functions_run_as_machine_code() {
-    let artifact = artifact();
+    let artifact = artifact("tests.gu");
     let root = package_root().canonicalize().unwrap();
     let scratch = std::env::temp_dir().join(format!("frames-names-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();

@@ -1,0 +1,73 @@
+import "src/lib.gu"
+
+fn main() -> Int:
+    return 0
+
+fn cells(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn code_of(result: Result[Column, StdError]) -> Text:
+    match result:
+        Ok(column):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn sample() -> Column:
+    return unwrap(column_category(column_text_opt("c", [Some("b"), Some("a"), None, Some("b"), Some("a")]), ["c", "b", "a", "z"], true))
+
+fn sample_frame() -> Frame:
+    return unwrap(frame_new([sample(), column_i64("v", [1, 2, 3, 4, 5])]))
+
+fn test_cat_sort_follows_category_order() -> Unit:
+    let sorted = unwrap(frame_sort(sample_frame(), ["c"], [true]))
+    assert(cells(unwrap(frame_column(sorted, "v"))) == ["1", "4", "2", "5", "3"])
+    let down = unwrap(frame_sort(sample_frame(), ["c"], [false]))
+    assert(cells(unwrap(frame_column(down, "v"))) == ["2", "5", "1", "4", "3"])
+
+fn test_cat_value_counts_lists_unused_categories() -> Unit:
+    let counts = unwrap(column_value_counts_with(sample(), value_counts_options()))
+    assert(cells(unwrap(frame_column(counts, "value"))) == ["b", "a", "c", "z"])
+    assert(cells(unwrap(frame_column(counts, "count"))) == ["2", "2", "0", "0"])
+    assert(column_kind(unwrap(frame_column(counts, "value"))) == "category")
+    let with_gap = unwrap(column_value_counts_with(sample(), value_counts_with_dropna(value_counts_options(), false)))
+    assert(cells(unwrap(frame_column(with_gap, "count"))) == ["2", "2", "1", "0", "0"])
+    let up = unwrap(column_value_counts_with(sample(), value_counts_with_ascending(value_counts_options(), true)))
+    assert(cells(unwrap(frame_column(up, "value"))) == ["c", "z", "b", "a"])
+    let unsorted = unwrap(column_value_counts_with(sample(), value_counts_with_sort(value_counts_options(), false)))
+    assert(cells(unwrap(frame_column(unsorted, "value"))) == ["c", "b", "a", "z"])
+
+fn test_cat_min_max_follow_category_order() -> Unit:
+    assert(scalar_text_of(unwrap(column_min_scalar(sample()))) == "b")
+    assert(scalar_text_of(unwrap(column_max_scalar(sample()))) == "a")
+
+fn test_cat_groupby_observed_false_emits_unused() -> Unit:
+    let seen = unwrap(grouped_agg(unwrap(frame_groupby(sample_frame(), ["c"])), ["v:sum"]))
+    assert(cells(unwrap(frame_column(seen, "v_sum"))) == ["5", "7"])
+    let all = unwrap(grouped_agg(unwrap(frame_groupby_with(sample_frame(), ["c"], group_with_observed(group_options(), false))), ["v:sum"]))
+    assert(cells(unwrap(frame_column(all, "c"))) == ["c", "b", "a", "z"])
+    assert(cells(unwrap(frame_column(all, "v_sum"))) == ["0", "5", "7", "0"])
+
+fn test_cat_union_categoricals_first_appearance_and_sorted() -> Unit:
+    let other = unwrap(column_category(column_text_opt("c", [Some("x"), Some("a"), None]), ["x", "a", "q"], false))
+    let left = unwrap(column_as_unordered(sample()))
+    let joined = unwrap(column_union_categoricals([left, other], false))
+    assert(cells(joined) == ["b", "a", "NA", "b", "a", "x", "a", "NA"])
+    assert(cells(unwrap(column_categories(joined))) == ["c", "b", "a", "z", "x", "q"])
+    assert( not column_is_ordered(joined))
+    let sorted = unwrap(column_union_categoricals([left, other], true))
+    assert(cells(unwrap(column_categories(sorted))) == ["a", "b", "c", "q", "x", "z"])
+    assert(cells(sorted) == cells(joined))
+
+fn test_cat_union_categoricals_ordered_needs_same_categories() -> Unit:
+    let same = unwrap(column_union_categoricals([sample(), sample()], false))
+    assert(column_is_ordered(same))
+    assert(len(cells(same)) == 10)
+    let other = unwrap(column_category(column_text("c", ["a"]), ["a"], true))
+    assert(code_of(column_union_categoricals([sample(), other], false)) == "E_FRAME_VALUE")
+    assert(code_of(column_union_categoricals([sample(), column_text("t", ["a"])], false)) == "E_FRAME_KIND")

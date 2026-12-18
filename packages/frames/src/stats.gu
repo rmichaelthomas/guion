@@ -385,12 +385,41 @@ fn cut_edges(low: Float64, high: Float64, bins: Int) -> Cuts:
     set rounded = list_set(rounded, 0, rounded[0] - pow10(-precision))
     return Cuts(edges, rounded)
 
+# `value_counts` of a category column: every category is listed in category order (an unused one with 0), then the
+# rows are ordered by count (stable, so equal counts keep category order). `dropna` false adds the missing rows last.
+fn category_value_counts(column: Column, options: ValueCountsOptions) -> Result[Frame, StdError]:
+    let cats = column_categories(column)?
+    let total = column_len(cats)
+    let codes = array_filter(column_codes(column), column_valid(column))
+    var counts = array_count_by(codes, total)
+    var picks = array_i64_range(0, total, 1)
+    let gaps = column_missing(column)
+    if not options.dropna and gaps > 0:
+        set counts = array_concat([counts, array_i64([gaps])])
+        set picks = array_concat([picks, array_i64([-1])])
+    var order = array_i64_range(0, array_size(counts), 1)
+    if options.sort:
+        if options.ascending:
+            set order = array_argsort(counts)
+        else:
+            set order = array_argsort(array_neg(counts))
+    let ordered_picks = array_take(picks, order)
+    let ordered_counts = array_take(counts, order)
+    let shown = column_category_from_codes_with("value", ordered_picks, cats, column_is_ordered(column))?
+    var tally = column_from_i64("count", ordered_counts, array_bool_zeros([0]))
+    if options.normalize:
+        let size = array_sum(counts)
+        set tally = column_from_f64("proportion", array_div_scalar(array_to_f64(ordered_counts), int_to_float(size)), array_bool_zeros([0]))
+    return frame_new([shown, tally])
+
 # `Series.value_counts(...)` with its options. The result has `value` and `count` columns (`proportion` instead of
 # `count` with `normalize`), most frequent first (ties in order of first appearance; `ascending` reverses the
 # order of counts); `sort` false keeps the order of first appearance (of the bins with `bins`). `dropna` false
 # counts the missing values as a row. `bins` of 1 or more cuts a number column into that many equal-width bins
 # first (right-closed intervals, as `pd.cut`), listing every bin including empty ones.
 pub fn column_value_counts_with(column: Column, options: ValueCountsOptions) -> Result[Frame, StdError]:
+    if column_kind(column) == "category" and options.bins == 0:
+        return category_value_counts(column, options)
     var value_column = column
     var codes = array_i64_zeros([0])
     var groups = 0

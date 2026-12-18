@@ -4,6 +4,9 @@ import "column.gu"
 import "common.gu"
 import "frame.gu"
 import "rank.gu"
+import "options.gu"
+import "reduce.gu"
+import "std:text"
 
 fn is_numeric(column: Column) -> Bool:
     return column_kind(column) == "i64" or column_kind(column) == "f64"
@@ -216,3 +219,721 @@ pub fn frame_cummax(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
 
 pub fn frame_cummin(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
     return frame_apply(frame, names, column_cummin)
+
+# ---- WIN-01 to WIN-05, WIN-07: rolling and expanding windows ----------------------------------------------------
+#
+# `column_rolling(column, spec, func)` runs `func` over the window of every row: a `WindowSpec` (`window_spec(3)` for
+# three rows, `window_with_window_offset(spec, "2s")` for a time span over a timestamp column) with its
+# `min_periods`, `center`, `closed` and `step`. `func` is one of
+#   `count sum mean median min max first last nunique skew kurt`
+#   `var:DDOF std:DDOF sem:DDOF`        (`var`, `std`, `sem` alone use ddof 1)
+#   `quantile:Q` or `quantile:Q:INTERPOLATION`   (linear, lower, higher, midpoint, nearest)
+#   `rank`, `rank:METHOD`, `rank:METHOD:pct`     (average, min, max; the rank of the window's last value)
+# and the result is an `f64` column named like the source. Every window is first reduced to a first and an end row,
+# whatever its kind, and the sums, counts and extremes come from running totals over those bounds (so `sum`, `mean`
+# and `var` may differ from pandas in the last digits); `median`, `quantile`, `rank` and `nunique` sort each window.
+
+pub record WindowBounds:
+    starts: Array[i64]
+    ends: Array[i64]
+
+fn closed_name(closed: Text) -> Text:
+    if closed == "":
+        return "right"
+    return closed
+
+fn check_closed(closed: Text) -> Result[Text, StdError]:
+    let name = closed_name(closed)
+    if name != "right" and name != "left" and name != "both" and name != "neither":
+        return Err(value_error("closed must be `right`, `left`, `both` or `neither`, not `" + closed + "`"))
+    return Ok(name)
+
+# The first row and the row after the last of every window of `window` rows ending at (or, `center`, centred on) each
+# of `rows` rows, as pandas' FixedWindowIndexer.
+pub fn window_fixed_bounds(rows: Int, window: Int, center: Bool, closed: Text) -> WindowBounds:
+    var offset = 0
+    if center:
+        set offset = (window - 1) // 2
+    var ends = array_i64_range(1 + offset, rows + 1 + offset, 1)
+    var starts = array_sub_scalar(ends, window)
+    if closed == "left" or closed == "both":
+        set starts = array_sub_scalar(starts, 1)
+    if closed == "left" or closed == "neither":
+        set ends = array_sub_scalar(ends, 1)
+    return WindowBounds(array_clip(starts, 0, rows), array_clip(ends, 0, rows))
+
+# One reading of a time span: `2s`, `500ms`, `1D`, `90min`, `1h30min` as microseconds.
+pub fn duration_micros(text: Text) -> Result[Int, StdError]:
+    let chars = text_chars(text)
+    var at = 0
+    var total = 0
+    var terms = 0
+    while at < len(chars):
+        var digits = ""
+        while at < len(chars) and chars[at] >= "0" and chars[at] <= "9":
+            set digits = digits + chars[at]
+            set at = at + 1
+        var unit = ""
+        while at < len(chars) and not (chars[at] >= "0" and chars[at] <= "9"):
+            set unit = unit + chars[at]
+            set at = at + 1
+        if digits == "" or unit == "":
+            return Err(value_error("`" + text + "` is not a time span such as `2s`, `1D` or `1h30min`"))
+        let count = unwrap(text_parse_int(digits))
+        var step = 0
+        if unit == "D" or unit == "d":
+            set step = 86400000000
+        else if unit == "W":
+            set step = 7 * 86400000000
+        else if unit == "h" or unit == "H":
+            set step = 3600000000
+        else if unit == "min" or unit == "T":
+            set step = 60000000
+        else if unit == "s" or unit == "S":
+            set step = 1000000
+        else if unit == "ms" or unit == "L":
+            set step = 1000
+        else if unit == "us" or unit == "U":
+            set step = 1
+        else:
+            return Err(value_error("`" + unit + "` in `" + text + "` is not a time unit (W D h min s ms us)"))
+        set total = total + count * step
+        set terms = terms + 1
+    if terms == 0:
+        return Err(value_error("a time span is empty"))
+    return Ok(total)
+
+# The windows over a timestamp axis (`micros`, increasing or decreasing, none missing) of `span` microseconds: a row
+# sees the rows whose time is in `(t - span, t]` (`closed` right), `[t - span, t)` (left), `[t - span, t]` (both) or
+# `(t - span, t)` (neither), and as pandas' rows after the current one are never in an uncentred window (equal times
+# included); `center` moves the window to `t -+ span / 2`.
+pub fn window_time_bounds(micros: Array[i64], span: Int, center: Bool, closed: Text) -> Result[WindowBounds, StdError]:
+    let rows = array_size(micros)
+    var rising = true
+    var falling = true
+    var at = 1
+    while at < rows:
+        if array_get(micros, at) < array_get(micros, at - 1):
+            set rising = false
+        if array_get(micros, at) > array_get(micros, at - 1):
+            set falling = false
+        set at = at + 1
+    if not rising and not falling:
+        return Err(value_error("a time window needs the timestamp column to be monotonic (increasing or decreasing)"))
+    var t = micros
+    if not rising:
+        set t = array_neg(micros)
+    let left_closed = closed == "left" or closed == "both"
+    let right_closed = closed == "right" or closed == "both"
+    var before = span
+    var after = 0
+    if center:
+        set before = span // 2
+        set after = span // 2
+    var starts: List[Int] = []
+    var ends: List[Int] = []
+    var lo = 0
+    var hi = 0
+    var row = 0
+    while row < rows:
+        let moment = array_get(t, row)
+        let low_bound = moment - before
+        let high_bound = moment + after
+        if left_closed:
+            while lo < rows and array_get(t, lo) < low_bound:
+                set lo = lo + 1
+        else:
+            while lo < rows and array_get(t, lo) <= low_bound:
+                set lo = lo + 1
+        if not center and right_closed:
+            set hi = row + 1
+        else if not center:
+            set hi = row
+            while hi > 0 and array_get(t, hi - 1) >= moment:
+                set hi = hi - 1
+        else if right_closed:
+            while hi < rows and array_get(t, hi) <= high_bound:
+                set hi = hi + 1
+        else:
+            while hi < rows and array_get(t, hi) < high_bound:
+                set hi = hi + 1
+        set starts = list_push(starts, lo)
+        set ends = list_push(ends, hi)
+        set row = row + 1
+    return Ok(WindowBounds(array_i64(starts), array_i64(ends)))
+
+fn prefix_f64(values: Array[f64]) -> Array[f64]:
+    return array_concat([array_f64_zeros([1]), array_cumsum(values)])
+
+fn prefix_i64(values: Array[i64]) -> Array[i64]:
+    return array_concat([array_i64_zeros([1]), array_cumsum(values)])
+
+fn over_ranges(totals: Array[f64], bounds: WindowBounds) -> Array[f64]:
+    return array_sub(array_take(totals, bounds.ends), array_take(totals, bounds.starts))
+
+fn neutral_high() -> Float64:
+    return 1.7976931348623157e308
+
+# The largest (`largest` true) or smallest value in every `[start, end)` range of `values` (the neutral value where a
+# range is empty), by a table of extremes over 1, 2, 4, ... rows built once for the longest range.
+fn range_extreme(values: Array[f64], bounds: WindowBounds, largest: Bool) -> Array[f64]:
+    let rows = array_size(values)
+    var neutral = neutral_high()
+    if largest:
+        set neutral = 0.0 - neutral_high()
+    var out = array_f64_full([array_size(bounds.starts)], neutral)
+    if rows == 0:
+        return out
+    let lengths = array_sub(bounds.ends, bounds.starts)
+    var longest = 0
+    if array_size(lengths) > 0:
+        set longest = array_max(lengths)
+    var level = array_f64_full([rows], neutral)
+    set level = values
+    var width = 1
+    var depth = 0
+    let last_row = rows - 1
+    while width <= longest:
+        let wanted = array_and(array_ge_scalar(lengths, width), array_lt_scalar(lengths, width * 2))
+        if array_any(wanted):
+            let from_start = array_take(level, array_clip(bounds.starts, 0, last_row))
+            let from_end = array_take(level, array_clip(array_sub_scalar(bounds.ends, width), 0, last_row))
+            var best = array_maximum(from_start, from_end)
+            if not largest:
+                set best = array_minimum(from_start, from_end)
+            set out = array_where(wanted, best, out)
+        if width * 2 <= longest:
+            let shifted = array_concat([array_slice(level, width, rows), array_f64_full([width], neutral)])
+            if largest:
+                set level = array_maximum(level, array_slice(shifted, 0, rows))
+            else:
+                set level = array_minimum(level, array_slice(shifted, 0, rows))
+        set width = width * 2
+    return out
+
+record WindowInput:
+    x: Array[f64]
+    ok: Array[bool]
+    bounds: WindowBounds
+    nobs: Array[i64]
+    rows: Int
+
+record WindowOut:
+    values: Array[f64]
+    present: Array[bool]
+
+fn make_input(values: Array[f64], ok: Array[bool], bounds: WindowBounds) -> WindowInput:
+    let counts = prefix_i64(array_to_i64(ok))
+    let nobs = array_sub(array_take(counts, bounds.ends), array_take(counts, bounds.starts))
+    return WindowInput(values, ok, bounds, nobs, array_size(values))
+
+fn all_present(rows: Int) -> Array[bool]:
+    return array_bool_full([rows], true)
+
+fn safe_count(nobs: Array[i64]) -> Array[f64]:
+    return array_to_f64(array_maximum(nobs, array_i64_full([array_size(nobs)], 1)))
+
+fn finish(values: Array[f64], present: Array[bool]) -> Result[WindowOut, StdError]:
+    return Ok(WindowOut(values, present))
+
+# The global mean of the present values, to centre the running power sums on.
+fn centre_of(input: WindowInput) -> Float64:
+    let count = array_count(input.ok)
+    if count == 0:
+        return 0.0
+    return array_sum(input.x) / int_to_float(count)
+
+fn ddof_of(args: List[Text], at: Int, fallback: Int) -> Result[Int, StdError]:
+    if len(args) <= at:
+        return Ok(fallback)
+    match text_parse_int(args[at]):
+        Ok(value):
+            return Ok(value)
+        Err(problem):
+            return Err(value_error("`" + args[at] + "` is not a whole number"))
+
+fn float_arg(args: List[Text], at: Int, fallback: Float64) -> Result[Float64, StdError]:
+    if len(args) <= at:
+        return Ok(fallback)
+    match text_parse_decimal(args[at]):
+        Ok(value):
+            return Ok(value)
+        Err(problem):
+            return Err(value_error("`" + args[at] + "` is not a number"))
+
+# Which windows are one repeated value (their variance is exactly 0, as pandas gives).
+fn constant_windows(input: WindowInput) -> Array[bool]:
+    let high = array_where(input.ok, input.x, array_f64_full([input.rows], 0.0 - neutral_high()))
+    let low = array_where(input.ok, input.x, array_f64_full([input.rows], neutral_high()))
+    let top = range_extreme(high, input.bounds, true)
+    let bottom = range_extreme(low, input.bounds, false)
+    return array_eq(top, bottom)
+
+# The central moments' running sums, as centred by `centre`: the sums of x, x^2, x^3, x^4 over every window.
+record PowerSums:
+    s1: Array[f64]
+    s2: Array[f64]
+    s3: Array[f64]
+    s4: Array[f64]
+
+fn power_sums(input: WindowInput, centre: Float64, orders: Int) -> PowerSums:
+    let zeros = array_f64_zeros([input.rows])
+    let centred = array_where(input.ok, array_sub_scalar(input.x, centre), zeros)
+    let s1 = over_ranges(prefix_f64(centred), input.bounds)
+    let squared = array_mul(centred, centred)
+    let s2 = over_ranges(prefix_f64(squared), input.bounds)
+    var s3 = s1
+    var s4 = s1
+    if orders >= 3:
+        let cubed = array_mul(squared, centred)
+        set s3 = over_ranges(prefix_f64(cubed), input.bounds)
+        if orders >= 4:
+            set s4 = over_ranges(prefix_f64(array_mul(squared, squared)), input.bounds)
+    return PowerSums(s1, s2, s3, s4)
+
+# Variance, standard deviation (`root`) or standard error of the mean (`sem`) of every window.
+fn window_spread(input: WindowInput, ddof: Int, root: Bool, sem: Bool) -> Result[WindowOut, StdError]:
+    let sums = power_sums(input, centre_of(input), 2)
+    let n = safe_count(input.nobs)
+    let squares = array_sub(sums.s2, array_div(array_mul(sums.s1, sums.s1), n))
+    let flat = constant_windows(input)
+    let clean = array_where(array_or(flat, array_lt_scalar(squares, 0.0)), array_f64_zeros([input.rows]), squares)
+    let divisor = array_sub_scalar(n, int_to_float(ddof))
+    let enough = array_gt_scalar(array_sub_scalar(array_to_f64(input.nobs), int_to_float(ddof)), 0.0)
+    var values = array_div(clean, array_where(enough, divisor, array_f64_full([input.rows], 1.0)))
+    if root or sem:
+        set values = array_sqrt(values)
+    if sem:
+        set values = array_div(values, array_sqrt(n))
+    return finish(values, enough)
+
+fn window_skew(input: WindowInput) -> Result[WindowOut, StdError]:
+    let sums = power_sums(input, centre_of(input), 3)
+    let n = safe_count(input.nobs)
+    let a = array_div(sums.s1, n)
+    let b = array_sub(array_div(sums.s2, n), array_mul(a, a))
+    let c = array_sub(array_sub(array_div(sums.s3, n), array_mul(array_mul(a, a), a)), array_mul_scalar(array_mul(a, b), 3.0))
+    let flat = constant_windows(input)
+    let usable = array_and(array_and(array_ge_scalar(n, 3.0), array_not(flat)), array_gt_scalar(b, 1.0e-14))
+    let safe_b = array_where(usable, b, array_f64_full([input.rows], 1.0))
+    let root = array_sqrt(safe_b)
+    let numerator = array_mul(array_sqrt(array_mul(n, array_sub_scalar(n, 1.0))), c)
+    let denominator = array_mul(array_sub_scalar(n, 2.0), array_mul(array_mul(root, root), root))
+    let safe_denominator = array_where(usable, denominator, array_f64_full([input.rows], 1.0))
+    return finish(array_div(numerator, safe_denominator), usable)
+
+fn window_kurt(input: WindowInput) -> Result[WindowOut, StdError]:
+    let sums = power_sums(input, centre_of(input), 4)
+    let n = safe_count(input.nobs)
+    let a = array_div(sums.s1, n)
+    let a2 = array_mul(a, a)
+    let b = array_sub(array_div(sums.s2, n), a2)
+    let c = array_sub(array_sub(array_div(sums.s3, n), array_mul(a2, a)), array_mul_scalar(array_mul(a, b), 3.0))
+    let d = array_sub(array_sub(array_sub(array_div(sums.s4, n), array_mul(a2, a2)), array_mul_scalar(array_mul(b, a2), 6.0)), array_mul_scalar(array_mul(c, a), 4.0))
+    let flat = constant_windows(input)
+    let usable = array_and(array_and(array_ge_scalar(n, 4.0), array_not(flat)), array_gt_scalar(b, 1.0e-14))
+    let safe_b = array_where(usable, b, array_f64_full([input.rows], 1.0))
+    let moment = array_div(array_mul(array_sub_scalar(array_mul(n, n), 1.0), d), array_mul(safe_b, safe_b))
+    let excess = array_sub(moment, array_mul_scalar(array_mul(array_sub_scalar(n, 1.0), array_sub_scalar(n, 1.0)), 3.0))
+    let scaled = array_div(excess, array_where(usable, array_mul(array_sub_scalar(n, 2.0), array_sub_scalar(n, 3.0)), array_f64_full([input.rows], 1.0)))
+    return finish(scaled, usable)
+
+fn window_slice(input: WindowInput, row: Int) -> Array[f64]:
+    let low = array_get(input.bounds.starts, row)
+    let high = array_get(input.bounds.ends, row)
+    let part = array_slice(input.x, low, high)
+    if array_get(input.nobs, row) == high - low:
+        return part
+    return array_filter(part, array_slice(input.ok, low, high))
+
+# Median, quantile, rank, number of distinct values: each window's present values sorted, one window at a time.
+# The bounds the rolling kernels take: window starts, window ends, then 1 for each row that holds a value.
+fn kernel_bounds(input: WindowInput) -> Array[i64]:
+    return array_concat([input.bounds.starts, input.bounds.ends, array_to_i64(input.ok)])
+
+# A kernel's result: the values of the windows, then 1 for the windows that have one.
+fn kernel_out(raw: Array[f64], rows: Int) -> Result[WindowOut, StdError]:
+    return finish(array_slice(raw, 0, rows), array_gt_scalar(array_slice(raw, rows, rows * 2), 0.5))
+
+fn window_ordered(input: WindowInput, func: Text, args: List[Text]) -> Result[WindowOut, StdError]:
+    var q = 0.5
+    var interpolation = "linear"
+    var method = "average"
+    var as_pct = false
+    var ascending = true
+    if func == "quantile":
+        set q = float_arg(args, 0, 0.5)?
+        if q < 0.0 or q > 1.0:
+            return Err(value_error("quantile " + float_to_text(q) + " is outside 0 to 1"))
+        if len(args) > 1:
+            set interpolation = args[1]
+        if interpolation != "linear" and interpolation != "lower" and interpolation != "higher" and interpolation != "midpoint" and interpolation != "nearest":
+            return Err(value_error("interpolation must be linear, lower, higher, midpoint or nearest, not `" + interpolation + "`"))
+    if func == "quantile" and input.rows > 0:
+        var how = 0.0
+        if interpolation == "lower":
+            set how = 1.0
+        if interpolation == "higher":
+            set how = 2.0
+        if interpolation == "midpoint":
+            set how = 3.0
+        if interpolation == "nearest":
+            set how = 4.0
+        return kernel_out(array_rolling_quantile(input.x, kernel_bounds(input), array_f64([1.0, q, how])), input.rows)
+    if func == "rank":
+        if len(args) > 0:
+            set method = args[0]
+        if method != "average" and method != "min" and method != "max":
+            return Err(value_error("rolling rank method must be average, min or max, not `" + method + "`"))
+        if len(args) > 1 and args[1] == "pct":
+            set as_pct = true
+        if len(args) > 2 and args[2] == "descending":
+            set ascending = false
+    var values: List[Float64] = []
+    var present: List[Bool] = []
+    var row = 0
+    while row < input.rows:
+        let count = array_get(input.nobs, row)
+        var shown = 0.0
+        var keep = count > 0
+        if keep:
+            if func == "rank":
+                let last = array_get(input.bounds.ends, row) - 1
+                if last < array_get(input.bounds.starts, row) or not array_get(input.ok, last):
+                    set keep = false
+                else:
+                    let mine = array_get(input.x, last)
+                    let seen = window_slice(input, row)
+                    var less = 0
+                    var same = 0
+                    var at = 0
+                    while at < array_size(seen):
+                        let other = array_get(seen, at)
+                        if other == mine:
+                            set same = same + 1
+                        else if (ascending and other < mine) or ( not ascending and other > mine):
+                            set less = less + 1
+                        set at = at + 1
+                    if method == "min":
+                        set shown = int_to_float(less + 1)
+                    else if method == "max":
+                        set shown = int_to_float(less + same)
+                    else:
+                        set shown = int_to_float(less) + int_to_float(same + 1) / 2.0
+                    if as_pct:
+                        set shown = shown / int_to_float(count)
+            else:
+                let sorted = array_sort(window_slice(input, row))
+                if func == "nunique":
+                    var distinct = 1
+                    var at = 1
+                    while at < array_size(sorted):
+                        if array_get(sorted, at) != array_get(sorted, at - 1):
+                            set distinct = distinct + 1
+                        set at = at + 1
+                    set shown = int_to_float(distinct)
+                else:
+                    set shown = quantile_sorted(sorted, q, interpolation)
+        set values = list_push(values, shown)
+        set present = list_push(present, keep)
+        set row = row + 1
+    return finish(array_f64(values), array_bool(present))
+
+fn next_valid_index(ok: Array[bool]) -> Array[i64]:
+    let rows = array_size(ok)
+    var picks: List[Int] = []
+    var carry = rows
+    var row = rows - 1
+    while row >= 0:
+        if array_get(ok, row):
+            set carry = row
+        set picks = list_push(picks, carry)
+        set row = row - 1
+    return array_take(array_i64(picks), array_i64_range(rows - 1, -1, -1))
+
+fn prev_valid_index(ok: Array[bool]) -> Array[i64]:
+    let rows = array_size(ok)
+    var picks: List[Int] = []
+    var carry = -1
+    var row = 0
+    while row < rows:
+        if array_get(ok, row):
+            set carry = row
+        set picks = list_push(picks, carry)
+        set row = row + 1
+    return array_i64(picks)
+
+fn window_edge(input: WindowInput, first: Bool) -> Result[WindowOut, StdError]:
+    let rows = input.rows
+    if rows == 0:
+        return finish(array_f64_zeros([0]), array_bool_zeros([0]))
+    let lead = array_clip(input.bounds.starts, 0, rows - 1)
+    let tail = array_clip(array_sub_scalar(input.bounds.ends, 1), 0, rows - 1)
+    var found = array_take(prev_valid_index(input.ok), tail)
+    var inside = array_and(array_ge(found, input.bounds.starts), array_gt(input.bounds.ends, input.bounds.starts))
+    if first:
+        set found = array_take(next_valid_index(input.ok), lead)
+        set inside = array_and(array_lt(found, input.bounds.ends), array_gt(input.bounds.ends, input.bounds.starts))
+    let at = array_clip(found, 0, rows - 1)
+    return finish(array_take(input.x, at), array_and(inside, array_gt(input.nobs, array_i64_zeros([rows]))))
+
+# The running reduction `func` over the windows of `input`.
+fn window_reduce(input: WindowInput, func: Text, args: List[Text]) -> Result[WindowOut, StdError]:
+    let rows = input.rows
+    let nobs_f = array_to_f64(input.nobs)
+    if func == "count":
+        return finish(nobs_f, all_present(rows))
+    if func == "sum" or func == "mean":
+        let centre = centre_of(input)
+        let sums = power_sums(input, centre, 1)
+        let total = array_add(sums.s1, array_mul_scalar(nobs_f, centre))
+        if func == "sum":
+            return finish(total, all_present(rows))
+        return finish(array_div(total, safe_count(input.nobs)), array_gt_scalar(input.nobs, 0))
+    if func == "min" or func == "max":
+        let largest = func == "max"
+        var neutral = neutral_high()
+        if largest:
+            set neutral = 0.0 - neutral_high()
+        if rows > 0:
+            if largest:
+                return kernel_out(array_rolling_max(input.x, kernel_bounds(input), array_f64([1.0])), rows)
+            return kernel_out(array_rolling_min(input.x, kernel_bounds(input), array_f64([1.0])), rows)
+        let masked = array_where(input.ok, input.x, array_f64_full([rows], neutral))
+        return finish(range_extreme(masked, input.bounds, largest), array_gt_scalar(input.nobs, 0))
+    if func == "var" or func == "std" or func == "sem":
+        let ddof = ddof_of(args, 0, 1)?
+        return window_spread(input, ddof, func == "std", func == "sem")
+    if func == "skew":
+        return window_skew(input)
+    if func == "kurt":
+        return window_kurt(input)
+    if func == "first":
+        return window_edge(input, true)
+    if func == "last":
+        return window_edge(input, false)
+    if func == "median":
+        return window_ordered(input, "quantile", ["0.5"])
+    if func == "quantile" or func == "rank" or func == "nunique":
+        return window_ordered(input, func, args)
+    return Err(value_error("`" + func + "` is not a window function (count sum mean median min max first last nunique skew kurt var std sem quantile rank)"))
+
+fn split_func(func: Text) -> List[Text]:
+    return text_split(func, ":")
+
+fn numeric_input(column: Column) -> Result[Array[f64], StdError]:
+    if not column_is_numeric_value(column):
+        return Err(numeric_error(column))
+    return Ok(column_float_view(column))
+
+fn resolved_min_periods(spec: WindowSpec, span: Int) -> Result[Int, StdError]:
+    if spec.min_periods < 0:
+        if spec.window_offset != "":
+            return Ok(1)
+        return Ok(spec.window)
+    if spec.window_offset == "" and spec.min_periods > spec.window:
+        return Err(value_error("min_periods " + int_to_text(spec.min_periods) + " must be <= window " + int_to_text(spec.window)))
+    return Ok(spec.min_periods)
+
+fn thin(result: Column, step: Int) -> Column:
+    if step <= 1:
+        return result
+    return column_take(result, array_i64_range(0, column_len(result), step))
+
+# The bounds of `spec` over `rows` rows; a time span needs `times`, the timestamp column it runs along.
+fn spec_bounds(spec: WindowSpec, rows: Int, times: Option[Column]) -> Result[WindowBounds, StdError]:
+    let closed = check_closed(spec.closed)?
+    if spec.step < 1:
+        return Err(value_error("step must be at least 1"))
+    if spec.window_offset == "":
+        if spec.window < 1:
+            return Err(value_error("rolling window is " + int_to_text(spec.window) + ", it must be at least 1"))
+        return Ok(window_fixed_bounds(rows, spec.window, spec.center, closed))
+    match times:
+        Some(axis):
+            if column_kind(axis) != "timestamp" and column_kind(axis) != "date":
+                return Err(value_error("a time window runs along a timestamp column, `" + column_name(axis) + "` is " + column_kind(axis)))
+            if column_missing(axis) > 0:
+                return Err(value_error("a time window needs timestamps with none missing"))
+            let span = duration_micros(spec.window_offset)?
+            if span < 0:
+                return Err(value_error("a time window must not be negative"))
+            var micros = ts_micros_array(axis)
+            if column_kind(axis) == "date":
+                set micros = array_mul_scalar(column_ints(axis), 86400000000)
+            return window_time_bounds(micros, span, spec.center, closed)
+        None:
+            return Err(value_error("a time window `" + spec.window_offset + "` needs the timestamp column it runs along (`on`)"))
+
+# The functions one kernel call computes: sum, mean, var, std, sem (`array_rolling_moments`), min and max.
+fn fast_window_mode(name: Text) -> Int:
+    if name == "sum":
+        return 0
+    if name == "mean":
+        return 1
+    if name == "var":
+        return 2
+    if name == "std":
+        return 3
+    if name == "sem":
+        return 4
+    if name == "min":
+        return 5
+    if name == "max":
+        return 6
+    return -1
+
+fn rolling_fast(column: Column, values: Array[f64], bounds: WindowBounds, mode: Int, args: List[Text], minp: Int) -> Result[Column, StdError]:
+    let rows = array_size(values)
+    let packed = array_concat([bounds.starts, bounds.ends, array_to_i64(column_valid(column))])
+    var raw = array_f64_zeros([0])
+    if mode == 5:
+        set raw = array_rolling_min(values, packed, array_f64([int_to_float(minp)]))
+    else if mode == 6:
+        set raw = array_rolling_max(values, packed, array_f64([int_to_float(minp)]))
+    else:
+        let ddof = ddof_of(args, 0, 1)?
+        set raw = array_rolling_moments(values, packed, array_f64([int_to_float(minp), int_to_float(mode), int_to_float(ddof)]))
+    return Ok(column_from_f64(column_name(column), array_slice(raw, 0, rows), array_gt_scalar(array_slice(raw, rows, rows * 2), 0.5)))
+
+fn rolling_over(column: Column, spec: WindowSpec, func: Text, bounds: WindowBounds) -> Result[Column, StdError]:
+    let values = numeric_input(column)?
+    let rows = column_len(column)
+    let minp = resolved_min_periods(spec, 0)?
+    let parts = split_func(func)
+    let mode = fast_window_mode(parts[0])
+    if rows > 0 and mode >= 0:
+        return Ok(thin(rolling_fast(column, values, bounds, mode, array_tail_texts(parts), minp)?, spec.step))
+    let input = make_input(values, column_valid(column), bounds)
+    let out = window_reduce(input, parts[0], array_tail_texts(parts))?
+    var enough = array_ge_scalar(input.nobs, minp)
+    if parts[0] == "count":
+        set enough = array_ge_scalar(array_sub(bounds.ends, bounds.starts), minp)
+    var present = array_and(out.present, enough)
+    if parts[0] == "count" or parts[0] == "sum":
+        set present = enough
+    return Ok(thin(column_from_f64(column_name(column), out.values, present), spec.step))
+
+fn array_tail_texts(parts: List[Text]) -> List[Text]:
+    var rest: List[Text] = []
+    var at = 1
+    while at < len(parts):
+        set rest = list_push(rest, parts[at])
+        set at = at + 1
+    return rest
+
+# `Series.rolling(window, min_periods, center, closed, step).func()`; see the notes above. A time window
+# (`window_with_window_offset`) needs `column_rolling_on`, which is given the timestamp column.
+pub fn column_rolling(column: Column, spec: WindowSpec, func: Text) -> Result[Column, StdError]:
+    let bounds = spec_bounds(spec, column_len(column), None)?
+    return rolling_over(column, spec, func, bounds)
+
+# `Series.rolling("2s", on=times).func()`: the same over a time span, the windows read from `times`.
+pub fn column_rolling_on(column: Column, times: Column, spec: WindowSpec, func: Text) -> Result[Column, StdError]:
+    if column_len(times) != column_len(column):
+        return Err(frame_error("E_FRAME_SHAPE", "the time column has " + int_to_text(column_len(times)) + " rows, the column " + int_to_text(column_len(column))))
+    let bounds = spec_bounds(spec, column_len(column), Some(times))?
+    return rolling_over(column, spec, func, bounds)
+
+# `DataFrame.rolling(...).func()`: the named columns (every numeric column when `names` is empty), the others kept.
+# A time window runs along the `on` column of the spec, or else the first timestamp level of the index. With `step`
+# above 1 the frame keeps every `step`th row.
+pub fn frame_rolling(frame: Frame, names: List[Text], spec: WindowSpec, func: Text) -> Result[Frame, StdError]:
+    var times: Option[Column] = None
+    if spec.window_offset != "":
+        if spec.on != "":
+            set times = Some(frame_column(frame, spec.on)?)
+        else:
+            for column in frame_index_columns(frame):
+                if column_kind(column) == "timestamp":
+                    set times = Some(column)
+    let bounds = spec_bounds(spec, frame_rows(frame), times)?
+    var chosen = names
+    if len(names) == 0:
+        for column in frame_columns(frame):
+            if column_is_numeric_value(column) and column_name(column) != spec.on:
+                set chosen = list_push(chosen, column_name(column))
+    for name in chosen:
+        let found = frame_column(frame, name)?
+    var columns: List[Column] = []
+    for column in frame_columns(frame):
+        var changed = thin(column, spec.step)
+        if list_contains(chosen, column_name(column)):
+            set changed = rolling_over(column, spec, func, bounds)?
+        set columns = list_push(columns, changed)
+    return frame_new(columns)
+
+# `Series.rolling(...).agg([...])`: one column per function, named by the function text with `:` as `_`.
+pub fn column_rolling_agg(column: Column, spec: WindowSpec, funcs: List[Text]) -> Result[Frame, StdError]:
+    var columns: List[Column] = []
+    for func in funcs:
+        let made = column_rolling(column, spec, func)?
+        set columns = list_push(columns, column_rename(made, text_replace(func, ":", "_")))
+    return frame_new(columns)
+
+# `Series.rolling(...).apply(f, raw=True)`: `f` is given the present values of each window (as an array) and
+# returns the result; a window with fewer than `min_periods` present values is missing.
+pub fn column_rolling_apply(column: Column, spec: WindowSpec, f: fn(Array[f64]) -> Float64) -> Result[Column, StdError]:
+    let bounds = spec_bounds(spec, column_len(column), None)?
+    return apply_over(column, spec, f, bounds)
+
+fn apply_over(column: Column, spec: WindowSpec, f: fn(Array[f64]) -> Float64, bounds: WindowBounds) -> Result[Column, StdError]:
+    let values = numeric_input(column)?
+    let minp = resolved_min_periods(spec, 0)?
+    let input = make_input(values, column_valid(column), bounds)
+    var out: List[Float64] = []
+    var present: List[Bool] = []
+    var row = 0
+    while row < input.rows:
+        if array_get(input.nobs, row) >= minp:
+            set out = list_push(out, f(window_slice(input, row)))
+            set present = list_push(present, true)
+        else:
+            set out = list_push(out, 0.0)
+            set present = list_push(present, false)
+        set row = row + 1
+    return Ok(thin(column_from_f64(column_name(column), array_f64(out), array_bool(present)), spec.step))
+
+# `Series.expanding(min_periods).func()`: the window is every row up to the current one (`min_periods` defaults to 1).
+pub fn column_expanding(column: Column, min_periods: Int, func: Text) -> Result[Column, StdError]:
+    let rows = column_len(column)
+    var minp = min_periods
+    if minp < 0:
+        set minp = 1
+    let bounds = WindowBounds(array_i64_zeros([rows]), array_i64_range(1, rows + 1, 1))
+    let values = numeric_input(column)?
+    let parts = split_func(func)
+    let input = make_input(values, column_valid(column), bounds)
+    let out = window_reduce(input, parts[0], array_tail_texts(parts))?
+    var enough = array_ge_scalar(input.nobs, minp)
+    if parts[0] == "count":
+        set enough = array_ge_scalar(array_sub(bounds.ends, bounds.starts), minp)
+    var present = array_and(out.present, enough)
+    if parts[0] == "count" or parts[0] == "sum":
+        set present = enough
+    return Ok(column_from_f64(column_name(column), out.values, present))
+
+pub fn frame_expanding(frame: Frame, names: List[Text], min_periods: Int, func: Text) -> Result[Frame, StdError]:
+    var chosen = names
+    if len(names) == 0:
+        for column in frame_columns(frame):
+            if column_is_numeric_value(column):
+                set chosen = list_push(chosen, column_name(column))
+    for name in chosen:
+        let found = frame_column(frame, name)?
+    var columns: List[Column] = []
+    for column in frame_columns(frame):
+        var changed = column
+        if list_contains(chosen, column_name(column)):
+            set changed = column_expanding(column, min_periods, func)?
+        set columns = list_push(columns, changed)
+    return frame_new(columns)
+
+# `Series.expanding().apply(f)`.
+pub fn column_expanding_apply(column: Column, min_periods: Int, f: fn(Array[f64]) -> Float64) -> Result[Column, StdError]:
+    let rows = column_len(column)
+    var minp = min_periods
+    if minp < 0:
+        set minp = 1
+    let bounds = WindowBounds(array_i64_zeros([rows]), array_i64_range(1, rows + 1, 1))
+    return apply_over(column, window_with_min_periods(window_spec(rows), minp), f, bounds)

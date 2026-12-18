@@ -1,0 +1,323 @@
+# Exponentially weighted windows (WIN-08): `ewm` with its mean, sum, variance, standard deviation, correlation and
+# covariance, as pandas computes them (one pass, the same recurrences, so the values match to the last digits).
+#
+# An `EwmSpec` starts from `ewm_spec_alpha(alpha)`, `ewm_spec_com(com)`, `ewm_spec_span(span)` or
+# `ewm_spec_halflife(halflife)` and takes `ewm_with_adjust(spec, adjust)` (default true), `ewm_with_ignore_na(spec,
+# ignore)` (false), `ewm_with_min_periods(spec, n)` (0) and `ewm_with_times(spec, halflife_text)`, which makes the decay run
+# over the elapsed time given as a timestamp column (`column_ewm_times`) instead of over rows: `halflife_text` is the time
+# span after which a weight halves (`1D`, `90min`). `func` of `column_ewm` is `mean`, `sum`, `var`, `std` (with an optional
+# `:bias` as `var:bias` for the biased estimator; the default is unbiased as pandas').
+
+import "std:text"
+import "std:math"
+import "column.gu"
+import "common.gu"
+import "frame.gu"
+import "window.gu"
+
+pub record EwmSpec:
+    alpha: Float64
+    adjust: Bool
+    ignore_na: Bool
+    min_periods: Int
+    half_life_span: Text
+
+pub fn ewm_spec_alpha(alpha: Float64) -> EwmSpec:
+    return EwmSpec(alpha, true, false, 0, "")
+
+# `com` (centre of mass): alpha = 1 / (1 + com).
+pub fn ewm_spec_com(com: Float64) -> EwmSpec:
+    return ewm_spec_alpha(1.0 / (1.0 + com))
+
+# `span`: alpha = 2 / (span + 1).
+pub fn ewm_spec_span(span: Float64) -> EwmSpec:
+    return ewm_spec_alpha(2.0 / (span + 1.0))
+
+# `halflife` in rows: alpha = 1 - exp(ln(0.5) / halflife).
+pub fn ewm_spec_halflife(halflife: Float64) -> EwmSpec:
+    return ewm_spec_alpha(1.0 - math_exp(math_ln(0.5) / halflife))
+
+pub fn ewm_with_adjust(spec: EwmSpec, adjust: Bool) -> EwmSpec:
+    return EwmSpec(spec.alpha, adjust, spec.ignore_na, spec.min_periods, spec.half_life_span)
+
+pub fn ewm_with_ignore_na(spec: EwmSpec, ignore_na: Bool) -> EwmSpec:
+    return EwmSpec(spec.alpha, spec.adjust, ignore_na, spec.min_periods, spec.half_life_span)
+
+pub fn ewm_with_min_periods(spec: EwmSpec, min_periods: Int) -> EwmSpec:
+    return EwmSpec(spec.alpha, spec.adjust, spec.ignore_na, min_periods, spec.half_life_span)
+
+# The weight halves after `halflife_text` of elapsed time (`1D`, `90min`, `3600s`); for `column_ewm_times`.
+pub fn ewm_with_times(spec: EwmSpec, halflife_text: Text) -> EwmSpec:
+    return EwmSpec(0.5, spec.adjust, spec.ignore_na, spec.min_periods, halflife_text)
+
+fn spec_error(spec: EwmSpec) -> Option[StdError]:
+    if not (spec.alpha > 0.0 and spec.alpha <= 1.0):
+        return Some(value_error("ewm alpha must be above 0 and at most 1, got " + float_to_text(spec.alpha)))
+    if spec.min_periods < 0:
+        return Some(value_error("ewm min_periods must not be negative"))
+    return None
+
+fn require_spec(spec: EwmSpec) -> Result[Int, StdError]:
+    match spec_error(spec):
+        Some(problem):
+            return Err(problem)
+        None:
+            return Ok(0)
+
+fn float_values(column: Column) -> Result[Array[f64], StdError]:
+    if not column_is_numeric_value(column):
+        return Err(kind_failure(column, "i64 or f64"))
+    return Ok(column_float_view(column))
+
+# The number of half-lives between each row and the next one, from a timestamp column.
+fn time_steps(times: Column, halflife: Text) -> Result[Array[f64], StdError]:
+    if column_kind(times) != "timestamp":
+        return Err(kind_failure(times, "timestamp"))
+    if column_missing(times) > 0:
+        return Err(value_error("ewm times must not be missing"))
+    let span = duration_micros(halflife)?
+    let micros = ts_micros_array(times)
+    let rows = array_size(micros)
+    var steps: List[Float64] = []
+    var row = 0
+    while row + 1 < rows:
+        let gap = array_get(micros, row + 1) - array_get(micros, row)
+        if gap < 0:
+            return Err(value_error("ewm times must be increasing"))
+        set steps = list_push(steps, int_to_float(gap) / int_to_float(span))
+        set row = row + 1
+    return Ok(array_f64(steps))
+
+record EwmOut:
+    values: Array[f64]
+    present: Array[bool]
+
+fn decay(factor: Float64, steps: Array[f64], row: Int, use_times: Bool) -> Float64:
+    if use_times:
+        return math_pow(factor, array_get(steps, row))
+    return factor
+
+# The weighted mean of the present values so far (`normalize` true) or the decayed running sum (`normalize` false, only for
+# `adjust`), one value per row; missing before the first present value and before `min_periods` present values.
+fn ewm_run(values: Array[f64], ok: Array[bool], spec: EwmSpec, steps: Array[f64], use_times: Bool, normalize: Bool) -> EwmOut:
+    let rows = array_size(values)
+    var out: List[Float64] = []
+    var present: List[Bool] = []
+    let old_factor = 1.0 - spec.alpha
+    var new_wt = spec.alpha
+    if spec.adjust:
+        set new_wt = 1.0
+    var weighted = 0.0
+    var have = false
+    var nobs = 0
+    var old_wt = 1.0
+    var row = 0
+    while row < rows:
+        let seen = array_get(ok, row)
+        let current = array_get(values, row)
+        if seen:
+            set nobs = nobs + 1
+        if have:
+            if seen or not spec.ignore_na:
+                let factor = decay(old_factor, steps, row - 1, use_times)
+                if normalize:
+                    set old_wt = old_wt * factor
+                else:
+                    set weighted = weighted * factor
+                if seen:
+                    if normalize:
+                        var step_wt = new_wt
+                        if use_times and not spec.adjust:
+                            set step_wt = 1.0 - old_wt
+                        if weighted != current:
+                            set weighted = (old_wt * weighted + step_wt * current) / (old_wt + step_wt)
+                        if spec.adjust:
+                            set old_wt = old_wt + new_wt
+                        else:
+                            set old_wt = 1.0
+                    else:
+                        set weighted = weighted + current
+        else if seen:
+            set weighted = current
+            set have = true
+        set out = list_push(out, weighted)
+        set present = list_push(present, have and nobs >= spec.min_periods)
+        set row = row + 1
+    return EwmOut(array_f64(out), array_bool(present))
+
+# `ewmcov` of pandas: the exponentially weighted covariance of the rows where both values are present (`bias` false:
+# the unbiased estimate with the weights' own correction), the variance when `x` and `y` are the same column.
+fn ewm_cov(x: Array[f64], y: Array[f64], ok: Array[bool], spec: EwmSpec, bias: Bool) -> EwmOut:
+    let rows = array_size(x)
+    var out: List[Float64] = []
+    var present: List[Bool] = []
+    let old_factor = 1.0 - spec.alpha
+    var new_wt = spec.alpha
+    if spec.adjust:
+        set new_wt = 1.0
+    var mean_x = 0.0
+    var mean_y = 0.0
+    var have = false
+    var nobs = 0
+    var cov = 0.0
+    var sum_wt = 1.0
+    var sum_wt2 = 1.0
+    var old_wt = 1.0
+    var row = 0
+    while row < rows:
+        let seen = array_get(ok, row)
+        let cur_x = array_get(x, row)
+        let cur_y = array_get(y, row)
+        if seen:
+            set nobs = nobs + 1
+        if row == 0:
+            if seen:
+                set mean_x = cur_x
+                set mean_y = cur_y
+                set have = true
+        else if have:
+            if seen or not spec.ignore_na:
+                set sum_wt = sum_wt * old_factor
+                set sum_wt2 = sum_wt2 * (old_factor * old_factor)
+                set old_wt = old_wt * old_factor
+                if seen:
+                    let old_x = mean_x
+                    let old_y = mean_y
+                    if mean_x != cur_x:
+                        set mean_x = (old_wt * old_x + new_wt * cur_x) / (old_wt + new_wt)
+                    if mean_y != cur_y:
+                        set mean_y = (old_wt * old_y + new_wt * cur_y) / (old_wt + new_wt)
+                    set cov = (old_wt * (cov + (old_x - mean_x) * (old_y - mean_y)) + new_wt * ((cur_x - mean_x) * (cur_y - mean_y))) / (old_wt + new_wt)
+                    set sum_wt = sum_wt + new_wt
+                    set sum_wt2 = sum_wt2 + new_wt * new_wt
+                    set old_wt = old_wt + new_wt
+                    if not spec.adjust:
+                        set sum_wt = sum_wt / old_wt
+                        set sum_wt2 = sum_wt2 / (old_wt * old_wt)
+                        set old_wt = 1.0
+        else if seen:
+            set mean_x = cur_x
+            set mean_y = cur_y
+            set have = true
+        var shown = 0.0
+        var keep = false
+        if have and nobs >= spec.min_periods:
+            if bias:
+                set shown = cov
+                set keep = true
+            else:
+                let numerator = sum_wt * sum_wt
+                let denominator = numerator - sum_wt2
+                if denominator > 0.0:
+                    set shown = numerator / denominator * cov
+                    set keep = true
+        set out = list_push(out, shown)
+        set present = list_push(present, keep)
+        set row = row + 1
+    return EwmOut(array_f64(out), array_bool(present))
+
+fn no_steps() -> Array[f64]:
+    return array_f64_zeros([0])
+
+fn ewm_finish(column: Column, out: EwmOut) -> Column:
+    return column_from_f64(column_name(column), out.values, out.present)
+
+fn flag(value: Bool) -> Float64:
+    if value:
+        return 1.0
+    return 0.0
+
+# One `array_ewm` call: `mode` 0 mean, 1 sum, 2 var, 3 std over the rows (`ewm_run` and `ewm_cov` hold the same
+# recurrences in Guion, kept for the pairwise forms).
+fn ewm_kernel(column: Column, values: Array[f64], ok: Array[bool], spec: EwmSpec, steps: Array[f64], use_times: Bool, mode: Int, bias: Bool) -> Column:
+    let rows = array_size(values)
+    if rows == 0:
+        return ewm_finish(column, EwmOut(values, ok))
+    var gaps = array_f64_zeros([rows])
+    if use_times:
+        set gaps = array_concat([steps, array_f64_zeros([1])])
+    let aux = array_concat([array_to_f64(ok), gaps])
+    let params = array_f64([spec.alpha, flag(spec.adjust), flag(spec.ignore_na), int_to_float(spec.min_periods), int_to_float(mode), flag(bias), flag(use_times)])
+    let raw = array_ewm(values, aux, params)
+    return column_from_f64(column_name(column), array_slice(raw, 0, rows), array_gt_scalar(array_slice(raw, rows, rows * 2), 0.5))
+
+fn ewm_apply(column: Column, spec: EwmSpec, func: Text, steps: Array[f64], use_times: Bool) -> Result[Column, StdError]:
+    let checked = require_spec(spec)?
+    let values = float_values(column)?
+    let ok = column_valid(column)
+    let parts = text_split(func, ":")
+    var bias = false
+    if len(parts) > 1 and parts[1] == "bias":
+        set bias = true
+    if parts[0] == "mean":
+        return Ok(ewm_kernel(column, values, ok, spec, steps, use_times, 0, false))
+    if parts[0] == "sum":
+        if not spec.adjust:
+            return Err(value_error("ewm sum is not defined with adjust=false"))
+        return Ok(ewm_kernel(column, values, ok, spec, steps, use_times, 1, false))
+    if use_times:
+        return Err(value_error("ewm with times supports mean and sum only"))
+    if parts[0] == "var":
+        return Ok(ewm_kernel(column, values, ok, spec, steps, use_times, 2, bias))
+    if parts[0] == "std":
+        return Ok(ewm_kernel(column, values, ok, spec, steps, use_times, 3, bias))
+    return Err(value_error("`" + func + "` is not an ewm function (mean sum var std; var:bias std:bias)"))
+
+# `Series.ewm(...).mean()`, `.sum()` (`adjust` only), `.var(bias)`, `.std(bias)`: an `f64` column named like the source.
+# A missing value is skipped as pandas: the result carries on from the last present one, and a row before the first present
+# value, or with fewer than `min_periods` present values, is missing.
+pub fn column_ewm(column: Column, spec: EwmSpec, func: Text) -> Result[Column, StdError]:
+    return ewm_apply(column, spec, func, no_steps(), false)
+
+# `Series.ewm(halflife=..., times=...)`: the decay follows the time between rows, `times` the timestamp column.
+pub fn column_ewm_times(column: Column, times: Column, spec: EwmSpec, func: Text) -> Result[Column, StdError]:
+    if spec.half_life_span == "":
+        return Err(value_error("ewm over times needs ewm_with_times(spec, halflife)"))
+    if column_len(times) != column_len(column):
+        return Err(frame_error("E_FRAME_SHAPE", "the time column has " + int_to_text(column_len(times)) + " rows, the column " + int_to_text(column_len(column))))
+    let steps = time_steps(times, spec.half_life_span)?
+    return ewm_apply(column, spec, func, steps, true)
+
+fn pair_input(a: Column, b: Column) -> Result[List[Array[f64]], StdError]:
+    if column_len(a) != column_len(b):
+        return Err(frame_error("E_FRAME_SHAPE", "the columns have " + int_to_text(column_len(a)) + " and " + int_to_text(column_len(b)) + " rows"))
+    return Ok([float_values(a)?, float_values(b)?])
+
+# `Series.ewm(...).cov(other, bias)`: the covariance over the rows where both are present.
+pub fn column_ewm_cov(a: Column, b: Column, spec: EwmSpec, bias: Bool) -> Result[Column, StdError]:
+    let checked = require_spec(spec)?
+    let pair = pair_input(a, b)?
+    let ok = array_and(column_valid(a), column_valid(b))
+    return Ok(ewm_finish(a, ewm_cov(pair[0], pair[1], ok, spec, bias)))
+
+# `Series.ewm(...).corr(other)`: the covariance over the product of the standard deviations (all with bias true).
+pub fn column_ewm_corr(a: Column, b: Column, spec: EwmSpec) -> Result[Column, StdError]:
+    let checked = require_spec(spec)?
+    let pair = pair_input(a, b)?
+    let ok = array_and(column_valid(a), column_valid(b))
+    let rows = array_size(pair[0])
+    let cov = ewm_cov(pair[0], pair[1], ok, spec, true)
+    let var_a = ewm_cov(pair[0], pair[0], ok, spec, true)
+    let var_b = ewm_cov(pair[1], pair[1], ok, spec, true)
+    let both = array_and(cov.present, array_and(var_a.present, var_b.present))
+    let product = array_mul(var_a.values, var_b.values)
+    let usable = array_and(both, array_gt_scalar(product, 0.0))
+    let safe = array_where(usable, array_sqrt(product), array_f64_full([rows], 1.0))
+    return Ok(ewm_finish(a, EwmOut(array_div(cov.values, safe), usable)))
+
+# The frame forms: the named columns (every numeric column when `names` is empty) replaced by their ewm.
+pub fn frame_ewm(frame: Frame, names: List[Text], spec: EwmSpec, func: Text) -> Result[Frame, StdError]:
+    var chosen = names
+    if len(names) == 0:
+        for column in frame_columns(frame):
+            if column_is_numeric_value(column):
+                set chosen = list_push(chosen, column_name(column))
+    for name in chosen:
+        let found = frame_column(frame, name)?
+    var columns: List[Column] = []
+    for column in frame_columns(frame):
+        var changed = column
+        if list_contains(chosen, column_name(column)):
+            set changed = column_ewm(column, spec, func)?
+        set columns = list_push(columns, changed)
+    return frame_new(columns)

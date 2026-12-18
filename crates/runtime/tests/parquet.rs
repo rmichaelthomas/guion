@@ -1124,3 +1124,60 @@ fn a_budget_too_small_for_read_ahead_still_reads_and_a_smaller_one_still_refuses
     );
     assert_eq!(left, 0);
 }
+
+#[test]
+fn a_pandas_file_gives_each_timestamp_its_zone() {
+    let columns = read_path("tz.pandas", &[]).unwrap();
+    let zone = |name: &str| column_of(&columns, name).dictionary.clone();
+    assert_eq!(zone("utc"), ["UTC"]);
+    assert_eq!(zone("ny"), ["America/New_York"]);
+    assert_eq!(zone("naive"), Vec::<String>::new());
+    assert_eq!(zone("fixed"), ["+05:30"]);
+    // The values are the instants: 2024-03-01 10:20:30 UTC and 2024-07-01 00:00:00 UTC.
+    for name in ["utc", "ny", "naive", "fixed"] {
+        let column = column_of(&columns, name);
+        assert_eq!(column.valid, [true, true, false], "{name}");
+        assert_eq!(
+            [column.ints[0], column.ints[1]],
+            [1_709_288_430_000_000, 1_719_792_000_000_000],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_timestamp_zone_is_written_and_read_back() {
+    let stamp = |name: &str, zone: Option<&str>| Column {
+        name: name.into(),
+        kind: Kind::Timestamp,
+        ints: vec![1_709_288_430_000_000, 0, 5],
+        floats: vec![],
+        flags: vec![],
+        codes: vec![],
+        dictionary: zone.map(String::from).into_iter().collect(),
+        valid: vec![true, false, true],
+        offsets: vec![],
+        data: vec![],
+        children: vec![],
+    };
+    let columns = vec![
+        stamp("paris", Some("Europe/Paris")),
+        stamp("utc", Some("UTC")),
+        stamp("naive", None),
+    ];
+    let path = std::env::temp_dir().join(format!("guion-tz-{}.parquet", std::process::id()));
+    write_to(&path, &columns, "snappy").unwrap();
+    let names: Vec<String> = Vec::new();
+    let back = with_meter(1 << 30, |meter| {
+        let mut source = Source::open(&path)?;
+        read::read_columns(&mut source, &names, meter, &Keys::default())
+    })
+    .unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(column_of(&back, "paris").dictionary, ["Europe/Paris"]);
+    assert_eq!(column_of(&back, "utc").dictionary, ["UTC"]);
+    assert!(column_of(&back, "naive").dictionary.is_empty());
+    for name in ["paris", "utc", "naive"] {
+        same_cells(column_of(&columns, name), column_of(&back, name));
+    }
+}

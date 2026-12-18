@@ -1,0 +1,913 @@
+# Frequencies and date offsets (TS-01, TS-03, TS-04): pandas 3's frequency strings parsed into an `Offset`, the arithmetic
+# of every offset class (calendar months, quarters and years, semi-months, weeks, business days with a weekmask and
+# holidays, the nth weekday of a month, Easter, `DateOffset`, and the fixed clock steps), `date_range`, `bdate_range`
+# and the column functions `column_add_offset`, `column_roll_forward`, `column_roll_back` and `column_is_on_offset`.
+#
+# An offset moves a date by calendar rules and keeps the time of day, on the wall clock of the column's time zone. An
+# anchored offset (a month end, a Friday, a business day) first moves a date that is not on it to the next such date, which
+# counts as one step, as pandas: Jan 15 plus one `ME` is Jan 31; Jan 31 plus one `ME` is Feb 29 (2024).
+
+import "std:text"
+import "std:time"
+import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+import "timestamp.gu"
+
+pub record Offset:
+    kind: Text
+    n: Int
+    month: Int
+    weekday: Int
+    nth: Int
+    years: Int
+    months: Int
+    days: Int
+    micros: Int
+    weekmask: List[Bool]
+    holidays: List[Int]
+    open_minute: Int
+    close_minute: Int
+
+fn weekdays_only() -> List[Bool]:
+    return [true, true, true, true, true, false, false]
+
+fn base_offset(kind: Text, n: Int) -> Offset:
+    return Offset(kind, n, 0, 0, 0, 0, 0, 0, 0, weekdays_only(), [], 540, 1020)
+
+fn day_micros() -> Int:
+    return 86400000000
+
+fn no_holidays() -> List[Int]:
+    return []
+
+# The offsets as values. `n` steps of the offset (`offset_months(2)` is `2ME`'s `DateOffset(months=2)`).
+pub fn offset_date_offset(years: Int, months: Int, days: Int, micros: Int) -> Offset:
+    return Offset("DateOffset", 1, 0, 0, 0, years, months, days, micros, weekdays_only(), [], 540, 1020)
+
+pub fn offset_custom_business_day(weekmask: List[Bool], holidays: List[Int]) -> Offset:
+    return Offset("C", 1, 0, 0, 0, 0, 0, 0, 0, weekmask, holidays, 540, 1020)
+
+pub fn offset_easter() -> Offset:
+    return base_offset("Easter", 1)
+
+pub fn offset_with_count(offset: Offset, n: Int) -> Offset:
+    return Offset(offset.kind, n, offset.month, offset.weekday, offset.nth, offset.years, offset.months, offset.days, offset.micros, offset.weekmask, offset.holidays, offset.open_minute, offset.close_minute)
+
+pub fn offset_with_calendar(offset: Offset, weekmask: List[Bool], holidays: List[Int]) -> Offset:
+    return Offset(offset.kind, offset.n, offset.month, offset.weekday, offset.nth, offset.years, offset.months, offset.days, offset.micros, weekmask, holidays, offset.open_minute, offset.close_minute)
+
+pub fn offset_with_hours(offset: Offset, open_minute: Int, close_minute: Int) -> Offset:
+    return Offset(offset.kind, offset.n, offset.month, offset.weekday, offset.nth, offset.years, offset.months, offset.days, offset.micros, offset.weekmask, offset.holidays, open_minute, close_minute)
+
+fn with_anchor(offset: Offset, month: Int, weekday: Int, nth: Int) -> Offset:
+    return Offset(offset.kind, offset.n, month, weekday, nth, offset.years, offset.months, offset.days, offset.micros, offset.weekmask, offset.holidays, offset.open_minute, offset.close_minute)
+
+fn removed_alias(alias: Text) -> Text:
+    if alias == "M":
+        return "ME"
+    if alias == "Y" or alias == "A":
+        return "YE"
+    if alias == "Q":
+        return "QE"
+    if alias == "BM":
+        return "BME"
+    if alias == "BQ":
+        return "BQE"
+    if alias == "BY" or alias == "BA":
+        return "BYE"
+    if alias == "SM":
+        return "SME"
+    if alias == "H":
+        return "h"
+    if alias == "T":
+        return "min"
+    if alias == "S":
+        return "s"
+    if alias == "L":
+        return "ms"
+    if alias == "U":
+        return "us"
+    if alias == "N":
+        return "ns"
+    if alias == "AS" or alias == "YS_":
+        return "YS"
+    if alias == "BAS":
+        return "BYS"
+    if alias == "QS_":
+        return "QS"
+    if alias == "BMS_":
+        return "BMS"
+    return ""
+
+fn bad_freq(text: Text, why: Text) -> StdError:
+    return value_error("Invalid frequency: " + text + ". " + why)
+
+fn month_of_suffix(suffix: Text) -> Int:
+    return cal_month_of_name(text_upper(suffix))
+
+# Reads a pandas 3 frequency string: `D h min s ms us ns`, `W` and `W-MON`..`W-SUN`, `ME MS SME SMS`, `QE QS` and `YE YS`
+# (each with `-JAN`..`-DEC`), `B C BME BMS BQE BQS BYE BYS CBME CBMS bh cbh`, `WOM-2MON`, `LWOM-FRI`, with an optional
+# count (`15min`, `2W-FRI`). The aliases pandas 3 removed (`M H T S L U N A Y Q BM BQ BY SM`) are refused, naming the
+# replacement. Another text is `E_FRAME_VALUE`.
+pub fn freq_parse(text: Text) -> Result[Offset, StdError]:
+    let chars = text_chars(text)
+    var at = 0
+    var digits = ""
+    while at < len(chars) and chars[at] >= "0" and chars[at] <= "9":
+        set digits = digits + chars[at]
+        set at = at + 1
+    var n = 1
+    if digits != "":
+        set n = unwrap(text_parse_int(digits))
+        if n < 1:
+            return Err(bad_freq(text, "the count must be at least 1."))
+    let rest = text_slice(text, at, len(text))
+    var alias = rest
+    var suffix = ""
+    let dash = text_find(rest, "-", 0)
+    if dash >= 0:
+        set alias = text_slice(rest, 0, dash)
+        set suffix = text_slice(rest, dash + 1, len(rest))
+    let replacement = removed_alias(alias)
+    if replacement != "":
+        var named = alias
+        if suffix != "":
+            set named = alias + "-" + suffix
+        if alias == "H" or alias == "T" or alias == "S" or alias == "L" or alias == "U" or alias == "N":
+            return Err(bad_freq(text, "Did you mean " + replacement + "?"))
+        return Err(bad_freq(text, "'" + named + "' is no longer supported for offsets. Please use '" + replacement + "' instead."))
+    let known = ["D", "h", "min", "s", "ms", "us", "ns", "W", "ME", "MS", "SME", "SMS", "QE", "QS", "YE", "YS", "B", "BME", "BMS", "BQE", "BQS", "BYE", "BYS", "C", "CBME", "CBMS", "bh", "cbh", "WOM", "LWOM"]
+    if not list_contains(known, alias):
+        return Err(bad_freq(text, "unknown frequency `" + alias + "`."))
+    var offset = base_offset(alias, n)
+    if alias == "W":
+        var weekday = 6
+        if suffix != "":
+            set weekday = cal_weekday_of_name(text_upper(suffix))
+            if weekday < 0:
+                return Err(bad_freq(text, "`" + suffix + "` is not a weekday (MON to SUN)."))
+        return Ok(with_anchor(offset, 0, weekday, 0))
+    if alias == "QE" or alias == "QS" or alias == "YE" or alias == "YS" or alias == "BQE" or alias == "BQS" or alias == "BYE" or alias == "BYS":
+        var month = 12
+        if alias == "QS" or alias == "YS" or alias == "BQS" or alias == "BYS":
+            set month = 1
+        if suffix != "":
+            set month = month_of_suffix(suffix)
+            if month == 0:
+                return Err(bad_freq(text, "`" + suffix + "` is not a month (JAN to DEC)."))
+        return Ok(with_anchor(offset, month, 0, 0))
+    if alias == "WOM":
+        if len(suffix) != 4:
+            return Err(bad_freq(text, "a week of the month is `WOM-1MON` to `WOM-4SUN`."))
+        let week = unwrap_or_zero(text_slice(suffix, 0, 1))
+        let weekday = cal_weekday_of_name(text_upper(text_slice(suffix, 1, 4)))
+        if week < 1 or week > 4 or weekday < 0:
+            return Err(bad_freq(text, "a week of the month is `WOM-1MON` to `WOM-4SUN`."))
+        return Ok(with_anchor(offset, 0, weekday, week))
+    if alias == "LWOM":
+        let weekday = cal_weekday_of_name(text_upper(suffix))
+        if weekday < 0:
+            return Err(bad_freq(text, "the last week of the month is `LWOM-MON` to `LWOM-SUN`."))
+        return Ok(with_anchor(offset, 0, weekday, 0))
+    if suffix != "":
+        return Err(bad_freq(text, "`" + alias + "` takes no `-" + suffix + "` suffix."))
+    if alias == "SME" or alias == "SMS":
+        return Ok(with_anchor(offset, 0, 0, 15))
+    return Ok(offset)
+
+fn unwrap_or_zero(text: Text) -> Int:
+    match text_parse_int(text):
+        Ok(value):
+            return value
+        Err(problem):
+            return 0
+
+# The pandas string of an offset: `ME`, `2W-FRI`, `QE-JAN`, `15min`.
+pub fn freq_text(offset: Offset) -> Text:
+    var count = ""
+    if offset.n != 1:
+        set count = int_to_text(offset.n)
+    let months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+    let days = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+    if offset.kind == "W":
+        return count + "W-" + days[offset.weekday]
+    if offset.kind == "QE" or offset.kind == "QS" or offset.kind == "YE" or offset.kind == "YS" or offset.kind == "BQE" or offset.kind == "BQS" or offset.kind == "BYE" or offset.kind == "BYS":
+        return count + offset.kind + "-" + months[offset.month - 1]
+    if offset.kind == "WOM":
+        return count + "WOM-" + int_to_text(offset.nth) + days[offset.weekday]
+    if offset.kind == "LWOM":
+        return count + "LWOM-" + days[offset.weekday]
+    if offset.kind == "SME" or offset.kind == "SMS":
+        return count + offset.kind + "-" + int_to_text(offset.nth)
+    return count + offset.kind
+
+fn is_tick(kind: Text) -> Bool:
+    return kind == "h" or kind == "min" or kind == "s" or kind == "ms" or kind == "us" or kind == "ns"
+
+fn tick_nanos(kind: Text) -> Int:
+    if kind == "h":
+        return 3600000000000
+    if kind == "min":
+        return 60000000000
+    if kind == "s":
+        return 1000000000
+    if kind == "ms":
+        return 1000000
+    if kind == "us":
+        return 1000
+    return 1
+
+# ---- day arithmetic: the anchors of an anchored offset ----------------------------------------------------------
+
+fn month_index(year: Int, month: Int) -> Int:
+    return year * 12 + month - 1
+
+fn year_of_index(index: Int) -> Int:
+    return index // 12
+
+fn month_of_index(index: Int) -> Int:
+    return index % 12 + 1
+
+fn counted_day(offset: Offset, day: Int) -> Bool:
+    let mask = offset.weekmask
+    return mask[cal_weekday(day)] and not list_contains(offset.holidays, day)
+
+fn business_on_or_after(offset: Offset, day: Int) -> Int:
+    var at = day
+    var guard = 0
+    while not counted_day(offset, at) and guard < 400:
+        set at = at + 1
+        set guard = guard + 1
+    return at
+
+fn business_on_or_before(offset: Offset, day: Int) -> Int:
+    var at = day
+    var guard = 0
+    while not counted_day(offset, at) and guard < 400:
+        set at = at - 1
+        set guard = guard + 1
+    return at
+
+fn weekday_of_month(year: Int, month: Int, weekday: Int, nth: Int) -> Int:
+    if nth > 0:
+        let first = cal_days_from_civil(year, month, 1)
+        let lead = (weekday - cal_weekday(first)) % 7
+        return first + lead + (nth - 1) * 7
+    let last = cal_days_from_civil(year, month, cal_days_in_month(year, month))
+    return last - (cal_weekday(last) - weekday) % 7
+
+# The Western date of Easter Sunday as days since 1970-01-01 (the anonymous Gregorian algorithm).
+pub fn easter_day(year: Int) -> Int:
+    let a = year % 19
+    let b = year // 100
+    let c = year % 100
+    let d = b // 4
+    let e = b % 4
+    let f = (b + 8) // 25
+    let g = (b - f + 1) // 3
+    let h = (19 * a + b - d - g + 15) % 30
+    let i = c // 4
+    let k = c % 4
+    let l = (32 + 2 * e + 2 * i - h - k) % 7
+    let m = (a + 11 * h + 22 * l) // 451
+    let month = (h + l - 7 * m + 114) // 31
+    let day = (h + l - 7 * m + 114) % 31 + 1
+    return cal_days_from_civil(year, month, day)
+
+# The anchor days of one month (ascending) for a month-based offset kind.
+fn month_anchors(offset: Offset, year: Int, month: Int) -> List[Int]:
+    let first = cal_days_from_civil(year, month, 1)
+    let length = cal_days_in_month(year, month)
+    let last = first + length - 1
+    let kind = offset.kind
+    if kind == "ME" or kind == "QE" or kind == "YE":
+        return [last]
+    if kind == "MS" or kind == "QS" or kind == "YS":
+        return [first]
+    if kind == "BME" or kind == "BQE" or kind == "BYE" or kind == "CBME":
+        return [business_on_or_before(offset, last)]
+    if kind == "BMS" or kind == "BQS" or kind == "BYS" or kind == "CBMS":
+        return [business_on_or_after(offset, first)]
+    if kind == "SME":
+        var middle = offset.nth
+        if middle > length:
+            set middle = length
+        if middle == length:
+            return [last]
+        return [first + middle - 1, last]
+    if kind == "SMS":
+        var middle = offset.nth
+        if middle > length:
+            set middle = length
+        if middle == 1:
+            return [first]
+        return [first, first + middle - 1]
+    if kind == "WOM":
+        return [weekday_of_month(year, month, offset.weekday, offset.nth)]
+    if kind == "LWOM":
+        return [weekday_of_month(year, month, offset.weekday, -1)]
+    return [first]
+
+fn month_allowed(offset: Offset, month: Int) -> Bool:
+    let kind = offset.kind
+    if kind == "QE" or kind == "QS" or kind == "BQE" or kind == "BQS":
+        return (month - offset.month) % 3 == 0
+    if kind == "YE" or kind == "YS" or kind == "BYE" or kind == "BYS":
+        return month == offset.month
+    return true
+
+fn is_month_kind(kind: Text) -> Bool:
+    return kind == "ME" or kind == "MS" or kind == "SME" or kind == "SMS" or kind == "QE" or kind == "QS" or kind == "YE" or kind == "YS" or kind == "BME" or kind == "BMS" or kind == "BQE" or kind == "BQS" or kind == "BYE" or kind == "BYS" or kind == "CBME" or kind == "CBMS" or kind == "WOM" or kind == "LWOM"
+
+# The first anchor on or after `day`.
+fn anchor_on_or_after(offset: Offset, day: Int) -> Int:
+    let kind = offset.kind
+    if kind == "D":
+        return day
+    if kind == "W":
+        return day + (offset.weekday - cal_weekday(day)) % 7
+    if kind == "B" or kind == "C":
+        return business_on_or_after(offset, day)
+    if kind == "Easter":
+        var year = cal_civil_from_days(day)[0]
+        while easter_day(year) < day:
+            set year = year + 1
+        return easter_day(year)
+    let civil = cal_civil_from_days(day)
+    var index = month_index(civil[0], civil[1])
+    var guard = 0
+    while guard < 600:
+        if month_allowed(offset, month_of_index(index)):
+            for candidate in month_anchors(offset, year_of_index(index), month_of_index(index)):
+                if candidate >= day:
+                    return candidate
+        set index = index + 1
+        set guard = guard + 1
+    return day
+
+# The last anchor on or before `day`.
+fn anchor_on_or_before(offset: Offset, day: Int) -> Int:
+    let kind = offset.kind
+    if kind == "D":
+        return day
+    if kind == "W":
+        return day - (cal_weekday(day) - offset.weekday) % 7
+    if kind == "B" or kind == "C":
+        return business_on_or_before(offset, day)
+    if kind == "Easter":
+        var year = cal_civil_from_days(day)[0]
+        while easter_day(year) > day:
+            set year = year - 1
+        return easter_day(year)
+    let civil = cal_civil_from_days(day)
+    var index = month_index(civil[0], civil[1])
+    var guard = 0
+    while guard < 600:
+        if month_allowed(offset, month_of_index(index)):
+            let anchors = month_anchors(offset, year_of_index(index), month_of_index(index))
+            var at = len(anchors) - 1
+            while at >= 0:
+                if anchors[at] <= day:
+                    return anchors[at]
+                set at = at - 1
+        set index = index - 1
+        set guard = guard + 1
+    return day
+
+fn is_day_anchored(kind: Text) -> Bool:
+    return kind == "D" or kind == "W" or kind == "B" or kind == "C" or kind == "Easter" or is_month_kind(kind)
+
+# `years`, `months` then `days` added to a date, the day clipped to the month's length (dateutil's relativedelta).
+fn add_relative(day: Int, years: Int, months: Int, days: Int) -> Int:
+    let civil = cal_civil_from_days(day)
+    var index = month_index(civil[0] + years, civil[1]) + months
+    let year = year_of_index(index)
+    let month = month_of_index(index)
+    var date = civil[2]
+    let length = cal_days_in_month(year, month)
+    if date > length:
+        set date = length
+    return cal_days_from_civil(year, month, date) + days
+
+# `steps` times the offset from a day (days since 1970-01-01) for the day-anchored kinds.
+fn shift_days(offset: Offset, day: Int, steps: Int) -> Int:
+    var at = day
+    var left = steps
+    while left > 0:
+        set at = anchor_on_or_after(offset, at + 1)
+        set left = left - 1
+    while left < 0:
+        set at = anchor_on_or_before(offset, at - 1)
+        set left = left + 1
+    return at
+
+fn floor_div(a: Int, b: Int) -> Int:
+    return a // b
+
+# One value (wall-clock microseconds) moved `steps` offsets (an offset's own count is applied as well).
+fn apply_micros(offset: Offset, micros: Int, steps: Int) -> Result[Int, StdError]:
+    let total = steps * offset.n
+    if offset.kind == "ns":
+        return Ok(micros + (total * 1) // 1000)
+    if is_tick(offset.kind):
+        return Ok(micros + total * (tick_nanos(offset.kind) // 1000))
+    let day = micros // day_micros()
+    let within = micros - day * day_micros()
+    if offset.kind == "D":
+        return Ok(micros + total * day_micros())
+    if offset.kind == "DateOffset":
+        let moved = add_relative(day, offset.years * total, offset.months * total, offset.days * total)
+        return Ok(moved * day_micros() + within + offset.micros * total)
+    if offset.kind == "bh":
+        return apply_business_hours(offset, micros, total)
+    if offset.kind == "cbh":
+        return apply_business_hours(offset, micros, total)
+    let moved = shift_days(offset, day, total)
+    return Ok(moved * day_micros() + within)
+
+# ---- business hours ---------------------------------------------------------------------------------------------
+
+fn hour_counted(offset: Offset, day: Int) -> Bool:
+    if offset.kind == "cbh":
+        return counted_day(offset, day)
+    return cal_weekday(day) < 5
+
+fn open_after(offset: Offset, day: Int) -> Int:
+    var next = day + 1
+    while not hour_counted(offset, next):
+        set next = next + 1
+    return next * day_micros() + offset.open_minute * 60000000
+
+fn close_before(offset: Offset, day: Int) -> Int:
+    var previous = day - 1
+    while not hour_counted(offset, previous):
+        set previous = previous - 1
+    return previous * day_micros() + offset.close_minute * 60000000
+
+# The first moment at or after `micros` inside business hours (opening to closing, closing time included).
+fn hours_roll_forward(offset: Offset, micros: Int) -> Int:
+    let day = micros // day_micros()
+    let within = micros - day * day_micros()
+    if hour_counted(offset, day):
+        if within >= offset.open_minute * 60000000 and within <= offset.close_minute * 60000000:
+            return micros
+        if within < offset.open_minute * 60000000:
+            return day * day_micros() + offset.open_minute * 60000000
+    return open_after(offset, day)
+
+fn hours_roll_back(offset: Offset, micros: Int) -> Int:
+    let day = micros // day_micros()
+    let within = micros - day * day_micros()
+    if hour_counted(offset, day):
+        if within >= offset.open_minute * 60000000 and within <= offset.close_minute * 60000000:
+            return micros
+        if within > offset.close_minute * 60000000:
+            return day * day_micros() + offset.close_minute * 60000000
+    return close_before(offset, day)
+
+# `hours` business hours added (negative: subtracted), stepping over closed time.
+fn apply_business_hours(offset: Offset, micros: Int, hours: Int) -> Result[Int, StdError]:
+    var left = hours * 3600000000
+    var at = micros
+    if left >= 0:
+        set at = hours_roll_forward(offset, at)
+        while left > 0:
+            let day = at // day_micros()
+            let close = day * day_micros() + offset.close_minute * 60000000
+            let room = close - at
+            if room <= 0:
+                set at = open_after(offset, day)
+            else if left < room:
+                set at = at + left
+                set left = 0
+            else:
+                set left = left - room
+                set at = close
+                if left > 0:
+                    set at = open_after(offset, day)
+    else:
+        set at = hours_roll_back(offset, at)
+        while left < 0:
+            let day = at // day_micros()
+            let open = day * day_micros() + offset.open_minute * 60000000
+            let room = at - open
+            if room <= 0:
+                set at = close_before(offset, day)
+            else if 0 - left < room:
+                set at = at + left
+                set left = 0
+            else:
+                set left = left + room
+                set at = open
+                if left < 0:
+                    set at = close_before(offset, day)
+    return Ok(at)
+
+fn on_offset_micros(offset: Offset, micros: Int) -> Bool:
+    if offset.kind == "D" or is_tick(offset.kind) or offset.kind == "DateOffset":
+        return true
+    if offset.kind == "bh" or offset.kind == "cbh":
+        let day = micros // day_micros()
+        let within = micros - day * day_micros()
+        return hour_counted(offset, day) and within >= offset.open_minute * 60000000 and within <= offset.close_minute * 60000000
+    let day = micros // day_micros()
+    return anchor_on_or_after(offset, day) == day
+
+fn roll_forward_micros(offset: Offset, micros: Int) -> Int:
+    if offset.kind == "D" or is_tick(offset.kind) or offset.kind == "DateOffset":
+        return micros
+    if offset.kind == "bh" or offset.kind == "cbh":
+        return hours_roll_forward(offset, micros)
+    let day = micros // day_micros()
+    let within = micros - day * day_micros()
+    return anchor_on_or_after(offset, day) * day_micros() + within
+
+fn roll_back_micros(offset: Offset, micros: Int) -> Int:
+    if offset.kind == "D" or is_tick(offset.kind) or offset.kind == "DateOffset":
+        return micros
+    if offset.kind == "bh" or offset.kind == "cbh":
+        return hours_roll_back(offset, micros)
+    let day = micros // day_micros()
+    let within = micros - day * day_micros()
+    return anchor_on_or_before(offset, day) * day_micros() + within
+
+# ---- columns ----------------------------------------------------------------------------------------------------
+
+fn wall_view(column: Column) -> Result[Array[i64], StdError]:
+    if column_kind(column) == "date":
+        return Ok(array_mul_scalar(column_ints(column), day_micros()))
+    if column_kind(column) != "timestamp":
+        return Err(kind_failure(column, "timestamp or date"))
+    return column_wall_micros(column)
+
+fn from_wall(like: Column, wall: Array[i64], valid: Array[bool]) -> Result[Column, StdError]:
+    if column_kind(like) == "date":
+        return Ok(column_from_ints_kind(column_name(like), "date", array_div_scalar(wall, day_micros()), valid))
+    return column_from_wall_micros(like, wall, valid, "raise", "raise")
+
+fn map_wall(column: Column, operate: fn(Int) -> Result[Int, StdError]) -> Result[Column, StdError]:
+    let wall = wall_view(column)?
+    let valid = column_valid(column)
+    var out: List[Int] = []
+    var row = 0
+    while row < array_size(wall):
+        if array_get(valid, row):
+            set out = list_push(out, operate(array_get(wall, row))?)
+        else:
+            set out = list_push(out, 0)
+        set row = row + 1
+    return from_wall(column, array_i64(out), valid)
+
+# `ts + n * offset` for each row of a `timestamp` or `date` column; the time of day is kept on the wall clock of the column's
+# time zone. A missing row stays missing.
+pub fn column_add_offset(column: Column, offset: Offset, n: Int) -> Result[Column, StdError]:
+    if column_kind(column) == "date" and (is_tick(offset.kind) or offset.kind == "bh" or offset.kind == "cbh"):
+        return Err(value_error("a date column takes whole-day offsets, `" + freq_text(offset) + "` is shorter"))
+    if is_tick(offset.kind) and not is_utc_or_naive(column):
+        return add_absolute(column, offset, n)
+    return map_wall(column, fn(micros: Int) -> Result[Int, StdError]: apply_micros(offset, micros, n))
+
+fn is_utc_or_naive(column: Column) -> Bool:
+    match column_tz(column):
+        Some(zone):
+            return zone == "UTC"
+        None:
+            return true
+
+# A clock step on an aware column moves the instant, not the wall clock.
+fn add_absolute(column: Column, offset: Offset, n: Int) -> Result[Column, StdError]:
+    let step = n * offset.n * (tick_nanos(offset.kind) // 1000)
+    let moved = array_add_scalar(ts_micros_array(column), step)
+    match column_tz(column):
+        Some(zone):
+            return column_tz_convert(column_tz_localize(column_without_meta(column_from_ints_kind(column_name(column), "timestamp", moved, column_valid(column)), "tz"), "UTC", "raise", "raise")?, zone)
+        None:
+            return Ok(column_from_ints_kind(column_name(column), "timestamp", moved, column_valid(column)))
+
+# `offset.rollforward(ts)`: a date that is not on the offset moves to the next one that is (the time of day is kept).
+pub fn column_roll_forward(column: Column, offset: Offset) -> Result[Column, StdError]:
+    return map_wall(column, fn(micros: Int) -> Result[Int, StdError]: Ok(roll_forward_micros(offset, micros)))
+
+pub fn column_roll_back(column: Column, offset: Offset) -> Result[Column, StdError]:
+    return map_wall(column, fn(micros: Int) -> Result[Int, StdError]: Ok(roll_back_micros(offset, micros)))
+
+# `offset.is_on_offset(ts)` for every row, a `bool` column.
+pub fn column_is_on_offset(column: Column, offset: Offset) -> Result[Column, StdError]:
+    let wall = wall_view(column)?
+    let valid = column_valid(column)
+    var out: List[Bool] = []
+    var row = 0
+    while row < array_size(wall):
+        set out = list_push(out, array_get(valid, row) and on_offset_micros(offset, array_get(wall, row)))
+        set row = row + 1
+    return Ok(column_from_bool(column_name(column), array_bool(out), valid))
+
+# One timestamp moved: `value + n * offset`, `rollforward`, `rollback` and `is_on_offset` on a bare `Instant` (the
+# wall clock is its UTC reading).
+pub fn offset_apply(offset: Offset, value: Instant, n: Int) -> Result[Instant, StdError]:
+    return Ok(Instant(apply_micros(offset, value.unix_microseconds, n)?))
+
+pub fn offset_roll_forward(offset: Offset, value: Instant) -> Instant:
+    return Instant(roll_forward_micros(offset, value.unix_microseconds))
+
+pub fn offset_roll_back(offset: Offset, value: Instant) -> Instant:
+    return Instant(roll_back_micros(offset, value.unix_microseconds))
+
+pub fn offset_is_on(offset: Offset, value: Instant) -> Bool:
+    return on_offset_micros(offset, value.unix_microseconds)
+
+# The step of a fixed-width offset (`D` and the clock frequencies) in microseconds, times its count; 0 for a calendar offset.
+pub fn offset_fixed_micros(offset: Offset) -> Int:
+    if offset.kind == "D":
+        return offset.n * day_micros()
+    if is_tick(offset.kind):
+        return offset.n * (tick_nanos(offset.kind) // 1000)
+    return 0
+
+# Whether the offset is a clock frequency shorter than a day (`h`, `min`, `s`, `ms`, `us`, `ns`).
+pub fn offset_is_clock(offset: Offset) -> Bool:
+    return is_tick(offset.kind)
+
+# The frequencies whose resample bins are closed and labelled on the right in pandas: month, quarter and year ends (calendar
+# and business) and weeks.
+pub fn offset_is_end_type(offset: Offset) -> Bool:
+    return offset.kind == "ME" or offset.kind == "YE" or offset.kind == "QE" or offset.kind == "BME" or offset.kind == "BYE" or offset.kind == "BQE" or offset.kind == "W"
+
+# The wall-clock values from `first` (moved onto the offset) up to `last`, inclusive, as microseconds.
+pub fn offset_range_wall(offset: Offset, first: Int, last: Int) -> Result[Array[i64], StdError]:
+    let start = roll_forward_micros(offset, first)
+    return Ok(array_i64(range_values(offset, start, Some(last), None, false)?))
+
+# `offset.rollforward`, `offset.rollback` and `value + n * offset` on bare wall-clock microseconds.
+pub fn offset_wall_forward(offset: Offset, wall: Int) -> Int:
+    return roll_forward_micros(offset, wall)
+
+pub fn offset_wall_back(offset: Offset, wall: Int) -> Int:
+    return roll_back_micros(offset, wall)
+
+pub fn offset_wall_add(offset: Offset, wall: Int, n: Int) -> Result[Int, StdError]:
+    return apply_micros(offset, wall, n)
+
+# ---- date_range -------------------------------------------------------------------------------------------------
+
+# `date_range` options beyond `start`, `end`, `periods` and `freq`: `tz` (an IANA name; the start and end are read as
+# wall-clock times in it), `normalize` (midnight), `name`, `inclusive` (`both`, `left`, `right`, `neither`) and `unit`
+# (`s`, `ms`, `us`, `ns`; `us` unless the frequency is `ns`).
+pub record DateRangeOptions:
+    tz: Text
+    normalize: Bool
+    name: Text
+    inclusive: Text
+    unit: Text
+
+pub fn date_range_options() -> DateRangeOptions:
+    return DateRangeOptions("", false, "", "both", "")
+
+pub fn date_range_with_tz(options: DateRangeOptions, tz: Text) -> DateRangeOptions:
+    return DateRangeOptions(tz, options.normalize, options.name, options.inclusive, options.unit)
+
+pub fn date_range_with_normalize(options: DateRangeOptions, normalize: Bool) -> DateRangeOptions:
+    return DateRangeOptions(options.tz, normalize, options.name, options.inclusive, options.unit)
+
+pub fn date_range_with_name(options: DateRangeOptions, name: Text) -> DateRangeOptions:
+    return DateRangeOptions(options.tz, options.normalize, name, options.inclusive, options.unit)
+
+pub fn date_range_with_inclusive(options: DateRangeOptions, inclusive: Text) -> DateRangeOptions:
+    return DateRangeOptions(options.tz, options.normalize, options.name, inclusive, options.unit)
+
+pub fn date_range_with_unit(options: DateRangeOptions, unit: Text) -> DateRangeOptions:
+    return DateRangeOptions(options.tz, options.normalize, options.name, options.inclusive, unit)
+
+fn midnight(micros: Int) -> Int:
+    return (micros // day_micros()) * day_micros()
+
+# The values of a range as wall-clock microseconds.
+fn range_values(offset: Offset, first: Int, last: Option[Int], periods: Option[Int], backward: Bool) -> Result[List[Int], StdError]:
+    var out: List[Int] = []
+    var at = first
+    var count = 0
+    var limit = -1
+    match periods:
+        Some(value):
+            set limit = value
+        None:
+            let nothing = 0
+    var bounded = false
+    match last:
+        Some(stop_at):
+            set bounded = true
+        None:
+            let nothing = 0
+    if limit < 0 and not bounded:
+        return Err(value_error("date_range needs two of start, end and periods"))
+    if is_tick(offset.kind) or offset.kind == "D":
+        let step = apply_micros(offset, 0, 1)?
+        if step <= 0:
+            return Err(value_error("a frequency of less than a microsecond is not supported here"))
+        match last:
+            Some(stop):
+                if backward:
+                    var edge = stop
+                    while edge >= first and (limit < 0 or count < limit):
+                        set out = list_push(out, edge)
+                        set edge = edge - step
+                        set count = count + 1
+                    return Ok(list_reverse(out))
+                var edge = first
+                while edge <= stop and (limit < 0 or count < limit):
+                    set out = list_push(out, edge)
+                    set edge = edge + step
+                    set count = count + 1
+                return Ok(out)
+            None:
+                var edge = first
+                while count < limit:
+                    set out = list_push(out, edge)
+                    if backward:
+                        set edge = edge - step
+                    else:
+                        set edge = edge + step
+                    set count = count + 1
+                if backward:
+                    return Ok(list_reverse(out))
+                return Ok(out)
+    var guard = 0
+    while guard < 20000000:
+        match last:
+            Some(stop):
+                if backward and at < stop:
+                    return Ok(list_reverse(out))
+                if not backward and at > stop:
+                    return Ok(out)
+            None:
+                let nothing = 0
+        if limit >= 0 and count >= limit:
+            if backward:
+                return Ok(list_reverse(out))
+            return Ok(out)
+        set out = list_push(out, at)
+        set count = count + 1
+        if backward:
+            set at = apply_micros(offset, at, -1)?
+        else:
+            set at = apply_micros(offset, at, 1)?
+        set guard = guard + 1
+    return Ok(out)
+
+fn list_reverse(items: List[Int]) -> List[Int]:
+    var out: List[Int] = []
+    var at = len(items) - 1
+    while at >= 0:
+        set out = list_push(out, items[at])
+        set at = at - 1
+    return out
+
+# `pd.date_range(start, end, periods, freq)` with the wall-clock reading of the instants (their UTC fields). Give two of
+# `end`, `periods` and (with `start`) a frequency; the first value is `start` moved onto the offset, and an `end` is
+# included when the range lands on it. Without a `freq`, the three given are spaced evenly.
+pub fn date_range(start: Instant, end: Option[Instant], periods: Option[Int], freq: Text) -> Result[Column, StdError]:
+    return date_range_with(start, end, periods, freq, date_range_options())
+
+# `date_range` ending at `end`: `periods` values counted back from it.
+pub fn date_range_ending(end: Instant, periods: Int, freq: Text) -> Result[Column, StdError]:
+    return build_range(None, Some(end), Some(periods), freq, date_range_options(), true)
+
+pub fn date_range_with(start: Instant, end: Option[Instant], periods: Option[Int], freq: Text, options: DateRangeOptions) -> Result[Column, StdError]:
+    return build_range(Some(start), end, periods, freq, options, false)
+
+fn build_range(start: Option[Instant], end: Option[Instant], periods: Option[Int], freq: Text, options: DateRangeOptions, backward: Bool) -> Result[Column, StdError]:
+    if options.inclusive != "both" and options.inclusive != "left" and options.inclusive != "right" and options.inclusive != "neither":
+        return Err(value_error("inclusive must be both, left, right or neither, not `" + options.inclusive + "`"))
+    var first = 0
+    var have_first = false
+    match start:
+        Some(value):
+            set first = value.unix_microseconds
+            set have_first = true
+        None:
+            let nothing = 0
+    var stop: Option[Int] = None
+    match end:
+        Some(value):
+            set stop = Some(value.unix_microseconds)
+        None:
+            let nothing = 0
+    if options.normalize:
+        set first = midnight(first)
+        match stop:
+            Some(value):
+                set stop = Some(midnight(value))
+            None:
+                let nothing = 0
+    var values: List[Int] = []
+    var unit = options.unit
+    if freq == "":
+        set values = even_spacing(first, stop, periods)?
+    else:
+        let offset = freq_parse(freq)?
+        if unit == "" and offset.kind == "ns":
+            set unit = "ns"
+        if backward or not have_first:
+            match stop:
+                Some(value):
+                    let anchor = roll_back_micros(offset, value)
+                    set values = range_values(offset, anchor, None, periods, true)?
+                None:
+                    return Err(value_error("date_range needs a start or an end"))
+        else if options.tz != "" and is_tick(offset.kind):
+            return absolute_range(offset, first, stop, periods, options, unit)
+        else:
+            set first = roll_forward_micros(offset, first)
+            set values = range_values(offset, first, stop, periods, false)?
+    if len(values) > 0:
+        if options.inclusive == "right" or options.inclusive == "neither":
+            match start:
+                Some(origin):
+                    if values[0] == first and have_first:
+                        set values = list_drop_first(values)
+                None:
+                    let nothing = 0
+        if options.inclusive == "left" or options.inclusive == "neither":
+            match stop:
+                Some(limit):
+                    if len(values) > 0 and values[len(values) - 1] == limit:
+                        set values = list_drop_last(values)
+                None:
+                    let nothing = 0
+    var column = column_from_ints_kind(options.name, "timestamp", array_i64(values), array_bool_zeros([0]))
+    if unit == "ns":
+        set column = column_with_meta(column_from_ints_kind(options.name, "timestamp", array_mul_scalar(array_i64(values), 1000), array_bool_zeros([0])), "unit", "ns")
+    else if unit == "s":
+        set column = column_with_meta(column_from_ints_kind(options.name, "timestamp", array_div_scalar(array_i64(values), 1000000), array_bool_zeros([0])), "unit", "s")
+    else if unit == "ms":
+        set column = column_with_meta(column_from_ints_kind(options.name, "timestamp", array_div_scalar(array_i64(values), 1000), array_bool_zeros([0])), "unit", "ms")
+    if options.tz != "":
+        return column_tz_localize(column, options.tz, "raise", "raise")
+    return Ok(column)
+
+# A range of clock steps on an aware clock: the start (and end) are read on the zone's clock, the steps are elapsed time.
+fn absolute_range(offset: Offset, first: Int, stop: Option[Int], periods: Option[Int], options: DateRangeOptions, unit: Text) -> Result[Column, StdError]:
+    let zone = options.tz
+    let start_column = column_tz_localize(column_from_ints_kind("", "timestamp", array_i64([first]), array_bool_zeros([0])), zone, "raise", "raise")?
+    var instant_stop: Option[Int] = None
+    match stop:
+        Some(value):
+            let stop_column = column_tz_localize(column_from_ints_kind("", "timestamp", array_i64([value]), array_bool_zeros([0])), zone, "raise", "raise")?
+            set instant_stop = Some(array_get(column_ints(stop_column), 0))
+        None:
+            let nothing = 0
+    let values = range_values(offset, array_get(column_ints(start_column), 0), instant_stop, periods, false)?
+    let made = column_from_ints_kind(options.name, "timestamp", array_i64(values), array_bool_zeros([0]))
+    return Ok(column_with_meta(made, "tz", zone))
+
+fn list_drop_first(items: List[Int]) -> List[Int]:
+    var out: List[Int] = []
+    var at = 1
+    while at < len(items):
+        set out = list_push(out, items[at])
+        set at = at + 1
+    return out
+
+fn list_drop_last(items: List[Int]) -> List[Int]:
+    var out: List[Int] = []
+    var at = 0
+    while at < len(items) - 1:
+        set out = list_push(out, items[at])
+        set at = at + 1
+    return out
+
+fn even_spacing(first: Int, stop: Option[Int], periods: Option[Int]) -> Result[List[Int], StdError]:
+    match stop:
+        Some(last):
+            match periods:
+                Some(count):
+                    if count < 1:
+                        return Err(value_error("periods must be at least 1"))
+                    var out: List[Int] = []
+                    var at = 0
+                    while at < count:
+                        if count == 1:
+                            set out = list_push(out, first)
+                        else:
+                            set out = list_push(out, first + ((last - first) * at) // (count - 1))
+                        set at = at + 1
+                    return Ok(out)
+                None:
+                    return Err(value_error("date_range without a frequency needs periods"))
+        None:
+            return Err(value_error("date_range without a frequency needs start, end and periods"))
+
+# `pd.bdate_range(start, end, periods, freq="C" with a weekmask and holidays)`: business days, `holidays` as days since 1970-01-01
+# and the weekmask Monday first. A plain `B` is `date_range` with `freq` `B`.
+pub fn bdate_range(start: Instant, end: Option[Instant], periods: Option[Int], weekmask: List[Bool], holidays: List[Int]) -> Result[Column, StdError]:
+    let offset = offset_custom_business_day(weekmask, holidays)
+    let first = roll_forward_micros(offset, start.unix_microseconds)
+    var stop: Option[Int] = None
+    match end:
+        Some(value):
+            set stop = Some(value.unix_microseconds)
+        None:
+            let nothing = 0
+    let values = range_values(offset, first, stop, periods, false)?
+    return Ok(column_from_ints_kind("", "timestamp", array_i64(values), array_bool_zeros([0])))

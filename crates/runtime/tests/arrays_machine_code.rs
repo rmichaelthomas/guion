@@ -146,6 +146,34 @@ fn cases() -> Vec<(&'static str, &'static str)> {
             "Array[i64]",
             "array_join_index(codes, array_i64([1, 2, 5]), false)",
         ),
+        (
+            "Array[f64]",
+            "array_rolling_min(a, array_i64([0, 0, 1, 1, 1, 2, 3, 4, 1, 1, 0, 1]), array_f64([1.0]))",
+        ),
+        (
+            "Array[f64]",
+            "array_rolling_max(a, array_i64([0, 0, 1, 1, 1, 2, 3, 4, 1, 1, 0, 1]), array_f64([1.0]))",
+        ),
+        (
+            "Array[f64]",
+            "array_rolling_quantile(a, array_i64([0, 0, 1, 1, 1, 2, 3, 4, 1, 1, 0, 1]), array_f64([1.0, 0.5, 0.0]))",
+        ),
+        (
+            "Array[f64]",
+            "array_rolling_moments(a, array_i64([0, 0, 1, 1, 1, 2, 3, 4, 1, 1, 0, 1]), array_f64([1.0, 3.0, 1.0]))",
+        ),
+        (
+            "Array[f64]",
+            "array_ewm(a, array_f64([1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]), array_f64([0.5, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0]))",
+        ),
+        (
+            "Array[f64]",
+            "array_select(a, array_i64([3, 0, 2, 2]))",
+        ),
+        (
+            "Array[i64]",
+            "array_calendar(codes, 2)",
+        ),
     ]
 }
 

@@ -1061,3 +1061,88 @@ column, 1.1M keys for the merge, 1M for drop_duplicates) followed by `array_join
 column. A fused native `array_merge_index(left_key, right_key, how)` hash join over the raw key arrays, with a parallel
 `array_take` for the gather, would remove the factorize pass and bring merge to pandas' range. The benchmark is
 `evaluation/development/frames/programs_group/` (`group.gu`, `group_pd.py`).
+
+## Batch 4 additions: time zones, windows, time series
+
+Stage 3 of frames round 2 adds time zones to timestamp columns, locale names, rolling, expanding, exponentially weighted and weighted windows, pandas' offsets and frequencies, `date_range`, holiday calendars, resampling and the other time-series reindexing functions. `ewm.gu`, `offsets.gu`, `holidays.gu`, `timeseries.gu` and `weights.gu` are new modules; the rest extend `timestamp.gu` and `window.gu`. Every function below is checked against pandas 3.1.1 (and scipy 1.18 for the window weights) by `tests_time.gu`, built from `evaluation/development/frames/expected_time_*.py`. The runtime's time zone data is tzdata 2026c; the pandas used for the checks reads 2026f, and no date in the checks falls on a rule that differs.
+
+### Time zones (`timestamp.gu`)
+
+A `timestamp` column holds UTC microseconds; the zone is `meta.tz`. Parts (`column_hour`, `column_day_name`, ...), `column_strftime` (`%z` is the zone's offset), `column_floor`, `column_ceil`, `column_round` and `column_normalize` read the local clock of the zone.
+
+- `column_tz(column) -> Option[Text]`: the zone, if the column has one.
+- `column_tz_localize(column, zone, ambiguous, nonexistent)`: gives a naive column a zone. `ambiguous` is `raise`, `NaT`, `infer`, `earliest` or `latest`; `nonexistent` is `raise`, `NaT`, `shift_forward`, `shift_backward` or a duration such as `1h` or `-1h`. An error is `E_FRAME_TZ`. `column_tz_localize_flags(column, zone, dst, nonexistent)` takes `ambiguous` as an array of booleans (true for the first, daylight-saving, reading).
+- `column_tz_convert(column, zone)`: the same instants on another zone's clock.
+- `frame_tz_localize(frame, names, zone)` and `frame_tz_convert(frame, names, zone)`: the same over named columns.
+- `column_wall_micros(column)` and `column_from_wall_micros(like, wall, valid, ambiguous, nonexistent)`: the local clock of a column as microseconds and back, for code that does calendar arithmetic on the local clock.
+- `zone_offsets(micros, valid, zone)`: the offset in seconds east of UTC at each instant.
+- `column_tz_texts(column)`: the values as `2024-03-10 03:00:00-04:00`, for display.
+- `column_day_name_in(column, locale)` and `column_month_name_in(column, locale)`: names in `en`, `fr`, `de`, `es`, `it`, `pt`, `nl`, `ja`, `zh`, `ko`, `sv`, `da`, `ru`, `pl` or `tr`, as pandas' `day_name(locale=)` and `month_name(locale=)` give them.
+
+pandas differs from the zone rules in one place: `shift_forward` over a half-hour gap (Lord Howe) gives 03:00 in pandas but the first valid instant, 02:30, here; the test records the rules' answer. 
+
+In tables and files a zone is kept the way pandas keeps it. `frame_show` and the CSV writer give an aware column's wall clock with its offset (`2024-03-01 11:20:30+01:00`, the time always shown, one fraction style for the column); `column_timestamp_display(column, joiner)` gives the same texts (a space) or, with `T`, the UTC instant with a `Z` that `frame_write_jsonl` writes (`2024-03-01T10:20:30.000Z`, as `to_json(date_format="iso")`). The Parquet writer records the zone in the `pandas` key-value metadata and writes an aware column adjusted to UTC and a naive one not; the reader gives a timestamp the zone that metadata names (`Europe/Paris`, `+05:30`), `UTC` for a column the file marks adjusted to UTC with no metadata, and none for a naive column, an INT96 or a date. `column_to_datetime` of text that carries one shared offset gives a column in that zone (`UTC` for `Z`); text with different offsets reads as the same instants on a naive column unless `utc` is set (pandas refuses mixed offsets).
+
+### Rolling, expanding and exponentially weighted windows (`window.gu`, `ewm.gu`)
+
+A window is a `WindowSpec` (`window_spec(n)` with `window_with_min_periods`, `window_with_center`, `window_with_closed`, `window_with_step`, `window_with_window_offset` for a time span such as `"2h"`, and `window_with_on`). The function is a text: `count sum mean median min max first last nunique skew kurt var:DDOF std:DDOF sem:DDOF quantile:Q[:interpolation] rank[:method[:pct]]`.
+
+- `column_rolling(column, spec, func)`, `column_rolling_on(column, times, spec, func)` (a time span read from a timestamp column), `frame_rolling(frame, names, spec, func)`, `column_rolling_agg(column, spec, funcs)` and `column_rolling_apply(column, spec, f)`. `f` is given the present values of each window.
+- `column_expanding(column, min_periods, func)`, `frame_expanding(frame, names, min_periods, func)` and `column_expanding_apply(column, min_periods, f)`.
+- `window_fixed_bounds(rows, window, center, closed)`, `window_time_bounds(micros, span, center, closed)` and `duration_micros(text)`: the `[start, end)` row ranges a spec gives, for code that runs its own reductions over them.
+- `ewm_spec_alpha`, `ewm_spec_com`, `ewm_spec_span`, `ewm_spec_halflife`, with `ewm_with_adjust`, `ewm_with_ignore_na`, `ewm_with_min_periods` and `ewm_with_times` (a half-life in time units, for irregular times): `column_ewm(column, spec, func)` with `mean`, `sum`, `var`, `std` (and `var:bias`, `std:bias`), `column_ewm_times(column, times, spec, func)`, `column_ewm_cov(a, b, spec, bias)`, `column_ewm_corr(a, b, spec)` and `frame_ewm(frame, names, spec, func)`.
+- `grouped_rolling(grouped, name, spec, func)`, `grouped_expanding(grouped, name, min_periods, func)` and `grouped_ewm(grouped, name, spec, func)`: the window runs inside each group (it never crosses a group) and the result is in the source frame's row order. `grouped_to_source(grouped, column)` in `group.gu` puts a per-group column back in the source order.
+
+A centred `rank` differs from pandas only on the truncated last window. `apply` functions get the present values only (pandas passes NaN into `raw` functions).
+
+### Weighted windows (`weights.gu`)
+
+`window_weights(win_type, size, params)` gives the weights of scipy's symmetric windows: boxcar, triang, hann, hamming, general_hamming, blackman, blackmanharris, nuttall, flattop, bartlett, parzen, bohman, barthann, cosine, lanczos, exponential (tau), tukey (alpha), gaussian (std), general_gaussian (p, sig), kaiser (beta), kaiser_bessel_derived (beta), taylor (nbar, sll, norm), chebwin (attenuation) and dpss (NW), each checked against scipy at 1e-9. `weighted_window(win_type, window)` with `weighted_with_params`, `weighted_with_min_periods`, `weighted_with_center` and `weighted_with_step`, and `column_rolling_weighted(column, spec, func)` for `sum`, `mean`, `var` and `std` (`var:0`, `std:0` for ddof) are pandas' `rolling(window, win_type=...)`. pandas' weighted `var` gives row `i` the weight `i % window` whatever the window position; `column_rolling_weighted` reproduces that, so its `var` equals pandas' and not the textbook weighted variance. Windows whose end weights are about 1e-17 (blackman of length 3) are rounding noise in pandas and are not matched.
+
+### Frequencies, offsets and `date_range` (`offsets.gu`)
+
+- `freq_parse(text) -> Result[Offset, StdError]` reads pandas 3 frequency strings: `D h min s ms us ns`, `W[-DAY]`, `ME MS SME SMS QE[-MON] QS[-MON] YE[-MON] YS[-MON]`, `B C bh cbh BME BMS CBME CBMS BQE BQS BYE BYS`, `WOM-nDAY`, `LWOM-DAY` and a leading count (`15min`, `2ME`). The removed spellings (`M`, `H`, `T`, `A`, `Y`, `Q`, `BM`, ...) are refused with pandas' message. `freq_text(offset)` is the canonical text.
+- Builders: `offset_date_offset(years, months, days, micros)`, `offset_custom_business_day(weekmask, holidays)`, `offset_easter()`, `offset_with_count`, `offset_with_calendar(offset, weekmask, holidays)` and `offset_with_hours(offset, open_minute, close_minute)`.
+- `column_add_offset(column, offset, n)`, `column_roll_forward(column, offset)`, `column_roll_back(column, offset)` and `column_is_on_offset(column, offset)` over a column, and `offset_apply`, `offset_roll_forward`, `offset_roll_back` and `offset_is_on` over one instant. Clock steps on an aware column are elapsed time; calendar steps are on the local clock.
+- `date_range(start, end, periods, freq)`, `date_range_ending(end, periods, freq)`, `date_range_with(..., options)` with `date_range_options()`, `date_range_with_tz`, `_with_normalize`, `_with_name`, `_with_inclusive` (`both left right neither`) and `_with_unit`, and `bdate_range(start, end, periods, weekmask, holidays)`.
+- `offset_fixed_micros`, `offset_is_clock`, `offset_is_end_type`, `offset_range_wall`, `offset_wall_forward`, `offset_wall_back` and `offset_wall_add` serve code that works on wall-clock microseconds.
+
+### Holiday calendars (`holidays.gu`)
+
+pandas' `Holiday` and `AbstractHolidayCalendar`: `holiday_rule(name, month, day)` and `holiday_once(name, year, month, day)`, moved by `holiday_with_weekday(holiday, weekday, n)` (the nth weekday on or after the date, or the last before it when n is negative), `holiday_with_days`, `holiday_with_easter`, `holiday_with_offset` or by an observance with `holiday_with_observance` (`nearest_workday sunday_to_monday next_monday next_monday_or_tuesday previous_friday next_workday previous_workday before_nearest_workday after_nearest_workday weekend_to_monday`), limited with `holiday_with_start`, `holiday_with_end`, `holiday_with_days_of_week` and `holiday_with_excluded`. `holiday_calendar(name, rules)`, `calendar_with_rule`, and the named rules `holiday_us_new_years_day`, `_martin_luther_king`, `_presidents_day`, `_memorial_day`, `_juneteenth`, `_independence_day`, `_labor_day`, `_columbus_day`, `_veterans_day`, `_thanksgiving`, `_christmas`, `holiday_good_friday` and `holiday_easter_monday`; `calendar_us_federal()` is `USFederalHolidayCalendar`. `holiday_days(holiday, from_day, to_day)`, `calendar_holidays(calendar, start, end)` (a timestamp column, a date two rules give appears twice as in pandas), `calendar_holiday_names(calendar, start, end)` (a frame of `date` and `name`), `calendar_business(calendar, start, end)` (a `BusinessCalendar` for `column_is_business_day` and the business-day offsets) and `offset_custom_business_calendar` (a `CustomBusinessDay` over the calendar).
+
+### Resampling and the time-series functions (`timeseries.gu`)
+
+- `frame_resample(frame, time_name, rule, aggs)` and `frame_resample_with(..., options)` (`ResampleOptions`: `resample_with_closed`, `_label`, `_origin`, `_offset`). `aggs` are `"column:function"` with a `frame_group` function (`sum mean min max count std var median first last nunique size`) or `ohlc` (columns `x_open x_high x_low x_close`). Bins follow pandas: fixed-width frequencies count from `origin` (`start_day`, `epoch`, `start`, `end`, `end_day` or a timestamp, plus `offset`), calendar frequencies run between their own dates, month, quarter, year and week ends are closed and labelled on the right, aware columns bin on local midnight for fixed frequencies and on the local calendar for days and longer, and empty bins appear (sum, count, size and nunique give 0, the others missing).
+- `grouped_resample(grouped, time_name, rule, aggs)` (GB-12): each group resampled, group keys leading.
+- `frame_asfreq(frame, time_name, rule, method)`: the frame on a regular axis (method `ffill`, `bfill`, `nearest` or empty). `frame_upsample(frame, time_name, rule, method)`: `resample(rule).asfreq()` and the fills, and `interpolate` (linear on the bin labels).
+- `frame_shift_time(frame, time_name, rule, n)`: `shift(n, freq=rule)`.
+- `frame_at_time(frame, time_name, "HH:MM[:SS]")` and `frame_between_time(frame, time_name, start, end, inclusive)`: on the local clock; a start after the end wraps past midnight.
+- `column_infer_freq(column)`: `pd.infer_freq` (the empty text when none fits). pandas answers `WOM-4FRI` for a `LWOM-FRI` series that does not reproduce it; that is not mirrored.
+- `period_range(start, end, periods, freq)`, `timedelta_range(start, end, periods, freq)`, `interval_range(start, end, periods, freq, closed)` and `interval_range_time(start, end, periods, freq, closed)`.
+
+### Speed of the windows, resampling, pivot, describe and calendar parts (1,000,000 rows, release build, median of seven, milliseconds)
+
+The programs are `evaluation/development/frames/programs_time/time.gu` and `time_pd.py` (run `guion run --allow-clock time.gu`; the data is generated, and the checksums agree with pandas 3.1.1).
+
+| lane | Guion | pandas 3.1.1 | ratio |
+| --- | --- | --- | --- |
+| rolling sum, window 10 | 12 | 8.5 | 1.4x |
+| rolling mean, window 10 | 12 | 7.9 | 1.5x |
+| rolling std / var, window 10 | 15 / 15 | 15.9 / 15.2 | 0.9x / 1.0x |
+| rolling min / max, window 10 | 18 / 17 | 9.2 / 8.7 | 1.9x |
+| rolling max, window 1000 | 18 | 9.0 | 2.0x |
+| rolling median, window 10 | 58 | 103 | 0.6x |
+| ewm mean / std / sum (span 10) | 9 / 11 / 6 | 5.9 / 8.4 / 4.0 | 1.5x / 1.3x / 1.5x |
+| resample 5min, sum and mean | 15 | 7.4 | 2.0x |
+| resample ME, sum | 9 | 3.4 | 2.6x |
+| pivot (100,000 rows by 10 columns) | 17 | 32 | 0.5x |
+| describe (two columns) | 12 | 21 | 0.6x |
+| `column_year` | 3 | 4.6 | 0.65x |
+| `column_parse_timestamp` with a format, 1M distinct values | about 60 | n/a | was 3,300 |
+
+Seven array kernels (artifact format 114) do this: `array_rolling_min`, `array_rolling_max`, `array_rolling_quantile` and `array_rolling_moments` (sum, mean, var, std, sem of every window in one pass), `array_ewm` (the exponentially weighted recurrences), `array_calendar` (a calendar part of every instant) and `array_select` (order statistics without a full sort). They took rolling std from 79 to 15, ewm mean from 65 to 9, rolling median from 1,335 to 58 and `column_year` from 13 to 3. Resampling over sorted times aggregates by the bin of each row directly (no hashing group); pivot counts a short integer range instead of hashing it; `frame_describe` selects the extremes and quartiles instead of sorting.
+
+### Categoricals (CAT-04)
+
+`frame_sort` follows category order (also for a key that is not `i64`, `f64`, `bool` or `text`), `column_value_counts_with` lists every category in category order with a count of 0 for an unused one (then orders by count, stable; `dropna` false adds the missing rows), `column_min_scalar` and `column_max_scalar` follow the order of an ordered category, a group by a category column can list the unused categories (`group_with_observed(options, false)`), and `column_union_categoricals(columns, sort_categories)` joins category columns into one whose categories are the union of theirs in order of first appearance (or sorted); ordered columns join only when their categories are identical (`E_FRAME_VALUE`), a column of another kind is `E_FRAME_KIND`.

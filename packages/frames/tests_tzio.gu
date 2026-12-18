@@ -1,0 +1,87 @@
+import "std:fs"
+import "std:text"
+import "src/lib.gu"
+
+fn main() -> Int:
+    return 0
+
+fn instants() -> Column:
+    let raw = column_text_opt("t", [Some("2024-03-01 10:20:30"), Some("2024-07-01 00:00:00"), None])
+    return unwrap(column_parse_timestamp(raw, "%Y-%m-%d %H:%M:%S"))
+
+fn zoned(zone: Text) -> Column:
+    let aware = unwrap(column_tz_localize(instants(), "UTC", "raise", "raise"))
+    return unwrap(column_tz_convert(aware, zone))
+
+fn sample() -> Frame:
+    return unwrap(frame_new([column_rename(zoned("Europe/Paris"), "paris"), column_rename(zoned("Asia/Kolkata"), "kolkata"), column_rename(instants(), "naive"), column_rename(zoned("+05:30"), "fixed"), column_i64("v", [1, 2, 3])]))
+
+fn zone_text(column: Column) -> Text:
+    match column_tz(column):
+        Some(zone):
+            return zone
+        None:
+            return "none"
+
+fn lines_of(path: Text) -> List[Text]:
+    return text_split(unwrap(fs_read_text(path)), "\n")
+
+fn test_tzio_show_gives_wall_clock_and_offset() -> Unit:
+    let shown = frame_show(unwrap(frame_new([zoned("Europe/Paris"), column_i64("v", [1, 2, 3])])), 10)
+    assert(text_contains(shown, "2024-03-01 11:20:30+01:00"))
+    assert(text_contains(shown, "2024-07-01 02:00:00+02:00"))
+    let naive = frame_show(unwrap(frame_new([instants()])), 10)
+    assert(text_contains(naive, "2024-03-01 10:20:30"))
+    assert( not text_contains(naive, "+"))
+
+fn test_tzio_midnight_still_shows_the_time_with_an_offset() -> Unit:
+    let raw = column_text("t", ["2024-03-01", "2024-07-01"])
+    let aware = unwrap(column_tz_localize(unwrap(column_parse_timestamp(raw, "%Y-%m-%d")), "Europe/Paris", "raise", "raise"))
+    let texts = column_timestamp_display(aware, " ")
+    assert(texts == ["2024-03-01 00:00:00+01:00", "2024-07-01 00:00:00+02:00"])
+
+fn test_tzio_csv_writes_the_wall_clock_with_its_offset() -> Unit:
+    assert(unwrap(frame_write_csv(unwrap(frame_select(sample(), ["paris", "kolkata", "v"])), "temp:tz.csv")) == 3)
+    let lines = lines_of("temp:tz.csv")
+    assert(lines[0] == "paris,kolkata,v")
+    assert(lines[1] == "2024-03-01 11:20:30+01:00,2024-03-01 15:50:30+05:30,1")
+    assert(lines[2] == "2024-07-01 02:00:00+02:00,2024-07-01 05:30:00+05:30,2")
+    assert(lines[3] == ",,3")
+
+fn test_tzio_jsonl_writes_utc_with_z() -> Unit:
+    assert(unwrap(frame_write_jsonl(unwrap(frame_select(sample(), ["paris", "naive"])), "temp:tz.jsonl")) == 3)
+    let lines = lines_of("temp:tz.jsonl")
+    assert(lines[0] == "{\"paris\":\"2024-03-01T10:20:30.000Z\",\"naive\":\"2024-03-01T10:20:30.000\"}")
+    assert(lines[1] == "{\"paris\":\"2024-07-01T00:00:00.000Z\",\"naive\":\"2024-07-01T00:00:00.000\"}")
+
+fn test_tzio_parquet_keeps_each_zone() -> Unit:
+    assert(unwrap(frame_write_parquet(sample(), "temp:tz.parquet")) == 3)
+    let back = unwrap(frame_read_parquet("temp:tz.parquet"))
+    assert(zone_text(unwrap(frame_column(back, "paris"))) == "Europe/Paris")
+    assert(zone_text(unwrap(frame_column(back, "kolkata"))) == "Asia/Kolkata")
+    assert(zone_text(unwrap(frame_column(back, "fixed"))) == "+05:30")
+    assert(zone_text(unwrap(frame_column(back, "naive"))) == "none")
+    let first = unwrap(frame_column(back, "paris"))
+    assert(column_cell_text(first, 0) == "2024-03-01 10:20:30")
+    assert(column_missing(first) == 1)
+    assert(column_timestamp_display(unwrap(frame_column(back, "paris")), " ") == ["2024-03-01 11:20:30+01:00", "2024-07-01 02:00:00+02:00", "NA"])
+
+fn test_tzio_a_pandas_file_reads_in_its_zones() -> Unit:
+    let frame = unwrap(frame_read_parquet("fixtures/parquet/tz.pandas.parquet"))
+    assert(zone_text(unwrap(frame_column(frame, "utc"))) == "UTC")
+    assert(zone_text(unwrap(frame_column(frame, "ny"))) == "America/New_York")
+    assert(zone_text(unwrap(frame_column(frame, "naive"))) == "none")
+    assert(zone_text(unwrap(frame_column(frame, "fixed"))) == "+05:30")
+    assert(column_timestamp_display(unwrap(frame_column(frame, "ny")), " ") == ["2024-03-01 05:20:30-05:00", "2024-06-30 20:00:00-04:00", "NA"])
+    assert(column_timestamp_display(unwrap(frame_column(frame, "utc")), " ") == ["2024-03-01 10:20:30+00:00", "2024-07-01 00:00:00+00:00", "NA"])
+    assert(column_timestamp_display(unwrap(frame_column(frame, "naive")), " ") == ["2024-03-01 10:20:30", "2024-07-01 00:00:00", "NA"])
+
+fn test_tzio_to_datetime_keeps_one_shared_offset() -> Unit:
+    let same = unwrap(column_to_datetime(column_text_opt("t", [Some("2024-03-01 11:20:30+01:00"), Some("2024-07-01 02:00:00+01:00"), None])))
+    assert(zone_text(same) == "+01:00")
+    assert(column_timestamp_display(same, " ") == ["2024-03-01 11:20:30+01:00", "2024-07-01 02:00:00+01:00", "NA"])
+    let zulu = unwrap(column_to_datetime(column_text("t", ["2024-03-01T10:20:30.000Z"])))
+    assert(zone_text(zulu) == "UTC")
+    let mixed = unwrap(column_to_datetime(column_text("t", ["2024-03-01 11:20:30+01:00", "2024-07-01 02:00:00+02:00"])))
+    assert(zone_text(mixed) == "none")
+    assert(array_equal(column_ints(mixed), array_i64([1709288430000000, 1719792000000000])))

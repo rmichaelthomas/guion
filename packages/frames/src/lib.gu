@@ -44,6 +44,11 @@ pub import "describe.gu"
 pub import "hash.gu"
 pub import "index.gu"
 pub import "query.gu"
+pub import "ewm.gu"
+pub import "offsets.gu"
+pub import "holidays.gu"
+pub import "timeseries.gu"
+pub import "weights.gu"
 
 pub fn frames_version() -> Text:
     return "0.4.0"

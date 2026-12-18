@@ -84,20 +84,24 @@ pub fn column_quantile(column: Column, q: Float64) -> Result[Option[Float64], St
         return Err(frame_error("E_FRAME_VALUE", "quantile " + float_to_text(q) + " is outside 0 to 1"))
     if column_count(column) == 0:
         return Ok(None)
-    let sorted = array_sort(present(column))
+    return Ok(Some(sorted_quantile(array_sort(present(column)), q)))
+
+# The linear-interpolated quantile `q` (0 to 1) of non-empty values sorted ascending.
+fn sorted_quantile(sorted: Array[f64], q: Float64) -> Float64:
     let count = array_size(sorted)
     let position = q * int_to_float(count - 1)
     let below = float_to_int(position)
     var above = below + 1
     if above > count - 1:
         set above = count - 1
-    let fraction = position - int_to_float(below)
-    let low = array_get(sorted, below)
-    let high = array_get(sorted, above)
+    return interpolated(array_get(sorted, below), array_get(sorted, above), position - int_to_float(below))
+
+# The value `fraction` of the way from `low` to `high`, computed from the nearer end as pandas does.
+fn interpolated(low: Float64, high: Float64, fraction: Float64) -> Float64:
     let gap = high - low
     if fraction >= 0.5:
-        return Ok(Some(high - gap * (1.0 - fraction)))
-    return Ok(Some(low + gap * fraction))
+        return high - gap * (1.0 - fraction)
+    return low + gap * fraction
 
 fn group_count(codes: Array[i64]) -> Int:
     if array_size(codes) == 0:
@@ -146,13 +150,38 @@ pub fn frame_describe(frame: Frame) -> Result[Frame, StdError]:
         if is_numeric(column):
             set found = true
             var stats: List[Option[Float64]] = [Some(int_to_float(column_count(column)))]
-            set stats = list_push(stats, column_mean(column))
-            set stats = list_push(stats, column_std(column))
-            set stats = list_push(stats, column_min(column))
-            set stats = list_push(stats, quantile_of(column, 0.25)?)
-            set stats = list_push(stats, quantile_of(column, 0.5)?)
-            set stats = list_push(stats, quantile_of(column, 0.75)?)
-            set stats = list_push(stats, column_max(column))
+            if column_count(column) == 0:
+                var blanks = 0
+                while blanks < 7:
+                    let none: Option[Float64] = None
+                    set stats = list_push(stats, none)
+                    set blanks = blanks + 1
+            else:
+                let values = present(column)
+                let count = array_size(values)
+                set stats = list_push(stats, Some(array_mean(values)))
+                if count < 2:
+                    let none: Option[Float64] = None
+                    set stats = list_push(stats, none)
+                else:
+                    set stats = list_push(stats, Some(sqrt(array_var(values) * int_to_float(count) / int_to_float(count - 1))))
+                # The extremes and the ranks next to each quantile, selected without sorting everything.
+                var ranks: List[Int] = [0, count - 1]
+                var fractions: List[Float64] = []
+                for q in [0.25, 0.5, 0.75]:
+                    let position = q * int_to_float(count - 1)
+                    let below = float_to_int(position)
+                    var above = below + 1
+                    if above > count - 1:
+                        set above = count - 1
+                    set ranks = list_push(list_push(ranks, below), above)
+                    set fractions = list_push(fractions, position - int_to_float(below))
+                let picked = array_select(values, array_i64(ranks))
+                set stats = list_push(stats, Some(array_get(picked, 0)))
+                set stats = list_push(stats, Some(interpolated(array_get(picked, 2), array_get(picked, 3), fractions[0])))
+                set stats = list_push(stats, Some(interpolated(array_get(picked, 4), array_get(picked, 5), fractions[1])))
+                set stats = list_push(stats, Some(interpolated(array_get(picked, 6), array_get(picked, 7), fractions[2])))
+                set stats = list_push(stats, Some(array_get(picked, 1)))
             set columns = list_push(columns, column_f64_opt(column_name(column), stats))
     if not found:
         return Err(frame_error("E_FRAME_KIND", "describe needs at least one i64 or f64 column"))
