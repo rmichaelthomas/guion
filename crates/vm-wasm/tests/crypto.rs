@@ -609,16 +609,16 @@ fn main() -> Int:\n    return 0\n",
     }
 }
 
-/// `sleep_ms` blocks a thread, which the browser VM does not have.
+/// `sleep_ms` runs in the browser VM on a virtual clock: it takes no real time.
 #[test]
-fn browser_is_unsupported() {
+fn browser_sleep_runs_on_the_virtual_clock() {
     let artifact = gub_project(
         "sleep",
-        "fn main() -> Int:\n    sleep_ms(1)\n    return 0\n",
+        "fn main() -> Int:\n    sleep_ms(86400000)\n    return 7\n",
     );
     let response = browser_response(&artifact, "main", 1000);
-    assert_eq!(response["ok"], false, "{response}");
-    assert_eq!(response["code"], "R_HOST_UNSUPPORTED", "{response}");
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["value"]["value"], "7", "{response}");
 }
 
 // ---- Ed25519 and RFC 3161 timestamps: every Task 1 and Task 2 vector, browser against native ----

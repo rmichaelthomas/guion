@@ -176,7 +176,7 @@ fn higher_order_builtins_and_sorts_match_the_native_runtime() {
 }
 
 #[test]
-fn a_closure_is_a_sort_key_and_parallel_map_stays_unsupported() {
+fn a_closure_is_a_sort_key_and_parallel_map_runs_on_one_thread() {
     let closure = "fn main() -> Int:\n    let k = 2\n    let key = fn(x: Int) -> Int: (x * k) % 5\n    let cmp = fn(a: Int, b: Int) -> Int: key(a) - key(b)\n    return sort_by_int_key([3, 1], key)[0] * 100 + sort_by([3, 1], cmp)[0] * 10 + merge_sorted_by_int_key([[1], [3]], key)[0]\n";
     let mut host = PortableHost::new(artifact_from_source("c.gu", closure), VmLimits::default());
     let run = host
@@ -184,11 +184,12 @@ fn a_closure_is_a_sort_key_and_parallel_map_stays_unsupported() {
         .expect("closure sort keys run in the portable VM");
     assert_eq!(run.return_value, int(333));
 
-    let parallel = "fn double(x: Int) -> Int:\n    return x * 2\n\nfn main() -> Int:\n    let r = parallel_map([1, 2], double, 2)\n    return 0\n";
+    let parallel = "fn double(x: Int) -> Int:\n    return x * 2\n\nfn main() -> Int:\n    match parallel_map([1, 2], double, 2):\n        Ok(values):\n            return values[0] + values[1]\n        Err(e):\n            return 0\n";
     let mut host = PortableHost::new(artifact_from_source("p.gu", parallel), VmLimits::default());
-    let error = host.invoke("main", vec![], 10_000).expect_err("no threads");
-    assert_eq!(error.code, "R_HOST_UNSUPPORTED");
-    assert!(error.message.contains("ParallelMap"), "{}", error.message);
+    let run = host
+        .invoke("main", vec![], 10_000)
+        .expect("parallel_map runs its items one after another");
+    assert_eq!(run.return_value, int(6));
 }
 
 #[test]

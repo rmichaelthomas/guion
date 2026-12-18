@@ -132,3 +132,57 @@ test('the VM can be loaded without the compiler and still runs a built artifact'
   assert.equal(result.ok, true);
   assert.equal(result.value, '7');
 });
+
+// ---- Workers: the pool gives the VM's own answers --------------------------------------------
+import { Worker as NodeWorker } from 'node:worker_threads';
+import { canUseWorkers, runItemsParallel, runItemsSequentially, whole } from '../src/playground/parallel.mjs';
+
+const POOL_SOURCE = 'fn score(n: Int) -> Int:\n    var total = 0\n    var i = 1\n    while i <= n:\n        set total = total + i * i\n        set i = i + 1\n    return total\n\nfn pick(n: Int) -> Int:\n    let items = [1, 2, 3]\n    return items[n]\n\nfn main() -> Int:\n    return 0\n';
+const vmBytes = await readFile(path.join(PLAYGROUND, 'guion_vm.wasm'));
+const workerUrl = new URL('../src/playground/parallel-worker.mjs', import.meta.url);
+const nodePool = () => {
+  const worker = new NodeWorker(workerUrl);
+  const web = { terminate: () => worker.terminate(), postMessage: (message) => worker.postMessage(message), onmessage: null, onerror: null };
+  worker.on('message', (data) => web.onmessage?.({ data }));
+  worker.on('error', (error) => web.onerror?.({ message: String(error) }));
+  return web;
+};
+
+test('workers need a cross-origin isolated page', () => {
+  assert.equal(canUseWorkers({ Worker: class {}, crossOriginIsolated: true }), true);
+  assert.equal(canUseWorkers({ Worker: class {}, crossOriginIsolated: false }), false);
+  assert.equal(canUseWorkers({ crossOriginIsolated: true }), false);
+});
+
+test('without isolation the items run on this thread and give the same answers', async () => {
+  const compiled = compile(modules, POOL_SOURCE);
+  const items = [{ type: 'Int', value: '3' }, { type: 'Int', value: '10' }, { type: 'Int', value: '0' }];
+  const sequential = runItemsSequentially(modules, compiled.artifact, 'score', items);
+  const fallback = await runItemsParallel(modules, vmBytes, compiled.artifact, 'score', items, {}, { env: { crossOriginIsolated: false }, makeWorker: nodePool });
+  assert.equal(fallback.mode, 'sequential');
+  assert.deepEqual(fallback.results, sequential);
+  assert.deepEqual(sequential.map((r) => r.value), ['14', '385', '0']);
+});
+
+test('worker threads with their own VM instances give exactly the sequential answers, faults included', async () => {
+  const compiled = compile(modules, POOL_SOURCE);
+  const items = Array.from({ length: 9 }, (_, n) => ({ type: 'Int', value: String(n) }));
+  for (const entry of ['score', 'pick']) {
+    const sequential = runItemsSequentially(modules, compiled.artifact, entry, items);
+    const pooled = await runItemsParallel(modules, vmBytes, compiled.artifact, entry, items, {}, { force: true, makeWorker: nodePool, workers: 3 });
+    assert.equal(pooled.mode, 'workers');
+    assert.equal(pooled.workers, 3);
+    assert.deepEqual(pooled.results, sequential);
+  }
+  const failing = runItemsSequentially(modules, compiled.artifact, 'pick', items);
+  assert.deepEqual(whole(failing).ok ? null : [whole(failing).index, whole(failing).code], [3, 'R_INDEX_BOUNDS']);
+});
+
+test('a worker that cannot start falls back to this thread', async () => {
+  const compiled = compile(modules, POOL_SOURCE);
+  const items = [{ type: 'Int', value: '4' }, { type: 'Int', value: '5' }];
+  const broken = () => ({ terminate() {}, postMessage() { this.onerror?.({ message: 'blocked' }); } });
+  const result = await runItemsParallel(modules, vmBytes, compiled.artifact, 'score', items, {}, { force: true, makeWorker: broken });
+  assert.equal(result.mode, 'sequential');
+  assert.deepEqual(result.results.map((r) => r.value), ['30', '55']);
+});

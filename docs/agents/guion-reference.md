@@ -2156,6 +2156,7 @@ R_CLOCK_UNAVAILABLE
 R_COLLECTION_LIMIT
 R_CSV_MALFORMED
 R_DEADLINE
+R_DEADLOCK
 R_DECIMAL_DOMAIN
 R_DECIMAL_OVERFLOW
 R_DIV_ZERO
@@ -2502,4 +2503,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:6e26e66468ca8a18a8330fd4967393fbd93d1b00f8dc65facb40fd2cf5d380d4. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:3da73cdfb2683b66fa8fff441c3d8d24555b92199964583456a17c0d3f2b42bf. Validated by `cargo xtask agent-reference --check`. -->
