@@ -1684,6 +1684,33 @@ mod tests {
     }
 
     #[test]
+    fn old_format_rejects_x25519_hkdf_and_argon2id_crypto_ops() {
+        for (function, code, arity) in [
+            (CryptoFunction::X25519PublicKey, 24, 1),
+            (CryptoFunction::X25519, 25, 2),
+            (CryptoFunction::HkdfSha256, 26, 4),
+            (CryptoFunction::Argon2id, 27, 6),
+        ] {
+            assert_gated(Op::Crypto(function), CryptoFunction::SYNC_FIRST_FORMAT);
+            assert_eq!(function.code(), code);
+            assert_eq!(function.arity(), arity);
+            assert_eq!(CryptoFunction::from_code(code), Some(function));
+            assert_eq!(
+                CryptoFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+        }
+        assert_eq!(CryptoFunction::SYNC_FIRST_FORMAT, 110);
+        assert_eq!(CryptoFunction::from_code(28), None);
+        // Codes 0 to 23 keep their first formats.
+        assert_gated(Op::Crypto(CryptoFunction::Seal), 107);
+        assert_gated(
+            Op::Crypto(CryptoFunction::Ed25519Sign),
+            ED25519_FIRST_FORMAT,
+        );
+    }
+
+    #[test]
     fn old_format_rejects_seal_and_decode_crypto_ops() {
         for (function, code) in [
             (CryptoFunction::Seal, 21),
@@ -5226,7 +5253,7 @@ impl CodecFunction {
 }
 
 /// Pure cryptographic functions behind `Op::Crypto`, implemented in the `guion-crypto` crate.
-/// Codes are part of artifact formats 78 to 107 (see `first_format`) and append-only: a later release adds codes after the
+/// Codes are part of artifact formats 78 to 110 (see `first_format`) and append-only: a later release adds codes after the
 /// last one and never renumbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CryptoFunction {
@@ -5284,10 +5311,21 @@ pub enum CryptoFunction {
     Open,
     /// Strict DAG-CBOR decoding into a `Json` value (code 23, format 107).
     DagCborDecode,
+    /// The 32-byte X25519 public key for a 32-byte seed, RFC 7748 (code 24, format 110).
+    X25519PublicKey,
+    /// The 32-byte X25519 shared secret of a seed and a public key; an all-zero result is refused
+    /// (code 25, format 110).
+    X25519,
+    /// HKDF-SHA-256 over key material, salt, info and a length of 1 to 8160, RFC 5869 (code 26,
+    /// format 110).
+    HkdfSha256,
+    /// Argon2id version 0x13 over passphrase, salt, memory, passes, lanes and length, RFC 9106
+    /// (code 27, format 110).
+    Argon2id,
 }
 
 impl CryptoFunction {
-    const ALL: [CryptoFunction; 24] = [
+    const ALL: [CryptoFunction; 28] = [
         CryptoFunction::Sha512,
         CryptoFunction::Sha3_512,
         CryptoFunction::RsaVerify,
@@ -5312,7 +5350,14 @@ impl CryptoFunction {
         CryptoFunction::Seal,
         CryptoFunction::Open,
         CryptoFunction::DagCborDecode,
+        CryptoFunction::X25519PublicKey,
+        CryptoFunction::X25519,
+        CryptoFunction::HkdfSha256,
+        CryptoFunction::Argon2id,
     ];
+
+    /// The first artifact format with X25519, HKDF and Argon2id.
+    pub const SYNC_FIRST_FORMAT: u32 = 110;
 
     /// The first artifact format that may carry this function; older formats reject it.
     pub fn first_format(self) -> u32 {
@@ -5336,6 +5381,10 @@ impl CryptoFunction {
             | CryptoFunction::TsaVerify
             | CryptoFunction::TsaCertificates => 87,
             CryptoFunction::Seal | CryptoFunction::Open | CryptoFunction::DagCborDecode => 107,
+            CryptoFunction::X25519PublicKey
+            | CryptoFunction::X25519
+            | CryptoFunction::HkdfSha256
+            | CryptoFunction::Argon2id => Self::SYNC_FIRST_FORMAT,
         }
     }
 
@@ -5377,6 +5426,10 @@ impl CryptoFunction {
             CryptoFunction::Seal => "CryptoSeal",
             CryptoFunction::Open => "CryptoOpen",
             CryptoFunction::DagCborDecode => "CryptoDagCborDecode",
+            CryptoFunction::X25519PublicKey => "CryptoX25519PublicKey",
+            CryptoFunction::X25519 => "CryptoX25519",
+            CryptoFunction::HkdfSha256 => "CryptoHkdfSha256",
+            CryptoFunction::Argon2id => "CryptoArgon2id",
         }
     }
 
@@ -5412,6 +5465,10 @@ impl CryptoFunction {
             CryptoFunction::Seal => 4,
             CryptoFunction::Open => 3,
             CryptoFunction::DagCborDecode => 1,
+            CryptoFunction::X25519PublicKey => 1,
+            CryptoFunction::X25519 => 2,
+            CryptoFunction::HkdfSha256 => 4,
+            CryptoFunction::Argon2id => 6,
         }
     }
 }
@@ -7303,7 +7360,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 109;
+    pub const CURRENT_VERSION: u32 = 110;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -7830,6 +7887,14 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "sealing (crypto_seal, crypto_open) and dagcbor_decode require artifact format 107",
+            ));
+        }
+        if self.format_version < CryptoFunction::SYNC_FIRST_FORMAT
+            && artifact_uses_crypto_from(self, CryptoFunction::SYNC_FIRST_FORMAT)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "X25519, HKDF and Argon2id (crypto_x25519_public_key, crypto_x25519, crypto_hkdf_sha256, crypto_argon2id) require artifact format 110",
             ));
         }
         if self.format_version < 87 && artifact_uses_tsa_crypto(self) {

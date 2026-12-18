@@ -113,6 +113,28 @@ pub import "std:http_types"
 # E_CRYPTO_INPUT; a sealed value shorter than 41 bytes or with an unknown first byte is E_SEAL_FORMAT;
 # a wrong key, a wrong `aad` or any changed byte is E_SEAL_OPEN, which never says which it was.
 #
+# crypto_x25519_public_key(seed) and crypto_x25519(seed, public_key) (artifact format 110) are X25519
+# Diffie-Hellman as in RFC 7748. A seed is 32 bytes you draw with crypto_random_bytes(32) and keep
+# secret; it is clamped as the RFC says, so any 32 bytes are a seed. The public key is 32 bytes, and
+# crypto_x25519 gives the 32-byte shared secret of your seed and another side's public key: both sides
+# get the same bytes. A shared secret of all zero bytes means the other key was a low-order point and
+# is E_CRYPTO_INPUT, never a secret. A seed or key that is not 32 bytes is E_CRYPTO_INPUT. Use the
+# shared secret as key material for crypto_hkdf_sha256, never as a key by itself.
+#
+# crypto_hkdf_sha256(ikm, salt, info, length) (artifact format 110) is HKDF with SHA-256 as in RFC
+# 5869: extract with `salt` (empty bytes mean 32 zero bytes, as the RFC says), then expand with `info`
+# to `length` bytes. A length of 1 to 8160 (255 x 32) bytes is allowed; any other is E_CRYPTO_INPUT.
+#
+# crypto_argon2id(passphrase, salt, memory_kib, passes, lanes, length) (artifact format 110) is
+# Argon2id version 0x13 as in RFC 9106, with no secret and no associated data, run on one thread
+# whatever `lanes` is. The salt is at least 16 bytes; memory is 8 x lanes to 1,048,576 KiB (1 GiB);
+# passes are 1 to 16; lanes 1 to 8; the output 16 to 64 bytes. Anything else is E_CRYPTO_INPUT. It
+# allocates `memory_kib` KiB while it runs and takes time in proportion to memory x passes: that cost
+# is the point, and choosing it is the caller's job. RFC 9106 §4 suggests 64 MiB (65536), 3 passes and
+# 4 lanes where 2 GiB is too much.
+#
+# All four are pure, need no grant and run in the browser VM to the same bytes as native.
+#
 # crypto_random_bytes, crypto_random_hex and crypto_random_base64url draw unpredictable bytes
 # from the operating system's cryptographic generator (getentropy on macOS, getrandom on Linux).
 # `count` is the number of random BYTES, so crypto_random_hex(32) is 64 hex digits and
@@ -196,6 +218,18 @@ pub fn crypto_ed25519_sign(seed: Bytes, message: Bytes) -> Result[Bytes, StdErro
 
 pub fn crypto_ed25519_verify(public_key: Bytes, message: Bytes, signature: Bytes) -> Result[Bool, StdError]:
     return native_crypto_ed25519_verify(public_key, message, signature)
+
+pub fn crypto_x25519_public_key(seed: Bytes) -> Result[Bytes, StdError]:
+    return native_crypto_x25519_public_key(seed)
+
+pub fn crypto_x25519(seed: Bytes, public_key: Bytes) -> Result[Bytes, StdError]:
+    return native_crypto_x25519(seed, public_key)
+
+pub fn crypto_hkdf_sha256(ikm: Bytes, salt: Bytes, info: Bytes, length: Int) -> Result[Bytes, StdError]:
+    return native_crypto_hkdf_sha256(ikm, salt, info, length)
+
+pub fn crypto_argon2id(passphrase: Bytes, salt: Bytes, memory_kib: Int, passes: Int, lanes: Int, length: Int) -> Result[Bytes, StdError]:
+    return native_crypto_argon2id(passphrase, salt, memory_kib, passes, lanes, length)
 
 pub record TsaToken:
     gen_time_ms: Int

@@ -8928,6 +8928,26 @@ fn crypto_signature(function: CryptoFunction) -> (Vec<Type>, Type) {
             crypto_result_type(Type::Bytes),
         ),
         CryptoFunction::DagCborDecode => (vec![Type::Bytes], crypto_result_type(Type::Json)),
+        CryptoFunction::X25519PublicKey => (vec![Type::Bytes], crypto_result_type(Type::Bytes)),
+        CryptoFunction::X25519 => (
+            vec![Type::Bytes, Type::Bytes],
+            crypto_result_type(Type::Bytes),
+        ),
+        CryptoFunction::HkdfSha256 => (
+            vec![Type::Bytes, Type::Bytes, Type::Bytes, Type::Int],
+            crypto_result_type(Type::Bytes),
+        ),
+        CryptoFunction::Argon2id => (
+            vec![
+                Type::Bytes,
+                Type::Bytes,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+            ],
+            crypto_result_type(Type::Bytes),
+        ),
         CryptoFunction::TlockChainHash => (vec![Type::Text], crypto_result_type(Type::Bytes)),
         CryptoFunction::X509VerifyIssuedBy => (
             vec![Type::Bytes, Type::Bytes],
@@ -9140,6 +9160,68 @@ fn apply_crypto(
             Ok(crypto_result(
                 guion_crypto::seal_open(&parts[2], &parts[1], &parts[0])
                     .map(|plain| Value::Bytes(Shared::new(plain))),
+            ))
+        }
+        CryptoFunction::X25519PublicKey => {
+            let Value::Bytes(seed) = operands.pop().ok_or(TYPE)? else {
+                return Err(TYPE);
+            };
+            Ok(crypto_result(
+                guion_crypto::x25519_public_key(&seed)
+                    .map(|key| Value::Bytes(Shared::new(key.to_vec()))),
+            ))
+        }
+        CryptoFunction::X25519 => {
+            // Popped in reverse: public key, seed.
+            let Value::Bytes(public_key) = operands.pop().ok_or(TYPE)? else {
+                return Err(TYPE);
+            };
+            let Value::Bytes(seed) = operands.pop().ok_or(TYPE)? else {
+                return Err(TYPE);
+            };
+            Ok(crypto_result(
+                guion_crypto::x25519(&seed, &public_key)
+                    .map(|shared| Value::Bytes(Shared::new(shared.to_vec()))),
+            ))
+        }
+        CryptoFunction::HkdfSha256 => {
+            // Popped in reverse: length, info, salt, key material.
+            let Value::Int(length) = operands.pop().ok_or(TYPE)? else {
+                return Err(TYPE);
+            };
+            let mut parts: Vec<Shared<Vec<u8>>> = Vec::with_capacity(3);
+            for _ in 0..3 {
+                let Value::Bytes(data) = operands.pop().ok_or(TYPE)? else {
+                    return Err(TYPE);
+                };
+                parts.push(data);
+            }
+            // An Int beyond 64 bits is out of range; -1 is refused the same way.
+            let length = length.to_i64().unwrap_or(-1);
+            Ok(crypto_result(
+                guion_crypto::hkdf_sha256(&parts[2], &parts[1], &parts[0], length)
+                    .map(|okm| Value::Bytes(Shared::new(okm))),
+            ))
+        }
+        CryptoFunction::Argon2id => {
+            // Popped in reverse: length, lanes, passes, memory, salt, passphrase.
+            let mut numbers = [0i64; 4];
+            for slot in numbers.iter_mut() {
+                let Value::Int(number) = operands.pop().ok_or(TYPE)? else {
+                    return Err(TYPE);
+                };
+                *slot = number.to_i64().unwrap_or(-1);
+            }
+            let [length, lanes, passes, memory] = numbers;
+            let Value::Bytes(salt) = operands.pop().ok_or(TYPE)? else {
+                return Err(TYPE);
+            };
+            let Value::Bytes(passphrase) = operands.pop().ok_or(TYPE)? else {
+                return Err(TYPE);
+            };
+            Ok(crypto_result(
+                guion_crypto::argon2id(&passphrase, &salt, memory, passes, lanes, length)
+                    .map(|tag| Value::Bytes(Shared::new(tag))),
             ))
         }
         CryptoFunction::DagCborDecode => {

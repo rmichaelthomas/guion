@@ -1,4 +1,4 @@
-//! The beacon cryptography in the browser VM. Every `Crypto` code (0 to 23) and the bit-operation
+//! The beacon cryptography in the browser VM. Every `Crypto` code (0 to 27) and the bit-operation
 //! `Codec` codes (15 to 19) run through the wasm ABI on the same recorded vectors as the native
 //! runtime, and the two must answer identically, including the error codes.
 
@@ -268,6 +268,27 @@ fn browser_crypto_vectors_match_native() {
         "dagcbor decode bytes={\"/\":{\"bytes\":\"AQID\"}}",
         "dagcbor decode non-canonical=E_DAGCBOR_DECODE",
         "dagcbor decode unsorted=E_DAGCBOR_DECODE",
+        // codes 24 to 27: RFC 7748 §5.2 and §6.1, RFC 5869 A.1 to A.3, Argon2id checked against
+        // the reference argon2 CLI and OpenSSL
+        "x25519 rfc7748 5.2 a=c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552",
+        "x25519 rfc7748 5.2 b=95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957",
+        "x25519 public alice=8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+        "x25519 public bob=de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+        "x25519 rfc7748 6.1=4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742",
+        "x25519 low order=E_CRYPTO_INPUT",
+        "x25519 short seed=E_CRYPTO_INPUT",
+        "hkdf rfc5869 1=3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
+        "hkdf rfc5869 2=b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87",
+        "hkdf rfc5869 3=8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
+        "hkdf length 0=E_CRYPTO_INPUT",
+        "hkdf length 8161=E_CRYPTO_INPUT",
+        "argon2id small=c112d2ee6b9d514413f806243187952186e8f19cacab80f20a823d549f111d2c",
+        "argon2id 64 bytes=12561abc4e6582c95625c20872fbae056dcfcffd705e90e3a390eca830b448479d8a7514ca2bf0e8d8a156e1595b53b7f7a6f863b046eec76b4ba4a465d2268a",
+        "argon2id short salt=E_CRYPTO_INPUT",
+        "argon2id little memory=E_CRYPTO_INPUT",
+        "argon2id no passes=E_CRYPTO_INPUT",
+        "argon2id nine lanes=E_CRYPTO_INPUT",
+        "argon2id long output=E_CRYPTO_INPUT",
         // codec 15 to 19
         "and=8",
         "or=14",
