@@ -23,11 +23,11 @@ fn check_method(method: Text) -> Result[Bool, StdError]:
         return Err(frame_error("E_FRAME_VALUE", "method must be pearson, spearman or kendall, not `" + method + "`"))
     return Ok(true)
 
-record Pairs:
+record CorrelationPairs:
     x: Array[f64]
     y: Array[f64]
 
-fn pairs_of(a: Column, b: Column) -> Result[Pairs, StdError]:
+fn pairs_of(a: Column, b: Column) -> Result[CorrelationPairs, StdError]:
     let checked_a = need_number(a)?
     let checked_b = need_number(b)?
     if column_len(a) != column_len(b):
@@ -38,7 +38,7 @@ fn pairs_of(a: Column, b: Column) -> Result[Pairs, StdError]:
     if array_size(both) > 0:
         set x = array_filter(x, both)
         set y = array_filter(y, both)
-    return Ok(Pairs(x, y))
+    return Ok(CorrelationPairs(x, y))
 
 fn center(values: Array[f64]) -> Array[f64]:
     return array_sub_scalar(values, array_mean(values))
