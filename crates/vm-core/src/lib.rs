@@ -5630,6 +5630,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Regex(function) => function.op_name(),
         Op::Xml(function) => function.op_name(),
         Op::Charset(function) => function.op_name(),
+        Op::Parquet(function) => function.op_name(),
         Op::Zstd(function) => function.op_name(),
         Op::Brotli(function) => function.op_name(),
         Op::Deflate(function) => function.op_name(),

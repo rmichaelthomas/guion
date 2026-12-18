@@ -20,7 +20,7 @@
 //! the verifier, which simulates every instruction's types; only the targets need a table here.
 
 use crate::{effects, terms};
-use guion_model::{Artifact, Op, ProcessFunction};
+use guion_model::{Artifact, Op, ParquetFunction, ProcessFunction};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -146,6 +146,12 @@ fn sink_target(op: &Op, artifact: &Artifact, operands: &[Abs]) -> Target {
         | Op::ParquetRows
         | Op::ParquetReadColumns
         | Op::ParquetWriteColumns
+        | Op::Parquet(
+            ParquetFunction::Schema
+            | ParquetFunction::Rows
+            | ParquetFunction::ReadColumns
+            | ParquetFunction::WriteColumns,
+        )
         | Op::LogAppend
         | Op::SqliteOpen
         | Op::Fs(_)

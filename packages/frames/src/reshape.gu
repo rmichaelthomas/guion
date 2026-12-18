@@ -46,8 +46,8 @@ fn sorted_distinct(column: Column) -> Result[List[Column], StdError]:
 # integer column into floats), the new column names are the cell text of the `columns` values,
 # and a missing value in `index` or `columns` is `E_FRAME_VALUE` (pandas makes it a label).
 pub fn frame_pivot(frame: Frame, index: Text, columns: Text, values: Text) -> Result[Frame, StdError]:
-    let icol = frame_column(frame, index)?
-    let ccol = frame_column(frame, columns)?
+    let icol = frame_key_column(frame, index)?
+    let ccol = frame_key_column(frame, columns)?
     let vcol = frame_column(frame, values)?
     if column_missing(icol) > 0:
         return Err(missing_label("index", icol))

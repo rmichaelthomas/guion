@@ -1,0 +1,72 @@
+column roll_num struct
+{"min":190406409000602,"max":190407175004000,"mean":190406671229999,"count":495,"sum":94251302258849568,"variance":0}
+column PC_CUR struct
+{"min":115,"max":742,"mean":416,"count":495,"sum":206195,"variance":10374}
+column CVA_2012 struct
+{"min":737,"max":32150509,"mean":2401239,"count":495,"sum":1188613496,"variance":12977533288261}
+column CVA_2016 struct
+{"min":1000,"max":35195000,"mean":3519838,"count":495,"sum":1742320297,"variance":24581100553044}
+column BIA_3 struct
+{"min":f:0.0,"max":f:0.0,"mean":f:0.0,"count":0,"sum":f:0.0,"variance":f:0.0}
+column BIA_4 struct
+{"min":f:0.0,"max":f:0.0,"mean":f:0.0,"count":0,"sum":f:0.0,"variance":f:0.0}
+column ACTUAL_FRONTAGE struct
+{"min":f:0.0,"max":f:658.63,"mean":f:57.76452991452993,"count":351,"sum":f:20275.350000000006,"variance":f:6310.500499135526}
+column ACTUAL_DEPTH struct
+{"min":f:0.0,"max":f:312.16,"mean":f:49.40901785714286,"count":336,"sum":f:16601.43,"variance":f:3214.842695450431}
+column ACTUAL_LOT_SIZE struct
+{"min":f:0.0,"max":f:74136.0,"mean":f:6162.133196721318,"count":366,"sum":f:2255340.7500000023,"variance":f:104255249.59826614}
+column GLA struct
+{"min":f:0.0,"max":f:523800.0,"mean":f:19484.146706586827,"count":334,"sum":f:6507705.0,"variance":f:3563198650.906335}
+column SOURCE_GLA struct
+{"min":f:2628.0,"max":f:16085.0,"mean":f:6698.8,"count":10,"sum":f:66988.0,"variance":f:28540252.400000002}
+column IPS_GLA struct
+{"min":f:288.0,"max":f:1985.0,"mean":f:1285.0,"count":4,"sum":f:5140.0,"variance":f:509875.3333333333}
+column GLA_ALL struct
+{"min":f:0.0,"max":f:523800.0,"mean":f:18907.566091954024,"count":348,"sum":f:6579833.0,"variance":f:3428378496.7881336}
+column bia struct
+{"min":0,"max":1,"mean":0,"count":495,"sum":452,"variance":0}
+column EFFECTIVE_LOT_SIZE struct
+{"min":f:0.0,"max":f:64749.63000000001,"mean":f:4951.024888352274,"count":352,"sum":f:1742760.7607000005,"variance":f:81195383.98823886}
+column effective_lot_area struct
+{"min":f:0.0,"max":f:2.8000000000000003,"mean":f:0.14237550619122732,"count":352,"sum":f:50.11617817931202,"variance":f:0.07516922114035923}
+column EFFECTIVE_FRONTAGE struct
+{"min":f:0.0,"max":f:658063.0,"mean":f:1991.3067846607655,"count":339,"sum":f:675052.9999999995,"variance":f:1277234044.0126908}
+column EFFECTIVE_DEPTH struct
+{"min":f:0.0,"max":f:300.7,"mean":f:65.32364985163204,"count":337,"sum":f:22014.069999999996,"variance":f:3904.805190507992}
+column rw_area_tot struct
+{"min":f:0.0,"max":f:18169.0,"mean":f:1528.077097505669,"count":441,"sum":f:673882.0,"variance":f:6122348.621315204}
+column effective_lot_sqft struct
+{"min":f:0.0,"max":f:121968.0,"mean":f:6201.877049689864,"count":352,"sum":f:2183060.721490832,"variance":f:142631612.6463931}
+column dup struct
+{"min":0,"max":0,"mean":0,"count":495,"sum":0,"variance":0}
+column nonCTXT struct
+{"min":0,"max":0,"mean":0,"count":495,"sum":0,"variance":0}
+column vacantland struct
+{"min":0,"max":0,"mean":0,"count":495,"sum":0,"variance":0}
+column parkingbillboard struct
+{"min":0,"max":0,"mean":0,"count":495,"sum":0,"variance":0}
+column cvalte10 struct
+{"min":0,"max":0,"mean":0,"count":495,"sum":0,"variance":0}
+column condootherhotel struct
+{"min":0,"max":0,"mean":0,"count":495,"sum":0,"variance":0}
+column calculated_lot_size struct
+{"min":f:0.0,"max":f:100.0,"mean":f:1.2345679012345678,"count":81,"sum":f:100.0,"variance":f:123.45679012345684}
+column calculated_efflot_size struct
+{"min":f:0.0,"max":f:4172.084000000002,"mean":f:42.29786138613863,"count":101,"sum":f:4272.084000000002,"variance":f:172355.84886194076}
+column missingsite struct
+{"min":0,"max":1,"mean":0,"count":495,"sum":208,"variance":0}
+column missinggla struct
+{"min":0,"max":1,"mean":0,"count":495,"sum":44,"variance":0}
+column missingsitegla struct
+{"min":0,"max":0,"mean":0,"count":495,"sum":0,"variance":0}
+column actual_lot_size_sqft struct
+{"min":f:0.0,"max":f:121968.0,"mean":f:8685.222814207653,"count":366,"sum":f:3178791.550000001,"variance":f:243347757.98270744}
+column lotsize_sqft struct
+{"min":f:0.0,"max":f:121968.0,"mean":f:8841.174394454862,"count":364,"sum":f:3218187.4795815693,"variance":f:244563632.41811454}
+column count struct
+{"min":1,"max":1,"mean":1,"count":495,"sum":495,"variance":0}
+column ul_observation_date struct
+{"min":1608822900000000000,"max":1608822900000000000,"mean":0,"count":495,"sum":0,"variance":0}
+column ul_tz_offset_minutes_ul_observation_date struct
+{"min":0,"max":0,"mean":0,"count":495,"sum":0,"variance":0}

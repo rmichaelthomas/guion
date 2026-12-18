@@ -2,9 +2,21 @@
 # A `timestamp` column keeps microseconds since 1970-01-01 UTC in `ints`, as `i64` does.
 # Unused storage fields hold empty arrays. `valid` is the missing-value mask; an empty
 # mask means no value is missing.
+#
+# Four more kinds hold values that are not one number, flag or text, laid out as Arrow lays them
+# out. `bytes` keeps all the bytes in `data` and where each value ends in `offsets` (one more
+# offset than rows, the first 0). `list` keeps `offsets` into its one child column (the elements
+# of every row, one after another). `map` keeps `offsets` into two children, the keys and then
+# the values of every entry. `struct` keeps one child column per field, each as long as the
+# column itself, and no offsets. A child is itself a column, so a list of structs of lists nests
+# to any depth. What a missing row holds underneath is not looked at: not by equality, not by
+# display, not by any writer.
 
 pub import "std:types"
 import "std:time"
+import "std:encoding"
+import "std:json"
+import "std:text"
 
 pub record Column:
     name: Text
@@ -15,6 +27,9 @@ pub record Column:
     codes: Array[i64]
     dictionary: List[Text]
     valid: Array[bool]
+    offsets: Array[i64]
+    data: Bytes
+    children: List[Column]
 
 pub fn frame_error(code: Text, message: Text) -> StdError:
     return StdError(code, message, "", 0, 0)
@@ -32,6 +47,13 @@ fn no_texts() -> List[Text]:
     let none: List[Text] = []
     return none
 
+fn no_data() -> Bytes:
+    return bytes_from_text("")
+
+fn no_children() -> List[Column]:
+    let none: List[Column] = []
+    return none
+
 # Normalizes a mask: an all-true mask is stored as the empty mask.
 fn tidy_valid(valid: Array[bool]) -> Array[bool]:
     if array_size(valid) == 0 or array_all(valid):
@@ -39,25 +61,25 @@ fn tidy_valid(valid: Array[bool]) -> Array[bool]:
     return valid
 
 pub fn column_from_i64(name: Text, values: Array[i64], valid: Array[bool]) -> Column:
-    return Column(name, "i64", values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid))
+    return Column(name, "i64", values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children())
 
 pub fn column_from_f64(name: Text, values: Array[f64], valid: Array[bool]) -> Column:
-    return Column(name, "f64", no_ints(), values, no_flags(), no_ints(), no_texts(), tidy_valid(valid))
+    return Column(name, "f64", no_ints(), values, no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children())
 
 pub fn column_from_bool(name: Text, values: Array[bool], valid: Array[bool]) -> Column:
-    return Column(name, "bool", no_ints(), no_floats(), values, no_ints(), no_texts(), tidy_valid(valid))
+    return Column(name, "bool", no_ints(), no_floats(), values, no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children())
 
 # A timestamp column: microseconds since 1970-01-01 00:00:00 UTC, with the missing-value mask.
 pub fn column_from_timestamp(name: Text, values: Array[i64], valid: Array[bool]) -> Column:
-    return Column(name, "timestamp", values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid))
+    return Column(name, "timestamp", values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children())
 
 # A column of the integer-stored kind `kind` (`i64` or `timestamp`).
 fn ints_column(name: Text, kind: Text, values: Array[i64], valid: Array[bool]) -> Column:
-    return Column(name, kind, values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid))
+    return Column(name, kind, values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children())
 
 # A text column from codes known to be in range.
 fn text_column(name: Text, codes: Array[i64], dictionary: List[Text], valid: Array[bool]) -> Column:
-    return Column(name, "text", no_ints(), no_floats(), no_flags(), codes, dictionary, tidy_valid(valid))
+    return Column(name, "text", no_ints(), no_floats(), no_flags(), codes, dictionary, tidy_valid(valid), no_ints(), no_data(), no_children())
 
 # A text column from codes into `dictionary`; a missing slot holds code 0 (whatever code is
 # passed there is replaced by 0). A present row whose code is outside `0..len(dictionary)`,
@@ -182,6 +204,10 @@ pub fn column_len(column: Column) -> Int:
         return array_size(column.floats)
     if column.kind == "bool":
         return array_size(column.flags)
+    if column.kind == "bytes" or column.kind == "list" or column.kind == "map":
+        return array_size(column.offsets) - 1
+    if column.kind == "struct":
+        return column_len(column.children[0])
     return array_size(column.codes)
 
 # The full missing-value mask: true where a value is present.
@@ -196,7 +222,7 @@ pub fn column_missing(column: Column) -> Int:
     return column_len(column) - array_count(column.valid)
 
 pub fn column_rename(column: Column, name: Text) -> Column:
-    return Column(name, column.kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column.valid)
+    return Column(name, column.kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column.valid, column.offsets, column.data, column.children)
 
 pub fn column_ints(column: Column) -> Array[i64]:
     return column.ints
@@ -386,10 +412,7 @@ pub fn column_timestamp_texts(column: Column, joiner: Text) -> List[Text]:
         set row = row + 1
     return texts
 
-# The value at `row` as display text; `NA` when missing. A timestamp shows to the second, with
-# its fraction (six digits) when it has one; `column_timestamp_texts` formats a whole column
-# as pandas does.
-pub fn column_cell_text(column: Column, row: Int) -> Text:
+fn scalar_cell_text(column: Column, row: Int) -> Text:
     if not present(column, row):
         return "NA"
     if column.kind == "timestamp":
@@ -407,13 +430,152 @@ pub fn column_cell_text(column: Column, row: Int) -> Text:
         return "false"
     return column.dictionary[array_get(column.codes, row)]
 
+fn joined(parts: List[Text]) -> Text:
+    return text_join_native(parts, ", ")
+
+fn value_text(column: Column, row: Int, inner: Bool) -> Text:
+    if not present(column, row):
+        return "NA"
+    if column.kind == "bytes":
+        return "0x" + hex_encode(bytes_slice(column.data, array_get(column.offsets, row), array_get(column.offsets, row + 1)))
+    if column.kind == "list":
+        var parts: List[Text] = []
+        var at = array_get(column.offsets, row)
+        while at < array_get(column.offsets, row + 1):
+            set parts = list_push(parts, value_text(column.children[0], at, true))
+            set at = at + 1
+        return "[" + joined(parts) + "]"
+    if column.kind == "map":
+        var parts: List[Text] = []
+        var at = array_get(column.offsets, row)
+        while at < array_get(column.offsets, row + 1):
+            set parts = list_push(parts, value_text(column.children[0], at, true) + ": " + value_text(column.children[1], at, true))
+            set at = at + 1
+        return "{" + joined(parts) + "}"
+    if column.kind == "struct":
+        var parts: List[Text] = []
+        for child in column.children:
+            set parts = list_push(parts, child.name + ": " + value_text(child, row, true))
+        return "{" + joined(parts) + "}"
+    if inner and column.kind == "text":
+        return json_stringify(json_text(column.dictionary[array_get(column.codes, row)]))
+    return scalar_cell_text(column, row)
+
+# The value at `row` as display text; `NA` when missing. A timestamp shows to the second, with
+# its fraction (six digits) when it has one; `column_timestamp_texts` formats a whole column
+# as pandas does. A `bytes` value shows as `0x` and its hexadecimal digits, a `list` as
+# `[1, 2]`, a `struct` as `{a: 1, b: "x"}` and a `map` as `{1: "x", 2: "y"}`; text inside one of
+# them is quoted, and a missing value inside one is `NA`.
+pub fn column_cell_text(column: Column, row: Int) -> Text:
+    return value_text(column, row, false)
+
+# The JSON text of the value at `row`: `null` when missing; a `list` is an array, a `struct` an
+# object of its fields, a `map` an object whose keys are its keys' display text (text keys as
+# they are), `bytes` the string `"0x"` and its hexadecimal digits, and a timestamp an ISO 8601
+# string.
+pub fn column_json_cell(column: Column, row: Int) -> Text:
+    if not present(column, row):
+        return "null"
+    if column.kind == "i64":
+        return int_to_text(array_get(column.ints, row))
+    if column.kind == "f64":
+        return float_cell(array_get(column.floats, row))
+    if column.kind == "bool":
+        if array_get(column.flags, row):
+            return "true"
+        return "false"
+    if column.kind == "text":
+        return json_stringify(json_text(column.dictionary[array_get(column.codes, row)]))
+    if column.kind == "timestamp":
+        var style = 2
+        if array_get(column.ints, row) % 1000 != 0:
+            set style = 3
+        return json_stringify(json_text(timestamp_text(array_get(column.ints, row), style, "T")))
+    if column.kind == "bytes":
+        return json_stringify(json_text(value_text(column, row, false)))
+    var parts: List[Text] = []
+    if column.kind == "list":
+        var at = array_get(column.offsets, row)
+        while at < array_get(column.offsets, row + 1):
+            set parts = list_push(parts, column_json_cell(column.children[0], at))
+            set at = at + 1
+        return "[" + text_join_native(parts, ",") + "]"
+    if column.kind == "map":
+        var at = array_get(column.offsets, row)
+        let keys = column.children[0]
+        while at < array_get(column.offsets, row + 1):
+            var key = value_text(keys, at, false)
+            if keys.kind == "text":
+                set key = keys.dictionary[array_get(keys.codes, at)]
+            set parts = list_push(parts, json_stringify(json_text(key)) + ":" + column_json_cell(column.children[1], at))
+            set at = at + 1
+        return "{" + text_join_native(parts, ",") + "}"
+    for child in column.children:
+        set parts = list_push(parts, json_stringify(json_text(child.name)) + ":" + column_json_cell(child, row))
+    return "{" + text_join_native(parts, ",") + "}"
+
 fn take_mask(valid: Array[bool], rows: Array[i64]) -> Array[bool]:
     if array_size(valid) == 0:
         return valid
     return array_take(valid, rows)
 
+fn nested_kind(kind: Text) -> Bool:
+    return kind == "bytes" or kind == "list" or kind == "map" or kind == "struct"
+
+# True for the kinds that hold other columns: `list`, `struct` and `map`.
+pub fn column_is_nested(column: Column) -> Bool:
+    return column.kind == "list" or column.kind == "struct" or column.kind == "map"
+
+fn range_counts(offsets: Array[i64], rows: Array[i64]) -> Array[i64]:
+    let size = array_size(offsets) - 1
+    return array_sub(array_take(array_slice(offsets, 1, size + 1), rows), array_take(array_slice(offsets, 0, size), rows))
+
+fn range_offsets(offsets: Array[i64], rows: Array[i64]) -> Array[i64]:
+    return array_concat([array_i64([0]), array_cumsum(range_counts(offsets, rows))])
+
+# The positions in the inner values of the ranges of `rows`, one range after another.
+fn range_picks(offsets: Array[i64], rows: Array[i64]) -> Array[i64]:
+    let size = array_size(offsets) - 1
+    let starts = array_take(array_slice(offsets, 0, size), rows)
+    let counts = range_counts(offsets, rows)
+    var parts: List[Array[i64]] = [array_i64_zeros([0])]
+    var at = 0
+    while at < array_size(rows):
+        let count = array_get(counts, at)
+        if count > 0:
+            let from = array_get(starts, at)
+            set parts = list_push(parts, array_i64_range(from, from + count, 1))
+        set at = at + 1
+    return array_concat(parts)
+
+fn nested_column(name: Text, kind: Text, valid: Array[bool], offsets: Array[i64], data: Bytes, children: List[Column]) -> Column:
+    return Column(name, kind, no_ints(), no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), offsets, data, children)
+
+fn take_nested(column: Column, rows: Array[i64]) -> Column:
+    let valid = take_mask(column.valid, rows)
+    var kids = no_children()
+    if column.kind == "struct":
+        for child in column.children:
+            set kids = list_push(kids, column_take(child, rows))
+        return nested_column(column.name, "struct", valid, no_ints(), no_data(), kids)
+    let offsets = range_offsets(column.offsets, rows)
+    if column.kind == "bytes":
+        var pieces: List[Bytes] = []
+        var at = 0
+        while at < array_size(rows):
+            let row = array_get(rows, at)
+            set pieces = list_push(pieces, bytes_slice(column.data, array_get(column.offsets, row), array_get(column.offsets, row + 1)))
+            set at = at + 1
+        return nested_column(column.name, "bytes", valid, offsets, bytes_join(pieces), kids)
+    let picks = range_picks(column.offsets, rows)
+    for child in column.children:
+        set kids = list_push(kids, column_take(child, picks))
+    return nested_column(column.name, column.kind, valid, offsets, no_data(), kids)
+
 # Rows by index; every index must be in range.
 pub fn column_take(column: Column, rows: Array[i64]) -> Column:
+    if nested_kind(column.kind):
+        return take_nested(column, rows)
     if column.kind == "i64" or column.kind == "timestamp":
         return ints_column(column.name, column.kind, array_take(column.ints, rows), take_mask(column.valid, rows))
     if column.kind == "f64":
@@ -422,11 +584,29 @@ pub fn column_take(column: Column, rows: Array[i64]) -> Column:
         return column_from_bool(column.name, array_take(column.flags, rows), take_mask(column.valid, rows))
     return text_column(column.name, array_take(column.codes, rows), column.dictionary, take_mask(column.valid, rows))
 
+fn take_or_missing_nested(column: Column, rows: Array[i64], found: Array[bool]) -> Column:
+    let count = array_size(rows)
+    if column_len(column) == 0:
+        let valid = array_bool_zeros([count])
+        var kids = no_children()
+        if column.kind == "struct":
+            for child in column.children:
+                set kids = list_push(kids, column_take_or_missing(child, rows))
+            return nested_column(column.name, "struct", valid, no_ints(), no_data(), kids)
+        for child in column.children:
+            set kids = list_push(kids, column_take(child, array_i64_zeros([0])))
+        return nested_column(column.name, column.kind, valid, array_i64_zeros([count + 1]), no_data(), kids)
+    let safe = array_clip(rows, 0, column_len(column) - 1)
+    let taken = column_take(column, safe)
+    return nested_column(column.name, column.kind, array_and(found, column_valid(taken)), taken.offsets, taken.data, taken.children)
+
 # Rows by index where -1 gives a missing value (unmatched rows of a left join).
 pub fn column_take_or_missing(column: Column, rows: Array[i64]) -> Column:
     let found = array_ge_scalar(rows, 0)
     if array_all(found):
         return column_take(column, rows)
+    if nested_kind(column.kind):
+        return take_or_missing_nested(column, rows, found)
     let count = array_size(rows)
     if column_len(column) == 0:
         let valid = array_bool_zeros([count])
@@ -454,6 +634,8 @@ fn filter_mask(valid: Array[bool], mask: Array[bool]) -> Array[bool]:
     return array_filter(valid, mask)
 
 pub fn column_filter(column: Column, mask: Array[bool]) -> Column:
+    if nested_kind(column.kind):
+        return take_nested(column, array_filter(array_i64_range(0, column_len(column), 1), mask))
     if column.kind == "i64" or column.kind == "timestamp":
         return ints_column(column.name, column.kind, array_filter(column.ints, mask), filter_mask(column.valid, mask))
     if column.kind == "f64":
@@ -568,3 +750,242 @@ pub fn column_mean(column: Column) -> Option[Float64]:
 
 pub fn column_count(column: Column) -> Int:
     return column_len(column) - column_missing(column)
+
+fn shape_error(name: Text, message: Text) -> StdError:
+    return frame_error("E_FRAME_SHAPE", "column `" + name + "` " + message)
+
+# The number of rows `offsets` describes over `inner` inner values: they start at 0, never go
+# down and end at `inner`.
+fn check_offsets(name: Text, offsets: Array[i64], inner: Int) -> Result[Int, StdError]:
+    let size = array_size(offsets)
+    if size == 0 or array_get(offsets, 0) != 0:
+        return Err(shape_error(name, "needs offsets that start at 0"))
+    if size > 1 and not array_all(array_ge(array_slice(offsets, 1, size), array_slice(offsets, 0, size - 1))):
+        return Err(shape_error(name, "has offsets that go down"))
+    if array_get(offsets, size - 1) != inner:
+        return Err(shape_error(name, "has offsets that end at " + int_to_text(array_get(offsets, size - 1)) + " and " + int_to_text(inner) + " inner values"))
+    return Ok(size - 1)
+
+fn check_mask(name: Text, valid: Array[bool], rows: Int) -> Result[Int, StdError]:
+    if array_size(valid) != 0 and array_size(valid) != rows:
+        return Err(shape_error(name, "has " + int_to_text(rows) + " rows and a mask of " + int_to_text(array_size(valid)) + " values"))
+    return Ok(rows)
+
+# A `bytes` column: `offsets` has one more entry than there are rows, starts at 0, never goes
+# down and ends at the size of `data`; row `r` is `data` from `offsets[r]` up to `offsets[r + 1]`.
+# A missing row (`valid` false) holds whatever bytes the offsets give it. `E_FRAME_SHAPE` for
+# offsets that do not fit or a mask of the wrong length.
+pub fn column_from_bytes(name: Text, offsets: Array[i64], data: Bytes, valid: Array[bool]) -> Result[Column, StdError]:
+    let rows = check_offsets(name, offsets, len(data))?
+    let checked = check_mask(name, valid, rows)?
+    return Ok(nested_column(name, "bytes", valid, offsets, data, no_children()))
+
+pub fn column_bytes(name: Text, values: List[Bytes]) -> Column:
+    var offsets: List[Int] = [0]
+    var total = 0
+    for value in values:
+        set total = total + len(value)
+        set offsets = list_push(offsets, total)
+    return nested_column(name, "bytes", no_flags(), array_i64(offsets), bytes_join(values), no_children())
+
+pub fn column_bytes_opt(name: Text, values: List[Option[Bytes]]) -> Column:
+    var pieces: List[Bytes] = []
+    var valid: List[Bool] = []
+    for value in values:
+        match value:
+            Some(item):
+                set pieces = list_push(pieces, item)
+                set valid = list_push(valid, true)
+            None:
+                set pieces = list_push(pieces, no_data())
+                set valid = list_push(valid, false)
+    let made = column_bytes(name, pieces)
+    return nested_column(name, "bytes", array_bool(valid), made.offsets, made.data, no_children())
+
+# A `list` column: row `r` holds the elements of `child` from `offsets[r]` up to `offsets[r + 1]`
+# (see `column_from_bytes` for the offsets). The child's own name is kept; a missing element
+# in the child is a missing element of the list.
+pub fn column_from_list(name: Text, offsets: Array[i64], child: Column, valid: Array[bool]) -> Result[Column, StdError]:
+    let rows = check_offsets(name, offsets, column_len(child))?
+    let checked = check_mask(name, valid, rows)?
+    return Ok(nested_column(name, "list", valid, offsets, no_data(), [child]))
+
+# A `map` column: row `r` holds the entries of `keys` and `values` from `offsets[r]` up to
+# `offsets[r + 1]`. A key is never missing (`E_FRAME_SHAPE`).
+pub fn column_from_map(name: Text, offsets: Array[i64], keys: Column, values: Column, valid: Array[bool]) -> Result[Column, StdError]:
+    if column_len(keys) != column_len(values):
+        return Err(shape_error(name, "has " + int_to_text(column_len(keys)) + " keys and " + int_to_text(column_len(values)) + " values"))
+    if column_missing(keys) > 0:
+        return Err(shape_error(name, "has a missing key"))
+    let rows = check_offsets(name, offsets, column_len(keys))?
+    let checked = check_mask(name, valid, rows)?
+    return Ok(nested_column(name, "map", valid, offsets, no_data(), [keys, values]))
+
+# A `struct` column: one child column per field, each as long as the struct column, with
+# different names. `E_FRAME_SHAPE` for no field, fields of different lengths or two fields of one
+# name.
+pub fn column_from_struct(name: Text, fields: List[Column], valid: Array[bool]) -> Result[Column, StdError]:
+    if len(fields) == 0:
+        return Err(shape_error(name, "is a struct with no field"))
+    let rows = column_len(fields[0])
+    var seen: Map[Text, Int] = {}
+    for field in fields:
+        if column_len(field) != rows:
+            return Err(shape_error(name, "has " + int_to_text(rows) + " rows and its field `" + field.name + "` has " + int_to_text(column_len(field))))
+        if map_has(seen, field.name):
+            return Err(shape_error(name, "has two fields named `" + field.name + "`"))
+        set seen = map_set(seen, field.name, 1)
+    let checked = check_mask(name, valid, rows)?
+    return Ok(nested_column(name, "struct", valid, no_ints(), no_data(), fields))
+
+fn list_of(name: Text, offsets: List[Int], child: Column) -> Column:
+    return nested_column(name, "list", no_flags(), array_i64(offsets), no_data(), [child])
+
+# A `list` column of integers from one list of integers per row.
+pub fn column_list_i64(name: Text, rows: List[List[Int]]) -> Column:
+    var offsets: List[Int] = [0]
+    var items: List[Int] = []
+    for row in rows:
+        for item in row:
+            set items = list_push(items, item)
+        set offsets = list_push(offsets, len(items))
+    return list_of(name, offsets, column_i64("element", items))
+
+pub fn column_list_f64(name: Text, rows: List[List[Float64]]) -> Column:
+    var offsets: List[Int] = [0]
+    var items: List[Float64] = []
+    for row in rows:
+        for item in row:
+            set items = list_push(items, item)
+        set offsets = list_push(offsets, len(items))
+    return list_of(name, offsets, column_f64("element", items))
+
+pub fn column_list_bool(name: Text, rows: List[List[Bool]]) -> Column:
+    var offsets: List[Int] = [0]
+    var items: List[Bool] = []
+    for row in rows:
+        for item in row:
+            set items = list_push(items, item)
+        set offsets = list_push(offsets, len(items))
+    return list_of(name, offsets, column_bool("element", items))
+
+pub fn column_list_text(name: Text, rows: List[List[Text]]) -> Column:
+    var offsets: List[Int] = [0]
+    var items: List[Text] = []
+    for row in rows:
+        for item in row:
+            set items = list_push(items, item)
+        set offsets = list_push(offsets, len(items))
+    return list_of(name, offsets, column_text("element", items))
+
+# The offsets of a `bytes`, `list` or `map` column (one more than there are rows); empty for
+# the other kinds.
+pub fn column_offsets(column: Column) -> Array[i64]:
+    return column.offsets
+
+# All the bytes of a `bytes` column, one value after another; empty for the other kinds.
+pub fn column_data(column: Column) -> Bytes:
+    return column.data
+
+# The child columns: a `list`'s element column, a `map`'s keys and values, a `struct`'s fields;
+# none for the other kinds.
+pub fn column_children(column: Column) -> List[Column]:
+    return column.children
+
+pub fn column_get_bytes(column: Column, row: Int) -> Option[Bytes]:
+    if column.kind != "bytes" or not present(column, row):
+        return None
+    return Some(bytes_slice(column.data, array_get(column.offsets, row), array_get(column.offsets, row + 1)))
+
+fn row_picks(column: Column, row: Int) -> Array[i64]:
+    return array_i64_range(array_get(column.offsets, row), array_get(column.offsets, row + 1), 1)
+
+# The elements of the `list` at `row` as a column named like the list; `None` for a missing row
+# or another kind.
+pub fn column_get_list(column: Column, row: Int) -> Option[Column]:
+    if column.kind != "list" or not present(column, row):
+        return None
+    return Some(column_rename(column_take(column.children[0], row_picks(column, row)), column.name))
+
+# The fields of the `struct` at `row`: each field's name to a one-row column holding its value.
+# `None` for a missing row or another kind.
+pub fn column_get_struct(column: Column, row: Int) -> Option[Map[Text, Column]]:
+    if column.kind != "struct" or not present(column, row):
+        return None
+    var fields: Map[Text, Column] = {}
+    for child in column.children:
+        set fields = map_set(fields, child.name, column_take(child, array_i64([row])))
+    return Some(fields)
+
+# The entries of the `map` at `row` as a `struct` column with the fields `key` and `value`, one
+# row an entry, named like the map. `None` for a missing row or another kind.
+pub fn column_get_map(column: Column, row: Int) -> Option[Column]:
+    if column.kind != "map" or not present(column, row):
+        return None
+    let picks = row_picks(column, row)
+    let keys = column_rename(column_take(column.children[0], picks), "key")
+    let values = column_rename(column_take(column.children[1], picks), "value")
+    return Some(nested_column(column.name, "struct", no_flags(), no_ints(), no_data(), [keys, values]))
+
+fn element_equal(a: Column, i: Int, b: Column, j: Int) -> Bool:
+    let here = present(a, i)
+    if here != present(b, j):
+        return false
+    if not here:
+        return true
+    if a.kind != b.kind:
+        return false
+    if a.kind == "i64" or a.kind == "timestamp":
+        return array_get(a.ints, i) == array_get(b.ints, j)
+    if a.kind == "f64":
+        return array_get(a.floats, i) == array_get(b.floats, j)
+    if a.kind == "bool":
+        return array_get(a.flags, i) == array_get(b.flags, j)
+    if a.kind == "text":
+        return a.dictionary[array_get(a.codes, i)] == b.dictionary[array_get(b.codes, j)]
+    if a.kind == "bytes":
+        return bytes_slice(a.data, array_get(a.offsets, i), array_get(a.offsets, i + 1)) == bytes_slice(b.data, array_get(b.offsets, j), array_get(b.offsets, j + 1))
+    if a.kind == "struct":
+        if len(a.children) != len(b.children):
+            return false
+        var at = 0
+        while at < len(a.children):
+            if a.children[at].name != b.children[at].name or not element_equal(a.children[at], i, b.children[at], j):
+                return false
+            set at = at + 1
+        return true
+    let first = array_get(a.offsets, i)
+    let count = array_get(a.offsets, i + 1) - first
+    if count != array_get(b.offsets, j + 1) - array_get(b.offsets, j):
+        return false
+    let other = array_get(b.offsets, j)
+    var step = 0
+    while step < count:
+        var at = 0
+        while at < len(a.children):
+            if not element_equal(a.children[at], first + step, b.children[at], other + step):
+                return false
+            set at = at + 1
+        set step = step + 1
+    return true
+
+# Whether two columns have the same name, kind, length and values. A missing value equals a
+# missing value, whatever a missing row holds underneath; a struct's fields must have the same
+# names in the same order, and a list, map or struct is compared value by value, to any depth.
+pub fn column_equal(a: Column, b: Column) -> Bool:
+    if a.name != b.name or a.kind != b.kind or column_len(a) != column_len(b):
+        return false
+    if not array_equal(column_valid(a), column_valid(b)):
+        return false
+    if a.kind == "i64" or a.kind == "timestamp":
+        return array_equal(array_where(column_valid(a), a.ints, array_i64_zeros([column_len(a)])), array_where(column_valid(b), b.ints, array_i64_zeros([column_len(b)])))
+    if a.kind == "f64":
+        return array_equal(array_where(column_valid(a), a.floats, array_f64_zeros([column_len(a)])), array_where(column_valid(b), b.floats, array_f64_zeros([column_len(b)])))
+    if a.kind == "bool":
+        return array_equal(array_where(column_valid(a), a.flags, array_bool_zeros([column_len(a)])), array_where(column_valid(b), b.flags, array_bool_zeros([column_len(b)])))
+    var row = 0
+    while row < column_len(a):
+        if not element_equal(a, row, b, row):
+            return false
+        set row = row + 1
+    return true

@@ -40,8 +40,8 @@ pub fn frame_join(left: Frame, right: Frame, keys: List[Text], how: Text) -> Res
     var missing = array_bool_zeros([left_rows + right_rows])
     var is_key: Map[Text, Int] = {}
     for key in keys:
-        let a = frame_column(left, key)?
-        let b = frame_column(right, key)?
+        let a = frame_key_column(left, key)?
+        let b = frame_key_column(right, key)?
         if column_kind(a) != column_kind(b):
             return Err(frame_error("E_FRAME_KIND", "key `" + key + "` is " + column_kind(a) + " on the left and " + column_kind(b) + " on the right"))
         set is_key = map_set(is_key, key, 1)

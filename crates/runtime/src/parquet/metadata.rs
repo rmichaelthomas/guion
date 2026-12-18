@@ -231,8 +231,28 @@ pub struct ColumnChunk {
     pub file_path: Option<String>,
     pub file_offset: i64,
     pub meta: Option<ColumnMetaData>,
-    /// Whether the chunk carries column encryption metadata.
-    pub encrypted: bool,
+    /// How the chunk is encrypted, when it is.
+    pub crypto: Option<ColumnCrypto>,
+    /// The column metadata, encrypted with the column's key, in place of `meta`.
+    pub encrypted_meta: Option<Vec<u8>>,
+}
+
+/// The encryption of one column chunk: with the footer key (`path` is `None`) or with a key of its
+/// own, named by the column's path and an opaque `key_metadata`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ColumnCrypto {
+    pub path: Option<Vec<String>>,
+    pub key_metadata: Vec<u8>,
+}
+
+/// The algorithm a file is encrypted with (`EncryptionAlgorithm`): `AES_GCM_V1`, or
+/// `AES_GCM_CTR_V1` when `ctr` is set (data pages in CTR mode, every other module in GCM).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EncryptionAlgorithm {
+    pub ctr: bool,
+    pub aad_prefix: Option<Vec<u8>>,
+    pub aad_file_unique: Vec<u8>,
+    pub supply_aad_prefix: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -240,6 +260,7 @@ pub struct RowGroup {
     pub columns: Vec<ColumnChunk>,
     pub total_byte_size: i64,
     pub num_rows: i64,
+    pub ordinal: Option<i16>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -249,8 +270,10 @@ pub struct FileMetaData {
     pub num_rows: i64,
     pub row_groups: Vec<RowGroup>,
     pub created_by: Option<String>,
-    /// Whether the footer names an encryption algorithm (a file with a plaintext footer).
-    pub encrypted: bool,
+    /// The algorithm the footer names (a file with a plaintext footer that has encrypted columns).
+    pub encryption: Option<EncryptionAlgorithm>,
+    /// What a reader needs to find the footer key of a file with a plaintext footer.
+    pub footer_key_metadata: Vec<u8>,
 }
 
 /// Reads a struct's fields, handing each to `each` with the reader; `each` returns whether it
@@ -480,10 +503,36 @@ fn read_column_chunk(reader: &mut Reader<'_>) -> Result<ColumnChunk> {
                 expect(kind, &[thrift::T_STRUCT], "meta_data")?;
                 chunk.meta = Some(read_column_metadata(reader)?);
             }
-            8 | 9 => {
-                chunk.encrypted = true;
-                return Ok(false);
+            8 => {
+                expect(kind, &[thrift::T_STRUCT], "crypto_metadata")?;
+                let mut crypto = ColumnCrypto::default();
+                read_struct(reader, |reader, id, kind| {
+                    match id {
+                        // ENCRYPTION_WITH_FOOTER_KEY
+                        1 => reader.skip(kind)?,
+                        2 => {
+                            let mut path = Vec::new();
+                            read_struct(reader, |reader, id, kind| {
+                                match id {
+                                    1 => {
+                                        path = read_list(reader, kind, "path_in_schema", |r| {
+                                            r.string()
+                                        })?
+                                    }
+                                    2 => crypto.key_metadata = reader.binary()?.to_vec(),
+                                    _ => return Ok(false),
+                                }
+                                Ok(true)
+                            })?;
+                            crypto.path = Some(path);
+                        }
+                        _ => return Ok(false),
+                    }
+                    Ok(true)
+                })?;
+                chunk.crypto = Some(crypto);
             }
+            9 => chunk.encrypted_meta = Some(reader.binary()?.to_vec()),
             _ => return Ok(false),
         }
         Ok(true)
@@ -508,6 +557,7 @@ fn read_row_group(reader: &mut Reader<'_>) -> Result<RowGroup> {
                 group.num_rows = reader.i64()?;
                 seen[2] = true;
             }
+            7 => group.ordinal = Some(reader.i16()?),
             _ => return Ok(false),
         }
         Ok(true)
@@ -516,6 +566,61 @@ fn read_row_group(reader: &mut Reader<'_>) -> Result<RowGroup> {
         return missing("a RowGroup field");
     }
     Ok(group)
+}
+
+fn read_encryption_algorithm(reader: &mut Reader<'_>) -> Result<EncryptionAlgorithm> {
+    let mut algorithm = EncryptionAlgorithm::default();
+    let mut named = false;
+    read_struct(reader, |reader, id, kind| {
+        if id != 1 && id != 2 {
+            return Ok(false);
+        }
+        expect(kind, &[thrift::T_STRUCT], "AesGcm")?;
+        algorithm.ctr = id == 2;
+        named = true;
+        read_struct(reader, |reader, id, kind| {
+            match id {
+                1 => algorithm.aad_prefix = Some(reader.binary()?.to_vec()),
+                2 => algorithm.aad_file_unique = reader.binary()?.to_vec(),
+                3 => algorithm.supply_aad_prefix = kind == thrift::T_TRUE,
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })?;
+        Ok(true)
+    })?;
+    if !named {
+        return missing("EncryptionAlgorithm");
+    }
+    Ok(algorithm)
+}
+
+/// Decodes a `FileCryptoMetaData` (the plaintext part of an encrypted footer). Returns the
+/// algorithm, the footer's key metadata and the bytes it took.
+pub fn read_file_crypto_metadata(data: &[u8]) -> Result<(EncryptionAlgorithm, Vec<u8>, usize)> {
+    let mut reader = Reader::new(data);
+    let mut algorithm = None;
+    let mut key_metadata = Vec::new();
+    read_struct(&mut reader, |reader, id, kind| {
+        match id {
+            1 => {
+                expect(kind, &[thrift::T_STRUCT], "encryption_algorithm")?;
+                algorithm = Some(read_encryption_algorithm(reader)?);
+            }
+            2 => key_metadata = reader.binary()?.to_vec(),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    })?;
+    let Some(algorithm) = algorithm else {
+        return missing("FileCryptoMetaData.encryption_algorithm");
+    };
+    Ok((algorithm, key_metadata, reader.position()))
+}
+
+/// Decodes a `ColumnMetaData` from decrypted bytes.
+pub fn read_column_metadata_bytes(data: &[u8]) -> Result<ColumnMetaData> {
+    read_column_metadata(&mut Reader::new(data))
 }
 
 /// Decodes a `FileMetaData` from the footer bytes.
@@ -542,9 +647,10 @@ pub fn read_file_metadata(data: &[u8]) -> Result<FileMetaData> {
                 seen[3] = true;
             }
             6 => meta.created_by = Some(reader.string()?),
+            9 => meta.footer_key_metadata = reader.binary()?.to_vec(),
             8 => {
-                meta.encrypted = true;
-                return Ok(false);
+                expect(kind, &[thrift::T_STRUCT], "encryption_algorithm")?;
+                meta.encryption = Some(read_encryption_algorithm(reader)?);
             }
             _ => return Ok(false),
         }
@@ -730,7 +836,15 @@ pub fn write_schema_element(writer: &mut Writer, element: &SchemaElement) {
                 writer.end_struct();
                 writer.end_struct();
             }
-            // The writer produces only the two above; every other value is for completeness.
+            LogicalType::List => {
+                writer.field_struct(3);
+                writer.end_struct();
+            }
+            LogicalType::Map => {
+                writer.field_struct(2);
+                writer.end_struct();
+            }
+            // The writer produces only the four above; every other value is for completeness.
             _ => {}
         }
         writer.end_struct();
@@ -740,6 +854,20 @@ pub fn write_schema_element(writer: &mut Writer, element: &SchemaElement) {
 
 fn write_column_metadata(writer: &mut Writer, meta: &ColumnMetaData) {
     writer.field_struct(3);
+    write_column_metadata_fields(writer, meta);
+    writer.end_struct();
+}
+
+/// A `ColumnMetaData` as a struct of its own (the plaintext of an encrypted column's metadata).
+pub fn write_column_metadata_bytes(meta: &ColumnMetaData) -> Vec<u8> {
+    let mut writer = Writer::new();
+    writer.begin_struct();
+    write_column_metadata_fields(&mut writer, meta);
+    writer.end_struct();
+    writer.buffer
+}
+
+fn write_column_metadata_fields(writer: &mut Writer, meta: &ColumnMetaData) {
     writer.field_i32(1, meta.physical);
     writer.field_list(2, thrift::T_I32, meta.encodings.len());
     for encoding in &meta.encodings {
@@ -760,7 +888,33 @@ fn write_column_metadata(writer: &mut Writer, meta: &ColumnMetaData) {
     if let Some(statistics) = &meta.statistics {
         write_statistics(writer, 12, statistics);
     }
+}
+
+fn write_encryption_algorithm(writer: &mut Writer, id: i16, algorithm: &EncryptionAlgorithm) {
+    writer.field_struct(id);
+    writer.field_struct(if algorithm.ctr { 2 } else { 1 });
+    if let Some(prefix) = &algorithm.aad_prefix {
+        writer.field_binary(1, prefix);
+    }
+    writer.field_binary(2, &algorithm.aad_file_unique);
+    if algorithm.supply_aad_prefix {
+        writer.field_bool(3, true);
+    }
     writer.end_struct();
+    writer.end_struct();
+}
+
+/// Encodes a `FileCryptoMetaData`, the plaintext part of an encrypted footer.
+pub fn write_file_crypto_metadata(algorithm: &EncryptionAlgorithm, key_metadata: &[u8]) -> Vec<u8> {
+    let mut writer = Writer::new();
+    writer.begin_struct();
+    // The algorithm is field 1 of this struct, written as a nested struct field.
+    write_encryption_algorithm(&mut writer, 1, algorithm);
+    if !key_metadata.is_empty() {
+        writer.field_binary(2, key_metadata);
+    }
+    writer.end_struct();
+    writer.buffer
 }
 
 /// Encodes a `FileMetaData` with the fields the writer produces, and a `TypeDefinedOrder`
@@ -784,10 +938,37 @@ pub fn write_file_metadata(meta: &FileMetaData, leaf_columns: usize) -> Vec<u8> 
             if let Some(chunk_meta) = &chunk.meta {
                 write_column_metadata(&mut writer, chunk_meta);
             }
+            if let Some(crypto) = &chunk.crypto {
+                writer.field_struct(8);
+                match &crypto.path {
+                    None => {
+                        writer.field_struct(1);
+                        writer.end_struct();
+                    }
+                    Some(path) => {
+                        writer.field_struct(2);
+                        writer.field_list(1, thrift::T_BINARY, path.len());
+                        for part in path {
+                            writer.element_binary(part.as_bytes());
+                        }
+                        if !crypto.key_metadata.is_empty() {
+                            writer.field_binary(2, &crypto.key_metadata);
+                        }
+                        writer.end_struct();
+                    }
+                }
+                writer.end_struct();
+            }
+            if let Some(sealed) = &chunk.encrypted_meta {
+                writer.field_binary(9, sealed);
+            }
             writer.end_struct();
         }
         writer.field_i64(2, group.total_byte_size);
         writer.field_i64(3, group.num_rows);
+        if let Some(ordinal) = group.ordinal {
+            writer.field_i16(7, ordinal);
+        }
         writer.end_struct();
     }
     if let Some(created_by) = &meta.created_by {
@@ -800,6 +981,12 @@ pub fn write_file_metadata(meta: &FileMetaData, leaf_columns: usize) -> Vec<u8> 
         writer.field_struct(1);
         writer.end_struct();
         writer.end_struct();
+    }
+    if let Some(algorithm) = &meta.encryption {
+        write_encryption_algorithm(&mut writer, 8, algorithm);
+        if !meta.footer_key_metadata.is_empty() {
+            writer.field_binary(9, &meta.footer_key_metadata);
+        }
     }
     writer.end_struct();
     writer.buffer
@@ -896,9 +1083,10 @@ mod tests {
                 }],
                 total_byte_size: 40,
                 num_rows: 3,
+                ordinal: None,
             }],
             created_by: Some("guion".into()),
-            encrypted: false,
+            ..FileMetaData::default()
         };
         let bytes = write_file_metadata(&meta, 1);
         let read = read_file_metadata(&bytes).unwrap();

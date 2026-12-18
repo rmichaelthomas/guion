@@ -880,6 +880,7 @@ pub(crate) fn is_world_operation(op: &guion_model::Op) -> bool {
             | Op::ParquetRows
             | Op::ParquetReadColumns
             | Op::ParquetWriteColumns
+            | Op::Parquet(_)
             | Op::CsvOpen
             | Op::CsvNext
             | Op::CsvReadColumns

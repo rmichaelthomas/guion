@@ -11,11 +11,20 @@ Written by `evaluation/development/frames/generate_parquet.py` with pyarrow 26.0
 | `corrupt_footer.parquet` | 31077 | `ec4aaa4b77ad79eaaef80d85dcfbbb390ac49ed475bbac7c7b0395d93893c5fc` |
 | `cut.parquet` | 21753 | `a70060854ca6b05e4933b9530950235cfa3efe58ad2c3db484a1ce72cafd5387` |
 | `empty.parquet` | 467 | `b9e9dd20f9647e538e39491e7c9f5c2aa7fcca922d3ede95b6c83a29c2884ad9` |
-| `encrypted.parquet` | 2580 | `e00dab10140cdb80c3c7cb12f6fbcb5cd6423081d4a0c687b1a763a0ea8649e5` |
-| `encrypted_plain_footer.parquet` | 2614 | `56040448c5a800d6492a572c985f69c19cca8a4faf9728aad6a71cc98b0ae725` |
+| `encrypted.parquet` | 7277 | `5bdc4fc45e69a54e1778eefde0f81ab1e4fdea672bcb4e25fb24a1d355712ce5` |
+| `encrypted_ctr.parquet` | 8117 | `e8b3aa4846afb96d515a1bbb88d81e6c7b92ab0f3db0b450ee2f64df7203a31a` |
+| `encrypted_nested.parquet` | 8318 | `ae6260839ecb6b11e18ab06a15739c60860e4b076694771f96001a2643f28d6b` |
+| `encrypted_plain_footer.parquet` | 7385 | `bdaac32808cd96be42d0205e59b297bc71f08c87c4caf6296b18fe28fd121f6d` |
+| `encrypted_uniform.parquet` | 8276 | `f796e44b5c5f2daee5d5f0a4dee1d0413f2070b6a19ccb5674bc57d395080f6e` |
 | `footer_too_long.parquet` | 31077 | `8c4fc068f45be0dc9b02eae7d03a6e5c17b82cbf0d2c2ece7f7e7901b0ff3359` |
 | `int96.parquet` | 409 | `f80b25acc3a4932fb7fafb4471c47dc2e5f99957914820ec78db9cfbae7453c1` |
+| `lzo_hadoop.parquet` | 16075 | `2f5317d5bad752ee8e99ce10f4429b6af846af7db11e3e91c4fc6eab434741d0` |
+| `lzo_raw.parquet` | 16059 | `f7e907e2078718bdcbf7511cdda4f3ad727257e9d14ac8aa16c7b69d07ca1ea5` |
 | `nested.parquet` | 1267 | `9fe335801590e5dd11163251b1b30aedbc428cef9713576c03534d536ed289b5` |
+| `nested_deep.empty.parquet` | 2261 | `7ab344d9cefc6b3cb75de11b3d0a14b75172beefa386183c7cc431683563dbd2` |
+| `nested_deep.gzip.parquet` | 7810 | `e5d041a171190b83905ede82adaeb32e09c4204b4f72a2502366303900590ede` |
+| `nested_deep.v2.parquet` | 28603 | `25b6a5320425152d44e87fffa9a9a75b104d59a6476c97912c0dd5d357ce61f2` |
+| `nested_deep.zstd.parquet` | 57619 | `dd11db74fc6e5e50b700e5c36f5bf48f141d188b41573aab15945a4b08aedde8` |
 | `not_parquet.parquet` | 135 | `0ef9e9ffc1d1db792adcf532b19cc150757aeda53b0128cdc7cd68787815c674` |
 | `types.duckdb.default.parquet` | 109454 | `37c2bc544c7046de315607a17f24c75c9c90799a9de9a59d10493fcd70a6d80d` |
 | `types.duckdb.zstd.parquet` | 82722 | `a3ab3ae0be0ee29a92ca9efbf1f818e8442fc6d4d8102e5ce688be31415f4bfc` |
@@ -32,7 +41,7 @@ Written by `evaluation/development/frames/generate_parquet.py` with pyarrow 26.0
 | `uint64_big.parquet` | 465 | `789e0899e4856c50e93fa03080ef8e2e2f5575a42951e215f022676535257059` |
 | `uint64_big_late.parquet` | 649 | `b928b6d60ff3926c1e1722e266c6f6a2519c1f9a6e3545477b603ce5df73c38a` |
 
-Total: 1392757 bytes.
+Total: 1555363 bytes.
 
 What each group of files is for:
 
@@ -42,6 +51,6 @@ What each group of files is for:
 - `types.pages`: small pages and a dictionary that overflows, so one chunk holds pages of two encodings.
 - `types.duckdb.default`, `types.duckdb.zstd`: the same table without `float16`, `uuid`, `time_ms` and `uint64` (DuckDB writes none of them from Arrow), written by DuckDB.
 - `int96`: legacy INT96 timestamps. `empty`: two columns, no rows.
-- Refusals: `nested` (a list column), `brotli`, `uint64_big` and `uint64_big_late` (a value above the largest i64, the second after a null and a row-group boundary), `binary` (bytes that are not UTF-8, no annotation), `cut` (70 percent of `types.pages`), `corrupt_footer`, `footer_too_long`, `not_parquet`, `encrypted` and `encrypted_plain_footer`. `binary_utf8` is the same shape with bytes that are UTF-8, and reads as text.
-- encrypted: written with an in-memory KMS client (footer encrypted)
-- encrypted_plain_footer: written with a plaintext footer; the id column is encrypted
+- Refusals: `uint64_big` and `uint64_big_late` (a value above the largest i64, the second after a null and a row-group boundary), `cut` (70 percent of `types.pages`), `corrupt_footer`, `footer_too_long` and `not_parquet`. `nested` (a list column) and `binary` (bytes that are not UTF-8, no annotation) read as a `list` and a `bytes` column; `binary_utf8` is the same shape with bytes that are UTF-8, and reads as text. `brotli` reads like any other codec.
+- Written by `evaluation/development/frames/generate_parquet_nested.py` (pyarrow, and python-lzo for the LZO pages; a hand-written Parquet writer makes `lzo_raw` and `lzo_hadoop`, since pyarrow cannot write LZO): `nested_deep.zstd`, `nested_deep.v2`, `nested_deep.gzip` and `nested_deep.empty` (a struct of a list of text and a struct, a list of integers, a map of text to a list, a list of lists of text and a bytes column, each with missing values at every level, in small pages and several row groups, with version 2 pages in `.v2`); `lzo_raw` and `lzo_hadoop` (5,000 rows of an `i64` and a text column, LZO1X pages raw and in Hadoop's block framing); `encrypted`, `encrypted_plain_footer`, `encrypted_ctr`, `encrypted_nested` and `encrypted_uniform` (100 rows of an `i64`, a `f64`, a list of text and a struct, written with pyarrow's key tools, an in-memory KMS client and no double wrapping; `encrypted.keys.json` holds each file's data keys in hex, the footer key first and then one for each column key: `id` for `encrypted`, `encrypted_plain_footer` and `encrypted_ctr` (then `tags`), `tags` and `pt.x` for `encrypted_nested`). `expected/*.txt` is what pyarrow reads from each of them (see `parquet_reference.py`). The encrypted files change each time the generator runs, because their keys are random; the keys file changes with them.
+- `../parquet-testing` holds files of the Apache parquet-testing repository (Apache-2.0, `LICENSE.txt` beside them): the nested lists, maps and structs, the old list structure and the encrypted files (every layout, AES-128 and AES-256, with the keys and the AAD prefix its README publishes), read in `crates/runtime/tests/parquet_nested.rs`. `expected/` holds what pyarrow reads from the unencrypted ones; the encrypted files all hold the same table, and `expected/encrypted.txt` is that table as Guion reads it, with the values checked against the generating formulas.

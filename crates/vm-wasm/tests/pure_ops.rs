@@ -916,6 +916,36 @@ fn host_capability_operations_stay_unsupported_in_the_browser() {
     }
 }
 
+/// The keyed Parquet functions read and write files, like the older ones.
+#[test]
+fn keyed_parquet_operations_are_unsupported_in_the_browser() {
+    for (name, body) in [
+        ("schema", "let value = parquet_schema_with(\"a\", parquet_keys_none())"),
+        ("rows", "let value = parquet_rows_with(\"a\", parquet_keys_none())"),
+        ("read", "let value = parquet_read_columns_with(\"a\", [], parquet_keys_none())"),
+        (
+            "read-bytes",
+            "let value = parquet_read_columns_bytes_with(bytes_from_text(\"a\"), [], parquet_keys_none())",
+        ),
+        (
+            "write",
+            "let value = parquet_write_columns_with(\"a\", [], \"none\", parquet_keys_none())",
+        ),
+    ] {
+        let artifact = gub_project(
+            &format!("keyed-parquet-{name}"),
+            &format!(
+                "import \"std:parquet\"\nfn run() -> Int:\n    {body}\n    return 0\nfn main() -> Int:\n    return 0\n"
+            ),
+        );
+        assert_eq!(
+            browser(&artifact, "run"),
+            Outcome::Error("R_HOST_UNSUPPORTED".to_owned()),
+            "{name}"
+        );
+    }
+}
+
 /// Resolving a local time needs the packaged timezone library, a native C library.
 #[test]
 fn resolve_local_is_unsupported_in_the_browser() {

@@ -1872,28 +1872,136 @@ fn parquet_field_record_name() -> guion_model::RecordName {
         .clone()
 }
 
-fn parquet_column_value(column: parquet::Column) -> Value {
+fn parquet_column_value(column: parquet::Column, keyed: bool) -> Value {
     use guion_model::{ArrayData, ArrayValue};
     let array = |data: ArrayData| Value::Array(Shared::new(ArrayValue::vector(data)));
-    Value::Record(
-        parquet_column_record_name(),
-        Shared::new(vec![
-            Value::Text(column.name.into()),
-            Value::Text(column.kind.name().into()),
-            array(ArrayData::I64(column.ints)),
-            array(ArrayData::F64(column.floats)),
-            array(ArrayData::Bool(column.flags)),
-            array(ArrayData::I64(column.codes)),
-            Value::from_list_items(
-                column
-                    .dictionary
-                    .into_iter()
-                    .map(|text| Value::Text(text.into()))
-                    .collect(),
-            ),
-            array(ArrayData::Bool(column.valid)),
-        ]),
-    )
+    let mut fields = vec![
+        Value::Text(column.name.into()),
+        Value::Text(column.kind.name().into()),
+        array(ArrayData::I64(column.ints)),
+        array(ArrayData::F64(column.floats)),
+        array(ArrayData::Bool(column.flags)),
+        array(ArrayData::I64(column.codes)),
+        Value::from_list_items(
+            column
+                .dictionary
+                .into_iter()
+                .map(|text| Value::Text(text.into()))
+                .collect(),
+        ),
+        array(ArrayData::Bool(column.valid)),
+    ];
+    if keyed {
+        fields.push(array(ArrayData::I64(column.offsets)));
+        fields.push(Value::Bytes(Shared::new(column.data)));
+        fields.push(Value::from_list_items(
+            column
+                .children
+                .into_iter()
+                .map(|child| parquet_column_value(child, true))
+                .collect(),
+        ));
+    }
+    Value::Record(parquet_column_record_name(), Shared::new(fields))
+}
+
+/// What a read through the older instructions, which know no nested or bytes column, refuses.
+fn legacy_parquet_columns(columns: &[parquet::Column]) -> Result<(), parquet::Failure> {
+    for column in columns {
+        match column.kind {
+            parquet::Kind::List | parquet::Kind::Struct | parquet::Kind::Map => {
+                return Err(parquet::Failure::unsupported(format!(
+                    "column `{}` is nested (a list, a map or a group); this artifact was built \
+                     before frames had nested kinds, so rebuild it with a current Guion",
+                    column.name
+                )));
+            }
+            parquet::Kind::Bytes => {
+                return Err(parquet::Failure::unsupported(format!(
+                    "column `{}` has no STRING annotation and holds bytes that are not UTF-8, \
+                     and this artifact was built before frames had a bytes kind",
+                    column.name
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// A key that is missing from a legacy read: those instructions take no keys, so an encrypted
+/// file is unsupported there.
+fn legacy_parquet_failure(failure: parquet::Failure) -> parquet::Failure {
+    match failure {
+        parquet::Failure::Code("E_PARQUET_KEY", message) => parquet::Failure::unsupported(message),
+        other => other,
+    }
+}
+
+/// The caller's keys, from a `ParquetKeys` record: footer key, footer key metadata, the names,
+/// keys and key metadata of the columns with a key of their own, the AAD prefix, the algorithm
+/// (`"gcm"` or `"gcm_ctr"`), whether the footer stays plaintext, and whether the prefix is stored.
+fn parquet_keys(
+    value: &Value,
+    span: Span,
+) -> Result<(parquet::Keys, parquet::write::Encryption), RuntimeError> {
+    let invalid = || {
+        RuntimeError::new(
+            "R_TYPE_INVALID",
+            "the Parquet keys must be a ParquetKeys record",
+            span,
+        )
+    };
+    let Value::Record(_, fields) = value else {
+        return Err(invalid());
+    };
+    let [Value::Bytes(footer), Value::Bytes(footer_metadata), Value::List(names), Value::List(keys), Value::List(metadata), Value::Bytes(aad), Value::Text(algorithm), Value::Bool(plaintext_footer), Value::Bool(store_aad_prefix)] =
+        fields.as_slice()
+    else {
+        return Err(invalid());
+    };
+    if names.len() != keys.len() || names.len() != metadata.len() {
+        return Err(RuntimeError::new(
+            "E_PARQUET_ARGUMENT",
+            "the Parquet keys have column names, keys and key metadata of different counts",
+            span,
+        ));
+    }
+    let mut columns = Vec::with_capacity(names.len());
+    let mut encrypt_columns = Vec::with_capacity(names.len());
+    for ((name, key), meta) in names.iter().zip(keys.iter()).zip(metadata.iter()) {
+        let (Value::Text(name), Value::Bytes(key), Value::Bytes(meta)) = (name, key, meta) else {
+            return Err(invalid());
+        };
+        columns.push((name.to_string(), key.to_vec()));
+        encrypt_columns.push((name.to_string(), key.to_vec(), meta.to_vec()));
+    }
+    let ctr = match algorithm.as_ref() {
+        "gcm" => false,
+        "gcm_ctr" => true,
+        other => {
+            return Err(RuntimeError::new(
+                "E_PARQUET_ARGUMENT",
+                format!("unknown encryption algorithm `{other}`: use \"gcm\" or \"gcm_ctr\""),
+                span,
+            ));
+        }
+    };
+    let read = parquet::Keys {
+        footer: footer.to_vec(),
+        columns,
+        aad_prefix: aad.to_vec(),
+    };
+    let write = parquet::write::Encryption {
+        ctr,
+        plaintext_footer: *plaintext_footer,
+        store_aad_prefix: *store_aad_prefix,
+        footer_key: footer.to_vec(),
+        footer_key_metadata: footer_metadata.to_vec(),
+        columns: encrypt_columns,
+        aad_prefix: aad.to_vec(),
+    };
+    Ok((read, write))
 }
 
 fn parquet_field_value(field: parquet::Field) -> Value {
@@ -1955,6 +2063,9 @@ struct ParquetColumnArgs {
     codes: Shared<guion_model::ArrayValue>,
     dictionary: Vec<SharedText>,
     valid: Shared<guion_model::ArrayValue>,
+    offsets: Option<Shared<guion_model::ArrayValue>>,
+    data: Option<Shared<Vec<u8>>>,
+    children: Vec<ParquetColumnArgs>,
 }
 
 /// The columns of a `List[ParquetColumn]` argument.
@@ -1974,36 +2085,108 @@ fn parquet_write_arguments(
     };
     let mut columns = Vec::with_capacity(items.len());
     for item in items.iter() {
-        let Value::Record(_, fields) = item else {
-            return Err(invalid());
-        };
-        let [Value::Text(name), Value::Text(kind), Value::Array(ints), Value::Array(floats), Value::Array(flags), Value::Array(codes), dictionary, Value::Array(valid)] =
-            fields.as_slice()
-        else {
-            return Err(invalid());
-        };
-        let Value::List(entries) = dictionary else {
-            return Err(invalid());
-        };
-        let mut texts = Vec::with_capacity(entries.len());
-        for entry in entries.iter() {
-            let Value::Text(text) = entry else {
-                return Err(invalid());
-            };
-            texts.push(text.clone());
-        }
-        columns.push(ParquetColumnArgs {
-            name: name.clone(),
-            kind: kind.clone(),
-            ints: ints.clone(),
-            floats: floats.clone(),
-            flags: flags.clone(),
-            codes: codes.clone(),
-            dictionary: texts,
-            valid: valid.clone(),
-        });
+        columns.push(parquet_column_args(item, 0).ok_or_else(invalid)?);
     }
     Ok(columns)
+}
+
+/// One `ParquetColumn` record: the eight fields of a legacy column, or the eleven of a current
+/// one with its offsets, bytes and child columns.
+fn parquet_column_args(item: &Value, depth: usize) -> Option<ParquetColumnArgs> {
+    if depth > 64 {
+        return None;
+    }
+    let Value::Record(_, fields) = item else {
+        return None;
+    };
+    let (head, tail) = match fields.as_slice() {
+        [head @ .., a, b, c] if fields.len() == 11 => (head, Some((a, b, c))),
+        head if fields.len() == 8 => (head, None),
+        _ => return None,
+    };
+    let [Value::Text(name), Value::Text(kind), Value::Array(ints), Value::Array(floats), Value::Array(flags), Value::Array(codes), Value::List(entries), Value::Array(valid)] =
+        head
+    else {
+        return None;
+    };
+    let mut texts = Vec::with_capacity(entries.len());
+    for entry in entries.iter() {
+        let Value::Text(text) = entry else {
+            return None;
+        };
+        texts.push(text.clone());
+    }
+    let (offsets, data, children) = match tail {
+        None => (None, None, Vec::new()),
+        Some((Value::Array(offsets), Value::Bytes(data), Value::List(children))) => {
+            let mut kids = Vec::with_capacity(children.len());
+            for child in children.iter() {
+                kids.push(parquet_column_args(child, depth + 1)?);
+            }
+            (Some(offsets.clone()), Some(data.clone()), kids)
+        }
+        Some(_) => return None,
+    };
+    Some(ParquetColumnArgs {
+        name: name.clone(),
+        kind: kind.clone(),
+        ints: ints.clone(),
+        floats: floats.clone(),
+        flags: flags.clone(),
+        codes: codes.clone(),
+        dictionary: texts,
+        valid: valid.clone(),
+        offsets,
+        data,
+        children,
+    })
+}
+
+/// A write argument as the writer's borrowed view, or `None` for an unknown kind or arrays of
+/// the wrong type.
+fn parquet_view(column: &ParquetColumnArgs) -> Option<parquet::ColumnView<'_>> {
+    use guion_model::ArrayData;
+    let kind = parquet::Kind::from_name(&column.kind)?;
+    let ArrayData::I64(ints) = &column.ints.data else {
+        return None;
+    };
+    let ArrayData::F64(floats) = &column.floats.data else {
+        return None;
+    };
+    let ArrayData::Bool(flags) = &column.flags.data else {
+        return None;
+    };
+    let ArrayData::I64(codes) = &column.codes.data else {
+        return None;
+    };
+    let ArrayData::Bool(valid) = &column.valid.data else {
+        return None;
+    };
+    let offsets: &[i64] = match &column.offsets {
+        Some(offsets) => match &offsets.data {
+            ArrayData::I64(offsets) => offsets,
+            _ => return None,
+        },
+        None => &[],
+    };
+    let data: &[u8] = match &column.data {
+        Some(data) => data.as_slice(),
+        None => &[],
+    };
+    let children: Option<Vec<_>> = column.children.iter().map(parquet_view).collect();
+    Some(parquet::ColumnView {
+        name: column.name.as_ref(),
+        kind,
+        ints,
+        floats,
+        flags,
+        codes,
+        dictionary: column.dictionary.iter().map(|text| text.as_ref()).collect(),
+        valid,
+        offsets,
+        data,
+        children: children?,
+    })
 }
 
 fn csv_row_record_name() -> guion_model::RecordName {
@@ -3787,7 +3970,21 @@ impl Instance {
                     }
                 }
             }
-            Op::ParquetSchema | Op::ParquetRows => {
+            Op::ParquetSchema
+            | Op::ParquetRows
+            | Op::Parquet(
+                guion_model::ParquetFunction::Schema | guion_model::ParquetFunction::Rows,
+            ) => {
+                let keyed = matches!(instruction.op, Op::Parquet(_));
+                let is_schema = matches!(
+                    instruction.op,
+                    Op::ParquetSchema | Op::Parquet(guion_model::ParquetFunction::Schema)
+                );
+                let keys = if keyed {
+                    parquet_keys(&pop!(), instruction.span)?.0
+                } else {
+                    parquet::Keys::default()
+                };
                 let path = match pop!() {
                     Value::Text(path) => path,
                     _ => {
@@ -3821,18 +4018,37 @@ impl Instance {
                         cancelled: &cancelled,
                         decompress_limit: limit,
                     };
-                    parquet::read::Source::open(&resolved).and_then(|mut source| {
-                        if matches!(instruction.op, Op::ParquetSchema) {
-                            parquet::read::schema(&mut source, &mut meter).map(|fields| {
-                                Value::from_list_items(
-                                    fields.into_iter().map(parquet_field_value).collect(),
+                    parquet::read::Source::open(&resolved)
+                        .and_then(|mut source| {
+                            if is_schema {
+                                parquet::read::schema(&mut source, &mut meter, &keys).map(
+                                    |fields| {
+                                        Value::from_list_items(
+                                            fields
+                                                .into_iter()
+                                                .map(|mut field| {
+                                                    if !keyed && field.nested {
+                                                        // The older instructions name no kind for a nested field.
+                                                        field.kind = String::new();
+                                                    }
+                                                    parquet_field_value(field)
+                                                })
+                                                .collect(),
+                                        )
+                                    },
                                 )
-                            })
-                        } else {
-                            parquet::read::rows(&mut source, &mut meter)
-                                .map(|rows| Value::Int(BigInt::from_i64(rows)))
-                        }
-                    })
+                            } else {
+                                parquet::read::rows(&mut source, &mut meter, &keys)
+                                    .map(|rows| Value::Int(BigInt::from_i64(rows)))
+                            }
+                        })
+                        .map_err(|failure| {
+                            if keyed {
+                                failure
+                            } else {
+                                legacy_parquet_failure(failure)
+                            }
+                        })
                 };
                 match result {
                     Ok(value) => {
@@ -3849,7 +4065,18 @@ impl Instance {
                     }
                 }
             }
-            Op::ParquetReadColumns | Op::ParquetReadColumnsBytes => {
+            Op::ParquetReadColumns
+            | Op::ParquetReadColumnsBytes
+            | Op::Parquet(
+                guion_model::ParquetFunction::ReadColumns
+                | guion_model::ParquetFunction::ReadColumnsBytes,
+            ) => {
+                let keyed = matches!(instruction.op, Op::Parquet(_));
+                let keys = if keyed {
+                    parquet_keys(&pop!(), instruction.span)?.0
+                } else {
+                    parquet::Keys::default()
+                };
                 let names = pop!();
                 let source_value = pop!();
                 let Value::List(names) = names else {
@@ -3870,7 +4097,10 @@ impl Instance {
                     };
                     wanted.push(name.to_string());
                 }
-                let from_file = matches!(instruction.op, Op::ParquetReadColumns);
+                let from_file = matches!(
+                    instruction.op,
+                    Op::ParquetReadColumns | Op::Parquet(guion_model::ParquetFunction::ReadColumns)
+                );
                 let (label, resolved, bytes) = match source_value {
                     Value::Text(path) if from_file => {
                         match host_file_path(&self.policy, &path, false, instruction.span) {
@@ -3912,9 +4142,24 @@ impl Instance {
                         (None, Some(bytes)) => Ok(parquet::read::Source::Bytes(bytes.as_slice())),
                         (None, None) => unreachable!("one source was chosen above"),
                     };
-                    source.and_then(|mut source| {
-                        parquet::read::read_columns(&mut source, &wanted, &mut meter)
-                    })
+                    source
+                        .and_then(|mut source| {
+                            parquet::read::read_columns(&mut source, &wanted, &mut meter, &keys)
+                        })
+                        .and_then(|columns| {
+                            if keyed {
+                                Ok(columns)
+                            } else {
+                                legacy_parquet_columns(&columns).map(|()| columns)
+                            }
+                        })
+                        .map_err(|failure| {
+                            if keyed {
+                                failure
+                            } else {
+                                legacy_parquet_failure(failure)
+                            }
+                        })
                 };
                 match read {
                     Ok(columns) => {
@@ -3928,7 +4173,10 @@ impl Instance {
                             return Err(error);
                         }
                         let result = Value::ResultOk(Box::new(Value::from_list_items(
-                            columns.into_iter().map(parquet_column_value).collect(),
+                            columns
+                                .into_iter()
+                                .map(|column| parquet_column_value(column, keyed))
+                                .collect(),
                         )));
                         if let Some(error) =
                             value_limit_error(&result, &self.policy, instruction.span)
@@ -3967,7 +4215,14 @@ impl Instance {
                     }
                 }
             }
-            Op::ParquetWriteColumns => {
+            Op::ParquetWriteColumns | Op::Parquet(guion_model::ParquetFunction::WriteColumns) => {
+                let keyed = matches!(instruction.op, Op::Parquet(_));
+                let encryption = if keyed {
+                    let (_, write) = parquet_keys(&pop!(), instruction.span)?;
+                    (!write.footer_key.is_empty()).then_some(write)
+                } else {
+                    None
+                };
                 let codec = pop!();
                 let columns_value = pop!();
                 let path = pop!();
@@ -4002,42 +4257,8 @@ impl Instance {
                         cancelled: &cancelled,
                         decompress_limit: limit,
                     };
-                    let views: Option<Vec<parquet::ColumnView<'_>>> = args
-                        .iter()
-                        .map(|column| {
-                            use guion_model::ArrayData;
-                            let kind = parquet::Kind::from_name(&column.kind)?;
-                            let ArrayData::I64(ints) = &column.ints.data else {
-                                return None;
-                            };
-                            let ArrayData::F64(floats) = &column.floats.data else {
-                                return None;
-                            };
-                            let ArrayData::Bool(flags) = &column.flags.data else {
-                                return None;
-                            };
-                            let ArrayData::I64(codes) = &column.codes.data else {
-                                return None;
-                            };
-                            let ArrayData::Bool(valid) = &column.valid.data else {
-                                return None;
-                            };
-                            Some(parquet::ColumnView {
-                                name: column.name.as_ref(),
-                                kind,
-                                ints,
-                                floats,
-                                flags,
-                                codes,
-                                dictionary: column
-                                    .dictionary
-                                    .iter()
-                                    .map(|text| text.as_ref())
-                                    .collect(),
-                                valid,
-                            })
-                        })
-                        .collect();
+                    let views: Option<Vec<parquet::ColumnView<'_>>> =
+                        args.iter().map(parquet_view).collect();
                     match views {
                         None => Err(parquet::Failure::Code(
                             "E_PARQUET_SHAPE",
@@ -4050,6 +4271,11 @@ impl Instance {
                             &codec,
                             concat!("guion version ", env!("CARGO_PKG_VERSION")),
                             &mut meter,
+                            encryption.as_ref(),
+                            &mut |bytes: &mut [u8]| match &self.policy.entropy_source {
+                                Some(source) => source.fill(bytes),
+                                None => entropy::fill_from_os(bytes),
+                            },
                         ),
                     }
                 };

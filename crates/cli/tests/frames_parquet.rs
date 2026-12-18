@@ -112,11 +112,12 @@ fn an_application_reads_and_writes_parquet_through_frames() {
         &lines[3..11],
         [
             "E_PARQUET_COLUMN",
-            "E_PARQUET_UNSUPPORTED",
+            // A nested column and a column of bytes read since artifact format 112.
+            "ok 10",
             "ok 10",
             "ok 3000",
             "E_PARQUET_FORMAT",
-            "E_PARQUET_UNSUPPORTED",
+            "ok 3",
             "R_FILE_NOT_FOUND",
             "ok 4",
         ],

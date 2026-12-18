@@ -1,0 +1,8 @@
+column int64_list list
+[1,2,3]
+[null,1]
+[4]
+column utf8_list list
+["abc","efg","hij"]
+null
+["efg",null,"hij","xyz"]

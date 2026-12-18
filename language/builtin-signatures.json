@@ -2409,6 +2409,55 @@
       "operation": "ParquetWriteColumns"
     },
     {
+      "name": "native_parquet_schema_keyed",
+      "parameters": [
+        "Text",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[List[Record[ParquetField]], FileError]",
+      "operation": "ParquetSchemaKeyed"
+    },
+    {
+      "name": "native_parquet_rows_keyed",
+      "parameters": [
+        "Text",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "ParquetRowsKeyed"
+    },
+    {
+      "name": "native_parquet_read_columns_keyed",
+      "parameters": [
+        "Text",
+        "List[Text]",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[List[Record[ParquetColumn]], FileError]",
+      "operation": "ParquetReadColumnsKeyed"
+    },
+    {
+      "name": "native_parquet_read_columns_bytes_keyed",
+      "parameters": [
+        "Bytes",
+        "List[Text]",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[List[Record[ParquetColumn]], FileError]",
+      "operation": "ParquetReadColumnsBytesKeyed"
+    },
+    {
+      "name": "native_parquet_write_columns_keyed",
+      "parameters": [
+        "Text",
+        "List[Record[ParquetColumn]]",
+        "Text",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "ParquetWriteColumnsKeyed"
+    },
+    {
       "name": "native_yaml_parse",
       "parameters": [
         "Text"

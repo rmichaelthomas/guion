@@ -40,17 +40,15 @@ READABLE = [
     "types.v2.none", "types.nodict", "types.encodings", "types.pages", "types.duckdb.default",
     "types.duckdb.zstd", "bytearray.delta", "int96", "empty", "binary_utf8", "brotli",
 ]
+# `nested`, `binary` and the encrypted files, once refused here, read since artifact format 112; they
+# are checked cell by cell in verify_parquet_nested.py.
 REFUSALS = {
-    "nested": "E_PARQUET_UNSUPPORTED",
     "uint64_big": "E_PARQUET_VALUE",
     "uint64_big_late": "E_PARQUET_VALUE",
-    "binary": "E_PARQUET_UNSUPPORTED",
     "cut": "E_PARQUET_FORMAT",
     "corrupt_footer": "E_PARQUET_FORMAT",
     "footer_too_long": "E_PARQUET_FORMAT",
     "not_parquet": "E_PARQUET_FORMAT",
-    "encrypted": "E_PARQUET_UNSUPPORTED",
-    "encrypted_plain_footer": "E_PARQUET_UNSUPPORTED",
 }
 
 
@@ -424,7 +422,7 @@ def main():
                    f"`{column}`" in said and f"row {row} of the file" in said, f"message: {said!r}")
 
     # D. Schema.
-    for name in READABLE + [n for n in REFUSALS if n in ("nested", "uint64_big", "uint64_big_late", "binary")]:
+    for name in READABLE + [n for n in REFUSALS if n in ("uint64_big", "uint64_big_late")]:
         mine = schemas.get(name, [])
         try:
             theirs = pq.ParquetFile(fx / f"{name}.parquet").schema

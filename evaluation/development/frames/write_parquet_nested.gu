@@ -1,0 +1,44 @@
+# Writes Parquet files with nested, bytes and encrypted columns for verify_parquet_nested.py, which
+# copies this into a throwaway project (filling in the key metadata between `@`) and reads the files
+# back with pyarrow.
+import "pkg:frames/src/lib.gu"
+import "std:parquet"
+import "std:encoding"
+
+fn build() -> Frame:
+    let ids = column_i64("id", [0, 1, 2, 3, 4])
+    let lists = column_list_i64("ints", [[1, 2, 3], [], [4], [5, 6], []])
+    let words = column_list_text("words", [["a", "b"], ["c"], [], ["d", "e", "f"], ["g"]])
+    let blobs = column_bytes("blob", [bytes_from_ints([0, 255, 128]), bytes_from_ints([]), bytes_from_ints([1, 2]), bytes_from_ints([255]), bytes_from_ints([9, 9, 9, 9])])
+    let numbers = column_i64("n", [10, 20, 30, 40, 50])
+    let labels = column_text("label", ["x", "y", "z", "x", "y"])
+    let record = unwrap(column_from_struct("record", [numbers, labels], array_bool([true, true, false, true, true])))
+    let keys = column_text("key", ["k1", "k2", "k3"])
+    let values = column_list_i64("value", [[1], [2, 3], []])
+    let pairs = unwrap(column_from_map("pairs", array_i64([0, 2, 2, 3, 3, 3]), keys, column_i64("value", [1, 2, 3]), array_bool([true, true, true, false, true])))
+    let grid = unwrap(column_from_list("grid", array_i64([0, 2, 2, 3, 3, 4]), column_list_i64("element", [[1, 2], [], [3], [4, 5]]), array_bool([true, false, true, true, true])))
+    return unwrap(frame_new([ids, lists, words, blobs, record, pairs, grid]))
+
+fn must(result: Result[Int, StdError]) -> Unit:
+    if not is_ok(result):
+        print("write failed: " + error(result).code + " " + error(result).message)
+        assert(false)
+
+fn main() -> Unit:
+    let frame = build()
+    let footer = bytes_from_text("0123456789abcdef")
+    let column = bytes_from_text("fedcba9876543210")
+    let footer_meta = bytes_from_text("@FOOTER_META@")
+    let ints_meta = bytes_from_text("@COLUMN_META@")
+    for codec in ["none", "snappy", "gzip", "zstd", "brotli", "lz4_raw"]:
+        must(frame_write_parquet_with(frame, "plain-" + codec + ".parquet", codec))
+    must(frame_write_parquet_keyed(frame, "enc-gcm.parquet", "zstd", parquet_keys_with_footer_metadata(parquet_keys(footer), footer_meta)))
+    must(frame_write_parquet_keyed(frame, "enc-ctr.parquet", "snappy", parquet_keys_ctr(parquet_keys_with_footer_metadata(parquet_keys(footer), footer_meta))))
+    must(frame_write_parquet_keyed(frame, "enc-plain-footer.parquet", "snappy", parquet_keys_plaintext_footer(parquet_keys_with_footer_metadata(parquet_keys(footer), footer_meta))))
+    let per_column = parquet_keys_with_column_metadata(parquet_keys_with_column_metadata(parquet_keys_with_footer_metadata(parquet_keys(footer), footer_meta), "ints", column, ints_meta), "record.n", column, ints_meta)
+    must(frame_write_parquet_keyed(frame, "enc-columns.parquet", "gzip", per_column))
+    let stored = parquet_keys_with_aad_prefix(parquet_keys_with_footer_metadata(parquet_keys(footer), footer_meta), bytes_from_text("tester"), true)
+    must(frame_write_parquet_keyed(frame, "enc-aad-stored.parquet", "zstd", stored))
+    let kept = parquet_keys_with_aad_prefix(parquet_keys(footer), bytes_from_text("tester"), false)
+    must(frame_write_parquet_keyed(frame, "enc-aad-kept.parquet", "zstd", kept))
+    print("written")

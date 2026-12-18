@@ -10,8 +10,11 @@
 //! structures, every encoding and the codecs (zstd, Snappy, LZ4, gzip and Brotli through
 //! `guion-vm-core`).
 
+pub mod crypto;
 pub mod encoding;
+pub mod lzo;
 pub mod metadata;
+pub mod nested;
 pub mod read;
 pub mod thrift;
 pub mod write;
@@ -26,6 +29,14 @@ pub enum Kind {
     Bool,
     Text,
     Timestamp,
+    /// Bytes that are not text: `offsets` (one more than the rows) into `data`.
+    Bytes,
+    /// A list per row: `offsets` into the one child's rows.
+    List,
+    /// A record per row: `children` are the fields, each with the column's length.
+    Struct,
+    /// A map per row: `offsets` into the two children, the keys and the values.
+    Map,
 }
 
 impl Kind {
@@ -36,6 +47,10 @@ impl Kind {
             Kind::Bool => "bool",
             Kind::Text => "text",
             Kind::Timestamp => "timestamp",
+            Kind::Bytes => "bytes",
+            Kind::List => "list",
+            Kind::Struct => "struct",
+            Kind::Map => "map",
         }
     }
 
@@ -46,14 +61,21 @@ impl Kind {
             "bool" => Some(Kind::Bool),
             "text" => Some(Kind::Text),
             "timestamp" => Some(Kind::Timestamp),
+            "bytes" => Some(Kind::Bytes),
+            "list" => Some(Kind::List),
+            "struct" => Some(Kind::Struct),
+            "map" => Some(Kind::Map),
             _ => None,
         }
     }
 }
 
 /// One column. Only the storage for `kind` has the column's length (for text, `codes` and
-/// `dictionary`; for timestamps, `ints` in microseconds); the others are empty. `valid` is true
-/// where a value is present; a missing row holds 0, 0.0, false or code 0.
+/// `dictionary`; for timestamps, `ints` in microseconds; for bytes, `offsets` and `data`; for a
+/// list or map, `offsets`, one longer than the rows, and `children`; for a struct, `children`);
+/// the others are empty. `valid` is true where a value is present; a missing row holds 0, 0.0,
+/// false or code 0, and an empty list, map or bytes value, and in a struct its fields are
+/// missing too.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Column {
     pub name: String,
@@ -64,6 +86,9 @@ pub struct Column {
     pub codes: Vec<i64>,
     pub dictionary: Vec<String>,
     pub valid: Vec<bool>,
+    pub offsets: Vec<i64>,
+    pub data: Vec<u8>,
+    pub children: Vec<Column>,
 }
 
 impl Column {
@@ -77,6 +102,26 @@ impl Column {
             codes: &self.codes,
             dictionary: self.dictionary.iter().map(String::as_str).collect(),
             valid: &self.valid,
+            offsets: &self.offsets,
+            data: &self.data,
+            children: self.children.iter().map(Column::view).collect(),
+        }
+    }
+
+    /// An empty column of `kind` with `rows` rows' room reserved where that is simple.
+    pub fn empty(name: &str, kind: Kind) -> Self {
+        Column {
+            name: name.to_owned(),
+            kind,
+            ints: Vec::new(),
+            floats: Vec::new(),
+            flags: Vec::new(),
+            codes: Vec::new(),
+            dictionary: Vec::new(),
+            valid: Vec::new(),
+            offsets: Vec::new(),
+            data: Vec::new(),
+            children: Vec::new(),
         }
     }
 }
@@ -91,6 +136,9 @@ pub struct ColumnView<'a> {
     pub codes: &'a [i64],
     pub dictionary: Vec<&'a str>,
     pub valid: &'a [bool],
+    pub offsets: &'a [i64],
+    pub data: &'a [u8],
+    pub children: Vec<ColumnView<'a>>,
 }
 
 /// One top-level field of a file's schema, as `parquet_schema` reports it.
@@ -127,6 +175,11 @@ impl Failure {
         Failure::Code("E_PARQUET_UNSUPPORTED", message.into())
     }
 
+    /// A key that is missing, the wrong size or does not open the data (`E_PARQUET_KEY`).
+    pub fn key(message: impl Into<String>) -> Self {
+        Failure::Code("E_PARQUET_KEY", message.into())
+    }
+
     pub fn value(message: impl Into<String>) -> Self {
         Failure::Code("E_PARQUET_VALUE", message.into())
     }
@@ -146,6 +199,15 @@ impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
         Failure::Io(error, "read")
     }
+}
+
+/// The keys a caller gives for an encrypted file (reading) or to encrypt one (writing).
+/// `columns` pairs a column's path (`a.b` for nested fields) or its key metadata text with its key.
+#[derive(Clone, Debug, Default)]
+pub struct Keys {
+    pub footer: Vec<u8>,
+    pub columns: Vec<(String, Vec<u8>)>,
+    pub aad_prefix: Vec<u8>,
 }
 
 /// What a read or write reports to and asks of its host.

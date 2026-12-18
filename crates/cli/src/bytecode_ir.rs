@@ -367,6 +367,9 @@ fn parse_instruction(
         "ArraySetLocal" => {
             Op::ArraySetLocal(required_usize(object.get("local"), "ArraySetLocal.local")?)
         }
+        other if guion_model::ParquetFunction::from_op_name(other).is_some() => Op::Parquet(
+            guion_model::ParquetFunction::from_op_name(other).expect("checked by the guard"),
+        ),
         other if guion_model::ListFunction::from_op_name(other).is_some() => {
             Op::List(guion_model::ListFunction::from_op_name(other).expect("checked by the guard"))
         }

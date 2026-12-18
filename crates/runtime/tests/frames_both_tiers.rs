@@ -176,7 +176,9 @@ fn the_cell_text_and_json_cell_functions_run_as_machine_code() {
     for function in [
         "float_cell",
         "json_cells",
-        "column_cell_text",
+        // The flat kinds of `column_cell_text` go through `scalar_cell_text`; the nested kinds
+        // (lists, structs, maps, bytes) are written by the interpreter's recursion.
+        "scalar_cell_text",
         "column_timestamp_texts",
         "timestamp_style",
         "json_dictionary",

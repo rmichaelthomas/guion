@@ -1,0 +1,23 @@
+{
+  "encrypted.parquet": [
+    "abd50ab1a30a333275758e63573f15bd",
+    "76df397d176da582415f426cd13cc8a8"
+  ],
+  "encrypted_plain_footer.parquet": [
+    "3350e31fb03236c2a8ee3c2f0ea4a877",
+    "d700b1c9df59c72ed62b43422b0bda0f"
+  ],
+  "encrypted_ctr.parquet": [
+    "6d2ed64b77c304c09b4001822b6da05f",
+    "7b20c7a703424b3c407da9b644e32078",
+    "0b2d1afdd1e936ea971962eb49d805d7"
+  ],
+  "encrypted_nested.parquet": [
+    "1cbe1016c03dcc33d18b63d0613ea769",
+    "d6c321e84a17644084ac1805bede3bbb",
+    "c812b65ae2a51bedadcb95f754fc4107"
+  ],
+  "encrypted_uniform.parquet": [
+    "04b02b7a222bee0bc0898484aa0ed9a1"
+  ]
+}

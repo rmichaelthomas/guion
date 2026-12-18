@@ -49,7 +49,7 @@ pub fn frame_sort(frame: Frame, keys: List[Text], ascending: List[Bool]) -> Resu
         return Err(frame_error("E_FRAME_SHAPE", "frame_sort needs one direction per key, got " + int_to_text(len(keys)) + " keys and " + int_to_text(len(ascending)) + " directions"))
     var columns: List[Column] = []
     for key in keys:
-        set columns = list_push(columns, frame_column(frame, key)?)
+        set columns = list_push(columns, frame_key_column(frame, key)?)
     var order = array_i64_range(0, frame_rows(frame), 1)
     var index = len(keys) - 1
     while index >= 0:
@@ -90,7 +90,7 @@ fn group_total(codes: Array[i64]) -> Int:
 pub fn frame_group_codes(frame: Frame, keys: List[Text]) -> Result[Array[i64], StdError]:
     var codes = array_i64_zeros([frame_rows(frame)])
     for key in keys:
-        let next = column_group_codes(frame_column(frame, key)?)
+        let next = column_group_codes(frame_key_column(frame, key)?)
         let width = group_total(next)
         set codes = array_factorize(array_add(array_mul_scalar(codes, width), next))
     return Ok(codes)

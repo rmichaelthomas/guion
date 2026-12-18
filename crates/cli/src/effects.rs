@@ -2,7 +2,7 @@
 //! the inspector, the data-terms surface and the flow analysis, so a kind cannot be reported in
 //! one place and unknown in another. The `terms` package keeps the same list; a test compares them.
 
-use guion_model::{HigherOrderKind, Op, ProcessFunction};
+use guion_model::{HigherOrderKind, Op, ParquetFunction, ProcessFunction};
 
 /// Every effect string an instruction can have, sorted.
 #[cfg(test)]
@@ -41,7 +41,10 @@ pub fn op_effects(op: &Op) -> &'static [&'static str] {
         | Op::CsvReadColumns
         | Op::ParquetSchema
         | Op::ParquetRows
-        | Op::ParquetReadColumns => &["filesystem.read"],
+        | Op::ParquetReadColumns
+        | Op::Parquet(
+            ParquetFunction::Schema | ParquetFunction::Rows | ParquetFunction::ReadColumns,
+        ) => &["filesystem.read"],
         Op::Fs(function) => match (function.writes(), function.also_reads()) {
             (true, true) => &["filesystem.read", "filesystem.write"],
             (true, false) => &["filesystem.write"],
@@ -53,7 +56,8 @@ pub fn op_effects(op: &Op) -> &'static [&'static str] {
         | Op::FileOpenWriter
         | Op::FileWrite
         | Op::FileCloseWriter
-        | Op::ParquetWriteColumns => &["filesystem.write"],
+        | Op::ParquetWriteColumns
+        | Op::Parquet(ParquetFunction::WriteColumns) => &["filesystem.write"],
         Op::Net(_) | Op::Tls(_) => &["network.socket"],
         Op::Process(ProcessFunction::Run | ProcessFunction::Start) => &["process.spawn"],
         Op::Process(ProcessFunction::SignalPoll | ProcessFunction::StopRequested) => {

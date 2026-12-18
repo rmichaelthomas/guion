@@ -127,9 +127,9 @@ mod tests {
         ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
         CharsetFunction, CodecFunction, CryptoFunction, DeflateFunction, ExternalFunction,
         ExternalKind, FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue,
-        ListFunction, NetFunction, Op, PackageIdentity, ProcessFunction, RegexFunction,
-        ResourceLimits, SharedJson, Span, TlsFunction, Type, Value, XmlFunction, XzFunction,
-        ZstdFunction,
+        ListFunction, NetFunction, Op, PackageIdentity, ParquetFunction, ProcessFunction,
+        RegexFunction, ResourceLimits, SharedJson, Span, TlsFunction, Type, Value, XmlFunction,
+        XzFunction, ZstdFunction,
     };
 
     #[test]
@@ -1809,6 +1809,20 @@ mod tests {
         assert_gated(Op::JsonStringifyWith, 101);
         assert_gated(Op::JsonReformat, 101);
         assert_gated(Op::JsonKeysOrdered, 101);
+    }
+
+    #[test]
+    fn the_keyed_parquet_operations_are_gated_on_format_112() {
+        for code in 0..=u8::MAX {
+            if let Some(function) = ParquetFunction::from_code(code) {
+                assert_eq!(
+                    ParquetFunction::from_op_name(function.op_name()),
+                    Some(function)
+                );
+                assert_eq!(function.code(), code);
+                assert_gated(Op::Parquet(function), 112);
+            }
+        }
     }
 
     #[test]
@@ -6679,6 +6693,100 @@ impl CharsetFunction {
     }
 }
 
+/// Parquet operations that take the caller's keys (artifact format 112, written in group 16 of
+/// tag 254): the same five as `Op::ParquetSchema`, `ParquetRows`, `ParquetReadColumns`,
+/// `ParquetReadColumnsBytes` and `ParquetWriteColumns`, with one more operand, a
+/// `Record[ParquetKeys]` that holds the footer key, the column keys and the AAD prefix (reading) or
+/// how to encrypt (writing), and with `ParquetColumn` records that carry the nested kinds. All are
+/// native only. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParquetFunction {
+    /// `(path: Text, keys: Record[ParquetKeys])` -> `Result[List[Record[ParquetField]], FileError]`.
+    Schema,
+    /// `(path: Text, keys)` -> `Result[Int, FileError]`.
+    Rows,
+    /// `(path: Text, columns: List[Text], keys)` -> `Result[List[Record[ParquetColumn]], FileError]`.
+    ReadColumns,
+    /// `(data: Bytes, columns: List[Text], keys)` -> `Result[List[Record[ParquetColumn]], FileError]`.
+    ReadColumnsBytes,
+    /// `(path: Text, columns: List[Record[ParquetColumn]], codec: Text, keys)` ->
+    /// `Result[Int, FileError]`.
+    WriteColumns,
+}
+
+impl ParquetFunction {
+    pub const FIRST_FORMAT: u32 = 112;
+
+    const ALL: [ParquetFunction; 5] = [
+        ParquetFunction::Schema,
+        ParquetFunction::Rows,
+        ParquetFunction::ReadColumns,
+        ParquetFunction::ReadColumnsBytes,
+        ParquetFunction::WriteColumns,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every parquet function has a code") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(code as usize).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            ParquetFunction::Schema => "ParquetSchemaKeyed",
+            ParquetFunction::Rows => "ParquetRowsKeyed",
+            ParquetFunction::ReadColumns => "ParquetReadColumnsKeyed",
+            ParquetFunction::ReadColumnsBytes => "ParquetReadColumnsBytesKeyed",
+            ParquetFunction::WriteColumns => "ParquetWriteColumnsKeyed",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    pub fn operand_types(self) -> Vec<Type> {
+        let keys = Type::Record("ParquetKeys".into());
+        let names = Type::List(Box::new(Type::Text));
+        match self {
+            ParquetFunction::Schema | ParquetFunction::Rows => vec![Type::Text, keys],
+            ParquetFunction::ReadColumns => vec![Type::Text, names, keys],
+            ParquetFunction::ReadColumnsBytes => vec![Type::Bytes, names, keys],
+            ParquetFunction::WriteColumns => vec![
+                Type::Text,
+                Type::List(Box::new(Type::Record("ParquetColumn".into()))),
+                Type::Text,
+                keys,
+            ],
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        self.operand_types().len()
+    }
+
+    pub fn result_type(self) -> Type {
+        let fallible = |ok: Type| Type::Result(Box::new(ok), Box::new(Type::FileError));
+        match self {
+            ParquetFunction::Schema => {
+                fallible(Type::List(Box::new(Type::Record("ParquetField".into()))))
+            }
+            ParquetFunction::Rows | ParquetFunction::WriteColumns => fallible(Type::Int),
+            ParquetFunction::ReadColumns | ParquetFunction::ReadColumnsBytes => {
+                fallible(Type::List(Box::new(Type::Record("ParquetColumn".into()))))
+            }
+        }
+    }
+}
+
 /// Subprocess and signal operations behind `Op::Process`. `run` needs the host's command grant;
 /// codes are part of artifact format 56.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7040,6 +7148,8 @@ pub enum Op {
     Xml(XmlFunction),
     /// Legacy text decoding and quoted-printable (format 105).
     Charset(CharsetFunction),
+    /// `std:parquet` with keys and nested columns (format 112).
+    Parquet(ParquetFunction),
     Zstd(ZstdFunction),
     Brotli(BrotliFunction),
     Deflate(DeflateFunction),
@@ -7360,7 +7470,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 110;
+    pub const CURRENT_VERSION: u32 = 112;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -7767,6 +7877,13 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "data labels on record fields (`labelled`) require artifact format 106",
+            ));
+        }
+        if self.format_version < ParquetFunction::FIRST_FORMAT && artifact_uses_parquet_keyed(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                PARQUET_KEYED_REQUIRES_112,
             ));
         }
         if self.format_version < 105 && artifact_uses_xml_or_charset(self) {
@@ -8262,6 +8379,11 @@ impl Artifact {
                     Op::Charset(function) => {
                         w.u8(254);
                         w.u8(7);
+                        w.u8(function.code());
+                    }
+                    Op::Parquet(function) => {
+                        w.u8(254);
+                        w.u8(16);
                         w.u8(function.code());
                     }
                     Op::Regex(function) if function.is_group5() => {
@@ -9496,6 +9618,25 @@ impl Artifact {
                                     XML_CHARSET_REQUIRES_105,
                                 ));
                             }
+                            16 if format_version >= ParquetFunction::FIRST_FORMAT => {
+                                match ParquetFunction::from_code(code) {
+                                    Some(function) => Op::Parquet(function),
+                                    None => {
+                                        return Err(ArtifactError::new(
+                                            "E_ARTIFACT_ENCODING",
+                                            format!(
+                                                "Parquet instruction has unknown function code {code}"
+                                            ),
+                                        ));
+                                    }
+                                }
+                            }
+                            16 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    PARQUET_KEYED_REQUIRES_112,
+                                ));
+                            }
                             _ => {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_ENCODING",
@@ -10622,6 +10763,17 @@ fn artifact_uses_toml_lists(artifact: &Artifact) -> bool {
     })
 }
 
+const PARQUET_KEYED_REQUIRES_112: &str = "std:parquet with nested columns, bytes columns and encryption keys requires artifact format 112";
+
+fn artifact_uses_parquet_keyed(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function
+            .code
+            .iter()
+            .any(|instruction| matches!(instruction.op, Op::Parquet(_)))
+    })
+}
+
 const XML_CHARSET_REQUIRES_105: &str = "std:xml (xml_parse and the rest), encoding_decode, encoding_decode_strict, encoding_name, quoted_printable_decode and quoted_printable_encode require artifact format 105";
 
 fn artifact_uses_xml_or_charset(artifact: &Artifact) -> bool {
@@ -11425,6 +11577,7 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                         | Op::ParquetRows
                         | Op::ParquetReadColumns
                         | Op::ParquetWriteColumns
+                        | Op::Parquet(_)
                         | Op::CsvOpen
                         | Op::CsvNext
                         | Op::CsvReadColumns

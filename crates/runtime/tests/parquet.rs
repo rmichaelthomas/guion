@@ -6,7 +6,7 @@
 use guion_compiler::compile_project_with_roots;
 use guion_runtime::parquet::read::{self, Source};
 use guion_runtime::parquet::write::write_columns;
-use guion_runtime::parquet::{Column, ColumnView, Failure, Kind, Meter};
+use guion_runtime::parquet::{Column, ColumnView, Failure, Keys, Kind, Meter};
 use guion_runtime::{HostPolicy, Runtime};
 use std::path::{Path, PathBuf};
 
@@ -56,7 +56,7 @@ fn read_path(name: &str, columns: &[&str]) -> Result<Vec<Column>, Failure> {
     let names: Vec<String> = columns.iter().map(|name| name.to_string()).collect();
     with_meter(1 << 30, |meter| {
         let mut source = Source::open(&fixture(name))?;
-        read::read_columns(&mut source, &names, meter)
+        read::read_columns(&mut source, &names, meter, &Keys::default())
     })
 }
 
@@ -327,6 +327,7 @@ fn every_other_fixture_reads_to_the_same_cells() {
                         (true, Kind::F64) => column.floats[row].to_bits().to_string(),
                         (true, Kind::Bool) => column.flags[row].to_string(),
                         (true, Kind::Text) => column.codes[row].to_string(),
+                        (true, _) => unreachable!("the types files hold no nested column"),
                     })
                     .collect::<Vec<_>>()
                     .join(",")
@@ -428,7 +429,11 @@ fn an_empty_file_has_columns_and_no_rows() {
     assert_eq!(columns[1].kind, Kind::Text);
     assert!(columns.iter().all(|column| column.valid.is_empty()));
     let rows = with_meter(1 << 20, |meter| {
-        read::rows(&mut Source::open(&fixture("empty"))?, meter)
+        read::rows(
+            &mut Source::open(&fixture("empty"))?,
+            meter,
+            &Keys::default(),
+        )
     })
     .unwrap();
     assert_eq!(rows, 0);
@@ -437,31 +442,35 @@ fn an_empty_file_has_columns_and_no_rows() {
 #[test]
 fn the_refusal_fixtures_give_their_exact_codes() {
     for (name, wanted) in [
-        ("nested", "E_PARQUET_UNSUPPORTED"),
         ("uint64_big", "E_PARQUET_VALUE"),
         ("uint64_big_late", "E_PARQUET_VALUE"),
-        ("binary", "E_PARQUET_UNSUPPORTED"),
         ("cut", "E_PARQUET_FORMAT"),
         ("corrupt_footer", "E_PARQUET_FORMAT"),
         ("footer_too_long", "E_PARQUET_FORMAT"),
         ("not_parquet", "E_PARQUET_FORMAT"),
-        ("encrypted", "E_PARQUET_UNSUPPORTED"),
-        ("encrypted_plain_footer", "E_PARQUET_UNSUPPORTED"),
+        ("encrypted", "E_PARQUET_KEY"),
     ] {
         assert_eq!(code(read_path(name, &[])), wanted, "{name}");
     }
     // Brotli pages read.
     assert!(code(read_path("brotli", &[])).starts_with("ok:"));
-    // The refused column can be left out: the rest of the file reads.
+    // A list column reads, and the rest of the file with it.
     assert_eq!(code(read_path("nested", &["id", "label"])), "ok:2");
+    assert_eq!(code(read_path("nested", &[])), "ok:3");
     assert_eq!(code(read_path("binary", &["n"])), "ok:1");
+    // Bytes that are not UTF-8 read as bytes.
+    let columns = read_path("binary", &[]).unwrap();
+    assert_eq!(columns[0].kind, Kind::Bytes);
+    assert_eq!(columns[0].offsets, [0, 2, 8, 8]);
+    assert_eq!(columns[0].data, b"ok\xff\xfe\x00bad");
+    assert_eq!(columns[0].valid, [true, true, false]);
     // Bytes that are UTF-8 read as text without an annotation.
     let columns = read_path("binary_utf8", &[]).unwrap();
     assert_eq!(columns[0].kind, Kind::Text);
     assert_eq!(columns[0].dictionary, ["plain", "ascii"]);
-    // The encryption refusal says so.
+    // An encrypted file with no key says what to give.
     match read_path("encrypted", &[]) {
-        Err(Failure::Code(_, message)) => assert!(message.contains("encrypted"), "{message}"),
+        Err(Failure::Code(_, message)) => assert!(message.contains("key"), "{message}"),
         other => panic!("{other:?}"),
     }
 }
@@ -484,7 +493,7 @@ fn the_bytes_form_matches_the_path_form() {
     for name in ["types.snappy", "types.v2", "types.encodings", "int96"] {
         let bytes = std::fs::read(fixture(name)).unwrap();
         let from_bytes = with_meter(1 << 30, |meter| {
-            read::read_columns(&mut Source::Bytes(&bytes), &names, meter)
+            read::read_columns(&mut Source::Bytes(&bytes), &names, meter, &Keys::default())
         })
         .unwrap();
         let from_path = read_path(name, &[]).unwrap();
@@ -509,7 +518,7 @@ fn the_bytes_form_matches_the_path_form() {
 fn the_allocation_budget_stops_a_large_read_with_a_failure_and_not_an_abort() {
     let result = with_meter(10_000, |meter| {
         let mut source = Source::open(&fixture("types.snappy"))?;
-        read::read_columns(&mut source, &[], meter)
+        read::read_columns(&mut source, &[], meter, &Keys::default())
     });
     assert!(matches!(result, Err(Failure::Allocation(_))), "{result:?}");
 }
@@ -529,7 +538,7 @@ fn a_page_that_decompresses_past_the_ceiling_is_refused() {
         decompress_limit: 100,
     };
     let mut source = Source::open(&fixture("types.zstd")).unwrap();
-    match read::read_columns(&mut source, &[], &mut meter) {
+    match read::read_columns(&mut source, &[], &mut meter, &Keys::default()) {
         Err(Failure::Code(code, _)) => assert_eq!(code, "E_COMPRESS_LIMIT"),
         other => panic!("{other:?}"),
     }
@@ -545,7 +554,8 @@ fn seeded(seed: &mut u64) -> u64 {
 
 fn read_bytes_quietly(bytes: &[u8]) -> Result<usize, Failure> {
     with_meter(64 << 20, |meter| {
-        read::read_columns(&mut Source::Bytes(bytes), &[], meter).map(|columns| columns.len())
+        read::read_columns(&mut Source::Bytes(bytes), &[], meter, &Keys::default())
+            .map(|columns| columns.len())
     })
 }
 
@@ -625,6 +635,9 @@ fn demo_columns() -> Vec<Column> {
             codes: vec![],
             dictionary: vec![],
             valid: valid_every(7),
+            offsets: vec![],
+            data: vec![],
+            children: vec![],
         },
         Column {
             name: "floats".into(),
@@ -635,6 +648,9 @@ fn demo_columns() -> Vec<Column> {
             codes: vec![],
             dictionary: vec![],
             valid: valid_every(5),
+            offsets: vec![],
+            data: vec![],
+            children: vec![],
         },
         Column {
             name: "flags".into(),
@@ -645,6 +661,9 @@ fn demo_columns() -> Vec<Column> {
             codes: vec![],
             dictionary: vec![],
             valid: valid_every(4),
+            offsets: vec![],
+            data: vec![],
+            children: vec![],
         },
         Column {
             name: "words".into(),
@@ -657,6 +676,9 @@ fn demo_columns() -> Vec<Column> {
                 .map(String::from)
                 .to_vec(),
             valid: valid_every(3),
+            offsets: vec![],
+            data: vec![],
+            children: vec![],
         },
         Column {
             name: "stamps".into(),
@@ -669,6 +691,9 @@ fn demo_columns() -> Vec<Column> {
             codes: vec![],
             dictionary: vec![],
             valid: valid_every(11),
+            offsets: vec![],
+            data: vec![],
+            children: vec![],
         },
     ]
 }
@@ -676,7 +701,18 @@ fn demo_columns() -> Vec<Column> {
 fn write_to(path: &Path, columns: &[Column], codec: &str) -> Result<usize, Failure> {
     let views: Vec<ColumnView<'_>> = columns.iter().map(Column::view).collect();
     with_meter(1 << 30, |meter| {
-        write_columns(path, &views, codec, "guion test", meter)
+        write_columns(
+            path,
+            &views,
+            codec,
+            "guion test",
+            meter,
+            None,
+            &mut |bytes: &mut [u8]| {
+                bytes.fill(7);
+                Ok(())
+            },
+        )
     })
 }
 
@@ -703,6 +739,9 @@ fn same_cells(a: &Column, b: &Column) {
                 "{} {row}",
                 a.name
             ),
+            Kind::Bytes | Kind::List | Kind::Struct | Kind::Map => {
+                panic!("the plain write tests hold no nested column")
+            }
         }
     }
 }
@@ -716,7 +755,7 @@ fn what_is_written_reads_back_for_every_kind_and_codec() {
         let path = dir.join(format!("{codec}.parquet"));
         assert_eq!(write_to(&path, &columns, codec).unwrap(), 2500);
         let back = with_meter(1 << 30, |meter| {
-            read::read_columns(&mut Source::open(&path)?, &[], meter)
+            read::read_columns(&mut Source::open(&path)?, &[], meter, &Keys::default())
         })
         .unwrap();
         assert_eq!(back.len(), columns.len(), "{codec}");
@@ -750,12 +789,15 @@ fn what_is_written_reads_back_for_every_kind_and_codec() {
             codes: vec![],
             dictionary: vec![],
             valid: vec![],
+            offsets: vec![],
+            data: vec![],
+            children: vec![],
         })
         .collect();
     let path = dir.join("empty.parquet");
     assert_eq!(write_to(&path, &empty, "snappy").unwrap(), 0);
     let back = with_meter(1 << 20, |meter| {
-        read::read_columns(&mut Source::open(&path)?, &[], meter)
+        read::read_columns(&mut Source::open(&path)?, &[], meter, &Keys::default())
     })
     .unwrap();
     assert_eq!(back.len(), 5);
@@ -763,7 +805,7 @@ fn what_is_written_reads_back_for_every_kind_and_codec() {
     let path = dir.join("no-columns.parquet");
     assert_eq!(write_to(&path, &[], "snappy").unwrap(), 0);
     let back = with_meter(1 << 20, |meter| {
-        read::read_columns(&mut Source::open(&path)?, &[], meter)
+        read::read_columns(&mut Source::open(&path)?, &[], meter, &Keys::default())
     })
     .unwrap();
     assert!(back.is_empty());
@@ -784,11 +826,14 @@ fn a_column_over_a_million_rows_is_split_into_row_groups_and_reads_back() {
         codes: vec![],
         dictionary: vec![],
         valid: vec![true; rows],
+        offsets: vec![],
+        data: vec![],
+        children: vec![],
     };
     let path = dir.join("big.parquet");
     write_to(&path, std::slice::from_ref(&column), "zstd").unwrap();
     let back = with_meter(1 << 30, |meter| {
-        read::read_columns(&mut Source::open(&path)?, &[], meter)
+        read::read_columns(&mut Source::open(&path)?, &[], meter, &Keys::default())
     })
     .unwrap();
     same_cells(&column, &back[0]);
@@ -810,11 +855,14 @@ fn text_with_a_huge_dictionary_falls_back_to_plain_pages() {
         codes: (0..rows as i64).collect(),
         dictionary,
         valid: vec![true; rows],
+        offsets: vec![],
+        data: vec![],
+        children: vec![],
     };
     let path = dir.join("plain.parquet");
     write_to(&path, std::slice::from_ref(&column), "snappy").unwrap();
     let back = with_meter(1 << 30, |meter| {
-        read::read_columns(&mut Source::open(&path)?, &[], meter)
+        read::read_columns(&mut Source::open(&path)?, &[], meter, &Keys::default())
     })
     .unwrap();
     same_cells(&column, &back[0]);
@@ -1026,7 +1074,7 @@ fn read_with_workers(
         decompress_limit: 1 << 30,
     };
     let result = Source::open(&fixture(name))
-        .and_then(|mut source| read::read_columns(&mut source, &[], &mut meter));
+        .and_then(|mut source| read::read_columns(&mut source, &[], &mut meter, &Keys::default()));
     (result, used.get())
 }
 

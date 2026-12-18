@@ -9,6 +9,7 @@
 //! To add a function: write it here, add a `CryptoFunction` variant in `guion-model`, a dispatch
 //! arm in `guion_vm_core::apply_crypto` and a wrapper in `language/stdlib/crypto.gu`.
 
+mod aes;
 mod age;
 pub mod bls;
 mod dagcbor;
@@ -22,6 +23,7 @@ mod tlock;
 mod tsa;
 mod x25519;
 
+pub use aes::{aes_ctr_xor, aes_gcm_decrypt, aes_gcm_encrypt};
 pub use bls::bls12381_verify_g1;
 pub use dagcbor::dagcbor_encode;
 pub use dagcbor_decode::dagcbor_decode;

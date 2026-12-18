@@ -206,43 +206,7 @@ def main():
     (OUT / "footer_too_long.parquet").write_bytes(bytes(too_long))
     (OUT / "not_parquet.parquet").write_bytes(b"this is not a parquet file at all, only text\n" * 3)
 
-    # An encrypted file, with an in-memory key management client as pyarrow's own tests use.
-    try:
-        import base64
-        import pyarrow.parquet.encryption as pe
-
-        class InMemoryKms(pe.KmsClient):
-            def __init__(self, config):
-                pe.KmsClient.__init__(self)
-                self.keys = {"footer": b"0123456789abcdef", "column": b"fedcba9876543210"}
-
-            def wrap_key(self, key_bytes, master_key_identifier):
-                return base64.b64encode(bytes(a ^ b for a, b in zip(key_bytes, self.keys[master_key_identifier] * 4)))
-
-            def unwrap_key(self, wrapped_key, master_key_identifier):
-                raw = base64.b64decode(wrapped_key)
-                return bytes(a ^ b for a, b in zip(raw, self.keys[master_key_identifier] * 4))
-
-        factory = pe.CryptoFactory(lambda config: InMemoryKms(config))
-        connection_config = pe.KmsConnectionConfig()
-        encryption = pe.EncryptionConfiguration(
-            footer_key="footer", column_keys={"column": ["id"]}, encryption_algorithm="AES_GCM_V1",
-            cache_lifetime=datetime.timedelta(minutes=1), data_key_length_bits=128)
-        properties = factory.file_encryption_properties(connection_config, encryption)
-        small = pa.table({"id": pa.array(range(100), pa.int64()), "v": pa.array([float(k) for k in range(100)])})
-        with pq.ParquetWriter(OUT / "encrypted.parquet", small.schema, encryption_properties=properties) as writer:
-            writer.write_table(small)
-        notes["encrypted"] = "written with an in-memory KMS client (footer encrypted)"
-        plain_footer = pe.EncryptionConfiguration(
-            footer_key="footer", column_keys={"column": ["id"]}, encryption_algorithm="AES_GCM_V1",
-            plaintext_footer=True, cache_lifetime=datetime.timedelta(minutes=1), data_key_length_bits=128)
-        properties = factory.file_encryption_properties(connection_config, plain_footer)
-        with pq.ParquetWriter(OUT / "encrypted_plain_footer.parquet", small.schema,
-                              encryption_properties=properties) as writer:
-            writer.write_table(small)
-        notes["encrypted_plain_footer"] = "written with a plaintext footer; the id column is encrypted"
-    except Exception as error:  # pragma: no cover - recorded in the README
-        notes["encrypted"] = f"not written: {type(error).__name__}: {error}"
+    # The encrypted files are written by generate_parquet_nested.py, which records their keys.
 
     write_readme(notes)
 
@@ -280,11 +244,12 @@ def write_readme(notes):
         "`time_ms` and `uint64` (DuckDB writes none of them from Arrow), written by DuckDB.",
         "- `int96`: legacy INT96 timestamps. `empty`: two columns, no rows.",
         "- `brotli`: three columns written with Brotli pages, which read like any other codec.",
-        "- Refusals: `nested` (a list column), `uint64_big` and `uint64_big_late` (a value above the largest "
-        "i64, the second after a null and a row-group boundary), `binary` (bytes that are not UTF-8, no annotation), `cut` (70 percent of "
-        "`types.pages`), `corrupt_footer`, `footer_too_long`, `not_parquet`, `encrypted` and "
-        "`encrypted_plain_footer`. `binary_utf8` is the same shape with bytes that are UTF-8, "
-        "and reads as text.",
+        "- Refusals: `uint64_big` and `uint64_big_late` (a value above the largest "
+        "i64, the second after a null and a row-group boundary), `cut` (70 percent of "
+        "`types.pages`), `corrupt_footer`, `footer_too_long` and `not_parquet`. `nested` (a list column) "
+        "and `binary` (bytes that are not UTF-8, no annotation) read as a `list` and a `bytes` column; "
+        "`binary_utf8` is the same shape with bytes that are UTF-8, and reads as text. The nested, LZO "
+        "and encrypted files are written by `generate_parquet_nested.py`.",
     ]
     for key, value in notes.items():
         lines.append(f"- {key}: {value}")
