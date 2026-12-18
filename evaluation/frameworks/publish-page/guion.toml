@@ -28,3 +28,7 @@ commands = ["sips"]
 # The cover resize tool: `sips` on macOS, `convert` on Debian (also list it under [process]).
 [resize]
 command = "sips"
+
+# The tests share one database file and one scratch folder, so they run one at a time.
+[test]
+parallel = false

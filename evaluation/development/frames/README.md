@@ -103,8 +103,8 @@ The functions added to `frames` in Batch 4 (stage 2, part A), after the stage 3 
 | `between` | 11 | 1.0 | 10.49 | **>3x** after the speed round: under 25 ms either way: array-call overhead, no named kernel |
 | `hash` | 8 | 4.8 | 1.66 | kernel in the speed round (was 1976 ms, 404.57x) |
 | `text_len` | 13 | 5.0 | 2.61 | kernel in the speed round (was 1142 ms, 227.16x) |
-| `text_replace` | 172 | 36.9 | 4.66 | **>3x** after the speed round: same, 1,000,000 distinct strings |
-| `text_slice` | 33 | 13.6 | 2.43 | kernel in the speed round (was 2461 ms, 181.06x) |
+| `text_replace` | 140 | 36.9 | 3.8 | **>3x** after the speed round: same, 1,000,000 distinct strings |
+| `text_slice` | 20 | 13.6 | 1.5 | kernel in the speed round (was 2461 ms, 181.06x) |
 | `text_contains_regex` | 44 | 53.1 | 0.83 | kernel in the speed round (was 734 ms, 14.48x) |
 | `month` | 14 | 4.5 | 3.09 | **>3x** after the speed round: under 25 ms either way: array-call overhead, no named kernel |
 | `day_of_week` | 3 | 11.0 | 0.27 |  |

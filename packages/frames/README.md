@@ -1059,7 +1059,8 @@ These sections list every public function added in frames round 2 for `group.gu`
 The speed round (artifact format 114) added `array_merge_index` (a hash join over the raw key arrays, with a parallel
 probe and gather), a parallel `array_take` and a faster `array_factorize`; a single key column no longer has its codes
 renumbered. Other lanes of `evaluation/development/frames/programs_round2/` (Guion, pandas): ffill 5 and 2.0,
-interpolate 31 and 22.4, rank 49 and 121, cummax 15 and 5.4, hash 8 and 4.8, text_len 13 and 5.0, text_slice 33 and
+interpolate 31 and 22.4, rank 49 and 121, cummax 15 and 5.4, hash 8 and 4.8, text_len 13 and 5.0, text_slice 20 and
 13.6, text_contains_regex 44 and 53, strftime 220 and 643, describe_all 115 and 63, corr_spearman 103 and 247.
-`text_replace` is 172 against 36.9 (4.7x): its 1,000,000 results are all distinct, so the cost is building a million
-texts. The benchmarks are `evaluation/development/frames/programs_group/` (`group.gu`, `group_pd.py`).
+`text_replace` is about 140 against 36.9 (3.8x, from 172): its 1,000,000 results are all distinct, so the cost is
+building a million texts. Mapping and hashing now run on all cores; about 80 ms of the rest is making the million
+`Text` values (allocator refills and page faults) and dropping them again, which one thread does. The benchmarks are `evaluation/development/frames/programs_group/` (`group.gu`, `group_pd.py`).
