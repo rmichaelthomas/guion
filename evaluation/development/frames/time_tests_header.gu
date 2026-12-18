@@ -1,5 +1,6 @@
 import "src/lib.gu"
 import "src/ewm.gu"
+import "src/offsets.gu"
 import "std:text"
 import "std:time"
 
@@ -111,3 +112,17 @@ fn tt_naive_tz() -> Bool:
             return false
         None:
             return true
+
+fn freq_error_code(text: Text) -> Text:
+    match freq_parse(text):
+        Ok(offset):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn freq_text_of(text: Text) -> Text:
+    match freq_parse(text):
+        Ok(offset):
+            return freq_text(offset)
+        Err(problem):
+            return problem.code

@@ -3,6 +3,7 @@ expected_time_*.py module (each has a `cases()` giving (name, expression) pairs)
     PYTHONIOENCODING=utf-8 .venv/bin/python3 -W ignore build_tests_time.py
 """
 import importlib
+import re
 import os
 import sys
 
@@ -24,7 +25,7 @@ def main():
         cases = module.cases()
         for start in range(0, len(cases), CHUNK):
             chunk = cases[start:start + CHUNK]
-            out += "\n# %s\nfn test_%s_%s_x%d() -> Unit:\n" % (", ".join(c[0] for c in chunk[:3]) + (", ..." if len(chunk) > 3 else ""), name[len("expected_time_"):], chunk[0][0], len(chunk))
+            out += "\n# %s\nfn test_%s_%s_x%d() -> Unit:\n" % (", ".join(c[0] for c in chunk[:3]) + (", ..." if len(chunk) > 3 else ""), name[len("expected_time_"):], re.sub(r"[^A-Za-z0-9_]", "_", chunk[0][0]), len(chunk))
             for case, expr in chunk:
                 out += "    assert(%s)\n" % expr
     scratch = out.replace("fn main() -> Int:\n    return 0\n", "")

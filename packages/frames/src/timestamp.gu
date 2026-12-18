@@ -333,6 +333,23 @@ pub fn column_tz_convert(column: Column, zone: Text) -> Result[Column, StdError]
         let probe = check_zone(zone)?
     return Ok(with_instants(column, ts_micros_array(column), column_valid(column), zone))
 
+# The wall-clock microseconds of every row of a `timestamp` (or `date`) column: on the zone's clock for an aware column,
+# as stored for a naive one. For code that steps dates by calendar rules (offsets, resampling).
+pub fn column_wall_micros(column: Column) -> Result[Array[i64], StdError]:
+    return local_view(column)
+
+# A column like `like` (its unit and zone) whose rows read `wall` on the clock; rows where `valid` is false are missing.
+# `ambiguous` and `nonexistent` are as for `column_tz_localize`.
+pub fn column_from_wall_micros(like: Column, wall: Array[i64], valid: Array[bool], ambiguous: Text, nonexistent: Text) -> Result[Column, StdError]:
+    let zone = zone_of(like)
+    var instants = wall
+    var present = valid
+    if not is_utc_zone(zone):
+        let found = localize_micros(wall, valid, zone, ambiguous, nonexistent, array_bool_zeros([0]))?
+        set instants = column_ints(found)
+        set present = column_valid(found)
+    return Ok(with_instants(like, instants, present, zone))
+
 fn frame_tz_apply(frame: Frame, names: List[Text], operate: fn(Column) -> Result[Column, StdError]) -> Result[Frame, StdError]:
     var columns: List[Column] = []
     var chosen = names
