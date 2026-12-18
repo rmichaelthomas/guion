@@ -1079,7 +1079,9 @@ A `timestamp` column holds UTC microseconds; the zone is `meta.tz`. Parts (`colu
 - `column_tz_texts(column)`: the values as `2024-03-10 03:00:00-04:00`, for display.
 - `column_day_name_in(column, locale)` and `column_month_name_in(column, locale)`: names in `en`, `fr`, `de`, `es`, `it`, `pt`, `nl`, `ja`, `zh`, `ko`, `sv`, `da`, `ru`, `pl` or `tr`, as pandas' `day_name(locale=)` and `month_name(locale=)` give them.
 
-pandas differs from the zone rules in one place: `shift_forward` over a half-hour gap (Lord Howe) gives 03:00 in pandas but the first valid instant, 02:30, here; the test records the rules' answer. The CSV and Parquet writers and `column.gu`'s display do not yet keep or show a column's zone.
+pandas differs from the zone rules in one place: `shift_forward` over a half-hour gap (Lord Howe) gives 03:00 in pandas but the first valid instant, 02:30, here; the test records the rules' answer. 
+
+In tables and files a zone is kept the way pandas keeps it. `frame_show` and the CSV writer give an aware column's wall clock with its offset (`2024-03-01 11:20:30+01:00`, the time always shown, one fraction style for the column); `column_timestamp_display(column, joiner)` gives the same texts (a space) or, with `T`, the UTC instant with a `Z` that `frame_write_jsonl` writes (`2024-03-01T10:20:30.000Z`, as `to_json(date_format="iso")`). The Parquet writer records the zone in the `pandas` key-value metadata and writes an aware column adjusted to UTC and a naive one not; the reader gives a timestamp the zone that metadata names (`Europe/Paris`, `+05:30`), `UTC` for a column the file marks adjusted to UTC with no metadata, and none for a naive column, an INT96 or a date. `column_to_datetime` of text that carries one shared offset gives a column in that zone (`UTC` for `Z`); text with different offsets reads as the same instants on a naive column unless `utc` is set (pandas refuses mixed offsets).
 
 ### Rolling, expanding and exponentially weighted windows (`window.gu`, `ewm.gu`)
 
@@ -1119,20 +1121,28 @@ pandas' `Holiday` and `AbstractHolidayCalendar`: `holiday_rule(name, month, day)
 - `column_infer_freq(column)`: `pd.infer_freq` (the empty text when none fits). pandas answers `WOM-4FRI` for a `LWOM-FRI` series that does not reproduce it; that is not mirrored.
 - `period_range(start, end, periods, freq)`, `timedelta_range(start, end, periods, freq)`, `interval_range(start, end, periods, freq, closed)` and `interval_range_time(start, end, periods, freq, closed)`.
 
-### Speed of the windows and resampling (1,000,000 rows, release build, best of three, milliseconds)
+### Speed of the windows, resampling, pivot, describe and calendar parts (1,000,000 rows, release build, median of seven, milliseconds)
+
+The programs are `evaluation/development/frames/programs_time/time.gu` and `time_pd.py` (run `guion run --allow-clock time.gu`; the data is generated, and the checksums agree with pandas 3.1.1).
 
 | lane | Guion | pandas 3.1.1 | ratio |
 | --- | --- | --- | --- |
-| rolling mean, window 10 | 21 | 7.1 | 3.0x |
-| rolling sum, window 10 | 17 | 7.7 | 2.2x |
-| rolling std, window 10 | 79 | 15.3 | 5.2x |
-| rolling min / max, window 10 | 34 | 18.1 | 1.9x |
-| rolling max, window 1000 | 34 | 18.5 | 1.8x |
-| rolling median, window 10 | 78 | 114.6 | 0.7x |
-| rolling quantile, window 10 / 100 | 76 / 100 | 111 / 192 | 0.7x / 0.5x |
-| ewm mean / std / sum (span 10) | 65 / 112 / 47 | 5.7 / 7.5 / 3.7 | 11x / 15x / 13x |
-| resample 5min, sum and mean | 38 | 7.8 | 4.9x |
-| resample ME, sum | 31 | 3.5 | 8.9x |
+| rolling sum, window 10 | 12 | 8.5 | 1.4x |
+| rolling mean, window 10 | 12 | 7.9 | 1.5x |
+| rolling std / var, window 10 | 15 / 15 | 15.9 / 15.2 | 0.9x / 1.0x |
+| rolling min / max, window 10 | 18 / 17 | 9.2 / 8.7 | 1.9x |
+| rolling max, window 1000 | 18 | 9.0 | 2.0x |
+| rolling median, window 10 | 58 | 103 | 0.6x |
+| ewm mean / std / sum (span 10) | 9 / 11 / 6 | 5.9 / 8.4 / 4.0 | 1.5x / 1.3x / 1.5x |
+| resample 5min, sum and mean | 15 | 7.4 | 2.0x |
+| resample ME, sum | 9 | 3.4 | 2.6x |
+| pivot (100,000 rows by 10 columns) | 17 | 32 | 0.5x |
+| describe (two columns) | 12 | 21 | 0.6x |
+| `column_year` | 3 | 4.6 | 0.65x |
 | `column_parse_timestamp` with a format, 1M distinct values | about 60 | n/a | was 3,300 |
 
-`array_rolling_min`, `array_rolling_max` and `array_rolling_quantile` (artifact format 114) took rolling median from 1,335 and quantile from 1,342 to 78 and 76, and `max` at window 1000 from 72 to 34. What is still more than 3x slower and why: rolling `std` computes centred power sums, prefix sums and a constant-window test as separate array passes (about seven passes over a million rows); `ewm` is a sequential recurrence (each value depends on the last), run as a Guion loop of about 60 ns a row, which a kernel would make native; `resample` groups by a bin code with `frame_group`, which hashes and gathers every column, where a sorted-run kernel (the rows are already in bin order) would not.
+Seven array kernels (artifact format 114) do this: `array_rolling_min`, `array_rolling_max`, `array_rolling_quantile` and `array_rolling_moments` (sum, mean, var, std, sem of every window in one pass), `array_ewm` (the exponentially weighted recurrences), `array_calendar` (a calendar part of every instant) and `array_select` (order statistics without a full sort). They took rolling std from 79 to 15, ewm mean from 65 to 9, rolling median from 1,335 to 58 and `column_year` from 13 to 3. Resampling over sorted times aggregates by the bin of each row directly (no hashing group); pivot counts a short integer range instead of hashing it; `frame_describe` selects the extremes and quartiles instead of sorting.
+
+### Categoricals (CAT-04)
+
+`frame_sort` follows category order (also for a key that is not `i64`, `f64`, `bool` or `text`), `column_value_counts_with` lists every category in category order with a count of 0 for an unused one (then orders by count, stable; `dropna` false adds the missing rows), `column_min_scalar` and `column_max_scalar` follow the order of an ordered category, a group by a category column can list the unused categories (`group_with_observed(options, false)`), and `column_union_categoricals(columns, sort_categories)` joins category columns into one whose categories are the union of theirs in order of first appearance (or sorted); ordered columns join only when their categories are identical (`E_FRAME_VALUE`), a column of another kind is `E_FRAME_KIND`.
