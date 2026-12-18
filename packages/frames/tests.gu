@@ -22,6 +22,9 @@ import "src/timestamp.gu"
 import "src/timestamp_parse.gu"
 import "src/missing.gu"
 import "src/interpolate.gu"
+import "src/rank.gu"
+import "src/nested.gu"
+import "src/window.gu"
 import "std:regex"
 import "std:text"
 import "std:time"
@@ -4114,3 +4117,1484 @@ fn test_interpolate_pandas_nearest_uneven() -> Unit:
 fn test_interpolate_pandas_linear_ignores_index() -> Unit:
     assert(close_cells(unwrap(column_interpolate_with(column_f64_opt("f", [Some(1.0), None, Some(4.0), None, Some(2.0), None, Some(8.0), None, Some(7.0), None, Some(1.0), None, Some(5.0)]), column_f64("x", [0.0, 0.5, 2.0, 2.5, 4.0, 7.0, 7.5, 9.0, 12.0, 12.5, 13.0, 15.0, 16.0]), interpolate_with_method(interpolate_options(), "linear"))), ["1.0", "2.5", "4.0", "3.0", "2.0", "5.0", "8.0", "7.5", "7.0", "4.0", "1.0", "3.0", "5.0"]))
 # <<< interpolate
+
+# >>> rank
+fn ints_text(values: Array[i64]) -> List[Text]:
+    var out: List[Text] = []
+    for value in array_to_list(values):
+        set out = list_push(out, int_to_text(value))
+    return out
+fn test_rank_pandas_sort_f64_asc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), true, false))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_sort_f64_asc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), true, true))) == ["1", "5", "4", "2", "6", "0", "3", "7"])
+
+fn test_rank_pandas_sort_f64_desc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), false, false))) == ["7", "0", "3", "2", "6", "4", "1", "5"])
+
+fn test_rank_pandas_sort_f64_desc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), false, true))) == ["1", "5", "7", "0", "3", "2", "6", "4"])
+
+fn test_rank_pandas_argsort_f64() -> Unit:
+    assert(ints_text(unwrap(column_argsort(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), true))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_rank_f64_average_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "keep"))), ["4.5", "NA", "2.5", "4.5", "1.0", "NA", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_f64_average_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "top"))), ["6.5", "1.5", "4.5", "6.5", "3.0", "1.5", "4.5", "8.0"]))
+
+fn test_rank_pandas_rank_f64_average_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "bottom"))), ["4.5", "7.5", "2.5", "4.5", "1.0", "7.5", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_f64_average_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "keep"))), ["2.5", "NA", "4.5", "2.5", "6.0", "NA", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_f64_average_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "top"))), ["4.5", "1.5", "6.5", "4.5", "8.0", "1.5", "6.5", "3.0"]))
+
+fn test_rank_pandas_rank_f64_average_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "bottom"))), ["2.5", "7.5", "4.5", "2.5", "6.0", "7.5", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_f64_min_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "keep"))), ["4", "NA", "2", "4", "1", "NA", "2", "6"]))
+
+fn test_rank_pandas_rank_f64_min_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "top"))), ["6", "1", "4", "6", "3", "1", "4", "8"]))
+
+fn test_rank_pandas_rank_f64_min_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "bottom"))), ["4", "7", "2", "4", "1", "7", "2", "6"]))
+
+fn test_rank_pandas_rank_f64_min_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "keep"))), ["2", "NA", "4", "2", "6", "NA", "4", "1"]))
+
+fn test_rank_pandas_rank_f64_min_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "top"))), ["4", "1", "6", "4", "8", "1", "6", "3"]))
+
+fn test_rank_pandas_rank_f64_min_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "bottom"))), ["2", "7", "4", "2", "6", "7", "4", "1"]))
+
+fn test_rank_pandas_rank_f64_max_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "keep"))), ["5", "NA", "3", "5", "1", "NA", "3", "6"]))
+
+fn test_rank_pandas_rank_f64_max_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "top"))), ["7", "2", "5", "7", "3", "2", "5", "8"]))
+
+fn test_rank_pandas_rank_f64_max_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "bottom"))), ["5", "8", "3", "5", "1", "8", "3", "6"]))
+
+fn test_rank_pandas_rank_f64_max_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "keep"))), ["3", "NA", "5", "3", "6", "NA", "5", "1"]))
+
+fn test_rank_pandas_rank_f64_max_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "top"))), ["5", "2", "7", "5", "8", "2", "7", "3"]))
+
+fn test_rank_pandas_rank_f64_max_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "bottom"))), ["3", "8", "5", "3", "6", "8", "5", "1"]))
+
+fn test_rank_pandas_rank_f64_first_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "keep"))), ["4", "NA", "2", "5", "1", "NA", "3", "6"]))
+
+fn test_rank_pandas_rank_f64_first_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "top"))), ["6", "1", "4", "7", "3", "2", "5", "8"]))
+
+fn test_rank_pandas_rank_f64_first_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "bottom"))), ["4", "7", "2", "5", "1", "8", "3", "6"]))
+
+fn test_rank_pandas_rank_f64_first_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "keep"))), ["2", "NA", "4", "3", "6", "NA", "5", "1"]))
+
+fn test_rank_pandas_rank_f64_first_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "top"))), ["4", "1", "6", "5", "8", "2", "7", "3"]))
+
+fn test_rank_pandas_rank_f64_first_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "bottom"))), ["2", "7", "4", "3", "6", "8", "5", "1"]))
+
+fn test_rank_pandas_rank_f64_dense_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "keep"))), ["3", "NA", "2", "3", "1", "NA", "2", "4"]))
+
+fn test_rank_pandas_rank_f64_dense_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "top"))), ["4", "1", "3", "4", "2", "1", "3", "5"]))
+
+fn test_rank_pandas_rank_f64_dense_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "bottom"))), ["3", "5", "2", "3", "1", "5", "2", "4"]))
+
+fn test_rank_pandas_rank_f64_dense_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "keep"))), ["2", "NA", "3", "2", "4", "NA", "3", "1"]))
+
+fn test_rank_pandas_rank_f64_dense_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "top"))), ["3", "1", "4", "3", "5", "1", "4", "2"]))
+
+fn test_rank_pandas_rank_f64_dense_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "bottom"))), ["2", "5", "3", "2", "4", "5", "3", "1"]))
+
+fn test_rank_pandas_rank_pct_f64() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), rank_with_pct(rank_options(), true))), ["0.75", "NA", "0.4166666666666667", "0.75", "0.16666666666666666", "NA", "0.4166666666666667", "1.0"]))
+
+fn test_rank_pandas_argmin_f64() -> Unit:
+    assert(unwrap(column_argmin(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]))) == Some(4))
+
+fn test_rank_pandas_argmax_f64() -> Unit:
+    assert(unwrap(column_argmax(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]))) == Some(7))
+
+fn test_rank_pandas_unique_f64() -> Unit:
+    assert(unwrap(column_is_unique(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]))) == false)
+
+fn test_rank_pandas_sort_i64_asc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), true, false))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_sort_i64_asc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), true, true))) == ["1", "5", "4", "2", "6", "0", "3", "7"])
+
+fn test_rank_pandas_sort_i64_desc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), false, false))) == ["7", "0", "3", "2", "6", "4", "1", "5"])
+
+fn test_rank_pandas_sort_i64_desc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), false, true))) == ["1", "5", "7", "0", "3", "2", "6", "4"])
+
+fn test_rank_pandas_argsort_i64() -> Unit:
+    assert(ints_text(unwrap(column_argsort(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), true))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_rank_i64_average_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "keep"))), ["4.5", "NA", "2.5", "4.5", "1.0", "NA", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_i64_average_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "top"))), ["6.5", "1.5", "4.5", "6.5", "3.0", "1.5", "4.5", "8.0"]))
+
+fn test_rank_pandas_rank_i64_average_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "bottom"))), ["4.5", "7.5", "2.5", "4.5", "1.0", "7.5", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_i64_average_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "keep"))), ["2.5", "NA", "4.5", "2.5", "6.0", "NA", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_i64_average_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "top"))), ["4.5", "1.5", "6.5", "4.5", "8.0", "1.5", "6.5", "3.0"]))
+
+fn test_rank_pandas_rank_i64_average_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "bottom"))), ["2.5", "7.5", "4.5", "2.5", "6.0", "7.5", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_i64_min_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "keep"))), ["4", "NA", "2", "4", "1", "NA", "2", "6"]))
+
+fn test_rank_pandas_rank_i64_min_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "top"))), ["6", "1", "4", "6", "3", "1", "4", "8"]))
+
+fn test_rank_pandas_rank_i64_min_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "bottom"))), ["4", "7", "2", "4", "1", "7", "2", "6"]))
+
+fn test_rank_pandas_rank_i64_min_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "keep"))), ["2", "NA", "4", "2", "6", "NA", "4", "1"]))
+
+fn test_rank_pandas_rank_i64_min_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "top"))), ["4", "1", "6", "4", "8", "1", "6", "3"]))
+
+fn test_rank_pandas_rank_i64_min_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "bottom"))), ["2", "7", "4", "2", "6", "7", "4", "1"]))
+
+fn test_rank_pandas_rank_i64_max_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "keep"))), ["5", "NA", "3", "5", "1", "NA", "3", "6"]))
+
+fn test_rank_pandas_rank_i64_max_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "top"))), ["7", "2", "5", "7", "3", "2", "5", "8"]))
+
+fn test_rank_pandas_rank_i64_max_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "bottom"))), ["5", "8", "3", "5", "1", "8", "3", "6"]))
+
+fn test_rank_pandas_rank_i64_max_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "keep"))), ["3", "NA", "5", "3", "6", "NA", "5", "1"]))
+
+fn test_rank_pandas_rank_i64_max_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "top"))), ["5", "2", "7", "5", "8", "2", "7", "3"]))
+
+fn test_rank_pandas_rank_i64_max_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "bottom"))), ["3", "8", "5", "3", "6", "8", "5", "1"]))
+
+fn test_rank_pandas_rank_i64_first_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "keep"))), ["4", "NA", "2", "5", "1", "NA", "3", "6"]))
+
+fn test_rank_pandas_rank_i64_first_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "top"))), ["6", "1", "4", "7", "3", "2", "5", "8"]))
+
+fn test_rank_pandas_rank_i64_first_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "bottom"))), ["4", "7", "2", "5", "1", "8", "3", "6"]))
+
+fn test_rank_pandas_rank_i64_first_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "keep"))), ["2", "NA", "4", "3", "6", "NA", "5", "1"]))
+
+fn test_rank_pandas_rank_i64_first_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "top"))), ["4", "1", "6", "5", "8", "2", "7", "3"]))
+
+fn test_rank_pandas_rank_i64_first_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "bottom"))), ["2", "7", "4", "3", "6", "8", "5", "1"]))
+
+fn test_rank_pandas_rank_i64_dense_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "keep"))), ["3", "NA", "2", "3", "1", "NA", "2", "4"]))
+
+fn test_rank_pandas_rank_i64_dense_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "top"))), ["4", "1", "3", "4", "2", "1", "3", "5"]))
+
+fn test_rank_pandas_rank_i64_dense_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "bottom"))), ["3", "5", "2", "3", "1", "5", "2", "4"]))
+
+fn test_rank_pandas_rank_i64_dense_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "keep"))), ["2", "NA", "3", "2", "4", "NA", "3", "1"]))
+
+fn test_rank_pandas_rank_i64_dense_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "top"))), ["3", "1", "4", "3", "5", "1", "4", "2"]))
+
+fn test_rank_pandas_rank_i64_dense_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "bottom"))), ["2", "5", "3", "2", "4", "5", "3", "1"]))
+
+fn test_rank_pandas_rank_pct_i64() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), rank_with_pct(rank_options(), true))), ["0.75", "NA", "0.4166666666666667", "0.75", "0.16666666666666666", "NA", "0.4166666666666667", "1.0"]))
+
+fn test_rank_pandas_argmin_i64() -> Unit:
+    assert(unwrap(column_argmin(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]))) == Some(4))
+
+fn test_rank_pandas_argmax_i64() -> Unit:
+    assert(unwrap(column_argmax(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]))) == Some(7))
+
+fn test_rank_pandas_unique_i64() -> Unit:
+    assert(unwrap(column_is_unique(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]))) == false)
+
+fn test_rank_pandas_sort_text_asc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), true, false))) == ["4", "2", "6", "7", "0", "3", "1", "5"])
+
+fn test_rank_pandas_sort_text_asc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), true, true))) == ["1", "5", "4", "2", "6", "7", "0", "3"])
+
+fn test_rank_pandas_sort_text_desc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), false, false))) == ["0", "3", "7", "2", "6", "4", "1", "5"])
+
+fn test_rank_pandas_sort_text_desc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), false, true))) == ["1", "5", "0", "3", "7", "2", "6", "4"])
+
+fn test_rank_pandas_argsort_text() -> Unit:
+    assert(ints_text(unwrap(column_argsort(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), true))) == ["4", "2", "6", "7", "0", "3", "1", "5"])
+
+fn test_rank_pandas_rank_text_average_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "keep"))), ["5.5", "NA", "2.5", "5.5", "1.0", "NA", "2.5", "4.0"]))
+
+fn test_rank_pandas_rank_text_average_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "top"))), ["7.5", "1.5", "4.5", "7.5", "3.0", "1.5", "4.5", "6.0"]))
+
+fn test_rank_pandas_rank_text_average_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "bottom"))), ["5.5", "7.5", "2.5", "5.5", "1.0", "7.5", "2.5", "4.0"]))
+
+fn test_rank_pandas_rank_text_average_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "keep"))), ["1.5", "NA", "4.5", "1.5", "6.0", "NA", "4.5", "3.0"]))
+
+fn test_rank_pandas_rank_text_average_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "top"))), ["3.5", "1.5", "6.5", "3.5", "8.0", "1.5", "6.5", "5.0"]))
+
+fn test_rank_pandas_rank_text_average_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "bottom"))), ["1.5", "7.5", "4.5", "1.5", "6.0", "7.5", "4.5", "3.0"]))
+
+fn test_rank_pandas_rank_text_min_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "keep"))), ["5.0", "NA", "2.0", "5.0", "1.0", "NA", "2.0", "4.0"]))
+
+fn test_rank_pandas_rank_text_min_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "top"))), ["7.0", "1.0", "4.0", "7.0", "3.0", "1.0", "4.0", "6.0"]))
+
+fn test_rank_pandas_rank_text_min_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "bottom"))), ["5.0", "7.0", "2.0", "5.0", "1.0", "7.0", "2.0", "4.0"]))
+
+fn test_rank_pandas_rank_text_min_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "keep"))), ["1.0", "NA", "4.0", "1.0", "6.0", "NA", "4.0", "3.0"]))
+
+fn test_rank_pandas_rank_text_min_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "top"))), ["3.0", "1.0", "6.0", "3.0", "8.0", "1.0", "6.0", "5.0"]))
+
+fn test_rank_pandas_rank_text_min_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "bottom"))), ["1.0", "7.0", "4.0", "1.0", "6.0", "7.0", "4.0", "3.0"]))
+
+fn test_rank_pandas_rank_text_max_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "keep"))), ["6.0", "NA", "3.0", "6.0", "1.0", "NA", "3.0", "4.0"]))
+
+fn test_rank_pandas_rank_text_max_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "top"))), ["8.0", "2.0", "5.0", "8.0", "3.0", "2.0", "5.0", "6.0"]))
+
+fn test_rank_pandas_rank_text_max_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "bottom"))), ["6.0", "8.0", "3.0", "6.0", "1.0", "8.0", "3.0", "4.0"]))
+
+fn test_rank_pandas_rank_text_max_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "keep"))), ["2.0", "NA", "5.0", "2.0", "6.0", "NA", "5.0", "3.0"]))
+
+fn test_rank_pandas_rank_text_max_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "top"))), ["4.0", "2.0", "7.0", "4.0", "8.0", "2.0", "7.0", "5.0"]))
+
+fn test_rank_pandas_rank_text_max_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "bottom"))), ["2.0", "8.0", "5.0", "2.0", "6.0", "8.0", "5.0", "3.0"]))
+
+fn test_rank_pandas_rank_text_first_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "keep"))), ["5.0", "NA", "2.0", "6.0", "1.0", "NA", "3.0", "4.0"]))
+
+fn test_rank_pandas_rank_text_first_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "top"))), ["7.0", "1.0", "4.0", "8.0", "3.0", "2.0", "5.0", "6.0"]))
+
+fn test_rank_pandas_rank_text_first_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "bottom"))), ["5.0", "7.0", "2.0", "6.0", "1.0", "8.0", "3.0", "4.0"]))
+
+fn test_rank_pandas_rank_text_first_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "keep"))), ["1.0", "NA", "4.0", "2.0", "6.0", "NA", "5.0", "3.0"]))
+
+fn test_rank_pandas_rank_text_first_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "top"))), ["3.0", "1.0", "6.0", "4.0", "8.0", "2.0", "7.0", "5.0"]))
+
+fn test_rank_pandas_rank_text_first_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "bottom"))), ["1.0", "7.0", "4.0", "2.0", "6.0", "8.0", "5.0", "3.0"]))
+
+fn test_rank_pandas_rank_text_dense_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "keep"))), ["4.0", "NA", "2.0", "4.0", "1.0", "NA", "2.0", "3.0"]))
+
+fn test_rank_pandas_rank_text_dense_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "top"))), ["5.0", "1.0", "3.0", "5.0", "2.0", "1.0", "3.0", "4.0"]))
+
+fn test_rank_pandas_rank_text_dense_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "bottom"))), ["4.0", "5.0", "2.0", "4.0", "1.0", "5.0", "2.0", "3.0"]))
+
+fn test_rank_pandas_rank_text_dense_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "keep"))), ["1.0", "NA", "3.0", "1.0", "4.0", "NA", "3.0", "2.0"]))
+
+fn test_rank_pandas_rank_text_dense_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "top"))), ["2.0", "1.0", "4.0", "2.0", "5.0", "1.0", "4.0", "3.0"]))
+
+fn test_rank_pandas_rank_text_dense_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "bottom"))), ["1.0", "5.0", "3.0", "1.0", "4.0", "5.0", "3.0", "2.0"]))
+
+fn test_rank_pandas_rank_pct_text() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), rank_with_pct(rank_options(), true))), ["0.9166666666666666", "NA", "0.4166666666666667", "0.9166666666666666", "0.16666666666666666", "NA", "0.4166666666666667", "0.6666666666666666"]))
+
+fn test_rank_pandas_argmin_text() -> Unit:
+    assert(unwrap(column_argmin(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]))) == Some(4))
+
+fn test_rank_pandas_argmax_text() -> Unit:
+    assert(unwrap(column_argmax(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]))) == Some(0))
+
+fn test_rank_pandas_unique_text() -> Unit:
+    assert(unwrap(column_is_unique(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]))) == false)
+
+fn test_rank_pandas_sort_bool_asc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), true, false))) == ["2", "4", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_sort_bool_asc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), true, true))) == ["1", "5", "2", "4", "6", "0", "3", "7"])
+
+fn test_rank_pandas_sort_bool_desc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), false, false))) == ["0", "3", "7", "2", "4", "6", "1", "5"])
+
+fn test_rank_pandas_sort_bool_desc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), false, true))) == ["1", "5", "0", "3", "7", "2", "4", "6"])
+
+fn test_rank_pandas_argsort_bool() -> Unit:
+    assert(ints_text(unwrap(column_argsort(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), true))) == ["2", "4", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_rank_bool_average_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "keep"))), ["5.0", "NA", "2.0", "5.0", "2.0", "NA", "2.0", "5.0"]))
+
+fn test_rank_pandas_rank_bool_average_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "top"))), ["7.0", "1.5", "4.0", "7.0", "4.0", "1.5", "4.0", "7.0"]))
+
+fn test_rank_pandas_rank_bool_average_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "bottom"))), ["5.0", "7.5", "2.0", "5.0", "2.0", "7.5", "2.0", "5.0"]))
+
+fn test_rank_pandas_rank_bool_average_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "keep"))), ["2.0", "NA", "5.0", "2.0", "5.0", "NA", "5.0", "2.0"]))
+
+fn test_rank_pandas_rank_bool_average_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "top"))), ["4.0", "1.5", "7.0", "4.0", "7.0", "1.5", "7.0", "4.0"]))
+
+fn test_rank_pandas_rank_bool_average_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "bottom"))), ["2.0", "7.5", "5.0", "2.0", "5.0", "7.5", "5.0", "2.0"]))
+
+fn test_rank_pandas_rank_bool_min_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "keep"))), ["4", "NA", "1", "4", "1", "NA", "1", "4"]))
+
+fn test_rank_pandas_rank_bool_min_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "top"))), ["6", "1", "3", "6", "3", "1", "3", "6"]))
+
+fn test_rank_pandas_rank_bool_min_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "bottom"))), ["4", "7", "1", "4", "1", "7", "1", "4"]))
+
+fn test_rank_pandas_rank_bool_min_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "keep"))), ["1", "NA", "4", "1", "4", "NA", "4", "1"]))
+
+fn test_rank_pandas_rank_bool_min_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "top"))), ["3", "1", "6", "3", "6", "1", "6", "3"]))
+
+fn test_rank_pandas_rank_bool_min_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "bottom"))), ["1", "7", "4", "1", "4", "7", "4", "1"]))
+
+fn test_rank_pandas_rank_bool_max_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "keep"))), ["6", "NA", "3", "6", "3", "NA", "3", "6"]))
+
+fn test_rank_pandas_rank_bool_max_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "top"))), ["8", "2", "5", "8", "5", "2", "5", "8"]))
+
+fn test_rank_pandas_rank_bool_max_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "bottom"))), ["6", "8", "3", "6", "3", "8", "3", "6"]))
+
+fn test_rank_pandas_rank_bool_max_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "keep"))), ["3", "NA", "6", "3", "6", "NA", "6", "3"]))
+
+fn test_rank_pandas_rank_bool_max_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "top"))), ["5", "2", "8", "5", "8", "2", "8", "5"]))
+
+fn test_rank_pandas_rank_bool_max_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "bottom"))), ["3", "8", "6", "3", "6", "8", "6", "3"]))
+
+fn test_rank_pandas_rank_bool_first_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "keep"))), ["4", "NA", "1", "5", "2", "NA", "3", "6"]))
+
+fn test_rank_pandas_rank_bool_first_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "top"))), ["6", "1", "3", "7", "4", "2", "5", "8"]))
+
+fn test_rank_pandas_rank_bool_first_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "bottom"))), ["4", "7", "1", "5", "2", "8", "3", "6"]))
+
+fn test_rank_pandas_rank_bool_first_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "keep"))), ["1", "NA", "4", "2", "5", "NA", "6", "3"]))
+
+fn test_rank_pandas_rank_bool_first_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "top"))), ["3", "1", "6", "4", "7", "2", "8", "5"]))
+
+fn test_rank_pandas_rank_bool_first_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "bottom"))), ["1", "7", "4", "2", "5", "8", "6", "3"]))
+
+fn test_rank_pandas_rank_bool_dense_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "keep"))), ["2", "NA", "1", "2", "1", "NA", "1", "2"]))
+
+fn test_rank_pandas_rank_bool_dense_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "top"))), ["3", "1", "2", "3", "2", "1", "2", "3"]))
+
+fn test_rank_pandas_rank_bool_dense_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "bottom"))), ["2", "3", "1", "2", "1", "3", "1", "2"]))
+
+fn test_rank_pandas_rank_bool_dense_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "keep"))), ["1", "NA", "2", "1", "2", "NA", "2", "1"]))
+
+fn test_rank_pandas_rank_bool_dense_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "top"))), ["2", "1", "3", "2", "3", "1", "3", "2"]))
+
+fn test_rank_pandas_rank_bool_dense_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "bottom"))), ["1", "3", "2", "1", "2", "3", "2", "1"]))
+
+fn test_rank_pandas_rank_pct_bool() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), rank_with_pct(rank_options(), true))), ["0.8333333333333334", "NA", "0.3333333333333333", "0.8333333333333334", "0.3333333333333333", "NA", "0.3333333333333333", "0.8333333333333334"]))
+
+fn test_rank_pandas_argmin_bool() -> Unit:
+    assert(unwrap(column_argmin(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]))) == Some(2))
+
+fn test_rank_pandas_argmax_bool() -> Unit:
+    assert(unwrap(column_argmax(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]))) == Some(0))
+
+fn test_rank_pandas_unique_bool() -> Unit:
+    assert(unwrap(column_is_unique(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]))) == false)
+
+fn test_rank_pandas_sort_date_asc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), true, false))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_sort_date_asc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), true, true))) == ["1", "5", "4", "2", "6", "0", "3", "7"])
+
+fn test_rank_pandas_sort_date_desc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), false, false))) == ["7", "0", "3", "2", "6", "4", "1", "5"])
+
+fn test_rank_pandas_sort_date_desc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), false, true))) == ["1", "5", "7", "0", "3", "2", "6", "4"])
+
+fn test_rank_pandas_argsort_date() -> Unit:
+    assert(ints_text(unwrap(column_argsort(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), true))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_rank_date_average_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "keep"))), ["4.5", "NA", "2.5", "4.5", "1.0", "NA", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_date_average_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "top"))), ["6.5", "1.5", "4.5", "6.5", "3.0", "1.5", "4.5", "8.0"]))
+
+fn test_rank_pandas_rank_date_average_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "bottom"))), ["4.5", "7.5", "2.5", "4.5", "1.0", "7.5", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_date_average_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "keep"))), ["2.5", "NA", "4.5", "2.5", "6.0", "NA", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_date_average_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "top"))), ["4.5", "1.5", "6.5", "4.5", "8.0", "1.5", "6.5", "3.0"]))
+
+fn test_rank_pandas_rank_date_average_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "bottom"))), ["2.5", "7.5", "4.5", "2.5", "6.0", "7.5", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_date_min_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "keep"))), ["4.0", "NA", "2.0", "4.0", "1.0", "NA", "2.0", "6.0"]))
+
+fn test_rank_pandas_rank_date_min_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "top"))), ["6.0", "1.0", "4.0", "6.0", "3.0", "1.0", "4.0", "8.0"]))
+
+fn test_rank_pandas_rank_date_min_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "bottom"))), ["4.0", "7.0", "2.0", "4.0", "1.0", "7.0", "2.0", "6.0"]))
+
+fn test_rank_pandas_rank_date_min_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "keep"))), ["2.0", "NA", "4.0", "2.0", "6.0", "NA", "4.0", "1.0"]))
+
+fn test_rank_pandas_rank_date_min_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "top"))), ["4.0", "1.0", "6.0", "4.0", "8.0", "1.0", "6.0", "3.0"]))
+
+fn test_rank_pandas_rank_date_min_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "bottom"))), ["2.0", "7.0", "4.0", "2.0", "6.0", "7.0", "4.0", "1.0"]))
+
+fn test_rank_pandas_rank_date_max_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "keep"))), ["5.0", "NA", "3.0", "5.0", "1.0", "NA", "3.0", "6.0"]))
+
+fn test_rank_pandas_rank_date_max_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "top"))), ["7.0", "2.0", "5.0", "7.0", "3.0", "2.0", "5.0", "8.0"]))
+
+fn test_rank_pandas_rank_date_max_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "bottom"))), ["5.0", "8.0", "3.0", "5.0", "1.0", "8.0", "3.0", "6.0"]))
+
+fn test_rank_pandas_rank_date_max_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "keep"))), ["3.0", "NA", "5.0", "3.0", "6.0", "NA", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_date_max_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "top"))), ["5.0", "2.0", "7.0", "5.0", "8.0", "2.0", "7.0", "3.0"]))
+
+fn test_rank_pandas_rank_date_max_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "bottom"))), ["3.0", "8.0", "5.0", "3.0", "6.0", "8.0", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_date_first_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "keep"))), ["4.0", "NA", "2.0", "5.0", "1.0", "NA", "3.0", "6.0"]))
+
+fn test_rank_pandas_rank_date_first_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "top"))), ["6.0", "1.0", "4.0", "7.0", "3.0", "2.0", "5.0", "8.0"]))
+
+fn test_rank_pandas_rank_date_first_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "bottom"))), ["4.0", "7.0", "2.0", "5.0", "1.0", "8.0", "3.0", "6.0"]))
+
+fn test_rank_pandas_rank_date_first_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "keep"))), ["2.0", "NA", "4.0", "3.0", "6.0", "NA", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_date_first_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "top"))), ["4.0", "1.0", "6.0", "5.0", "8.0", "2.0", "7.0", "3.0"]))
+
+fn test_rank_pandas_rank_date_first_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "bottom"))), ["2.0", "7.0", "4.0", "3.0", "6.0", "8.0", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_date_dense_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "keep"))), ["3.0", "NA", "2.0", "3.0", "1.0", "NA", "2.0", "4.0"]))
+
+fn test_rank_pandas_rank_date_dense_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "top"))), ["4.0", "1.0", "3.0", "4.0", "2.0", "1.0", "3.0", "5.0"]))
+
+fn test_rank_pandas_rank_date_dense_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "bottom"))), ["3.0", "5.0", "2.0", "3.0", "1.0", "5.0", "2.0", "4.0"]))
+
+fn test_rank_pandas_rank_date_dense_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "keep"))), ["2.0", "NA", "3.0", "2.0", "4.0", "NA", "3.0", "1.0"]))
+
+fn test_rank_pandas_rank_date_dense_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "top"))), ["3.0", "1.0", "4.0", "3.0", "5.0", "1.0", "4.0", "2.0"]))
+
+fn test_rank_pandas_rank_date_dense_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "bottom"))), ["2.0", "5.0", "3.0", "2.0", "4.0", "5.0", "3.0", "1.0"]))
+
+fn test_rank_pandas_rank_pct_date() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), rank_with_pct(rank_options(), true))), ["0.75", "NA", "0.4166666666666667", "0.75", "0.16666666666666666", "NA", "0.4166666666666667", "1.0"]))
+
+fn test_rank_pandas_argmin_date() -> Unit:
+    assert(unwrap(column_argmin(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")))) == Some(4))
+
+fn test_rank_pandas_argmax_date() -> Unit:
+    assert(unwrap(column_argmax(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")))) == Some(7))
+
+fn test_rank_pandas_unique_date() -> Unit:
+    assert(unwrap(column_is_unique(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")))) == false)
+
+fn test_rank_pandas_sort_timestamp_asc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), true, false))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_sort_timestamp_asc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), true, true))) == ["1", "5", "4", "2", "6", "0", "3", "7"])
+
+fn test_rank_pandas_sort_timestamp_desc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), false, false))) == ["7", "0", "3", "2", "6", "4", "1", "5"])
+
+fn test_rank_pandas_sort_timestamp_desc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), false, true))) == ["1", "5", "7", "0", "3", "2", "6", "4"])
+
+fn test_rank_pandas_argsort_timestamp() -> Unit:
+    assert(ints_text(unwrap(column_argsort(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), true))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_rank_timestamp_average_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "keep"))), ["4.5", "NA", "2.5", "4.5", "1.0", "NA", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_timestamp_average_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "top"))), ["6.5", "1.5", "4.5", "6.5", "3.0", "1.5", "4.5", "8.0"]))
+
+fn test_rank_pandas_rank_timestamp_average_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "bottom"))), ["4.5", "7.5", "2.5", "4.5", "1.0", "7.5", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_timestamp_average_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "keep"))), ["2.5", "NA", "4.5", "2.5", "6.0", "NA", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_timestamp_average_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "top"))), ["4.5", "1.5", "6.5", "4.5", "8.0", "1.5", "6.5", "3.0"]))
+
+fn test_rank_pandas_rank_timestamp_average_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "bottom"))), ["2.5", "7.5", "4.5", "2.5", "6.0", "7.5", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_timestamp_min_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "keep"))), ["4.0", "NA", "2.0", "4.0", "1.0", "NA", "2.0", "6.0"]))
+
+fn test_rank_pandas_rank_timestamp_min_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "top"))), ["6.0", "1.0", "4.0", "6.0", "3.0", "1.0", "4.0", "8.0"]))
+
+fn test_rank_pandas_rank_timestamp_min_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "bottom"))), ["4.0", "7.0", "2.0", "4.0", "1.0", "7.0", "2.0", "6.0"]))
+
+fn test_rank_pandas_rank_timestamp_min_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "keep"))), ["2.0", "NA", "4.0", "2.0", "6.0", "NA", "4.0", "1.0"]))
+
+fn test_rank_pandas_rank_timestamp_min_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "top"))), ["4.0", "1.0", "6.0", "4.0", "8.0", "1.0", "6.0", "3.0"]))
+
+fn test_rank_pandas_rank_timestamp_min_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "bottom"))), ["2.0", "7.0", "4.0", "2.0", "6.0", "7.0", "4.0", "1.0"]))
+
+fn test_rank_pandas_rank_timestamp_max_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "keep"))), ["5.0", "NA", "3.0", "5.0", "1.0", "NA", "3.0", "6.0"]))
+
+fn test_rank_pandas_rank_timestamp_max_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "top"))), ["7.0", "2.0", "5.0", "7.0", "3.0", "2.0", "5.0", "8.0"]))
+
+fn test_rank_pandas_rank_timestamp_max_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "bottom"))), ["5.0", "8.0", "3.0", "5.0", "1.0", "8.0", "3.0", "6.0"]))
+
+fn test_rank_pandas_rank_timestamp_max_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "keep"))), ["3.0", "NA", "5.0", "3.0", "6.0", "NA", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_timestamp_max_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "top"))), ["5.0", "2.0", "7.0", "5.0", "8.0", "2.0", "7.0", "3.0"]))
+
+fn test_rank_pandas_rank_timestamp_max_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "bottom"))), ["3.0", "8.0", "5.0", "3.0", "6.0", "8.0", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_timestamp_first_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "keep"))), ["4.0", "NA", "2.0", "5.0", "1.0", "NA", "3.0", "6.0"]))
+
+fn test_rank_pandas_rank_timestamp_first_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "top"))), ["6.0", "1.0", "4.0", "7.0", "3.0", "2.0", "5.0", "8.0"]))
+
+fn test_rank_pandas_rank_timestamp_first_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "bottom"))), ["4.0", "7.0", "2.0", "5.0", "1.0", "8.0", "3.0", "6.0"]))
+
+fn test_rank_pandas_rank_timestamp_first_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "keep"))), ["2.0", "NA", "4.0", "3.0", "6.0", "NA", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_timestamp_first_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "top"))), ["4.0", "1.0", "6.0", "5.0", "8.0", "2.0", "7.0", "3.0"]))
+
+fn test_rank_pandas_rank_timestamp_first_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "bottom"))), ["2.0", "7.0", "4.0", "3.0", "6.0", "8.0", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_timestamp_dense_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "keep"))), ["3.0", "NA", "2.0", "3.0", "1.0", "NA", "2.0", "4.0"]))
+
+fn test_rank_pandas_rank_timestamp_dense_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "top"))), ["4.0", "1.0", "3.0", "4.0", "2.0", "1.0", "3.0", "5.0"]))
+
+fn test_rank_pandas_rank_timestamp_dense_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "bottom"))), ["3.0", "5.0", "2.0", "3.0", "1.0", "5.0", "2.0", "4.0"]))
+
+fn test_rank_pandas_rank_timestamp_dense_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "keep"))), ["2.0", "NA", "3.0", "2.0", "4.0", "NA", "3.0", "1.0"]))
+
+fn test_rank_pandas_rank_timestamp_dense_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "top"))), ["3.0", "1.0", "4.0", "3.0", "5.0", "1.0", "4.0", "2.0"]))
+
+fn test_rank_pandas_rank_timestamp_dense_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "bottom"))), ["2.0", "5.0", "3.0", "2.0", "4.0", "5.0", "3.0", "1.0"]))
+
+fn test_rank_pandas_rank_pct_timestamp() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), rank_with_pct(rank_options(), true))), ["0.75", "NA", "0.4166666666666667", "0.75", "0.16666666666666666", "NA", "0.4166666666666667", "1.0"]))
+
+fn test_rank_pandas_argmin_timestamp() -> Unit:
+    assert(unwrap(column_argmin(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")))) == Some(4))
+
+fn test_rank_pandas_argmax_timestamp() -> Unit:
+    assert(unwrap(column_argmax(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")))) == Some(7))
+
+fn test_rank_pandas_unique_timestamp() -> Unit:
+    assert(unwrap(column_is_unique(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")))) == false)
+
+fn test_rank_pandas_sort_duration_asc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), true, false))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_sort_duration_asc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), true, true))) == ["1", "5", "4", "2", "6", "0", "3", "7"])
+
+fn test_rank_pandas_sort_duration_desc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), false, false))) == ["7", "0", "3", "2", "6", "4", "1", "5"])
+
+fn test_rank_pandas_sort_duration_desc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), false, true))) == ["1", "5", "7", "0", "3", "2", "6", "4"])
+
+fn test_rank_pandas_argsort_duration() -> Unit:
+    assert(ints_text(unwrap(column_argsort(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), true))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_rank_duration_average_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "keep"))), ["4.5", "NA", "2.5", "4.5", "1.0", "NA", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_duration_average_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "top"))), ["6.5", "1.5", "4.5", "6.5", "3.0", "1.5", "4.5", "8.0"]))
+
+fn test_rank_pandas_rank_duration_average_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "bottom"))), ["4.5", "7.5", "2.5", "4.5", "1.0", "7.5", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_duration_average_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "keep"))), ["2.5", "NA", "4.5", "2.5", "6.0", "NA", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_duration_average_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "top"))), ["4.5", "1.5", "6.5", "4.5", "8.0", "1.5", "6.5", "3.0"]))
+
+fn test_rank_pandas_rank_duration_average_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "bottom"))), ["2.5", "7.5", "4.5", "2.5", "6.0", "7.5", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_duration_min_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "keep"))), ["4.0", "NA", "2.0", "4.0", "1.0", "NA", "2.0", "6.0"]))
+
+fn test_rank_pandas_rank_duration_min_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "top"))), ["6.0", "1.0", "4.0", "6.0", "3.0", "1.0", "4.0", "8.0"]))
+
+fn test_rank_pandas_rank_duration_min_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "bottom"))), ["4.0", "7.0", "2.0", "4.0", "1.0", "7.0", "2.0", "6.0"]))
+
+fn test_rank_pandas_rank_duration_min_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "keep"))), ["2.0", "NA", "4.0", "2.0", "6.0", "NA", "4.0", "1.0"]))
+
+fn test_rank_pandas_rank_duration_min_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "top"))), ["4.0", "1.0", "6.0", "4.0", "8.0", "1.0", "6.0", "3.0"]))
+
+fn test_rank_pandas_rank_duration_min_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "bottom"))), ["2.0", "7.0", "4.0", "2.0", "6.0", "7.0", "4.0", "1.0"]))
+
+fn test_rank_pandas_rank_duration_max_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "keep"))), ["5.0", "NA", "3.0", "5.0", "1.0", "NA", "3.0", "6.0"]))
+
+fn test_rank_pandas_rank_duration_max_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "top"))), ["7.0", "2.0", "5.0", "7.0", "3.0", "2.0", "5.0", "8.0"]))
+
+fn test_rank_pandas_rank_duration_max_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "bottom"))), ["5.0", "8.0", "3.0", "5.0", "1.0", "8.0", "3.0", "6.0"]))
+
+fn test_rank_pandas_rank_duration_max_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "keep"))), ["3.0", "NA", "5.0", "3.0", "6.0", "NA", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_duration_max_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "top"))), ["5.0", "2.0", "7.0", "5.0", "8.0", "2.0", "7.0", "3.0"]))
+
+fn test_rank_pandas_rank_duration_max_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "bottom"))), ["3.0", "8.0", "5.0", "3.0", "6.0", "8.0", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_duration_first_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "keep"))), ["4.0", "NA", "2.0", "5.0", "1.0", "NA", "3.0", "6.0"]))
+
+fn test_rank_pandas_rank_duration_first_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "top"))), ["6.0", "1.0", "4.0", "7.0", "3.0", "2.0", "5.0", "8.0"]))
+
+fn test_rank_pandas_rank_duration_first_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "bottom"))), ["4.0", "7.0", "2.0", "5.0", "1.0", "8.0", "3.0", "6.0"]))
+
+fn test_rank_pandas_rank_duration_first_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "keep"))), ["2.0", "NA", "4.0", "3.0", "6.0", "NA", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_duration_first_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "top"))), ["4.0", "1.0", "6.0", "5.0", "8.0", "2.0", "7.0", "3.0"]))
+
+fn test_rank_pandas_rank_duration_first_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "bottom"))), ["2.0", "7.0", "4.0", "3.0", "6.0", "8.0", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_duration_dense_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "keep"))), ["3.0", "NA", "2.0", "3.0", "1.0", "NA", "2.0", "4.0"]))
+
+fn test_rank_pandas_rank_duration_dense_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "top"))), ["4.0", "1.0", "3.0", "4.0", "2.0", "1.0", "3.0", "5.0"]))
+
+fn test_rank_pandas_rank_duration_dense_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "bottom"))), ["3.0", "5.0", "2.0", "3.0", "1.0", "5.0", "2.0", "4.0"]))
+
+fn test_rank_pandas_rank_duration_dense_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "keep"))), ["2.0", "NA", "3.0", "2.0", "4.0", "NA", "3.0", "1.0"]))
+
+fn test_rank_pandas_rank_duration_dense_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "top"))), ["3.0", "1.0", "4.0", "3.0", "5.0", "1.0", "4.0", "2.0"]))
+
+fn test_rank_pandas_rank_duration_dense_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "bottom"))), ["2.0", "5.0", "3.0", "2.0", "4.0", "5.0", "3.0", "1.0"]))
+
+fn test_rank_pandas_rank_pct_duration() -> Unit:
+    assert(close_cells(unwrap(column_rank(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), rank_with_pct(rank_options(), true))), ["0.75", "NA", "0.4166666666666667", "0.75", "0.16666666666666666", "NA", "0.4166666666666667", "1.0"]))
+
+fn test_rank_pandas_argmin_duration() -> Unit:
+    assert(unwrap(column_argmin(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]))) == Some(4))
+
+fn test_rank_pandas_argmax_duration() -> Unit:
+    assert(unwrap(column_argmax(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]))) == Some(7))
+
+fn test_rank_pandas_unique_duration() -> Unit:
+    assert(unwrap(column_is_unique(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]))) == false)
+
+fn test_rank_pandas_sort_decimal_asc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), true, false))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_sort_decimal_asc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), true, true))) == ["1", "5", "4", "2", "6", "0", "3", "7"])
+
+fn test_rank_pandas_sort_decimal_desc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), false, false))) == ["7", "0", "3", "2", "6", "4", "1", "5"])
+
+fn test_rank_pandas_sort_decimal_desc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), false, true))) == ["1", "5", "7", "0", "3", "2", "6", "4"])
+
+fn test_rank_pandas_argsort_decimal() -> Unit:
+    assert(ints_text(unwrap(column_argsort(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), true))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_rank_decimal_average_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "keep"))), ["4.5", "NA", "2.5", "4.5", "1.0", "NA", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_decimal_average_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "top"))), ["6.5", "1.5", "4.5", "6.5", "3.0", "1.5", "4.5", "8.0"]))
+
+fn test_rank_pandas_rank_decimal_average_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "bottom"))), ["4.5", "7.5", "2.5", "4.5", "1.0", "7.5", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_decimal_average_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "keep"))), ["2.5", "NA", "4.5", "2.5", "6.0", "NA", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_decimal_average_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "top"))), ["4.5", "1.5", "6.5", "4.5", "8.0", "1.5", "6.5", "3.0"]))
+
+fn test_rank_pandas_rank_decimal_average_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "bottom"))), ["2.5", "7.5", "4.5", "2.5", "6.0", "7.5", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_decimal_min_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "keep"))), ["4", "NA", "2", "4", "1", "NA", "2", "6"]))
+
+fn test_rank_pandas_rank_decimal_min_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "top"))), ["6", "1", "4", "6", "3", "1", "4", "8"]))
+
+fn test_rank_pandas_rank_decimal_min_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "bottom"))), ["4", "7", "2", "4", "1", "7", "2", "6"]))
+
+fn test_rank_pandas_rank_decimal_min_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "keep"))), ["2", "NA", "4", "2", "6", "NA", "4", "1"]))
+
+fn test_rank_pandas_rank_decimal_min_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "top"))), ["4", "1", "6", "4", "8", "1", "6", "3"]))
+
+fn test_rank_pandas_rank_decimal_min_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "bottom"))), ["2", "7", "4", "2", "6", "7", "4", "1"]))
+
+fn test_rank_pandas_rank_decimal_max_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "keep"))), ["5", "NA", "3", "5", "1", "NA", "3", "6"]))
+
+fn test_rank_pandas_rank_decimal_max_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "top"))), ["7", "2", "5", "7", "3", "2", "5", "8"]))
+
+fn test_rank_pandas_rank_decimal_max_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "bottom"))), ["5", "8", "3", "5", "1", "8", "3", "6"]))
+
+fn test_rank_pandas_rank_decimal_max_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "keep"))), ["3", "NA", "5", "3", "6", "NA", "5", "1"]))
+
+fn test_rank_pandas_rank_decimal_max_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "top"))), ["5", "2", "7", "5", "8", "2", "7", "3"]))
+
+fn test_rank_pandas_rank_decimal_max_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "bottom"))), ["3", "8", "5", "3", "6", "8", "5", "1"]))
+
+fn test_rank_pandas_rank_decimal_first_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "keep"))), ["4", "NA", "2", "5", "1", "NA", "3", "6"]))
+
+fn test_rank_pandas_rank_decimal_first_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "top"))), ["6", "1", "4", "7", "3", "2", "5", "8"]))
+
+fn test_rank_pandas_rank_decimal_first_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "bottom"))), ["4", "7", "2", "5", "1", "8", "3", "6"]))
+
+fn test_rank_pandas_rank_decimal_first_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "keep"))), ["2", "NA", "4", "3", "6", "NA", "5", "1"]))
+
+fn test_rank_pandas_rank_decimal_first_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "top"))), ["4", "1", "6", "5", "8", "2", "7", "3"]))
+
+fn test_rank_pandas_rank_decimal_first_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "bottom"))), ["2", "7", "4", "3", "6", "8", "5", "1"]))
+
+fn test_rank_pandas_rank_decimal_dense_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "keep"))), ["3", "NA", "2", "3", "1", "NA", "2", "4"]))
+
+fn test_rank_pandas_rank_decimal_dense_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "top"))), ["4", "1", "3", "4", "2", "1", "3", "5"]))
+
+fn test_rank_pandas_rank_decimal_dense_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "bottom"))), ["3", "5", "2", "3", "1", "5", "2", "4"]))
+
+fn test_rank_pandas_rank_decimal_dense_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "keep"))), ["2", "NA", "3", "2", "4", "NA", "3", "1"]))
+
+fn test_rank_pandas_rank_decimal_dense_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "top"))), ["3", "1", "4", "3", "5", "1", "4", "2"]))
+
+fn test_rank_pandas_rank_decimal_dense_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "bottom"))), ["2", "5", "3", "2", "4", "5", "3", "1"]))
+
+fn test_rank_pandas_rank_pct_decimal() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), rank_with_pct(rank_options(), true))), ["0.75", "NA", "0.4166666666666667", "0.75", "0.16666666666666666", "NA", "0.4166666666666667", "1.0"]))
+
+fn test_rank_pandas_argmin_decimal() -> Unit:
+    assert(unwrap(column_argmin(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)))) == Some(4))
+
+fn test_rank_pandas_argmax_decimal() -> Unit:
+    assert(unwrap(column_argmax(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)))) == Some(7))
+
+fn test_rank_pandas_unique_decimal() -> Unit:
+    assert(unwrap(column_is_unique(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)))) == false)
+
+fn test_rank_pandas_sort_category_asc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), true, false))) == ["2", "6", "0", "3", "4", "7", "1", "5"])
+
+fn test_rank_pandas_sort_category_asc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), true, true))) == ["1", "5", "2", "6", "0", "3", "4", "7"])
+
+fn test_rank_pandas_sort_category_desc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), false, false))) == ["4", "7", "0", "3", "2", "6", "1", "5"])
+
+fn test_rank_pandas_sort_category_desc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), false, true))) == ["1", "5", "4", "7", "0", "3", "2", "6"])
+
+fn test_rank_pandas_argsort_category() -> Unit:
+    assert(ints_text(unwrap(column_argsort(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), true))) == ["2", "6", "0", "3", "4", "7", "1", "5"])
+
+fn test_rank_pandas_rank_category_average_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "keep"))), ["3.5", "NA", "1.5", "3.5", "5.5", "NA", "1.5", "5.5"]))
+
+fn test_rank_pandas_rank_category_average_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "top"))), ["5.5", "1.5", "3.5", "5.5", "7.5", "1.5", "3.5", "7.5"]))
+
+fn test_rank_pandas_rank_category_average_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "bottom"))), ["3.5", "7.5", "1.5", "3.5", "5.5", "7.5", "1.5", "5.5"]))
+
+fn test_rank_pandas_rank_category_average_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "keep"))), ["3.5", "NA", "5.5", "3.5", "1.5", "NA", "5.5", "1.5"]))
+
+fn test_rank_pandas_rank_category_average_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "top"))), ["5.5", "1.5", "7.5", "5.5", "3.5", "1.5", "7.5", "3.5"]))
+
+fn test_rank_pandas_rank_category_average_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "bottom"))), ["3.5", "7.5", "5.5", "3.5", "1.5", "7.5", "5.5", "1.5"]))
+
+fn test_rank_pandas_rank_category_min_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "keep"))), ["3.0", "NA", "1.0", "3.0", "5.0", "NA", "1.0", "5.0"]))
+
+fn test_rank_pandas_rank_category_min_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "top"))), ["5.0", "1.0", "3.0", "5.0", "7.0", "1.0", "3.0", "7.0"]))
+
+fn test_rank_pandas_rank_category_min_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "bottom"))), ["3.0", "7.0", "1.0", "3.0", "5.0", "7.0", "1.0", "5.0"]))
+
+fn test_rank_pandas_rank_category_min_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "keep"))), ["3.0", "NA", "5.0", "3.0", "1.0", "NA", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_category_min_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "top"))), ["5.0", "1.0", "7.0", "5.0", "3.0", "1.0", "7.0", "3.0"]))
+
+fn test_rank_pandas_rank_category_min_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "bottom"))), ["3.0", "7.0", "5.0", "3.0", "1.0", "7.0", "5.0", "1.0"]))
+
+fn test_rank_pandas_rank_category_max_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "keep"))), ["4.0", "NA", "2.0", "4.0", "6.0", "NA", "2.0", "6.0"]))
+
+fn test_rank_pandas_rank_category_max_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "top"))), ["6.0", "2.0", "4.0", "6.0", "8.0", "2.0", "4.0", "8.0"]))
+
+fn test_rank_pandas_rank_category_max_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "bottom"))), ["4.0", "8.0", "2.0", "4.0", "6.0", "8.0", "2.0", "6.0"]))
+
+fn test_rank_pandas_rank_category_max_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "keep"))), ["4.0", "NA", "6.0", "4.0", "2.0", "NA", "6.0", "2.0"]))
+
+fn test_rank_pandas_rank_category_max_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "top"))), ["6.0", "2.0", "8.0", "6.0", "4.0", "2.0", "8.0", "4.0"]))
+
+fn test_rank_pandas_rank_category_max_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "bottom"))), ["4.0", "8.0", "6.0", "4.0", "2.0", "8.0", "6.0", "2.0"]))
+
+fn test_rank_pandas_rank_category_first_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "keep"))), ["3.0", "NA", "1.0", "4.0", "5.0", "NA", "2.0", "6.0"]))
+
+fn test_rank_pandas_rank_category_first_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "top"))), ["5.0", "1.0", "3.0", "6.0", "7.0", "2.0", "4.0", "8.0"]))
+
+fn test_rank_pandas_rank_category_first_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "bottom"))), ["3.0", "7.0", "1.0", "4.0", "5.0", "8.0", "2.0", "6.0"]))
+
+fn test_rank_pandas_rank_category_first_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "keep"))), ["3.0", "NA", "5.0", "4.0", "1.0", "NA", "6.0", "2.0"]))
+
+fn test_rank_pandas_rank_category_first_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "top"))), ["5.0", "1.0", "7.0", "6.0", "3.0", "2.0", "8.0", "4.0"]))
+
+fn test_rank_pandas_rank_category_first_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "bottom"))), ["3.0", "7.0", "5.0", "4.0", "1.0", "8.0", "6.0", "2.0"]))
+
+fn test_rank_pandas_rank_category_dense_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "keep"))), ["2.0", "NA", "1.0", "2.0", "3.0", "NA", "1.0", "3.0"]))
+
+fn test_rank_pandas_rank_category_dense_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "top"))), ["3.0", "1.0", "2.0", "3.0", "4.0", "1.0", "2.0", "4.0"]))
+
+fn test_rank_pandas_rank_category_dense_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "bottom"))), ["2.0", "4.0", "1.0", "2.0", "3.0", "4.0", "1.0", "3.0"]))
+
+fn test_rank_pandas_rank_category_dense_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "keep"))), ["2.0", "NA", "3.0", "2.0", "1.0", "NA", "3.0", "1.0"]))
+
+fn test_rank_pandas_rank_category_dense_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "top"))), ["3.0", "1.0", "4.0", "3.0", "2.0", "1.0", "4.0", "2.0"]))
+
+fn test_rank_pandas_rank_category_dense_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "bottom"))), ["2.0", "4.0", "3.0", "2.0", "1.0", "4.0", "3.0", "1.0"]))
+
+fn test_rank_pandas_rank_pct_category() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), rank_with_pct(rank_options(), true))), ["0.5833333333333334", "NA", "0.25", "0.5833333333333334", "0.9166666666666666", "NA", "0.25", "0.9166666666666666"]))
+
+fn test_rank_pandas_argmin_category() -> Unit:
+    assert(unwrap(column_argmin(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)))) == Some(2))
+
+fn test_rank_pandas_argmax_category() -> Unit:
+    assert(unwrap(column_argmax(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)))) == Some(4))
+
+fn test_rank_pandas_unique_category() -> Unit:
+    assert(unwrap(column_is_unique(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)))) == false)
+
+fn test_rank_pandas_sort_i8_asc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), true, false))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_sort_i8_asc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), true, true))) == ["1", "5", "4", "2", "6", "0", "3", "7"])
+
+fn test_rank_pandas_sort_i8_desc_nalast() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), false, false))) == ["7", "0", "3", "2", "6", "4", "1", "5"])
+
+fn test_rank_pandas_sort_i8_desc_nafirst() -> Unit:
+    assert(ints_text(unwrap(column_sort_order(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), false, true))) == ["1", "5", "7", "0", "3", "2", "6", "4"])
+
+fn test_rank_pandas_argsort_i8() -> Unit:
+    assert(ints_text(unwrap(column_argsort(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), true))) == ["4", "2", "6", "0", "3", "7", "1", "5"])
+
+fn test_rank_pandas_rank_i8_average_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "keep"))), ["4.5", "NA", "2.5", "4.5", "1.0", "NA", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_i8_average_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "top"))), ["6.5", "1.5", "4.5", "6.5", "3.0", "1.5", "4.5", "8.0"]))
+
+fn test_rank_pandas_rank_i8_average_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), true), "bottom"))), ["4.5", "7.5", "2.5", "4.5", "1.0", "7.5", "2.5", "6.0"]))
+
+fn test_rank_pandas_rank_i8_average_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "keep"))), ["2.5", "NA", "4.5", "2.5", "6.0", "NA", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_i8_average_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "top"))), ["4.5", "1.5", "6.5", "4.5", "8.0", "1.5", "6.5", "3.0"]))
+
+fn test_rank_pandas_rank_i8_average_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "average"), false), "bottom"))), ["2.5", "7.5", "4.5", "2.5", "6.0", "7.5", "4.5", "1.0"]))
+
+fn test_rank_pandas_rank_i8_min_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "keep"))), ["4", "NA", "2", "4", "1", "NA", "2", "6"]))
+
+fn test_rank_pandas_rank_i8_min_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "top"))), ["6", "1", "4", "6", "3", "1", "4", "8"]))
+
+fn test_rank_pandas_rank_i8_min_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), true), "bottom"))), ["4", "7", "2", "4", "1", "7", "2", "6"]))
+
+fn test_rank_pandas_rank_i8_min_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "keep"))), ["2", "NA", "4", "2", "6", "NA", "4", "1"]))
+
+fn test_rank_pandas_rank_i8_min_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "top"))), ["4", "1", "6", "4", "8", "1", "6", "3"]))
+
+fn test_rank_pandas_rank_i8_min_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "min"), false), "bottom"))), ["2", "7", "4", "2", "6", "7", "4", "1"]))
+
+fn test_rank_pandas_rank_i8_max_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "keep"))), ["5", "NA", "3", "5", "1", "NA", "3", "6"]))
+
+fn test_rank_pandas_rank_i8_max_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "top"))), ["7", "2", "5", "7", "3", "2", "5", "8"]))
+
+fn test_rank_pandas_rank_i8_max_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), true), "bottom"))), ["5", "8", "3", "5", "1", "8", "3", "6"]))
+
+fn test_rank_pandas_rank_i8_max_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "keep"))), ["3", "NA", "5", "3", "6", "NA", "5", "1"]))
+
+fn test_rank_pandas_rank_i8_max_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "top"))), ["5", "2", "7", "5", "8", "2", "7", "3"]))
+
+fn test_rank_pandas_rank_i8_max_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "max"), false), "bottom"))), ["3", "8", "5", "3", "6", "8", "5", "1"]))
+
+fn test_rank_pandas_rank_i8_first_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "keep"))), ["4", "NA", "2", "5", "1", "NA", "3", "6"]))
+
+fn test_rank_pandas_rank_i8_first_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "top"))), ["6", "1", "4", "7", "3", "2", "5", "8"]))
+
+fn test_rank_pandas_rank_i8_first_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), true), "bottom"))), ["4", "7", "2", "5", "1", "8", "3", "6"]))
+
+fn test_rank_pandas_rank_i8_first_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "keep"))), ["2", "NA", "4", "3", "6", "NA", "5", "1"]))
+
+fn test_rank_pandas_rank_i8_first_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "top"))), ["4", "1", "6", "5", "8", "2", "7", "3"]))
+
+fn test_rank_pandas_rank_i8_first_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "first"), false), "bottom"))), ["2", "7", "4", "3", "6", "8", "5", "1"]))
+
+fn test_rank_pandas_rank_i8_dense_asc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "keep"))), ["3", "NA", "2", "3", "1", "NA", "2", "4"]))
+
+fn test_rank_pandas_rank_i8_dense_asc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "top"))), ["4", "1", "3", "4", "2", "1", "3", "5"]))
+
+fn test_rank_pandas_rank_i8_dense_asc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), true), "bottom"))), ["3", "5", "2", "3", "1", "5", "2", "4"]))
+
+fn test_rank_pandas_rank_i8_dense_desc_keep() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "keep"))), ["2", "NA", "3", "2", "4", "NA", "3", "1"]))
+
+fn test_rank_pandas_rank_i8_dense_desc_top() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "top"))), ["3", "1", "4", "3", "5", "1", "4", "2"]))
+
+fn test_rank_pandas_rank_i8_dense_desc_bottom() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_na_option(rank_with_ascending(rank_with_method(rank_options(), "dense"), false), "bottom"))), ["2", "5", "3", "2", "4", "5", "3", "1"]))
+
+fn test_rank_pandas_rank_pct_i8() -> Unit:
+    assert(close_cells(unwrap(column_rank(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), rank_with_pct(rank_options(), true))), ["0.75", "NA", "0.4166666666666667", "0.75", "0.16666666666666666", "NA", "0.4166666666666667", "1.0"]))
+
+fn test_rank_pandas_argmin_i8() -> Unit:
+    assert(unwrap(column_argmin(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])))) == Some(4))
+
+fn test_rank_pandas_argmax_i8() -> Unit:
+    assert(unwrap(column_argmax(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])))) == Some(7))
+
+fn test_rank_pandas_unique_i8() -> Unit:
+    assert(unwrap(column_is_unique(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])))) == false)
+
+fn test_rank_pandas_searchsorted_i64_left() -> Unit:
+    assert(ints_text(unwrap(column_searchsorted(column_i64("v", [1, 3, 3, 7, 9]), column_i64("n", [0, 3, 4, 10, 7]), "left"))) == ["0", "1", "3", "5", "3"])
+
+fn test_rank_pandas_searchsorted_i64_right() -> Unit:
+    assert(ints_text(unwrap(column_searchsorted(column_i64("v", [1, 3, 3, 7, 9]), column_i64("n", [0, 3, 4, 10, 7]), "right"))) == ["0", "3", "3", "5", "4"])
+
+fn test_rank_pandas_monotonic_up_i64() -> Unit:
+    assert(unwrap(column_is_monotonic(column_i64("v", [1, 3, 3, 7, 9]), true, false)) == true)
+
+fn test_rank_pandas_monotonic_strict_up_i64() -> Unit:
+    assert(unwrap(column_is_monotonic(column_i64("v", [1, 3, 3, 7, 9]), true, true)) == false)
+
+fn test_rank_pandas_monotonic_down_i64() -> Unit:
+    assert(unwrap(column_is_monotonic(column_i64("v", [1, 3, 3, 7, 9]), false, false)) == false)
+
+fn test_rank_pandas_searchsorted_f64_left() -> Unit:
+    assert(ints_text(unwrap(column_searchsorted(column_f64("v", [1.5, 3.0, 3.0, 7.25, 9.0]), column_f64("n", [0.5, 3.0, 4.0, 10.0, 7.25]), "left"))) == ["0", "1", "3", "5", "3"])
+
+fn test_rank_pandas_searchsorted_f64_right() -> Unit:
+    assert(ints_text(unwrap(column_searchsorted(column_f64("v", [1.5, 3.0, 3.0, 7.25, 9.0]), column_f64("n", [0.5, 3.0, 4.0, 10.0, 7.25]), "right"))) == ["0", "3", "3", "5", "4"])
+
+fn test_rank_pandas_monotonic_up_f64() -> Unit:
+    assert(unwrap(column_is_monotonic(column_f64("v", [1.5, 3.0, 3.0, 7.25, 9.0]), true, false)) == true)
+
+fn test_rank_pandas_monotonic_strict_up_f64() -> Unit:
+    assert(unwrap(column_is_monotonic(column_f64("v", [1.5, 3.0, 3.0, 7.25, 9.0]), true, true)) == false)
+
+fn test_rank_pandas_monotonic_down_f64() -> Unit:
+    assert(unwrap(column_is_monotonic(column_f64("v", [1.5, 3.0, 3.0, 7.25, 9.0]), false, false)) == false)
+
+fn test_rank_pandas_searchsorted_text_left() -> Unit:
+    assert(ints_text(unwrap(column_searchsorted(column_text("v", ["apple", "fig", "fig", "pear", "zed"]), column_text("n", ["aaa", "fig", "grape", "zzz", "pear"]), "left"))) == ["0", "1", "3", "5", "3"])
+
+fn test_rank_pandas_searchsorted_text_right() -> Unit:
+    assert(ints_text(unwrap(column_searchsorted(column_text("v", ["apple", "fig", "fig", "pear", "zed"]), column_text("n", ["aaa", "fig", "grape", "zzz", "pear"]), "right"))) == ["0", "3", "3", "5", "4"])
+
+fn test_rank_pandas_monotonic_up_text() -> Unit:
+    assert(unwrap(column_is_monotonic(column_text("v", ["apple", "fig", "fig", "pear", "zed"]), true, false)) == true)
+
+fn test_rank_pandas_monotonic_strict_up_text() -> Unit:
+    assert(unwrap(column_is_monotonic(column_text("v", ["apple", "fig", "fig", "pear", "zed"]), true, true)) == false)
+
+fn test_rank_pandas_monotonic_down_text() -> Unit:
+    assert(unwrap(column_is_monotonic(column_text("v", ["apple", "fig", "fig", "pear", "zed"]), false, false)) == false)
+
+fn test_rank_pandas_monotonic_missing() -> Unit:
+    assert(unwrap(column_is_monotonic(column_i64_opt("v", [Some(1), None, Some(3)]), true, false)) == false)
+
+fn test_rank_pandas_monotonic_decreasing_real() -> Unit:
+    assert(unwrap(column_is_monotonic(column_i64("v", [9, 5, 5, 1]), false, false)) == true)
+# <<< rank
+
+# >>> nested
+fn list_cells(column: Column) -> List[Text]:
+    return cells(column)
+
+fn test_nested_pandas_list_len() -> Unit:
+    assert(cells(unwrap(column_list_len(unwrap(column_from_list("l", array_i64([0, 3, 4, 4, 4, 9]), column_i64("e", [1, 2, 3, 4, 5, 6, 7, 8, 9]), array_bool([true, true, false, true, true])))))) == ["3", "1", "NA", "0", "5"])
+
+fn test_nested_pandas_list_get_0() -> Unit:
+    assert(cells(unwrap(column_list_get(unwrap(column_from_list("l", array_i64([0, 3, 3, 8]), column_i64("e", [1, 2, 3, 5, 6, 7, 8, 9]), array_bool([true, false, true]))), 0))) == ["1", "NA", "5"])
+
+fn test_nested_pandas_list_get_1() -> Unit:
+    assert(cells(unwrap(column_list_get(unwrap(column_from_list("l", array_i64([0, 3, 3, 8]), column_i64("e", [1, 2, 3, 5, 6, 7, 8, 9]), array_bool([true, false, true]))), 1))) == ["2", "NA", "6"])
+
+fn test_nested_pandas_list_get_2() -> Unit:
+    assert(cells(unwrap(column_list_get(unwrap(column_from_list("l", array_i64([0, 3, 3, 8]), column_i64("e", [1, 2, 3, 5, 6, 7, 8, 9]), array_bool([true, false, true]))), 2))) == ["3", "NA", "7"])
+
+fn test_nested_pandas_list_get_neg1() -> Unit:
+    assert(cells(unwrap(column_list_get(unwrap(column_from_list("l", array_i64([0, 3, 3, 8]), column_i64("e", [1, 2, 3, 5, 6, 7, 8, 9]), array_bool([true, false, true]))), -1))) == ["3", "NA", "9"])
+
+fn test_nested_pandas_list_get_neg3() -> Unit:
+    assert(cells(unwrap(column_list_get(unwrap(column_from_list("l", array_i64([0, 3, 3, 8]), column_i64("e", [1, 2, 3, 5, 6, 7, 8, 9]), array_bool([true, false, true]))), -3))) == ["1", "NA", "7"])
+
+fn test_nested_pandas_list_get_out_of_range() -> Unit:
+    assert(column_error_code(column_list_get(unwrap(column_from_list("l", array_i64([0, 3, 4, 4, 4, 9]), column_i64("e", [1, 2, 3, 4, 5, 6, 7, 8, 9]), array_bool([true, true, false, true, true]))), 2)) == "E_FRAME_VALUE")
+
+fn test_nested_pandas_list_slice_0_None_1() -> Unit:
+    assert(list_cells(unwrap(column_list_slice(unwrap(column_from_list("l", array_i64([0, 3, 4, 4, 4, 9]), column_i64("e", [1, 2, 3, 4, 5, 6, 7, 8, 9]), array_bool([true, true, false, true, true]))), 0, None, 1))) == ["[1, 2, 3]", "[4]", "NA", "[]", "[5, 6, 7, 8, 9]"])
+
+fn test_nested_pandas_list_slice_1_None_1() -> Unit:
+    assert(list_cells(unwrap(column_list_slice(unwrap(column_from_list("l", array_i64([0, 3, 4, 4, 4, 9]), column_i64("e", [1, 2, 3, 4, 5, 6, 7, 8, 9]), array_bool([true, true, false, true, true]))), 1, None, 1))) == ["[2, 3]", "[]", "NA", "[]", "[6, 7, 8, 9]"])
+
+fn test_nested_pandas_list_slice_1_3_1() -> Unit:
+    assert(list_cells(unwrap(column_list_slice(unwrap(column_from_list("l", array_i64([0, 3, 4, 4, 4, 9]), column_i64("e", [1, 2, 3, 4, 5, 6, 7, 8, 9]), array_bool([true, true, false, true, true]))), 1, Some(3), 1))) == ["[2, 3]", "[]", "NA", "[]", "[6, 7]"])
+
+fn test_nested_pandas_list_slice_0_None_2() -> Unit:
+    assert(list_cells(unwrap(column_list_slice(unwrap(column_from_list("l", array_i64([0, 3, 4, 4, 4, 9]), column_i64("e", [1, 2, 3, 4, 5, 6, 7, 8, 9]), array_bool([true, true, false, true, true]))), 0, None, 2))) == ["[1, 3]", "[4]", "NA", "[]", "[5, 7, 9]"])
+
+fn test_nested_pandas_list_slice_1_4_2() -> Unit:
+    assert(list_cells(unwrap(column_list_slice(unwrap(column_from_list("l", array_i64([0, 3, 4, 4, 4, 9]), column_i64("e", [1, 2, 3, 4, 5, 6, 7, 8, 9]), array_bool([true, true, false, true, true]))), 1, Some(4), 2))) == ["[2]", "[]", "NA", "[]", "[6, 8]"])
+
+fn test_nested_pandas_list_slice_2_100_1() -> Unit:
+    assert(list_cells(unwrap(column_list_slice(unwrap(column_from_list("l", array_i64([0, 3, 4, 4, 4, 9]), column_i64("e", [1, 2, 3, 4, 5, 6, 7, 8, 9]), array_bool([true, true, false, true, true]))), 2, Some(100), 1))) == ["[3]", "[]", "NA", "[]", "[7, 8, 9]"])
+
+fn test_nested_pandas_list_slice_5_None_1() -> Unit:
+    assert(list_cells(unwrap(column_list_slice(unwrap(column_from_list("l", array_i64([0, 3, 4, 4, 4, 9]), column_i64("e", [1, 2, 3, 4, 5, 6, 7, 8, 9]), array_bool([true, true, false, true, true]))), 5, None, 1))) == ["[]", "[]", "NA", "[]", "[]"])
+
+fn test_nested_pandas_list_flatten() -> Unit:
+    assert(cells(unwrap(column_list_flatten(unwrap(column_from_list("l", array_i64([0, 3, 4, 4, 4, 9]), column_i64("e", [1, 2, 3, 4, 5, 6, 7, 8, 9]), array_bool([true, true, false, true, true])))))) == ["1", "2", "3", "4", "5", "6", "7", "8", "9"])
+
+fn test_nested_pandas_struct_field_a() -> Unit:
+    assert(cells(unwrap(column_struct_field(unwrap(column_from_struct("s", [column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [Some("x"), None, Some("z"), None])], array_bool([true, false, true, true]))), "a"))) == ["1", "NA", "NA", "4"])
+
+fn test_nested_pandas_struct_field_b() -> Unit:
+    assert(cells(unwrap(column_struct_field(unwrap(column_from_struct("s", [column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [Some("x"), None, Some("z"), None])], array_bool([true, false, true, true]))), "b"))) == ["x", "NA", "z", "NA"])
+
+fn test_nested_pandas_struct_field_at_1() -> Unit:
+    assert(cells(unwrap(column_struct_field_at(unwrap(column_from_struct("s", [column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [Some("x"), None, Some("z"), None])], array_bool([true, false, true, true]))), 1))) == ["x", "NA", "z", "NA"])
+
+fn test_nested_pandas_struct_field_neg() -> Unit:
+    assert(cells(unwrap(column_struct_field_at(unwrap(column_from_struct("s", [column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [Some("x"), None, Some("z"), None])], array_bool([true, false, true, true]))), -2))) == ["1", "NA", "NA", "4"])
+
+fn test_nested_pandas_struct_kinds() -> Unit:
+    assert(map_get(unwrap(column_struct_kinds(unwrap(column_from_struct("s", [column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [Some("x"), None, Some("z"), None])], array_bool([true, false, true, true]))))), "a") == Some("i64") and map_get(unwrap(column_struct_kinds(unwrap(column_from_struct("s", [column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [Some("x"), None, Some("z"), None])], array_bool([true, false, true, true]))))), "b") == Some("text"))
+
+fn test_nested_pandas_struct_field_unknown() -> Unit:
+    assert(column_error_code(column_struct_field(unwrap(column_from_struct("s", [column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [Some("x"), None, Some("z"), None])], array_bool([true, false, true, true]))), "zz")) == "E_FRAME_NAME")
+
+fn test_nested_pandas_struct_explode() -> Unit:
+    assert(frame_names(unwrap(column_struct_explode(unwrap(column_from_struct("s", [column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [Some("x"), None, Some("z"), None])], array_bool([true, false, true, true])))))) == ["a", "b"] and cells(gcol(unwrap(column_struct_explode(unwrap(column_from_struct("s", [column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [Some("x"), None, Some("z"), None])], array_bool([true, false, true, true]))))), "a")) == ["1", "NA", "NA", "4"])
+
+fn test_nested_pandas_struct_field_path() -> Unit:
+    assert(cells(unwrap(column_struct_field_path(unwrap(column_from_struct("s", [column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [Some("x"), None, Some("z"), None])], array_bool([true, false, true, true]))), ["a"]))) == ["1", "NA", "NA", "4"])
+
+fn test_nested_pandas_map_keys() -> Unit:
+    assert(list_cells(unwrap(column_map_keys(unwrap(column_from_map("m", array_i64([0, 2, 2, 2, 4]), column_text("k", ["k", "j", "j", "j"]), column_i64("v", [1, 2, 5, 6]), array_bool([true, false, true, true])))))) == ["[\"k\", \"j\"]", "NA", "[]", "[\"j\", \"j\"]"])
+
+fn test_nested_pandas_map_values() -> Unit:
+    assert(list_cells(unwrap(column_map_values(unwrap(column_from_map("m", array_i64([0, 2, 2, 2, 4]), column_text("k", ["k", "j", "j", "j"]), column_i64("v", [1, 2, 5, 6]), array_bool([true, false, true, true])))))) == ["[1, 2]", "NA", "[]", "[5, 6]"])
+
+fn test_nested_pandas_map_lookup_j() -> Unit:
+    assert(cells(unwrap(column_map_lookup(unwrap(column_from_map("m", array_i64([0, 2, 2, 2, 4]), column_text("k", ["k", "j", "j", "j"]), column_i64("v", [1, 2, 5, 6]), array_bool([true, false, true, true]))), scalar_text("j")))) == ["2", "NA", "NA", "5"])
+
+fn test_nested_pandas_map_lookup_k() -> Unit:
+    assert(cells(unwrap(column_map_lookup(unwrap(column_from_map("m", array_i64([0, 2, 2, 2, 4]), column_text("k", ["k", "j", "j", "j"]), column_i64("v", [1, 2, 5, 6]), array_bool([true, false, true, true]))), scalar_text("k")))) == ["1", "NA", "NA", "NA"])
+
+fn test_nested_pandas_kind_errors() -> Unit:
+    assert(column_error_code(column_list_len(column_i64("a", [1]))) == "E_FRAME_KIND" and column_error_code(column_map_keys(unwrap(column_from_list("l", array_i64([0, 3, 4, 4, 4, 9]), column_i64("e", [1, 2, 3, 4, 5, 6, 7, 8, 9]), array_bool([true, true, false, true, true]))))) == "E_FRAME_KIND")
+
+fn test_nested_pandas_from_lists_text() -> Unit:
+    assert(list_cells(unwrap(column_from_lists("l", [Some(column_text("e", ["a", "b"])), None, Some(column_text("e", [])), Some(column_text("e", ["c"]))]))) == ["[\"a\", \"b\"]", "NA", "[]", "[\"c\"]"])
+
+fn test_nested_pandas_from_lists_dates() -> Unit:
+    assert(column_kind(column_children(unwrap(column_from_lists("l", [Some(unwrap(column_cast(column_text("e", ["2024-01-02"]), "date")))])))[0]) == "date")
+
+fn test_nested_pandas_to_struct() -> Unit:
+    assert(cells(unwrap(column_struct_field(unwrap(frame_to_struct(unwrap(frame_new([column_i64("a", [1, 2]), column_text("b", ["x", "y"])])), ["a", "b"], "s")), "b"))) == ["x", "y"])
+# <<< nested
+
+# >>> window
+fn test_window_pandas_cummax_f64_skip() -> Unit:
+    assert(cells(unwrap(column_cummax_with(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), true))) == ["3.5", "NA", "3.5", "3.5", "3.5", "NA", "3.5", "9.0"])
+
+fn test_window_pandas_cummax_f64_keep() -> Unit:
+    assert(cells(unwrap(column_cummax_with(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), false))) == ["3.5", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummin_f64_skip() -> Unit:
+    assert(cells(unwrap(column_cummin_with(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), true))) == ["3.5", "NA", "1.0", "1.0", "-2.0", "NA", "-2.0", "-2.0"])
+
+fn test_window_pandas_cummin_f64_keep() -> Unit:
+    assert(cells(unwrap(column_cummin_with(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), false))) == ["3.5", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummax_i64_skip() -> Unit:
+    assert(cells(unwrap(column_cummax_with(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), true))) == ["3", "NA", "3", "3", "3", "NA", "3", "9"])
+
+fn test_window_pandas_cummax_i64_keep() -> Unit:
+    assert(cells(unwrap(column_cummax_with(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), false))) == ["3", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummin_i64_skip() -> Unit:
+    assert(cells(unwrap(column_cummin_with(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), true))) == ["3", "NA", "1", "1", "-2", "NA", "-2", "-2"])
+
+fn test_window_pandas_cummin_i64_keep() -> Unit:
+    assert(cells(unwrap(column_cummin_with(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), false))) == ["3", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummax_text_skip() -> Unit:
+    assert(cells(unwrap(column_cummax_with(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), true))) == ["pear", "NA", "pear", "pear", "pear", "NA", "pear", "pear"])
+
+fn test_window_pandas_cummax_text_keep() -> Unit:
+    assert(cells(unwrap(column_cummax_with(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), false))) == ["pear", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummin_text_skip() -> Unit:
+    assert(cells(unwrap(column_cummin_with(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), true))) == ["pear", "NA", "apple", "apple", "Zed", "NA", "Zed", "Zed"])
+
+fn test_window_pandas_cummin_text_keep() -> Unit:
+    assert(cells(unwrap(column_cummin_with(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), false))) == ["pear", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummax_bool_skip() -> Unit:
+    assert(cells(unwrap(column_cummax_with(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), true))) == ["true", "NA", "true", "true", "true", "NA", "true", "true"])
+
+fn test_window_pandas_cummax_bool_keep() -> Unit:
+    assert(cells(unwrap(column_cummax_with(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), false))) == ["true", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummin_bool_skip() -> Unit:
+    assert(cells(unwrap(column_cummin_with(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), true))) == ["true", "NA", "false", "false", "false", "NA", "false", "false"])
+
+fn test_window_pandas_cummin_bool_keep() -> Unit:
+    assert(cells(unwrap(column_cummin_with(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), false))) == ["true", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummax_date_skip() -> Unit:
+    assert(cells(unwrap(column_cummax_with(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), true))) == ["2024-03-01", "NA", "2024-03-01", "2024-03-01", "2024-03-01", "NA", "2024-03-01", "2030-07-04"])
+
+fn test_window_pandas_cummax_date_keep() -> Unit:
+    assert(cells(unwrap(column_cummax_with(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), false))) == ["2024-03-01", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummin_date_skip() -> Unit:
+    assert(cells(unwrap(column_cummin_with(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), true))) == ["2024-03-01", "NA", "2023-01-05", "2023-01-05", "1999-12-31", "NA", "1999-12-31", "1999-12-31"])
+
+fn test_window_pandas_cummin_date_keep() -> Unit:
+    assert(cells(unwrap(column_cummin_with(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), false))) == ["2024-03-01", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummax_timestamp_skip() -> Unit:
+    assert(cells(unwrap(column_cummax_with(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), true))) == ["2024-03-01 10:20:30", "NA", "2024-03-01 10:20:30", "2024-03-01 10:20:30", "2024-03-01 10:20:30", "NA", "2024-03-01 10:20:30", "2030-07-04 10:20:30"])
+
+fn test_window_pandas_cummax_timestamp_keep() -> Unit:
+    assert(cells(unwrap(column_cummax_with(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), false))) == ["2024-03-01 10:20:30", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummin_timestamp_skip() -> Unit:
+    assert(cells(unwrap(column_cummin_with(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), true))) == ["2024-03-01 10:20:30", "NA", "2023-01-05 10:20:30", "2023-01-05 10:20:30", "1999-12-31 10:20:30", "NA", "1999-12-31 10:20:30", "1999-12-31 10:20:30"])
+
+fn test_window_pandas_cummin_timestamp_keep() -> Unit:
+    assert(cells(unwrap(column_cummin_with(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), false))) == ["2024-03-01 10:20:30", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummax_duration_skip() -> Unit:
+    assert(cells(unwrap(column_cummax_with(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), true))) == ["0 days 00:00:05", "NA", "0 days 00:00:05", "0 days 00:00:05", "0 days 00:00:05", "NA", "0 days 00:00:05", "1 days 03:46:39.999999"])
+
+fn test_window_pandas_cummax_duration_keep() -> Unit:
+    assert(cells(unwrap(column_cummax_with(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), false))) == ["0 days 00:00:05", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummin_duration_skip() -> Unit:
+    assert(cells(unwrap(column_cummin_with(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), true))) == ["0 days 00:00:05", "NA", "0 days 00:00:00.000100", "0 days 00:00:00.000100", "-1 days +23:59:59.999700", "NA", "-1 days +23:59:59.999700", "-1 days +23:59:59.999700"])
+
+fn test_window_pandas_cummin_duration_keep() -> Unit:
+    assert(cells(unwrap(column_cummin_with(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), false))) == ["0 days 00:00:05", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummax_category_skip() -> Unit:
+    assert(cells(unwrap(column_cummax_with(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), true))) == ["mid", "NA", "mid", "mid", "hi", "NA", "hi", "hi"])
+
+fn test_window_pandas_cummax_category_keep() -> Unit:
+    assert(cells(unwrap(column_cummax_with(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), false))) == ["mid", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummin_category_skip() -> Unit:
+    assert(cells(unwrap(column_cummin_with(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), true))) == ["mid", "NA", "lo", "lo", "lo", "NA", "lo", "lo"])
+
+fn test_window_pandas_cummin_category_keep() -> Unit:
+    assert(cells(unwrap(column_cummin_with(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), false))) == ["mid", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummax_i8_skip() -> Unit:
+    assert(cells(unwrap(column_cummax_with(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), true))) == ["3", "NA", "3", "3", "3", "NA", "3", "100"])
+
+fn test_window_pandas_cummax_i8_keep() -> Unit:
+    assert(cells(unwrap(column_cummax_with(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), false))) == ["3", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cummin_i8_skip() -> Unit:
+    assert(cells(unwrap(column_cummin_with(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), true))) == ["3", "NA", "1", "1", "-2", "NA", "-2", "-2"])
+
+fn test_window_pandas_cummin_i8_keep() -> Unit:
+    assert(cells(unwrap(column_cummin_with(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), false))) == ["3", "NA", "NA", "NA", "NA", "NA", "NA", "NA"])
+
+fn test_window_pandas_cumsum_f64_skip() -> Unit:
+    assert(close_cells(unwrap(column_cumsum_with(column_f64_opt("v", [Some(1.5), None, Some(2.0), Some(-3.0), None, Some(0.5)]), true)), ["1.5", "NA", "3.5", "0.5", "NA", "1.0"]))
+
+fn test_window_pandas_cumsum_f64_keep() -> Unit:
+    assert(close_cells(unwrap(column_cumsum_with(column_f64_opt("v", [Some(1.5), None, Some(2.0), Some(-3.0), None, Some(0.5)]), false)), ["1.5", "NA", "NA", "NA", "NA", "NA"]))
+
+fn test_window_pandas_cumprod_f64_skip() -> Unit:
+    assert(close_cells(unwrap(column_cumprod_with(column_f64_opt("v", [Some(1.5), None, Some(2.0), Some(-3.0), None, Some(0.5)]), true)), ["1.5", "NA", "3.0", "-9.0", "NA", "-4.5"]))
+
+fn test_window_pandas_cumprod_f64_keep() -> Unit:
+    assert(close_cells(unwrap(column_cumprod_with(column_f64_opt("v", [Some(1.5), None, Some(2.0), Some(-3.0), None, Some(0.5)]), false)), ["1.5", "NA", "NA", "NA", "NA", "NA"]))
+
+fn test_window_pandas_cumprod_f64_clean() -> Unit:
+    assert(close_cells(unwrap(column_cumprod(column_f64_opt("v", [Some(1.5), Some(1.0), Some(2.0), Some(-3.0), Some(1.0), Some(0.5)]))), ["1.5", "1.5", "3.0", "-9.0", "-9.0", "-4.5"]))
+
+fn test_window_pandas_cumsum_i64_skip() -> Unit:
+    assert(close_cells(unwrap(column_cumsum_with(column_i64_opt("v", [Some(2), None, Some(3), Some(-1), None, Some(4)]), true)), ["2", "NA", "5", "4", "NA", "8"]))
+
+fn test_window_pandas_cumsum_i64_keep() -> Unit:
+    assert(close_cells(unwrap(column_cumsum_with(column_i64_opt("v", [Some(2), None, Some(3), Some(-1), None, Some(4)]), false)), ["2", "NA", "NA", "NA", "NA", "NA"]))
+
+fn test_window_pandas_cumprod_i64_skip() -> Unit:
+    assert(close_cells(unwrap(column_cumprod_with(column_i64_opt("v", [Some(2), None, Some(3), Some(-1), None, Some(4)]), true)), ["2", "NA", "6", "-6", "NA", "-24"]))
+
+fn test_window_pandas_cumprod_i64_keep() -> Unit:
+    assert(close_cells(unwrap(column_cumprod_with(column_i64_opt("v", [Some(2), None, Some(3), Some(-1), None, Some(4)]), false)), ["2", "NA", "NA", "NA", "NA", "NA"]))
+
+fn test_window_pandas_cumprod_i64_clean() -> Unit:
+    assert(close_cells(unwrap(column_cumprod(column_i64_opt("v", [Some(2), Some(1), Some(3), Some(-1), Some(1), Some(4)]))), ["2", "2", "6", "-6", "-6", "-24"]))
+
+fn test_window_pandas_cumcount_asc() -> Unit:
+    assert(ints_text(array_i64([0, 1, 2])) == ["0", "1", "2"] and cells(column_cumcount(column_i64("v", [7, 8, 9]), true)) == ["0", "1", "2"])
+
+fn test_window_pandas_cumcount_desc() -> Unit:
+    assert(cells(column_cumcount(column_i64("v", [7, 8, 9]), false)) == ["2", "1", "0"])
+
+fn test_window_pandas_cumprod_text_errors() -> Unit:
+    assert(column_error_code(column_cumprod(column_text("t", ["a"]))) == "E_FRAME_KIND")
+
+fn test_window_pandas_frame_cum() -> Unit:
+    assert(cells(gcol(unwrap(frame_cumsum(unwrap(frame_new([column_i64("a", [1, 2, 3]), column_text("t", ["x", "y", "z"])])), [])), "a")) == ["1", "3", "6"])
+
+fn test_window_pandas_frame_cummax() -> Unit:
+    assert(cells(gcol(unwrap(frame_cummax(unwrap(frame_new([column_i64("a", [3, 1, 5]), column_text("t", ["x", "y", "z"])])), ["a", "t"])), "t")) == ["x", "y", "z"])
+# <<< window

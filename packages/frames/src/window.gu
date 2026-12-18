@@ -1,6 +1,9 @@
 # Running and rolling computations over a numeric column.
 
 import "column.gu"
+import "common.gu"
+import "frame.gu"
+import "rank.gu"
 
 fn is_numeric(column: Column) -> Bool:
     return column_kind(column) == "i64" or column_kind(column) == "f64"
@@ -61,3 +64,155 @@ pub fn column_rolling_sum(column: Column, window: Int) -> Result[Column, StdErro
 
 pub fn column_rolling_mean(column: Column, window: Int) -> Result[Column, StdError]:
     return rolling(column, window, true)
+
+# ---- cumulative products, extremes and counts --------------------------------------------------------------------
+
+# `cumsum(skipna)`: like `column_cumsum`, and with `skipna` false every row from the first missing one on is
+# missing.
+pub fn column_cumsum_with(column: Column, skipna: Bool) -> Result[Column, StdError]:
+    let total = column_cumsum(column)?
+    if skipna or column_missing(column) == 0:
+        return Ok(total)
+    return Ok(poison_after_first_missing(total, column))
+
+fn first_missing_row(column: Column) -> Int:
+    let invalid = array_not(column_valid(column))
+    if not array_any(invalid):
+        return column_len(column)
+    return array_argmax(array_to_i64(invalid))
+
+fn poison_after_first_missing(result: Column, source: Column) -> Column:
+    let rows = column_len(source)
+    let cut = first_missing_row(source)
+    if cut >= rows:
+        return result
+    let keep = array_concat([array_bool_full([cut], true), array_bool_zeros([rows - cut])])
+    let picks = array_where(keep, array_i64_range(0, rows, 1), array_i64_full([rows], -1))
+    return column_take_or_missing(result, picks)
+
+# `cumprod(skipna)`: the running product of an `i64` or `f64` column (`i64` stays `i64`; a product outside the
+# 64-bit range raises `R_ARRAY_OVERFLOW`). A missing row stays missing and is skipped; with `skipna` false every
+# row from the first missing one on is missing.
+pub fn column_cumprod_with(column: Column, skipna: Bool) -> Result[Column, StdError]:
+    if not is_numeric(column):
+        return Err(numeric_error(column))
+    let rows = column_len(column)
+    let valid = column_valid(column)
+    var out: List[Float64] = []
+    var out_ints: List[Int] = []
+    var float_total = 1.0
+    var int_total = 1
+    var row = 0
+    let ints = column_kind(column) == "i64"
+    var values = column_floats(column)
+    var whole = array_i64_zeros([0])
+    if ints:
+        set whole = column_ints(column)
+    while row < rows:
+        if array_get(valid, row):
+            if ints:
+                set int_total = int_total * array_get(whole, row)
+            else:
+                set float_total = float_total * array_get(values, row)
+        if ints:
+            set out_ints = list_push(out_ints, int_total)
+        else:
+            set out = list_push(out, float_total)
+        set row = row + 1
+    var made = column_from_f64(column_name(column), array_f64(out), valid)
+    if ints:
+        set made = column_from_i64(column_name(column), array_i64(out_ints), valid)
+    if skipna:
+        return Ok(made)
+    return Ok(poison_after_first_missing(made, column))
+
+pub fn column_cumprod(column: Column) -> Result[Column, StdError]:
+    return column_cumprod_with(column, true)
+
+fn running_extreme(column: Column, largest: Bool, skipna: Bool) -> Result[Column, StdError]:
+    let key = order_key(column)?
+    let rows = column_len(column)
+    let valid = column_valid(column)
+    var picks: List[Int] = []
+    var best = -1
+    var row = 0
+    var poisoned = false
+    while row < rows:
+        if array_get(valid, row):
+            if best < 0:
+                set best = row
+            else if key.is_float:
+                if largest and array_get(key.floats, row) >= array_get(key.floats, best):
+                    set best = row
+                else if not largest and array_get(key.floats, row) <= array_get(key.floats, best):
+                    set best = row
+            else:
+                if largest and array_get(key.ints, row) >= array_get(key.ints, best):
+                    set best = row
+                else if not largest and array_get(key.ints, row) <= array_get(key.ints, best):
+                    set best = row
+            if poisoned:
+                set picks = list_push(picks, -1)
+            else:
+                set picks = list_push(picks, best)
+        else:
+            set picks = list_push(picks, -1)
+            if not skipna:
+                set poisoned = true
+        set row = row + 1
+    return Ok(column_take_or_missing(column, array_i64(picks)))
+
+# `cummax(skipna)` / `cummin(skipna)`: the running largest / smallest value, for every kind that has an order
+# (numbers, text, bool, timestamp, date, time, duration, period, decimal, category, interval). A missing row stays
+# missing and is skipped; with `skipna` false every row from the first missing one on is missing.
+pub fn column_cummax_with(column: Column, skipna: Bool) -> Result[Column, StdError]:
+    return running_extreme(column, true, skipna)
+
+pub fn column_cummin_with(column: Column, skipna: Bool) -> Result[Column, StdError]:
+    return running_extreme(column, false, skipna)
+
+pub fn column_cummax(column: Column) -> Result[Column, StdError]:
+    return running_extreme(column, true, true)
+
+pub fn column_cummin(column: Column) -> Result[Column, StdError]:
+    return running_extreme(column, false, true)
+
+# `cumcount(ascending)`: the position of each row as an `i64` column, 0 for the first row (`ascending` false:
+# the last row is 0), as pandas' `groupby(...).cumcount()` over one group. Missing values count as rows.
+pub fn column_cumcount(column: Column, ascending: Bool) -> Column:
+    let rows = column_len(column)
+    var counts = array_i64_range(0, rows, 1)
+    if not ascending:
+        set counts = array_i64_range(rows - 1, -1, -1)
+    return column_from_i64(column_name(column), counts, array_bool_zeros([0]))
+
+fn frame_apply(frame: Frame, names: List[Text], operate: fn(Column) -> Result[Column, StdError]) -> Result[Frame, StdError]:
+    var columns: List[Column] = []
+    var chosen = names
+    if len(names) == 0:
+        set chosen = []
+        for column in frame_columns(frame):
+            if is_numeric(column):
+                set chosen = list_push(chosen, column_name(column))
+    for column in frame_columns(frame):
+        var changed = column
+        for name in chosen:
+            if name == column_name(column):
+                set changed = operate(column)?
+        set columns = list_push(columns, changed)
+    for name in chosen:
+        let found = frame_column(frame, name)?
+    return frame_new(columns)
+
+# The frame forms: the named columns (all numeric ones when `names` is empty) replaced by their running values.
+pub fn frame_cumsum(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    return frame_apply(frame, names, column_cumsum)
+
+pub fn frame_cumprod(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    return frame_apply(frame, names, column_cumprod)
+
+pub fn frame_cummax(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    return frame_apply(frame, names, column_cummax)
+
+pub fn frame_cummin(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    return frame_apply(frame, names, column_cummin)
