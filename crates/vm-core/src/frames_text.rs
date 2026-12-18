@@ -120,11 +120,16 @@ impl Dictionary {
     fn text(&self, code: usize) -> &str {
         let start = if code == 0 { 0 } else { self.ends[code - 1] };
         // The buffer holds only whole `str`s, copied end to end.
-        std::str::from_utf8(&self.bytes[start..self.ends[code]]).expect("a whole text")
+        // SAFETY: the buffer is only ever extended by whole `str`s, and `ends` holds the
+        // boundaries between them.
+        unsafe { std::str::from_utf8_unchecked(&self.bytes[start..self.ends[code]]) }
     }
 
     fn code(&mut self, text: &str) -> i64 {
-        let hash = hash_text(text);
+        self.code_hashed(text, hash_text(text))
+    }
+
+    fn code_hashed(&mut self, text: &str, hash: u64) -> i64 {
         let mut at = (hash as usize) & self.mask;
         loop {
             let slot = self.slots[at];
@@ -556,6 +561,64 @@ fn format_one(micros: i64, format: &str, out: &mut String) -> bool {
     true
 }
 
+/// The results of `mapper` over each entry, in a dictionary of the distinct ones. Large inputs
+/// are mapped and hashed on several threads in chunks; one thread then puts the chunks into the
+/// dictionary in order, so the codes are those of a single pass.
+fn map_entries(
+    entries: &[&str],
+    mapper: &(dyn Fn(&str, &mut String) + Sync),
+) -> (Dictionary, Vec<i64>) {
+    struct Chunk {
+        bytes: Vec<u8>,
+        ends: Vec<usize>,
+        hashes: Vec<u64>,
+    }
+    let threads = crate::parallel::threads_for_elements(entries.len());
+    let size = entries.len().div_ceil(threads.max(1)).max(1);
+    let run = |part: &[&str]| -> Chunk {
+        let mut chunk = Chunk {
+            bytes: Vec::with_capacity(part.iter().map(|entry| entry.len()).sum::<usize>() + 16),
+            ends: Vec::with_capacity(part.len()),
+            hashes: Vec::with_capacity(part.len()),
+        };
+        let mut buffer = String::new();
+        for entry in part {
+            buffer.clear();
+            mapper(entry, &mut buffer);
+            chunk.bytes.extend_from_slice(buffer.as_bytes());
+            chunk.ends.push(chunk.bytes.len());
+            chunk.hashes.push(hash_text(&buffer));
+        }
+        chunk
+    };
+    let chunks: Vec<Chunk> = if threads <= 1 {
+        vec![run(entries)]
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = entries
+                .chunks(size)
+                .map(|part| scope.spawn(|| run(part)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("a text mapping thread"))
+                .collect()
+        })
+    };
+    let mut dictionary = Dictionary::for_rows(entries.len());
+    let mut codes = Vec::with_capacity(entries.len());
+    for chunk in &chunks {
+        let mut start = 0;
+        for (end, hash) in chunk.ends.iter().zip(&chunk.hashes) {
+            // SAFETY: the chunk's buffer holds whole `str`s written end to end.
+            let text = unsafe { std::str::from_utf8_unchecked(&chunk.bytes[start..*end]) };
+            codes.push(dictionary.code_hashed(text, *hash));
+            start = *end;
+        }
+    }
+    (dictionary, codes)
+}
+
 /// Runs one text function of `Op::Frames`.
 pub fn run_text(
     function: FramesFunction,
@@ -572,16 +635,31 @@ pub fn run_text(
                 entries.len().saturating_mul(8).saturating_add(64),
                 span,
             )?;
-            let out = match op {
-                0 => entries
-                    .iter()
-                    .map(|entry| entry.chars().count() as i64)
-                    .collect(),
-                1 => entries
-                    .iter()
-                    .map(|entry| mix(siphash24(entry.as_bytes())) as i64)
-                    .collect(),
+            let each: fn(&str) -> i64 = match op {
+                0 => |entry| entry.chars().count() as i64,
+                1 => |entry| mix(siphash24(entry.as_bytes())) as i64,
                 _ => return Err(invalid("unknown text operation", span)),
+            };
+            let threads = crate::parallel::threads_for_elements(entries.len());
+            let out: Vec<i64> = if threads <= 1 {
+                entries.iter().map(|entry| each(entry)).collect()
+            } else {
+                let size = entries.len().div_ceil(threads);
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = entries
+                        .chunks(size)
+                        .map(|part| {
+                            scope.spawn(move || {
+                                part.iter().map(|entry| each(entry)).collect::<Vec<i64>>()
+                            })
+                        })
+                        .collect();
+                    let mut out = Vec::with_capacity(entries.len());
+                    for handle in handles {
+                        out.extend(handle.join().expect("a text thread"));
+                    }
+                    out
+                })
             };
             Ok(i64_array(out))
         }
@@ -592,32 +670,23 @@ pub fn run_text(
             let second = text_arg(&operands[3], span)?;
             let ints = ints_arg(&operands[4], span)?;
             let release = working_space(budget, entries.len().saturating_mul(64), span)?;
-            let mut dictionary = Dictionary::for_rows(entries.len());
-            let mut codes = Vec::with_capacity(entries.len());
-            match (op, ints.as_slice()) {
+            let mapper: Box<dyn Fn(&str, &mut String) + Sync> = match (op, ints.as_slice()) {
                 (0, [count]) => {
-                    let mut buffer = String::new();
-                    for entry in &entries {
-                        buffer.clear();
-                        replace_literal(entry, &first, &second, *count, &mut buffer);
-                        codes.push(dictionary.code(&buffer));
-                    }
+                    let count = *count;
+                    Box::new(move |entry, out| replace_literal(entry, &first, &second, count, out))
                 }
                 (1, [has_start, start, has_stop, stop, step]) => {
                     let start = (*has_start != 0).then_some(*start);
                     let stop = (*has_stop != 0).then_some(*stop);
-                    let mut buffer = String::new();
-                    for entry in &entries {
-                        buffer.clear();
-                        step_slice(entry, start, stop, *step, &mut buffer);
-                        codes.push(dictionary.code(&buffer));
-                    }
+                    let step = *step;
+                    Box::new(move |entry, out| step_slice(entry, start, stop, step, out))
                 }
                 _ => {
                     release();
                     return Err(invalid("unknown text operation", span));
                 }
-            }
+            };
+            let (dictionary, codes) = map_entries(&entries, &*mapper);
             let value = mapping_value(dictionary, codes, budget, span);
             release();
             value
