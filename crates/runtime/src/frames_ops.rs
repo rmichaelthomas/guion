@@ -8,17 +8,82 @@ use guion_vm_core::csv_table::{self, ColumnsReader, CsvError, Meter as CsvMeter}
 use guion_vm_core::frames_host::{columns_overhead, csv_error_value, csv_options};
 use std::io::BufReader;
 
+/// A file the CSV reader can also read at any offset from several threads: the sequential source
+/// reads through it and counts what it has taken.
+struct SharedFile {
+    file: Arc<std::fs::File>,
+    taken: Arc<std::sync::atomic::AtomicU64>,
+    size: u64,
+}
+
+struct SharedFileReader {
+    shared: Arc<SharedFile>,
+}
+
+impl std::io::Read for SharedFileReader {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let at = self.shared.taken.load(std::sync::atomic::Ordering::Relaxed);
+        let count = read_file_at(&self.shared.file, at, buffer)?;
+        self.shared
+            .taken
+            .fetch_add(count as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(count)
+    }
+}
+
+impl csv_table::InputFile for SharedFile {
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn position(&self) -> u64 {
+        self.taken.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<usize> {
+        read_file_at(&self.file, offset, buffer)
+    }
+}
+
+#[cfg(unix)]
+fn read_file_at(file: &std::fs::File, offset: u64, buffer: &mut [u8]) -> std::io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, buffer, offset)
+}
+
+#[cfg(windows)]
+fn read_file_at(file: &std::fs::File, offset: u64, buffer: &mut [u8]) -> std::io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(file, buffer, offset)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_file_at(_: &std::fs::File, _: u64, _: &mut [u8]) -> std::io::Result<usize> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// The file a CSV read goes through, when it streams (UTF-8 that must be valid).
+type CsvFile = Option<Arc<dyn csv_table::InputFile>>;
+
 /// How the bytes of a CSV file reach the reader.
 fn csv_source(
     path: &std::path::Path,
     options: &csv_table::Options,
     max_file_bytes: usize,
-) -> Result<stdlib_data::ColumnsSource, Result<std::io::Error, CsvError>> {
+) -> Result<(stdlib_data::ColumnsSource, CsvFile), Result<std::io::Error, CsvError>> {
     let streaming = csv_table::is_utf8(&options.encoding)
         && options.encoding_errors == csv_table::EncodingErrors::Strict;
     let file = std::fs::File::open(path).map_err(Ok)?;
     if streaming {
-        return Ok(Box::new(BufReader::with_capacity(64 * 1024, file)));
+        let size = file.metadata().map_err(Ok)?.len();
+        let shared = Arc::new(SharedFile {
+            file: Arc::new(file),
+            taken: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            size,
+        });
+        let source = BufReader::with_capacity(
+            64 * 1024,
+            SharedFileReader {
+                shared: Arc::clone(&shared),
+            },
+        );
+        return Ok((Box::new(source), Some(shared)));
     }
     // Another encoding is decoded as a whole, so the file is held; it is held to the file limit.
     let length = file.metadata().map_err(Ok)?.len();
@@ -36,7 +101,7 @@ fn csv_source(
     std::io::Read::read_to_end(&mut BufReader::new(file), &mut bytes).map_err(Ok)?;
     let decoded =
         csv_table::decode(&bytes, &options.encoding, options.encoding_errors).map_err(Err)?;
-    Ok(Box::new(std::io::Cursor::new(decoded)))
+    Ok((Box::new(std::io::Cursor::new(decoded)), None))
 }
 
 impl Instance {
@@ -125,7 +190,9 @@ impl Instance {
             Err(error) => return Ok(Some(file_error_result(error))),
         };
         let effect = self.begin_effect(EffectKind::FileRead, path.as_ref());
-        let source = match csv_source(&resolved, &options, self.policy.max_file_bytes) {
+        let file_length = std::fs::metadata(&resolved).map_or(0, |metadata| metadata.len());
+        let (source, input_file) = match csv_source(&resolved, &options, self.policy.max_file_bytes)
+        {
             Ok(source) => source,
             Err(Ok(error)) => {
                 self.finish_effect(effect, EffectOutcome::ReturnedError);
@@ -164,6 +231,10 @@ impl Instance {
             match ColumnsReader::open(source, options, &mut meter) {
                 Err(error) => Err(error),
                 Ok(mut reader) => {
+                    match input_file {
+                        Some(file) => reader.use_input_file(file),
+                        None => reader.expect_input(file_length),
+                    }
                     if function == FramesFunction::CsvOpenColumns {
                         Ok(Err(reader))
                     } else {

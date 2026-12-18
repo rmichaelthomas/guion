@@ -268,3 +268,59 @@ fn main() -> Unit:
         "2024-03-09T11:00:00-0500\n2024-03-09 16:00:00 000000\n0\n1710003600000000 1710028800000000\n1 E_DATE\nSunday March 10, 02:00AM\nE_TIME_FORMAT\nE_DATE\n"
     );
 }
+
+/// A file big enough to be read in pieces on several threads gives the columns the single-threaded
+/// read gives, whichever way it comes in (read from the file at several offsets, from bytes, or
+/// as one chunk).
+#[test]
+fn a_large_csv_reads_the_same_in_pieces_and_in_one() {
+    let mut data = String::from("id,price,name,note,flag,when\n");
+    let mut state = 12345u64;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        state >> 33
+    };
+    for row in 0..150_000u64 {
+        let name = match next() % 6 {
+            0 => format!("\"quoted, {row}\""),
+            1 => format!("\"two\nlines {row}\""),
+            2 => String::new(),
+            _ => format!("n{}", next() % 500),
+        };
+        let price = if next() % 20 == 0 {
+            "NA".to_string()
+        } else {
+            format!("{}.{:02}", next() % 1000, next() % 100)
+        };
+        let ending = if row % 4 == 0 { "\r\n" } else { "\n" };
+        data.push_str(&format!(
+            "{row},{price},{name},note {},{},2024-01-{:02}{ending}",
+            next() % 10_000,
+            if next() % 2 == 0 { "True" } else { "False" },
+            1 + next() % 28
+        ));
+    }
+    assert!(data.len() > 6 << 20);
+    let source = r#"import "std:csv"
+
+fn main() -> Unit:
+    let opts: Map[Text, Text] = {}
+    let whole = unwrap(csv_read_columns_with("big.csv", opts))
+    let from_bytes = unwrap(csv_read_columns_bytes(unwrap(read_bytes("big.csv")), opts))
+    let single: Map[Text, Text] = {"nrows": "150000"}
+    let sequential = unwrap(csv_read_columns_with("big.csv", single))
+    print(len(whole))
+    print(whole == from_bytes)
+    print(whole == sequential)
+    let reader = unwrap(csv_open_columns("big.csv", opts))
+    match unwrap(csv_next_columns(reader, 200000)):
+        Some(chunk):
+            print(whole == chunk)
+        None:
+            print("no chunk")
+"#;
+    let result = run("large-csv", &[("big.csv", data.as_bytes())], source);
+    assert_eq!(result, "6\ntrue\ntrue\ntrue\n");
+}

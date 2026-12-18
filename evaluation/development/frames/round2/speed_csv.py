@@ -4,7 +4,7 @@ df=pd.DataFrame({"id":np.arange(N),"x":rng.normal(size=N).round(6),"y":rng.integ
 df.loc[rng.random(N)<.05,"x"]=np.nan
 df.to_csv("big.csv",index=False)
 print("file MB", os.path.getsize("big.csv")/1e6)
-r=subprocess.run([os.environ["GUION"],"run","--allow-clock","speed_csv.gu","--approve-capabilities"],capture_output=True,text=True); print(r.stdout, r.stderr[:500])
+r=subprocess.run([os.environ["GUION"],"run","--allow-clock","speed_csv.gu","--approve-capabilities"],capture_output=True,text=True); print("(first round is cold; read the later rounds)"); print(r.stdout, r.stderr[:500])
 for kw,label in [({},"pandas.read_csv (C engine)"),({"engine":"pyarrow"},"pandas.read_csv (pyarrow engine)")]:
     best=1e9
     for _ in range(3):

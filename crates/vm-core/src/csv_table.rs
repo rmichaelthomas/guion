@@ -97,6 +97,17 @@ fn option_error(message: impl Into<String>) -> CsvError {
     fault("E_CSV_OPTION", message, 0, 0)
 }
 
+/// A file that can be read at any offset, from several threads at once (a native file: the
+/// browser VM has none). The reader's own source reads it from the front; `position` says how far
+/// that has got, so a read of all that is left can fetch it in parallel instead.
+pub trait InputFile: Send + Sync {
+    fn size(&self) -> u64;
+    /// How many bytes the source reading this file has taken from it so far.
+    fn position(&self) -> u64;
+    /// Reads from `offset`, as `std::os::unix::fs::FileExt::read_at` does.
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<usize>;
+}
+
 /// What the read asks of its host.
 pub struct Meter<'a> {
     /// Charges this many bytes to the allocation budget; false when it is exhausted.
@@ -574,10 +585,18 @@ enum RecordKind {
     Dropped,
 }
 
+#[derive(Clone)]
 struct Tokenizer {
     class: [u8; 256],
     whitespace: bool,
     skip_space: bool,
+    /// Plain separated lines (no initial-space skipping, whitespace separator or custom
+    /// terminator) can be cut at their separators in one pass.
+    plain: bool,
+    /// Plain lines are left in the input (spans point into it) rather than copied.
+    in_place: bool,
+    /// The offset of the arena in the store's address space.
+    bias: u32,
     quote: Option<u8>,
     escape: Option<u8>,
     doublequote: bool,
@@ -622,6 +641,9 @@ impl Tokenizer {
             class,
             whitespace,
             skip_space: options.skipinitialspace,
+            plain: !whitespace && !options.skipinitialspace && options.terminator.is_none(),
+            in_place: false,
+            bias: 0,
             quote: options.quote,
             escape: options.escape,
             doublequote: options.doublequote,
@@ -637,8 +659,9 @@ impl Tokenizer {
     }
 
     fn end_field(&mut self, arena: &[u8]) {
-        let start = self.field_start as u32 | if self.field_quoted { QUOTED } else { 0 };
-        self.spans.push((start, arena.len() as u32));
+        let start =
+            (self.field_start as u32 + self.bias) | if self.field_quoted { QUOTED } else { 0 };
+        self.spans.push((start, arena.len() as u32 + self.bias));
         self.field_quoted = false;
         self.field_start = arena.len();
     }
@@ -650,11 +673,21 @@ impl Tokenizer {
 
     /// Reads from `buffer` until a record ends or the buffer does. Returns the bytes used and, when a
     /// record ended, its kind.
-    fn feed(&mut self, buffer: &[u8], arena: &mut Vec<u8>) -> (usize, Option<RecordKind>) {
+    fn feed(
+        &mut self,
+        buffer: &[u8],
+        arena: &mut Vec<u8>,
+        origin: usize,
+    ) -> (usize, Option<RecordKind>) {
         let mut at = 0usize;
         let length = buffer.len();
         if self.state == State::Start && !self.skip_lf {
             self.record_line = self.line;
+        }
+        if self.plain && self.state == State::Start && !self.skip_lf {
+            if let Some(used) = self.plain_record(buffer, arena, origin) {
+                return (used, Some(RecordKind::Data));
+            }
         }
         while at < length {
             let byte = buffer[at];
@@ -852,6 +885,127 @@ impl Tokenizer {
         (at, None)
     }
 
+    /// Files the plain lines that begin at `at` in `bytes` as rows, until a line that is not plain
+    /// (or not whole, or too wide): the offset of that line. The text stays in `bytes`, which the
+    /// store keeps as its input.
+    fn plain_rows(
+        &mut self,
+        bytes: &[u8],
+        mut at: usize,
+        store: &mut Store<'_>,
+        context: &RowContext<'_>,
+    ) -> usize {
+        let class = self.class;
+        let width = context.width;
+        loop {
+            self.spans.clear();
+            let mut i = at;
+            let mut from = at;
+            let (end, next) = loop {
+                let Some(&byte) = bytes.get(i) else {
+                    self.spans.clear();
+                    return at;
+                };
+                match class[byte as usize] {
+                    0 => i += 1,
+                    SEP => {
+                        self.spans.push((from as u32, i as u32));
+                        i += 1;
+                        from = i;
+                    }
+                    TERM => break (i, i + 1),
+                    CR if bytes.get(i + 1) == Some(&b'\n') => break (i, i + 2),
+                    _ => {
+                        self.spans.clear();
+                        return at;
+                    }
+                }
+            };
+            if end == at || self.spans.len() >= width {
+                // A blank line, or one with more fields than the data has columns.
+                self.spans.clear();
+                return at;
+            }
+            self.spans.push((from as u32, end as u32));
+            let found = self.spans.len();
+            if context.identity {
+                store.spans.extend_from_slice(&self.spans);
+                for _ in found..width {
+                    store.spans.push((NO_FIELD, NO_FIELD));
+                }
+            } else {
+                for &column in context.used {
+                    store.spans.push(match self.spans.get(column) {
+                        Some(&span) => span,
+                        None => (NO_FIELD, NO_FIELD),
+                    });
+                }
+            }
+            store.lines.push(self.line.min(u32::MAX as usize) as u32);
+            store.rows += 1;
+            self.line += 1;
+            at = next;
+        }
+    }
+
+    /// A record that is a whole line of plain text: no quote, escape or comment character, and
+    /// ended by a line end that is in `buffer`. The fields are cut at the separators; the text is
+    /// left where it is, or copied once (separators and all, the spans skip them). Anything else is left
+    /// for the state machine (`None`, nothing changed).
+    fn plain_record(&mut self, buffer: &[u8], arena: &mut Vec<u8>, origin: usize) -> Option<usize> {
+        // Where the line's text is in the store's address space.
+        let base = if self.in_place {
+            origin
+        } else {
+            arena.len() + self.bias as usize
+        };
+        let mark = self.spans.len();
+        let mut from = 0usize;
+        let mut at = 0usize;
+        let end;
+        let used;
+        loop {
+            let Some(&byte) = buffer.get(at) else {
+                self.spans.truncate(mark);
+                return None;
+            };
+            match self.class[byte as usize] {
+                0 => at += 1,
+                SEP => {
+                    self.spans.push(((base + from) as u32, (base + at) as u32));
+                    at += 1;
+                    from = at;
+                }
+                TERM => {
+                    end = at;
+                    used = at + 1;
+                    break;
+                }
+                CR if buffer.get(at + 1) == Some(&b'\n') => {
+                    end = at;
+                    used = at + 2;
+                    break;
+                }
+                _ => {
+                    self.spans.truncate(mark);
+                    return None;
+                }
+            }
+        }
+        if end == 0 {
+            // A blank line.
+            self.spans.truncate(mark);
+            return None;
+        }
+        self.spans.push(((base + from) as u32, (base + end) as u32));
+        if !self.in_place {
+            arena.extend_from_slice(&buffer[..end]);
+            self.field_start = arena.len();
+        }
+        self.line += 1;
+        Some(used)
+    }
+
     /// What the end of the data leaves: a final record, nothing, or an error.
     fn finish(&mut self, arena: &[u8]) -> Result<Option<RecordKind>, CsvError> {
         self.eof = true;
@@ -886,8 +1040,12 @@ impl Tokenizer {
 
 // ---- Rows held for one read -----------------------------------------------------------------
 
-#[derive(Default)]
-struct Store {
+/// The fields of the rows, as spans of one address space: an offset below `input.len()` is in
+/// `input` (text a read left where it was, when it is plain), one at or above it is in `arena` (text
+/// that had to be unquoted or unescaped), `input.len()` further on.
+#[derive(Default, Clone)]
+struct Store<'i> {
+    input: &'i [u8],
     arena: Vec<u8>,
     /// Row-major: `used.len()` spans for each row.
     spans: Vec<(u32, u32)>,
@@ -895,7 +1053,19 @@ struct Store {
     rows: usize,
 }
 
-impl Store {
+impl Store<'_> {
+    /// The bytes of a field from its span.
+    #[inline]
+    fn bytes(&self, start: u32, end: u32) -> &[u8] {
+        let (start, end) = (start as usize, end as usize);
+        if start < self.input.len() {
+            &self.input[start..end]
+        } else {
+            let shift = self.input.len();
+            &self.arena[start - shift..end - shift]
+        }
+    }
+
     fn accounted(&self) -> usize {
         self.arena.capacity() + self.spans.capacity() * 8 + self.lines.capacity() * 4
     }
@@ -905,6 +1075,399 @@ impl Store {
         self.lines.clear();
         self.rows = 0;
     }
+}
+
+/// What filing a record as a row depends on.
+struct RowContext<'a> {
+    width: usize,
+    used: &'a [usize],
+    /// Every column of the data is kept, in order.
+    identity: bool,
+    bad_lines: BadLines,
+    strict_utf8: bool,
+}
+
+/// Files the record whose fields are in `tokenizer.spans` (its text begins at `record_start` in the
+/// store's arena) as a data row, or drops it.
+fn file_row(
+    tokenizer: &mut Tokenizer,
+    store: &mut Store<'_>,
+    context: &RowContext<'_>,
+    record_start: usize,
+    line: usize,
+) -> Result<bool, CsvError> {
+    let fields = std::mem::take(&mut tokenizer.spans);
+    let width = context.width;
+    if fields.len() > width {
+        store.arena.truncate(record_start);
+        tokenizer.field_start = store.arena.len();
+        return match context.bad_lines {
+            BadLines::Skip => Ok(false),
+            BadLines::Error => Err(fault(
+                "R_CSV_MALFORMED",
+                format!("expected {width} fields, saw {}", fields.len()),
+                line,
+                1,
+            )),
+        };
+    }
+    if context.strict_utf8 {
+        if let Err(error) = std::str::from_utf8(&store.arena[record_start..]) {
+            return Err(fault(
+                "R_FILE_UTF8",
+                "CSV data is not valid UTF-8",
+                line,
+                error.valid_up_to() + 1,
+            ));
+        }
+    }
+    if store.arena.len() >= (QUOTED - 1) as usize {
+        // Field offsets are 31 bits: a read this large goes in chunks.
+        return Err(CsvError::Allocation(store.arena.len()));
+    }
+    for &i in context.used {
+        store.spans.push(match fields.get(i) {
+            Some(&span) => span,
+            None => (NO_FIELD, NO_FIELD),
+        });
+    }
+    store.lines.push(line.min(u32::MAX as usize) as u32);
+    store.rows += 1;
+    tokenizer.spans = fields;
+    tokenizer.spans.clear();
+    tokenizer.field_start = store.arena.len();
+    Ok(true)
+}
+
+// ---- Reading in pieces on several threads ---------------------------------------------------
+
+/// Input below this many bytes is read by one thread.
+const PARALLEL_READ_MIN: usize = 4 << 20;
+/// The smallest piece of input one thread is given.
+const PARALLEL_PIECE_MIN: usize = 256 << 10;
+
+/// The two sizes above; a test can make them small enough for a short text to be cut up.
+#[cfg(not(test))]
+fn parallel_sizes() -> (usize, usize) {
+    (PARALLEL_READ_MIN, PARALLEL_PIECE_MIN)
+}
+
+#[cfg(test)]
+thread_local! {
+    static PARALLEL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FORCED_SIZES: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn parallel_sizes() -> (usize, usize) {
+    FORCED_SIZES
+        .with(|forced| forced.get())
+        .unwrap_or((PARALLEL_READ_MIN, PARALLEL_PIECE_MIN))
+}
+/// Input above this many bytes is read as it comes, by one thread.
+const PARALLEL_READ_MAX: usize = 1 << 30;
+
+/// How many threads split a read into records: one in the browser VM.
+fn parallel_read_threads() -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        1
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::available_parallelism()
+            .map_or(1, |count| count.get())
+            .min(16)
+    }
+}
+
+/// Where the pieces of `data` begin and end (the first is 0, the last the length): each cut is
+/// just after a line end, and where the quote character is in use, at a place with an even number
+/// of quote characters before it, so that no quoted field is likely to run across it.
+fn piece_cuts(data: &[u8], options: &Options, threads: usize, balanced: bool) -> Vec<usize> {
+    let pieces = (threads * 2)
+        .min(data.len() / parallel_sizes().1.max(1))
+        .max(1);
+    let mut cuts = vec![0usize];
+    // At first a cut is the next line end; if one of those fell inside a quoted field, the cuts
+    // are made again where an even number of quote characters comes before them.
+    let quote = match options.quoting {
+        Quoting::None => None,
+        _ if !balanced => None,
+        _ => options.quote,
+    };
+    let mut quotes_before = 0usize;
+    let mut counted_to = 0usize;
+    for k in 1..pieces {
+        let target = (data.len() / pieces * k).max(*cuts.last().unwrap_or(&0));
+        let mut at = target;
+        let cut = loop {
+            let Some(found) = data[at..].iter().position(|&byte| byte == b'\n') else {
+                break None;
+            };
+            let end = at + found + 1;
+            if let Some(quote) = quote {
+                quotes_before += data[counted_to..end]
+                    .iter()
+                    .filter(|&&b| b == quote)
+                    .count();
+                counted_to = end;
+                if quotes_before % 2 == 1 {
+                    // Inside a quoted field, if every quote character opens or closes one.
+                    at = end;
+                    continue;
+                }
+            }
+            break Some(end);
+        };
+        match cut {
+            Some(end) if end < data.len() && end > *cuts.last().unwrap_or(&0) => cuts.push(end),
+            _ => break,
+        }
+    }
+    cuts.push(data.len());
+    cuts
+}
+
+/// The rows of one piece of the input, read from a record boundary, and each column of them.
+struct Piece<'i> {
+    store: Store<'i>,
+    /// The tokenizer's line counter when the piece ended.
+    end_line: usize,
+    /// The piece ended between records, so the next piece began where a record begins.
+    clean_end: bool,
+    error: Option<CsvError>,
+    partials: Vec<Result<Partial, CsvError>>,
+}
+
+/// One column of one piece, read on its own.
+struct Partial {
+    rows: usize,
+    /// False when no value of the column is present in the piece (any kind takes it).
+    present: bool,
+    /// Where, in the column's order of kinds, the kind is that holds every value of the piece.
+    accepted: usize,
+    column: Option<ColumnData>,
+}
+
+/// Splits `bytes` into records from the state `tokenizer` is in and files them as rows.
+fn read_piece<'i>(
+    mut tokenizer: Tokenizer,
+    bytes: &'i [u8],
+    last: bool,
+    skip_blank_lines: bool,
+    context: &RowContext<'_>,
+) -> Piece<'i> {
+    let mut store = Store {
+        input: bytes,
+        ..Store::default()
+    };
+    let lines_here = bytes.iter().filter(|&&byte| byte == b'\n').count() + 1;
+    store.spans.reserve(lines_here * context.used.len());
+    store.lines.reserve(lines_here);
+    tokenizer.field_start = 0;
+    // Plain lines stay in the input, which then has to be valid UTF-8 as a whole when it must be.
+    tokenizer.in_place = !context.strict_utf8 || std::str::from_utf8(bytes).is_ok();
+    tokenizer.bias = if bytes.len() < (QUOTED >> 1) as usize {
+        bytes.len() as u32
+    } else {
+        0
+    };
+    if tokenizer.bias == 0 && !bytes.is_empty() {
+        tokenizer.in_place = false;
+        store.input = &[];
+    }
+    let mut error = None;
+    let mut at = 0usize;
+    loop {
+        if tokenizer.plain
+            && tokenizer.in_place
+            && tokenizer.state == State::Start
+            && !tokenizer.skip_lf
+        {
+            at = tokenizer.plain_rows(bytes, at, &mut store, context);
+        }
+        let record_start = store.arena.len();
+        let (used, done) = tokenizer.feed(&bytes[at..], &mut store.arena, at);
+        at += used;
+        let kind = match done {
+            Some(kind) => kind,
+            None if last => match tokenizer.finish(&store.arena) {
+                Ok(Some(kind)) => kind,
+                Ok(None) => break,
+                Err(fault) => {
+                    error = Some(fault);
+                    break;
+                }
+            },
+            None => break,
+        };
+        let line = tokenizer.record_line;
+        if kind == RecordKind::Dropped || (kind == RecordKind::Blank && skip_blank_lines) {
+            store.arena.truncate(record_start);
+            tokenizer.spans.clear();
+            tokenizer.field_start = store.arena.len();
+        } else if let Err(fault) = file_row(&mut tokenizer, &mut store, context, record_start, line)
+        {
+            error = Some(fault);
+            break;
+        }
+        if tokenizer.eof {
+            break;
+        }
+    }
+    let clean_end = tokenizer.state == State::Start && !tokenizer.skip_lf;
+    Piece {
+        store,
+        end_line: tokenizer.line,
+        clean_end,
+        error,
+        partials: Vec::new(),
+    }
+}
+
+/// An error with its line moved by `delta` lines (a piece counts its lines from where it began).
+fn shift_line(error: CsvError, delta: i64) -> CsvError {
+    match error {
+        CsvError::Fault {
+            code,
+            message,
+            line,
+            column,
+        } if line > 0 => CsvError::Fault {
+            code,
+            message,
+            line: (line as i64 + delta).max(1) as usize,
+            column,
+        },
+        other => other,
+    }
+}
+
+/// Column `j` (file column `index`) from its parts in `pieces`, in order. Every part took the
+/// first kind that held its own values; the column takes the first kind that holds all of them,
+/// and a part that took an earlier kind is read again as that one.
+fn join_column(
+    j: usize,
+    index: usize,
+    pieces: &[Piece],
+    deltas: &[i64],
+    shell: &Converter<'_>,
+) -> Result<ColumnData, CsvError> {
+    use std::borrow::Cow;
+    for (piece, &delta) in pieces.iter().zip(deltas) {
+        if let Err(error) = &piece.partials[j] {
+            return Err(shift_line(error.clone(), delta));
+        }
+    }
+    let parts: Vec<&Partial> = pieces
+        .iter()
+        .map(|piece| match &piece.partials[j] {
+            Ok(partial) => partial,
+            Err(_) => unreachable!("errors returned above"),
+        })
+        .collect();
+    let order = shell.column_order(j);
+    let fixed = shell.fixed[j];
+    let total: usize = parts.iter().map(|part| part.rows).sum();
+    let mut position = parts
+        .iter()
+        .filter(|part| part.present)
+        .map(|part| part.accepted)
+        .max();
+    let mut chosen: Vec<Option<Cow<'_, ColumnData>>> = Vec::new();
+    let kind = match position {
+        None => {
+            // Nothing present anywhere: no kind to read, which `read_csv` calls float.
+            for _ in &parts {
+                chosen.push(None);
+            }
+            Kind::F64
+        }
+        Some(_) => 'search: loop {
+            let at = position.unwrap_or(0);
+            let candidate = order[at];
+            chosen.clear();
+            for (part, piece) in parts.iter().zip(pieces) {
+                if !part.present {
+                    chosen.push(None);
+                } else if part.accepted == at || fixed.is_some() {
+                    chosen.push(part.column.as_ref().map(Cow::Borrowed));
+                } else {
+                    match shell
+                        .over(&piece.store)
+                        .run_order(j, index, &[candidate], true)
+                    {
+                        Ok((column, _)) => chosen.push(Some(Cow::Owned(column))),
+                        Err(_) => {
+                            position = Some(at + 1);
+                            continue 'search;
+                        }
+                    }
+                }
+            }
+            break candidate;
+        },
+    };
+    let mut column = ColumnData {
+        name: shell.names[index].clone(),
+        kind,
+        ints: Vec::new(),
+        floats: Vec::new(),
+        flags: Vec::new(),
+        codes: Vec::new(),
+        dictionary: Vec::new(),
+        valid: Vec::with_capacity(total),
+    };
+    match kind {
+        Kind::I64 => column.ints.reserve(total),
+        Kind::F64 => column.floats.reserve(total),
+        Kind::Bool => column.flags.reserve(total),
+        Kind::Text => column.codes.reserve(total),
+    }
+    let mut seen: HashMap<&str, i64, std::hash::BuildHasherDefault<FieldHasher>> =
+        HashMap::default();
+    for (part, piece) in chosen.iter().zip(&parts) {
+        let rows = piece.rows;
+        let Some(part) = part else {
+            column.valid.resize(column.valid.len() + rows, false);
+            match kind {
+                Kind::I64 => column.ints.resize(column.ints.len() + rows, 0),
+                Kind::F64 => column.floats.resize(column.floats.len() + rows, 0.0),
+                Kind::Bool => column.flags.resize(column.flags.len() + rows, false),
+                Kind::Text => column.codes.resize(column.codes.len() + rows, 0),
+            }
+            continue;
+        };
+        column.valid.extend_from_slice(&part.valid);
+        match kind {
+            Kind::I64 => column.ints.extend_from_slice(&part.ints),
+            Kind::F64 => column.floats.extend_from_slice(&part.floats),
+            Kind::Bool => column.flags.extend_from_slice(&part.flags),
+            Kind::Text => {
+                let mut local: Vec<i64> = Vec::with_capacity(part.dictionary.len());
+                for word in &part.dictionary {
+                    let next = seen.len() as i64;
+                    let code = *seen.entry(word.as_str()).or_insert_with(|| {
+                        column.dictionary.push(word.clone());
+                        next
+                    });
+                    local.push(code);
+                }
+                // A missing value has code 0, whatever the dictionary holds.
+                column
+                    .codes
+                    .extend(part.codes.iter().zip(&part.valid).map(|(&code, &present)| {
+                        if present {
+                            local.get(code as usize).copied().unwrap_or(0)
+                        } else {
+                            0
+                        }
+                    }));
+            }
+        }
+    }
+    Ok(column)
 }
 
 // ---- Numbers --------------------------------------------------------------------------------
@@ -1036,7 +1599,7 @@ pub struct ColumnsReader<R: BufRead> {
     source: R,
     options: Options,
     tokenizer: Tokenizer,
-    store: Store,
+    store: Store<'static>,
     /// Records read, of every kind, to apply `skiprows`.
     raw_index: usize,
     /// All the columns' names, from the header or `names`; empty until known.
@@ -1051,6 +1614,16 @@ pub struct ColumnsReader<R: BufRead> {
     exhausted: bool,
     handed_out: bool,
     charged: usize,
+    /// Input read ahead of `source` (by the parallel read, or handed over whole): it is used
+    /// before `source` is.
+    ahead: Vec<u8>,
+    ahead_at: usize,
+    /// About how many bytes the source holds (0 when not known).
+    size_hint: usize,
+    /// The file the source reads, when it can be read at any offset.
+    input_file: Option<std::sync::Arc<dyn InputFile>>,
+    /// `ahead` holds everything the source had left.
+    ended: bool,
 }
 
 impl<R: BufRead> std::fmt::Debug for ColumnsReader<R> {
@@ -1124,12 +1697,27 @@ impl NaSet {
 
 impl<R: BufRead> ColumnsReader<R> {
     /// Opens the reader and reads up to the first data row (the header, if there is one).
-    pub fn open(mut source: R, options: Options, meter: &mut Meter<'_>) -> Result<Self, CsvError> {
+    pub fn open(source: R, options: Options, meter: &mut Meter<'_>) -> Result<Self, CsvError> {
+        Self::open_after(Vec::new(), source, options, meter)
+    }
+
+    /// Opens a reader whose input is `ahead` and then whatever `source` holds.
+    pub fn open_after(
+        ahead: Vec<u8>,
+        mut source: R,
+        options: Options,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, CsvError> {
+        let mut ahead_at = 0;
         if is_utf8(&options.encoding) {
             // A UTF-8 byte-order mark is not text.
-            let buffer = source.fill_buf().map_err(|e| CsvError::Io(e.to_string()))?;
-            if buffer.starts_with(&[0xEF, 0xBB, 0xBF]) {
-                source.consume(3);
+            if ahead.is_empty() {
+                let buffer = source.fill_buf().map_err(|e| CsvError::Io(e.to_string()))?;
+                if buffer.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                    source.consume(3);
+                }
+            } else if ahead.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                ahead_at = 3;
             }
         }
         let tokenizer = Tokenizer::new(&options);
@@ -1150,9 +1738,25 @@ impl<R: BufRead> ColumnsReader<R> {
             exhausted: false,
             handed_out: false,
             charged: 0,
+            ahead,
+            ahead_at,
+            size_hint: 0,
+            input_file: None,
+            ended: false,
         };
         reader.read_header(meter)?;
         Ok(reader)
+    }
+
+    /// Says the source reads `file`, so that the rest of it can be read in parallel.
+    pub fn use_input_file(&mut self, file: std::sync::Arc<dyn InputFile>) {
+        self.size_hint = usize::try_from(file.size()).unwrap_or(usize::MAX);
+        self.input_file = Some(file);
+    }
+
+    /// Says about how many bytes the source holds, so a read of all of them can make room once.
+    pub fn expect_input(&mut self, bytes: u64) {
+        self.size_hint = usize::try_from(bytes).unwrap_or(usize::MAX);
     }
 
     /// The names of the columns that are read.
@@ -1169,18 +1773,32 @@ impl<R: BufRead> ColumnsReader<R> {
             }
             let record_start = self.store.arena.len();
             let kind = loop {
-                let buffer = self
-                    .source
-                    .fill_buf()
-                    .map_err(|e| CsvError::Io(e.to_string()))?;
+                let from_ahead = self.ahead_at < self.ahead.len();
+                let buffer: &[u8] = if from_ahead {
+                    &self.ahead[self.ahead_at..]
+                } else if self.ended {
+                    &[]
+                } else {
+                    self.source
+                        .fill_buf()
+                        .map_err(|e| CsvError::Io(e.to_string()))?
+                };
                 if buffer.is_empty() {
                     match self.tokenizer.finish(&self.store.arena)? {
                         Some(kind) => break kind,
                         None => return Ok(None),
                     }
                 }
-                let (used, done) = self.tokenizer.feed(buffer, &mut self.store.arena);
-                self.source.consume(used);
+                let (used, done) = self.tokenizer.feed(buffer, &mut self.store.arena, 0);
+                if from_ahead {
+                    self.ahead_at += used;
+                    if self.ahead_at >= self.ahead.len() {
+                        self.ahead = Vec::new();
+                        self.ahead_at = 0;
+                    }
+                } else {
+                    self.source.consume(used);
+                }
                 if let Some(kind) = done {
                     break kind;
                 }
@@ -1336,47 +1954,25 @@ impl<R: BufRead> ColumnsReader<R> {
 
     /// Files the record whose fields are in `tokenizer.spans` as a data row, or drops it.
     fn push_record(&mut self, record_start: usize, line: usize) -> Result<bool, CsvError> {
-        let fields = std::mem::take(&mut self.tokenizer.spans);
-        let width = self.names.len();
-        if fields.len() > width {
-            self.store.arena.truncate(record_start);
-            self.tokenizer.field_start = self.store.arena.len();
-            return match self.options.bad_lines {
-                BadLines::Skip => Ok(false),
-                BadLines::Error => Err(fault(
-                    "R_CSV_MALFORMED",
-                    format!("expected {width} fields, saw {}", fields.len()),
-                    line,
-                    1,
-                )),
-            };
-        }
-        if self.strict_utf8 {
-            if let Err(error) = std::str::from_utf8(&self.store.arena[record_start..]) {
-                return Err(fault(
-                    "R_FILE_UTF8",
-                    "CSV data is not valid UTF-8",
-                    line,
-                    error.valid_up_to() + 1,
-                ));
-            }
-        }
-        if self.store.arena.len() >= (QUOTED - 1) as usize {
-            // Field offsets are 31 bits: a read this large goes in chunks.
-            return Err(CsvError::Allocation(self.store.arena.len()));
-        }
-        for &i in &self.used {
-            self.store.spans.push(match fields.get(i) {
-                Some(&span) => span,
-                None => (NO_FIELD, NO_FIELD),
-            });
-        }
-        self.store.lines.push(line.min(u32::MAX as usize) as u32);
-        self.store.rows += 1;
-        self.tokenizer.spans = fields;
-        self.tokenizer.spans.clear();
-        self.tokenizer.field_start = self.store.arena.len();
-        Ok(true)
+        let context = RowContext {
+            width: self.names.len(),
+            used: &self.used,
+            identity: self.used.len() == self.names.len()
+                && self
+                    .used
+                    .iter()
+                    .enumerate()
+                    .all(|(at, &column)| at == column),
+            bad_lines: self.options.bad_lines,
+            strict_utf8: self.strict_utf8,
+        };
+        file_row(
+            &mut self.tokenizer,
+            &mut self.store,
+            &context,
+            record_start,
+            line,
+        )
     }
 
     fn account(&mut self, meter: &mut Meter<'_>) -> Result<(), CsvError> {
@@ -1418,6 +2014,334 @@ impl<R: BufRead> ColumnsReader<R> {
             self.push_record(record_start, line)?;
         }
         Ok(())
+    }
+
+    /// Reads every remaining row, as columns, on several threads, when that gives the columns a
+    /// single thread would. The input is cut at line ends into pieces; each is split into
+    /// records and read into columns of its own at once, and the columns are joined in order. A
+    /// cut is only right where no quoted field (or escaped line end) runs across it, which is
+    /// known from the piece before it ending between records; when one does not, nothing has
+    /// been changed and the single-threaded read goes on (`None`).
+    fn read_all_parallel(
+        &mut self,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Vec<ColumnData>>, CsvError> {
+        let threads = parallel_read_threads();
+        if threads < 2
+            || self.options.terminator.is_some()
+            || self.options.quoting == Quoting::NonNumeric
+            || self.exhausted
+            || self.tokenizer.eof
+            || self.tokenizer.state != State::Start
+            || self.tokenizer.skip_lf
+            || !self.tokenizer.spans.is_empty()
+            || self.raw_index < self.options.skiprows
+            || self.options.skip_lines.iter().any(|&i| i >= self.raw_index)
+        {
+            return Ok(None);
+        }
+        // The rest of the input, in one piece (up to a limit): what was read ahead, then the source.
+        let mut data = if self.ahead_at < self.ahead.len() {
+            self.ahead.split_off(self.ahead_at)
+        } else {
+            Vec::new()
+        };
+        self.ahead = Vec::new();
+        self.ahead_at = 0;
+        let (minimum, _) = parallel_sizes();
+        let mut complete = false;
+        if data.is_empty() {
+            if let Some(read) = self.read_rest_in_parallel(threads, minimum)? {
+                data = read;
+                complete = true;
+            }
+        }
+        if !complete && data.len() <= PARALLEL_READ_MAX {
+            use std::io::Read;
+            let room = (PARALLEL_READ_MAX + 1 - data.len()) as u64;
+            data.reserve_exact(self.size_hint.min(PARALLEL_READ_MAX).saturating_add(1));
+            (&mut self.source)
+                .take(room)
+                .read_to_end(&mut data)
+                .map_err(|e| CsvError::Io(e.to_string()))?;
+            complete = data.len() <= PARALLEL_READ_MAX;
+        }
+        // Whatever happens next, the single-threaded read can start from `data`.
+        let viable = complete && data.len() >= minimum;
+        self.ahead = data;
+        if !viable {
+            return Ok(None);
+        }
+        for balanced in [false, true] {
+            let cuts = piece_cuts(&self.ahead, &self.options, threads, balanced);
+            if cuts.len() < 3 {
+                return Ok(None);
+            }
+            if let Some(columns) = self.read_pieces(&cuts, threads, meter)? {
+                self.ahead = Vec::new();
+                return Ok(Some(columns));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The rest of the input, read from the file at once by several threads: `None` when the
+    /// source does not read a file like that, or what is left is not worth it.
+    fn read_rest_in_parallel(
+        &mut self,
+        threads: usize,
+        minimum: usize,
+    ) -> Result<Option<Vec<u8>>, CsvError> {
+        let Some(file) = self.input_file.clone() else {
+            return Ok(None);
+        };
+        let buffered = self
+            .source
+            .fill_buf()
+            .map_err(|e| CsvError::Io(e.to_string()))?
+            .len() as u64;
+        let (size, position) = (file.size(), file.position());
+        if buffered == 0 || position < buffered || position > size {
+            return Ok(None);
+        }
+        let offset = position - buffered;
+        let length = size - offset;
+        if length < minimum as u64 || length > PARALLEL_READ_MAX as u64 {
+            return Ok(None);
+        }
+        let mut data = vec![0u8; length as usize];
+        let block = 4 << 20;
+        type Block<'a> = std::sync::Mutex<Option<(usize, &'a mut [u8])>>;
+        let blocks: Vec<Block<'_>> = data
+            .chunks_mut(block)
+            .enumerate()
+            .map(|(index, chunk)| std::sync::Mutex::new(Some((index * block, chunk))))
+            .collect();
+        let filled: Vec<std::sync::atomic::AtomicUsize> = (0..blocks.len())
+            .map(|_| std::sync::atomic::AtomicUsize::new(0))
+            .collect();
+        let failure: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        crate::parallel::run_on_pool(threads, &|| loop {
+            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(slot) = blocks.get(at) else {
+                break;
+            };
+            let Some((start, chunk)) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                continue;
+            };
+            let mut have = 0usize;
+            while have < chunk.len() {
+                match file.read_at(offset + (start + have) as u64, &mut chunk[have..]) {
+                    Ok(0) => break,
+                    Ok(count) => have += count,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(error) => {
+                        *failure.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(error.to_string());
+                        break;
+                    }
+                }
+            }
+            filled[at].store(have, std::sync::atomic::Ordering::Relaxed);
+        });
+        drop(blocks);
+        if let Some(message) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            return Err(CsvError::Io(message));
+        }
+        // A file that shrank while it was read ends at the first block that came up short.
+        let mut total = 0usize;
+        for (index, have) in filled.iter().enumerate() {
+            let have = have.load(std::sync::atomic::Ordering::Relaxed);
+            total = index * block + have;
+            if have < block.min(length as usize - index * block) {
+                break;
+            }
+        }
+        data.truncate(total);
+        self.ended = true;
+        Ok(Some(data))
+    }
+
+    /// Reads the pieces between `cuts` (see [`Self::read_all_parallel`]); `None` when a cut fell
+    /// inside a record.
+    fn read_pieces(
+        &mut self,
+        cuts: &[usize],
+        threads: usize,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Vec<ColumnData>>, CsvError> {
+        let count = cuts.len() - 1;
+        let context = RowContext {
+            width: self.names.len(),
+            used: &self.used,
+            identity: self.used.len() == self.names.len()
+                && self
+                    .used
+                    .iter()
+                    .enumerate()
+                    .all(|(at, &column)| at == column),
+            bad_lines: self.options.bad_lines,
+            strict_utf8: self.strict_utf8,
+        };
+        let empty = Store::default();
+        let shell = Converter {
+            store: &empty,
+            options: &self.options,
+            used: &self.used,
+            na_sets: &self.na_sets,
+            fixed: &self.fixed,
+            names: &self.names,
+        };
+        // Task 0 is the rows already read (the first row when there is no header); the others
+        // are the pieces of the input.
+        let slots: Vec<std::sync::Mutex<Option<Piece>>> =
+            (0..=count).map(|_| std::sync::Mutex::new(None)).collect();
+        // (A copy: the rows already read are small, and a read that goes on single-threaded
+        // needs them where they are.)
+        let first_cell = std::sync::Mutex::new(Some(self.store.clone()));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let bytes: &[u8] = &self.ahead;
+        let first_tokenizer = &self.tokenizer;
+        let options = &self.options;
+        let width = self.used.len();
+        let used = &self.used;
+        crate::parallel::run_on_pool(threads, &|| loop {
+            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if at > count {
+                break;
+            }
+            let mut piece = if at == 0 {
+                let store = first_cell
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .unwrap_or_default();
+                Piece {
+                    store,
+                    end_line: 0,
+                    clean_end: true,
+                    error: None,
+                    partials: Vec::new(),
+                }
+            } else {
+                let tokenizer = if at == 1 {
+                    first_tokenizer.clone()
+                } else {
+                    Tokenizer::new(options)
+                };
+                read_piece(
+                    tokenizer,
+                    &bytes[cuts[at - 1]..cuts[at]],
+                    at == count,
+                    options.skip_blank_lines,
+                    &context,
+                )
+            };
+            if piece.error.is_none() {
+                let converter = shell.over(&piece.store);
+                piece.partials = (0..width).map(|j| converter.convert_piece(j)).collect();
+            }
+            *slots[at].lock().unwrap_or_else(|e| e.into_inner()) = Some(piece);
+        });
+        let mut pieces: Vec<Piece> = Vec::with_capacity(count + 1);
+        for slot in slots {
+            match slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                Some(piece) => pieces.push(piece),
+                None => return Ok(None),
+            }
+        }
+        if (meter.cancelled)() {
+            drop(pieces);
+            return Err(CsvError::Cancelled);
+        }
+        // Where each piece's lines begin, and whether every cut fell between records.
+        let mut deltas: Vec<i64> = Vec::with_capacity(count + 1);
+        deltas.push(0);
+        let mut delta = 0i64;
+        for index in 1..=count {
+            deltas.push(delta);
+            if let Some(error) = pieces[index].error.clone() {
+                drop(pieces);
+                return Err(shift_line(error, delta));
+            }
+            if index < count && !pieces[index].clean_end {
+                drop(pieces);
+                return Ok(None);
+            }
+            // The next piece counts its lines from 1, and its first line is the one this ended on.
+            delta += pieces[index].end_line as i64 - 1;
+        }
+        let rows: usize = pieces.iter().map(|piece| piece.store.rows).sum();
+        let arena_bytes: usize = pieces.iter().map(|piece| piece.store.arena.len()).sum();
+        if rows == 0 || arena_bytes >= (QUOTED - 1) as usize {
+            drop(pieces);
+            return Ok(None);
+        }
+        // Charge the rows, as the single-threaded read does as it goes (the input is the host's
+        // own, short-lived buffer).
+        let held: usize = pieces.iter().map(|piece| piece.store.accounted()).sum();
+        let more = held.saturating_sub(self.charged);
+        if more > 0 && !(meter.charge)(more) {
+            drop(pieces);
+            return Ok(None);
+        }
+        self.charged = self.charged.max(held);
+        // Join the columns, one thread to a column.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let built: Vec<std::sync::Mutex<Option<Result<ColumnData, CsvError>>>> =
+            (0..width).map(|_| std::sync::Mutex::new(None)).collect();
+        {
+            let pieces = &pieces;
+            let deltas = &deltas;
+            let shell = &shell;
+            crate::parallel::run_on_pool(threads.min(width), &|| loop {
+                let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if at >= width {
+                    break;
+                }
+                let column = join_column(at, used[at], pieces, deltas, shell);
+                *built[at].lock().unwrap_or_else(|e| e.into_inner()) = Some(column);
+            });
+        }
+        let mut columns = Vec::with_capacity(width);
+        let mut failure = None;
+        for slot in built {
+            match slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                Some(Ok(column)) => columns.push(column),
+                Some(Err(error)) => {
+                    failure = Some(error);
+                    break;
+                }
+                None => {
+                    failure = Some(CsvError::Io("a column was not built".into()));
+                    break;
+                }
+            }
+        }
+        if let Some(error) = failure {
+            drop(columns);
+            drop(pieces);
+            return Err(error);
+        }
+        drop(pieces);
+        self.data_rows += rows;
+        self.tokenizer.eof = true;
+        self.exhausted = true;
+        self.store = Store::default();
+        for column in &columns {
+            let size = column_bytes(column);
+            if !(meter.charge)(size) {
+                (meter.release)(self.charged);
+                self.charged = 0;
+                return Err(CsvError::Allocation(size));
+            }
+        }
+        (meter.release)(self.charged);
+        self.charged = 0;
+        #[cfg(test)]
+        PARALLEL_READS.with(|reads| reads.set(reads.get() + 1));
+        Ok(Some(columns))
     }
 
     fn drop_rows_after(&mut self, keep: usize) {
@@ -1465,6 +2389,11 @@ impl<R: BufRead> ColumnsReader<R> {
         self.handed_out = true;
         let footer = self.options.skipfooter;
         let nrows = self.options.nrows;
+        if nrows.is_none() && footer == 0 {
+            if let Some(columns) = self.read_all_parallel(meter)? {
+                return Ok(columns);
+            }
+        }
         if footer == 0 {
             self.fill(nrows.unwrap_or(usize::MAX), meter)?;
         } else {
@@ -1520,16 +2449,7 @@ impl<R: BufRead> ColumnsReader<R> {
         for column in built {
             // The first column, in file order, that fails is the one reported.
             let column = column.ok_or_else(|| CsvError::Io("a column was not built".into()))??;
-            let size = column.ints.len() * 8
-                + column.floats.len() * 8
-                + column.flags.len()
-                + column.codes.len() * 8
-                + column.valid.len()
-                + column
-                    .dictionary
-                    .iter()
-                    .map(|text| text.len() + 24)
-                    .sum::<usize>();
+            let size = column_bytes(&column);
             if !(meter.charge)(size) {
                 return Err(CsvError::Allocation(size));
             }
@@ -1538,6 +2458,20 @@ impl<R: BufRead> ColumnsReader<R> {
         }
         Ok(columns)
     }
+}
+
+/// The bytes a column holds, as charged.
+fn column_bytes(column: &ColumnData) -> usize {
+    column.ints.len() * 8
+        + column.floats.len() * 8
+        + column.flags.len()
+        + column.codes.len() * 8
+        + column.valid.len()
+        + column
+            .dictionary
+            .iter()
+            .map(|text| text.len() + 24)
+            .sum::<usize>()
 }
 
 /// How many threads build the columns of a chunk: one in the browser VM and for small chunks.
@@ -1561,8 +2495,9 @@ fn convert_threads(columns: usize, rows: usize) -> usize {
 
 /// The parts of a reader that turning rows into columns needs, so that columns can be built on
 /// several threads at once (they share the rows and nothing else).
+#[derive(Clone, Copy)]
 struct Converter<'a> {
-    store: &'a Store,
+    store: &'a Store<'a>,
     options: &'a Options,
     used: &'a [usize],
     na_sets: &'a [NaSet],
@@ -1570,14 +2505,22 @@ struct Converter<'a> {
     names: &'a [String],
 }
 
-impl Converter<'_> {
+impl<'a> Converter<'a> {
+    /// The same reading of rows held in another store.
+    fn over<'b>(&self, store: &'b Store<'b>) -> Converter<'b>
+    where
+        'a: 'b,
+    {
+        Converter { store, ..*self }
+    }
+
     #[inline]
     fn field(&self, row: usize, j: usize) -> Option<&[u8]> {
         let (start, end) = self.store.spans[row * self.used.len() + j];
         if start == NO_FIELD {
             None
         } else {
-            Some(&self.store.arena[(start & !QUOTED) as usize..end as usize])
+            Some(self.store.bytes(start & !QUOTED, end))
         }
     }
 
@@ -1587,7 +2530,94 @@ impl Converter<'_> {
         start != NO_FIELD && start & QUOTED != 0
     }
 
+    /// The kinds tried for column `j`, in order: the first that holds every value that is present.
+    fn column_order(&self, j: usize) -> Vec<Kind> {
+        match self.fixed[j] {
+            Some(kind) => vec![kind],
+            None if self.options.user_bool_values => {
+                vec![Kind::Bool, Kind::I64, Kind::F64, Kind::Text]
+            }
+            None => vec![Kind::I64, Kind::F64, Kind::Bool, Kind::Text],
+        }
+    }
+
+    /// Column `j` of this store alone, as one piece of a column read in pieces (not for
+    /// `QUOTE_NONNUMERIC`, whose kind depends on every value).
+    fn convert_piece(&self, j: usize) -> Result<Partial, CsvError> {
+        let rows = self.store.rows;
+        let index = self.used[j];
+        let fixed = self.fixed[j];
+        let na = &self.na_sets[j];
+        let present = (0..rows).any(|r| match self.field(r, j) {
+            None => false,
+            Some(bytes) => !(self.options.na_filter && na.contains(bytes)),
+        });
+        if !present && fixed.is_none() {
+            return Ok(Partial {
+                rows,
+                present: false,
+                accepted: 0,
+                column: None,
+            });
+        }
+        let order = self.column_order(j);
+        let (column, accepted) = self.run_order(j, index, &order, fixed.is_some())?;
+        Ok(Partial {
+            rows,
+            present: true,
+            accepted,
+            column: Some(column),
+        })
+    }
+
     fn convert_column(&self, j: usize, index: usize) -> Result<ColumnData, CsvError> {
+        let rows = self.store.rows;
+        let na = &self.na_sets[j];
+        let missing = |field: Option<&[u8]>| match field {
+            None => true,
+            Some(bytes) => self.options.na_filter && na.contains(bytes),
+        };
+        let fixed = self.fixed[j];
+        // Numbers first (as `int64`, then `float64`), then bool, then text; with true_values or
+        // false_values given, bool is tried before the numbers.
+        let mut order = self.column_order(j);
+        let mut all_missing = true;
+        for r in 0..rows {
+            if !missing(self.field(r, j)) {
+                all_missing = false;
+                break;
+            }
+        }
+        if all_missing && fixed.is_none() {
+            order = vec![Kind::F64];
+        }
+        if fixed.is_none() && rows == 0 {
+            // No value to read a kind from: pandas has an object column, here text.
+            order = vec![Kind::Text];
+        }
+        if fixed.is_none() && self.options.quoting == Quoting::NonNumeric && !all_missing {
+            // As QUOTE_NONNUMERIC: a field in quotes is text and one outside them is a number
+            // (a float, as pandas has it); a column with any quoted value is text.
+            let quoted = (0..rows).any(|r| self.field_quoted(r, j) && !missing(self.field(r, j)));
+            order = vec![if quoted { Kind::Text } else { Kind::F64 }];
+        }
+        // A value outside quotes that is not a number is an error there (pandas: it cannot be
+        // converted to float), where it would otherwise move on to the next kind.
+        let strict = fixed.is_some()
+            || (self.options.quoting == Quoting::NonNumeric && order == [Kind::F64]);
+        self.run_order(j, index, &order, strict)
+            .map(|(column, _)| column)
+    }
+
+    /// Reads column `j` as the first of `order` that holds every value that is present, and says
+    /// which that was. With `strict`, a value that does not fit the one kind is an error.
+    fn run_order(
+        &self,
+        j: usize,
+        index: usize,
+        order: &[Kind],
+        strict: bool,
+    ) -> Result<(ColumnData, usize), CsvError> {
         let rows = self.store.rows;
         let name = self.names[index].clone();
         let na = &self.na_sets[j];
@@ -1628,38 +2658,8 @@ impl Converter<'_> {
                 None
             }
         };
-        let fixed = self.fixed[j];
-        // Numbers first (as `int64`, then `float64`), then bool, then text; with true_values or
-        // false_values given, bool is tried before the numbers.
-        let mut order: Vec<Kind> = match fixed {
-            Some(kind) => vec![kind],
-            None if self.options.user_bool_values => {
-                vec![Kind::Bool, Kind::I64, Kind::F64, Kind::Text]
-            }
-            None => vec![Kind::I64, Kind::F64, Kind::Bool, Kind::Text],
-        };
-        let mut all_missing = true;
-        for r in 0..rows {
-            if !missing(self.field(r, j)) {
-                all_missing = false;
-                break;
-            }
-        }
-        if all_missing && fixed.is_none() {
-            order = vec![Kind::F64];
-        }
-        if fixed.is_none() && rows == 0 {
-            // No value to read a kind from: pandas has an object column, here text.
-            order = vec![Kind::Text];
-        }
-        if fixed.is_none() && self.options.quoting == Quoting::NonNumeric && !all_missing {
-            // As QUOTE_NONNUMERIC: a field in quotes is text and one outside them is a number
-            // (a float, as pandas has it); a column with any quoted value is text.
-            let quoted = (0..rows).any(|r| self.field_quoted(r, j) && !missing(self.field(r, j)));
-            order = vec![if quoted { Kind::Text } else { Kind::F64 }];
-        }
-        'kinds: for kind in order {
-            let last = fixed.is_some();
+        'kinds: for (position, &kind) in order.iter().enumerate() {
+            let last = strict;
             column.valid.clear();
             column.ints.clear();
             column.floats.clear();
@@ -1753,7 +2753,7 @@ impl Converter<'_> {
                     }
                 }
             }
-            return Ok(column);
+            return Ok((column, position));
         }
         unreachable!("text holds every value")
     }
@@ -1795,7 +2795,8 @@ pub fn read_bytes(
 ) -> Result<Vec<ColumnData>, CsvError> {
     let decoded = decode(bytes, &options.encoding, options.encoding_errors)?;
     let options = options.decoded();
-    let mut reader = ColumnsReader::open(std::io::Cursor::new(decoded), options, meter)?;
+    let mut reader =
+        ColumnsReader::open_after(decoded, std::io::Cursor::new(Vec::new()), options, meter)?;
     reader.read_all(meter)
 }
 
@@ -1829,4 +2830,298 @@ pub fn columns_value(columns: Vec<ColumnData>) -> guion_model::Value {
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(
+        bytes: &[u8],
+        pairs: &[(&str, &str)],
+        pieces: Option<usize>,
+    ) -> (Result<Vec<ColumnData>, CsvError>, usize) {
+        FORCED_SIZES.with(|forced| forced.set(pieces.map(|size| (0, size))));
+        let before = PARALLEL_READS.with(|reads| reads.get());
+        let mut charge = |_: usize| true;
+        let mut release = |_: usize| {};
+        let cancelled = || false;
+        let mut meter = Meter {
+            charge: &mut charge,
+            release: &mut release,
+            cancelled: &cancelled,
+        };
+        let result = Options::from_pairs(pairs.iter().copied())
+            .and_then(|options| read_bytes(bytes, options, &mut meter));
+        FORCED_SIZES.with(|forced| forced.set(None));
+        let reads = PARALLEL_READS.with(|reads| reads.get()) - before;
+        (result, reads)
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+    }
+
+    /// A table with every awkward thing a cut could land in.
+    fn table(rows: usize, seed: u64, awkward: bool) -> Vec<u8> {
+        let mut random = Lcg(seed);
+        let mut out = String::from("id,price,name,note,flag\n");
+        for row in 0..rows {
+            let name = match random.next() % 5 {
+                0 => format!("\"quoted, name {row}\""),
+                1 if awkward => format!("\"two\nlines {row}\""),
+                2 if awkward => format!("\"say \"\"hi\"\" {row}\""),
+                3 => String::new(),
+                _ => format!("n{}", random.next() % 100),
+            };
+            let note = if awkward && random.next().is_multiple_of(7) {
+                format!("\"a\r\nb\nc{row}\"")
+            } else {
+                format!("note {}", random.next() % 1000)
+            };
+            let ending = if awkward && row % 3 == 0 {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            out.push_str(&format!(
+                "{row},{}.{},{name},{note},{}{ending}",
+                random.next() % 1000,
+                random.next() % 100,
+                if random.next().is_multiple_of(2) {
+                    "true"
+                } else {
+                    "false"
+                }
+            ));
+            if awkward && row % 11 == 0 {
+                out.push('\n');
+            }
+        }
+        out.into_bytes()
+    }
+
+    fn describe_difference(
+        split: &Result<Vec<ColumnData>, CsvError>,
+        single: &Result<Vec<ColumnData>, CsvError>,
+    ) -> String {
+        match (split, single) {
+            (Ok(split), Ok(single)) => {
+                if split.len() != single.len() {
+                    return format!("{} columns against {}", split.len(), single.len());
+                }
+                for (a, b) in split.iter().zip(single) {
+                    if a.name != b.name || a.kind != b.kind {
+                        return format!(
+                            "column {}: {:?} against {} {:?}",
+                            a.name, a.kind, b.name, b.kind
+                        );
+                    }
+                    for (field, same) in [
+                        ("ints", a.ints == b.ints),
+                        ("floats", a.floats == b.floats),
+                        ("flags", a.flags == b.flags),
+                        ("codes", a.codes == b.codes),
+                        ("dictionary", a.dictionary == b.dictionary),
+                        ("valid", a.valid == b.valid),
+                    ] {
+                        if !same {
+                            let at = a.valid.iter().zip(&b.valid).position(|(x, y)| x != y);
+                            return format!("column {} differs in {field} (first valid difference {at:?}; lengths {} {})", a.name, a.valid.len(), b.valid.len());
+                        }
+                    }
+                }
+                "no difference found".into()
+            }
+            (split, single) => format!(
+                "{:?} against {:?}",
+                split.as_ref().err(),
+                single.as_ref().err()
+            ),
+        }
+    }
+
+    fn same(bytes: &[u8], pairs: &[(&str, &str)]) -> usize {
+        let (single, none) = read(bytes, pairs, None);
+        assert_eq!(none, 0);
+        let mut most = 0;
+        for piece in [64usize, 200, 1000] {
+            let (split, reads) = read(bytes, pairs, Some(piece));
+            assert!(
+                split == single,
+                "piece size {piece}, options {pairs:?}: {}",
+                describe_difference(&split, &single)
+            );
+            most = most.max(reads);
+        }
+        most
+    }
+
+    #[test]
+    fn pieces_read_the_rows_a_single_thread_reads() {
+        if parallel_read_threads() < 2 {
+            return;
+        }
+        let plain = table(3000, 1, false);
+        assert!(same(&plain, &[]) > 0, "the plain table was read in pieces");
+        let awkward = table(3000, 2, true);
+        // Quoted line ends make some cuts wrong; the answer is the same either way.
+        same(&awkward, &[]);
+        for options in [
+            vec![("header", "none")],
+            vec![("skiprows", "3")],
+            vec![("skipfooter", "5")],
+            vec![("usecols", "name\u{1f}id")],
+            vec![("skip_blank_lines", "false")],
+            vec![("quoting", "none")],
+            vec![("kind.id", "text")],
+            vec![("na_values", "note 1")],
+        ] {
+            same(&plain, &options);
+            same(&awkward, &options);
+        }
+    }
+
+    #[test]
+    fn pieces_report_errors_where_a_single_thread_does() {
+        if parallel_read_threads() < 2 {
+            return;
+        }
+        let mut ragged = table(2000, 3, false);
+        ragged.extend_from_slice(b"1,2,3,4,5,6,7\n");
+        ragged.extend_from_slice(&table(500, 4, false));
+        assert!(same(&ragged, &[("on_bad_lines", "skip")]) > 0);
+        same(&ragged, &[]);
+        let mut text_in_numbers = table(2000, 5, false);
+        text_in_numbers.extend_from_slice(b"oops,1.5,x,y,true\n");
+        text_in_numbers.extend_from_slice(&table(800, 6, false));
+        same(&text_in_numbers, &[("kind.id", "i64")]);
+        let mut open_quote = table(1500, 7, false);
+        open_quote.extend_from_slice(b"9,9.9,\"never closed,x,true\n");
+        same(&open_quote, &[]);
+        let mut bad_utf8 = table(1500, 8, false);
+        bad_utf8.extend_from_slice(b"1,2.0,\xff\xfe,x,true\n");
+        bad_utf8.extend_from_slice(&table(900, 9, false));
+        same(&bad_utf8, &[]);
+        let escaped = b"a,b\n1,x\\\ny\n2,z\n3,w\n".repeat(400);
+        same(&escaped, &[("escapechar", "\\")]);
+    }
+
+    #[test]
+    fn a_kind_that_changes_part_way_is_the_kind_of_the_whole_column() {
+        if parallel_read_threads() < 2 {
+            return;
+        }
+        // Integers, then a float, then text, in different pieces; a column that is empty for a
+        // stretch; a column of flags with one stray value; one of integers and flag words.
+        let mut data = String::from("a,b,c,d,e\n");
+        for row in 0..3000 {
+            let a = if row < 1000 {
+                format!("{row}")
+            } else if row < 2000 {
+                format!("{row}.5")
+            } else {
+                format!("t{row}")
+            };
+            let b = if (1000..2000).contains(&row) {
+                String::new()
+            } else {
+                format!("{row}")
+            };
+            let c = if row == 2500 {
+                "maybe".to_string()
+            } else if row % 2 == 0 {
+                "true".into()
+            } else {
+                "false".into()
+            };
+            let d = if row < 1500 {
+                String::new()
+            } else {
+                format!("{}", row * 2)
+            };
+            let e = if row < 1500 {
+                format!("{row}")
+            } else {
+                "true".to_string()
+            };
+            data.push_str(&format!("{a},{b},{c},{d},{e}\n"));
+        }
+        assert!(same(data.as_bytes(), &[]) > 0);
+        same(data.as_bytes(), &[("na_values", "t2001\u{1f}maybe")]);
+        same(
+            data.as_bytes(),
+            &[
+                ("true_values", "1\u{1f}true"),
+                ("false_values", "0\u{1f}false"),
+            ],
+        );
+        same(data.as_bytes(), &[("kind.a", "text"), ("kind.b", "f64")]);
+        // A fixed kind that one late value does not fit is an error on that value's line.
+        same(data.as_bytes(), &[("kind.a", "i64")]);
+        let empty_middle: String = std::iter::once("a,b\n".to_string())
+            .chain((0..3000).map(|row| {
+                if (900..2100).contains(&row) {
+                    ",\n".to_string()
+                } else {
+                    format!("{row},x{}\n", row % 7)
+                }
+            }))
+            .collect();
+        same(empty_middle.as_bytes(), &[]);
+        let all_empty: String = std::iter::once("a,b\n".to_string())
+            .chain((0..3000).map(|_| ",\n".to_string()))
+            .collect();
+        same(all_empty.as_bytes(), &[]);
+    }
+
+    #[test]
+    fn an_unquoted_word_under_quote_nonnumeric_is_an_error_not_a_panic() {
+        let (result, _) = read(b"a,b\n1,foo\n2,bar\n", &[("quoting", "nonnumeric")], None);
+        match result {
+            Err(CsvError::Fault { code, line, .. }) => {
+                assert_eq!(code, "E_CSV_VALUE");
+                assert_eq!(line, 2);
+            }
+            other => panic!("{other:?}"),
+        }
+        let (quoted, _) = read(
+            b"a,b\n1,\"foo\"\n2,\"bar\"\n",
+            &[("quoting", "nonnumeric")],
+            None,
+        );
+        let columns = quoted.expect("quoted words are text");
+        assert_eq!(columns[0].kind, Kind::F64);
+        assert_eq!(columns[1].kind, Kind::Text);
+    }
+
+    #[test]
+    fn comments_and_other_separators_split_the_same_way() {
+        if parallel_read_threads() < 2 {
+            return;
+        }
+        let mut data = String::from("a;b;c\n");
+        for row in 0..2500 {
+            if row % 9 == 0 {
+                data.push_str("# a comment line\n");
+            }
+            data.push_str(&format!("{row};{}.5;t{}\n", row % 17, row % 13));
+        }
+        same(data.as_bytes(), &[("sep", ";"), ("comment", "#")]);
+        let spaced: String = (0..2500)
+            .map(|row| format!("{row}  {}\t x{}\n", row * 2, row % 5))
+            .collect();
+        same(spaced.as_bytes(), &[("sep", "\\s+"), ("header", "none")]);
+        let carriage: String = (0..2500)
+            .map(|row| format!("{row},{}\r", row % 7))
+            .collect();
+        same(carriage.as_bytes(), &[("header", "none")]);
+    }
 }
