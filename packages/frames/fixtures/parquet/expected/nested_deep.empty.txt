@@ -1,0 +1,6 @@
+column id i64
+column deep struct
+column ints list
+column by_name map
+column nest list
+column blob text

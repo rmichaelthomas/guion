@@ -218,9 +218,9 @@ when the block ends.
 
 - **Running across machines.** Everything here is one process. Distributed
   work is a separate question.
-- **The browser playground.** It has no threads. `together:` and
-  `try_parallel_map` report a clear "not available in the playground" error
-  there, recorded as a known issue.
+- **The browser playground.** It has no threads. The browser VM runs tasks,
+  channels and `parallel_map` cooperatively on one thread, with a virtual
+  clock (see [browser.md](browser.md)).
 - **Machine code.** Functions that use `together:` run on the VM.
   `parallel_map` is unchanged.
 - **The self-hosted compiler.** It's frozen and isn't updated for this.
@@ -331,7 +331,7 @@ the build differs from the design:
   of the suite are not run there. A program that polls for signals with
   `process_signal_poll` handles `INT`, `TERM` and `HUP` itself; the commands are then stopped
   when its block or the program ends.
-- **The browser playground** reports that `together:` and `try_parallel_map` need threads.
+- **The browser playground** runs `together:` and `try_parallel_map` on one thread ([browser.md](browser.md)).
 - **The self-hosted compiler is frozen at format 74** and does not know any of this; only its
   builtin catalog lists the new native names, because a conformance test reads it.
 

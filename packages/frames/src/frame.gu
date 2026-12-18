@@ -131,6 +131,13 @@ pub fn frame_tail(frame: Frame, count: Int) -> Frame:
     return frame_slice(frame, frame.rows - count, frame.rows)
 
 # Remaps text codes from several dictionaries onto one merged dictionary, in first-seen order.
+# A column that can be a sort, group or join key: not `bytes` and not nested.
+pub fn frame_key_column(frame: Frame, name: Text) -> Result[Column, StdError]:
+    let column = frame_column(frame, name)?
+    if column_kind(column) == "bytes" or column_is_nested(column):
+        return Err(frame_error("E_FRAME_KIND", "column `" + name + "` is " + column_kind(column) + ", which cannot be a sort, group or join key"))
+    return Ok(column)
+
 fn merge_text(columns: List[Column]) -> Result[Column, StdError]:
     var seen: Map[Text, Int] = {}
     var dictionary: List[Text] = []
@@ -152,12 +159,75 @@ fn merge_text(columns: List[Column]) -> Result[Column, StdError]:
         set masks = list_push(masks, column_valid(column))
     return column_from_codes(column_name(columns[0]), array_concat(parts), dictionary, array_concat(masks))
 
+# The offsets of `columns` one after another: each part's offsets after the first move up by the
+# inner values of the parts before it.
+fn concat_offsets(columns: List[Column]) -> Array[i64]:
+    var parts: List[Array[i64]] = [array_i64([0])]
+    var base = 0
+    for column in columns:
+        let offsets = column_offsets(column)
+        set parts = list_push(parts, array_add_scalar(array_slice(offsets, 1, array_size(offsets)), base))
+        set base = base + array_get(offsets, array_size(offsets) - 1)
+    return array_concat(parts)
+
+fn concat_children(columns: List[Column], at: Int) -> Result[Column, StdError]:
+    var parts: List[Column] = []
+    for column in columns:
+        set parts = list_push(parts, column_children(column)[at])
+    return concat_columns(parts)
+
+fn child_named(column: Column, name: Text) -> Option[Column]:
+    for child in column_children(column):
+        if column_name(child) == name:
+            return Some(child)
+    return None
+
+# The field `name` of each struct column, which must be in every one of them: struct fields are
+# matched by name, not by position, so reordered fields line up and renamed ones are refused.
+fn concat_fields_named(columns: List[Column], name: Text) -> Result[Column, StdError]:
+    var parts: List[Column] = []
+    for column in columns:
+        match child_named(column, name):
+            Some(child):
+                set parts = list_push(parts, child)
+            None:
+                return Err(frame_error("E_FRAME_SHAPE", "columns to concatenate differ: struct `" + column_name(column) + "` has no field `" + name + "`"))
+    return concat_columns(parts)
+
+fn concat_nested(columns: List[Column], valid: Array[bool]) -> Result[Column, StdError]:
+    let first = columns[0]
+    let name = column_name(first)
+    if column_kind(first) == "bytes":
+        var pieces: List[Bytes] = []
+        for column in columns:
+            set pieces = list_push(pieces, column_data(column))
+        return column_from_bytes(name, concat_offsets(columns), bytes_join(pieces), valid)
+    var kids: List[Column] = []
+    if column_kind(first) == "struct":
+        for child in column_children(first):
+            set kids = list_push(kids, concat_fields_named(columns, column_name(child))?)
+        return column_from_struct(name, kids, valid)
+    var at = 0
+    while at < len(column_children(first)):
+        set kids = list_push(kids, concat_children(columns, at)?)
+        set at = at + 1
+    if column_kind(first) == "list":
+        return column_from_list(name, concat_offsets(columns), kids[0], valid)
+    if column_kind(first) == "map":
+        return column_from_map(name, concat_offsets(columns), kids[0], kids[1], valid)
+    return column_from_struct(name, kids, valid)
+
 fn concat_columns(columns: List[Column]) -> Result[Column, StdError]:
     let first = columns[0]
+    for column in columns:
+        if column_kind(column) != column_kind(first) or len(column_children(column)) != len(column_children(first)):
+            return Err(frame_error("E_FRAME_SHAPE", "columns to concatenate differ: `" + column_name(first) + "` is " + column_kind(first) + " and `" + column_name(column) + "` is " + column_kind(column) + " (or their fields differ)"))
     var masks: List[Array[bool]] = []
     for column in columns:
         set masks = list_push(masks, column_valid(column))
     let valid = array_concat(masks)
+    if column_kind(first) == "bytes" or column_is_nested(first):
+        return concat_nested(columns, valid)
     if column_kind(first) == "i64" or column_kind(first) == "timestamp":
         var parts: List[Array[i64]] = []
         for column in columns:

@@ -176,7 +176,7 @@ fn higher_order_builtins_and_sorts_match_the_native_runtime() {
 }
 
 #[test]
-fn a_closure_is_a_sort_key_and_parallel_map_stays_unsupported() {
+fn a_closure_is_a_sort_key_and_parallel_map_runs_on_one_thread() {
     let closure = "fn main() -> Int:\n    let k = 2\n    let key = fn(x: Int) -> Int: (x * k) % 5\n    let cmp = fn(a: Int, b: Int) -> Int: key(a) - key(b)\n    return sort_by_int_key([3, 1], key)[0] * 100 + sort_by([3, 1], cmp)[0] * 10 + merge_sorted_by_int_key([[1], [3]], key)[0]\n";
     let mut host = PortableHost::new(artifact_from_source("c.gu", closure), VmLimits::default());
     let run = host
@@ -184,11 +184,12 @@ fn a_closure_is_a_sort_key_and_parallel_map_stays_unsupported() {
         .expect("closure sort keys run in the portable VM");
     assert_eq!(run.return_value, int(333));
 
-    let parallel = "fn double(x: Int) -> Int:\n    return x * 2\n\nfn main() -> Int:\n    let r = parallel_map([1, 2], double, 2)\n    return 0\n";
+    let parallel = "fn double(x: Int) -> Int:\n    return x * 2\n\nfn main() -> Int:\n    match parallel_map([1, 2], double, 2):\n        Ok(values):\n            return values[0] + values[1]\n        Err(e):\n            return 0\n";
     let mut host = PortableHost::new(artifact_from_source("p.gu", parallel), VmLimits::default());
-    let error = host.invoke("main", vec![], 10_000).expect_err("no threads");
-    assert_eq!(error.code, "R_HOST_UNSUPPORTED");
-    assert!(error.message.contains("ParallelMap"), "{}", error.message);
+    let run = host
+        .invoke("main", vec![], 10_000)
+        .expect("parallel_map runs its items one after another");
+    assert_eq!(run.return_value, int(6));
 }
 
 #[test]
@@ -244,4 +245,72 @@ fn json_and_toml_parsing_run_in_the_portable_host() {
         run.return_value,
         Value::Text("[1,{\"b\":true}] Riverside Youth League".into())
     );
+}
+
+/// A paused call's items run by other hosts (as the page's workers do) combine to exactly what the
+/// call gives when the host runs them itself, whatever the allocation allowance: items that fit it in
+/// index order keep their results, the one that crosses it fails the same way, and the charges agree.
+#[test]
+fn offloaded_parallel_items_combine_like_the_hosts_own_under_a_shared_allocation_limit() {
+    use guion_vm_core::RunOutcome;
+    let source = "fn build(n: Int) -> List[Int]:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    return xs\n\nfn main() -> Int:\n    match parallel_map([300, 300, 300, 300, 300, 300, 300, 300, 300, 300], build, 3):\n        Ok(lists):\n            return 1000\n        Err(e):\n            return task_index(e)\n";
+    let artifact = artifact_from_source("alloc.gu", source);
+    let drive = |limit: usize, offload: bool| {
+        let limits = VmLimits {
+            allocation_limit_bytes: limit,
+            ..VmLimits::default()
+        };
+        let mut host = PortableHost::new(Arc::clone(&artifact), limits);
+        if offload {
+            host.enable_parallel_offload();
+        }
+        let mut sent = 0;
+        let mut outcome = host.invoke_resumable("main", vec![], 5_000_000);
+        loop {
+            match outcome {
+                Ok(RunOutcome::Suspended(suspension)) if suspension.is_offload() => {
+                    let request = host.take_offload_request().expect("a request");
+                    sent += 1;
+                    let results = request
+                        .items
+                        .iter()
+                        .map(|item| {
+                            let mut arguments = request.captured.clone();
+                            arguments.push(item.clone());
+                            let mut worker =
+                                PortableHost::new(Arc::clone(&artifact), request.limits);
+                            worker.run_parallel_item(
+                                request.function,
+                                arguments,
+                                request.depth,
+                                &request,
+                            )
+                        })
+                        .collect();
+                    outcome = host.resume_offload(suspension, Some(results));
+                }
+                Ok(RunOutcome::Finished(value)) => {
+                    return (Ok(value), host.steps_used(), sent);
+                }
+                Ok(RunOutcome::Suspended(_)) => panic!("an unexpected host call"),
+                Err(error) => return (Err(error.code), host.steps_used(), sent),
+            }
+        }
+    };
+    let mut mixed = 0;
+    for limit in (40_000..400_000).step_by(20_000) {
+        let (own, own_steps, own_sent) = drive(limit, false);
+        let (offloaded, steps, sent) = drive(limit, true);
+        assert_eq!(own_sent, 0);
+        assert_eq!(sent, 1, "limit {limit}");
+        assert_eq!(offloaded, own, "limit {limit}");
+        assert_eq!(steps, own_steps, "limit {limit}");
+        if let Ok(Value::Int(value)) = &own {
+            let value = value.to_i64().unwrap();
+            if (1..10).contains(&value) {
+                mixed += 1;
+            }
+        }
+    }
+    assert!(mixed > 0, "some limit let part of the items through");
 }

@@ -3512,6 +3512,14 @@ fn infer_native_types(
                 }
                 state.stack.push(left);
             }
+            Op::Codec(function) if function.is_integer_bit_operation() => {
+                for _ in 0..function.arity() {
+                    if state.stack.pop()? != Type::Int {
+                        return None;
+                    }
+                }
+                state.stack.push(Type::Int);
+            }
             Op::IntToFloat => {
                 if state.stack.pop()? != Type::Int {
                     return None;
@@ -5651,6 +5659,7 @@ fn effect_free_functions(artifact: &Artifact) -> Vec<bool> {
                     | Op::Float64Bits
                     | Op::MakeFn(_)
                     | Op::MakeClosure(_, _) => true,
+                    Op::Codec(function) => function.is_integer_bit_operation(),
                     _ => false,
                 });
             if !pure {
@@ -6041,6 +6050,7 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         | Op::MakeSome => (1, 1),
         Op::JsonTryGet | Op::RandomBelow => (2, 1),
         Op::Math(function) => (function.arity(), 1),
+        Op::Codec(function) if function.is_integer_bit_operation() => (function.arity(), 1),
         Op::MakeNone => (0, 1),
         Op::TextSlice | Op::TextFind | Op::TextReplace => (3, 1),
         Op::TextSplit | Op::TextJoin => (2, 1),

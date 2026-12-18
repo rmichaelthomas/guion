@@ -1294,7 +1294,7 @@ fn old_format_rejects_x25519_hkdf_and_argon2id_ops() {
     let current = std::fs::read(&built).unwrap();
     assert_eq!(
         u32::from_le_bytes(current[4..8].try_into().unwrap()),
-        SYNC_FIRST_FORMAT
+        Artifact::CURRENT_VERSION
     );
     let mut artifact = Artifact::from_bytes(&current).unwrap();
     let previous = SYNC_FIRST_FORMAT - 1;

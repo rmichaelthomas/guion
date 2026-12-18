@@ -1,6 +1,7 @@
 pub import "std:http_types"
 
-# std:parquet: flat Parquet files, read and written natively (artifact format 96).
+# std:parquet: Parquet files, read and written natively (artifact format 96; nested columns, bytes
+# columns and encryption at format 112).
 #
 # The reader decodes a file row group by row group straight into typed columns, the shape
 # `csv_read_columns` gives, and the writer produces the files pyarrow writes by default. All of
@@ -15,6 +16,15 @@ pub import "std:http_types"
 # row holds 0, 0.0, false or code 0. A text column is codes into one dictionary, in order of
 # first appearance in the rows, across every row group.
 #
+# Four more kinds (artifact format 112), laid out as Arrow lays them out. `bytes`: `data` holds
+# every value one after another and `offsets` (one more than the rows, the first 0) says where each
+# ends. `list`: `offsets` into the one child column in `children`, which holds the elements of every
+# row. `map`: `offsets` into two children, the keys and then the values. `struct`: one child per
+# field, each as long as the column. A child is a ParquetColumn of the same shape (its `valid`
+# marks a missing element), so lists of structs of lists nest to any depth. The three-level LIST
+# and MAP forms, the two-level and `repeated` forms older writers produced, and a repeated field
+# with no annotation (a list) all read. What a missing row holds underneath is not meaningful.
+#
 # What is read, and as what:
 #   INT32, INT64 and every signed or unsigned INT(8, 16, 32) ........ i64
 #   UINT_64 ....................................... i64, E_PARQUET_VALUE above the largest i64
@@ -22,21 +32,31 @@ pub import "std:http_types"
 #   DECIMAL (INT32, INT64, FIXED_LEN_BYTE_ARRAY, BYTE_ARRAY) ... f64: the nearest f64 to the
 #                                                     decimal, exact up to 15 significant digits
 #   BOOLEAN ....................................... bool
-#   STRING, ENUM, JSON, UUID (as 8-4-4-4-12 text), and BYTE_ARRAY with no annotation holding
-#   only UTF-8 ................................... text; invalid UTF-8 in an annotated column is
-#                                                     E_PARQUET_VALUE, in an unannotated one
-#                                                     E_PARQUET_UNSUPPORTED (frames has no bytes)
+#   STRING, ENUM, JSON, UUID (as 8-4-4-4-12 text), and BYTE_ARRAY or FIXED_LEN_BYTE_ARRAY with
+#   no annotation holding only UTF-8 ............. text; invalid UTF-8 in an annotated column is
+#                                                     E_PARQUET_VALUE, in an unannotated one the
+#                                                     column is `bytes`
+#   a NaN or an infinity ........................... E_PARQUET_VALUE (a Guion Float64 is finite)
 #   TIMESTAMP (millis, micros, nanos), INT96 and DATE .... timestamp, in microseconds since the
 #                                                     epoch: nanoseconds are floored to a
 #                                                     microsecond, a DATE is midnight UTC
 #   TIME ........................................... i64 microseconds since midnight
 #
-# Codecs: UNCOMPRESSED, SNAPPY, GZIP, ZSTD, LZ4_RAW and the Hadoop-framed LZ4. Encodings: PLAIN,
-# RLE, dictionary, DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY and
-# BYTE_STREAM_SPLIT. Data pages of version 1 and 2 are read.
+# Codecs: UNCOMPRESSED, SNAPPY, GZIP, ZSTD, BROTLI, LZ4_RAW, the Hadoop-framed LZ4, and LZO (raw
+# LZO1X streams and Hadoop's block framing, both read). Encodings: PLAIN, RLE, dictionary,
+# DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY and BYTE_STREAM_SPLIT. Data pages
+# of version 1 and 2 are read.
 #
-# Refused: a column that is a list, a map or a group, Brotli or LZO pages, an encrypted file,
-# and any other encoding (E_PARQUET_UNSUPPORTED, naming the column); a file that is not Parquet
+# Encrypted files (Parquet Modular Encryption, AES_GCM_V1 and AES_GCM_CTR_V1, with an encrypted or
+# a plaintext footer, one key for the file or a key for each column, and an AAD prefix stored in
+# the file or supplied by the reader) are read and written with the `_with` functions and a
+# ParquetKeys value; see ParquetKeys below. The keys are the caller's: Guion holds no key store.
+# A wrong or missing key, a wrong AAD prefix, keys given for a file that is not encrypted and a file that fails its authentication tag are
+# E_PARQUET_KEY, naming what is missing where it can. AES_GCM_CTR_V1 does not authenticate page
+# bodies (the format's own property); its headers, metadata and footer are authenticated.
+#
+# Refused: any other encoding or codec, a group with no field, a column of only nulls (UNKNOWN), BSON and INTERVAL
+# (E_PARQUET_UNSUPPORTED, naming the column); a file that is not Parquet
 # or is damaged (E_PARQUET_FORMAT, naming the file); a column that is not in the file
 # (E_PARQUET_COLUMN); a value that cannot be read as its kind (E_PARQUET_VALUE). A page that
 # decompresses past `[runtime] decompress_limit_bytes` is E_COMPRESS_LIMIT, and a file whose
@@ -45,15 +65,20 @@ pub import "std:http_types"
 #
 # parquet_write_columns(path, columns, codec) writes the columns and returns the number of rows.
 # `codec` is "none", "snappy", "gzip", "zstd", "brotli" or "lz4_raw" (anything else is
-# E_PARQUET_ARGUMENT). Columns of unequal length, two columns of one name, or a code outside the
-# dictionary are E_PARQUET_SHAPE; no column at all writes a file with no column and no rows, as
+# E_PARQUET_ARGUMENT). A list is written as an optional LIST group (a repeated `list` group with
+# an optional `element`), a map as a MAP (a repeated `key_value` group with a required `key` and an
+# optional `value`), a struct as an optional group and bytes as an unannotated BYTE_ARRAY, with the
+# definition and repetition levels pyarrow writes; pyarrow, pandas and DuckDB read them. Bytes
+# whose every value is UTF-8 read back as text, since the file does not say which they were.
+# Columns of unequal length, a struct with no field, offsets that do not fit, a missing map key,
+# two columns of one name, or a code outside the dictionary are E_PARQUET_SHAPE; no column at all writes a file with no column and no rows, as
 # pyarrow does. The file holds row groups of at most 1,048,576 rows, every column optional, data
 # pages of about 1 MiB, dictionary-encoded text (plain when a chunk's dictionary passes 1 MiB)
 # and per-chunk statistics; `created_by` names the running Guion. It is written to a sibling
 # temporary file and renamed into place, so a failed write leaves no partial file.
 
 # One column of a Parquet file, in the layout of std:csv's CsvColumn. `kind` is "i64", "f64",
-# "bool", "text" or "timestamp".
+# "bool", "text", "timestamp", "bytes", "list", "struct" or "map".
 pub record ParquetColumn:
     name: Text
     kind: Text
@@ -63,12 +88,16 @@ pub record ParquetColumn:
     codes: Array[i64]
     dictionary: List[Text]
     valid: Array[bool]
+    offsets: Array[i64]
+    data: Bytes
+    children: List[ParquetColumn]
 
 # One top-level field of a file's schema. `physical` is the Parquet type ("BOOLEAN", "INT32",
 # "INT64", "INT96", "FLOAT", "DOUBLE", "BYTE_ARRAY", "FIXED_LEN_BYTE_ARRAY", or "GROUP"),
 # `logical` the annotation ("STRING", "TIMESTAMP(MICROS,true)", "DECIMAL(10,2)", "DATE",
 # "INT(8,true)", or "" for none), and `kind` the frames kind it reads as, or "" when it cannot
-# be read (a nested field, BSON, INTERVAL, a column of only nulls).
+# be read (BSON, INTERVAL, a column of only nulls); a list, struct or map field says "list",
+# "struct" or "map" and `nested` is true.
 pub record ParquetField:
     name: Text
     physical: Text
@@ -77,39 +106,116 @@ pub record ParquetField:
     optional: Bool
     nested: Bool
 
+# What a file is read with or encrypted with. To read: `footer_key` opens an encrypted footer (and
+# the columns encrypted with the footer key), `column_names` and `column_keys` are the keys of
+# columns encrypted with a key of their own, matched by the column's path (`name`, or `a.b` for a
+# field of a struct) or by the column's key metadata read as text, and `aad_prefix` is the file's
+# AAD prefix when the file does not store it. To write, a non-empty `footer_key` encrypts the file:
+# every column with the footer key, or, when `column_names` is not empty, only the columns whose
+# path starts with one of the names, each with its key (`column_metadata` is the key metadata
+# written for it, which a reader's key tools use to find the key; empty for none).
+# `algorithm` is "gcm" (AES_GCM_V1) or "gcm_ctr" (AES_GCM_CTR_V1: pages in AES-CTR). With
+# `plaintext_footer` the footer is written in the clear and signed with the footer key, so a reader
+# without keys can read the columns that are not encrypted; `store_aad_prefix` false leaves the
+# prefix out of the file, and a reader must then supply it. Build one with `parquet_keys` and the
+# `parquet_keys_with_*` functions.
+pub record ParquetKeys:
+    footer_key: Bytes
+    footer_key_metadata: Bytes
+    column_names: List[Text]
+    column_keys: List[Bytes]
+    column_metadata: List[Bytes]
+    aad_prefix: Bytes
+    algorithm: Text
+    plaintext_footer: Bool
+    store_aad_prefix: Bool
+
+# Keys that open or encrypt nothing: how a plain file is read and written.
+pub fn parquet_keys_none() -> ParquetKeys:
+    let no_names: List[Text] = []
+    let no_keys: List[Bytes] = []
+    return ParquetKeys(bytes_from_text(""), bytes_from_text(""), no_names, no_keys, no_keys, bytes_from_text(""), "gcm", false, true)
+
+# Keys with this footer key (16, 24 or 32 bytes): AES_GCM_V1, an encrypted footer, every column
+# encrypted with the footer key when writing.
+pub fn parquet_keys(footer_key: Bytes) -> ParquetKeys:
+    let none = parquet_keys_none()
+    return ParquetKeys(footer_key, none.footer_key_metadata, none.column_names, none.column_keys, none.column_metadata, none.aad_prefix, none.algorithm, none.plaintext_footer, none.store_aad_prefix)
+
+# Adds the key of one column (see `ParquetKeys` for how it is named).
+pub fn parquet_keys_with_column(keys: ParquetKeys, name: Text, key: Bytes) -> ParquetKeys:
+    return parquet_keys_with_column_metadata(keys, name, key, bytes_from_text(""))
+
+# Adds the key of one column and the key metadata written for it.
+pub fn parquet_keys_with_column_metadata(keys: ParquetKeys, name: Text, key: Bytes, metadata: Bytes) -> ParquetKeys:
+    return ParquetKeys(keys.footer_key, keys.footer_key_metadata, list_push(keys.column_names, name), list_push(keys.column_keys, key), list_push(keys.column_metadata, metadata), keys.aad_prefix, keys.algorithm, keys.plaintext_footer, keys.store_aad_prefix)
+
+# Sets the key metadata written for the footer key.
+pub fn parquet_keys_with_footer_metadata(keys: ParquetKeys, metadata: Bytes) -> ParquetKeys:
+    return ParquetKeys(keys.footer_key, metadata, keys.column_names, keys.column_keys, keys.column_metadata, keys.aad_prefix, keys.algorithm, keys.plaintext_footer, keys.store_aad_prefix)
+
+# Sets the AAD prefix. `store` says whether a written file holds it (a reader then needs no copy).
+pub fn parquet_keys_with_aad_prefix(keys: ParquetKeys, prefix: Bytes, store: Bool) -> ParquetKeys:
+    return ParquetKeys(keys.footer_key, keys.footer_key_metadata, keys.column_names, keys.column_keys, keys.column_metadata, prefix, keys.algorithm, keys.plaintext_footer, store)
+
+# Writes AES_GCM_CTR_V1 (page bodies in AES-CTR; headers, metadata and footer still AES-GCM).
+pub fn parquet_keys_ctr(keys: ParquetKeys) -> ParquetKeys:
+    return ParquetKeys(keys.footer_key, keys.footer_key_metadata, keys.column_names, keys.column_keys, keys.column_metadata, keys.aad_prefix, "gcm_ctr", keys.plaintext_footer, keys.store_aad_prefix)
+
+# Writes a plaintext footer signed with the footer key.
+pub fn parquet_keys_plaintext_footer(keys: ParquetKeys) -> ParquetKeys:
+    return ParquetKeys(keys.footer_key, keys.footer_key_metadata, keys.column_names, keys.column_keys, keys.column_metadata, keys.aad_prefix, keys.algorithm, true, keys.store_aad_prefix)
+
 fn parquet_problem(problem: FileError, path: Text) -> StdError:
     return StdError(file_error_code(problem), file_error_message(problem), path, 0, 0)
 
 pub fn parquet_schema(path: Text) -> Result[List[ParquetField], StdError]:
-    match native_parquet_schema(path):
+    return parquet_schema_with(path, parquet_keys_none())
+
+# As `parquet_schema`, for a file whose footer is encrypted (the keys give the footer key).
+pub fn parquet_schema_with(path: Text, keys: ParquetKeys) -> Result[List[ParquetField], StdError]:
+    match native_parquet_schema_keyed(path, keys):
         Ok(fields):
             return Ok(fields)
         Err(problem):
             return Err(parquet_problem(problem, path))
 
 pub fn parquet_rows(path: Text) -> Result[Int, StdError]:
-    match native_parquet_rows(path):
+    return parquet_rows_with(path, parquet_keys_none())
+
+pub fn parquet_rows_with(path: Text, keys: ParquetKeys) -> Result[Int, StdError]:
+    match native_parquet_rows_keyed(path, keys):
         Ok(rows):
             return Ok(rows)
         Err(problem):
             return Err(parquet_problem(problem, path))
 
 pub fn parquet_read_columns(path: Text, columns: List[Text]) -> Result[List[ParquetColumn], StdError]:
-    match native_parquet_read_columns(path, columns):
+    return parquet_read_columns_with(path, columns, parquet_keys_none())
+
+pub fn parquet_read_columns_with(path: Text, columns: List[Text], keys: ParquetKeys) -> Result[List[ParquetColumn], StdError]:
+    match native_parquet_read_columns_keyed(path, columns, keys):
         Ok(read):
             return Ok(read)
         Err(problem):
             return Err(parquet_problem(problem, path))
 
 pub fn parquet_read_columns_bytes(data: Bytes, columns: List[Text]) -> Result[List[ParquetColumn], StdError]:
-    match native_parquet_read_columns_bytes(data, columns):
+    return parquet_read_columns_bytes_with(data, columns, parquet_keys_none())
+
+pub fn parquet_read_columns_bytes_with(data: Bytes, columns: List[Text], keys: ParquetKeys) -> Result[List[ParquetColumn], StdError]:
+    match native_parquet_read_columns_bytes_keyed(data, columns, keys):
         Ok(read):
             return Ok(read)
         Err(problem):
             return Err(parquet_problem(problem, ""))
 
 pub fn parquet_write_columns(path: Text, columns: List[ParquetColumn], codec: Text) -> Result[Int, StdError]:
-    match native_parquet_write_columns(path, columns, codec):
+    return parquet_write_columns_with(path, columns, codec, parquet_keys_none())
+
+# As `parquet_write_columns`; a non-empty footer key in `keys` encrypts the file.
+pub fn parquet_write_columns_with(path: Text, columns: List[ParquetColumn], codec: Text, keys: ParquetKeys) -> Result[Int, StdError]:
+    match native_parquet_write_columns_keyed(path, columns, codec, keys):
         Ok(rows):
             return Ok(rows)
         Err(problem):

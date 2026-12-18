@@ -368,6 +368,16 @@ fn json_cells(column: Column, start: Int, stop: Int, rendered: List[Text], stamp
         set row = row + 1
     return cells
 
+# The JSON text of rows `start` to `stop` of a bytes, list, struct or map column. Kept apart from
+# json_cells, which handles the flat kinds and runs as machine code.
+fn json_nested_cells(column: Column, start: Int, stop: Int) -> List[Text]:
+    var cells: List[Text] = []
+    var row = start
+    while row < stop:
+        set cells = list_push(cells, column_json_cell(column, row))
+        set row = row + 1
+    return cells
+
 # The text of `count` rows, one JSON object a line, from the rendered cells of every column (the
 # cells of column `index` for the rows of the chunk are `cells[index]`).
 fn jsonl_lines(keys: List[Text], cells: List[List[Text]], count: Int) -> Text:
@@ -413,7 +423,10 @@ pub fn frame_write_jsonl(frame: Frame, path: Text) -> Result[Int, StdError]:
         var cells: List[List[Text]] = []
         var index = 0
         while index < len(columns):
-            set cells = list_push(cells, json_cells(columns[index], row, stop, dictionaries[index], stamps[index]))
+            if columns[index].kind == "bytes" or column_is_nested(columns[index]):
+                set cells = list_push(cells, json_nested_cells(columns[index], row, stop))
+            else:
+                set cells = list_push(cells, json_cells(columns[index], row, stop, dictionaries[index], stamps[index]))
             set index = index + 1
         let written = fs_write(writer, jsonl_lines(keys, cells, stop - row))
         set row = stop

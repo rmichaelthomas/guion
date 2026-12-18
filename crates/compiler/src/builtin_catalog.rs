@@ -401,6 +401,9 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         other if guion_model::XmlFunction::from_op_name(other).is_some() => {
             Op::Xml(guion_model::XmlFunction::from_op_name(other)?)
         }
+        other if guion_model::ParquetFunction::from_op_name(other).is_some() => {
+            Op::Parquet(guion_model::ParquetFunction::from_op_name(other)?)
+        }
         other if guion_model::CharsetFunction::from_op_name(other).is_some() => {
             Op::Charset(guion_model::CharsetFunction::from_op_name(other)?)
         }

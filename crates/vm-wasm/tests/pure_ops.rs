@@ -842,7 +842,7 @@ fn main() -> Int:
 /// operation per class listed in `docs/browser.md`.
 #[test]
 fn host_capability_operations_stay_unsupported_in_the_browser() {
-    let cases: [(&str, &str); 27] = [
+    let cases: [(&str, &str); 26] = [
         ("args", "let value = args()"),
         ("env", "let value = env(\"HOME\")"),
         ("read_text", "let value = read_text(\"a\")"),
@@ -859,7 +859,6 @@ fn host_capability_operations_stay_unsupported_in_the_browser() {
         ),
         ("unix_time_ms", "let value = unix_time_ms()"),
         ("time_today_local", "let value = time_today_local()"),
-        ("sleep_ms", "sleep_ms(1)"),
         (
             "crypto_random_bytes",
             "let value = native_crypto_random_bytes(4)",
@@ -906,6 +905,36 @@ fn host_capability_operations_stay_unsupported_in_the_browser() {
             &format!("unsupported-{name}"),
             &format!(
                 "fn run() -> Int:\n    {body}\n    return 0\nfn main() -> Int:\n    return 0\n"
+            ),
+        );
+        assert_eq!(
+            browser(&artifact, "run"),
+            Outcome::Error("R_HOST_UNSUPPORTED".to_owned()),
+            "{name}"
+        );
+    }
+}
+
+/// The keyed Parquet functions read and write files, like the older ones.
+#[test]
+fn keyed_parquet_operations_are_unsupported_in_the_browser() {
+    for (name, body) in [
+        ("schema", "let value = parquet_schema_with(\"a\", parquet_keys_none())"),
+        ("rows", "let value = parquet_rows_with(\"a\", parquet_keys_none())"),
+        ("read", "let value = parquet_read_columns_with(\"a\", [], parquet_keys_none())"),
+        (
+            "read-bytes",
+            "let value = parquet_read_columns_bytes_with(bytes_from_text(\"a\"), [], parquet_keys_none())",
+        ),
+        (
+            "write",
+            "let value = parquet_write_columns_with(\"a\", [], \"none\", parquet_keys_none())",
+        ),
+    ] {
+        let artifact = gub_project(
+            &format!("keyed-parquet-{name}"),
+            &format!(
+                "import \"std:parquet\"\nfn run() -> Int:\n    {body}\n    return 0\nfn main() -> Int:\n    return 0\n"
             ),
         );
         assert_eq!(

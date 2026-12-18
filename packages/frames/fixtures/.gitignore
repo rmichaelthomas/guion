@@ -6,3 +6,5 @@ order.jsonl
 order-out.jsonl
 chunks.jsonl
 parquet-out-*.parquet
+nested.csv
+nested.jsonl

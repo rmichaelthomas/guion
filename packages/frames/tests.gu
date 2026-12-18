@@ -1,6 +1,8 @@
 import "src/lib.gu"
 import "std:text"
 import "std:time"
+import "std:json"
+import "std:encoding"
 
 fn main() -> Int:
     return 0
@@ -1108,13 +1110,13 @@ fn test_parquet_columns_subset_and_refusals() -> Unit:
     assert(frame_names(frame) == ["text_missing", "id"])
     assert(frame_rows(frame) == 3000)
     assert(parquet_code(frame_read_parquet_columns("fixtures/parquet/types.zstd.parquet", ["nope"])) == "E_PARQUET_COLUMN")
-    assert(parquet_code(frame_read_parquet("fixtures/parquet/nested.parquet")) == "E_PARQUET_UNSUPPORTED")
+    assert(parquet_code(frame_read_parquet("fixtures/parquet/nested.parquet")) == "ok")
     assert(parquet_code(frame_read_parquet_columns("fixtures/parquet/nested.parquet", ["id", "label"])) == "ok")
     assert(parquet_code(frame_read_parquet("fixtures/parquet/brotli.parquet")) == "ok")
     assert(parquet_code(frame_read_parquet("fixtures/parquet/uint64_big.parquet")) == "E_PARQUET_VALUE")
     assert(parquet_code(frame_read_parquet("fixtures/parquet/cut.parquet")) == "E_PARQUET_FORMAT")
     assert(parquet_code(frame_read_parquet("fixtures/parquet/not_parquet.parquet")) == "E_PARQUET_FORMAT")
-    assert(parquet_code(frame_read_parquet("fixtures/parquet/encrypted.parquet")) == "E_PARQUET_UNSUPPORTED")
+    assert(parquet_code(frame_read_parquet("fixtures/parquet/encrypted.parquet")) == "E_PARQUET_KEY")
     assert(parquet_code(frame_read_parquet("fixtures/parquet/absent.parquet")) == "R_FILE_NOT_FOUND")
 
 fn test_parquet_write_round_trips_every_kind_with_every_codec() -> Unit:
@@ -1151,3 +1153,291 @@ fn test_parquet_empty_and_columnless_frames_round_trip() -> Unit:
     let nothing = unwrap(frame_new(none))
     assert(unwrap(frame_write_parquet(nothing, "fixtures/parquet-out-none.parquet")) == 0)
     assert(len(frame_columns(unwrap(frame_read_parquet("fixtures/parquet-out-none.parquet")))) == 0)
+
+fn some_bytes(values: List[Int]) -> Option[Bytes]:
+    return Some(bytes_from_ints(values))
+
+fn no_bytes() -> Option[Bytes]:
+    return None
+
+fn nested_sample() -> Column:
+    let keys = column_text("key", ["k1", "k2", "k3"])
+    let values = column_i64_opt("value", [si(1), no_int(), si(3)])
+    return unwrap(column_from_map("pairs", array_i64([0, 2, 2, 3, 3]), keys, values, array_bool([true, true, true, false])))
+
+fn test_bytes_columns_build_read_and_show() -> Unit:
+    let blobs = column_bytes_opt("b", [some_bytes([0, 255]), no_bytes(), some_bytes([]), some_bytes([1, 2, 3])])
+    assert(column_kind(blobs) == "bytes")
+    assert(column_len(blobs) == 4)
+    assert(column_missing(blobs) == 1)
+    assert(bytes_to_ints(unwrap(column_get_bytes(blobs, 3))) == [1, 2, 3])
+    assert(is_some(column_get_bytes(blobs, 1)) == false)
+    assert(column_get_bytes(blobs, 2) == Some(bytes_from_ints([])))
+    assert(column_cell_text(blobs, 0) == "0x00ff")
+    assert(column_cell_text(blobs, 1) == "NA")
+    assert(column_cell_text(blobs, 2) == "0x")
+    assert(column_json_cell(blobs, 3) == "\"0x010203\"")
+    let same = column_bytes_opt("b", [some_bytes([0, 255]), no_bytes(), some_bytes([]), some_bytes([1, 2, 3])])
+    assert(column_equal(blobs, same))
+    assert(column_equal(blobs, column_bytes("b", [bytes_from_ints([0])])) == false)
+    let bad = column_from_bytes("b", array_i64([0, 5]), bytes_from_ints([1, 2]), array_bool([]))
+    assert(error(bad).code == "E_FRAME_SHAPE")
+    let down = column_from_bytes("b", array_i64([0, 2, 1]), bytes_from_ints([1, 2]), array_bool([]))
+    assert(error(down).code == "E_FRAME_SHAPE")
+
+fn test_list_struct_and_map_columns_build_access_and_compare() -> Unit:
+    let lists = column_list_i64("xs", [[1, 2], [], [3]])
+    assert(column_kind(lists) == "list")
+    assert(column_len(lists) == 3)
+    assert(column_cell_text(lists, 0) == "[1, 2]")
+    assert(column_cell_text(lists, 1) == "[]")
+    let row = unwrap(column_get_list(lists, 0))
+    assert(column_kind(row) == "i64")
+    assert(array_to_list(column_ints(row)) == [1, 2])
+    let words = column_list_text("ws", [["a", "b"], ["c"]])
+    assert(column_cell_text(words, 0) == "[\"a\", \"b\"]")
+    assert(column_json_cell(words, 1) == "[\"c\"]")
+    let pairs = nested_sample()
+    assert(column_kind(pairs) == "map")
+    assert(column_len(pairs) == 4)
+    assert(column_cell_text(pairs, 0) == "{\"k1\": 1, \"k2\": NA}")
+    assert(column_cell_text(pairs, 3) == "NA")
+    assert(column_json_cell(pairs, 2) == "{\"k3\":3}")
+    let entries = unwrap(column_get_map(pairs, 0))
+    assert(column_kind(entries) == "struct")
+    assert(column_len(entries) == 2)
+    let id = column_i64("id", [1, 2, 3])
+    let tag = column_text("tag", ["x", "y", "z"])
+    let record = unwrap(column_from_struct("r", [id, tag], array_bool([true, false, true])))
+    assert(column_kind(record) == "struct")
+    assert(column_len(record) == 3)
+    assert(column_cell_text(record, 0) == "{id: 1, tag: \"x\"}")
+    assert(column_cell_text(record, 1) == "NA")
+    assert(column_json_cell(record, 2) == "{\"id\":3,\"tag\":\"z\"}")
+    let fields = unwrap(column_get_struct(record, 2))
+    assert(column_cell_text(unwrap(map_get(fields, "id")), 0) == "3")
+    assert(is_some(column_get_struct(record, 1)) == false)
+    # Equality is structural and ignores what a missing row holds underneath.
+    let other_tag = column_text("tag", ["x", "q", "z"])
+    let other_id = column_i64("id", [1, 99, 3])
+    let record2 = unwrap(column_from_struct("r", [other_id, other_tag], array_bool([true, false, true])))
+    assert(column_equal(record, record2))
+    assert(column_equal(record, unwrap(column_from_struct("r", [id, tag], array_bool([true, true, true])))) == false)
+    assert(column_equal(lists, column_list_i64("xs", [[1, 2], [], [3]])))
+    assert(column_equal(lists, column_list_i64("xs", [[1, 2], [], [4]])) == false)
+    assert(column_equal(lists, words) == false)
+    # Shape errors.
+    assert(error(column_from_list("l", array_i64([0, 3]), column_i64("e", [1, 2]), array_bool([]))).code == "E_FRAME_SHAPE")
+    assert(error(column_from_struct("s", [id, column_i64("id", [1, 2, 3])], array_bool([]))).code == "E_FRAME_SHAPE")
+    assert(error(column_from_struct("s", [id, column_i64("n", [1])], array_bool([]))).code == "E_FRAME_SHAPE")
+    let none: List[Column] = []
+    assert(error(column_from_struct("s", none, array_bool([]))).code == "E_FRAME_SHAPE")
+    let missing_key = column_i64_opt("key", [si(1), no_int()])
+    assert(error(column_from_map("m", array_i64([0, 2]), missing_key, column_i64("v", [1, 2]), array_bool([]))).code == "E_FRAME_SHAPE")
+
+fn test_nested_columns_take_filter_join_and_concat() -> Unit:
+    let lists = column_list_i64("xs", [[1, 2], [], [3], [4, 5, 6]])
+    let taken = column_take(lists, array_i64([3, 0, 0]))
+    assert(column_cell_text(taken, 0) == "[4, 5, 6]")
+    assert(column_cell_text(taken, 2) == "[1, 2]")
+    assert(column_len(taken) == 3)
+    let kept = column_filter(lists, array_bool([true, false, true, true]))
+    assert(column_cell_text(kept, 1) == "[3]")
+    let pairs = nested_sample()
+    let reordered = column_take(pairs, array_i64([2, 3, 0]))
+    assert(column_cell_text(reordered, 0) == "{\"k3\": 3}")
+    assert(column_cell_text(reordered, 1) == "NA")
+    assert(column_cell_text(reordered, 2) == "{\"k1\": 1, \"k2\": NA}")
+    let padded = column_take_or_missing(lists, array_i64([1, -1, 3]))
+    assert(column_cell_text(padded, 0) == "[]")
+    assert(column_cell_text(padded, 1) == "NA")
+    assert(column_cell_text(padded, 2) == "[4, 5, 6]")
+    let blobs = column_bytes("b", [bytes_from_ints([1]), bytes_from_ints([2, 3])])
+    let blob_pad = column_take_or_missing(blobs, array_i64([1, -1]))
+    assert(column_cell_text(blob_pad, 0) == "0x0203")
+    assert(column_cell_text(blob_pad, 1) == "NA")
+    let record = unwrap(column_from_struct("r", [column_i64("id", [1, 2])], array_bool([])))
+    assert(column_cell_text(column_take_or_missing(record, array_i64([-1, 1])), 0) == "NA")
+    # Frames carry them through take, filter, slice, join and concat.
+    let frame = unwrap(frame_new([column_i64("id", [1, 2, 3, 4]), lists]))
+    let sliced = frame_slice(frame, 1, 3)
+    assert(column_cell_text(gcol(sliced, "xs"), 1) == "[3]")
+    let both = unwrap(frame_concat([frame, frame]))
+    assert(frame_rows(both) == 8)
+    assert(column_cell_text(gcol(both, "xs"), 7) == "[4, 5, 6]")
+    assert(column_cell_text(gcol(both, "xs"), 4) == "[1, 2]")
+    let other = unwrap(frame_new([column_i64("id", [3, 4, 9]), column_text("name", ["c", "d", "z"])]))
+    let joined = unwrap(frame_join(frame, other, ["id"], "left"))
+    assert(column_cell_text(gcol(joined, "xs"), 2) == "[3]")
+    let wide = unwrap(frame_join(other, frame, ["id"], "left"))
+    assert(column_cell_text(gcol(wide, "xs"), 2) == "NA")
+    assert(column_cell_text(gcol(wide, "xs"), 0) == "[3]")
+    let mismatched = unwrap(frame_new([column_i64("id", [1]), column_list_text("xs", [["a"]])]))
+    assert(error(frame_concat([frame, mismatched])).code == "E_FRAME_SHAPE")
+    # They cannot be keys.
+    assert(error(frame_sort(frame, ["xs"], [true])).code == "E_FRAME_KIND")
+    assert(error(frame_join(frame, frame, ["xs"], "inner")).code == "E_FRAME_KIND")
+    assert(error(frame_group_codes(frame, ["xs"])).code == "E_FRAME_KIND")
+
+fn test_nested_columns_write_to_csv_and_jsonl() -> Unit:
+    let blobs = column_bytes_opt("b", [some_bytes([0, 255]), no_bytes()])
+    let lists = column_list_text("xs", [["a", "b,c"], []])
+    let record = unwrap(column_from_struct("r", [column_i64("n", [1, 2])], array_bool([true, false])))
+    let frame = unwrap(frame_new([blobs, lists, record, nested_sample_two()]))
+    assert(unwrap(frame_write_jsonl(frame, "fixtures/nested.jsonl")) == 2)
+    assert(unwrap(read_text("fixtures/nested.jsonl")) == "{\"b\":\"0x00ff\",\"xs\":[\"a\",\"b,c\"],\"r\":{\"n\":1},\"m\":{\"k\":1}}\n{\"b\":null,\"xs\":[],\"r\":null,\"m\":null}\n")
+    assert(unwrap(frame_write_csv(frame, "fixtures/nested.csv")) == 2)
+    assert(unwrap(read_text("fixtures/nested.csv")) == "b,xs,r,m\n0x00ff,\"[\"\"a\"\", \"\"b,c\"\"]\",{n: 1},\"{\"\"k\"\": 1}\"\n,[],,\n")
+    assert(column_cell_text(column_cast_text(blobs), 0) == "0x00ff")
+
+fn column_cast_text(column: Column) -> Column:
+    return unwrap(column_cast(column, "text"))
+
+fn nested_sample_two() -> Column:
+    return unwrap(column_from_map("m", array_i64([0, 1, 1]), column_text("key", ["k"]), column_i64("value", [1]), array_bool([true, false])))
+
+fn test_parquet_reads_nested_bytes_and_lzo_files() -> Unit:
+    let frame = unwrap(frame_read_parquet("fixtures/parquet/nested_deep.v2.parquet"))
+    assert(frame_rows(frame) == 700)
+    assert(frame_names(frame) == ["id", "deep", "ints", "by_name", "nest", "blob"])
+    assert(column_kind(gcol(frame, "deep")) == "struct")
+    assert(column_kind(gcol(frame, "ints")) == "list")
+    assert(column_kind(gcol(frame, "by_name")) == "map")
+    assert(column_kind(gcol(frame, "blob")) == "bytes")
+    assert(column_cell_text(gcol(frame, "ints"), 7) == "[0, 7]")
+    assert(column_cell_text(gcol(frame, "ints"), 9) == "NA")
+    assert(column_cell_text(gcol(frame, "deep"), 0) == "NA")
+    assert(column_cell_text(gcol(frame, "deep"), 1) == "{a: 1, b: [\"s1\"], c: {d: 0.25}}")
+    assert(column_cell_text(gcol(frame, "blob"), 1) == "0x01ff0001")
+    assert(column_cell_text(gcol(frame, "by_name"), 1) == "{\"k0\": []}")
+    assert(column_cell_text(gcol(frame, "nest"), 3) == "[[], NA, [\"3-2-0\", \"3-2-1\"]]")
+    let only = unwrap(frame_read_parquet_columns("fixtures/parquet/nested_deep.zstd.parquet", ["blob", "id"]))
+    assert(frame_names(only) == ["blob", "id"])
+    assert(frame_rows(only) == 3000)
+    let empty = unwrap(frame_read_parquet("fixtures/parquet/nested_deep.empty.parquet"))
+    assert(frame_rows(empty) == 0)
+    assert(column_kind(gcol(empty, "by_name")) == "map")
+    let raw = unwrap(frame_read_parquet("fixtures/parquet/lzo_raw.parquet"))
+    let hadoop = unwrap(frame_read_parquet("fixtures/parquet/lzo_hadoop.parquet"))
+    assert(frame_rows(raw) == 5000)
+    assert(column_equal(gcol(raw, "id"), gcol(hadoop, "id")))
+    assert(column_equal(gcol(raw, "name"), gcol(hadoop, "name")))
+    assert(column_cell_text(gcol(raw, "name"), 41) == "name-1")
+    assert(column_cell_text(gcol(raw, "name"), 9) == "NA")
+    assert(array_sum(array_to_f64(column_ints(gcol(raw, "id")))) == 12497500.0)
+    let binary = unwrap(frame_read_parquet("fixtures/parquet/binary.parquet"))
+    assert(column_kind(gcol(binary, "raw")) == "bytes")
+    assert(column_cell_text(gcol(binary, "raw"), 1) == "0xfffe00626164")
+    assert(column_kind(gcol(unwrap(frame_read_parquet("fixtures/parquet/binary_utf8.parquet")), "raw")) == "text")
+
+fn test_parquet_round_trips_nested_and_bytes_columns_with_every_codec() -> Unit:
+    let source = unwrap(frame_read_parquet("fixtures/parquet/nested_deep.v2.parquet"))
+    for codec in ["none", "snappy", "gzip", "zstd", "brotli", "lz4_raw"]:
+        let path = "fixtures/parquet-out-nested-" + codec + ".parquet"
+        assert(unwrap(frame_write_parquet_with(source, path, codec)) == 700)
+        let back = unwrap(frame_read_parquet(path))
+        assert(frame_names(back) == frame_names(source))
+        for column in frame_columns(source):
+            assert(column_equal(column, gcol(back, column_name(column))))
+
+fn hex_key(text: Text) -> Bytes:
+    return unwrap(hex_decode(text))
+
+fn key_list(file: Text) -> List[Bytes]:
+    let parsed = unwrap(json_parse(unwrap(read_text("fixtures/parquet/encrypted.keys.json"))))
+    var keys: List[Bytes] = []
+    var at = 0
+    while at < json_len(json_get(parsed, file)):
+        set keys = list_push(keys, hex_key(json_as_text(json_index(json_get(parsed, file), at))))
+        set at = at + 1
+    return keys
+
+fn test_parquet_reads_encrypted_files_with_their_keys() -> Unit:
+    let uniform = key_list("encrypted_uniform.parquet")
+    let frame = unwrap(frame_read_parquet_with("fixtures/parquet/encrypted_uniform.parquet", parquet_keys(uniform[0])))
+    assert(frame_rows(frame) == 100)
+    assert(column_cell_text(gcol(frame, "tags"), 5) == "[\"t5\", \"u5\"]")
+    assert(column_cell_text(gcol(frame, "pt"), 7) == "{x: 7, y: \"7\"}")
+    # With a column key of its own, and in the other layouts.
+    let gcm = key_list("encrypted.parquet")
+    let keyed = parquet_keys_with_column(parquet_keys(gcm[0]), "id", gcm[1])
+    let again = unwrap(frame_read_parquet_with("fixtures/parquet/encrypted.parquet", keyed))
+    assert(column_equal(gcol(again, "tags"), gcol(frame, "tags")))
+    assert(column_equal(gcol(again, "id"), gcol(frame, "id")))
+    let ctr = key_list("encrypted_ctr.parquet")
+    let ctr_keys = parquet_keys_with_column(parquet_keys_with_column(parquet_keys(ctr[0]), "id", ctr[1]), "tags", ctr[2])
+    assert(column_equal(gcol(unwrap(frame_read_parquet_with("fixtures/parquet/encrypted_ctr.parquet", ctr_keys)), "pt"), gcol(frame, "pt")))
+    let plain = key_list("encrypted_plain_footer.parquet")
+    let plain_keys = parquet_keys_with_column(parquet_keys(plain[0]), "id", plain[1])
+    assert(column_equal(gcol(unwrap(frame_read_parquet_with("fixtures/parquet/encrypted_plain_footer.parquet", plain_keys)), "id"), gcol(frame, "id")))
+    # Missing and wrong keys are E_PARQUET_KEY, and name what is missing.
+    assert(parquet_code(frame_read_parquet_with("fixtures/parquet/encrypted.parquet", parquet_keys(gcm[0]))) == "E_PARQUET_KEY")
+    assert(parquet_code(frame_read_parquet_with("fixtures/parquet/encrypted.parquet", parquet_keys(gcm[1]))) == "E_PARQUET_KEY")
+    assert(parquet_code(frame_read_parquet("fixtures/parquet/encrypted_uniform.parquet")) == "E_PARQUET_KEY")
+    let missing = frame_read_parquet_with("fixtures/parquet/encrypted.parquet", parquet_keys(gcm[0]))
+    assert(text_contains(error(missing).message, "id"))
+
+fn test_parquet_writes_encrypted_files_that_read_back_only_with_the_keys() -> Unit:
+    let source = unwrap(frame_read_parquet("fixtures/parquet/nested_deep.v2.parquet"))
+    let footer = bytes_from_text("0123456789abcdef")
+    let column = bytes_from_text("fedcba9876543210")
+    let cases = [parquet_keys(footer), parquet_keys_ctr(parquet_keys(footer)), parquet_keys_plaintext_footer(parquet_keys(footer)), parquet_keys_with_column(parquet_keys(footer), "ints", column), parquet_keys_with_aad_prefix(parquet_keys(footer), bytes_from_text("tester"), false)]
+    var number = 0
+    for keys in cases:
+        let path = "fixtures/parquet-out-encrypted-" + int_to_text(number) + ".parquet"
+        assert(unwrap(frame_write_parquet_keyed(source, path, "zstd", keys)) == 700)
+        let back = unwrap(frame_read_parquet_with(path, keys))
+        for named in frame_columns(source):
+            assert(column_equal(named, gcol(back, column_name(named))))
+        assert(parquet_code(frame_read_parquet(path)) == "E_PARQUET_KEY")
+        assert(parquet_code(frame_read_parquet_with(path, parquet_keys(bytes_from_text("0123456789abcdeX")))) == "E_PARQUET_KEY")
+        set number = number + 1
+    let bad = frame_write_parquet_keyed(source, "fixtures/parquet-out-bad-key.parquet", "zstd", parquet_keys(bytes_from_text("short")))
+    assert(error(bad).code == "E_PARQUET_KEY")
+
+fn struct_of(name: Text, fields: List[Column]) -> Column:
+    return unwrap(column_from_struct(name, fields, array_bool([true])))
+
+fn concat_pair(a: Column, b: Column) -> Result[Frame, StdError]:
+    return frame_concat([unwrap(frame_new([a])), unwrap(frame_new([b]))])
+
+fn test_concat_matches_struct_fields_by_name() -> Unit:
+    let a = struct_of("r", [column_i64("x", [1]), column_text("y", ["a"])])
+    let b = struct_of("r", [column_text("y", ["b"]), column_i64("x", [2])])
+    let joined = unwrap(concat_pair(a, b))
+    let r = gcol(joined, "r")
+    assert(column_cell_text(r, 0) == "{x: 1, y: \"a\"}")
+    assert(column_cell_text(r, 1) == "{x: 2, y: \"b\"}")
+    # A field with another name is refused, not matched by its place.
+    let renamed = struct_of("r", [column_i64("x", [2]), column_text("z", ["b"])])
+    assert(error_code(concat_pair(a, renamed)) == "E_FRAME_SHAPE")
+    # The same name with another kind is refused.
+    let kind = struct_of("r", [column_f64("x", [2.0]), column_text("y", ["b"])])
+    assert(error_code(concat_pair(a, kind)) == "E_FRAME_SHAPE")
+    # Fewer or more fields are refused.
+    let fewer = struct_of("r", [column_i64("x", [2])])
+    assert(error_code(concat_pair(a, fewer)) == "E_FRAME_SHAPE")
+    assert(error_code(concat_pair(fewer, a)) == "E_FRAME_SHAPE")
+
+fn test_concat_matches_nested_struct_fields_by_name_in_lists_and_maps() -> Unit:
+    let inner_a = struct_of("item", [column_i64("x", [1]), column_text("y", ["a"])])
+    let inner_b = struct_of("item", [column_text("y", ["b"]), column_i64("x", [2])])
+    let list_a = unwrap(column_from_list("l", array_i64([0, 1]), inner_a, array_bool([true])))
+    let list_b = unwrap(column_from_list("l", array_i64([0, 1]), inner_b, array_bool([true])))
+    let joined = gcol(unwrap(concat_pair(list_a, list_b)), "l")
+    assert(column_cell_text(joined, 0) == "[{x: 1, y: \"a\"}]")
+    assert(column_cell_text(joined, 1) == "[{x: 2, y: \"b\"}]")
+    let inner_c = struct_of("item", [column_i64("x", [3]), column_text("w", ["c"])])
+    let list_c = unwrap(column_from_list("l", array_i64([0, 1]), inner_c, array_bool([true])))
+    assert(error_code(concat_pair(list_a, list_c)) == "E_FRAME_SHAPE")
+    let kind_list = unwrap(column_from_list("l", array_i64([0, 1]), column_f64("item", [1.5]), array_bool([true])))
+    let int_list = unwrap(column_from_list("l", array_i64([0, 1]), column_i64("item", [1]), array_bool([true])))
+    assert(error_code(concat_pair(int_list, kind_list)) == "E_FRAME_SHAPE")
+    let map_a = unwrap(column_from_map("m", array_i64([0, 1]), column_text("key", ["k"]), inner_a, array_bool([true])))
+    let map_b = unwrap(column_from_map("m", array_i64([0, 1]), column_text("key", ["k"]), inner_b, array_bool([true])))
+    let map_c = unwrap(column_from_map("m", array_i64([0, 1]), column_text("key", ["k"]), inner_c, array_bool([true])))
+    let both = gcol(unwrap(concat_pair(map_a, map_b)), "m")
+    assert(column_cell_text(both, 1) == "{\"k\": {x: 2, y: \"b\"}}")
+    assert(error_code(concat_pair(map_a, map_c)) == "E_FRAME_SHAPE")
+    let int_keys = unwrap(column_from_map("m", array_i64([0, 1]), column_i64("key", [1]), inner_a, array_bool([true])))
+    assert(error_code(concat_pair(map_a, int_keys)) == "E_FRAME_SHAPE")

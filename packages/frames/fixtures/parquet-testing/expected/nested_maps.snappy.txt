@@ -1,0 +1,21 @@
+column a map
+{["a",{[1,true],[2,false]}]}
+{["b",{[1,true]}]}
+{["c",null]}
+{["d",{}]}
+{["e",{[1,true]}]}
+{["f",{[3,true],[4,false],[5,true]}]}
+column b i64
+1
+1
+1
+1
+1
+1
+column c f64
+f:1.0
+f:1.0
+f:1.0
+f:1.0
+f:1.0
+f:1.0

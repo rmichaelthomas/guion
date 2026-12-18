@@ -24,6 +24,7 @@ use std::{
     time::Instant,
 };
 
+pub use coop::{BlockAction, ItemUsage, OffloadItem, OffloadRequest, TaskExit, STEPS_PER_MS};
 pub mod array;
 mod array_compute;
 pub mod brotli;
@@ -34,6 +35,8 @@ pub mod brotli;
     clippy::type_complexity
 )]
 pub mod bzip2;
+mod coop;
+mod intbits;
 pub mod json_decode;
 mod json_host;
 mod list_host;
@@ -456,6 +459,22 @@ pub trait VmHost {
         let _ = args;
         Err(host_call_unavailable_error(external, span))
     }
+    /// Whether the host operation that just ran could not finish and must be run again once
+    /// something has changed (it left its operands on the stack). Hosts that never wait
+    /// return `false`.
+    fn take_block_request(&mut self) -> Option<usize> {
+        None
+    }
+    /// A run is blocked: either run what can unblock it and return `Retry`, or, when the run is a
+    /// task's own call stack (`suspendable`), return `Suspend` to hand its frames back.
+    fn on_blocked(&mut self, suspendable: bool, span: Span) -> Result<BlockAction, RuntimeError> {
+        let _ = suspendable;
+        Err(RuntimeError::new(
+            "R_HOST_UNSUPPORTED",
+            "this host cannot wait",
+            span,
+        ))
+    }
 }
 
 /// How the embedder answers a host call.
@@ -594,8 +613,13 @@ pub fn run_frames_with_stack<H: VmHost>(
     frames: Vec<VmFrame>,
     budget: Arc<Budget>,
 ) -> Result<Value, RuntimeError> {
-    match drive_frames(host, frames, &budget)? {
+    match drive_frames(host, frames, &budget, false)? {
         LoopExit::Finished(value) => Ok(value),
+        LoopExit::Blocked { .. } => Err(RuntimeError::new(
+            "R_HOST_CALL_NESTED",
+            "a blocked run cannot be paused here",
+            Span::default(),
+        )),
         LoopExit::Suspended {
             mut frames,
             external,
@@ -641,6 +665,47 @@ impl Suspension {
 
     pub fn external_index(&self) -> usize {
         self.external
+    }
+
+    /// Whether the run paused so the page can run the items of a `parallel_map` on workers
+    /// (continue with [`PortableHost::resume_offload`]); such a pause names no declaration.
+    pub fn is_offload(&self) -> bool {
+        self.external == coop::OFFLOAD
+    }
+
+    /// Continue a run paused for workers; the host holds their outcomes.
+    pub(crate) fn resume_offload<H: VmHost>(
+        self,
+        host: &mut H,
+    ) -> Result<RunOutcome, RuntimeError> {
+        let externally_cancelled = host.externally_cancelled();
+        if self.budget.is_cancelled() || externally_cancelled {
+            let mut frames = self.frames;
+            let mut error = cancelled_error(&self.budget, externally_cancelled, self.span);
+            let top = frames.pop().expect("a suspended run has frames");
+            append_guest_call_trace(&mut error, top.call_site, &frames);
+            return Err(error);
+        }
+        match drive_frames(host, self.frames, &self.budget, false)? {
+            LoopExit::Finished(value) => Ok(RunOutcome::Finished(value)),
+            LoopExit::Blocked { .. } => Err(RuntimeError::new(
+                "R_HOST_CALL_NESTED",
+                "a blocked run cannot be paused here",
+                Span::default(),
+            )),
+            LoopExit::Suspended {
+                frames,
+                external,
+                args,
+                span,
+            } => Ok(RunOutcome::Suspended(Suspension {
+                frames,
+                budget: self.budget,
+                external,
+                args,
+                span,
+            })),
+        }
     }
 
     pub fn arguments(&self) -> &[Value] {
@@ -701,8 +766,13 @@ impl Suspension {
             .expect("a suspended run has frames")
             .stack
             .push(value);
-        match drive_frames(host, self.frames, &self.budget)? {
+        match drive_frames(host, self.frames, &self.budget, false)? {
             LoopExit::Finished(value) => Ok(RunOutcome::Finished(value)),
+            LoopExit::Blocked { .. } => Err(RuntimeError::new(
+                "R_HOST_CALL_NESTED",
+                "a blocked run cannot be paused here",
+                Span::default(),
+            )),
             LoopExit::Suspended {
                 frames,
                 external,
@@ -725,8 +795,13 @@ pub fn run_frames_resumable<H: VmHost>(
     frames: Vec<VmFrame>,
     budget: Arc<Budget>,
 ) -> Result<RunOutcome, RuntimeError> {
-    match drive_frames(host, frames, &budget)? {
+    match drive_frames(host, frames, &budget, false)? {
         LoopExit::Finished(value) => Ok(RunOutcome::Finished(value)),
+        LoopExit::Blocked { .. } => Err(RuntimeError::new(
+            "R_HOST_CALL_NESTED",
+            "a blocked run cannot be paused here",
+            Span::default(),
+        )),
         LoopExit::Suspended {
             frames,
             external,
@@ -745,6 +820,10 @@ pub fn run_frames_resumable<H: VmHost>(
 /// Why the frame loop stopped.
 enum LoopExit {
     Finished(Value),
+    /// A task's call stack that cannot go on until something else has run.
+    Blocked {
+        frames: Vec<VmFrame>,
+    },
     Suspended {
         /// The whole call stack, innermost last; the innermost is past the host call.
         frames: Vec<VmFrame>,
@@ -754,15 +833,34 @@ enum LoopExit {
     },
 }
 
+/// Run a task's call stack until it ends or cannot go on; the frames of one that cannot are
+/// handed back to continue later.
+pub fn run_task_frames<H: VmHost>(
+    host: &mut H,
+    frames: Vec<VmFrame>,
+    budget: Arc<Budget>,
+) -> Result<TaskExit, RuntimeError> {
+    match drive_frames(host, frames, &budget, true)? {
+        LoopExit::Finished(value) => Ok(TaskExit::Finished(value)),
+        LoopExit::Blocked { frames } => Ok(TaskExit::Blocked(frames)),
+        LoopExit::Suspended { span, .. } => Err(RuntimeError::new(
+            "R_HOST_CALL_NESTED",
+            "a task cannot wait for a host function answered later; answer it immediately",
+            span,
+        )),
+    }
+}
+
 fn drive_frames<H: VmHost>(
     host: &mut H,
     frames: Vec<VmFrame>,
     budget: &Arc<Budget>,
+    suspendable: bool,
 ) -> Result<LoopExit, RuntimeError> {
     if budget.runtime_profile.is_some() {
-        run_frames_with_stack_profiled::<true, _>(host, frames, budget)
+        run_frames_with_stack_profiled::<true, _>(host, frames, budget, suspendable)
     } else {
-        run_frames_with_stack_profiled::<false, _>(host, frames, budget)
+        run_frames_with_stack_profiled::<false, _>(host, frames, budget, suspendable)
     }
 }
 
@@ -770,6 +868,7 @@ fn run_frames_with_stack_profiled<const PROFILED: bool, H: VmHost>(
     host: &mut H,
     mut frames: Vec<VmFrame>,
     budget: &Arc<Budget>,
+    suspendable: bool,
 ) -> Result<LoopExit, RuntimeError> {
     assert!(!frames.is_empty(), "guest frame stack must not be empty");
     let fast_host_forwarders = host
@@ -819,6 +918,17 @@ fn run_frames_with_stack_profiled<const PROFILED: bool, H: VmHost>(
                 span,
             }) => {
                 frames.push(frame);
+                if external == coop::BLOCKED {
+                    match host.on_blocked(suspendable, span) {
+                        Ok(BlockAction::Retry) => continue,
+                        Ok(BlockAction::Suspend) => return Ok(LoopExit::Blocked { frames }),
+                        Err(mut error) => {
+                            let top = frames.pop().expect("a blocked run has frames");
+                            append_guest_call_trace(&mut error, top.call_site, &frames);
+                            return Err(error);
+                        }
+                    }
+                }
                 return Ok(LoopExit::Suspended {
                     frames,
                     external,
@@ -3184,6 +3294,11 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 let value = apply_codec(function, operands).map_err(|(code, message)| {
                     RuntimeError::new(code, message, instruction.span)
                 })?;
+                if matches!(value, Value::Int(_)) {
+                    if let Some(error) = value_limit_error(&value, limits, instruction.span) {
+                        return Err(error);
+                    }
+                }
                 charge_allocation(
                     budget.as_ref(),
                     new_value_allocation(&value),
@@ -4553,6 +4668,24 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     sample.record_host_duration(started.elapsed());
                 }
                 host_result?;
+                if let Some(external) = host.take_block_request() {
+                    // The instruction could not finish: run it again when the frame resumes,
+                    // and do not charge the attempt.
+                    budget.refund(1);
+                    return Ok(VmStep::HostCall {
+                        frame: VmFrame {
+                            function_index,
+                            depth,
+                            call_site,
+                            locals,
+                            stack,
+                            ip: ip - 1,
+                        },
+                        external,
+                        args: Vec::new(),
+                        span: instruction.span,
+                    });
+                }
                 // A host operation can stop early on cancellation, leaving no result behind.
                 poll_cancellation = true;
                 if budget.is_cancelled() || host.externally_cancelled() {
@@ -5630,6 +5763,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Regex(function) => function.op_name(),
         Op::Xml(function) => function.op_name(),
         Op::Charset(function) => function.op_name(),
+        Op::Parquet(function) => function.op_name(),
         Op::Zstd(function) => function.op_name(),
         Op::Brotli(function) => function.op_name(),
         Op::Deflate(function) => function.op_name(),
@@ -7293,6 +7427,8 @@ pub struct PortableHost {
     host_grants: std::collections::BTreeSet<String>,
     /// The step ceiling of the run in progress, so a resumed run can report steps used.
     run_max_steps: u64,
+    /// Tasks, channels and the virtual clock of the run in progress.
+    coop: coop::Coop,
     #[cfg(test)]
     test_hooks: TestHostHooks,
 }
@@ -7321,6 +7457,7 @@ impl PortableHost {
             xml: xml_host::XmlRegistry::new(),
             host_grants: std::collections::BTreeSet::new(),
             run_max_steps: 0,
+            coop: coop::Coop::default(),
             #[cfg(test)]
             test_hooks: TestHostHooks::default(),
         }
@@ -7422,6 +7559,11 @@ impl PortableHost {
         max_steps: u64,
     ) -> Result<(usize, Vec<Value>, Arc<Budget>), RuntimeError> {
         self.output.clear();
+        let offload = self.coop.offload_enabled();
+        self.coop = coop::Coop::default();
+        if offload {
+            self.coop.offload = true;
+        }
         self.steps_used = 0;
         let artifact = Arc::clone(&self.artifact);
         self.verified
@@ -7517,7 +7659,15 @@ impl VmHost for PortableHost {
     }
 
     fn program_output_bytes(&self) -> usize {
-        self.output.len()
+        self.coop_program_bytes()
+    }
+
+    fn take_block_request(&mut self) -> Option<usize> {
+        self.coop_take_block()
+    }
+
+    fn on_blocked(&mut self, suspendable: bool, span: Span) -> Result<BlockAction, RuntimeError> {
+        self.coop_on_blocked(suspendable, span)
     }
 
     fn write_program_output(
@@ -7527,10 +7677,7 @@ impl VmHost for PortableHost {
         span: Span,
     ) -> Result<(), RuntimeError> {
         match stream {
-            OutputStream::Stdout => {
-                self.output.push_str(text);
-                Ok(())
-            }
+            OutputStream::Stdout => self.coop_write(text, span),
             OutputStream::Stderr => Err(RuntimeError::new(
                 "R_HOST_UNSUPPORTED",
                 "standard error output is not available in this environment",
@@ -7600,7 +7747,9 @@ impl VmHost for PortableHost {
             context.stack.push(Value::Bool(false));
             return Ok(());
         }
-        // `parallel_map` needs threads, which this host does not have.
+        if self.coop_op(&mut context)? {
+            return Ok(());
+        }
         match op {
             Op::HigherOrder(Kind::ParallelMap | Kind::TryParallelMap | Kind::StartTask)
             | Op::ParallelMap(_) => {}
@@ -7672,11 +7821,15 @@ impl PortableHost {
         depth: usize,
         budget: Arc<Budget>,
     ) -> Result<Value, RuntimeError> {
-        match self.start_frame(index, args, depth, &budget, None)? {
-            FrameStart::Returned(value) => Ok(value),
-            FrameStart::Vm(frame) => run_frames(self, frame, budget),
-            FrameStart::VmFrames(frames) => run_frames_with_stack(self, frames, budget),
-        }
+        self.coop.nest += 1;
+        let outcome = match self.start_frame(index, args, depth, &budget, None) {
+            Ok(FrameStart::Returned(value)) => Ok(value),
+            Ok(FrameStart::Vm(frame)) => run_frames(self, frame, budget),
+            Ok(FrameStart::VmFrames(frames)) => run_frames_with_stack(self, frames, budget),
+            Err(error) => Err(error),
+        };
+        self.coop.nest -= 1;
+        outcome
     }
 
     fn pop_value(context: &mut HostOpContext<'_>) -> Result<Value, RuntimeError> {
@@ -9427,7 +9580,15 @@ fn codec_signature(function: CodecFunction) -> (Vec<Type>, Type) {
         | CodecFunction::IntOr
         | CodecFunction::IntXor
         | CodecFunction::IntShiftLeft
-        | CodecFunction::IntShiftRight => (vec![Type::Int, Type::Int], Type::Int),
+        | CodecFunction::IntShiftRight
+        | CodecFunction::IntToUnsigned
+        | CodecFunction::IntToSigned => (vec![Type::Int, Type::Int], Type::Int),
+        CodecFunction::IntNot | CodecFunction::IntBitLength | CodecFunction::IntBitCount => {
+            (vec![Type::Int], Type::Int)
+        }
+        CodecFunction::IntShiftRightLogical
+        | CodecFunction::IntRotateLeft
+        | CodecFunction::IntRotateRight => (vec![Type::Int, Type::Int, Type::Int], Type::Int),
         CodecFunction::BytesAt => (vec![Type::Bytes, Type::Int], Type::Int),
         CodecFunction::BytesFind | CodecFunction::BytesFindLast | CodecFunction::BytesFindAny => {
             (vec![Type::Bytes, Type::Bytes, Type::Int], Type::Int)
@@ -9529,45 +9690,6 @@ fn hex_decode(text: &str) -> Option<Vec<u8>> {
         .chunks(2)
         .map(|pair| Some(nibble(pair[0])? << 4 | nibble(pair[1])?))
         .collect()
-}
-
-/// The integer bit operations on 64-bit two's-complement values. An operand outside the 64-bit
-/// range is `R_INTEGER_RANGE`; a shift count below 0 or above 63 is `R_SHIFT_RANGE`. Left shifts
-/// do not wrap: the result is exact, since integers have no fixed width.
-fn apply_int_bits(
-    function: CodecFunction,
-    left: &BigInt,
-    right: &BigInt,
-) -> Result<BigInt, (&'static str, &'static str)> {
-    const RANGE: (&str, &str) = (
-        "R_INTEGER_RANGE",
-        "bit operations require operands within the 64-bit signed integer range",
-    );
-    const SHIFT: (&str, &str) = ("R_SHIFT_RANGE", "a shift count must be between 0 and 63");
-    let left = left.to_i64().ok_or(RANGE)?;
-    match function {
-        CodecFunction::IntShiftLeft | CodecFunction::IntShiftRight => {
-            // A count that does not fit an i64 is just as out of range as a negative one.
-            let count = right.to_i64().ok_or(SHIFT)?;
-            if !(0..64).contains(&count) {
-                return Err(SHIFT);
-            }
-            if function == CodecFunction::IntShiftLeft {
-                let shifted = i128::from(left) << count;
-                BigInt::parse(&shifted.to_string()).map_err(|_| RANGE)
-            } else {
-                Ok(BigInt::from_i64(left >> count))
-            }
-        }
-        _ => {
-            let right = right.to_i64().ok_or(RANGE)?;
-            Ok(BigInt::from_i64(match function {
-                CodecFunction::IntAnd => left & right,
-                CodecFunction::IntOr => left | right,
-                _ => left ^ right,
-            }))
-        }
-    }
 }
 
 /// RFC 3986 component encoding: everything except unreserved characters is percent-encoded.
@@ -9979,20 +10101,17 @@ fn apply_codec(
             )),
         };
     }
-    if matches!(
-        function,
-        CodecFunction::IntAnd
-            | CodecFunction::IntOr
-            | CodecFunction::IntXor
-            | CodecFunction::IntShiftLeft
-            | CodecFunction::IntShiftRight
-    ) {
-        let (Value::Int(right), Value::Int(left)) =
-            (operands.pop().ok_or(TYPE)?, operands.pop().ok_or(TYPE)?)
-        else {
-            return Err(TYPE);
-        };
-        return apply_int_bits(function, &left, &right).map(Value::Int);
+    if intbits::is_bit_function(function) {
+        let mut values = Vec::with_capacity(function.arity());
+        for _ in 0..function.arity() {
+            match operands.pop().ok_or(TYPE)? {
+                Value::Int(value) => values.push(value),
+                _ => return Err(TYPE),
+            }
+        }
+        values.reverse();
+        let refs: Vec<&BigInt> = values.iter().collect();
+        return intbits::apply(function, &refs).map(Value::Int);
     }
     if function == CodecFunction::BytesXor {
         let (Value::Bytes(key), Value::Bytes(data)) =

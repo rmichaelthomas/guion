@@ -127,9 +127,9 @@ mod tests {
         ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
         CharsetFunction, CodecFunction, CryptoFunction, DeflateFunction, ExternalFunction,
         ExternalKind, FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue,
-        ListFunction, NetFunction, Op, PackageIdentity, ProcessFunction, RegexFunction,
-        ResourceLimits, SharedJson, Span, TlsFunction, Type, Value, XmlFunction, XzFunction,
-        ZstdFunction,
+        ListFunction, NetFunction, Op, PackageIdentity, ParquetFunction, ProcessFunction,
+        RegexFunction, ResourceLimits, SharedJson, Span, TlsFunction, Type, Value, XmlFunction,
+        XzFunction, ZstdFunction,
     };
 
     #[test]
@@ -1792,6 +1792,62 @@ mod tests {
     }
 
     #[test]
+    fn wide_bit_operations_are_gated_on_format_111() {
+        for (function, code, arity) in [
+            (CodecFunction::IntNot, 25, 1),
+            (CodecFunction::IntBitLength, 26, 1),
+            (CodecFunction::IntBitCount, 27, 1),
+            (CodecFunction::IntToUnsigned, 28, 2),
+            (CodecFunction::IntToSigned, 29, 2),
+            (CodecFunction::IntShiftRightLogical, 30, 3),
+            (CodecFunction::IntRotateLeft, 31, 3),
+            (CodecFunction::IntRotateRight, 32, 3),
+        ] {
+            assert_gated(Op::Codec(function), CodecFunction::WIDE_BITS_FIRST_FORMAT);
+            assert_eq!(function.code(), code);
+            assert_eq!(function.arity(), arity);
+            assert_eq!(CodecFunction::from_code(code), Some(function));
+            assert_eq!(
+                CodecFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+        }
+        assert_eq!(CodecFunction::WIDE_BITS_FIRST_FORMAT, 111);
+        assert_eq!(CodecFunction::from_code(33), None);
+        assert_eq!(CodecFunction::BytesCount.code(), 24);
+    }
+
+    #[test]
+    fn limbs_round_trip_through_decimal() {
+        for text in [
+            "0",
+            "1",
+            "-1",
+            "9223372036854775807",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "-9223372036854775809",
+            "18446744073709551615",
+            "18446744073709551616",
+            "-18446744073709551616",
+            "340282366920938463463374607431768211456",
+            "123456789012345678901234567890123456789012345678901234567890123456789",
+        ] {
+            let value = BigInt::parse(text).unwrap();
+            let limbs = value.magnitude_limbs();
+            let back = BigInt::from_magnitude_limbs(value.is_negative(), &limbs);
+            assert_eq!(back, value, "{text}");
+            assert_eq!(back.to_string(), text);
+        }
+        assert_eq!(
+            BigInt::parse("18446744073709551616")
+                .unwrap()
+                .magnitude_limbs(),
+            vec![0, 1]
+        );
+    }
+
+    #[test]
     fn sleep_instruction_is_gated_on_format_88() {
         assert_gated(Op::Sleep, 88);
     }
@@ -1809,6 +1865,20 @@ mod tests {
         assert_gated(Op::JsonStringifyWith, 101);
         assert_gated(Op::JsonReformat, 101);
         assert_gated(Op::JsonKeysOrdered, 101);
+    }
+
+    #[test]
+    fn the_keyed_parquet_operations_are_gated_on_format_112() {
+        for code in 0..=u8::MAX {
+            if let Some(function) = ParquetFunction::from_code(code) {
+                assert_eq!(
+                    ParquetFunction::from_op_name(function.op_name()),
+                    Some(function)
+                );
+                assert_eq!(function.code(), code);
+                assert_gated(Op::Parquet(function), 112);
+            }
+        }
     }
 
     #[test]
@@ -2769,6 +2839,89 @@ impl BigInt {
         }
         reversed.reverse();
         String::from_utf8(reversed).expect("digits are ASCII")
+    }
+
+    /// The magnitude as little-endian 64-bit limbs, with no zero limb at the top (zero is empty).
+    /// The sign is `is_negative`.
+    pub fn magnitude_limbs(&self) -> Vec<u64> {
+        if let Some(value) = self.small() {
+            let magnitude = value.unsigned_abs();
+            return if magnitude == 0 {
+                Vec::new()
+            } else {
+                vec![magnitude]
+            };
+        }
+        let digits = self.decimal_digits();
+        let mut limbs: Vec<u64> = Vec::with_capacity(digits.len() / 19 + 2);
+        // Nineteen decimal digits at a time: limbs = limbs * 10^k + chunk.
+        let mut end = digits.len();
+        while end > 0 {
+            let start = end.saturating_sub(19);
+            let mut chunk = 0u64;
+            for digit in digits[start..end].iter().rev() {
+                chunk = chunk * 10 + u64::from(*digit);
+            }
+            let scale = 10u64.pow((end - start) as u32);
+            let mut carry = u128::from(chunk);
+            for limb in limbs.iter_mut() {
+                let product = u128::from(*limb) * u128::from(scale) + carry;
+                *limb = product as u64;
+                carry = product >> 64;
+            }
+            if carry != 0 {
+                limbs.push(carry as u64);
+            }
+            end = start;
+        }
+        while limbs.last() == Some(&0) {
+            limbs.pop();
+        }
+        limbs
+    }
+
+    /// The integer with the given little-endian 64-bit magnitude limbs, negated when `negative`.
+    pub fn from_magnitude_limbs(negative: bool, limbs: &[u64]) -> Self {
+        let mut limbs = limbs.to_vec();
+        while limbs.last() == Some(&0) {
+            limbs.pop();
+        }
+        match limbs.as_slice() {
+            [] => return Self::zero(),
+            [one] => {
+                return if negative {
+                    if *one == 1u64 << 63 {
+                        Self::from_i64(i64::MIN)
+                    } else if let Ok(small) = i64::try_from(*one) {
+                        Self::from_i64(-small)
+                    } else {
+                        Self::from_parts(-1, u128_to_decimal(u128::from(*one)))
+                    }
+                } else {
+                    Self::from_u64(*one)
+                };
+            }
+            _ => {}
+        }
+        const CHUNK: u64 = 10_000_000_000_000_000_000;
+        let mut digits: Vec<u8> = Vec::with_capacity(limbs.len() * 20);
+        while !limbs.is_empty() {
+            let mut remainder = 0u128;
+            for limb in limbs.iter_mut().rev() {
+                let current = (remainder << 64) | u128::from(*limb);
+                *limb = (current / u128::from(CHUNK)) as u64;
+                remainder = current % u128::from(CHUNK);
+            }
+            while limbs.last() == Some(&0) {
+                limbs.pop();
+            }
+            let mut chunk = remainder as u64;
+            for _ in 0..19 {
+                digits.push((chunk % 10) as u8);
+                chunk /= 10;
+            }
+        }
+        Self::from_parts(if negative { -1 } else { 1 }, digits)
     }
 
     pub fn zero() -> Self {
@@ -5149,13 +5302,56 @@ pub enum CodecFunction {
     BytesFindAny,
     /// Number of non-overlapping matches of a byte string (format 109).
     BytesCount,
+    /// Bitwise complement, `-v - 1` (code 25, format 111).
+    IntNot,
+    /// Bits of the magnitude: 0 for 0 (code 26, format 111).
+    IntBitLength,
+    /// Set bits of the magnitude (code 27, format 111).
+    IntBitCount,
+    /// The value modulo 2^bits, as a non-negative integer (code 28, format 111).
+    IntToUnsigned,
+    /// The value modulo 2^bits read as a signed `bits`-bit integer (code 29, format 111).
+    IntToSigned,
+    /// Logical right shift within a width: the value modulo 2^bits shifted right (code 30, format 111).
+    IntShiftRightLogical,
+    /// Rotate left within a width (code 31, format 111).
+    IntRotateLeft,
+    /// Rotate right within a width (code 32, format 111).
+    IntRotateRight,
 }
 
 impl CodecFunction {
+    /// Whether this is one of the integer bit operations (`int_and` to `int_rotate_right`), which
+    /// take and give `Int` only and have a machine-word fast path.
+    pub fn is_integer_bit_operation(self) -> bool {
+        matches!(
+            self,
+            CodecFunction::IntAnd
+                | CodecFunction::IntOr
+                | CodecFunction::IntXor
+                | CodecFunction::IntShiftLeft
+                | CodecFunction::IntShiftRight
+                | CodecFunction::IntNot
+                | CodecFunction::IntBitLength
+                | CodecFunction::IntBitCount
+                | CodecFunction::IntToUnsigned
+                | CodecFunction::IntToSigned
+                | CodecFunction::IntShiftRightLogical
+                | CodecFunction::IntRotateLeft
+                | CodecFunction::IntRotateRight
+        )
+    }
+
     /// The first format with `bytes_find`, `bytes_find_last`, `bytes_find_any` and `bytes_count`.
     pub const BYTES_SEARCH_FIRST_FORMAT: u32 = 109;
+    /// The first format with arbitrary-width bit operations and `int_not`, `int_bit_length`,
+    /// `int_bit_count`, `int_to_unsigned`, `int_to_signed`, `int_shift_right_logical`,
+    /// `int_rotate_left` and `int_rotate_right`.
+    pub const WIDE_BITS_FIRST_FORMAT: u32 = 111;
+    /// The largest shift count and bit width the bit operations accept.
+    pub const MAX_BIT_WIDTH: usize = 65536;
 
-    const ALL: [CodecFunction; 25] = [
+    const ALL: [CodecFunction; 33] = [
         CodecFunction::Base64Encode,
         CodecFunction::Base64UrlEncode,
         CodecFunction::Base64Decode,
@@ -5181,6 +5377,14 @@ impl CodecFunction {
         CodecFunction::BytesFindLast,
         CodecFunction::BytesFindAny,
         CodecFunction::BytesCount,
+        CodecFunction::IntNot,
+        CodecFunction::IntBitLength,
+        CodecFunction::IntBitCount,
+        CodecFunction::IntToUnsigned,
+        CodecFunction::IntToSigned,
+        CodecFunction::IntShiftRightLogical,
+        CodecFunction::IntRotateLeft,
+        CodecFunction::IntRotateRight,
     ];
 
     pub fn code(self) -> u8 {
@@ -5222,6 +5426,14 @@ impl CodecFunction {
             CodecFunction::BytesFindLast => "CodecBytesFindLast",
             CodecFunction::BytesFindAny => "CodecBytesFindAny",
             CodecFunction::BytesCount => "CodecBytesCount",
+            CodecFunction::IntNot => "CodecIntNot",
+            CodecFunction::IntBitLength => "CodecIntBitLength",
+            CodecFunction::IntBitCount => "CodecIntBitCount",
+            CodecFunction::IntToUnsigned => "CodecIntToUnsigned",
+            CodecFunction::IntToSigned => "CodecIntToSigned",
+            CodecFunction::IntShiftRightLogical => "CodecIntShiftRightLogical",
+            CodecFunction::IntRotateLeft => "CodecIntRotateLeft",
+            CodecFunction::IntRotateRight => "CodecIntRotateRight",
         }
     }
 
@@ -5238,7 +5450,10 @@ impl CodecFunction {
             CodecFunction::BytesSlice
             | CodecFunction::BytesFind
             | CodecFunction::BytesFindLast
-            | CodecFunction::BytesFindAny => 3,
+            | CodecFunction::BytesFindAny
+            | CodecFunction::IntShiftRightLogical
+            | CodecFunction::IntRotateLeft
+            | CodecFunction::IntRotateRight => 3,
             CodecFunction::BytesXor
             | CodecFunction::IntAnd
             | CodecFunction::IntOr
@@ -5246,7 +5461,9 @@ impl CodecFunction {
             | CodecFunction::IntShiftLeft
             | CodecFunction::IntShiftRight
             | CodecFunction::BytesAt
-            | CodecFunction::BytesCount => 2,
+            | CodecFunction::BytesCount
+            | CodecFunction::IntToUnsigned
+            | CodecFunction::IntToSigned => 2,
             _ => 1,
         }
     }
@@ -6679,6 +6896,100 @@ impl CharsetFunction {
     }
 }
 
+/// Parquet operations that take the caller's keys (artifact format 112, written in group 16 of
+/// tag 254): the same five as `Op::ParquetSchema`, `ParquetRows`, `ParquetReadColumns`,
+/// `ParquetReadColumnsBytes` and `ParquetWriteColumns`, with one more operand, a
+/// `Record[ParquetKeys]` that holds the footer key, the column keys and the AAD prefix (reading) or
+/// how to encrypt (writing), and with `ParquetColumn` records that carry the nested kinds. All are
+/// native only. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParquetFunction {
+    /// `(path: Text, keys: Record[ParquetKeys])` -> `Result[List[Record[ParquetField]], FileError]`.
+    Schema,
+    /// `(path: Text, keys)` -> `Result[Int, FileError]`.
+    Rows,
+    /// `(path: Text, columns: List[Text], keys)` -> `Result[List[Record[ParquetColumn]], FileError]`.
+    ReadColumns,
+    /// `(data: Bytes, columns: List[Text], keys)` -> `Result[List[Record[ParquetColumn]], FileError]`.
+    ReadColumnsBytes,
+    /// `(path: Text, columns: List[Record[ParquetColumn]], codec: Text, keys)` ->
+    /// `Result[Int, FileError]`.
+    WriteColumns,
+}
+
+impl ParquetFunction {
+    pub const FIRST_FORMAT: u32 = 112;
+
+    const ALL: [ParquetFunction; 5] = [
+        ParquetFunction::Schema,
+        ParquetFunction::Rows,
+        ParquetFunction::ReadColumns,
+        ParquetFunction::ReadColumnsBytes,
+        ParquetFunction::WriteColumns,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every parquet function has a code") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(code as usize).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            ParquetFunction::Schema => "ParquetSchemaKeyed",
+            ParquetFunction::Rows => "ParquetRowsKeyed",
+            ParquetFunction::ReadColumns => "ParquetReadColumnsKeyed",
+            ParquetFunction::ReadColumnsBytes => "ParquetReadColumnsBytesKeyed",
+            ParquetFunction::WriteColumns => "ParquetWriteColumnsKeyed",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    pub fn operand_types(self) -> Vec<Type> {
+        let keys = Type::Record("ParquetKeys".into());
+        let names = Type::List(Box::new(Type::Text));
+        match self {
+            ParquetFunction::Schema | ParquetFunction::Rows => vec![Type::Text, keys],
+            ParquetFunction::ReadColumns => vec![Type::Text, names, keys],
+            ParquetFunction::ReadColumnsBytes => vec![Type::Bytes, names, keys],
+            ParquetFunction::WriteColumns => vec![
+                Type::Text,
+                Type::List(Box::new(Type::Record("ParquetColumn".into()))),
+                Type::Text,
+                keys,
+            ],
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        self.operand_types().len()
+    }
+
+    pub fn result_type(self) -> Type {
+        let fallible = |ok: Type| Type::Result(Box::new(ok), Box::new(Type::FileError));
+        match self {
+            ParquetFunction::Schema => {
+                fallible(Type::List(Box::new(Type::Record("ParquetField".into()))))
+            }
+            ParquetFunction::Rows | ParquetFunction::WriteColumns => fallible(Type::Int),
+            ParquetFunction::ReadColumns | ParquetFunction::ReadColumnsBytes => {
+                fallible(Type::List(Box::new(Type::Record("ParquetColumn".into()))))
+            }
+        }
+    }
+}
+
 /// Subprocess and signal operations behind `Op::Process`. `run` needs the host's command grant;
 /// codes are part of artifact format 56.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7040,6 +7351,8 @@ pub enum Op {
     Xml(XmlFunction),
     /// Legacy text decoding and quoted-printable (format 105).
     Charset(CharsetFunction),
+    /// `std:parquet` with keys and nested columns (format 112).
+    Parquet(ParquetFunction),
     Zstd(ZstdFunction),
     Brotli(BrotliFunction),
     Deflate(DeflateFunction),
@@ -7360,7 +7673,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 110;
+    pub const CURRENT_VERSION: u32 = 112;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -7769,6 +8082,13 @@ impl Artifact {
                 "data labels on record fields (`labelled`) require artifact format 106",
             ));
         }
+        if self.format_version < ParquetFunction::FIRST_FORMAT && artifact_uses_parquet_keyed(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                PARQUET_KEYED_REQUIRES_112,
+            ));
+        }
         if self.format_version < 105 && artifact_uses_xml_or_charset(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -7927,6 +8247,14 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "bytes_find, bytes_find_last, bytes_find_any and bytes_count require artifact format 109",
+            ));
+        }
+        if self.format_version < CodecFunction::WIDE_BITS_FIRST_FORMAT
+            && artifact_uses_wide_bit_operations(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "int_not, int_bit_length, int_bit_count, int_to_unsigned, int_to_signed, int_shift_right_logical, int_rotate_left and int_rotate_right require artifact format 111",
             ));
         }
         if self.format_version < 89 && artifact_uses_bytes_index(self) {
@@ -8262,6 +8590,11 @@ impl Artifact {
                     Op::Charset(function) => {
                         w.u8(254);
                         w.u8(7);
+                        w.u8(function.code());
+                    }
+                    Op::Parquet(function) => {
+                        w.u8(254);
+                        w.u8(16);
                         w.u8(function.code());
                     }
                     Op::Regex(function) if function.is_group5() => {
@@ -9141,7 +9474,15 @@ impl Artifact {
                                 "bytes indexing requires artifact format 89",
                             ));
                         }
-                        if code >= 21 && format_version < CodecFunction::BYTES_SEARCH_FIRST_FORMAT {
+                        if code >= 25 && format_version < CodecFunction::WIDE_BITS_FIRST_FORMAT {
+                            return Err(ArtifactError::new(
+                                "E_ARTIFACT_VERSION",
+                                "int_not, int_bit_length, int_bit_count, int_to_unsigned, int_to_signed, int_shift_right_logical, int_rotate_left and int_rotate_right require artifact format 111",
+                            ));
+                        }
+                        if (21..=24).contains(&code)
+                            && format_version < CodecFunction::BYTES_SEARCH_FIRST_FORMAT
+                        {
                             return Err(ArtifactError::new(
                                 "E_ARTIFACT_VERSION",
                                 "bytes_find, bytes_find_last, bytes_find_any and bytes_count require artifact format 109",
@@ -9494,6 +9835,25 @@ impl Artifact {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_VERSION",
                                     XML_CHARSET_REQUIRES_105,
+                                ));
+                            }
+                            16 if format_version >= ParquetFunction::FIRST_FORMAT => {
+                                match ParquetFunction::from_code(code) {
+                                    Some(function) => Op::Parquet(function),
+                                    None => {
+                                        return Err(ArtifactError::new(
+                                            "E_ARTIFACT_ENCODING",
+                                            format!(
+                                                "Parquet instruction has unknown function code {code}"
+                                            ),
+                                        ));
+                                    }
+                                }
+                            }
+                            16 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    PARQUET_KEYED_REQUIRES_112,
                                 ));
                             }
                             _ => {
@@ -10622,6 +10982,17 @@ fn artifact_uses_toml_lists(artifact: &Artifact) -> bool {
     })
 }
 
+const PARQUET_KEYED_REQUIRES_112: &str = "std:parquet with nested columns, bytes columns and encryption keys requires artifact format 112";
+
+fn artifact_uses_parquet_keyed(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function
+            .code
+            .iter()
+            .any(|instruction| matches!(instruction.op, Op::Parquet(_)))
+    })
+}
+
 const XML_CHARSET_REQUIRES_105: &str = "std:xml (xml_parse and the rest), encoding_decode, encoding_decode_strict, encoding_name, quoted_printable_decode and quoted_printable_encode require artifact format 105";
 
 fn artifact_uses_xml_or_charset(artifact: &Artifact) -> bool {
@@ -10807,6 +11178,26 @@ fn artifact_uses_bytes_search(artifact: &Artifact) -> bool {
                         | CodecFunction::BytesFindLast
                         | CodecFunction::BytesFindAny
                         | CodecFunction::BytesCount
+                )
+            )
+        })
+    })
+}
+
+fn artifact_uses_wide_bit_operations(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(
+                instruction.op,
+                Op::Codec(
+                    CodecFunction::IntNot
+                        | CodecFunction::IntBitLength
+                        | CodecFunction::IntBitCount
+                        | CodecFunction::IntToUnsigned
+                        | CodecFunction::IntToSigned
+                        | CodecFunction::IntShiftRightLogical
+                        | CodecFunction::IntRotateLeft
+                        | CodecFunction::IntRotateRight
                 )
             )
         })
@@ -11425,6 +11816,7 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                         | Op::ParquetRows
                         | Op::ParquetReadColumns
                         | Op::ParquetWriteColumns
+                        | Op::Parquet(_)
                         | Op::CsvOpen
                         | Op::CsvNext
                         | Op::CsvReadColumns
@@ -12175,4 +12567,118 @@ impl GrantHint {
         }
         text
     }
+}
+
+/// Whether an operation changes something outside the program, or consumes something from it: a
+/// file written, a request or message sent, a command started, input read, a database or log
+/// written, a task started. Buffered output and reads that can be repeated are not.
+pub fn is_outside_effect(op: &Op) -> bool {
+    match op {
+        Op::WriteText
+        | Op::WriteTextAtomic
+        | Op::WriteBytes
+        | Op::ParquetWriteColumns
+        | Op::PythonCall(..)
+        | Op::PythonCallKw(..)
+        | Op::HostCall(..)
+        | Op::HttpGet
+        | Op::HttpRequest
+        | Op::HttpRequestWithTimeout
+        | Op::HttpRequestBytes
+        | Op::Net(_)
+        | Op::Tls(_)
+        | Op::TogetherEnter
+        | Op::TaskWait
+        | Op::TaskWaitWithin
+        | Op::ChannelNew(_)
+        | Op::ChannelSend
+        | Op::ChannelReceive
+        | Op::ChannelClose
+        | Op::StdinReadLine
+        | Op::StdinReadAll
+        | Op::FileOpenWriter
+        | Op::FileWrite
+        | Op::FileCloseWriter
+        | Op::LogAppend
+        | Op::SqliteOpen
+        | Op::SqliteBegin
+        | Op::SqliteBeginRead
+        | Op::SqliteExecute
+        | Op::SqliteQuery
+        | Op::SqliteCommit
+        | Op::SqliteRollback
+        | Op::SqliteClose
+        | Op::HigherOrder(HigherOrderKind::StartTask) => true,
+        Op::Fs(function) => function.writes(),
+        Op::Process(function) => matches!(
+            function,
+            ProcessFunction::Run
+                | ProcessFunction::Start
+                | ProcessFunction::Line
+                | ProcessFunction::Write
+                | ProcessFunction::CloseInput
+                | ProcessFunction::Wait
+                // Reading the pending signal takes it: a second read would see nothing.
+                | ProcessFunction::SignalPoll
+        ),
+        _ => false,
+    }
+}
+
+/// Whether any function reachable from `roots` can perform an outside effect.
+pub fn reaches_outside_effect(artifact: &Artifact, roots: &[usize]) -> bool {
+    reaches_instruction(artifact, roots, is_outside_effect)
+}
+
+/// Whether any function reachable from `roots` holds an instruction `wanted` accepts; calls
+/// through function values of unknown origin count every function the artifact turns into a value.
+pub fn reaches_instruction(
+    artifact: &Artifact,
+    roots: &[usize],
+    wanted: impl Fn(&Op) -> bool,
+) -> bool {
+    let mut seen = vec![false; artifact.functions.len()];
+    let mut pending: Vec<usize> = roots.to_vec();
+    // Every function the artifact turns into a value, for calls through a function value whose
+    // origin cannot be followed (read out of a container, passed through a parameter).
+    let mut address_taken: Option<Vec<usize>> = None;
+    while let Some(index) = pending.pop() {
+        let Some(function) = artifact.functions.get(index) else {
+            continue;
+        };
+        if std::mem::replace(&mut seen[index], true) {
+            continue;
+        }
+        for instruction in &function.code {
+            if wanted(&instruction.op) {
+                return true;
+            }
+            if matches!(instruction.op, Op::CallFn(_) | Op::HigherOrder(_)) {
+                let taken = address_taken.get_or_insert_with(|| {
+                    artifact
+                        .functions
+                        .iter()
+                        .flat_map(|function| function.code.iter())
+                        .filter_map(|instruction| match &instruction.op {
+                            Op::MakeFn(target) | Op::MakeClosure(target, _) => Some(*target),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                pending.extend(taken.iter().copied());
+            }
+            if let Op::Call(target, _)
+            | Op::MakeFn(target)
+            | Op::MakeClosure(target, _)
+            | Op::ParallelMap(target)
+            | Op::SortBy(target)
+            | Op::SortByKey(target)
+            | Op::SortByIntKey(target)
+            | Op::MergeSortedByIntKey(target) = &instruction.op
+            {
+                pending.push(*target);
+            }
+        }
+    }
+    false
 }

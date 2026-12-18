@@ -2409,6 +2409,55 @@
       "operation": "ParquetWriteColumns"
     },
     {
+      "name": "native_parquet_schema_keyed",
+      "parameters": [
+        "Text",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[List[Record[ParquetField]], FileError]",
+      "operation": "ParquetSchemaKeyed"
+    },
+    {
+      "name": "native_parquet_rows_keyed",
+      "parameters": [
+        "Text",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "ParquetRowsKeyed"
+    },
+    {
+      "name": "native_parquet_read_columns_keyed",
+      "parameters": [
+        "Text",
+        "List[Text]",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[List[Record[ParquetColumn]], FileError]",
+      "operation": "ParquetReadColumnsKeyed"
+    },
+    {
+      "name": "native_parquet_read_columns_bytes_keyed",
+      "parameters": [
+        "Bytes",
+        "List[Text]",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[List[Record[ParquetColumn]], FileError]",
+      "operation": "ParquetReadColumnsBytesKeyed"
+    },
+    {
+      "name": "native_parquet_write_columns_keyed",
+      "parameters": [
+        "Text",
+        "List[Record[ParquetColumn]]",
+        "Text",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[Int, FileError]",
+      "operation": "ParquetWriteColumnsKeyed"
+    },
+    {
       "name": "native_yaml_parse",
       "parameters": [
         "Text"
@@ -3630,6 +3679,78 @@
       ],
       "result": "Int",
       "operation": "CodecIntShiftRight"
+    },
+    {
+      "name": "int_not",
+      "parameters": [
+        "Int"
+      ],
+      "result": "Int",
+      "operation": "CodecIntNot"
+    },
+    {
+      "name": "int_bit_length",
+      "parameters": [
+        "Int"
+      ],
+      "result": "Int",
+      "operation": "CodecIntBitLength"
+    },
+    {
+      "name": "int_bit_count",
+      "parameters": [
+        "Int"
+      ],
+      "result": "Int",
+      "operation": "CodecIntBitCount"
+    },
+    {
+      "name": "int_to_unsigned",
+      "parameters": [
+        "Int",
+        "Int"
+      ],
+      "result": "Int",
+      "operation": "CodecIntToUnsigned"
+    },
+    {
+      "name": "int_to_signed",
+      "parameters": [
+        "Int",
+        "Int"
+      ],
+      "result": "Int",
+      "operation": "CodecIntToSigned"
+    },
+    {
+      "name": "int_shift_right_logical",
+      "parameters": [
+        "Int",
+        "Int",
+        "Int"
+      ],
+      "result": "Int",
+      "operation": "CodecIntShiftRightLogical"
+    },
+    {
+      "name": "int_rotate_left",
+      "parameters": [
+        "Int",
+        "Int",
+        "Int"
+      ],
+      "result": "Int",
+      "operation": "CodecIntRotateLeft"
+    },
+    {
+      "name": "int_rotate_right",
+      "parameters": [
+        "Int",
+        "Int",
+        "Int"
+      ],
+      "result": "Int",
+      "operation": "CodecIntRotateRight"
     },
     {
       "name": "float_to_text",
